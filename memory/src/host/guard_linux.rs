@@ -30,9 +30,10 @@ pub(super) struct Event {
     pub address: u64,
     pub write: bool,
     pub write_protect: bool,
+    pub synchronous: bool,
 }
 
-pub(super) fn events(fds: [RawFd; 2]) -> io::Result<Vec<Event>> {
+pub(super) fn poll_events(fds: [RawFd; 2]) -> io::Result<[bool; 2]> {
     let mut pollfds = fds.map(|fd| PollFd {
         fd,
         events: 1,
@@ -41,41 +42,43 @@ pub(super) fn events(fds: [RawFd; 2]) -> io::Result<Vec<Event>> {
     if unsafe { poll(pollfds.as_mut_ptr(), pollfds.len(), 50) } < 0 {
         let error = io::Error::last_os_error();
         return if error.kind() == io::ErrorKind::Interrupted {
-            Ok(Vec::new())
+            Ok([false; 2])
         } else {
             Err(error)
         };
     }
-    // Linux read returns complete uffd_msg records. Bound each ready context
-    // independently so a burst of WP faults cannot starve minor/GPU faults.
-    let mut messages = [0u8; 32 * 32];
-    let mut events = Vec::new();
-    for pollfd in pollfds.iter().filter(|entry| entry.revents != 0) {
-        if pollfd.revents & !1 != 0 {
-            return Err(io::Error::other("native CPU guard fd closed or failed"));
-        }
-        let count = unsafe { read(pollfd.fd, messages.as_mut_ptr().cast(), messages.len()) };
-        if count < 0 {
-            let error = io::Error::last_os_error();
-            if matches!(
-                error.kind(),
-                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-            ) {
-                continue;
-            }
-            return Err(error);
-        }
-        if count == 0 || count as usize > messages.len() || count % 32 != 0 {
-            return Err(io::Error::other("unexpected native CPU guard event size"));
-        }
-        for message in messages[..count as usize].chunks_exact(32) {
-            events.push(decode_event(message)?);
-        }
+    if pollfds.iter().any(|entry| entry.revents & !1 != 0) {
+        return Err(io::Error::other("native CPU guard fd closed or failed"));
     }
-    Ok(events)
+    Ok(pollfds.map(|entry| entry.revents != 0))
 }
 
-fn decode_event(message: &[u8]) -> io::Result<Event> {
+// Take one bounded batch from the original ready context. The history owner
+// must cover this nonblocking read and admission so migration cannot stand
+// between dequeuing a fault and attaching it to its original registration.
+pub(super) fn read_events(fd: RawFd, synchronous: bool) -> io::Result<Vec<Event>> {
+    let mut messages = [0u8; 32 * 32];
+    let count = unsafe { read(fd, messages.as_mut_ptr().cast(), messages.len()) };
+    if count < 0 {
+        let error = io::Error::last_os_error();
+        if matches!(
+            error.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+        ) {
+            return Ok(Vec::new());
+        }
+        return Err(error);
+    }
+    if count == 0 || count as usize > messages.len() || count % 32 != 0 {
+        return Err(io::Error::other("unexpected native CPU guard event size"));
+    }
+    messages[..count as usize]
+        .chunks_exact(32)
+        .map(|message| decode_event(message, synchronous))
+        .collect()
+}
+
+fn decode_event(message: &[u8], synchronous: bool) -> io::Result<Event> {
     if message[0] != 0x12 {
         return Err(io::Error::other("unexpected native CPU guard event"));
     }
@@ -92,6 +95,7 @@ fn decode_event(message: &[u8]) -> io::Result<Event> {
         address: address & !(super::PAGE_SIZE - 1),
         write: flags & 1 != 0,
         write_protect: flags & 2 != 0,
+        synchronous,
     })
 }
 
@@ -110,11 +114,16 @@ fn resume_impl(fd: RawFd, address: u64, protected: bool) -> io::Result<()> {
         if error.raw_os_error() != Some(17) {
             return Err(error);
         }
-        let range = [address, super::PAGE_SIZE];
-        let wake = ((2u64 << 30) | (16 << 16) | (0xaa << 8) | 2) as c_ulong;
-        if unsafe { ioctl(fd, wake, range.as_ptr()) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        wake(fd, address, super::PAGE_SIZE)?;
+    }
+    Ok(())
+}
+
+pub(super) fn wake(fd: RawFd, start: u64, len: u64) -> io::Result<()> {
+    let range = [start, len];
+    let request = ((2u64 << 30) | (16 << 16) | (0xaa << 8) | 2) as c_ulong;
+    if unsafe { ioctl(fd, request, range.as_ptr()) } < 0 {
+        return Err(io::Error::last_os_error());
     }
     Ok(())
 }

@@ -17,6 +17,7 @@ mod observation;
 mod progress;
 mod stream;
 mod visibility;
+pub(super) use progress::Queue as EventQueue;
 pub use progress::{CpuGuardOwner, CpuGuardProgress, CpuGuardWake};
 
 struct Blocking(Arc<dyn Fn(CpuGuardFault) -> Result<(), String> + Send + Sync>);
@@ -85,6 +86,7 @@ impl CpuGuard {
         let owner = Arc::new(owner);
         let interrupt = owner.clone();
         let queue = Arc::new(progress::Queue::new(move || interrupt.interrupt()));
+        self.state()?.queued_faults = Arc::downgrade(&queue);
         let mut broker = CpuGuardBroker {
             guard: self.clone(),
             stop: stop.clone(),
@@ -144,16 +146,32 @@ impl CpuGuard {
         while !stop.load(Ordering::Acquire) {
             prefer_sync = !prefer_sync;
             let fds = [self.fd(prefer_sync), self.fd(!prefer_sync)];
-            for event in guard_linux::events(fds)? {
+            for (index, ready) in guard_linux::poll_events(fds)?.into_iter().enumerate() {
+                if !ready {
+                    continue;
+                }
                 let mut state = self.state()?;
-                let owned = state.pages.generation(event.address).is_some();
-                if let Some(event) = queue.route(event, owned)? {
-                    // Unrelated WP/COW remains independent of GPU admission.
-                    // A queued same-page predecessor always keeps event order,
-                    // even if another owner has already released its guard.
-                    streams.finish(self, &mut state, queue, &event)?;
+                let synchronous = if index == 0 {
+                    prefer_sync
                 } else {
-                    drop(state);
+                    !prefer_sync
+                };
+                let mut routed = false;
+                for event in guard_linux::read_events(fds[index], synchronous)? {
+                    if state.sync.contains(event.address) != synchronous {
+                        return Err(io::Error::other("native fault from obsolete registration"));
+                    }
+                    let owned = state.pages.generation(event.address).is_some();
+                    if let Some(event) = queue.route(event, owned)? {
+                        // A queued same-page predecessor keeps its order,
+                        // even if another owner already released its guard.
+                        streams.finish(self, &mut state, queue, &event)?;
+                    } else {
+                        routed = true;
+                    }
+                }
+                drop(state);
+                if routed {
                     queue.interrupt();
                 }
             }
@@ -163,9 +181,9 @@ impl CpuGuard {
     }
 
     fn finish_event(&self, state: &mut State, event: &Event) -> io::Result<()> {
-        let synchronous = state.sync.contains(event.address);
-        let pilot = (event.write && synchronous)
-            .then(|| state.sync.source_pilot_fault_start(event.address))
+        let synchronous = event.synchronous;
+        let watch = (event.write && synchronous)
+            .then(|| state.sync.source_fault_start(event.address))
             .flatten();
         if event.write_protect {
             if !synchronous {
@@ -182,8 +200,10 @@ impl CpuGuard {
         } else {
             guard_linux::resume(self.fd(synchronous), event.address)?;
         }
-        if let Some(started) = pilot {
-            state.sync.note_source_pilot_fault(started);
+        if let Some(started) = watch {
+            state
+                .sync
+                .note_source_fault(started, event.address, event.offset, event.tid);
         }
         state.pages.remove(event.address, event.address + PAGE_SIZE);
         Ok(())
@@ -214,7 +234,7 @@ impl Drop for CpuGuardBroker {
             .guard
             .state()
             .expect("native CPU guard history available after broker shutdown");
-        state.sync.report_source_pilot();
+        state.sync.report_sources();
         state.sync.clear_source_receipts();
         self.guard.0.running.store(false, Ordering::Release);
     }

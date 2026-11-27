@@ -29,8 +29,8 @@ pub(crate) use bytes::{
 };
 pub(crate) use cpu_watch::ReadGeneration;
 pub use cpu_watch::{
-    CpuAsyncWatchSpan, CpuSourceBytes, CpuSourceChanges, CpuSourceStamp, CpuSourceStatus,
-    CpuWatchCounts, CpuWriteCheckpoint, CpuWriteObservation, CpuWriteStamp,
+    CpuAsyncWatchSpan, CpuSourceBytes, CpuSourceChanges, CpuSourceLease, CpuSourceStamp,
+    CpuSourceStatus, CpuWatchCounts, CpuWriteCheckpoint, CpuWriteObservation, CpuWriteStamp,
 };
 pub use diagnostic_read::{CpuReadIdentity, CpuReadLoan};
 pub use guard::{

@@ -5,6 +5,7 @@ use std::ops::{Bound, Range};
 use std::{collections::BTreeMap, mem::MaybeUninit, sync::atomic::AtomicBool};
 
 mod first_write;
+pub use first_write::CpuSourceLease;
 
 /// Not CPU ownership: pair with the consumer's original GPU-content lineage.
 /// Canonical stores invalidate exactly their bytes; native/host stores and ABA
@@ -19,6 +20,10 @@ pub struct CpuSourceStamp {
 }
 
 impl CpuSourceStamp {
+    pub fn watch_lease(&self) -> Option<CpuSourceLease> {
+        self.first_write.clone().map(CpuSourceLease::from_witness)
+    }
+
     pub fn range(&self) -> (crate::GuestAddr, u64) {
         (crate::GuestAddr::new(self.addr), self.len)
     }

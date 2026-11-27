@@ -35,7 +35,7 @@ impl Synchronous {
     ) -> bool {
         let expired = self.source_readers.invalidate(start, end - start);
         if expired {
-            self.note_source_pilot_expired(start, end, reason);
+            self.note_source_expired(start, end, reason);
         }
         expired
     }

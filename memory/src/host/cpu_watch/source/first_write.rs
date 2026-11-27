@@ -3,11 +3,24 @@
 use super::*;
 use std::sync::atomic::Ordering;
 
+/// An exact registration owner, not a content or permission proof.
+#[derive(Clone)]
+pub struct CpuSourceLease(Arc<AtomicBool>);
+
+impl CpuSourceLease {
+    pub(super) fn from_witness(witness: Arc<AtomicBool>) -> Self {
+        Self(witness)
+    }
+
+    pub fn is_valid(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
 impl HostMap {
-    pub(crate) fn promote_cpu_source_pilot(
+    pub(crate) fn promote_cpu_source(
         &mut self,
         range: Range<u64>,
-        maximum_bytes: u64,
     ) -> Option<(CpuSourceBytes<'_>, CpuSourceStamp)> {
         if range.is_empty() {
             return None;
@@ -26,21 +39,15 @@ impl HostMap {
         }
         let guard = self.cpu_guard()?;
         let mut history = guard.state().ok()?;
-        if !guard.is_active() || history.overlaps(start, end) {
+        if !guard.is_active() || !history.can_migrate(start, end) {
             return None;
         }
-        match history.sync.promote_source_pilot(
-            guard.fd(false),
-            guard.fd(true),
-            start..end,
-            maximum_bytes,
-        ) {
-            Ok(true) => (),
-            Ok(false) => return None,
-            Err(error) => {
-                eprintln!("memory: raw seed first-write promotion declined: {error}");
-                return None;
-            }
+        let valid = Arc::new(AtomicBool::new(true));
+        if !history
+            .sync
+            .promote_source(guard.fd(false), guard.fd(true), start..end, &valid)
+        {
+            return None;
         }
         // The async-to-sync registration gap may have admitted stores. Burn
         // every old source proof before issuing the new stamp. The broker
@@ -52,8 +59,6 @@ impl HostMap {
         mapping.change_cpu_topology();
         mapping.note_source_receipt(start, end);
         self.has_cpu_source_receipts = true;
-        let valid = Arc::new(AtomicBool::new(true));
-        history.sync.bind_source_pilot(&valid);
         history
             .sync
             .subscribe_source_ranges(vec![(start, end)], &valid);
@@ -63,6 +68,42 @@ impl HostMap {
             end: range.end,
         };
         Some((source, source.stamp(&range, Some(valid))))
+    }
+
+    pub(crate) fn retire_cpu_source(
+        &mut self,
+        range: &Range<u64>,
+        lease: &CpuSourceLease,
+    ) -> Option<u64> {
+        lease.0.store(false, Ordering::Release);
+        let (start, len) = checkpoint::pages(range.start, range.end).ok()?;
+        let end = start + len;
+        let (index, _, _) = self.find_span(start, len).ok()?;
+        let guard = self.cpu_guard().filter(|guard| guard.is_active())?;
+        let mut history = guard.state().ok()?;
+        let gaps = history.sync.source_demotions(&(start..end), &lease.0)?;
+        if gaps
+            .iter()
+            .any(|&(lo, hi)| !history.can_migrate(lo, hi) || self.pinned_overlap(lo, hi - lo))
+        {
+            return None;
+        }
+        let cost_ns =
+            history
+                .sync
+                .release_source(guard.fd(false), guard.fd(true), start..end, &gaps);
+        let mapping = &mut self.maps[index];
+        for &(lo, hi) in &gaps {
+            let first = ((lo - mapping.addr) / PAGE_SIZE) as usize;
+            let count = ((hi - lo) / PAGE_SIZE) as usize;
+            // The registration gap admits CPU writes before async re-arm.
+            mapping.cpu_written_range(first, count);
+            mapping.set_dirty(first, count, true);
+        }
+        if !gaps.is_empty() {
+            mapping.change_cpu_topology();
+        }
+        Some(cost_ns)
     }
 
     pub(crate) fn reuse_cpu_source_first_write(

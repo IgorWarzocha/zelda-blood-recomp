@@ -110,29 +110,42 @@ pub(super) fn write_protect(fd: c_int, start: u64, len: u64, protected: bool) ->
 
 /// Only CPU-owned pages may migrate. Native accesses during the registration
 /// gap precede the new capture cut; GPU-owned pages must never have this gap.
-pub(super) fn promote(async_fd: c_int, sync_fd: c_int, start: u64, len: u64) -> io::Result<()> {
+pub(super) fn migrate(from: c_int, to: c_int, start: u64, len: u64) {
+    if let Err(error) = unregister(from, start, len)
+        .and_then(|()| bind(to, start, len))
+        .and_then(|()| write_protect(to, start, len, true))
+        .and_then(|()| super::guard_linux::wake(from, start, len))
+    {
+        // UNREGISTER may fail after changing the start of a multi-VMA span.
+        // Never continue with a missing registration or stranded old fault.
+        eprintln!("memory: native watch migration {start:#x}+{len:#x} failed: {error}");
+        std::process::abort();
+    }
+}
+
+fn unregister(fd: c_int, start: u64, len: u64) -> io::Result<()> {
     let range = [start, len];
     let request = ((2u64 << 30) | (16 << 16) | (0xaa << 8) | 1) as c_ulong;
-    if unsafe { ioctl(async_fd, request, range.as_ptr()) } < 0 {
+    if unsafe { ioctl(fd, request, range.as_ptr()) } < 0 {
         return Err(io::Error::last_os_error());
     }
+    Ok(())
+}
+
+fn bind(fd: c_int, start: u64, len: u64) -> io::Result<()> {
     let mut reg = Register {
         start,
         len,
         mode: 6,
         ioctls: 0,
     };
-    if unsafe { ioctl(sync_fd, iowr(0xaa, 0, size_of::<Register>()), &mut reg) } < 0
-        || reg.ioctls & ((1 << 7) | (1 << 6)) != ((1 << 7) | (1 << 6))
-        || write_protect(sync_fd, start, len, true).is_err()
-    {
-        // Continuing with an unregistered guest range could expose a later
-        // GPU producer without native fault admission.
-        eprintln!(
-            "memory: synchronous native-write promotion failed after unregister: {}",
-            io::Error::last_os_error()
-        );
-        std::process::abort();
+    if unsafe { ioctl(fd, iowr(0xaa, 0, size_of::<Register>()), &mut reg) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if reg.ioctls & ((1 << 7) | (1 << 6)) != ((1 << 7) | (1 << 6)) {
+        return Err(io::Error::other(
+            "shared mapping lacks CONTINUE/WRITEPROTECT ioctls",
+        ));
     }
     Ok(())
 }
@@ -176,9 +189,8 @@ impl NativeWatch {
             ));
         }
         let pagemap = OpenOptions::new().read(true).open("/proc/self/pagemap")?;
-        // WP_ASYNC is per fd, not per WRITEPROTECT range. A second context
-        // owns only permanently promoted CPU-imported pages, never overlaps
-        // the async registration, and uses the same minor-fault broker.
+        // WP_ASYNC is per fd, not per WRITEPROTECT range. Promoted pages
+        // move to the second context, using the same minor-fault broker.
         let sync = open_sync()?;
         let guard = super::CpuGuard::new(uffd.try_clone()?, sync);
         Ok(Self {
@@ -274,6 +286,7 @@ impl NativeWatch {
                     });
                 }
             } else {
+                let started = watch.is_some().then(std::time::Instant::now);
                 if let Some(watch) = watch.as_deref_mut() {
                     watch.async_span(start, end, mapping);
                 }
@@ -287,6 +300,12 @@ impl NativeWatch {
                         Ok(())
                     })
                 })?;
+                if let Some((started, watch)) = started.zip(watch.as_deref_mut()) {
+                    watch.counts.async_ns = watch
+                        .counts
+                        .async_ns
+                        .saturating_add(started.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+                }
             }
         }
         Ok(())

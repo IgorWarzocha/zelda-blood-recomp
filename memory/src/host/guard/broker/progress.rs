@@ -84,7 +84,7 @@ struct State {
     pending: BTreeMap<u64, usize>,
 }
 
-pub(super) struct Queue {
+pub(in crate::host::guard) struct Queue {
     state: Mutex<State>,
     ready: Condvar,
     interrupt: Box<dyn Fn() + Send + Sync>,
@@ -145,7 +145,7 @@ impl Queue {
         ))
     }
 
-    pub(super) fn unqueued_end(&self, start: u64, end: u64) -> io::Result<u64> {
+    pub(in crate::host::guard) fn unqueued_end(&self, start: u64, end: u64) -> io::Result<u64> {
         Ok(self
             .state()?
             .pending

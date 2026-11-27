@@ -39,72 +39,83 @@ impl Coherence {
             return Ok(());
         }
         let mut observation = space.cpu_write_observation();
-        let first_write = first_write::mode();
-        let watch = staged.trace_plan.is_some() && input_trace::watch_enabled();
-        if watch {
-            observation.record_watch_counts();
+        let adaptive = first_write::enabled();
+        if adaptive {
+            self.first_write.maintain(space);
         }
+        let watch = staged.trace_plan.is_some() && input_trace::watch_enabled();
         holes.drain(..).try_for_each(|(row, range)| {
             let pool = &reads[row].0;
-            let candidate = first_write
-                .filter(|_| self.first_write.can_check())
-                .and_then(|mode| {
-                    let key = first_write::Key::select(mode, pool, &range)?;
-                    Some((mode, key, key.has_writer(range.start, writes)))
-                });
+            let eligible = adaptive && first_write::Key::eligible(pool, &range);
+            let active = eligible
+                .then(|| self.first_write.active(pool.serial, &range))
+                .flatten();
+            let promote = (eligible && active.is_none())
+                .then(|| self.first_write.nomination(pool.serial, &range))
+                .flatten();
+            let selection = active.or(promote).and_then(|key| {
+                let writer = key.writer(writes);
+                (active.is_some() || !writer).then_some((key, writer))
+            });
+            let learn = eligible && selection.is_none();
+            if watch || learn {
+                observation.record_watch_counts();
+            }
             let prior = staged.reused_bytes;
             let old_stamps = staged.stamps.len();
             let before = (watch && input_trace::large_watch::wanted(&range)).then(|| {
-                observation.record_async_watch_spans();
                 staged
                     .trace_rows
                     .large_watch
                     .get_or_insert_with(Default::default)
                     .begin(range.clone());
             });
-            let mut consumed = false;
-            if let Some((mode, key, writer)) = candidate {
-                consumed = self.capture_first_write(
+            if learn || before.is_some() {
+                observation.record_async_watch_spans();
+            }
+            if let Some((key, writer)) = selection {
+                self.capture_first_write(
                     space,
                     pool,
                     &range,
-                    mode,
                     key,
+                    active.is_some(),
                     writer,
                     &mut observation,
                     staged,
                     pending,
                 )?;
-            }
-            if !consumed {
+            } else {
                 self.capture_gap(
                     space,
                     pool,
-                    range,
+                    range.clone(),
                     false,
                     &mut observation,
                     staged,
                     Some(pending),
                 )?;
-                if let Some((_, key, writer)) = candidate {
-                    let protected = key.range();
-                    let mut clean = !writer;
-                    let mut header_changed = false;
-                    for (_, part, _) in &staged.stamps[old_stamps..] {
-                        clean &= part.end <= protected.start || protected.end <= part.start;
-                        header_changed |= part.start < protected.start;
-                    }
-                    self.first_write
-                        .observe(key, clean, clean && header_changed);
-                }
             }
-            let scans = if before.is_some() {
+            let scans = if learn || before.is_some() {
                 observation.take_async_watch_spans()
             } else {
                 Default::default()
             };
+            let counts = observation.take_watch_counts();
+            if learn && let Some(counts) = counts.as_ref() {
+                self.first_write.observe(
+                    pool.serial,
+                    &range,
+                    &staged.stamps,
+                    old_stamps,
+                    writes,
+                    &scans,
+                    counts.async_pages,
+                    counts.async_ns,
+                );
+            }
             if watch
-                && let Some(counts) = observation.take_watch_counts()
+                && let Some(counts) = counts
                 && (counts.async_spans != 0 || counts.sync_spans != 0)
             {
                 staged.trace_rows.watch(pool.serial, counts);
@@ -135,55 +146,80 @@ impl Coherence {
         space: &mut memory::AddressSpace,
         pool: &Arc<Pool>,
         input: &Range<u64>,
-        mode: first_write::Mode,
         key: first_write::Key,
+        reuse: bool,
         writer: bool,
         observation: &mut CpuWriteObservation,
         staged: &mut Staging,
         pending: &plan::IssueInputs,
-    ) -> Result<bool, BootFault> {
-        let reuse = self.first_write.nominated(key);
-        if !reuse && (writer || !self.first_write.try_promote(mode, key)) {
-            return Ok(false);
-        }
-        let tail = key.range();
-        // Do not mutate watch registration or consume a tail loan before the
-        // ordinary header has observed its original producers and faults.
+    ) -> Result<(), BootFault> {
+        let watched = key.range();
+        // Preserve first faults before the selected interior watch.
         self.capture_gap(
             space,
             pool,
-            input.start..tail.start,
+            input.start..watched.start,
             false,
             observation,
             staged,
             Some(pending),
         )?;
-        if reuse {
+        let handled = if reuse {
             if !writer
-                && let Some(stamp) = self
-                    .sources
-                    .exact_seed(pending.sources(), pool.serial, &tail)
-                && let Some(source) = space.reuse_cpu_source_first_write(&tail, stamp)
+                && let Some(stamp) =
+                    self.sources
+                        .exact_seed(pending.sources(), pool.serial, &watched)
+                && let Some(source) = space.reuse_cpu_source_first_write(&watched, stamp)
             {
-                let bytes = tail.end - tail.start;
+                let bytes = watched.end - watched.start;
                 staged.reused_bytes += bytes;
                 staged.first_write_bytes += bytes;
                 staged.first_write_pages += key.pages();
-                trace_reuse(staged, pool, source, tail, Some(stamp));
-                return Ok(true);
-            }
-            let reason = if writer {
-                "writer-overlap"
+                trace_reuse(staged, pool, source, watched.clone(), Some(stamp));
+                self.first_write.lent(key);
+                true
             } else {
-                "revoked-or-shadowed"
-            };
-            self.first_write.abandon(pool.serial, reason);
-        } else if staged.promote_seed(space, pool, tail.clone(), mode.limit())? {
-            self.first_write = first_write::Trial::Promoted(key);
-            return Ok(true);
+                self.first_write.abandon(
+                    space,
+                    key,
+                    if writer {
+                        "writer-overlap"
+                    } else {
+                        "revoked-or-shadowed"
+                    },
+                );
+                false
+            }
+        } else if let Some((lease, capture_ns)) =
+            staged.promote_seed(space, pool, watched.clone())?
+        {
+            self.first_write.admitted(key, lease, capture_ns);
+            true
+        } else {
+            self.first_write.declined(key);
+            false
+        };
+        if !handled {
+            self.capture_gap(
+                space,
+                pool,
+                watched.clone(),
+                false,
+                observation,
+                staged,
+                Some(pending),
+            )?;
         }
-        self.capture_gap(space, pool, tail, false, observation, staged, Some(pending))?;
-        Ok(true)
+        self.capture_gap(
+            space,
+            pool,
+            watched.end..input.end,
+            false,
+            observation,
+            staged,
+            Some(pending),
+        )?;
+        Ok(())
     }
 
     fn capture_gap(

@@ -19,8 +19,7 @@ impl Streams {
         queue: &Queue,
         event: &Event,
     ) -> io::Result<()> {
-        let synchronous = state.sync.contains(event.address);
-        if event.write_protect || (event.write && synchronous) {
+        if event.write_protect || (event.write && event.synchronous) {
             self.next.remove(&event.tid);
             return guard.finish_event(state, event);
         }

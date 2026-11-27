@@ -43,7 +43,7 @@ pub(super) struct Coherence {
     plans: plan::Plans,
     small_seeds: SmallSeeds,
     fault_releases: fault_release::Demand,
-    first_write: first_write::Trial,
+    first_write: first_write::Policy,
     capture_holes: Vec<(usize, Range<u64>)>,
 }
 
@@ -93,11 +93,20 @@ fn mem(detail: memory::Error) -> BootFault {
 }
 
 impl Coherence {
-    pub fn retire(&mut self, serial: u64) {
-        self.first_write.retire(serial);
+    pub fn retire(&mut self, serial: u64) -> Result<(), BootFault> {
+        if self.first_write.owns_pool(serial) {
+            active::with_space(|space| {
+                self.first_write.retire_pool(space, serial);
+                Ok(())
+            })
+            .map_err(mem)?;
+        } else {
+            self.first_write.forget_pool(serial);
+        }
         self.sources.retire(serial);
         self.plans.retire(serial);
         self.fault_releases.retire(serial);
+        Ok(())
     }
 
     pub(super) fn retire_image_plans(&mut self, surfaces: &std::collections::HashSet<u64>) {

@@ -324,6 +324,7 @@ impl Accepted {
                 async_spans,
                 async_pages,
                 async_dirty_pages,
+                async_ns,
                 sync_spans,
                 sync_pages,
                 sync_dirty_pages,
@@ -331,7 +332,7 @@ impl Accepted {
             platform::frame_trace::event(
                 WATCH,
                 format_args!(
-                    "batch={receipt} pool={pool} gpu_gated={} async_spans={async_spans} async_pages={async_pages} async_dirty_pages={async_dirty_pages} sync_spans={sync_spans} sync_pages={sync_pages} sync_dirty_pages={sync_dirty_pages}",
+                    "batch={receipt} pool={pool} gpu_gated={} async_spans={async_spans} async_pages={async_pages} async_dirty_pages={async_dirty_pages} async_ns={async_ns} sync_spans={sync_spans} sync_pages={sync_pages} sync_dirty_pages={sync_dirty_pages}",
                     u8::from(gpu_gated),
                 ),
             );

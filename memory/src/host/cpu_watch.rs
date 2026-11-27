@@ -11,7 +11,9 @@ pub(super) use epochs::PageEpochs;
 pub(crate) use generation::ReadGeneration;
 pub(in crate::host) use generation::{GenerationMapping, Retirements};
 pub(super) use source::CanonicalEpochs;
-pub use source::{CpuSourceBytes, CpuSourceChanges, CpuSourceStamp, CpuSourceStatus};
+pub use source::{
+    CpuSourceBytes, CpuSourceChanges, CpuSourceLease, CpuSourceStamp, CpuSourceStatus,
+};
 
 /// Page-level observation, not a lock or permission to defer CPU visibility.
 /// Native stores after the observation can still race a consumer.
@@ -39,6 +41,7 @@ pub struct CpuWatchCounts {
     pub async_spans: u64,
     pub async_pages: u64,
     pub async_dirty_pages: u64,
+    pub async_ns: u64,
     pub sync_spans: u64,
     pub sync_pages: u64,
     pub sync_dirty_pages: u64,
@@ -85,6 +88,7 @@ impl CpuWatchCounts {
         self.async_spans += other.async_spans;
         self.async_pages += other.async_pages;
         self.async_dirty_pages += other.async_dirty_pages;
+        self.async_ns += other.async_ns;
         self.sync_spans += other.sync_spans;
         self.sync_pages += other.sync_pages;
         self.sync_dirty_pages += other.sync_dirty_pages;

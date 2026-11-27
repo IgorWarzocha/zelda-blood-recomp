@@ -1,4 +1,4 @@
-//! Permanent scoped synchronous-WP promotion and sparse pre-write retention.
+//! Scoped synchronous-WP registration and sparse pre-write retention.
 use super::{
     CpuGuard, PAGE_SIZE,
     cpu_watch::{GenerationMapping, ReadGeneration},
@@ -10,7 +10,8 @@ mod dirty;
 mod generations;
 mod preservation;
 mod receipts;
-mod source_pilot;
+mod registration;
+mod source_reuse;
 mod spans;
 
 #[derive(Default)]
@@ -23,7 +24,8 @@ pub(super) struct Synchronous {
     source_readers: receipts::Readers,
     promoted_bytes: u64,
     copied_generation_bytes: u64,
-    source_pilot: Option<source_pilot::Activity>,
+    source_reuse: source_reuse::Watched,
+    prepared: dirty::DirtyRanges,
 }
 
 impl Synchronous {
@@ -43,57 +45,6 @@ impl Synchronous {
 
     pub(super) fn spans(&self, lo: u64, hi: u64) -> spans::Spans<'_> {
         spans::Spans::new(&self.ranges, lo, hi)
-    }
-
-    fn promote(
-        &mut self,
-        async_fd: i32,
-        sync_fd: i32,
-        ranges: &[(u64, u64)],
-    ) -> io::Result<Vec<(u64, u64)>> {
-        // Both capture and preparation already supplied a normalized page
-        // union. Only genuinely new asynchronous gaps need migration.
-        debug_assert!(ranges.windows(2).all(|pair| pair[0].1 < pair[1].0));
-        let mut promoted = Vec::new();
-        for &(lo, hi) in ranges {
-            if self.covers(lo, hi) {
-                continue;
-            }
-            // Promotion mutates this very interval owner. Keep its original
-            // partition until every selected registration transition finishes.
-            let spans: Vec<_> = self.spans(lo, hi).collect();
-            for (start, end, sync) in spans {
-                if !sync {
-                    if let Err(error) = native_watch::promote(async_fd, sync_fd, start, end - start)
-                    {
-                        if !promoted.is_empty() {
-                            eprintln!(
-                                "memory: partial native COW promotion cannot retain old CPU proofs: {error}"
-                            );
-                            std::process::abort();
-                        }
-                        return Err(error);
-                    }
-                    promoted.push((start, end));
-                    self.promoted_bytes += end - start;
-                    self.insert_promoted(start, end);
-                    self.writable.remove(start, end);
-                }
-            }
-        }
-        Ok(promoted)
-    }
-
-    fn insert_promoted(&mut self, mut start: u64, mut end: u64) {
-        // The promotion fills a gap in the sorted registration records.
-        // Merge only its touching neighbours, not the rest of the address space.
-        let first = self.ranges.partition_point(|&(_, hi)| hi < start);
-        let limit = self.ranges.partition_point(|&(lo, _)| lo <= end);
-        if first < limit {
-            start = start.min(self.ranges[first].0);
-            end = end.max(self.ranges[limit - 1].1);
-        }
-        self.ranges.splice(first..limit, [(start, end)]);
     }
 
     pub(super) fn before_write(&mut self, fd: i32, addr: u64, size: u64) -> io::Result<()> {
@@ -139,14 +90,9 @@ impl Synchronous {
 
     fn protect_writable(&mut self, fd: i32, start: u64, end: u64) -> io::Result<()> {
         for (lo, hi) in self.writable.intersections(start, end) {
-            let pilot = self
-                .source_pilot
-                .as_mut()
-                .and_then(|pilot| pilot.protection(lo, hi));
+            let source = self.source_reuse.for_protection(lo, hi);
             native_watch::write_protect(fd, lo, hi - lo, true)?;
-            if let Some((pilot, pages, started)) = pilot {
-                pilot.reprotected(pages, started);
-            }
+            self.source_reuse.reprotected(lo, hi, source);
             // A failed or partial ioctl leaves its entire interval pending.
             // Successful protection does not consume unharvested dirty epochs.
             self.writable.remove(lo, hi);
@@ -317,7 +263,14 @@ impl CpuGuard {
         }
         let mut state = self.state()?;
         let ranges = supported(&state.sync, &state.pages, ranges)?;
-        state.sync.promote(self.fd(false), self.fd(true), &ranges)
+        if !can_promote(&state, &ranges) {
+            return Err(io::Error::from(io::ErrorKind::WouldBlock));
+        }
+        let promoted = state.sync.promote(self.fd(false), self.fd(true), &ranges);
+        for (lo, hi) in ranges {
+            state.sync.prepared.insert(lo, hi);
+        }
+        Ok(promoted)
     }
 
     pub(super) fn capture_generation(
@@ -338,6 +291,9 @@ impl CpuGuard {
             }
         }
         merge(&mut all);
+        if !can_promote(&state, &all) {
+            return Err(io::Error::from(io::ErrorKind::WouldBlock));
+        }
         self.register_generation(&mut state.sync, mappings, &all)
     }
 
@@ -356,6 +312,9 @@ impl CpuGuard {
             return Ok(None);
         }
         if !state.sync.covers(start, end) {
+            if !can_promote(&state, &[(start, end)]) {
+                return Ok(None);
+            }
             let promote: u64 = state
                 .sync
                 .spans(start, end)
@@ -376,7 +335,7 @@ impl CpuGuard {
         mappings: Vec<GenerationMapping>,
         all: &[(u64, u64)],
     ) -> io::Result<(Arc<ReadGeneration>, Vec<(u64, u64)>)> {
-        let promoted = sync.promote(self.fd(false), self.fd(true), all)?;
+        let promoted = sync.promote(self.fd(false), self.fd(true), all);
         for &(lo, hi) in all {
             if let Err(error) = sync.protect_writable(self.fd(true), lo, hi) {
                 if !promoted.is_empty() {
@@ -412,6 +371,15 @@ impl CpuGuard {
         self.check_healthy()?;
         Ok(true)
     }
+}
+
+fn can_promote(state: &super::guard::State, ranges: &[(u64, u64)]) -> bool {
+    ranges.iter().all(|&(start, end)| {
+        state
+            .sync
+            .spans(start, end)
+            .all(|(lo, hi, sync)| sync || state.can_migrate(lo, hi))
+    })
 }
 
 fn supported(

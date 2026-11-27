@@ -45,7 +45,7 @@ impl Resources {
                     .pools
                     .remove(device, call, obj, &mut self.descriptors)?
                 {
-                    self.coherence.retire(p.serial);
+                    self.coherence.retire(p.serial)?;
                     self.images.retire_imports(p.serial)?;
                     if let Some(range) = p.physical_range() {
                         self.aliases.retire(range);

@@ -2,7 +2,7 @@
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use super::{MADV_DONTNEED, PAGE_SIZE, madvise};
 
@@ -38,12 +38,22 @@ pub(super) struct State {
     generation: u64,
     pub(super) pages: pages::GuardedPages,
     pub(super) sync: super::synchronous::Synchronous,
+    queued_faults: Weak<broker::EventQueue>,
     views: Vec<View>,
 }
 
 impl State {
     pub(super) fn overlaps(&self, start: u64, end: u64) -> bool {
         self.pages.overlaps(start, end)
+    }
+
+    pub(super) fn can_migrate(&self, start: u64, end: u64) -> bool {
+        !self.overlaps(start, end)
+            && self.queued_faults.upgrade().is_some_and(|queue| {
+                queue
+                    .unqueued_end(start, end)
+                    .is_ok_and(|limit| limit == end)
+            })
     }
 }
 

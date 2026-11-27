@@ -21,14 +21,14 @@ pub use addr::GuestAddr;
 pub use error::Error;
 pub use host::{
     CpuAsyncWatchSpan, CpuGuard, CpuGuardBroker, CpuGuardFault, CpuGuardOwner, CpuGuardProgress,
-    CpuGuardWake, CpuSourceBytes, CpuSourceChanges, CpuSourceStamp, CpuSourceStatus,
-    CpuWatchCounts, CpuWriteCheckpoint, CpuWriteObservation, CpuWriteStamp,
+    CpuGuardWake, CpuSourceBytes, CpuSourceChanges, CpuSourceLease, CpuSourceStamp,
+    CpuSourceStatus, CpuWatchCounts, CpuWriteCheckpoint, CpuWriteObservation, CpuWriteStamp,
 };
 pub use host::{CpuReadIdentity, CpuReadLoan};
 pub use space::{AddressSpace, CpuMemoryCopy, CpuReadGeneration, PinnedHostRange};
 
-/// Combined lifetime ceiling for optional synchronous native watch promotion.
-/// A retired GPU consumer does not return credit while the registration lives.
+/// Combined ceiling for optional synchronous native watch registration.
+/// Retirement returns credit only for pages actually restored to async watch.
 pub const CPU_SYNC_WATCH_BUDGET_BYTES: u64 = 2 << 30;
 
 /// Every guest-visible region lies below this (`RT_ADDRESS_LIMIT`, 2^39).

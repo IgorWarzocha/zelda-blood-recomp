@@ -101,44 +101,36 @@ impl<'a> Staging<'a> {
         space: &mut memory::AddressSpace,
         pool: &Arc<Pool>,
         range: Range<u64>,
-        maximum_bytes: u64,
-    ) -> Result<bool, BootFault> {
+    ) -> Result<Option<(memory::CpuSourceLease, u64)>, BootFault> {
         let size = length(range.end - range.start)?;
         let at = GuestAddr::new(range.start);
-        if maximum_bytes > 8 << 20
-            && platform::memory::memory_headroom()
-                .is_none_or(|sample| sample.available_bytes < (4 << 30) + size as u64)
+        if platform::memory::memory_headroom()
+            .is_none_or(|sample| sample.available_bytes < (4 << 30) + size as u64)
         {
-            eprintln!(
-                "nvn: raw seed first-write trial pool={} bytes={size} result=host-headroom",
-                pool.serial
-            );
             platform::frame_trace::event(
-                "nvn_raw_seed_trial",
+                "nvn_source_watch",
                 format_args!("pool={} bytes={size} result=host-headroom", pool.serial),
             );
-            return Ok(false);
+            return Ok(None);
         }
-        let mut promoted = false;
+        let mut lease = None;
         let mut proof = None;
         let mut diagnostic = None;
         let started = std::time::Instant::now();
         let _attempt = platform::frame_trace::Span::begin(
-            "nvn_raw_seed_promotion",
+            "nvn_source_promotion",
             format_args!("pool={} bytes={size}", pool.serial),
         );
-        // Reserve the real upload before an irreversible WP migration. An
+        // Reserve the real upload before migrating native WP. An
         // optional reservation decline cannot turn a seed hit into a fault.
         let upload = self.device.capture_upload(
             size,
             |error| Some(fault(error)),
             |out| {
-                let Some((source, stamp)) =
-                    space.promote_cpu_source_pilot(range.clone(), maximum_bytes)
-                else {
+                let Some((source, stamp)) = space.promote_cpu_source(range.clone()) else {
                     return Err(None);
                 };
-                promoted = true;
+                lease = stamp.watch_lease();
                 let bytes = source.capture(at, out).map_err(|error| Some(mem(error)))?;
                 self.trace_rows.lineage.payload(
                     pool.serial,
@@ -159,18 +151,17 @@ impl<'a> Staging<'a> {
         );
         let src = match upload {
             Ok(src) => src,
-            Err(Some(error)) if promoted => return Err(error),
+            Err(Some(error)) if lease.is_some() => {
+                let _ = space.retire_cpu_source(&range, lease.as_ref().unwrap());
+                return Err(error);
+            }
             Err(error) => {
                 let reason = if error.is_some() { "upload" } else { "memory" };
-                eprintln!(
-                    "nvn: raw seed first-write trial pool={} bytes={size} result={reason}-declined",
-                    pool.serial
-                );
                 platform::frame_trace::event(
-                    "nvn_raw_seed_trial",
+                    "nvn_source_watch",
                     format_args!("pool={} bytes={size} result={reason}-declined", pool.serial),
                 );
-                return Ok(false);
+                return Ok(None);
             }
         };
         let stamp = proof.expect("native promotion completed the original seed capture");
@@ -181,23 +172,26 @@ impl<'a> Staging<'a> {
             });
         }
         let upload_allocation_bytes = src.allocation_witness().bytes();
+        let capture_ns = started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         self.retain_upload(pool, range.clone(), src, Some(&stamp));
         self.stamps.push((pool.serial, range, Some(stamp)));
         eprintln!(
-            "nvn: raw seed first-write trial pool={} captured_bytes={size} promotion_capture_us={} cpu={:#x} max_watch_bytes={maximum_bytes} upload_allocation_bytes={upload_allocation_bytes}",
+            "nvn: adaptive source pool={} captured_bytes={size} capture_ns={capture_ns} cpu={:#x} upload_allocation_bytes={upload_allocation_bytes}",
             pool.serial,
-            started.elapsed().as_micros(),
             at.get(),
         );
         platform::frame_trace::event(
-            "nvn_raw_seed_trial",
+            "nvn_source_watch",
             format_args!(
-                "pool={} cpu={:#x} bytes={size} max_watch_bytes={maximum_bytes} upload_allocation_bytes={upload_allocation_bytes} result=captured",
+                "pool={} cpu={:#x} bytes={size} capture_ns={capture_ns} upload_allocation_bytes={upload_allocation_bytes} result=captured",
                 pool.serial,
                 at.get()
             ),
         );
-        Ok(true)
+        Ok(Some((
+            lease.expect("captured source owns its original watch"),
+            capture_ns,
+        )))
     }
 
     pub(super) fn capture(
