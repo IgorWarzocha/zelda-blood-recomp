@@ -28,11 +28,27 @@ pub(in crate::graphics) struct PagePublication {
     blocked_read: Vec<fault_release::BlockedRead>,
 }
 
-pub(in crate::graphics) struct StagedRaw(PagePublication);
+pub(in crate::graphics) struct ReadyRaw {
+    work: PagePublication,
+    direct: bool,
+}
 
-impl StagedRaw {
-    pub(in crate::graphics) fn batch(&self) -> u64 {
-        self.0.readback.as_ref().unwrap().receipt().value()
+impl ReadyRaw {
+    pub(in crate::graphics) fn batch(&self) -> Option<u64> {
+        self.work
+            .readback
+            .as_ref()
+            .map(|read| read.receipt().value())
+            .or_else(|| {
+                self.work
+                    .direct_observations()
+                    .map(|receipt| receipt.value())
+                    .max()
+            })
+    }
+
+    pub(in crate::graphics) fn direct(&self) -> bool {
+        self.direct
     }
 }
 
@@ -78,11 +94,17 @@ impl PagePublication {
             && matches!(self.pages.as_slice(), [page] if !page.direct.is_empty())
     }
 
-    pub(in crate::graphics) fn into_staged_raw(self) -> Result<StagedRaw, Self> {
+    pub(in crate::graphics) fn into_ready_raw(self) -> Result<ReadyRaw, Self> {
         // All image sources contribute a codec, including ones that need
         // no conversion. A raw readback has no borrowed mapped patches.
-        if self.readback.is_some() && self.codecs.is_empty() {
-            Ok(StagedRaw(self))
+        let direct = self.readback.is_none()
+            && !self.pages.is_empty()
+            && self
+                .pages
+                .iter()
+                .all(|page| !page.direct.is_empty() && page.patches.is_empty());
+        if self.codecs.is_empty() && (self.readback.is_some() || direct) {
+            Ok(ReadyRaw { work: self, direct })
         } else {
             Err(self)
         }
