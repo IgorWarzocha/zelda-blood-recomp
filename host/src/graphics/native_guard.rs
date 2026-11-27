@@ -271,15 +271,7 @@ fn admit_native_page(
 fn trace_fault_site(page: CpuGuardFault) {
     if platform::frame_trace::event_enabled("nvn_fault_site") {
         let address = page.address;
-        let site = std::fs::read_to_string(format!("/proc/self/task/{}/syscall", page.tid))
-            .ok()
-            .and_then(|s| {
-                u64::from_str_radix(s.split_whitespace().last()?.strip_prefix("0x")?, 16).ok()
-            })
-            .and_then(|pc| {
-                let module = platform::host::module_of(platform::Address::from_raw(pc)).ok()??;
-                Some((module.name, pc.checked_sub(module.base.raw())?))
-            });
+        let site = blocked_fault_site(page.tid);
         platform::frame_trace::event(
             "nvn_fault_site",
             format_args!(
@@ -288,4 +280,18 @@ fn trace_fault_site(page: CpuGuardFault) {
             ),
         );
     }
+}
+
+/// A blocked user-mode fault has a saved instruction pointer but no syscall
+/// number. Running tasks, actual syscalls and unknown images are not evidence.
+pub(super) fn blocked_fault_site(tid: u32) -> Option<(String, u64)> {
+    let status = std::fs::read_to_string(format!("/proc/self/task/{tid}/syscall")).ok()?;
+    let mut fields = status.split_whitespace();
+    if fields.next()? != "-1" {
+        return None;
+    }
+    fields.next()?; // saved stack pointer
+    let pc = u64::from_str_radix(fields.next()?.strip_prefix("0x")?, 16).ok()?;
+    let module = platform::host::module_of(platform::Address::from_raw(pc)).ok()??;
+    Some((module.name, pc.checked_sub(module.base.raw())?))
 }

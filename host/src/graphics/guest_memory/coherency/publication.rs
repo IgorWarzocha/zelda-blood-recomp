@@ -6,6 +6,7 @@ use std::collections::HashMap;
 mod admit;
 mod bulk;
 mod direct;
+mod fragment_trace;
 mod native_raw;
 pub(in crate::graphics) use native_raw::{NativeRawPage, NativeRawPublication};
 mod readiness;
