@@ -1,14 +1,14 @@
-//! Official SDK 2.4 Vulkan upscaling through the pinned native Linux bridge.
-//! Native SDK adapter; scene camera values originate from the ordered GPU capture.
+//! Official SDK 2.4 Vulkan upscaling through the maintained Linux bridge.
+mod abi;
+mod session;
+
+use self::abi::*;
 use ash::vk::{self, Handle};
-use libloading::Library;
 use std::{
-    ffi::{CStr, CString, c_char, c_void},
-    os::unix::ffi::OsStrExt,
-    path::{Path, PathBuf},
-    ptr::NonNull,
+    path::Path,
+    ptr::{null, null_mut},
     sync::{
-        Arc, OnceLock,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -17,34 +17,6 @@ use crate::Error;
 
 pub mod features;
 
-type Create = unsafe extern "C" fn(
-    *const c_char,
-    u64,
-    u64,
-    vk::PFN_vkGetDeviceProcAddr,
-    u32,
-    u32,
-    u32,
-    u32,
-    *mut *mut c_void,
-) -> u32;
-type Record = unsafe extern "C" fn(*mut c_void, *const SdkFrame) -> u32;
-type Destroy = unsafe extern "C" fn(*mut c_void) -> u32;
-type LastError = unsafe extern "C" fn() -> *const c_char;
-
-struct Loaded {
-    // The bridge has process-global DLLs, thunks and callback storage.
-    // Never unload its code while its Windows runtime may retain pointers.
-    _library: Library,
-    path: PathBuf,
-    dlls: PathBuf,
-    create: Create,
-    record: Record,
-    destroy: Destroy,
-    error: LastError,
-}
-
-static LIBRARY: OnceLock<Loaded> = OnceLock::new();
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 struct Lease {
@@ -72,73 +44,13 @@ fn sdk_error(message: impl std::fmt::Display) -> Error {
     Error::Sdk(message.to_string())
 }
 
-impl Loaded {
-    fn open(path: &Path, dlls: &Path) -> Result<&'static Self, Error> {
-        let path = path.canonicalize().map_err(sdk_error)?;
-        let dlls = dlls.canonicalize().map_err(sdk_error)?;
-        if let Some(loaded) = LIBRARY.get() {
-            if path != loaded.path || dlls != loaded.dlls {
-                return Err(sdk_error(
-                    "bridge and DLL directory are fixed for this process",
-                ));
-            }
-            return Ok(loaded);
-        }
-        for name in [
-            "amd_fidelityfx_loader_vk.dll",
-            "amd_fidelityfx_upscaler_vk.dll",
-        ] {
-            if !dlls.join(name).is_file() {
-                return Err(sdk_error(format!("missing {}", dlls.join(name).display())));
-            }
-        }
-        // SAFETY: caller is responsible for trusting the native library.
-        let library = unsafe { Library::new(&path) }.map_err(sdk_error)?;
-        let loaded = unsafe {
-            Self {
-                create: *library
-                    .get(b"zelda_fsr_sdk_create_v1\0")
-                    .map_err(sdk_error)?,
-                record: *library.get(b"zelda_fsr_sdk_record\0").map_err(sdk_error)?,
-                destroy: *library.get(b"zelda_fsr_sdk_destroy\0").map_err(sdk_error)?,
-                error: *library.get(b"zelda_fsr_sdk_error\0").map_err(sdk_error)?,
-                _library: library,
-                path,
-                dlls,
-            }
-        };
-        // The exclusive context lease serializes initialization.
-        LIBRARY
-            .set(loaded)
-            .map_err(|_| sdk_error("bridge already loaded"))?;
-        LIBRARY
-            .get()
-            .ok_or_else(|| sdk_error("bridge initialization failed"))
-    }
-
-    fn failure(&self, code: u32) -> Error {
-        let detail = unsafe {
-            let ptr = (self.error)();
-            if ptr.is_null() {
-                String::new()
-            } else {
-                CStr::from_ptr(ptr).to_string_lossy().into_owned()
-            }
-        };
-        sdk_error(format!("{detail} (code {code})"))
-    }
-}
-
 /// Metadata from the actual image allocation. SDK registers whole 2D images,
 /// not an arbitrary image view or a guessed format.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct SdkImage {
-    image: u64,
-    format: u32,
-    width: u32,
-    height: u32,
-    usage: u32,
+    image: vk::Image,
+    description: FfxApiResourceDescription,
+    usage: vk::ImageUsageFlags,
 }
 
 impl SdkImage {
@@ -161,34 +73,68 @@ impl SdkImage {
                 "SDK requires an unambiguous whole single-sample 2D image",
             ));
         }
+        // The SDK's inline Vulkan resource helper is not an exported symbol.
+        // Admit only the formats allocated by the scene and captured replay.
+        let (format, mut usage) = match info.format {
+            vk::Format::R16G16B16A16_SFLOAT => (FFX_API_SURFACE_FORMAT_R16G16B16A16_FLOAT, 0),
+            vk::Format::R16G16_SFLOAT => (FFX_API_SURFACE_FORMAT_R16G16_FLOAT, 0),
+            vk::Format::B10G11R11_UFLOAT_PACK32 => (FFX_API_SURFACE_FORMAT_R11G11B10_FLOAT, 0),
+            vk::Format::D32_SFLOAT => (
+                FFX_API_SURFACE_FORMAT_R32_FLOAT,
+                FFX_API_RESOURCE_USAGE_DEPTHTARGET,
+            ),
+            _ => return Err(sdk_error("unsupported scene image format")),
+        };
+        if info.usage.contains(vk::ImageUsageFlags::STORAGE) {
+            usage |= FFX_API_RESOURCE_USAGE_UAV;
+        }
         Ok(Self {
-            image: image.as_raw(),
-            format: info.format.as_raw() as u32,
-            width: info.extent.width,
-            height: info.extent.height,
-            usage: info.usage.as_raw(),
+            image,
+            description: FfxApiResourceDescription {
+                type_: FFX_API_RESOURCE_TYPE_TEXTURE2D,
+                format,
+                __bindgen_anon_1: FfxApiResourceDescription__bindgen_ty_1 {
+                    width: info.extent.width,
+                },
+                __bindgen_anon_2: FfxApiResourceDescription__bindgen_ty_2 {
+                    height: info.extent.height,
+                },
+                __bindgen_anon_3: FfxApiResourceDescription__bindgen_ty_3 { depth: 1 },
+                mipCount: 1,
+                flags: FFX_API_RESOURCE_FLAGS_NONE,
+                usage,
+            },
+            usage: info.usage,
         })
     }
 
     pub fn image(self) -> vk::Image {
-        vk::Image::from_raw(self.image)
+        self.image
     }
 
     pub fn size(self) -> [u32; 2] {
-        [self.width, self.height]
+        let d = self.description;
+        // Only the texture-width and texture-height members are assigned above.
+        unsafe { [d.__bindgen_anon_1.width, d.__bindgen_anon_2.height] }
+    }
+
+    fn resource(self, state: u32) -> FfxApiResource {
+        FfxApiResource {
+            resource: self.image.as_raw() as usize as *mut _,
+            description: self.description,
+            state,
+        }
     }
 }
 
 /// Exact packet produced by scene-camera.comp. No stale or invented camera values.
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct SdkCamera {
-    pub jitter: [f32; 2],
-    pub reset: u32,
-    pub fov_y: f32,
-    pub near_plane: f32,
-    pub far_plane: f32,
-    pub valid: u32,
+    jitter: [f32; 2],
+    reset: bool,
+    fov_y: f32,
+    near_plane: f32,
+    far_plane: f32,
 }
 
 impl SdkCamera {
@@ -200,31 +146,44 @@ impl SdkCamera {
         }
         let word = |i: usize| u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
         let f = |i| f32::from_bits(word(i));
-        let packet = Self {
-            jitter: [f(0), f(1)],
-            reset: word(2),
-            fov_y: f(3),
-            near_plane: f(4),
-            far_plane: f(5),
-            valid: word(6),
-        };
-        if packet.valid != 1
-            || packet.reset > 1
-            || !packet.jitter.into_iter().all(f32::is_finite)
-            || !(0.0 < packet.fov_y && packet.fov_y < std::f32::consts::PI)
-            || !(packet.near_plane.is_finite()
-                && packet.far_plane.is_finite()
-                && 0.0 < packet.near_plane
-                && packet.near_plane < packet.far_plane)
-        {
+        if word(6) != 1 || word(2) > 1 {
             return Err(sdk_error("GPU camera rejected"));
         }
-        Ok(packet)
+        Self::new([f(0), f(1)], word(2) != 0, f(3), f(4), f(5))
+    }
+
+    pub fn new(
+        jitter: [f32; 2],
+        reset: bool,
+        fov_y: f32,
+        near_plane: f32,
+        far_plane: f32,
+    ) -> Result<Self, Error> {
+        if !(jitter.into_iter().all(f32::is_finite)
+            && 0.0 < fov_y
+            && fov_y < std::f32::consts::PI
+            && near_plane.is_finite()
+            && far_plane.is_finite()
+            && 0.0 < near_plane
+            && near_plane < far_plane)
+        {
+            return Err(sdk_error("invalid SDK camera"));
+        }
+        Ok(Self {
+            jitter,
+            reset,
+            fov_y,
+            near_plane,
+            far_plane,
+        })
+    }
+
+    pub fn reset(self) -> bool {
+        self.reset
     }
 }
 
-/// The adapter consumes one exact camera packet as its dispatch input.
-#[repr(C)]
+/// Scene inputs with the exact camera packet published by the origin draw.
 pub struct SdkFrame {
     pub command: vk::CommandBuffer,
     pub color: SdkImage,
@@ -240,17 +199,11 @@ pub struct SdkFrame {
     pub sharpen: u32,
 }
 
-const _: () = assert!(std::mem::size_of::<SdkImage>() == 24);
-const _: () = assert!(std::mem::size_of::<SdkCamera>() == SdkCamera::BYTES);
-const _: () = assert!(std::mem::size_of::<SdkFrame>() == 160);
-const _: () = assert!(std::mem::offset_of!(SdkFrame, camera) == 104);
-const _: () = assert!(std::mem::offset_of!(SdkFrame, sharpen) == 156);
-
 /// Borrow the renderer's existing native device. SDK owns its network,
 /// pipelines, histories and per-effect allocations.
 pub struct SdkUpscaler {
-    context: NonNull<c_void>,
-    loaded: &'static Loaded,
+    context: ffxContext,
+    bridge: &'static Bridge,
     render: [u32; 2],
     output: [u32; 2],
     poisoned: bool,
@@ -273,8 +226,7 @@ impl SdkUpscaler {
     /// and features were actually enabled. Retire all SDK GPU work before
     /// destruction. No concurrent SDK contexts/callback sets are supported.
     pub unsafe fn from_device(
-        library: &Path,
-        dlls: &Path,
+        directory: &Path,
         instance: &ash::Instance,
         physical: vk::PhysicalDevice,
         device: vk::Device,
@@ -282,36 +234,36 @@ impl SdkUpscaler {
         output: [u32; 2],
         owner: Arc<dyn Send + Sync>,
     ) -> Result<Self, Error> {
-        let lease = Lease::acquire()?;
-        let loaded = Loaded::open(library, dlls)?;
-        let directory = CString::new(loaded.dlls.as_os_str().as_bytes()).map_err(sdk_error)?;
-        let mut context = std::ptr::null_mut();
-        let result = unsafe {
-            (loaded.create)(
-                directory.as_ptr(),
-                device.as_raw(),
-                physical.as_raw(),
-                instance.fp_v1_0().get_device_proc_addr,
-                render[0],
-                render[1],
-                output[0],
-                output[1],
-                &mut context,
-            )
-        };
-        if result != 0 {
-            return Err(loaded.failure(result));
+        if device.is_null()
+            || physical.is_null()
+            || render.contains(&0)
+            || render[0] > output[0]
+            || render[1] > output[1]
+        {
+            return Err(sdk_error("invalid SDK device or extent"));
         }
-        let context = NonNull::new(context).ok_or_else(|| sdk_error("null SDK context"))?;
-        Ok(Self {
-            context,
-            loaded,
+        let lease = Lease::acquire()?;
+        let bridge = session::load(directory)?;
+        let device_context = VkDeviceContext {
+            vkDevice: device,
+            vkPhysicalDevice: physical,
+            vkDeviceProcAddr: Some(instance.fp_v1_0().get_device_proc_addr),
+        };
+        let mut result = Self {
+            context: null_mut(),
+            bridge,
             render,
             output,
             poisoned: false,
             lease,
             owner: Some(owner),
-        })
+        };
+        session::create(bridge, device_context, render, output, &mut result.context)?;
+        if result.context.is_null() {
+            return Err(sdk_error("null SDK context"));
+        }
+        session::qualify(bridge, &mut result.context)?;
+        Ok(result)
     }
 
     /// # Safety
@@ -327,29 +279,77 @@ impl SdkUpscaler {
                 "failed SDK dispatch; retire and recreate context",
             ));
         }
-        if frame.color.size() != self.render || frame.output.size() != self.output {
-            return Err(sdk_error(
-                "SDK render/output extent changed; retire and recreate context",
-            ));
+        let inputs = [frame.color, frame.depth, frame.motion];
+        if frame.command.is_null()
+            || !inputs.iter().all(|image| {
+                image.size() == self.render
+                    && image.usage.contains(vk::ImageUsageFlags::SAMPLED)
+                    && image.image != frame.output.image
+            })
+            || frame.depth.description.usage & FFX_API_RESOURCE_USAGE_DEPTHTARGET == 0
+            || frame.output.size() != self.output
+            || !frame.output.usage.contains(vk::ImageUsageFlags::STORAGE)
+        {
+            return Err(sdk_error("SDK scene images do not match the context"));
         }
-        let result = unsafe { (self.loaded.record)(self.context.as_ptr(), frame) };
-        if result != 0 {
+        if !frame.motion_scale.into_iter().all(f32::is_finite)
+            || ![frame.meters_per_unit, frame.delta_ms, frame.pre_exposure]
+                .into_iter()
+                .all(|v| v.is_finite() && v > 0.0)
+            || !(0.0..=1.0).contains(&frame.sharpness)
+        {
+            return Err(sdk_error("invalid SDK dispatch constants"));
+        }
+        let read = FFX_API_RESOURCE_STATE_COMPUTE_READ;
+        let [x, y] = frame.camera.jitter;
+        let [mx, my] = frame.motion_scale;
+        let mut dispatch = ffxDispatchDescUpscale {
+            header: session::header(DISPATCH),
+            commandList: frame.command.as_raw() as usize as *mut _,
+            color: frame.color.resource(read),
+            depth: frame.depth.resource(read),
+            motionVectors: frame.motion.resource(read),
+            output: frame
+                .output
+                .resource(FFX_API_RESOURCE_STATE_UNORDERED_ACCESS),
+            jitterOffset: FfxApiFloatCoords2D { x, y },
+            motionVectorScale: FfxApiFloatCoords2D { x: mx, y: my },
+            renderSize: session::dimensions(self.render),
+            upscaleSize: session::dimensions(self.output),
+            enableSharpening: frame.sharpen != 0,
+            sharpness: frame.sharpness,
+            frameTimeDelta: frame.delta_ms,
+            preExposure: frame.pre_exposure,
+            reset: frame.camera.reset,
+            cameraNear: frame.camera.near_plane,
+            cameraFar: frame.camera.far_plane,
+            cameraFovAngleVertical: frame.camera.fov_y,
+            viewSpaceToMetersFactor: frame.meters_per_unit,
+            ..Default::default()
+        };
+        let mut context = self.context;
+        let result = session::status("dispatch", unsafe {
+            (self.bridge.ffxDispatch)(&mut context, (&raw mut dispatch).cast())
+        });
+        if result.is_err() {
             self.poisoned = true;
-            return Err(self.loaded.failure(result));
         }
-        Ok(())
+        result
     }
 }
 
 impl Drop for SdkUpscaler {
     fn drop(&mut self) {
-        let result = unsafe { (self.loaded.destroy)(self.context.as_ptr()) };
-        if result != 0 {
+        if self.context.is_null() {
+            return;
+        }
+        let code = unsafe { (self.bridge.ffxDestroyContext)(&mut self.context, null()) };
+        if let Err(error) = session::status("destroy context", code) {
             // The bridge's state may still contain this context. Do not admit
             // a second context or tear down its device.
             self.lease.reusable = false;
             std::mem::forget(self.owner.take());
-            eprintln!("{}", self.loaded.failure(result));
+            eprintln!("{error}");
         }
     }
 }

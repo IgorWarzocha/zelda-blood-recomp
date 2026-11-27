@@ -112,9 +112,6 @@ impl SceneGpu {
         if let Some(reason) = missing(&gpu.enabled) {
             return Err(failure(reason));
         }
-        let adapter = std::env::var_os("ZELDA_FSR_SDK_ADAPTER")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| settings.assets.join("libzelda_fsr_sdk.so"));
         // The public SDK defaults to one metre per scene unit. Zelda's actual
         // unit scale should be checked against Radeon captures.
         let metres_per_unit: f32 = match std::env::var("ZELDA_FSR_METRES_PER_UNIT") {
@@ -127,7 +124,6 @@ impl SceneGpu {
         }
         let fsr = unsafe {
             SdkUpscaler::from_device(
-                &adapter,
                 &settings.assets,
                 gpu.instance,
                 gpu.physical,
@@ -362,7 +358,7 @@ impl SceneGpu {
                 buffer,
                 offset: self.camera.constants,
             },
-            camera.reset != 0,
+            camera.reset(),
         )?;
         stamp(1);
         let inputs = [
@@ -370,7 +366,7 @@ impl SceneGpu {
             self.motion.depth(slot),
             self.motion.motion(),
         ];
-        let sdk = [inputs[0].sdk()?, inputs[1].sdk()?, inputs[2].sdk()?];
+        let sdk = inputs.map(|image| image.sdk());
         // The SDK registers COMPUTE_READ inputs in SHADER_READ_ONLY_OPTIMAL.
         // Return them to GENERAL after dispatch; the motion and capture owners
         // continue to use GENERAL. The SDK returns output in GENERAL.

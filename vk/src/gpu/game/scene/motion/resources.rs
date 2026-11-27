@@ -11,8 +11,7 @@ pub(in crate::gpu::game::scene) struct Image {
     pub width: u32,
     pub height: u32,
     pub aspect: vk::ImageAspectFlags,
-    format: vk::Format,
-    usage: vk::ImageUsageFlags,
+    sdk: fsr::sdk::SdkImage,
 }
 
 impl Image {
@@ -25,17 +24,6 @@ impl Image {
         usage: vk::ImageUsageFlags,
         aspect: vk::ImageAspectFlags,
     ) -> Result<Self, Error> {
-        let mut result = Self {
-            device: device.clone(),
-            image: vk::Image::null(),
-            view: vk::ImageView::null(),
-            allocation: None,
-            width,
-            height,
-            aspect,
-            format,
-            usage: usage | vk::ImageUsageFlags::SAMPLED,
-        };
         let info = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
             .format(format)
@@ -50,40 +38,32 @@ impl Image {
             .tiling(vk::ImageTiling::OPTIMAL)
             .usage(usage | vk::ImageUsageFlags::SAMPLED)
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
-        unsafe {
-            result.image = device
-                .create_image(&info, None)
-                .map_err(|_| Error::Memory)?;
-            result.allocation = Some(
-                allocator
-                    .bind_local_image(result.image)
-                    .map_err(allocation_error)?,
-            );
-            result.view = source_view(device, result.image, format, aspect)?;
-        }
+        let image = unsafe { device.create_image(&info, None) }.map_err(|_| Error::Memory)?;
+        let sdk = unsafe { fsr::sdk::SdkImage::new(image, &info) }.map_err(|error| {
+            unsafe { device.destroy_image(image, None) };
+            super::super::failure(error)
+        })?;
+        let mut result = Self {
+            device: device.clone(),
+            image,
+            view: vk::ImageView::null(),
+            allocation: None,
+            width,
+            height,
+            aspect,
+            sdk,
+        };
+        result.allocation = Some(
+            allocator
+                .bind_local_image(image)
+                .map_err(allocation_error)?,
+        );
+        result.view = source_view(device, image, format, aspect)?;
         Ok(result)
     }
 
-    pub fn sdk(&self) -> Result<fsr::sdk::SdkImage, Error> {
-        unsafe {
-            fsr::sdk::SdkImage::new(
-                self.image,
-                &vk::ImageCreateInfo::default()
-                    .image_type(vk::ImageType::TYPE_2D)
-                    .format(self.format)
-                    .extent(vk::Extent3D {
-                        width: self.width,
-                        height: self.height,
-                        depth: 1,
-                    })
-                    .mip_levels(1)
-                    .array_layers(1)
-                    .samples(vk::SampleCountFlags::TYPE_1)
-                    .tiling(vk::ImageTiling::OPTIMAL)
-                    .usage(self.usage),
-            )
-        }
-        .map_err(super::super::failure)
+    pub fn sdk(&self) -> fsr::sdk::SdkImage {
+        self.sdk
     }
 
     pub fn range(&self) -> vk::ImageSubresourceRange {

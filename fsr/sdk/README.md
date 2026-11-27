@@ -2,19 +2,21 @@
 
 Zelda uses the signed AMD Vulkan provider on the existing renderer device through the pinned `ffx-vk-linux` bridge. The SDK owns the model, pipelines and history. There is no FSR 3 or captured INT8 provider fallback. The existing preset names remain compatible.
 
-## Build and stage the provider
+## Stage the provider
 
 Install CMake, a C++20 compiler, Vulkan development headers, SPIR-V Tools and headers, Python 3, OpenSSL and libdrm development headers.
 
 ```sh
 git clone https://github.com/DuIslingr/ffx-vk-linux.git /tmp/ffx-vk-linux
 git -C /tmp/ffx-vk-linux checkout e1d5a415ed78dd5db7c6d00258d06acccb424307
-cmake -S fsr/sdk -B /tmp/zelda-fsr-sdk-build \
-  -DFFXVK_SOURCE_DIR=/tmp/ffx-vk-linux -DCMAKE_BUILD_TYPE=Release
-cmake --build /tmp/zelda-fsr-sdk-build --target zelda_fsr_sdk -j
+cmake -S /tmp/ffx-vk-linux -B /tmp/ffx-vk-linux-build \
+  -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build /tmp/ffx-vk-linux-build --target ffx_vk_linux -j
 ```
 
-Download AMD's [SDK 2.4.0 ZIP](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/archive/refs/tags/v2.4.0.zip). Copy `amd_fidelityfx_loader_vk.dll` and `amd_fidelityfx_upscaler_vk.dll` from `Kits/FidelityFX/signedbin` to `fsr-sdk` under the game root. Copy `libzelda_fsr_sdk.so` and `libffx_vk_linux.so` from the CMake build's `lib` directory to the same trusted location. With the runner's default game root, that directory is `../zelda_pc/build/fsr-sdk`. You can override the adapter path via `ZELDA_FSR_SDK_ADAPTER`. Keep its bridge library beside it and the DLLs in the game root's `fsr-sdk`.
+Download AMD's [SDK 2.4.0 ZIP](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/archive/refs/tags/v2.4.0.zip). Place `amd_fidelityfx_loader_vk.dll`, `amd_fidelityfx_upscaler_vk.dll` and the bridge build's `libffx_vk_linux.so` together in the trusted FSR assets directory. The default runner path is `../zelda_pc/build/fsr-sdk`. Zelda calls the bridge's exported SDK API directly.
+
+The checked-in Rust FFI is generated from the pinned bridge headers. To regenerate it, run `bash fsr/sdk/generate-bindings.sh /tmp/ffx-vk-linux > fsr/src/sdk/abi.rs` with bindgen 0.73.2. Normal Rust builds do not need the generator or the SDK headers.
 
 ## Radeon qualification
 
@@ -31,7 +33,6 @@ To capture two consecutive completed Quality epochs, point `ZELDA_NVN_FSR_CAPTUR
 ```sh
 cargo build --locked -p fsr --release --bin sdk-replay
 radv_cooperative_matrix2_nv=true target/release/sdk-replay \
-  /tmp/zelda-fsr-sdk-build/lib/libzelda_fsr_sdk.so \
   /path/to/fsr-sdk \
   FRAME_MS SHARPNESS METRES_PER_UNIT \
   /path/to/new-private-output-dir \

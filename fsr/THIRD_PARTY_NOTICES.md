@@ -19,4 +19,4 @@ repository's root `LICENSE`.
 
 ## Current external dependencies
 
-The renderer now uses AMD's official FidelityFX SDK 2.4 Vulkan provider and the external [ffx-vk-linux](https://github.com/DuIslingr/ffx-vk-linux) bridge pinned to revision `e1d5a415ed78dd5db7c6d00258d06acccb424307`. See their upstream licences and terms. The local build patches the bridge's callback calling convention without modifying the upstream checkout. No AMD DLL, captured shader bundle or model weights are distributed by this source repository. Obtain the signed DLLs from AMD's official release separately.
+The renderer uses AMD's official FidelityFX SDK 2.4 Vulkan provider through the unmodified [ffx-vk-linux](https://github.com/DuIslingr/ffx-vk-linux) bridge at `e1d5a415ed78dd5db7c6d00258d06acccb424307`. The generated Rust FFI uses the bridge's bundled SDK headers. See the upstream licences and terms. No AMD DLL, captured shader bundle or model weights are distributed here. Obtain the signed DLLs from AMD's official release separately.

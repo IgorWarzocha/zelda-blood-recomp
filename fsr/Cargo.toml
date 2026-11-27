@@ -5,9 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 license = "GPL-3.0-or-later"
-description = "Native AMD FidelityFX SDK 2.4 Vulkan adapter"
+description = "AMD FidelityFX SDK 2.4 Vulkan integration"
 
 [dependencies]
 ash = "0.38"
-
 libloading = "0.8"

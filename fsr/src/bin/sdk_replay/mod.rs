@@ -8,14 +8,14 @@ use std::{fs, path::PathBuf};
 
 pub fn run() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if args.len() < 8 {
-        return Err("usage: sdk-replay <adapter.so> <SDK DLL dir> <frame-ms> <sharpness> <metres-per-unit> <output-dir> <epoch-dir> <next-epoch-dir> [...]".into());
+    if args.len() < 7 {
+        return Err("usage: sdk-replay <FSR SDK dir> <frame-ms> <sharpness> <metres-per-unit> <output-dir> <epoch-dir> <next-epoch-dir> [...]".into());
     }
     let scalar =
         |i: usize| -> Result<f32> { Ok(args[i].to_str().ok_or("scalar must be UTF-8")?.parse()?) };
-    let delta_ms = scalar(2)?;
-    let sharpness = scalar(3)?;
-    let meters_per_unit = scalar(4)?;
+    let delta_ms = scalar(1)?;
+    let sharpness = scalar(2)?;
+    let meters_per_unit = scalar(3)?;
     if !delta_ms.is_finite()
         || delta_ms <= 0.0
         || !meters_per_unit.is_finite()
@@ -24,7 +24,7 @@ pub fn run() -> Result<()> {
     {
         return Err("invalid replay parameters".into());
     }
-    let output_dir = PathBuf::from(&args[5]);
+    let output_dir = PathBuf::from(&args[4]);
     // Existing private capture directory and a new private output directory.
     use std::os::unix::fs::DirBuilderExt;
     fs::DirBuilder::new().mode(0o700).create(&output_dir)?;
@@ -71,7 +71,6 @@ pub fn run() -> Result<()> {
     let mut sdk = unsafe {
         SdkUpscaler::from_device(
             &PathBuf::from(&args[0]),
-            &PathBuf::from(&args[1]),
             &gpu.instance,
             gpu.physical,
             gpu.device.handle(),
@@ -84,7 +83,7 @@ pub fn run() -> Result<()> {
     let cmd = Commands::new(&gpu)?;
     use vk::{AccessFlags2 as A, ImageLayout as L, PipelineStageFlags2 as S};
     let mut previous: Option<u64> = None;
-    for path in &args[6..] {
+    for path in &args[5..] {
         let capture = Capture::read(&PathBuf::from(path))?;
         if previous.is_some_and(|epoch| epoch.checked_add(1) != Some(capture.epoch)) {
             return Err("captures must be consecutive, in original guest epoch order".into());
@@ -182,14 +181,13 @@ pub fn run() -> Result<()> {
             depth: depth.sdk,
             motion: motion.sdk,
             output: output.sdk,
-            camera: SdkCamera {
-                jitter: capture.jitter,
-                reset: u32::from(first || capture.reset),
-                fov_y: capture.fov,
-                near_plane: capture.near,
-                far_plane: capture.far,
-                valid: 1,
-            },
+            camera: SdkCamera::new(
+                capture.jitter,
+                first || capture.reset,
+                capture.fov,
+                capture.near,
+                capture.far,
+            )?,
             motion_scale: [1.0; 2],
             meters_per_unit,
             delta_ms,
@@ -258,7 +256,8 @@ pub fn run() -> Result<()> {
         )?;
         eprintln!(
             "epoch={} reset={} record_ms={record_ms:.3} record_submit_wait_ms={completed_ms:.3} rgb_min={low:?} rgb_max={high:?}",
-            capture.epoch, frame.camera.reset
+            capture.epoch,
+            frame.camera.reset()
         );
         previous = Some(capture.epoch);
     }

@@ -13,7 +13,7 @@ Usage: host <exefs-dir> <romfs-dir> <fsr-assets> [--native-code <library.so>] [-
 
 exefs-dir contains prepared main, subsdk0, and sdk.
 romfs-dir contains index.json and romfs.bin. The image may be a link.
-fsr-assets contains AMD SDK 2.4 Vulkan DLLs and libzelda_fsr_sdk.so (or set ZELDA_FSR_SDK_ADAPTER).
+fsr-assets contains AMD SDK 2.4 Vulkan DLLs and libffx_vk_linux.so.
 
 native-code defaults to build/compiled-guest/oot-rust-native.so.
 The Rust-native library must match the prepared ExeFS.
