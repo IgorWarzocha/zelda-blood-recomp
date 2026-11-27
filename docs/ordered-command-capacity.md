@@ -43,6 +43,13 @@ observed `nvn_graphics_transfer_retirement` on the same timeline at or beyond
 the accepted batch before the window ends. An unknown plan stays in
 `missing_plan_details`. Copy byte totals describe the issued regions.
 
+The native queue owner stamps the successful renderer submission once.
+Command-chain, D32 execution and terminal recording rows carry that same
+`accepted_ns` and timeline, even when several rows are emitted after a
+display boundary. Historical rows without both fields retain emission-time
+totals, identified by `legacy_receipt_rows_by_emission`. They cannot qualify
+the accepted-window recording or physical-completion counts.
+
 Read `nvn_recording_credit_budget` and `nvn_recording_queue_capacity` for speculative credit and queue pressure. Join required-producer promotion and admission to ready publication, accepted issue and retirement. Check memory pressure against actual reserved and leased backing. Upload initialisation debt counts neither physical allocation nor traffic. Count completed displays and physical receipts to establish throughput. A trace without observed saturation cannot qualify the pressure path.
 
 An `edge=claimed` event names an exact queued wrapper removed after the issuer took its original job. Previously these no-op wrappers occupied worker turns and speculative credits until a worker reached them. Promotion retains the original ticket so a later claim can remove a required entry as well as a speculative one.

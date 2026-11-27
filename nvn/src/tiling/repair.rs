@@ -1,8 +1,6 @@
 //! One ordered D32 acquisition. Extra reads need a positive raw-plane proof
 //! at the same cut, and may remove only the old-image preservation work.
-use super::{
-    Region, islands, plan::Windows, region::coverage, window::Window,
-};
+use super::{Region, islands, plan::Windows, region::coverage, window::Window};
 use crate::{PhysicalSlice, Surface, TextureRegion, allocation::Span};
 use ash::vk;
 use std::{borrow::Cow, ops::Range, sync::Arc};
@@ -31,7 +29,13 @@ struct DepthLayout {
 impl From<&Region> for DepthLayout {
     fn from(r: &Region) -> Self {
         let g = r.geometry;
-        Self { image: r.image, base: g.base, row_bytes: g.row_bytes, rows: g.rows, tile_h: g.tile_h }
+        Self {
+            image: r.image,
+            base: g.base,
+            row_bytes: g.row_bytes,
+            rows: g.rows,
+            tile_h: g.tile_h,
+        }
     }
 }
 
@@ -52,9 +56,12 @@ impl Region {
         required: Vec<Range<u64>>,
         available: impl FnOnce(&[Range<u64>]) -> Vec<Range<u64>>,
     ) -> Option<DepthRepair> {
-        if !self.supports_alias_repair() || image.0.info.format != vk::Format::D32_SFLOAT
-            || image.0.astc.is_some() || required.is_empty()
-            || !valid_ranges(&required) || required.last()?.end > raw.size()
+        if !self.supports_alias_repair()
+            || image.0.info.format != vk::Format::D32_SFLOAT
+            || image.0.astc.is_some()
+            || required.is_empty()
+            || !valid_ranges(&required)
+            || required.last()?.end > raw.size()
             || !contains(self.ranges(), &required)
         {
             return None;
@@ -93,15 +100,26 @@ impl Region {
 }
 
 fn alternative(
-    region: &Region, raw_size: u64, window: &Window, required: &[Range<u64>], available: impl FnOnce(&[Range<u64>]) -> Vec<Range<u64>>,
+    region: &Region,
+    raw_size: u64,
+    window: &Window,
+    required: &[Range<u64>],
+    available: impl FnOnce(&[Range<u64>]) -> Vec<Range<u64>>,
 ) -> Result<(Windows, Vec<Range<u64>>), &'static str> {
     // Clip the loan to actual texels in the sparse preservation window. Even
     // a complete raw loan need never expand the image write beyond this box.
     let bounds = if window.image == region.image {
         Cow::Borrowed(region.ranges())
     } else {
-        Cow::Owned(coverage(region.geometry, 0, window.origin, [window.row, window.rows, 1])
-            .map_err(|_| "window_coverage")?)
+        Cow::Owned(
+            coverage(
+                region.geometry,
+                0,
+                window.origin,
+                [window.row, window.rows, 1],
+            )
+            .map_err(|_| "window_coverage")?,
+        )
     };
     let mut available = available(&bounds);
     if available.last().is_some_and(|r| r.end > raw_size) {
@@ -113,9 +131,14 @@ fn alternative(
     // Extra partial lanes need no repair and cannot form a native texel.
     // Adjacent authority fragments may together cover one complete texel.
     let base = region.geometry.base;
-    if available.iter().any(|r| ((r.start ^ base) | (r.end ^ base)) & 3 != 0) {
+    if available
+        .iter()
+        .any(|r| ((r.start ^ base) | (r.end ^ base)) & 3 != 0)
+    {
         available.dedup_by(|later, prior| {
-            if later.start != prior.end { return false; }
+            if later.start != prior.end {
+                return false;
+            }
             prior.end = later.end;
             true
         });
@@ -139,7 +162,10 @@ fn alternative(
         (vec![(window.clone(), false)], 0)
     } else {
         let islands = islands::windows(region, window, &available, true)?;
-        (islands.into_iter().map(|r| (r, false)).collect(), window.size)
+        (
+            islands.into_iter().map(|r| (r, false)).collect(),
+            window.size,
+        )
     };
     // Charge the raw payload, dense compute footprint rounded per workgroup,
     // and both endpoints of each Vulkan copy. The masked path additionally
@@ -147,11 +173,23 @@ fn alternative(
     // preservation loads are omitted, conservatively favoring the sparse plan.
     let work = |w: &Window| u64::from(w.size).next_multiple_of(64 * 4);
     let sparse = bytes(required) + work(window) + 4 * u64::from(window.size);
-    let overwrite = selected_bytes + rects.iter().map(|(w, _)| work(w) + 2 * u64::from(w.size)).sum::<u64>();
+    let overwrite = selected_bytes
+        + rects
+            .iter()
+            .map(|(w, _)| work(w) + 2 * u64::from(w.size))
+            .sum::<u64>();
     if overwrite >= sparse {
         return Err("sparse_cost");
     }
-    Ok((Windows { rects, island_envelope, full_fallbacks: 0, decline: "none" }, available))
+    Ok((
+        Windows {
+            rects,
+            island_envelope,
+            full_fallbacks: 0,
+            decline: "none",
+        },
+        available,
+    ))
 }
 
 pub(super) fn valid_ranges(ranges: &[Range<u64>]) -> bool {
@@ -164,7 +202,9 @@ fn contains(available: &[Range<u64>], needed: &[Range<u64>]) -> bool {
         let mut at = r.start;
         while at < r.end {
             cursor += available[cursor..].partition_point(|a| a.end <= at);
-            let Some(a) = available.get(cursor).filter(|a| a.start <= at) else { return false };
+            let Some(a) = available.get(cursor).filter(|a| a.start <= at) else {
+                return false;
+            };
             at = a.end;
         }
     }
@@ -172,18 +212,27 @@ fn contains(available: &[Range<u64>], needed: &[Range<u64>]) -> bool {
 }
 
 impl DepthRepair {
-    pub fn required(&self) -> &[Range<u64>] { &self.required }
+    pub fn required(&self) -> &[Range<u64>] {
+        &self.required
+    }
 
     pub(super) fn exact(&self) -> &[Range<u64>] {
         self.expanded.as_deref().unwrap_or(&self.required)
     }
 
     pub(super) fn matches(
-        &self, region: &Region, raw: &PhysicalSlice, image: &Surface, required: &[Range<u64>],
+        &self,
+        region: &Region,
+        raw: &PhysicalSlice,
+        image: &Surface,
+        required: &[Range<u64>],
     ) -> bool {
-        Arc::ptr_eq(&self.image.0, &image.0) && Arc::ptr_eq(&self.raw.buffer, &raw.span.buffer)
-            && self.raw.offset == raw.span.offset && self.raw.len == raw.size()
-            && region.supports_alias_repair() && self.layout == region.into()
+        Arc::ptr_eq(&self.image.0, &image.0)
+            && Arc::ptr_eq(&self.raw.buffer, &raw.span.buffer)
+            && self.raw.offset == raw.span.offset
+            && self.raw.len == raw.size()
+            && region.supports_alias_repair()
+            && self.layout == region.into()
             && (std::ptr::eq(self.required(), required) || self.required == required)
     }
 }

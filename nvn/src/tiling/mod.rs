@@ -151,10 +151,22 @@ impl Recorder<'_> {
     }
 
     pub fn detile_repair(
-        &mut self, raw: &PhysicalSlice, image: &Surface, region: &Region,
-        required: &[Range<u64>], repair: &DepthRepair,
+        &mut self,
+        raw: &PhysicalSlice,
+        image: &Surface,
+        region: &Region,
+        required: &[Range<u64>],
+        repair: &DepthRepair,
     ) -> Result<(), Error> {
-        self.tile_transfer(image, raw, region, Some(required), Some(repair), false, FootprintOwner::Recording)
+        self.tile_transfer(
+            image,
+            raw,
+            region,
+            Some(required),
+            Some(repair),
+            false,
+            FootprintOwner::Recording,
+        )
     }
 
     pub(crate) fn insert_alias(&mut self, t: &crate::AliasTransfer<'_>) -> Result<(), Error> {
@@ -196,7 +208,9 @@ impl Recorder<'_> {
             repair.exact()
         } else {
             if authority.is_some_and(|a| !repair::valid_ranges(a)) {
-                return Err(Error::Invalid("GPU alias authority ranges must be sorted and disjoint"));
+                return Err(Error::Invalid(
+                    "GPU alias authority ranges must be sorted and disjoint",
+                ));
             }
             // Intersect against actual texel runs, never the enclosing storage box.
             intersection = authority
@@ -296,7 +310,11 @@ impl Recorder<'_> {
                 info.format == vk::Format::D32_SFLOAT
             };
             ordinary = plan::Windows::select(
-                region, exact, masked, can_split, !reverse && base.is_multiple_of(4),
+                region,
+                exact,
+                masked,
+                can_split,
+                !reverse && base.is_multiple_of(4),
             );
             &ordinary
         };

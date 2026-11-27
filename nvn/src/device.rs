@@ -240,6 +240,7 @@ impl Device {
         Ok(Submission {
             timeline: self.timeline.clone(),
             value: self.submitted,
+            trace_accepted_ns: 0,
             verdict: self.faults.last.clone(),
             released_timestamps: None,
             event_points: None,
@@ -287,6 +288,7 @@ impl Device {
         Some(Submission {
             timeline: self.timeline.clone(),
             value: last.value,
+            trace_accepted_ns: 0,
             verdict: Some(last.clone()),
             released_timestamps: None,
             event_points: None,

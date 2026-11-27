@@ -55,7 +55,8 @@ impl Window {
                 region.stride,
                 window.origin,
                 [window.row, window.rows, window.image.extent[2]],
-            ).is_ok_and(|runs| covered_bytes(&runs, mask) == selected);
+            )
+            .is_ok_and(|runs| covered_bytes(&runs, mask) == selected);
         Some((window, !full))
     }
 

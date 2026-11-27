@@ -18,8 +18,10 @@ struct Rect {
 
 pub(super) fn supports(region: &Region) -> bool {
     let g = region.geometry;
-    matches!(region.aspect(), vk::ImageAspectFlags::COLOR | vk::ImageAspectFlags::DEPTH)
-        && region.stride == 0
+    matches!(
+        region.aspect(),
+        vk::ImageAspectFlags::COLOR | vk::ImageAspectFlags::DEPTH
+    ) && region.stride == 0
         && region.chunks.len() == 1
         && region.image.extent[2] == 1
         && region.image.offset[2] == 0
@@ -85,8 +87,12 @@ pub(super) fn windows(
         while at < end {
             let gob = at / 512;
             let tile = gob / block;
-            let col = (tile % pitch).checked_sub(u64::from(left)).ok_or("outside_window")? as usize;
-            let row = (tile / pitch * block + gob % block).checked_sub(u64::from(top)).ok_or("outside_window")? as usize;
+            let col = (tile % pitch)
+                .checked_sub(u64::from(left))
+                .ok_or("outside_window")? as usize;
+            let row = (tile / pitch * block + gob % block)
+                .checked_sub(u64::from(top))
+                .ok_or("outside_window")? as usize;
             if col >= width || row >= height {
                 return Err("outside_window");
             }
@@ -117,7 +123,8 @@ pub(super) fn windows(
                     left,
                     limit,
                     &mut rects,
-                ).ok_or("rectangle_limit")?;
+                )
+                .ok_or("rectangle_limit")?;
             }
         }
     }
@@ -144,10 +151,13 @@ pub(super) fn windows(
                 size: row * rows,
             })
         })
-        .collect::<Option<Vec<_>>>().ok_or("outside_window")?;
+        .collect::<Option<Vec<_>>>()
+        .ok_or("outside_window")?;
     // All emitted pixels are selected by the inverse above. Equal byte
     // cardinality proves that there is no uncovered selected lane either.
-    (windows.iter().map(|w| u64::from(w.size)).sum::<u64>() == selected).then_some(windows).ok_or("incomplete_cover")
+    (windows.iter().map(|w| u64::from(w.size)).sum::<u64>() == selected)
+        .then_some(windows)
+        .ok_or("incomplete_cover")
 }
 
 fn lanes(mut at: u32, end: u32) -> u128 {

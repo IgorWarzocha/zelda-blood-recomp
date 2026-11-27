@@ -296,10 +296,12 @@ impl Device {
         platform::frame_trace::event(
             "nvn_command_chain_submit",
             format_args!(
-                "batch={} original_programs={} issued_programs={programs} program_commands={program_commands} generated_commands={} probe_commands={probe_commands} host_point_commands={host_point_commands}",
+                "batch={} original_programs={} issued_programs={programs} program_commands={program_commands} generated_commands={} probe_commands={probe_commands} host_point_commands={host_point_commands} timeline={} accepted_ns={}",
                 receipt.value,
                 lists.len(),
                 exclusive.len(),
+                self.timeline.trace_id,
+                receipt.trace_accepted_ns,
             ),
         );
         if let Some(sample) = probe {

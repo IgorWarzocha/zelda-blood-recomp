@@ -50,6 +50,10 @@ impl Windows {
     }
 
     pub fn islands(&self) -> usize {
-        if self.island_envelope == 0 { 0 } else { self.rects.len() }
+        if self.island_envelope == 0 {
+            0
+        } else {
+            self.rects.len()
+        }
     }
 }

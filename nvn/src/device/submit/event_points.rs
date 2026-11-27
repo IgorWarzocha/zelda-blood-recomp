@@ -221,6 +221,7 @@ impl Prepared {
         timeline: &Arc<Timeline>,
         faults: &mut Faults,
         tail: u64,
+        trace_accepted_ns: u64,
     ) -> Option<Arc<BTreeMap<u64, Submission>>> {
         if self.points.is_empty() {
             return None;
@@ -240,6 +241,7 @@ impl Prepared {
             let receipt = Submission {
                 timeline: timeline.clone(),
                 value: point.value,
+                trace_accepted_ns,
                 verdict: faults.last.clone(),
                 released_timestamps: None,
                 event_points: None,

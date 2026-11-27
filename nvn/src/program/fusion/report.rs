@@ -10,7 +10,7 @@ impl LinkedBatch {
                 platform::frame_trace::event(
                     "nvn_link_recording",
                     format_args!(
-                        "batch={} jobs={} singleton_cache_jobs={} oversize_jobs={} inline_jobs={} issuer_claims={} record_service_ns={} ordered_join_ns={} first_offer_ns={} finish_start_ns={} full_window={} full_window_claims={} full_window_claim_ns={} full_window_join_ns={} peak_pending_jobs={} peak_owned_input_bytes={} max_group_operations={} fragment_capacity_cuts={} operation_capacity_cuts={} encoding_cut={} terminal_recorded={}",
+                        "batch={} jobs={} singleton_cache_jobs={} oversize_jobs={} inline_jobs={} issuer_claims={} record_service_ns={} ordered_join_ns={} first_offer_ns={} finish_start_ns={} full_window={} full_window_claims={} full_window_claim_ns={} full_window_join_ns={} peak_pending_jobs={} peak_owned_input_bytes={} max_group_operations={} fragment_capacity_cuts={} operation_capacity_cuts={} encoding_cut={} terminal_recorded={} timeline={} accepted_ns={}",
                         receipt.value(),
                         recording.submitted,
                         recording.singleton_cache_jobs,
@@ -32,6 +32,8 @@ impl LinkedBatch {
                         self.stats.operation_capacity_cuts,
                         recording.trace_cut,
                         recording.terminal_recorded.unwrap_or("no_pending"),
+                        receipt.timeline.trace_id,
+                        receipt.trace_accepted_ns,
                     ),
                 );
             }

@@ -165,6 +165,11 @@ impl Device {
             }
             return self.timeline.track(Err(error.into()));
         }
+        let trace_accepted_ns = if self.timeline.trace_id != 0 {
+            platform::frame_trace::now_ns()
+        } else {
+            0
+        };
         self.deferred_graphics_wait = None;
         if let Some(producer) = deferred {
             platform::frame_trace::event(
@@ -180,13 +185,14 @@ impl Device {
         if let Some(slot) = epoch {
             self.timestamps.as_mut().unwrap().accept(value, slot);
         }
-        let event_points = points.accept(&self.timeline, &mut self.faults, value);
+        let event_points = points.accept(&self.timeline, &mut self.faults, value, trace_accepted_ns);
         if let Some(snapshot) = snapshot {
             self.faults.accept(value, snapshot);
         }
         Ok(Submission {
             timeline: self.timeline.clone(),
             value,
+            trace_accepted_ns,
             verdict: self.faults.last.clone(),
             released_timestamps: None,
             event_points,

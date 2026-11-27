@@ -410,8 +410,8 @@ impl Encoding {
                 platform::frame_trace::event(
                     "nvn_tile_alias_window",
                     format_args!(
-                        "stage=accepted route_id={id} timeline={} batch={value}",
-                        receipt.timeline.trace_id
+                        "stage=accepted route_id={id} timeline={} batch={value} accepted_ns={}",
+                        receipt.timeline.trace_id, receipt.trace_accepted_ns
                     ),
                 );
             }
