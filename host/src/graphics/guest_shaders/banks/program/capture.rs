@@ -2,6 +2,72 @@
 //! owns run order and destinations. The submitting projection owns live words.
 use super::super::tables::TableProof;
 use super::*;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+#[derive(Clone, Copy)]
+pub(in crate::graphics::guest_shaders) struct CaptureTrace {
+    source: [u8; 32],
+    origin: &'static str,
+    capture: u64,
+}
+
+impl CaptureTrace {
+    pub fn sample(source: &n::Source, origin: &'static str) -> Option<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        if !platform::frame_trace::event_enabled("nvn_sparse_bank") {
+            return None;
+        }
+        let capture = NEXT.fetch_add(1, Relaxed);
+        (capture < 97 * 2048 && capture.is_multiple_of(97)).then(|| Self {
+            source: source.identity(),
+            origin,
+            capture,
+        })
+    }
+}
+
+#[derive(Default)]
+struct BankTrace {
+    changed_mask: u16,
+    rebuilt: bool,
+    launch_changed: bool,
+    copied_runs: u32,
+    copied_words: usize,
+    built_words: usize,
+}
+
+impl BankTrace {
+    fn report(
+        &self,
+        trace: CaptureTrace,
+        slot: usize,
+        runs: usize,
+        bank: Option<&Bank>,
+        changed: bool,
+    ) {
+        let Some(Bank::Bytes(Payload::Sparse(data))) = bank else {
+            return;
+        };
+        let value = data.nominate_capture_trace();
+        platform::frame_trace::event(
+            "nvn_sparse_bank",
+            format_args!(
+                "phase=capture origin={} capture={} source={} slot={slot} value={value} runs={runs} changed_mask={} launch_changed={} rebuilt={} replaced={changed} copied_runs={} copied_words={} built_words={} selected_words={} logical_bytes={}",
+                trace.origin,
+                trace.capture,
+                super::super::super::startup::hex(trace.source),
+                self.changed_mask,
+                self.launch_changed,
+                self.rebuilt,
+                self.copied_runs,
+                self.copied_words,
+                self.built_words,
+                data.words().len(),
+                data.len(),
+            ),
+        );
+    }
+}
 
 #[derive(Default)]
 pub(in crate::graphics::guest_shaders) struct CapturedBanks {
@@ -17,8 +83,9 @@ impl CapturedBanks {
         program: &Program,
         input: &dyn BindingRead,
         launch: Launch,
+        trace: Option<CaptureTrace>,
     ) -> Result<(Arc<Banks>, u32, SparseWrites), BootFault> {
-        let result = self.update(program, input, launch);
+        let result = self.update(program, input, launch, trace);
         if result.is_err() {
             // A later run may fault after an earlier run renewed its proof.
             // No such proof may qualify the previous successful banks.
@@ -32,6 +99,7 @@ impl CapturedBanks {
         program: &Program,
         input: &dyn BindingRead,
         launch: Launch,
+        trace: Option<CaptureTrace>,
     ) -> Result<(Arc<Banks>, u32, SparseWrites), BootFault> {
         self.runs.resize_with(program.runs, || None);
         let mut proofs = self.runs.as_mut_slice();
@@ -53,7 +121,13 @@ impl CapturedBanks {
                     len: *len,
                 },
                 Operation::Guest(_) if same_guests => continue,
-                Operation::Guest(i) => Bank::Guest(input.uniform(*i)?),
+                Operation::Guest(i) => {
+                    let bank = Bank::Guest(input.uniform(*i)?);
+                    if old.is_some_and(|old| old.same_value(&bank)) {
+                        continue;
+                    }
+                    bank
+                }
                 Operation::Bytes(bytes) => {
                     let words = if *slot == 0 {
                         let words = program.launch_words(launch)?;
@@ -64,23 +138,31 @@ impl CapturedBanks {
                     };
                     let (current, rest) = proofs.split_at_mut(bytes.runs.len());
                     proofs = rest;
-                    let Some(payload) = bytes.capture(
-                        input,
-                        current,
-                        old,
-                        words,
-                        *slot != 0 || self.driver == driver,
-                        &mut sparse,
-                    )?
-                    else {
+                    let mut probe = trace.map(|_| BankTrace::default());
+                    let bank = bytes
+                        .capture(
+                            input,
+                            current,
+                            old,
+                            words,
+                            *slot != 0 || self.driver == driver,
+                            &mut sparse,
+                            probe.as_mut(),
+                        )?
+                        .map(Bank::Bytes);
+                    let new = bank
+                        .as_ref()
+                        .is_some_and(|bank| old.is_none_or(|old| !old.same_value(bank)));
+                    if let Some((trace, probe)) = trace.zip(probe) {
+                        let selected = if new { bank.as_ref() } else { old };
+                        probe.report(trace, *slot, bytes.runs.len(), selected, new);
+                    }
+                    if !new {
                         continue;
-                    };
-                    Bank::Bytes(payload)
+                    }
+                    bank.unwrap()
                 }
             };
-            if old.is_some_and(|old| old.same_value(&new)) {
-                continue;
-            }
             changed_slots |= 1 << slot;
             changed
                 .get_or_insert_with(|| self.banks.as_deref().cloned().unwrap_or_else(empty))
@@ -110,6 +192,7 @@ impl Bytes {
         launch: [u32; 6],
         same_launch: bool,
         stats: &mut SparseWrites,
+        mut trace: Option<&mut BankTrace>,
     ) -> Result<Option<Payload>, BootFault> {
         let sparse = self.sparse && input.sparse_tables();
         // At most eight root tables and four resource tables in a compute
@@ -122,6 +205,10 @@ impl Bytes {
             }) {
                 changed |= 1 << i;
             }
+        }
+        if let Some(trace) = &mut trace {
+            trace.changed_mask = changed;
+            trace.launch_changed = !same_launch;
         }
         if previous.is_some() && same_launch && changed == 0 {
             return Ok(None);
@@ -145,9 +232,12 @@ impl Bytes {
                 let end = run.at + usize::from(run.count) * usize::from(run.stride);
                 let first = prior.partition_point(|&(at, _)| usize::from(at) < run.at);
                 let rest = &prior[first..];
-                words.extend_from_slice(
-                    &rest[..rest.partition_point(|&(at, _)| usize::from(at) < end)],
-                );
+                let borrowed = &rest[..rest.partition_point(|&(at, _)| usize::from(at) < end)];
+                words.extend_from_slice(borrowed);
+                if let Some(trace) = &mut trace {
+                    trace.copied_runs += 1;
+                    trace.copied_words += borrowed.len();
+                }
             } else {
                 run.write(&mut out, input, run.sources(input, sparse).active())?;
             }
@@ -159,6 +249,10 @@ impl Bytes {
             out.word(at, value);
         }
         if let Output::Sparse(words) = &out {
+            if let Some(trace) = &mut trace {
+                trace.rebuilt = true;
+                trace.built_words = words.len();
+            }
             stats.banks += 1;
             stats.dense_bytes += self.len as u64;
             stats.words += words.len() as u64;

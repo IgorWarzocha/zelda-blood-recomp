@@ -149,11 +149,11 @@ impl Store {
         ctx: &Arc<Context>,
         len: usize,
         form: Form,
-    ) -> Result<Option<Slot>, Error> {
+    ) -> Result<Option<(Slot, u64)>, Error> {
         let size = (len as u64).next_multiple_of(256);
         if let Some(slot) = self.retired.lock().unwrap().take(size, form) {
             self.counts.recycled.fetch_add(1, Relaxed);
-            return Ok(Some(slot));
+            return Ok(Some((slot, 0)));
         }
         // Eviction drops optional cache ownership, never the native lease.
         // Release idle storage before asking the driver for more local memory.
@@ -172,7 +172,7 @@ impl Store {
             if let Some(slot) = self.retired.lock().unwrap().take(size, form) {
                 self.counts.recycled.fetch_add(1, Relaxed);
                 self.counts.reclaimed_recycles.fetch_add(1, Relaxed);
-                return Ok(Some(slot));
+                return Ok(Some((slot, 0)));
             }
         }
         let mut retired = self.retired.lock().unwrap();
@@ -242,13 +242,16 @@ impl Store {
                 })
                 .is_ok()
         );
-        Ok(Some(Slot {
-            buffer,
-            len,
-            shadow: Shadow::new(form, size as usize),
-            counts: self.counts.clone(),
-            charge,
-        }))
+        Ok(Some((
+            Slot {
+                buffer,
+                len,
+                shadow: Shadow::new(form, size as usize),
+                counts: self.counts.clone(),
+                charge,
+            },
+            size,
+        )))
     }
 
     pub(super) fn unretained(&self, bytes: u64, writes: u64) {

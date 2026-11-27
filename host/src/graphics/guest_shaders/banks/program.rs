@@ -2,7 +2,7 @@
 use super::policy::{Policy, Storage};
 use super::*;
 mod capture;
-pub(in crate::graphics::guest_shaders) use capture::CapturedBanks;
+pub(in crate::graphics::guest_shaders) use capture::{CaptureTrace, CapturedBanks};
 
 #[derive(Clone, Copy)]
 pub(in crate::graphics::guest_shaders) enum Shape {

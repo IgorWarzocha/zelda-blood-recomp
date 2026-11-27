@@ -4,7 +4,7 @@ use super::*;
 use crate::graphics::guest_shaders::{
     banks::{
         BufferProof,
-        program::{CapturedBanks, SparseWrites},
+        program::{CaptureTrace, CapturedBanks, SparseWrites},
     },
     roots::AccessBounds,
 };
@@ -65,6 +65,7 @@ impl Inputs {
         program: &Arc<program::Program>,
         input: &dyn BindingRead,
         launch: Launch,
+        origin: &'static str,
     ) -> Result<(Arc<Banks>, Arc<[Option<u32>]>, SparseWrites), BootFault> {
         if self.program.as_ptr() != Arc::as_ptr(program) {
             *self = Self {
@@ -72,7 +73,12 @@ impl Inputs {
                 ..Default::default()
             };
         }
-        let (banks, changed, sparse) = self.captured.capture(&program.banks, input, launch)?;
+        let (banks, changed, sparse) = self.captured.capture(
+            &program.banks,
+            input,
+            launch,
+            CaptureTrace::sample(source, origin),
+        )?;
         let words = match &mut self.words {
             Some(previous)
                 if program.same_handle_inputs(source, changed, previous, &banks, launch) =>
@@ -100,7 +106,7 @@ impl Inputs {
         input: &dyn BindingRead,
         launch: Launch,
     ) -> Result<Capture, BootFault> {
-        let (banks, words, sparse) = self.values(source, program, input, launch)?;
+        let (banks, words, sparse) = self.values(source, program, input, launch, "ordered")?;
         let mask = program.windows.owner_mask();
         let owners = input.buffer_owners(mask);
         let bound_loan = owners

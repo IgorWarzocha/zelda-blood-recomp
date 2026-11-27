@@ -1,12 +1,18 @@
 //! The original captured value owns its sorted-word proof and storage.
 use crate::Error;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering::Relaxed},
+};
+
+const PROBED_PUBLICATION: u64 = 1 << 63;
 
 #[derive(Clone)]
 pub struct SparseData(Arc<Value>);
 struct Value {
     len: usize,
     words: Vec<(u16, u32)>,
+    trace: AtomicU64,
 }
 impl SparseData {
     /// Take the original words, sorting them once and rejecting overlapping or
@@ -31,7 +37,39 @@ impl SparseData {
         if words.capacity() > len / 2 {
             words = words.into_boxed_slice().into_vec();
         }
-        Ok(Self(Arc::new(Value { len, words })))
+        Ok(Self(Arc::new(Value {
+            len,
+            words,
+            trace: AtomicU64::new(0),
+        })))
+    }
+
+    /// Diagnostic identity for the exact immutable value, independent of
+    /// allocator-address reuse. Call only for sampled capture values.
+    pub fn nominate_capture_trace(&self) -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let current = self.0.trace.load(Relaxed);
+        if current != 0 {
+            return current & !PROBED_PUBLICATION;
+        }
+        let id = NEXT.fetch_add(1, Relaxed);
+        assert!(id < PROBED_PUBLICATION);
+        self.0
+            .trace
+            .compare_exchange(0, id, Relaxed, Relaxed)
+            .map_or_else(|existing| existing & !PROBED_PUBLICATION, |_| id)
+    }
+
+    pub(super) fn trace_publication(&self) -> Option<u64> {
+        if !platform::frame_trace::event_enabled("nvn_sparse_bank") {
+            return None;
+        }
+        let id = self.0.trace.load(Relaxed);
+        if id == 0 || id & PROBED_PUBLICATION != 0 {
+            return None;
+        }
+        let prior = self.0.trace.fetch_or(PROBED_PUBLICATION, Relaxed);
+        (prior & PROBED_PUBLICATION == 0).then_some(id)
     }
 
     pub fn len(&self) -> usize {

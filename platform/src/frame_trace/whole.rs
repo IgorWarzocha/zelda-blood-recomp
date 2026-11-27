@@ -220,6 +220,7 @@ fn event(kind: &str, narrow: bool) -> bool {
             | "nvn_realization_head"
             | "nvn_launch_plan"
             | "nvn_stage_template"
+            | "nvn_sparse_bank"
             | "nvn_view_effects"
             | "nvn_shared_image_loan"
             | "nvn_texture_lane_producer"

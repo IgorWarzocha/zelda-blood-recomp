@@ -135,17 +135,20 @@ impl DataPublication {
         fixed: Option<&Arc<[std::ops::Range<u32>]>>,
         ignored: [u32; 3],
     ) -> Result<PhysicalSlice, Error> {
+        let probe = data.trace_publication();
         if self.current.as_ref().is_some_and(|slot| {
             slot.shadow
                 .bank()
                 .is_some_and(|bank| bank.is_sparse(data, prefix, fixed, ignored))
         }) {
-            return self
+            let slice = self
                 .lend(device)?
-                .ok_or(Error::Invalid("missing bank publication"));
+                .ok_or(Error::Invalid("missing bank publication"))?;
+            sparse_trace(probe, "owner_loan", &slice, 0, 0);
+            return Ok(slice);
         }
         let input = bank::Bank::sparse(data, prefix, fixed, ignored)?;
-        self.publish_input(device, input.len(), input)
+        self.publish_input(device, input.len(), input, probe)
     }
 
     /// Borrow the original immutable dense bank without making sparse pairs.
@@ -168,7 +171,7 @@ impl DataPublication {
                 .ok_or(Error::Invalid("missing bank publication"));
         }
         let input = bank::Bank::dense(data, prefix, fixed, ignored)?;
-        self.publish_input(device, input.len(), input)
+        self.publish_input(device, input.len(), input, None)
     }
 
     /// Each original typed row supplies its complete words. The width proof
@@ -188,6 +191,7 @@ impl DataPublication {
             device,
             len,
             words::Dense::new(len, rows.iter().flat_map(words))?,
+            None,
         )
     }
 
@@ -215,6 +219,7 @@ impl DataPublication {
         device: &Preparation,
         len: usize,
         input: impl words::Input,
+        probe: Option<u64>,
     ) -> Result<PhysicalSlice, Error> {
         let store = &device.0.publications;
         // Only consumers may prevent exclusive overwrite. The publication's
@@ -228,7 +233,9 @@ impl DataPublication {
             // an in-flight slot needs a no-change decision before forking.
             if slot.len == len && Arc::strong_count(&slot.buffer) != 1 && input.same(&slot.shadow) {
                 store.lent();
-                return Ok(slot.slice());
+                let slice = slot.slice();
+                sparse_trace(probe, "value_loan", &slice, 0, 0);
+                return Ok(slice);
             }
         }
         let mut slot = self.current.take();
@@ -239,10 +246,18 @@ impl DataPublication {
         }) {
             store.retire(slot.take().unwrap());
         }
-        let mut slot = match slot {
-            Some(slot) => slot,
+        let (mut slot, kind, initialized) = match slot {
+            Some(slot) => (slot, "overwrite", 0),
             None => match store.acquire(device.context(), len, input.form())? {
-                Some(slot) => slot,
+                Some((slot, initialized)) => (
+                    slot,
+                    if initialized == 0 {
+                        "recycled"
+                    } else {
+                        "allocated"
+                    },
+                    initialized,
+                ),
                 None => {
                     self.store = Arc::downgrade(store);
                     let span = device.0.shader_data.reserve(device.context(), len)?;
@@ -252,15 +267,18 @@ impl DataPublication {
                         Ok(())
                     })?;
                     store.unretained(len as u64, writes);
-                    return Ok(PhysicalSlice::private(span, false));
+                    let slice = PhysicalSlice::private(span, false);
+                    sparse_trace(probe, "arena", &slice, writes, len as u64);
+                    return Ok(slice);
                 }
             },
         };
-        slot.update(len, input)?;
+        let written = slot.update(len, input)?;
         let slice = slot.slice();
         self.current = Some(slot);
         self.store = Arc::downgrade(store);
         store.published();
+        sparse_trace(probe, kind, &slice, written, initialized);
         Ok(slice)
     }
 }
@@ -277,7 +295,7 @@ impl Slot {
         )
     }
 
-    fn update(&mut self, len: usize, input: impl words::Input) -> Result<(), Error> {
+    fn update(&mut self, len: usize, input: impl words::Input) -> Result<u64, Error> {
         let shadow = &mut self.shadow;
         let old_len = self.len;
         let changed = crate::upload_arena::Mapped::exclusive(&self.buffer, |bytes| {
@@ -285,6 +303,25 @@ impl Slot {
         })?;
         self.len = len;
         self.counts.write(changed);
-        Ok(())
+        Ok(changed)
+    }
+}
+
+fn sparse_trace(
+    probe: Option<u64>,
+    kind: &str,
+    slice: &PhysicalSlice,
+    written: u64,
+    initialized: u64,
+) {
+    if let Some(value) = probe {
+        platform::frame_trace::event(
+            "nvn_sparse_bank",
+            format_args!(
+                "phase=publication value={value} kind={kind} address={} bytes={} written_bytes={written} initialized_bytes={initialized}",
+                slice.address(),
+                slice.size(),
+            ),
+        );
     }
 }

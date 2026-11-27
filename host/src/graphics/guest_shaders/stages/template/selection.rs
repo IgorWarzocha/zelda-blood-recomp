@@ -129,7 +129,7 @@ impl StageSite {
             .inputs
             .lock()
             .map_err(fault)?
-            .values(source, program, bindings, launch)?;
+            .values(source, program, bindings, launch, "preview")?;
         Ok(words)
     }
 
