@@ -15,7 +15,14 @@ pub(super) use reports::{
 pub(crate) struct Effects {
     pub(crate) touches: Ranges,
     pub(crate) writes: Ranges,
-    pub(crate) supported: bool,
+    pub(crate) support: PointSupport,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
+pub(crate) enum PointSupport {
+    Exact,
+    Scene,
+    Opaque,
 }
 
 impl Effects {
@@ -23,10 +30,15 @@ impl Effects {
         let mut effects = Self {
             touches: Ranges::default(),
             writes: Ranges::default(),
-            supported: true,
+            support: PointSupport::Exact,
         };
         for op in program.ops() {
-            effects.supported &= reports::supported(op);
+            if !reports::supported(op) {
+                effects.support = effects.support.max(match op {
+                    crate::commands::Op::Scene(_) => PointSupport::Scene,
+                    _ => PointSupport::Opaque,
+                });
+            }
             buffers::visit(op, |span, scope| {
                 let start = span.buffer.address + span.offset;
                 effects.touches.insert(start, start + span.len);

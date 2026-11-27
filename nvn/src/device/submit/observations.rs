@@ -1,8 +1,15 @@
 //! Join original CPU demand with retained admitted physical effects once.
 //! Query reductions have already been placed in this exact physical sequence.
 use super::*;
-use crate::{PhysicalSlice, host_observation::Point};
+use crate::{
+    PhysicalSlice,
+    hazards::Ranges,
+    host_observation::Point,
+    program::{Encoding, ObservationEffects, PointSupport},
+};
 use std::collections::BTreeMap;
+
+mod audit;
 
 impl Device {
     /// Scheduling permission only. The accepted physical sequence and current
@@ -34,11 +41,22 @@ impl Device {
             return Ok((base_tail, Vec::new()));
         }
         let mut encodings = Vec::with_capacity(lists.len());
+        let mut encoding_declined = false;
         for program in lists {
-            let encoding = program.0.encoding()?;
+            let encoding = match program.0.encoding() {
+                Ok(encoding) => encoding,
+                Err(_) if encoding_declined => {
+                    decline(raw, "encoding");
+                    return Ok((base_tail, Vec::new()));
+                }
+                Err(error) => return Err(error),
+            };
             if encoding.has_scene() || !encoding.seed_images.is_empty() {
-                decline(raw, "encoding");
-                return Ok((base_tail, Vec::new()));
+                if !encoding_declined && !platform::frame_trace::event_enabled(audit::EVENT) {
+                    decline(raw, "encoding");
+                    return Ok((base_tail, Vec::new()));
+                }
+                encoding_declined = true;
             }
             encodings.push(encoding);
         }
@@ -46,43 +64,26 @@ impl Device {
             .iter()
             .map(Program::observation_effects)
             .collect::<Vec<_>>();
-        if effects.iter().any(|effect| !effect.supported) {
+        if encoding_declined {
+            decline(raw, "encoding");
+            audit::declined(base_tail, &Placement::new(&encodings, &effects), raw);
+            return Ok((base_tail, Vec::new()));
+        }
+        if effects
+            .iter()
+            .any(|effect| effect.support != PointSupport::Exact)
+        {
             decline(raw, "effects");
             return Ok((base_tail, Vec::new()));
         }
-        // Last-touch qualification below excludes every later writer. This
-        // union can therefore prove a prefix assembled by several programmes,
-        // including a final read-only consumer after the original raw writer.
-        let mut written = crate::hazards::Ranges::default();
-        for range in effects.iter().flat_map(|effect| effect.writes.ranges()) {
-            written.insert(range.start, range.end);
-        }
+        let placement = Placement::new(&encodings, &effects);
         // Both ordinals refer to the retained actual physical sequence, after
         // leading counter reductions and before the final host-release companion.
         let mut groups = BTreeMap::<(usize, usize), Vec<PhysicalSlice>>::new();
         for slice in raw {
-            let (start, end) = (slice.address(), slice.address() + slice.size());
-            let Some(last_touch) = effects
-                .iter()
-                .rposition(|effect| effect.touches.overlaps(start, end))
-            else {
+            let Some((last_touch, Some(command))) = placement.locate(slice) else {
                 continue;
             };
-            let encoding = &encodings[last_touch];
-            let command = encoding
-                .report_cuts
-                .iter()
-                .find(|cut| cut.covers(slice) && cut.after_command < encoding.command_count())
-                .map(|cut| cut.after_command)
-                .or_else(|| {
-                    // A final raw writer/reader already ends this programme.
-                    // No new encoding segment is needed to release it before
-                    // an unrelated later physical programme in the same call.
-                    let mut gap = false;
-                    written.gaps(start, end, |_, _| gap = true);
-                    (!gap && last_touch + 1 < lists.len()).then_some(encoding.command_count())
-                });
-            let Some(command) = command else { continue };
             // The recorded cut or complete original programme supplies the
             // exact prefix. Last touch excludes every later physical consumer.
             groups
@@ -137,6 +138,55 @@ impl Device {
             }
             Err(error) => self.timeline.track(Err(error)),
         }
+    }
+}
+
+struct Placement<'a> {
+    encodings: &'a [&'a Encoding],
+    effects: &'a [&'a ObservationEffects],
+    written: Ranges,
+}
+
+impl<'a> Placement<'a> {
+    fn new(encodings: &'a [&'a Encoding], effects: &'a [&'a ObservationEffects]) -> Self {
+        // No later touch means this union can prove a prefix assembled by
+        // several programmes, including a final read-only consumer.
+        let mut written = Ranges::default();
+        for range in effects.iter().flat_map(|effect| effect.writes.ranges()) {
+            written.insert(range.start, range.end);
+        }
+        Self {
+            encodings,
+            effects,
+            written,
+        }
+    }
+
+    fn covers(&self, start: u64, end: u64) -> bool {
+        let mut gap = false;
+        self.written.gaps(start, end, |_, _| gap = true);
+        !gap
+    }
+
+    fn locate(&self, slice: &PhysicalSlice) -> Option<(usize, Option<usize>)> {
+        let (start, end) = (slice.address(), slice.address() + slice.size());
+        let last = self
+            .effects
+            .iter()
+            .rposition(|effect| effect.touches.overlaps(start, end))?;
+        let encoding = self.encodings[last];
+        let command = encoding
+            .report_cuts
+            .iter()
+            .find(|cut| cut.covers(slice) && cut.after_command < encoding.command_count())
+            .map(|cut| cut.after_command)
+            .or_else(|| {
+                // Release at the existing last touching programme's end
+                // only when there is a real suffix in the original call.
+                (last + 1 < self.encodings.len() && self.covers(start, end))
+                    .then_some(encoding.command_count())
+            });
+        Some((last, command))
     }
 }
 
