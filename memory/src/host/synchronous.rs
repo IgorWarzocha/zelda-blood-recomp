@@ -10,6 +10,7 @@ mod dirty;
 mod generations;
 mod preservation;
 mod receipts;
+mod source_pilot;
 mod spans;
 
 #[derive(Default)]
@@ -22,6 +23,7 @@ pub(super) struct Synchronous {
     source_readers: receipts::Readers,
     promoted_bytes: u64,
     copied_generation_bytes: u64,
+    source_pilot: Option<source_pilot::Activity>,
 }
 
 impl Synchronous {
@@ -137,7 +139,14 @@ impl Synchronous {
 
     fn protect_writable(&mut self, fd: i32, start: u64, end: u64) -> io::Result<()> {
         for (lo, hi) in self.writable.intersections(start, end) {
+            let pilot = self
+                .source_pilot
+                .as_mut()
+                .and_then(|pilot| pilot.protection(lo, hi));
             native_watch::write_protect(fd, lo, hi - lo, true)?;
+            if let Some((pilot, pages, started)) = pilot {
+                pilot.reprotected(pages, started);
+            }
             // A failed or partial ioctl leaves its entire interval pending.
             // Successful protection does not consume unharvested dirty epochs.
             self.writable.remove(lo, hi);

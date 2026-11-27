@@ -49,6 +49,8 @@ pub(super) struct Staging<'a> {
     device: &'a nvn::Device,
     pub(super) reused_bytes: u64,
     pub(super) direct_bytes: u64,
+    pub(super) first_write_bytes: u64,
+    pub(super) first_write_pages: u64,
     pub(super) runs: Vec<Run>,
     pub(super) stamps: sources::Updates,
     pub(super) trace_plan: Option<&'a input_trace::Plan>,
@@ -68,6 +70,8 @@ impl<'a> Staging<'a> {
             device,
             reused_bytes: 0,
             direct_bytes: 0,
+            first_write_bytes: 0,
+            first_write_pages: 0,
             runs: Vec::new(),
             stamps: Vec::new(),
             trace_plan: None,
@@ -92,6 +96,89 @@ impl<'a> Staging<'a> {
         }
     }
 
+    pub(super) fn promote_seed(
+        &mut self,
+        space: &mut memory::AddressSpace,
+        pool: &Arc<Pool>,
+        range: Range<u64>,
+    ) -> Result<bool, BootFault> {
+        let size = length(range.end - range.start)?;
+        let at = GuestAddr::new(range.start);
+        let mut promoted = false;
+        let mut proof = None;
+        let mut diagnostic = None;
+        let started = std::time::Instant::now();
+        let _attempt = platform::frame_trace::Span::begin(
+            "nvn_raw_seed_promotion",
+            format_args!("pool={} bytes={size}", pool.serial),
+        );
+        // Reserve the real upload before an irreversible WP migration. An
+        // optional reservation decline cannot turn a seed hit into a fault.
+        let upload = self.device.capture_upload(
+            size,
+            |error| Some(fault(error)),
+            |out| {
+                let Some((source, stamp)) =
+                    space.promote_cpu_source_pilot(range.clone(), first_write::MAX_PROMOTED_BYTES)
+                else {
+                    return Err(None);
+                };
+                promoted = true;
+                let bytes = source.capture(at, out).map_err(|error| Some(mem(error)))?;
+                self.trace_rows.lineage.payload(
+                    pool.serial,
+                    range.start,
+                    bytes,
+                    crate::graphics::guest_memory::lineage::enabled()
+                        .then(|| stamp.diagnostic_epochs()),
+                );
+                if self.trace_plan.is_some() {
+                    diagnostic = Some((
+                        source.diagnostic_mapping(range.start),
+                        stamp.diagnostic_epochs(),
+                    ));
+                }
+                proof = Some(Arc::new(stamp));
+                Ok(bytes)
+            },
+        );
+        let src = match upload {
+            Ok(src) => src,
+            Err(Some(error)) if promoted => return Err(error),
+            Err(error) => {
+                let reason = if error.is_some() { "upload" } else { "memory" };
+                eprintln!(
+                    "nvn: raw seed first-write trial pool={} bytes={size} result={reason}-declined",
+                    pool.serial
+                );
+                platform::frame_trace::event(
+                    "nvn_raw_seed_trial",
+                    format_args!("pool={} bytes={size} result={reason}-declined", pool.serial),
+                );
+                return Ok(false);
+            }
+        };
+        let stamp = proof.expect("native promotion completed the original seed capture");
+        if let Some((mapping, stamp)) = diagnostic {
+            self.trace(pool, range.clone(), || input_trace::Origin::Copied {
+                mapping,
+                stamp,
+            });
+        }
+        self.retain_upload(pool, range.clone(), src, Some(&stamp));
+        self.stamps.push((pool.serial, range, Some(stamp)));
+        eprintln!(
+            "nvn: raw seed first-write trial pool={} captured_bytes={size} promotion_capture_us={}",
+            pool.serial,
+            started.elapsed().as_micros(),
+        );
+        platform::frame_trace::event(
+            "nvn_raw_seed_trial",
+            format_args!("pool={} bytes={size} result=captured", pool.serial),
+        );
+        Ok(true)
+    }
+
     pub(super) fn capture(
         &mut self,
         source: CaptureSource<'_>,
@@ -112,16 +199,7 @@ impl<'a> Staging<'a> {
                     .payload(pool.serial, range.start, bytes, stamp);
                 Ok(bytes)
             })?;
-            self.direct_bytes += src.size();
-            self.runs.push(Run {
-                pool: pool.clone(),
-                start: range.start,
-                payload: Payload::Upload(src),
-                proofs: proof
-                    .map(|stamp| (range, stamp.clone()))
-                    .into_iter()
-                    .collect(),
-            });
+            self.retain_upload(pool, range, src, proof);
             return Ok(());
         }
         if let Some(Run {
@@ -167,5 +245,24 @@ impl<'a> Staging<'a> {
                 .collect(),
         });
         Ok(())
+    }
+
+    fn retain_upload(
+        &mut self,
+        pool: &Arc<Pool>,
+        range: Range<u64>,
+        src: nvn::PhysicalSlice,
+        proof: Option<&Arc<CpuSourceStamp>>,
+    ) {
+        self.direct_bytes += src.size();
+        self.runs.push(Run {
+            pool: pool.clone(),
+            start: range.start,
+            payload: Payload::Upload(src),
+            proofs: proof
+                .map(|stamp| (range, stamp.clone()))
+                .into_iter()
+                .collect(),
+        });
     }
 }

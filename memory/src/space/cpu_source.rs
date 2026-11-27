@@ -6,6 +6,28 @@ use crate::{
 use std::ops::Range;
 
 impl AddressSpace {
+    /// Opt-in, bounded CPU-owned seed trial. A successful registration returns
+    /// the new capture cut, never permission to reuse bytes across migration.
+    pub fn promote_cpu_source_pilot(
+        &mut self,
+        range: Range<u64>,
+        maximum_bytes: u64,
+    ) -> Option<(CpuSourceBytes<'_>, CpuSourceStamp)> {
+        self.ready().ok()?;
+        self.host.promote_cpu_source_pilot(range, maximum_bytes)
+    }
+
+    /// Only the original, still-resident GPU seed can supply this witness.
+    /// Failure keeps the caller's ordinary checked source observation.
+    pub fn reuse_cpu_source_first_write(
+        &self,
+        range: &Range<u64>,
+        stamp: &CpuSourceStamp,
+    ) -> Option<CpuSourceBytes<'_>> {
+        self.ready().ok()?;
+        self.host.reuse_cpu_source_first_write(range, stamp)
+    }
+
     /// Admit one current CPU-owned hole. The borrowed owner can classify and
     /// copy multiple witness fragments after a single address-space harvest.
     pub fn cpu_source_observe(

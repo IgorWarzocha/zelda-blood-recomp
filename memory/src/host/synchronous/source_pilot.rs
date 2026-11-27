@@ -1,0 +1,83 @@
+//! The pilot pays for one exact, previously asynchronous registration.
+//! It retains no CPU pages and shares the broker's first-write subscribers.
+use super::Synchronous;
+use crate::PAGE_SIZE;
+use std::{io, ops::Range, time::Instant};
+
+pub(super) struct Activity {
+    range: Range<u64>,
+    write_faults: u64,
+    write_fault_ns: u128,
+    reprotected_pages: u64,
+    reprotect_ns: u128,
+}
+
+impl Activity {
+    pub(super) fn protection(&mut self, lo: u64, hi: u64) -> Option<(&mut Self, u64, Instant)> {
+        let pages = hi
+            .min(self.range.end)
+            .saturating_sub(lo.max(self.range.start))
+            / PAGE_SIZE;
+        (pages != 0).then(|| (self, pages, Instant::now()))
+    }
+
+    pub(super) fn reprotected(&mut self, pages: u64, started: Instant) {
+        self.reprotected_pages += pages;
+        self.reprotect_ns += started.elapsed().as_nanos();
+    }
+}
+
+impl Synchronous {
+    pub(in crate::host) fn promote_source_pilot(
+        &mut self,
+        async_fd: i32,
+        sync_fd: i32,
+        range: Range<u64>,
+        limit: u64,
+    ) -> io::Result<bool> {
+        if self.source_pilot.is_some()
+            || range.end - range.start > limit
+            || self.spans(range.start, range.end).any(|(_, _, sync)| sync)
+        {
+            return Ok(false);
+        }
+        self.promote(async_fd, sync_fd, &[(range.start, range.end)])?;
+        self.source_pilot = Some(Activity {
+            range,
+            write_faults: 0,
+            write_fault_ns: 0,
+            reprotected_pages: 0,
+            reprotect_ns: 0,
+        });
+        Ok(true)
+    }
+
+    pub(in crate::host) fn source_pilot_fault_start(&self, page: u64) -> Option<Instant> {
+        self.source_pilot
+            .as_ref()
+            .filter(|pilot| pilot.range.contains(&page))
+            .map(|_| Instant::now())
+    }
+
+    pub(in crate::host) fn note_source_pilot_fault(&mut self, started: Instant) {
+        let pilot = self
+            .source_pilot
+            .as_mut()
+            .expect("timed original first-write scope");
+        pilot.write_faults += 1;
+        pilot.write_fault_ns += started.elapsed().as_nanos();
+    }
+
+    pub(in crate::host) fn report_source_pilot(&self) {
+        if let Some(pilot) = &self.source_pilot {
+            eprintln!(
+                "memory: raw seed first-write scope promoted_bytes={} native_write_faults={} fault_service_ns={} harvest_reprotected_pages={} harvest_reprotect_ns={}",
+                pilot.range.end - pilot.range.start,
+                pilot.write_faults,
+                pilot.write_fault_ns,
+                pilot.reprotected_pages,
+                pilot.reprotect_ns,
+            );
+        }
+    }
+}

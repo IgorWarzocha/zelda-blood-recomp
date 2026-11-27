@@ -26,9 +26,10 @@ impl Coherence {
     }
 
     pub(super) fn capture_prepared_holes(
-        &self,
+        &mut self,
         space: &mut memory::AddressSpace,
         reads: &[(Arc<Pool>, Range<u64>)],
+        writes: &[CpuSpan],
         holes: &mut Vec<(usize, Range<u64>)>,
         staged: &mut Staging,
         pending: &plan::IssueInputs,
@@ -37,20 +38,57 @@ impl Coherence {
             return Ok(());
         }
         let mut observation = space.cpu_write_observation();
+        let first_write = first_write::enabled();
         let watch = staged.trace_plan.is_some() && input_trace::watch_enabled();
         if watch {
             observation.record_watch_counts();
         }
         holes.drain(..).try_for_each(|(row, range)| {
             let pool = &reads[row].0;
+            let key = if first_write && self.first_write.can_check() {
+                first_write::Key::select(pool, &range)
+            } else {
+                None
+            };
+            if let Some(key) = key {
+                if self.first_write.nominated(key) {
+                    if let Some(stamp) =
+                        self.sources
+                            .exact_seed(pending.sources(), pool.serial, &range)
+                        && let Some(source) = space.reuse_cpu_source_first_write(&range, stamp)
+                    {
+                        let bytes = range.end - range.start;
+                        staged.reused_bytes += bytes;
+                        staged.first_write_bytes += bytes;
+                        staged.first_write_pages += key.pages();
+                        trace_reuse(staged, pool, source, range, Some(stamp));
+                        return Ok(());
+                    }
+                    self.first_write = first_write::Trial::Stopped;
+                    platform::frame_trace::event(
+                        "nvn_raw_seed_trial",
+                        format_args!("pool={} result=revoked-or-shadowed", pool.serial),
+                    );
+                } else if self.first_write.try_promote(key)
+                    && !writes
+                        .iter()
+                        .any(|write| write.range.start < range.end && range.start < write.range.end)
+                    && staged.promote_seed(space, pool, range.clone())?
+                {
+                    self.first_write = first_write::Trial::Promoted(key);
+                    return Ok(());
+                }
+            }
+            let prior = staged.reused_bytes;
             let before = (watch && input_trace::large_watch::wanted(&range)).then(|| {
                 staged
                     .trace_rows
                     .large_watch
                     .get_or_insert_with(Default::default)
                     .begin(range.clone());
-                (staged.reused_bytes, staged.stamps.len())
+                (prior, staged.stamps.len())
             });
+            let bytes = range.end - range.start;
             self.capture_gap(
                 space,
                 pool,
@@ -60,6 +98,10 @@ impl Coherence {
                 staged,
                 Some(pending),
             )?;
+            if let Some(key) = key {
+                self.first_write
+                    .observe(key, staged.reused_bytes - prior == bytes);
+            }
             if watch
                 && let Some(counts) = observation.take_watch_counts()
                 && (counts.async_spans != 0 || counts.sync_spans != 0)

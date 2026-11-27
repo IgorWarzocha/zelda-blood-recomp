@@ -111,6 +111,7 @@ impl Resources {
                 self.coherence.capture_prepared_holes(
                     memory,
                     reads,
+                    &plan.writes,
                     &mut holes,
                     &mut staged,
                     pending,
@@ -121,12 +122,14 @@ impl Resources {
         holes.clear();
         self.coherence.capture_holes = holes;
         let preserved = admitted?;
-        let counts = Some((
-            staged.copied(),
-            staged.reused_bytes,
-            staged.runs.len(),
-            staged.direct_bytes,
-        ));
+        let counts = Some(InputCounts {
+            copied: staged.copied(),
+            reused: staged.reused_bytes,
+            copies: staged.runs.len(),
+            direct: staged.direct_bytes,
+            first_write_bytes: staged.first_write_bytes,
+            first_write_pages: staged.first_write_pages,
+        });
         let trace = staged.trace_plan.is_some().then(|| {
             let mut rows = std::mem::take(&mut staged.trace_rows);
             rows.identify(program);

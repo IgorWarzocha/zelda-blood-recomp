@@ -7,6 +7,7 @@ mod capture;
 mod events;
 pub(in crate::graphics) use events::EventValue;
 mod fault_release;
+mod first_write;
 mod image_seed;
 mod input_trace;
 mod lineage;
@@ -41,6 +42,7 @@ pub(super) struct Coherence {
     plans: plan::Plans,
     small_seeds: SmallSeeds,
     fault_releases: fault_release::Demand,
+    first_write: first_write::Trial,
     capture_holes: Vec<(usize, Range<u64>)>,
 }
 

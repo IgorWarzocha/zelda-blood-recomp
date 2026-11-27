@@ -2,7 +2,9 @@
 use super::*;
 use crate::{Error, GuestAddr};
 use std::ops::{Bound, Range};
-use std::{collections::BTreeMap, mem::MaybeUninit};
+use std::{collections::BTreeMap, mem::MaybeUninit, sync::atomic::AtomicBool};
+
+mod first_write;
 
 /// Not CPU ownership: pair with the consumer's original GPU-content lineage.
 /// Canonical stores invalidate exactly their bytes; native/host stores and ABA
@@ -13,6 +15,7 @@ pub struct CpuSourceStamp {
     addr: u64,
     len: u64,
     canonical: u64,
+    first_write: Option<Arc<AtomicBool>>,
 }
 
 impl CpuSourceStamp {
@@ -97,22 +100,7 @@ impl CpuSourceBytes<'_> {
     /// re-observing the enclosing mapping or widening canonical writes.
     pub fn changes(self, range: Range<u64>, original: Option<&CpuSourceStamp>) -> CpuSourceChanges {
         assert!(self.start <= range.start && range.start < range.end && range.end <= self.end);
-        let stamp = || {
-            let addr = range.start & !(PAGE_SIZE - 1);
-            let end = range.end.next_multiple_of(PAGE_SIZE);
-            let native = ObservedSpan {
-                mapping: self.mapping,
-                addr,
-                len: end - addr,
-            }
-            .stamp(self.mapping.source_epochs.checkpoint());
-            CpuSourceStamp {
-                native,
-                addr: range.start,
-                len: range.end - range.start,
-                canonical: self.mapping.canonical_epochs.clock,
-            }
-        };
+        let stamp = || self.stamp(&range, None);
         let Some(original) = original.filter(|original| {
             range.start >= original.addr
                 && range.end <= original.addr + original.len
@@ -128,6 +116,24 @@ impl CpuSourceBytes<'_> {
                 stamp: stamp(),
                 ranges,
             },
+        }
+    }
+
+    fn stamp(self, range: &Range<u64>, first_write: Option<Arc<AtomicBool>>) -> CpuSourceStamp {
+        let addr = range.start & !(PAGE_SIZE - 1);
+        let end = range.end.next_multiple_of(PAGE_SIZE);
+        let native = ObservedSpan {
+            mapping: self.mapping,
+            addr,
+            len: end - addr,
+        }
+        .stamp(self.mapping.source_epochs.checkpoint());
+        CpuSourceStamp {
+            native,
+            addr: range.start,
+            len: range.end - range.start,
+            canonical: self.mapping.canonical_epochs.clock,
+            first_write,
         }
     }
 
@@ -264,6 +270,7 @@ impl HostMap {
             addr,
             len,
             canonical: span.mapping.canonical_epochs.clock,
+            first_write: None,
         }))
     }
 

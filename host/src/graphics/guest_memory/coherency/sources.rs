@@ -21,6 +21,26 @@ pub(super) struct Sources(BTreeMap<u64, residency::Intervals<Witness>>);
 pub(super) type Updates = Vec<(u64, Range<u64>, Option<Arc<CpuSourceStamp>>)>;
 
 impl Sources {
+    pub(super) fn exact_seed<'a>(
+        &'a self,
+        pending: &'a Self,
+        pool: u64,
+        range: &Range<u64>,
+    ) -> Option<&'a CpuSourceStamp> {
+        // Even an unstamped pending update shadows the accepted witness.
+        if let Some(overlay) = pending.0.get(&pool)
+            && let Some((hit, witness)) = overlay.overlaps(range.clone()).next()
+        {
+            return (hit == *range).then_some(witness.0.as_deref()).flatten();
+        }
+        self.0
+            .get(&pool)?
+            .overlaps(range.clone())
+            .next()
+            .filter(|(hit, _)| hit == range)
+            .and_then(|(_, witness)| witness.0.as_deref())
+    }
+
     pub(super) fn visit(
         &self,
         pending: Option<&Self>,

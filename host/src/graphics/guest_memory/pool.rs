@@ -25,7 +25,9 @@ const PAGE: u64 = 65536;
 const GPU_BASE: u64 = 0x80_0000_0000;
 const GPU_END: u64 = GPU_BASE + (64 << 30);
 const CPU_NO_ACCESS: u32 = 1;
+const CPU_CACHED: u32 = 4;
 const GPU_NO_ACCESS: u32 = 8;
+const GPU_CACHED: u32 = 0x20;
 const PHYSICAL: u32 = 0x100;
 const VIRTUAL: u32 = 0x200;
 
@@ -91,6 +93,10 @@ impl Pool {
 
     pub fn is_live(&self) -> bool {
         self.live.load(Ordering::Acquire)
+    }
+
+    pub(super) fn direct_cached_seed(&self) -> bool {
+        self.flags == (CPU_CACHED | GPU_CACHED) && self.directly_mapped && self.is_live()
     }
 
     pub fn range(&self, offset: u64, size: u64) -> Result<u64, BootFault> {

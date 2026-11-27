@@ -2,6 +2,13 @@
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+impl Mapping {
+    pub(super) fn note_source_receipt(&mut self, lo: u64, hi: u64) {
+        let bounds = &mut self.cpu_receipt_bounds;
+        *bounds = Some(bounds.map_or((lo, hi), |(from, to)| (from.min(lo), to.max(hi))));
+    }
+}
+
 impl HostMap {
     pub(crate) fn subscribe_cpu_write_stamps(
         &mut self,
@@ -79,8 +86,7 @@ impl HostMap {
             return Ok(false);
         }
         for (&(index, _, _, _), &(lo, hi)) in checked.iter().zip(&ranges) {
-            let bounds = &mut self.maps[index].cpu_receipt_bounds;
-            *bounds = Some(bounds.map_or((lo, hi), |(from, to)| (from.min(lo), to.max(hi))));
+            self.maps[index].note_source_receipt(lo, hi);
         }
         history.sync.subscribe_source_ranges(ranges, valid);
         self.has_cpu_source_receipts = true;

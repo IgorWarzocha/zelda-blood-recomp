@@ -29,13 +29,20 @@ struct AdmittedInputs {
     sources: sources::Sources,
     seeds: Vec<seed::Seed>,
     operations: usize,
+    counts: InputCounts,
+    trace: input_trace::Accepted,
+    protections: Vec<Protection>,
+    preservation: PreservationCounts,
+}
+
+#[derive(Default)]
+struct InputCounts {
     copied: u64,
     reused: u64,
     copies: usize,
     direct: u64,
-    trace: input_trace::Accepted,
-    protections: Vec<Protection>,
-    preservation: PreservationCounts,
+    first_write_bytes: u64,
+    first_write_pages: u64,
 }
 
 #[derive(Default)]
@@ -53,7 +60,7 @@ pub(in crate::graphics) struct OperationInput {
     pub(super) plan: Arc<Plan>,
     seed: Option<seed::Seed>,
     report_demands: Vec<nvn::PhysicalSlice>,
-    counts: Option<(u64, u64, usize, u64)>,
+    counts: Option<InputCounts>,
     trace: Option<input_trace::Rows>,
 }
 
@@ -126,11 +133,13 @@ impl IssueInputs {
     /// The caller inserts this seed at the current physical program boundary
     /// before taking it. It does not admit a possibly skipped body's writers.
     pub(in crate::graphics) fn admit_seed(&mut self, input: &mut OperationInput) {
-        if let Some((copied, reused, copies, direct)) = input.counts.take() {
-            self.admitted.copied += copied;
-            self.admitted.reused += reused;
-            self.admitted.copies += copies;
-            self.admitted.direct += direct;
+        if let Some(counts) = input.counts.take() {
+            self.admitted.counts.copied += counts.copied;
+            self.admitted.counts.reused += counts.reused;
+            self.admitted.counts.copies += counts.copies;
+            self.admitted.counts.direct += counts.direct;
+            self.admitted.counts.first_write_bytes += counts.first_write_bytes;
+            self.admitted.counts.first_write_pages += counts.first_write_pages;
         }
         if let Some(seed) = input.seed.take() {
             self.admit_physical_seed(seed);
@@ -300,10 +309,15 @@ impl Resources {
                     seeds,
                     sources,
                     operations,
-                    copied,
-                    reused,
-                    copies,
-                    direct,
+                    counts:
+                        InputCounts {
+                            copied,
+                            reused,
+                            copies,
+                            direct,
+                            first_write_bytes,
+                            first_write_pages,
+                        },
                     trace,
                     protections,
                     preservation,
@@ -393,7 +407,7 @@ impl Resources {
             platform::frame_trace::event(
                 "nvn_input_bytes",
                 format_args!(
-                    "batch={} programs={operations} copied={copied} unchanged={reused} copies={copies} direct={direct}",
+                    "batch={} programs={operations} copied={copied} unchanged={reused} copies={copies} direct={direct} first_write_bytes={first_write_bytes} first_write_pages={first_write_pages}",
                     receipt.value(),
                 ),
             );

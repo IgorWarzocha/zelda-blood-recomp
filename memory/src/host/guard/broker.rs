@@ -164,6 +164,9 @@ impl CpuGuard {
 
     fn finish_event(&self, state: &mut State, event: &Event) -> io::Result<()> {
         let synchronous = state.sync.contains(event.address);
+        let pilot = (event.write && synchronous)
+            .then(|| state.sync.source_pilot_fault_start(event.address))
+            .flatten();
         if event.write_protect {
             if !synchronous {
                 return Err(io::Error::other(
@@ -178,6 +181,9 @@ impl CpuGuard {
             guard_linux::resume_write(self.fd(true), event.address)?;
         } else {
             guard_linux::resume(self.fd(synchronous), event.address)?;
+        }
+        if let Some(started) = pilot {
+            state.sync.note_source_pilot_fault(started);
         }
         state.pages.remove(event.address, event.address + PAGE_SIZE);
         Ok(())
@@ -208,6 +214,7 @@ impl Drop for CpuGuardBroker {
             .guard
             .state()
             .expect("native CPU guard history available after broker shutdown");
+        state.sync.report_source_pilot();
         state.sync.clear_source_receipts();
         self.guard.0.running.store(false, Ordering::Release);
     }
