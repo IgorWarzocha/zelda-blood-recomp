@@ -154,7 +154,7 @@ impl RetainedDevice {
         let device = self.device();
         snapshot.buffer = Some(
             self.owner
-                .descriptor_heap_buffer(&self.heaps, self.physical, allocation_size)?,
+                .descriptor_heap_buffer(self.physical, allocation_size)?,
         );
         let buffer = snapshot.buffer.as_ref().ok_or(Error::Memory)?;
         let address = buffer.device_address(device);
@@ -175,9 +175,9 @@ impl RetainedDevice {
         for placement in placements.values() {
             let offset = placement.offset.to_ne_bytes();
             let record = u64::from(placement.binding.record);
-            buffer.upload(device, record, &offset)?;
+            buffer.upload(record, &offset)?;
             if placement.binding.kind == vk::DescriptorType::SAMPLER {
-                buffer.upload(device, record + 4, &offset)?;
+                buffer.upload(record + 4, &offset)?;
             }
         }
         let mut used = HashSet::with_capacity(rows.len());
@@ -200,7 +200,7 @@ impl RetainedDevice {
             .ok_or(Error::Phase)?;
             let offset =
                 heap.address - address + u64::from(p.offset) + u64::from(element) * p.binding.size;
-            buffer.upload(device, offset, descriptor.bytes.as_slice())?;
+            buffer.upload(offset, descriptor.bytes.as_slice())?;
         }
         Ok(snapshot)
     }

@@ -1,5 +1,5 @@
 //! Dedicated read-only BDA allocations backed by an original sealed payload.
-use super::{Block, Buffer, Memory, Request, Span};
+use super::{Buffer, Memory, Span};
 use crate::{Error, PhysicalSlice, Preparation, context::Context};
 use ash::vk;
 use native_vk::graphics::{SealedStorage, StorageExporter};
@@ -138,9 +138,18 @@ fn bind(
     fill: impl FnOnce(&mut [u8]) -> Result<(), Error>,
     site: &'static std::panic::Location<'static>,
 ) -> Result<(Memory, u64), Error> {
-    let request = Request::buffer(ctx, handle);
-    let requirements = request.requirements;
-    let dedicated = cap.dedicated_only() || request.dedicated;
+    let mut dedicated = vk::MemoryDedicatedRequirements::default();
+    let mut out = vk::MemoryRequirements2::default().push_next(&mut dedicated);
+    unsafe {
+        ctx.vk.get_buffer_memory_requirements2(
+            &vk::BufferMemoryRequirementsInfo2::default().buffer(handle),
+            &mut out,
+        )
+    };
+    let requirements = out.memory_requirements;
+    let dedicated = cap.dedicated_only()
+        || dedicated.requires_dedicated_allocation != 0
+        || dedicated.prefers_dedicated_allocation != 0;
     let pages = SealedStorage::padded_len(requirements.size.max(size))
         .ok_or(Error::Invalid("DMA-BUF memory extent"))?;
     if dedicated && pages != requirements.size {
@@ -182,8 +191,7 @@ fn bind(
     if dedicated {
         allocate = allocate.push_next(&mut one);
     }
-    let stats = &ctx.allocations.stats;
-    stats.allocation_calls.fetch_add(1, Relaxed);
+    // vk-mem 0.5 cannot attach this allocation's ImportMemoryFdInfoKHR.
     let raw = unsafe { ctx.vk.allocate_memory(&allocate, None) }?;
     // Vulkan takes ownership only on successful import.
     let _ = fd.into_raw_fd();
@@ -196,7 +204,7 @@ fn bind(
         ctx.vk
             .get_buffer_device_address(&vk::BufferDeviceAddressInfo::default().buffer(handle))
     };
-    let block = Block::adopt(ctx, raw, bytes, memory_type, site, stats, Some(credit));
+    let memory = Memory::imported(ctx, raw, bytes, memory_type, site, Some(credit));
     platform::frame_trace::event(
         "nvn_dma_buf_storage_import",
         format_args!(
@@ -208,5 +216,5 @@ fn bind(
             ty.property_flags.as_raw()
         ),
     );
-    Ok((Memory::new(block, 0, bytes, None, false), address))
+    Ok((memory, address))
 }

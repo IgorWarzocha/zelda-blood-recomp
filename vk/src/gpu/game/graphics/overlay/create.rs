@@ -68,7 +68,7 @@ impl Overlay {
             format,
             pipeline: Some(pipeline),
             image: vk::Image::null(),
-            memory: vk::DeviceMemory::null(),
+            memory: None,
             view: vk::ImageView::null(),
             sampler: vk::Sampler::null(),
             staging: None,
@@ -101,14 +101,12 @@ impl Overlay {
                 .usage(vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED)
                 .tiling(vk::ImageTiling::OPTIMAL);
             out.image = unsafe { device.create_image(&image, None) }.map_err(|_| Error::Memory)?;
-            out.memory = memory::allocate(
-                device,
-                &renderer.adapter.memory,
-                unsafe { device.get_image_memory_requirements(out.image) },
-                vk::MemoryPropertyFlags::DEVICE_LOCAL,
-            )?;
-            unsafe { device.bind_image_memory(out.image, out.memory, 0) }
-                .map_err(|_| Error::Memory)?;
+            let allocation = renderer
+                .logical
+                .allocator
+                .bind_local_image(out.image)
+                .map_err(memory::allocation_error)?;
+            out.memory = Some(allocation);
             let range = vk::ImageSubresourceRange::default()
                 .aspect_mask(vk::ImageAspectFlags::COLOR)
                 .level_count(1)
@@ -137,8 +135,8 @@ impl Overlay {
             }
             .map_err(|_| Error::Memory)?;
             out.staging = Some(Buffer::upload_staging(
+                &renderer.logical.allocator,
                 device,
-                &renderer.adapter.memory,
                 u64::from(width) * u64::from(height) * 4,
             )?);
             let sizes = [vk::DescriptorPoolSize::default()

@@ -98,7 +98,7 @@ impl Resources {
 
     pub(super) fn create(
         device: &ash::Device,
-        memory: &vk::PhysicalDeviceMemoryProperties,
+        allocator: &crate::gpu::memory::DeviceAllocator,
         input: Option<u64>,
         output: u64,
         uploads: Option<&[TextureUpload<'_>]>,
@@ -114,18 +114,18 @@ impl Resources {
             .chain(input.map(|size| (size, vk::BufferUsageFlags::TRANSFER_DST)))
             {
                 buffers.push(Buffer::device_local(
+                    allocator,
                     device,
-                    memory,
                     size,
                     usage | vk::BufferUsageFlags::STORAGE_BUFFER,
                 )?);
             }
             if let Some(uploads) = uploads {
-                buffers.push(Buffer::upload_staging(device, memory, source_size)?);
+                buffers.push(Buffer::upload_staging(allocator, device, source_size)?);
                 let staging = buffers.last_mut().unwrap();
                 let mut offset = 0;
                 for upload in uploads {
-                    staging.upload(device, offset, upload.bytes)?;
+                    staging.upload(offset, upload.bytes)?;
                     offset += upload.bytes.len() as u64;
                 }
             }

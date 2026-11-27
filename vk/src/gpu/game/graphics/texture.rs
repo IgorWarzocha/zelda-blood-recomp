@@ -23,7 +23,7 @@ pub(super) struct AllocationTotals {
 
 pub(in super::super) struct Texture {
     pub handle: vk::Image,
-    pub memory: vk::DeviceMemory,
+    pub memory: crate::gpu::memory::GpuAllocation,
     pub allocation_bytes: u64,
     allocation_total: std::sync::Arc<AllocationTotals>,
     pub format: vk::Format,
@@ -59,7 +59,7 @@ impl Texture {
     pub(in super::super) fn destroy(self, device: &ash::Device) {
         unsafe {
             device.destroy_image(self.handle, None);
-            device.free_memory(self.memory, None);
+            drop(self.memory);
         }
         self.allocation_total
             .allocated

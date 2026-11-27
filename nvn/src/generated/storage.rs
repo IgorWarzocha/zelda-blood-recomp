@@ -93,7 +93,6 @@ impl Storage {
                 if available { local } else { coherent }
             };
             let memory = allocate(ctx, request, required, std::panic::Location::caller())?;
-            unsafe { ctx.vk.bind_buffer_memory(handle, memory.raw, memory.offset) }?;
             let address = unsafe {
                 ctx.vk.get_buffer_device_address(
                     &vk::BufferDeviceAddressInfo::default().buffer(handle),

@@ -194,7 +194,7 @@ impl GameRenderer {
             (pipeline.pipeline, pipeline.layout, pipeline.descriptors);
         let scratch = scratch::Allocation::create(
             &device,
-            &self.adapter.memory,
+            &self.logical.allocator,
             plane_format,
             layout.width,
             layout.height,

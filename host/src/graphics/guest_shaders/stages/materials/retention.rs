@@ -298,6 +298,8 @@ impl Retention {
         }
     }
     pub(super) fn release(&mut self, charge: &Charge) {
+        let trace_storage = !charge.storage.is_empty()
+            && platform::frame_trace::event_enabled("nvn_material_retention");
         self.rows -= charge.private_rows;
         self.private_bytes -= charge.private_bytes;
         for (total, value) in self.parts.iter_mut().zip(charge.parts) {
@@ -315,7 +317,7 @@ impl Retention {
             entry.references -= 1;
             if entry.references == 0 {
                 self.storage_bytes -= entry.bytes;
-                if value.has_owner() {
+                if trace_storage && value.has_owner() {
                     self.evicted_storage_live_bytes += entry.bytes;
                 }
                 self.storage.remove(&key);

@@ -169,7 +169,7 @@ impl GameRenderer {
         // of a live snapshot must still retain immutable staging: prior draws
         // may not observe bytes from a future command.
         if buffer.is_snapshot() && !self.buffer_in_flight(id) {
-            buffer.upload(&self.logical.device, offset, bytes)?;
+            buffer.upload(offset, bytes)?;
             static PATCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let n = PATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             if n.is_power_of_two() {

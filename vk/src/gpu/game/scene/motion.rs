@@ -62,7 +62,7 @@ impl Drop for Sources {
 impl Motion {
     pub(super) fn new(
         device: ash::Device,
-        memory: vk::PhysicalDeviceMemoryProperties,
+        allocator: &crate::gpu::memory::DeviceAllocator,
         width: u32,
         height: u32,
         uniform_alignment: u64,
@@ -105,8 +105,9 @@ impl Motion {
             SLOTS as u32,
         )?;
         let sampler = Sampler::new(&device)?;
-        let make =
-            |w, h, format, usage, aspect| Image::new(&device, &memory, w, h, format, usage, aspect);
+        let make = |w, h, format, usage, aspect| {
+            Image::new(&device, allocator, w, h, format, usage, aspect)
+        };
         let color_aspect = vk::ImageAspectFlags::COLOR;
         let store = vk::ImageUsageFlags::STORAGE;
         let color = make(
@@ -116,7 +117,7 @@ impl Motion {
             store,
             color_aspect,
         )?;
-        let depth = DepthCaptures::new(&device, &memory, width, height, motion_readback)?;
+        let depth = DepthCaptures::new(&device, allocator, width, height, motion_readback)?;
         let motion_usage = store
             | if motion_readback {
                 vk::ImageUsageFlags::TRANSFER_SRC

@@ -11,12 +11,11 @@ impl Context {
     pub(crate) fn reclaim_idle_capacity(&self, role: &'static str, images: bool) -> bool {
         let (pages, bytes) = self.upload_arenas.reclaim_idle();
         let renderer = self.renderer.reclaim_idle_storage(images);
-        let blocks = self.allocations.trim_idle();
-        if pages != 0 || renderer || blocks {
+        if pages != 0 || renderer {
             platform::frame_trace::event(
                 "nvn_upload_pressure",
                 format_args!(
-                    "edge=shared-reclaim role={role} idle_pages_released={pages} idle_buffer_bytes={bytes} renderer_reclaimed={renderer} allocator_blocks_trimmed={blocks}"
+                    "edge=shared-reclaim role={role} idle_pages_released={pages} idle_buffer_bytes={bytes} renderer_reclaimed={renderer}"
                 ),
             );
             true

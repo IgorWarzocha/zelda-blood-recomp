@@ -274,6 +274,15 @@ impl RetainedDevice {
     pub fn device(&self) -> &ash::Device {
         &self.owner.logical.device
     }
+
+    pub fn allocator(&self) -> &crate::gpu::memory::DeviceAllocator {
+        &self.owner.logical.allocator
+    }
+
+    pub fn allocation_owner(&self) -> Arc<dyn Send + Sync> {
+        self.owner.clone()
+    }
+
     pub fn instance(&self) -> &ash::Instance {
         self.owner.loaded.instance()
     }

@@ -132,10 +132,7 @@ impl Buffer {
             device: device.handle().as_raw(),
             buffer: self.buffer.as_raw(),
             memory: self.memory.as_raw(),
-            memory_offset: self
-                .shared_snapshot
-                .as_ref()
-                .map_or(0, |lease| lease.offset),
+            memory_offset: self.memory_offset,
             address,
             capacity: self.capacity,
             size: self.size,
