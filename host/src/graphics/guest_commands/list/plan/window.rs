@@ -105,7 +105,7 @@ impl Window {
     pub(super) async fn capture_draw(
         &mut self,
         site: &render::DrawTemplate,
-        draw: Draw,
+        sources: render::DrawSources<'_>,
         operands: &LaunchOperands<'_>,
         condition: Option<Condition>,
         reference: bool,
@@ -113,10 +113,10 @@ impl Window {
     ) -> Result<(), BootFault> {
         let entry = if let Some(test) = condition {
             Some(Entry::Conditional(
-                Conditional::capture(site, draw, operands, test, reference, runtime).await,
+                Conditional::capture(site, sources, operands, test, reference, runtime).await,
             ))
         } else {
-            Captured::capture(site, draw, operands, runtime, &mut self.native)
+            Captured::capture(site, sources, operands, runtime, &mut self.native)
                 .await?
                 .map(Entry::Draw)
         };

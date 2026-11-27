@@ -9,24 +9,6 @@ const FRAGMENT_LEADS: usize = 12;
 
 type Sources<'a> = [Option<&'a Arc<Source>>; 4];
 
-pub(super) fn draw_inputs<'a>(draw: Draw, operands: &LaunchOperands<'a>) -> Sources<'a> {
-    if draw.empty() || operands.graphics().render_enable() == Some(false) {
-        return [None; 4];
-    }
-    if draw.topology.is_some() {
-        [operands.source(0), operands.source(1), None, None]
-    } else {
-        [
-            None,
-            operands.source(1),
-            (operands.graphics().geometry_mode() == Some(1))
-                .then(|| operands.source(6))
-                .flatten(),
-            operands.source(7),
-        ]
-    }
-}
-
 pub(super) fn dispatch_inputs<'a>(operands: &LaunchOperands<'a>) -> Sources<'a> {
     [operands.source(5), None, None, None]
 }
@@ -56,7 +38,8 @@ fn nominate_inner(
         let (sources, vertex) = match step {
             Step::Draw { draw, local, site } => {
                 let operands = LaunchOperands::new(local, incoming, values);
-                let sources = draw_inputs(*draw, &operands);
+                let draw_sources = render::DrawSources::new(*draw, &operands);
+                let sources = draw_sources.analysis();
                 if fragments.len() < FRAGMENT_LEADS
                     && let Some(fragment) = sources[1]
                     && let Some(owner) = owner.as_deref_mut()
@@ -64,7 +47,7 @@ fn nominate_inner(
                     && (!owner.shaders.has_fragment_product(fragment)
                         || !site.knows_fragment(fragment))
                 {
-                    let launch = render::DrawTemplate::fragment_launch(*draw);
+                    let launch = draw_sources.fragment_launch();
                     let key = (Arc::as_ptr(local), launch);
                     if !fragments.contains(&key) {
                         fragments.push(key);

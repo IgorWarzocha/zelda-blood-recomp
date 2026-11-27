@@ -9,14 +9,15 @@ pub(super) struct Captured {
 impl Captured {
     pub(super) async fn capture(
         site: &render::DrawTemplate,
-        draw: Draw,
+        sources: render::DrawSources<'_>,
         operands: &LaunchOperands<'_>,
         runtime: &mut Realization<'_>,
         native: &mut Native,
     ) -> Result<Option<Self>, BootFault> {
         native.requirements.contextual();
         native.requirements.modes(runtime.modes)?;
-        let Some(mut invocation) = site.capture_invocation(draw, operands, runtime).await? else {
+        let Some(mut invocation) = site.capture_invocation(sources, operands, runtime).await?
+        else {
             return Ok(None);
         };
         let inputs = std::mem::take(&mut invocation.stages);
@@ -75,14 +76,14 @@ pub(super) struct Conditional {
 impl Conditional {
     pub(super) async fn capture(
         site: &render::DrawTemplate,
-        draw: Draw,
+        sources: render::DrawSources<'_>,
         operands: &LaunchOperands<'_>,
         test: Condition,
         reference: bool,
         runtime: &mut Realization<'_>,
     ) -> Self {
         let mut body = Native::default();
-        let draw = match Captured::capture(site, draw, operands, runtime, &mut body).await {
+        let draw = match Captured::capture(site, sources, operands, runtime, &mut body).await {
             Ok(draw) => draw,
             Err(error) => {
                 body = failure(error);

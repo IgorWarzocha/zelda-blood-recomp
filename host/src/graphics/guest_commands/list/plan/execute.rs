@@ -49,9 +49,13 @@ impl ExecutionPlan {
                     }
                     Step::Draw { draw, site, local } => {
                         let operands = LaunchOperands::new(local, incoming, runtime.values);
+                        let sources = render::DrawSources::new(*draw, &operands);
                         let reference = runtime.device.scene_window_trace_enabled()
-                            && reference_window(&operands);
-                        let boundary = scene_boundary(&operands, 1, runtime.scene_enabled);
+                            && reference_window(
+                                if draw.topology.is_some() { sources.original(0) } else { operands.source(0) },
+                                sources.original(1),
+                            );
+                        let boundary = scene_boundary(sources.original(1), runtime.scene_enabled);
                         if reference || !matches!(boundary, Ok(false)) {
                             window.advance(runtime, output, true).await?;
                         }
@@ -59,11 +63,9 @@ impl ExecutionPlan {
                         if reference && operands.graphics().render_enable() == Some(false) {
                             window.native.point(window.native.programs.len(), &Point::SceneWindowDisabled);
                         }
-                        let condition = operands.graphics().condition().flatten().filter(|_| {
-                            operands.graphics().render_enable() != Some(false) && !draw.empty()
-                        });
-                        source_inputs::join(source_inputs::draw_inputs(*draw, &operands), &mut window, runtime, output).await?;
-                        if let Err(error) = window.capture_draw(site, *draw, &operands, condition, reference, runtime).await {
+                        let condition = operands.graphics().condition().flatten().filter(|_| sources.active);
+                        source_inputs::join(sources.analysis(), &mut window, runtime, output).await?;
+                        if let Err(error) = window.capture_draw(site, sources, &operands, condition, reference, runtime).await {
                             window.advance(runtime, output, true).await?;
                             return Err(error);
                         }
@@ -73,7 +75,7 @@ impl ExecutionPlan {
                     }
                     Step::Dispatch { dispatch, site, local } => {
                         let operands = LaunchOperands::new(local, incoming, runtime.values);
-                        let boundary = scene_boundary(&operands, 5, runtime.scene_enabled);
+                        let boundary = scene_boundary(operands.source(5), runtime.scene_enabled);
                         if !matches!(boundary, Ok(false)) {
                             window.advance(runtime, output, true).await?;
                         }
@@ -154,26 +156,24 @@ impl ExecutionPlan {
 }
 
 fn scene_boundary(
-    operands: &LaunchOperands<'_>,
-    slot: usize,
+    source: Option<&Arc<shader::native::Source>>,
     enabled: bool,
 ) -> Result<bool, BootFault> {
     if enabled {
-        guest_shaders::scene_boundary(operands.source(slot))
+        guest_shaders::scene_boundary(source)
     } else {
         Ok(false)
     }
 }
 
-fn reference_window(operands: &LaunchOperands<'_>) -> bool {
-    nvn::scene::FINAL_BLIT
+fn reference_window(
+    vertex: Option<&Arc<shader::native::Source>>,
+    fragment: Option<&Arc<shader::native::Source>>,
+) -> bool {
+    [vertex, fragment]
         .into_iter()
-        .enumerate()
-        .all(|(slot, key)| {
-            operands
-                .source(slot)
-                .is_some_and(|source| source.identity() == key)
-        })
+        .zip(nvn::scene::FINAL_BLIT)
+        .all(|(source, key)| source.is_some_and(|source| source.identity() == key))
 }
 
 // A projected clear keeps its original conditional failure and completion boundary.

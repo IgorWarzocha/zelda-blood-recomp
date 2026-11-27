@@ -9,6 +9,7 @@ use crate::graphics::{
     },
 };
 use shader::native::Source;
+pub(in crate::graphics::guest_commands) use stages::DrawSources;
 use std::sync::Mutex;
 
 #[derive(Clone)]
@@ -38,10 +39,6 @@ impl DrawTemplate {
         self.state
             .try_lock()
             .map_or(true, |state| state.stages[1].knows_source(source))
-    }
-
-    pub(in crate::graphics::guest_commands) fn fragment_launch(next: Draw) -> Launch {
-        stages::fragment_launch(next)
     }
 
     pub(in crate::graphics::guest_commands) fn preview_fragment(
@@ -128,14 +125,15 @@ struct Origin {
 impl DrawTemplate {
     pub(in crate::graphics::guest_commands) async fn capture_invocation(
         &self,
-        next: Draw,
+        sources: DrawSources<'_>,
         operands: &LaunchOperands<'_>,
         runtime: &mut Realization<'_>,
     ) -> Result<Option<DrawInvocation>, BootFault> {
         let graphics = operands.graphics();
-        if next.empty() || graphics.render_enable() == Some(false) {
+        if !sources.active {
             return Ok(None);
         }
+        let next = sources.draw;
         let mesh = next.topology.is_none();
         if !mesh && (2..5).any(|slot| operands.source(slot).is_some()) {
             return Err(fault(
@@ -153,7 +151,7 @@ impl DrawTemplate {
         let mut origin = None;
         let capture: Result<(), BootFault> = async {
             for input in runtime
-                .run(|owner| stages::inputs(next, operands, owner.shaders))
+                .run(|owner| stages::inputs(sources, owner.shaders))
                 .into_iter()
                 .flatten()
             {
@@ -213,7 +211,7 @@ impl DrawTemplate {
             capture_error,
             geometry,
             graphics: operands.owned_graphics(),
-            sources: [if mesh { 7 } else { 0 }, 1].map(|slot| operands.source(slot).cloned()),
+            sources: [if mesh { 3 } else { 0 }, 1].map(|output| sources.original(output).cloned()),
             origin,
             template: self.clone(),
         }))

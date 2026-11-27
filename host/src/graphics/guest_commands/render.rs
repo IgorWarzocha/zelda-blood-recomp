@@ -5,7 +5,7 @@ mod fade;
 mod geometry;
 use geometry::{Geometry, OriginOperands};
 mod template;
-pub(super) use template::{DrawInvocation, DrawTemplate};
+pub(super) use template::{DrawInvocation, DrawSources, DrawTemplate};
 mod pipelines;
 mod rate;
 use super::{
