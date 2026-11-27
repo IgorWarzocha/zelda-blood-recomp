@@ -21,8 +21,8 @@ pub use addr::GuestAddr;
 pub use error::Error;
 pub use host::{
     CpuGuard, CpuGuardBroker, CpuGuardFault, CpuGuardOwner, CpuGuardProgress, CpuGuardWake,
-    CpuSourceBytes, CpuSourceChanges, CpuSourceStamp, CpuSourceStatus, CpuWriteCheckpoint,
-    CpuWriteObservation, CpuWriteStamp,
+    CpuSourceBytes, CpuSourceChanges, CpuSourceStamp, CpuSourceStatus, CpuWatchCounts,
+    CpuWriteCheckpoint, CpuWriteObservation, CpuWriteStamp,
 };
 pub use host::{CpuReadIdentity, CpuReadLoan};
 pub use space::{AddressSpace, CpuMemoryCopy, CpuReadGeneration, PinnedHostRange};

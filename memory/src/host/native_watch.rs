@@ -4,6 +4,8 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::raw::{c_int, c_long, c_ulong};
 
+use super::cpu_watch::CpuWatchCounts;
+
 const FAULT_LOCATION: u64 = (1 << 8) | (1 << 11); // THREAD_ID and EXACT_ADDRESS
 const FEATURES: u64 = (1 << 15) | (1 << 13) | (1 << 12) | (1 << 10) | FAULT_LOCATION;
 const WRITTEN: u64 = 1 << 1;
@@ -244,13 +246,26 @@ impl NativeWatch {
     /// invalidation for its entire range even when no pages are written;
     /// imported GPU host memory can therefore wait for GPU use on a clean scan.
     /// Re-arm only written ranges, recording every reset before proceeding.
-    pub fn harvest(&self, addr: u64, len: u64, mut record: impl FnMut(Region)) -> io::Result<()> {
+    pub fn harvest(
+        &self,
+        addr: u64,
+        len: u64,
+        mut counts: Option<&mut CpuWatchCounts>,
+        mut record: impl FnMut(Region),
+    ) -> io::Result<()> {
         // The caller holds AddressSpace through source-epoch accounting.
         // Guarded async pages have their own history-locked observation point;
         // later broker resumes do not extend that observation's freshness.
         for (start, end, sync) in self.guard.harvest_spans(addr, len)? {
             if sync {
+                if let Some(counts) = counts.as_deref_mut() {
+                    counts.sync_spans += 1;
+                    counts.sync_pages += (end - start) / super::PAGE_SIZE;
+                }
                 for (start, end) in self.guard.harvest_sync(start, end)? {
+                    if let Some(counts) = counts.as_deref_mut() {
+                        counts.sync_dirty_pages += (end - start) / super::PAGE_SIZE;
+                    }
                     record(Region {
                         start,
                         end,
@@ -258,8 +273,16 @@ impl NativeWatch {
                     });
                 }
             } else {
+                if let Some(counts) = counts.as_deref_mut() {
+                    counts.async_spans += 1;
+                    counts.async_pages += (end - start) / super::PAGE_SIZE;
+                }
                 self.scan(start, end - start, 0, &mut |dirty| {
                     self.scan(dirty.start, dirty.end - dirty.start, 3, &mut |reset| {
+                        if let Some(counts) = counts.as_deref_mut() {
+                            counts.async_dirty_pages +=
+                                (reset.end - reset.start) / super::PAGE_SIZE;
+                        }
                         record(reset);
                         Ok(())
                     })

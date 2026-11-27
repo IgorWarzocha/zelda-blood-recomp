@@ -29,6 +29,40 @@ pub struct CpuWriteStamp {
 #[derive(Default)]
 pub struct CpuWriteObservation {
     mappings: Vec<ObservedMapping>,
+    counts: Option<Box<CpuWatchCounts>>,
+}
+
+/// Diagnostic counts from the real first-touch harvest. Pages are
+/// observation occurrences, not unique backing or store counts.
+#[derive(Clone, Copy, Default)]
+pub struct CpuWatchCounts {
+    pub async_spans: u64,
+    pub async_pages: u64,
+    pub async_dirty_pages: u64,
+    pub sync_spans: u64,
+    pub sync_pages: u64,
+    pub sync_dirty_pages: u64,
+}
+
+impl CpuWatchCounts {
+    pub fn add(&mut self, other: Self) {
+        self.async_spans += other.async_spans;
+        self.async_pages += other.async_pages;
+        self.async_dirty_pages += other.async_dirty_pages;
+        self.sync_spans += other.sync_spans;
+        self.sync_pages += other.sync_pages;
+        self.sync_dirty_pages += other.sync_dirty_pages;
+    }
+}
+
+impl CpuWriteObservation {
+    pub fn record_watch_counts(&mut self) {
+        self.counts.get_or_insert_with(Default::default);
+    }
+
+    pub fn take_watch_counts(&mut self) -> Option<CpuWatchCounts> {
+        self.counts.as_deref_mut().map(std::mem::take)
+    }
 }
 
 struct ObservedMapping {
@@ -97,6 +131,16 @@ impl HostMap {
     /// Every kernel reset records both guest dirty bits and independent CPU
     /// epochs. Guest `written_pages` reset cannot erase a CpuWriteStamp update.
     pub(super) fn harvest(&mut self, index: usize, addr: u64, len: u64) -> Result<(), Fail> {
+        self.harvest_counted(index, addr, len, None)
+    }
+
+    fn harvest_counted(
+        &mut self,
+        index: usize,
+        addr: u64,
+        len: u64,
+        counts: Option<&mut CpuWatchCounts>,
+    ) -> Result<(), Fail> {
         if self.maps[index].watch_failed {
             return Err(Fail { addr, size: len });
         }
@@ -109,7 +153,7 @@ impl HostMap {
             .expect("registered native write watch");
         let mapping = &mut self.maps[index];
         let result = watcher
-            .harvest(addr, len, |region| {
+            .harvest(addr, len, counts, |region| {
                 let first = ((region.start - mapping.addr) / PAGE_SIZE) as usize;
                 let count = ((region.end - region.start) / PAGE_SIZE) as usize;
                 mapping.cpu_written_range(first, count);
@@ -253,7 +297,7 @@ impl HostMap {
                 break;
             }
             if lo > at {
-                self.harvest(index, at, lo - at)?;
+                self.harvest_counted(index, at, lo - at, observation.counts.as_deref_mut())?;
             }
             at = hi.min(end);
             if at == end {
@@ -261,7 +305,7 @@ impl HostMap {
             }
         }
         if at < end {
-            self.harvest(index, at, end - at)?;
+            self.harvest_counted(index, at, end - at, observation.counts.as_deref_mut())?;
         }
         let mut last = first;
         let (mut lo, mut hi) = (addr, end);

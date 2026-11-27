@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 const TOTAL: &str = "nvn_input_authority";
 const DETAIL: &str = "nvn_input_authority_range";
 const COVERAGE: &str = "nvn_input_authority_coverage";
+const WATCH: &str = "nvn_input_watch";
 const MAX_PROJECTIONS: usize = 16_384;
 const MAX_DETAILS_PER_ROLE_SOURCE: u64 = 32;
 
@@ -15,6 +16,10 @@ pub(super) fn active() -> bool {
         && (platform::frame_trace::event_enabled(TOTAL)
             || super::super::lineage::enabled()
             || super::super::texture::diagnostics::enabled())
+}
+
+pub(super) fn watch_enabled() -> bool {
+    platform::frame_trace::event_enabled(WATCH)
 }
 
 pub(super) struct Provenance {
@@ -178,10 +183,15 @@ pub(super) struct Rows {
     pub(super) lineage: lineage::Rows,
     counts: BTreeMap<(InputRole, u32), Counts>,
     details: BTreeMap<(InputRole, usize), Detail>,
+    watch: BTreeMap<u64, memory::CpuWatchCounts>,
     truncated: bool,
 }
 
 impl Rows {
+    pub(super) fn watch(&mut self, pool: u64, counts: memory::CpuWatchCounts) {
+        self.watch.entry(pool).or_default().add(counts);
+    }
+
     pub(super) fn record(&mut self, plan: &Plan, pool: &Pool, range: Range<u64>, origin: Origin) {
         self.lineage.origin(pool.serial, &range, origin);
         self.truncated |= plan.truncated;
@@ -245,6 +255,7 @@ pub(super) struct Accepted {
     lineage: lineage::Accepted,
     counts: BTreeMap<(InputRole, u32, bool), Counts>,
     details: BTreeMap<(InputRole, usize, bool), Detail>,
+    watch: BTreeMap<(u64, bool), memory::CpuWatchCounts>,
     operations: usize,
     truncated: bool,
 }
@@ -272,6 +283,9 @@ impl Accepted {
                 .entry((role, kind, gpu_gated))
                 .or_insert(detail);
         }
+        for (pool, counts) in rows.watch {
+            self.watch.entry((pool, gpu_gated)).or_default().add(counts);
+        }
     }
 
     pub(super) fn emit(self, receipt: u64, device: &nvn::Device) {
@@ -287,6 +301,23 @@ impl Accepted {
                 u8::from(self.truncated),
             ),
         );
+        for ((pool, gpu_gated), counts) in self.watch {
+            let memory::CpuWatchCounts {
+                async_spans,
+                async_pages,
+                async_dirty_pages,
+                sync_spans,
+                sync_pages,
+                sync_dirty_pages,
+            } = counts;
+            platform::frame_trace::event(
+                WATCH,
+                format_args!(
+                    "batch={receipt} pool={pool} gpu_gated={} async_spans={async_spans} async_pages={async_pages} async_dirty_pages={async_dirty_pages} sync_spans={sync_spans} sync_pages={sync_pages} sync_dirty_pages={sync_dirty_pages}",
+                    u8::from(gpu_gated),
+                ),
+            );
+        }
         for ((role, properties, gpu_gated), counts) in self.counts {
             let [copied, unchanged, canonical, raw, pending] = counts.bytes;
             if role == InputRole::GraphicsStorage && copied + unchanged + canonical > 0 {

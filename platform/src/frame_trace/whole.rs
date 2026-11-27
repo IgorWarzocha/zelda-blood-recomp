@@ -260,6 +260,7 @@ fn event(kind: &str, narrow: bool) -> bool {
             | "nvn_input_authority"
             | "nvn_input_authority_range"
             | "nvn_input_authority_coverage"
+            | "nvn_input_watch"
             | "nvn_dma_buf_storage_candidate"
             | "nvn_dma_buf_storage_import"
             | "nvn_dma_buf_storage_accepted"

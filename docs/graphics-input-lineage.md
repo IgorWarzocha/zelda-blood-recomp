@@ -104,3 +104,14 @@ work can affect timing, so use the normal route separately for displayed-FPS
 acceptance. Layout and queue-order fixes still require the actual descriptor,
 original producer and consuming operation. Do not substitute prior colours or
 infer an array layout from dimensions alone.
+
+For raw CPU inputs, use `ZELDA_NVN_INPUT_AUTHORITY=1` with a short, settled
+whole causal capture. No shader selector is necessary. Join `nvn_input_watch`
+by accepted batch, original pool and conditional status to the issue cut.
+It counts page occurrences and dirty harvests from the actual first-touch
+observations of admitted buffer inputs. Synchronous pages already have a
+broker write-admission path. Asynchronous pages still use page-table scans.
+Neither count is unique storage, native stores, broker trips or transferred
+bytes. The separate, bounded `nvn_input_authority_range` samples attach the
+original role, caller, mapped backing and stamp. Do not attribute every page
+in a pool to a sampled role.

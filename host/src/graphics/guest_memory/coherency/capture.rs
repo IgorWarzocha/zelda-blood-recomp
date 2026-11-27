@@ -37,16 +37,28 @@ impl Coherence {
             return Ok(());
         }
         let mut observation = space.cpu_write_observation();
+        let watch = staged.trace_plan.is_some() && input_trace::watch_enabled();
+        if watch {
+            observation.record_watch_counts();
+        }
         holes.drain(..).try_for_each(|(row, range)| {
+            let pool = &reads[row].0;
             self.capture_gap(
                 space,
-                &reads[row].0,
+                pool,
                 range,
                 false,
                 &mut observation,
                 staged,
                 Some(pending),
-            )
+            )?;
+            if watch
+                && let Some(counts) = observation.take_watch_counts()
+                && (counts.async_spans != 0 || counts.sync_spans != 0)
+            {
+                staged.trace_rows.watch(pool.serial, counts);
+            }
+            Ok(())
         })
     }
 
