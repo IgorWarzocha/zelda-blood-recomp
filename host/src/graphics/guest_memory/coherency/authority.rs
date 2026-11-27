@@ -36,22 +36,13 @@ impl Authority {
             .is_ok_and(|state| state.canonical_operand(address, end - address))
     }
 
+    /// Move the exact exclusion already used by ordered input capture.
     /// Caller holds SharedSpace before any native guard can become observable.
     pub(super) fn begin(
         &self,
         _memory: &memory::AddressSpace,
-        writes: &[CpuSpan],
-        images: &BTreeMap<u64, Vec<ImagePage>>,
+        pending: residency::Intervals<()>,
     ) -> Result<(), BootFault> {
-        let mut pending = residency::Intervals::default();
-        for write in writes {
-            pending.set(write.range.clone(), ());
-        }
-        for image in images.values().flatten() {
-            for part in &*image.parts {
-                pending.set(part.cpu.clone(), ());
-            }
-        }
         let mut state = self.lock()?;
         if state.pending.is_some() {
             return Err(fault("nested NVN CPU authority transaction"));

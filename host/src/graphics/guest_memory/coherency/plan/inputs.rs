@@ -17,6 +17,7 @@ pub(in crate::graphics) struct IssueInputs {
 pub(super) struct CapturedInputs {
     writes: Writes,
     guards: Vec<Range<u64>>,
+    pending_writes: residency::Intervals<()>,
     admitted: AdmittedInputs,
 }
 
@@ -115,6 +116,7 @@ impl IssueInputs {
         Ok(CapturedInputs {
             writes,
             guards,
+            pending_writes: self.blocked,
             admitted: self.admitted,
         })
     }
@@ -379,6 +381,7 @@ impl Resources {
         let CapturedInputs {
             writes,
             guards,
+            pending_writes,
             admitted:
                 AdmittedInputs {
                     images,
@@ -408,7 +411,7 @@ impl Resources {
             for protection in &protections {
                 protection.validate()?;
             }
-            self.coherence.authority.begin(&memory, &writes, &images)?;
+            self.coherence.authority.begin(&memory, pending_writes)?;
             authority_pending = true;
             let _arming = platform::frame_trace::Span::begin(
                 "nvn_input_guards",
