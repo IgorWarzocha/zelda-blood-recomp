@@ -260,7 +260,10 @@ impl Resources {
             bytes,
         );
         let scopes = publication::scopes([(address, bytes)])?;
-        Ok((self.begin_observation(device, scopes, Some(page))?, bytes))
+        Ok((
+            self.begin_observation(device, scopes, Some(address), !page.write)?,
+            bytes,
+        ))
     }
 
     #[track_caller]

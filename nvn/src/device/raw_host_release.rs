@@ -24,7 +24,7 @@ impl Device {
         // the requesting observer's spans. Lend it only at the same accepted
         // tail, without overtaking queued uploads, waits or an alias bridge.
         if prefix.is_empty()
-            && let Ok(cut) = self.raw_host_release_cut()
+            && let Some(cut) = self.raw_host_coverage()
             && cut.value() == self.submitted
         {
             self.timeline.check_alive()?;
@@ -49,8 +49,10 @@ impl Device {
         newest: &Submission,
         sources: &[PhysicalSlice],
     ) -> Option<Submission> {
-        let cut = self.observed_host_raw_cut(newest).ok()?;
-        if sources.is_empty()
+        let cut = self.raw_host_coverage()?;
+        if !cut.same_timeline(newest)
+            || cut.value() < newest.value()
+            || sources.is_empty()
             || sources.iter().any(|s| {
                 !s.has_raw_host_mapping() || !Arc::ptr_eq(&s.span.buffer.ctx, self.context())
             })
@@ -60,33 +62,13 @@ impl Device {
         Some(cut.clone())
     }
 
-    fn raw_host_release_cut(&self) -> Result<&Submission, &'static str> {
-        let cut = self.host_raw_cut.as_ref().ok_or("no_release")?;
-        if !self.mapped_uploads.is_empty() {
-            Err("mapped_uploads")
-        } else if !self.new_images.is_empty() {
-            Err("new_images")
-        } else if self.deferred_graphics_wait.is_some() {
-            Err("graphics_wait")
-        } else if self.postprocess_lineage.is_some() {
-            Err("postprocess_lineage")
-        } else {
-            Ok(cut)
-        }
-    }
-
-    /// Check the existing broad release for an original writer. This is not
-    /// permission to access any storage; the alias and mapping owner must
-    /// independently qualify every exact fragment.
-    pub fn observed_host_raw_cut(&self, writer: &Submission) -> Result<&Submission, &'static str> {
-        let cut = self.raw_host_release_cut()?;
-        if !cut.same_timeline(writer) {
-            Err("different_timeline")
-        } else if cut.value() < writer.value() {
-            Err("older_than_writer")
-        } else {
-            Ok(cut)
-        }
+    fn raw_host_coverage(&self) -> Option<&Submission> {
+        self.host_raw_cut.as_ref().filter(|_| {
+            self.mapped_uploads.is_empty()
+                && self.new_images.is_empty()
+                && self.deferred_graphics_wait.is_none()
+                && self.postprocess_lineage.is_none()
+        })
     }
 
     pub(crate) fn raw_host_release<'a>(

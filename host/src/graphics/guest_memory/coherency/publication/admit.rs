@@ -17,17 +17,16 @@ impl Resources {
         device: &mut nvn::Device,
         scopes: Vec<Range<u64>>,
     ) -> Result<Option<PagePublication>, BootFault> {
-        self.begin_observation(device, scopes, None)
+        self.begin_observation(device, scopes, None, false)
     }
 
     pub(in crate::graphics::guest_memory::coherency) fn begin_observation(
         &mut self,
         device: &mut nvn::Device,
         scopes: Vec<Range<u64>>,
-        native_fault: Option<memory::CpuGuardFault>,
+        fault_page: Option<u64>,
+        native_read: bool,
     ) -> Result<Option<PagePublication>, BootFault> {
-        let fault_page = native_fault.map(|fault| fault.address);
-        let native_read = native_fault.is_some_and(|fault| !fault.write);
         let authority = self.coherence.authority.clone();
         let state = authority.lock()?;
         let mut pages = Vec::new();
@@ -286,20 +285,6 @@ impl Resources {
                 }
             }
         }
-        let trace_readback = platform::frame_trace::event_enabled("nvn_cpu_readback");
-        let fragment_trace = trace_readback
-            .then(|| {
-                fragment_trace::capture(
-                    native_fault,
-                    &pages,
-                    &state,
-                    &self.aliases,
-                    device,
-                    spans.len(),
-                    raw_bytes,
-                )
-            })
-            .flatten();
         drop(state);
         let readback = if sources.is_empty() {
             None
@@ -312,7 +297,7 @@ impl Resources {
                 })?,
             )
         };
-        if trace_readback {
+        if platform::frame_trace::event_enabled("nvn_cpu_readback") {
             platform::frame_trace::event(
                 "nvn_cpu_readback",
                 format_args!(
@@ -326,9 +311,6 @@ impl Resources {
                     readback.as_ref().map_or(0, |read| read.receipt().value()),
                 ),
             );
-        }
-        if let Some(trace) = fragment_trace {
-            trace.accepted(readback.as_ref());
         }
         Ok(Some(PagePublication {
             pages,
