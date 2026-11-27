@@ -5,8 +5,6 @@ use crate::graphics::guest_memory::raw_words::{WordLoan, WordMiss};
 use std::collections::HashSet;
 use std::sync::OnceLock;
 mod materials;
-mod provenance;
-pub(super) use provenance::PROVENANCE_EVENT;
 
 use super::rows::{Effect, Group};
 

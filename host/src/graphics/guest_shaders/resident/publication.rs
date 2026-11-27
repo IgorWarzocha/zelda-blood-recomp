@@ -279,8 +279,7 @@ impl Publication {
             pointers: input.pointer_witness.clone(),
             diagnostic_source: (facts.tagged
                 || nvn::input_authority_diagnostics()
-                || crate::graphics::guest_memory::lineage::enabled()
-                || crate::graphics::guest_memory::alias_provenance_enabled())
+                || crate::graphics::guest_memory::lineage::enabled())
             .then(|| Arc::new(input.source.identity())),
             null_checks,
             holes,

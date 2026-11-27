@@ -249,8 +249,6 @@ impl AliasPrefix {
                 None => (None, Vec::new(), Stats::default()),
             };
             let mut bridges = Vec::new();
-            let trace_aliases = crate::graphics::guest_memory::alias_provenance_enabled()
-                && platform::frame_trace::event_enabled(selection::PROVENANCE_EVENT);
             // Earlier points can change the producer for a later consumer.
             // Preserve that path's fragment projection and fresh selection.
             // A sole point consumes the capture loan directly; a gated
@@ -355,11 +353,7 @@ impl AliasPrefix {
                         );
                     }
                 }
-                let before = bridges.len();
                 copies.append(point.index, &mut bridges)?;
-                if trace_aliases {
-                    point.trace_bridges(program, physical, selected.as_ref(), &bridges[before..]);
-                }
             }
             loan.finish_operation();
             if self.audit.is_some() {
