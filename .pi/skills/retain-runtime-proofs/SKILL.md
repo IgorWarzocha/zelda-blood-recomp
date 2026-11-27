@@ -70,8 +70,10 @@ original invalidation witness; re-establish current coverage of the GPU-owned
 complement. A match must not renew its own proof or bypass fresh dependencies.
 Instrument reuse and rejection before keeping an added cache. A zero count in
 one scene proves only that scene did not exercise the path, not that it has no
-value elsewhere. Weigh the owning invariant and maintenance cost across its
-actual supported scope; use a reversible pilot when that judgment is uncertain.
+value elsewhere. Today's bottleneck can hide work that matters after throughput
+improves or in another area. Don't require a current FPS gain to retain a
+source-proved reduction. Weigh its invariant and maintenance cost across the
+supported scope; use a reversible pilot when that judgment is uncertain.
 Remove a path when representative evidence shows it adds only checks and owner
 churn. Source-level eligibility alone is not evidence of reuse.
 
