@@ -8,6 +8,75 @@ pub(in crate::graphics) enum Sample<const N: usize> {
     Unavailable,
 }
 
+pub(in crate::graphics::guest_memory) enum PreviewWord {
+    Cpu(u64),
+    Released(u64),
+    Device(u64),
+}
+
+/// One already-held SharedSpace loan and one raw authority view cover the
+/// original operand pair. Preview never publishes, polls or learns demand.
+pub(in crate::graphics::guest_memory) struct PredicatePreview<'a> {
+    resources: &'a Resources,
+    memory: &'a memory::AddressSpace,
+    state: std::sync::MutexGuard<'a, State>,
+}
+
+impl PredicatePreview<'_> {
+    pub(in crate::graphics::guest_memory) fn word(
+        &self,
+        at: u64,
+    ) -> Result<Option<PreviewWord>, BootFault> {
+        let page = at & !(PAGE_SIZE - 1);
+        let Some(end) = at.checked_add(8) else {
+            return Ok(None);
+        };
+        let va = GuestAddr::new(at);
+        if !self.memory.readable(va, 8) {
+            return Ok(None);
+        }
+        let bytes = at..end;
+        let guarded = end - page <= PAGE_SIZE && self.state.guards.at(page).is_some();
+        let image = guarded && self.state.image_operand(page, bytes.clone());
+        let raw = (guarded && !image)
+            .then(|| self.state.raw.overlaps(bytes.clone()).next())
+            .flatten();
+        let canonical =
+            guarded && !image && raw.is_none() && !self.state.unpublished_operand(bytes.clone());
+        let mut value = [0; 8];
+        if canonical {
+            self.memory.canonical_read(va, &mut value)
+        } else if self
+            .memory
+            .cpu_guard()
+            .is_some_and(|guard| guard.overlaps(at, 8))
+        {
+            let Some((range, owner)) = raw else {
+                return Ok(None);
+            };
+            if range != bytes {
+                return Ok(None);
+            }
+            let slice = owner.0.cpu_slice(at, 8)?;
+            let address = slice.address();
+            if slice.has_raw_host_mapping()
+                && let Some(release) = self
+                    .resources
+                    .aliases
+                    .host_observation(address..address + 8)
+                && let Some(value) = release.observed(address)?
+            {
+                return Ok(Some(PreviewWord::Released(u64::from_le_bytes(value))));
+            }
+            return Ok(Some(PreviewWord::Device(address)));
+        } else {
+            self.memory.read(va, &mut value)
+        }
+        .map_err(mem)?;
+        Ok(Some(PreviewWord::Cpu(u64::from_le_bytes(value))))
+    }
+}
+
 impl Resources {
     /// Learn only a real CPU consumer's exact guarded bytes. Demand has no
     /// authority and does not retain the pool after its retirement.
@@ -17,26 +86,30 @@ impl Resources {
         size: u64,
         blocked: bool,
     ) -> Result<(), BootFault> {
-        let Some(end) = at.checked_add(size) else { return Ok(()); };
+        let Some(end) = at.checked_add(size) else {
+            return Ok(());
+        };
         let page = at & !(PAGE_SIZE - 1);
         if size == 0 || end - page > PAGE_SIZE {
             return Ok(());
         }
         let state = self.coherence.authority.lock()?;
-        if state.guards.at(page).is_none()
-            || state.images.get(&page).is_some_and(|row| row.iter().any(|image| {
-                image.parts.iter().any(|part| part.cpu.start < end && part.cpu.end > at)
-            }))
-        {
+        if state.guards.at(page).is_none() || state.image_operand(page, at..end) {
             return Ok(());
         }
-        let Some((range, owner)) = state.raw.overlaps(at..end).next() else { return Ok(()); };
+        let Some((range, owner)) = state.raw.overlaps(at..end).next() else {
+            return Ok(());
+        };
         if range != (at..end) || !owner.0.direct_publication(true) {
             return Ok(());
         }
         let serial = owner.0.serial;
         drop(state);
-        for wait in self.coherence.fault_releases.remember(page, &[(serial, at..end)], blocked) {
+        for wait in self
+            .coherence
+            .fault_releases
+            .remember(page, &[(serial, at..end)], blocked)
+        {
             wait.record();
         }
         Ok(())
@@ -50,26 +123,15 @@ impl Resources {
         self.sample_raw_observed(mem, at).map(|(sample, _)| sample)
     }
 
-    /// Lend a resident word or an already completed CPU observation. A native
-    /// predicate preview must not poll completion or create a host observation.
-    pub(in crate::graphics::guest_memory) fn preview_raw_operand<const N: usize>(
-        &self,
-        mem: &memory::AddressSpace,
-        at: u64,
-    ) -> Result<Sample<N>, BootFault> {
-        let state = self.coherence.authority.lock()?;
-        let Some(slice) = state.raw_operand::<N>(mem, at)? else {
-            return Ok(Sample::Unavailable);
-        };
-        if slice.has_raw_host_mapping()
-            && let Some(release) = self
-                .aliases
-                .host_observation(slice.address()..slice.address() + slice.size())
-            && let Some(value) = release.observed(slice.address())?
-        {
-            return Ok(Sample::Value(value));
-        }
-        Ok(Sample::Device(slice))
+    pub(in crate::graphics::guest_memory) fn predicate_preview<'a>(
+        &'a self,
+        memory: &'a memory::AddressSpace,
+    ) -> Result<PredicatePreview<'a>, BootFault> {
+        Ok(PredicatePreview {
+            resources: self,
+            memory,
+            state: self.coherence.authority.lock()?,
+        })
     }
 
     pub(in crate::graphics::guest_memory) fn sample_raw_observed<const N: usize>(
@@ -100,7 +162,9 @@ impl Resources {
             if part.start != cursor {
                 break;
             }
-            let retained = slice.slice(part.start - start, part.end - part.start).map_err(fault)?;
+            let retained = slice
+                .slice(part.start - start, part.end - part.start)
+                .map_err(fault)?;
             let receipt = release.receipt();
             if let Some(point) = receipt.host_observation(&retained) {
                 if pending.is_none() && !point.completed().map_err(fault)? {
@@ -108,11 +172,14 @@ impl Resources {
                 }
             } else {
                 let mut lo = 0;
-                for hi in receipt.host_observation_boundaries(&retained)
-                    .into_iter().chain(std::iter::once(retained.size()))
+                for hi in receipt
+                    .host_observation_boundaries(&retained)
+                    .into_iter()
+                    .chain(std::iter::once(retained.size()))
                 {
                     let fragment = retained.slice(lo, hi - lo).map_err(fault)?;
-                    let observation = receipt.host_observation(&fragment)
+                    let observation = receipt
+                        .host_observation(&fragment)
                         .unwrap_or_else(|| receipt.clone().into());
                     if pending.is_none() && !observation.completed().map_err(fault)? {
                         pending = Some(observation);
@@ -159,14 +226,7 @@ impl authority::State {
             || end - page > PAGE_SIZE
             || self.guards.at(page).is_none()
             || !mem.readable(GuestAddr::new(at), N as u64)
-            || self.images.get(&page).is_some_and(|row| {
-                row.iter().any(|image| {
-                    image
-                        .parts
-                        .iter()
-                        .any(|part| part.cpu.start < end && part.cpu.end > at)
-                })
-            })
+            || self.image_operand(page, at..end)
         {
             return Ok(None);
         }

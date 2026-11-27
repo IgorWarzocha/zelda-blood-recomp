@@ -1,4 +1,5 @@
 //! Observe just one aligned counter value; never read the timestamp between operands.
+use super::coherency::PreviewWord;
 use super::*;
 use crate::map::SharedSpace;
 use memory::GuestAddr;
@@ -176,6 +177,7 @@ impl PredicatePrefix {
         let raw = words.map(|word| self.writers.raw_overlap(word));
         self.independent += u64::from(raw == [false; 2]);
         let mem = space.lock().ok()?;
+        let mut preview = None;
         let mut operand = |index: usize| {
             let word = words[index];
             if raw[index] {
@@ -192,20 +194,24 @@ impl PredicatePrefix {
             let saved = &mut probe.sampled[index];
             let value = match *saved {
                 Some(v) => v,
-                None => match resources.preview_cpu_word(&mem, word.at).ok()? {
-                    CpuOperand::Sampled { value, retained } => {
-                        debug_assert!(retained);
-                        self.retained_observation_hits += 1;
-                        *saved = Some(value);
-                        value
+                None => {
+                    if preview.is_none() {
+                        preview = Some(resources.predicate_preview(&mem).ok()?);
                     }
-                    CpuOperand::Ready(v) => v,
-                    CpuOperand::Device(slice) if slice.address() == word.physical => {
-                        self.resident_operands += 1;
-                        return Some(Word::Raw(word));
+                    match preview.as_ref()?.word(word.at).ok()?? {
+                        PreviewWord::Released(value) => {
+                            self.retained_observation_hits += 1;
+                            *saved = Some(value);
+                            value
+                        }
+                        PreviewWord::Cpu(value) => value,
+                        PreviewWord::Device(address) if address == word.physical => {
+                            self.resident_operands += 1;
+                            return Some(Word::Raw(word));
+                        }
+                        PreviewWord::Device(_) => return None,
                     }
-                    _ => return None,
-                },
+                }
             };
             Some(Word::Immediate(value))
         };
@@ -293,24 +299,6 @@ impl Resources {
         }
         .map_err(|detail| BootFault::Memory { detail })?;
         Ok(Some(u64::from_le_bytes(word)))
-    }
-
-    fn preview_cpu_word(
-        &self,
-        mem: &memory::AddressSpace,
-        at: u64,
-    ) -> Result<CpuOperand, BootFault> {
-        if let Some(value) = self.canonical_cpu_word(mem, at)? {
-            return Ok(CpuOperand::Ready(value));
-        }
-        Ok(match self.preview_raw_operand::<8>(mem, at)? {
-            Sample::Value(value) => CpuOperand::Sampled {
-                value: u64::from_le_bytes(value),
-                retained: true,
-            },
-            Sample::Device(slice) => CpuOperand::Device(slice),
-            Sample::Unavailable | Sample::Wait(_) => CpuOperand::Publish(at),
-        })
     }
 
     fn read_cpu_word(&self, mem: &memory::AddressSpace, at: u64) -> Result<CpuOperand, BootFault> {

@@ -8,7 +8,7 @@ use crate::{
 };
 use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicUsize, Ordering},
 };
 mod binding;
@@ -34,9 +34,16 @@ pub struct PredicateDraw {
     pub(crate) launches: Vec<Op>,
 }
 
+/// Only ordered Device admission leases new result words. Recorders and
+/// retired programs keep individual result buffers and the executable only.
+#[derive(Default)]
+pub(crate) struct Admission {
+    values: values::Arena,
+    engine: Option<Arc<Engine>>,
+}
+
 pub(crate) struct Engine {
     ctx: Arc<Context>,
-    values: Mutex<values::Arena>,
     batches: crate::upload_arena::Uploads,
     pipeline: vk::Pipeline,
     layout: vk::PipelineLayout,
@@ -83,12 +90,19 @@ impl Gate {
 }
 
 pub(crate) struct Comparison {
-    gate: Arc<Gate>,
+    gate: ResultOwner,
     // Original admitted native operands: mask, first, second, result address.
     // Original slices retain mapping incarnations and private upload owners.
     words: [u64; 4],
     reads: [Option<PhysicalSlice>; 2],
     pub(crate) diagnostic: Option<Arc<diagnostic::Snapshot>>,
+}
+
+enum ResultOwner {
+    // The producer and every consumer lend this same immutable comparison.
+    // A separate gate owner is needed only when they are separate programs.
+    Inline(Gate),
+    Split(Arc<Gate>),
 }
 
 impl Device {
@@ -120,7 +134,10 @@ impl Device {
             Ok(())
         })?;
         let prelude = self.finish_linkable(recording)?;
-        let gated = draw.with_gpu_gate(Binding::Separate(comparison.gate.clone()));
+        let ResultOwner::Split(gate) = &comparison.gate else {
+            unreachable!("standalone compare must retain an independent gate")
+        };
+        let gated = draw.with_gpu_gate(Binding::Separate(gate.clone()));
         Ok((gated, Some(prelude)))
     }
 
@@ -136,23 +153,19 @@ impl Device {
         if !Arc::ptr_eq(self.context(), &draw.original.0.ctx) {
             return Err(Error::WrongDevice);
         }
-        let engine = match &self.predicates {
+        let engine = match &self.predicates.engine {
             Some(engine) => engine.clone(),
             None => {
                 let engine = Arc::new(Engine::new(
                     self.context(),
                     self.preparation.0.fault.tracing(),
                 )?);
-                self.predicates = Some(engine.clone());
+                self.predicates.engine = Some(engine.clone());
                 engine
             }
         };
-        let result = engine
-            .values
-            .lock()
-            .map_err(|_| Error::Invalid("predicate value pages poisoned"))?
-            .lease(self.context())?;
-        let gate = Arc::new(Gate {
+        let result = self.predicates.values.lease(&engine.ctx)?;
+        let gate = Gate {
             engine: engine.clone(),
             read: Use {
                 span: result,
@@ -162,7 +175,7 @@ impl Device {
                     false,
                 ),
             },
-        });
+        };
         let diagnostic = if engine.tracing {
             let sources = draw.original.diagnostic_sources();
             if !sources.is_empty() {
@@ -219,7 +232,11 @@ impl Device {
             };
         }
         Ok(Arc::new(Comparison {
-            gate,
+            gate: if inline {
+                ResultOwner::Inline(gate)
+            } else {
+                ResultOwner::Split(Arc::new(gate))
+            },
             words,
             reads,
             diagnostic,
@@ -240,7 +257,6 @@ impl Engine {
         }?;
         let mut engine = Self {
             ctx: ctx.clone(),
-            values: Default::default(),
             batches: crate::upload_arena::Uploads::shader_data(),
             layout,
             pipeline: vk::Pipeline::null(),
@@ -322,11 +338,11 @@ impl Engine {
 
 impl Comparison {
     pub(crate) fn gate_identity(&self) -> usize {
-        Arc::as_ptr(&self.gate) as usize
+        self.gate() as *const Gate as usize
     }
 
     pub(crate) fn engine(&self) -> &Arc<Engine> {
-        &self.gate.engine
+        &self.gate().engine
     }
 
     pub(crate) fn batchable(&self) -> bool {
@@ -347,11 +363,14 @@ impl Comparison {
     }
 
     pub(crate) fn result(&self) -> &Span {
-        &self.gate.read.span
+        &self.gate().read.span
     }
 
     pub(crate) fn gate(&self) -> &Gate {
-        &self.gate
+        match &self.gate {
+            ResultOwner::Inline(gate) => gate,
+            ResultOwner::Split(gate) => gate,
+        }
     }
     pub(crate) fn result_scope(&self) -> Scope {
         let mut scope = Scope::new(P::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE, true);
@@ -370,7 +389,7 @@ impl Comparison {
         scope
     }
     pub fn record(&self, cmd: vk::CommandBuffer) {
-        let engine = &self.gate.engine;
+        let engine = self.engine();
         let vk = &engine.ctx.vk;
         let result = self.result();
         let [mask, first, second, dst] = self.words;

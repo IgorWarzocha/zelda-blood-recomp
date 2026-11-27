@@ -158,19 +158,26 @@ impl State {
             return false;
         }
         self.guards.at(page).is_some()
-            && self
-                .pending
-                .as_ref()
-                .is_none_or(|pending| !pending.overlaps(address..end))
-            && self.preserving.overlaps(address..end).next().is_none()
+            && !self.unpublished_operand(address..end)
             && self.raw.overlaps(address..end).next().is_none()
-            && self.images.get(&page).is_none_or(|row| {
-                row.iter().all(|image| {
-                    image
-                        .parts
-                        .iter()
-                        .all(|part| part.cpu.end <= address || part.cpu.start >= end)
-                })
+            && !self.image_operand(page, address..end)
+    }
+
+    pub(super) fn unpublished_operand(&self, range: Range<u64>) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| pending.overlaps(range.clone()))
+            || self.preserving.overlaps(range).next().is_some()
+    }
+
+    pub(super) fn image_operand(&self, page: u64, range: Range<u64>) -> bool {
+        self.images.get(&page).is_some_and(|row| {
+            row.iter().any(|image| {
+                image
+                    .parts
+                    .iter()
+                    .any(|part| part.cpu.start < range.end && range.start < part.cpu.end)
             })
+        })
     }
 }

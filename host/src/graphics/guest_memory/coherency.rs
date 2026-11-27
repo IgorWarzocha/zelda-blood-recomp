@@ -12,6 +12,7 @@ mod image_seed;
 mod input_trace;
 mod lineage;
 mod operand;
+pub(super) use operand::PreviewWord;
 pub(in crate::graphics) use operand::Sample;
 mod plan;
 pub(in crate::graphics) use plan::{
@@ -92,12 +93,6 @@ fn mem(detail: memory::Error) -> BootFault {
 }
 
 impl Coherence {
-    fn canonical_operand(&self, address: u64, size: u64) -> bool {
-        self.authority
-            .lock()
-            .is_ok_and(|state| state.canonical_operand(address, size))
-    }
-
     pub fn retire(&mut self, serial: u64) {
         self.first_write.retire(serial);
         self.sources.retire(serial);
@@ -191,7 +186,7 @@ impl Coherence {
 
 impl Resources {
     pub(in crate::graphics) fn canonical_operand(&self, address: u64, size: u64) -> bool {
-        self.coherence.canonical_operand(address, size)
+        self.coherence.authority.canonical_operand(address, size)
     }
 
     #[track_caller]

@@ -20,6 +20,8 @@ Use the [Fritchii](https://github.com/Frizti/Fritchii/pull/75) and [OoT Direct N
 
   Input diagnostics now keep proved resident compares on their original inline path. Forest accepted and physically covered 10,187 inline comparisons without a standalone host preparation pass. Optional bodies consume the original seed-admitted receipt. Over the first ten displayed intervals, Q1 used 9,277 fewer logical programmes and 133 fewer physical programmes. Physical recording still needs attention.
 
+  Predicate preview now qualifies the two original words under one authority loan. Private verdict allocation belongs to ordered device admission. Inline consumers borrow the comparison's embedded gate instead of a separately allocated owner. Pending validation: accepted operands, original render decisions and physical retirement.
+
   Tape candidates share one current gate layout. The cache checks idle candidates once and inspects immutable in-flight nominations outside the idle lock. Check actual gate topology reuse, recorded work and physical completion together.
 
 ## Guest execution
