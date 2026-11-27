@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
+# /// script
+# dependencies = ["pyelftools==0.33", "msgpack==1.2.4"]
+# ///
 """Inventory executable shader bytes embedded in real Mesa 26.2.5 RGP files.
+
+Run with `uv run tools/rgp-code-objects.py CAPTURE --json INVENTORY.json`.
 
 Format owners: src/amd/common/ac_rgp.c and ac_rgp_elf_object_pack.c in
 https://archive.mesa3d.org/mesa-26.2.5.tar.xz. Only metadata is exported.
@@ -12,11 +17,19 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+from io import BytesIO
 import json
 import mmap
 from pathlib import Path
 import struct
 
+import msgpack
+from elftools.elf.constants import SH_FLAGS
+from elftools.elf.elffile import ELFFile
+from elftools.elf.sections import NoteSection, SymbolTableSection
+
+ELFOSABI_AMDGPU_PAL = 65
+NT_AMDGPU_METADATA = 32
 MAX_OBJECTS = 16384
 MAX_OUTPUT = 16 * 1024 * 1024
 
@@ -33,117 +46,123 @@ def part(data, at, size):
     return data[at:at + size]
 
 
-def msgpack(data):
-    """The bounded unsigned/string/array/map subset written by Mesa ac_msgpack."""
-    at = 0
-
-    def take(size):
-        nonlocal at
-        value = part(data, at, size)
-        at += size
-        return value
-
-    def value(depth=0):
-        if depth > 16:
-            raise ValueError("MessagePack nesting exceeds Mesa metadata")
-        tag = take(1)[0]
-        if tag < 0x80:
-            return tag
-        if 0xcc <= tag <= 0xcf:
-            return int.from_bytes(take(1 << (tag - 0xcc)), "big")
-        if 0xa0 <= tag <= 0xbf or tag in (0xd9, 0xda, 0xdb):
-            size = tag & 31 if tag <= 0xbf else int.from_bytes(take(1 << (tag - 0xd9)), "big")
-            if size > 65536:
-                raise ValueError("Oversized metadata string")
-            return bytes(take(size)).decode("utf-8")
-        if 0x90 <= tag <= 0x9f or tag in (0xdc, 0xdd):
-            size = tag & 15 if tag <= 0x9f else int.from_bytes(take(2 << (tag - 0xdc)), "big")
-            if size > 1024:
-                raise ValueError("Oversized metadata array")
-            return [value(depth + 1) for _ in range(size)]
-        if 0x80 <= tag <= 0x8f or tag in (0xde, 0xdf):
-            size = tag & 15 if tag <= 0x8f else int.from_bytes(take(2 << (tag - 0xde)), "big")
-            if size > 1024:
-                raise ValueError("Oversized metadata map")
-            result = {}
-            for _ in range(size):
-                key = value(depth + 1)
-                if key in result:
-                    raise ValueError("Duplicate metadata key")
-                result[key] = value(depth + 1)
-            return result
-        raise ValueError(f"Unsupported Mesa MessagePack tag {tag:#x}")
-
-    result = value()
-    if len(data) - at > 3:
-        raise ValueError("Unexpected metadata trailer")
+def pal_map(pairs):
+    result = {}
+    for key, value in pairs:
+        if not isinstance(key, str) or key in result:
+            raise ValueError(f"Invalid or duplicate PAL metadata key: {key!r}")
+        result[key] = value
     return result
 
 
-def cstring(data, at):
-    tail = bytes(part(data, at, len(data) - at))
-    end = tail.find(b"\0")
-    if end < 0:
-        raise ValueError("Unterminated ELF string")
-    return tail[:end].decode("utf-8")
+def pal_pipeline(data):
+    try:
+        metadata = msgpack.unpackb(data, object_pairs_hook=pal_map)
+    except msgpack.ExtraData as error:
+        # Mesa includes up to three alignment bytes in the note descriptor.
+        if len(error.extra) > 3:
+            raise ValueError("Unexpected PAL metadata trailer") from error
+        metadata = error.unpacked
+    version = metadata.get("amdpal.version") if isinstance(metadata, dict) else None
+    if version != [2, 1] or any(type(component) is not int for component in version):
+        raise ValueError("Expected AMD PAL pipeline metadata 2.1")
+    pipelines = metadata.get("amdpal.pipelines")
+    if not isinstance(pipelines, list) or len(pipelines) != 1:
+        raise ValueError("Expected one pipeline per RGP code object")
+    return pipelines[0]
+
+
+def pal_uint(value):
+    if type(value) is not int or not 0 <= value < 1 << 64:
+        raise ValueError("Expected unsigned PAL metadata value")
+    return value
+
+
+def section_end(section, data):
+    end = section["sh_offset"] + section["sh_size"]
+    if end > len(data):
+        raise ValueError(f"ELF section {section.name!r} exceeds code object")
+    return end
 
 
 def elf_inventory(data):
-    header = unpack("<16sHHIQQQIHHHHHH", data)
-    ident, kind, machine = header[:3]
-    if ident[:9] != b"\x7fELF\x02\x01\x01A\0" or kind != 1 or machine != 224:
+    elf = ELFFile(BytesIO(data))
+    ident = elf["e_ident"]
+    if (elf.elfclass != 64 or not elf.little_endian
+            or ident["EI_VERSION"] != "EV_CURRENT" or elf["e_version"] != "EV_CURRENT"
+            or ident["EI_OSABI"] != ELFOSABI_AMDGPU_PAL or ident["EI_ABIVERSION"] != 0
+            or elf["e_type"] != "ET_REL" or elf["e_machine"] != "EM_AMDGPU"):
         raise ValueError("Expected little-endian AMDGPU PAL ELF64 relocatable object")
-    shoff, shsize, count, strings_index = header[6], header[11], header[12], header[13]
-    if shsize != 64 or count > 64 or strings_index >= count:
+    stride = elf["e_shentsize"]
+    if (stride != elf.structs.Elf_Shdr.sizeof()
+            or elf["e_shoff"] + elf.num_sections() * stride > len(data)):
         raise ValueError("Unsupported ELF section table")
-    sections = [unpack("<IIQQQQIIQQ", data, shoff + i * shsize) for i in range(count)]
-    strings = part(data, sections[strings_index][4], sections[strings_index][5])
-    named = {cstring(strings, section[0]): section for section in sections[1:]}
-    note = named[".note"]
-    raw = part(data, note[4], note[5])
-    namesize, descsize, notetype = unpack("<III", raw)
-    if notetype != 32 or bytes(part(raw, 12, namesize)) != b"AMDGPU\0":
-        raise ValueError("Missing AMDGPU PAL metadata")
-    metadata = msgpack(part(raw, 12 + ((namesize + 3) & ~3), descsize))
-    if metadata["amdpal.version"] != [2, 1] or len(metadata["amdpal.pipelines"]) != 1:
-        raise ValueError("Unsupported AMD PAL pipeline metadata")
-    pipeline = metadata["amdpal.pipelines"][0]
+    notes = elf.get_section_by_name(".note")
+    if not isinstance(notes, NoteSection):
+        raise ValueError("Missing AMDGPU PAL note section")
+    end = section_end(notes, data)
+    descriptors = []
+    for note in notes.iter_notes():
+        if note["n_offset"] + note["n_size"] > end:
+            raise ValueError("ELF note exceeds its containing section")
+        if note["n_type"] == NT_AMDGPU_METADATA and note["n_name"] == "AMDGPU":
+            descriptors.append(note["n_descdata"])
+    if len(descriptors) != 1:
+        raise ValueError("Expected one AMDGPU PAL metadata note")
+    pipeline = pal_pipeline(descriptors[0])
     internal = pipeline[".internal_pipeline_hash"]
-    if len(internal) != 2:
+    if not isinstance(internal, list) or len(internal) != 2:
         raise ValueError("Invalid pipeline hash")
-    table = named[".symtab"]
-    if table[9] != 24 or table[5] % 24 or table[6] >= len(sections):
+    table = elf.get_section_by_name(".symtab")
+    stride = elf.structs.Elf_Sym.sizeof()
+    if not isinstance(table, SymbolTableSection) or table["sh_entsize"] != stride:
         raise ValueError("Unsupported ELF symbol table")
-    strings_header = sections[table[6]]
-    symbols_strings = part(data, strings_header[4], strings_header[5])
+    section_end(table, data)
+    section_end(table.stringtable, data)
     api = pipeline[".shaders"]
     hardware = pipeline[".hardware_stages"]
     symbols = []
-    for at in range(table[4], table[4] + table[5], 24):
-        name, info, _, section_index, value, size = unpack("<IBBHQQ", data, at)
-        if info & 15 != 2 or size == 0:
+    for symbol in table.iter_symbols():
+        size = symbol["st_size"]
+        if symbol["st_info"]["type"] != "STT_FUNC" or size == 0:
             continue
-        if section_index >= len(sections):
+        index = symbol["st_shndx"]
+        if not isinstance(index, int) or not 0 < index < elf.num_sections():
             raise ValueError("Symbol references absent section")
-        section = sections[section_index]
-        if value < section[3] or value - section[3] + size > section[5]:
-            raise ValueError("Executable symbol exceeds section")
-        code = part(data, section[4] + value - section[3], size)
-        name = cstring(symbols_strings, name)
+        section = elf.get_section(index)
+        section_end(section, data)
+        # In ET_REL the symbol value is an offset from its defining section.
+        offset = symbol["st_value"]
+        if (section["sh_type"] != "SHT_PROGBITS"
+                or not section["sh_flags"] & SH_FLAGS.SHF_EXECINSTR
+                or offset + size > section["sh_size"]):
+            raise ValueError("Symbol does not identify bytes in an executable section")
+        start = section["sh_offset"] + offset
+        code = memoryview(data)[start:start + size]
+        name = symbol.name
         stages = [stage for stage, details in hardware.items() if details[".entry_point"] == name]
         if len(stages) != 1:
             raise ValueError(f"Ambiguous hardware stage for {name}")
         stage = stages[0]
         details = hardware[stage]
+        api_stages = []
+        for api_stage, shader in api.items():
+            mapping = shader[".hardware_mapping"]
+            if not isinstance(mapping, list) or not all(isinstance(item, str) for item in mapping):
+                raise ValueError("Invalid PAL hardware stage mapping")
+            if stage in mapping:
+                api_stages.append(api_stage)
         symbols.append({
             "symbol": name, "hardware_stage": stage,
-            "api_stages": sorted(k for k, v in api.items() if stage in v[".hardware_mapping"]),
+            "api_stages": sorted(api_stages),
             "bytes": size, "sha256": hashlib.sha256(code).hexdigest(),
-            "vgpr_count": details[".vgpr_count"], "sgpr_count": details[".sgpr_count"],
-            "wavefront_size": details[".wavefront_size"], "lds_bytes": details[".lds_size"],
-            "scratch_bytes": details[".scratch_memory_size"],
+            "vgpr_count": pal_uint(details[".vgpr_count"]),
+            "sgpr_count": pal_uint(details[".sgpr_count"]),
+            "wavefront_size": pal_uint(details[".wavefront_size"]),
+            "lds_bytes": pal_uint(details[".lds_size"]),
+            "scratch_bytes": pal_uint(details[".scratch_memory_size"]),
         })
-    return {"internal_pipeline_hash": [f"0x{x:016x}" for x in internal],
+    return {"internal_pipeline_hash": [f"0x{pal_uint(x):016x}" for x in internal],
             "symbols": sorted(symbols, key=lambda item: item["symbol"])}
 
 
