@@ -1,6 +1,6 @@
 use crate::{
     Error, Pool, Preparation, Program, Recorder, Recording, Submission, context::Context,
-    fault::Faults, map::Maps, program::window_trace, timeline::Timeline,
+    fault::Faults, map::Maps, program::window_trace, retirement::Debt, timeline::Timeline,
 };
 use ash::vk;
 use std::{
@@ -83,6 +83,9 @@ impl Device {
             retirement.tape_capacity.queue.clone(),
         ));
         let _ = ctx.tape_retirement.set(Arc::downgrade(&native_tapes));
+        let _ = ctx
+            .owner_retirement
+            .set(Arc::downgrade(&retirement.progress));
         Ok(Self {
             samples: Default::default(),
             native_tapes,
@@ -326,10 +329,9 @@ impl Device {
     fn release(&mut self, value: u64) -> Result<(), Error> {
         let initials = self.texture_consumers.retire(value);
         if !initials.is_empty() {
+            let count = initials.len();
             self.retirement
-                .release("image-initial", initials.len(), initials, || {
-                    self.ctx.renderer.device_memory_budget()
-                });
+                .release("image-initial", count, value, Debt::new(count, 0), initials);
         }
         self.timeline.track(self.preparation.0.seeds.retire())?;
         self.probe.retire(value);
@@ -338,18 +340,34 @@ impl Device {
         }
         let count = self.pending.partition_point(|p| p.0 <= value);
         if count != 0 {
-            platform::frame_trace::event(
+            use platform::frame_trace as trace;
+            trace::event(
                 "nvn_graphics_transfer_retirement",
                 format_args!("completed={value} physical_owners={count}"),
             );
+            let begin = trace::event_enabled("nvn_retirement").then(trace::now_ns);
+            let mut returns = crate::program::tapes::Returns::default();
             let completed = self
                 .pending
                 .drain(..count)
-                .map(|(_, program)| program.retire_physical())
+                .map(|(_, program)| program.retire_physical(&mut returns))
                 .collect::<Vec<_>>();
-            self.retirement.release("physical", count, completed, || {
-                self.ctx.renderer.device_memory_budget()
-            });
+            let detached = begin.map(|_| trace::now_ns());
+            let discarded = returns.publish();
+            if let Some((begin, detached)) = begin.zip(detached) {
+                trace::event(
+                    "nvn_retirement",
+                    format_args!(
+                        "kind=physical-prepare route=issuer programs={count} completed={value} detached_ns={detached} begin_ns={begin} end_ns={} discarded_tapes={} tape_bytes={}",
+                        trace::now_ns(),
+                        discarded.owners,
+                        discarded.tape_bytes,
+                    ),
+                );
+            }
+            let debt = Debt::new(count + discarded.owners, discarded.tape_bytes);
+            self.retirement
+                .release("physical", count, value, debt, (discarded, completed));
         }
         self.host_points.retire(value);
         self.timeline.track(self.faults.retire(value))
@@ -358,9 +376,8 @@ impl Device {
     /// Relinquish issued host list owners. Physical submissions have their
     /// own references and remain pending until the device completes them.
     pub fn release_issue_owners(&self, programs: usize, owners: impl Send + 'static) {
-        self.retirement.release("issued", programs, owners, || {
-            self.ctx.renderer.device_memory_budget()
-        });
+        self.retirement
+            .release("issued", programs, 0, Debt::new(programs, 0), owners);
     }
     pub fn wait(&mut self, s: &Submission) -> Result<(), Error> {
         if !Arc::ptr_eq(&self.timeline, &s.timeline) {

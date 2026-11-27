@@ -16,6 +16,7 @@ mod prepare;
 mod queries;
 mod record;
 mod regions;
+mod returns;
 use super::{
     outputs::COHORT_WORK,
     stream::{Recorded, Stream},
@@ -33,6 +34,7 @@ use data::Table;
 use identity::Identity;
 use idle::Idle;
 pub(super) use prepare::draw_count;
+pub(crate) use returns::Returns;
 use std::sync::{Arc, Mutex, Weak};
 
 const ROOT_WORK: std::ops::Range<usize> = 50..56;
@@ -221,14 +223,6 @@ impl Lease {
                     .as_ref()
                     .map_or(0, TapeActions::explicit_draws)
             })
-    }
-
-    pub(super) fn mark_physical_retirement(&mut self) {
-        if let Some(template) = self.template.as_mut() {
-            template.physically_retired = true;
-            template.preprocessed = true;
-            template.protected |= self.reused;
-        }
     }
 }
 

@@ -75,12 +75,12 @@ impl Program {
     /// Called only after the accepted physical receipt has completed. Shared
     /// logical Programs keep their executable; an exclusive owner cannot escape
     /// the opaque retired wrapper and may return its private tape immediately.
-    pub(crate) fn retire_physical(mut self) -> RetiredProgram {
+    pub(crate) fn retire_physical(mut self, returns: &mut tapes::Returns) -> RetiredProgram {
         if let Some(compiled) = Arc::get_mut(&mut self.0)
             && let Product::Ready(encoding) = &mut compiled.product
         {
-            for mut tape in encoding._tapes.drain(..) {
-                tape.mark_physical_retirement();
+            for tape in &mut encoding._tapes {
+                returns.collect(tape);
             }
         }
         RetiredProgram { _program: self }

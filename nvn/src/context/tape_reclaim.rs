@@ -41,34 +41,48 @@ impl Context {
         if !oom(&result) {
             return result;
         }
-        let Some(cache) = self.tape_retirement.get().and_then(Weak::upgrade) else {
-            return result;
-        };
         let begin = platform::frame_trace::now_ns();
         let mut retries = 0;
-        // An advisory cohort may already be reclaiming only part of the
-        // idle cache. Permit one further cut for this allocation's own
-        // demand; never wait for in-flight GPU work or future cohorts.
-        for _ in 0..2 {
-            if !oom(&result) {
-                break;
-            }
-            let Some(mut ticket) = cache.reclaim_for_allocation()? else {
-                break;
-            };
-            while oom(&result) && cache.wait_reclaim_step(&mut ticket)? {
-                retries += 1;
+        let mut owner_retries = 0;
+        // Already-completed sources and detached tape owners can release
+        // storage without evicting another native product. Bound this retry
+        // by the FIFO prefix present at the real allocation failure.
+        if let Some(progress) = self.owner_retirement.get().and_then(Weak::upgrade)
+            && let Some(mut ticket) = progress.ticket()?
+        {
+            while oom(&result) && progress.wait_step(&mut ticket)? {
+                owner_retries += 1;
                 result = allocate();
                 if oom(&result) && self.reclaim_idle_capacity(role, true) {
                     result = allocate();
                 }
             }
         }
-        if retries != 0 {
+        // An advisory cohort may already be reclaiming only part of the
+        // idle cache. Permit one further cut for this allocation's own
+        // demand; never wait for in-flight GPU work or future cohorts.
+        if let Some(cache) = self.tape_retirement.get().and_then(Weak::upgrade) {
+            for _ in 0..2 {
+                if !oom(&result) {
+                    break;
+                }
+                let Some(mut ticket) = cache.reclaim_for_allocation()? else {
+                    break;
+                };
+                while oom(&result) && cache.wait_reclaim_step(&mut ticket)? {
+                    retries += 1;
+                    result = allocate();
+                    if oom(&result) && self.reclaim_idle_capacity(role, true) {
+                        result = allocate();
+                    }
+                }
+            }
+        }
+        if owner_retries != 0 || retries != 0 {
             platform::frame_trace::event(
                 "nvn_tape_reclaim_allocation",
                 format_args!(
-                    "role={role} retries={retries} success={} begin_ns={begin} end_ns={}",
+                    "role={role} retries={retries} owner_retries={owner_retries} success={} begin_ns={begin} end_ns={}",
                     result.is_ok(),
                     platform::frame_trace::now_ns(),
                 ),
