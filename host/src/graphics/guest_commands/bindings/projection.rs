@@ -92,29 +92,44 @@ impl BindingRead for BindingProjection<'_> {
         &self,
         table: BindingTable,
         count: u8,
-        visit: &mut dyn FnMut(usize, Option<u64>),
-    ) {
+        masks: [u128; 2],
+        visit: &mut dyn FnMut(usize, u64),
+    ) -> Result<(), BootFault> {
         let slot: fn(usize) -> Slot = match table {
             BindingTable::Image => Slot::Image,
             BindingTable::Texture => Slot::Texture,
             BindingTable::Sampler => Slot::Sampler,
-            _ => return,
+            _ => return Ok(()),
         };
         let first = slot(0);
         let last = slot(usize::from(count) - 1);
-        for (is_local, registers) in [(true, self.local), (false, self.incoming)] {
-            let Some(symbols) = &registers.stages[self.stage].deferred else {
-                continue;
-            };
-            for (&key, address) in symbols.range(first..=last) {
-                let local = self.local.patch.writes[self.stage]
-                    .as_ref()
-                    .is_some_and(|written| written.contains(key));
-                if local == is_local {
-                    visit(key.bit() - first.bit(), self.values.get(address).copied());
-                }
-            }
+        let [mut local, mut inherited] =
+            [(self.local, masks[0]), (self.incoming, masks[1])].map(|(registers, mask)| {
+                registers.stages[self.stage]
+                    .deferred
+                    .as_deref()
+                    .filter(|_| mask != 0)
+                    .into_iter()
+                    .flat_map(move |symbols| symbols.range(first..=last))
+                    .filter_map(move |(&key, &address)| {
+                        let index = key.bit() - first.bit();
+                        (mask & (1 << index) != 0).then_some((index, address))
+                    })
+                    .peekable()
+            });
+        while let Some((index, address)) = match (local.peek(), inherited.peek()) {
+            (Some((a, _)), Some((b, _))) if a < b => local.next(),
+            (_, Some(_)) => inherited.next(),
+            _ => local.next(),
+        } {
+            let word = self
+                .values
+                .get(&address)
+                .copied()
+                .ok_or_else(|| fault("missing submit-time NVN handle"))?;
+            visit(index, word);
         }
+        Ok(())
     }
 
     fn buffer_owners(&self, consumed: u64) -> Option<BufferOwners<'_>> {

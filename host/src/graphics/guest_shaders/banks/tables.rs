@@ -107,7 +107,7 @@ impl<'a> TableSources<'a> {
         count: u8,
         prior: Option<&Arc<Selected>>,
     ) -> Result<Option<Arc<Selected>>, BootFault> {
-        let same_tables = prior.is_some_and(|prior| {
+        let prior = prior.filter(|prior| {
             self.parts
                 .iter()
                 .zip(&prior.parts)
@@ -119,22 +119,36 @@ impl<'a> TableSources<'a> {
                     _ => false,
                 })
         });
-        if let Some(previous) = prior.filter(|_| same_tables) {
-            let mut same = true;
-            let mut seen = 0;
-            if self.deferred {
-                input.deferred_words(self.table, count, &mut |slot, value| {
-                    seen += 1;
-                    same &= previous
-                        .deferred
-                        .binary_search_by_key(&slot, |&(i, _)| i)
-                        .is_ok_and(|i| Some(previous.deferred[i].1) == value);
-                });
-            }
-            if same && seen == previous.deferred.len() {
-                return Ok(None);
-            }
+        let previous = prior.map(|p| p.deferred.as_ref());
+        let mut changed = None::<Vec<_>>;
+        let mut matched = 0;
+        if self.deferred {
+            let masks = self.parts.map(|part| part.map_or(0, |(mask, _)| mask));
+            input.deferred_words(self.table, count, masks, &mut |slot, word| {
+                let row = (slot, word);
+                if let Some(rows) = &mut changed {
+                    rows.push(row);
+                } else if previous.and_then(|rows| rows.get(matched)) == Some(&row) {
+                    matched += 1;
+                } else {
+                    // Recover only the already-compared prefix; never resolve
+                    // a submit-time address again to construct the product.
+                    let rows = previous.unwrap_or_default();
+                    let mut next = Vec::with_capacity(rows.len().max(matched + 1));
+                    next.extend_from_slice(&rows[..matched]);
+                    next.push(row);
+                    changed = Some(next);
+                }
+            })?;
         }
+        let deferred = match changed {
+            Some(rows) => rows.into_boxed_slice(),
+            None => match previous {
+                Some(rows) if rows.len() == matched => return Ok(None),
+                Some(rows) => rows[..matched].into(),
+                None => Box::default(),
+            },
+        };
         if self.table == BindingTable::Storage
             && self
                 .parts
@@ -144,23 +158,11 @@ impl<'a> TableSources<'a> {
         {
             return Err(fault("NVN binding size exceeds driver ABI"));
         }
-        let mut deferred = Vec::new();
-        if self.deferred {
-            let mut missing = false;
-            input.deferred_words(self.table, count, &mut |slot, value| match value {
-                Some(word) => deferred.push((slot, word)),
-                None => missing = true,
-            });
-            if missing {
-                return Err(fault("missing submit-time NVN handle"));
-            }
-            deferred.sort_unstable_by_key(|&(slot, _)| slot);
-        }
         Ok(Some(Arc::new(Selected {
             parts: self
                 .parts
                 .map(|part| part.map(|(mask, b)| (mask, Values::retain(self.table, b)))),
-            deferred: deferred.into_boxed_slice(),
+            deferred,
         })))
     }
 }

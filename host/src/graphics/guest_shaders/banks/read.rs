@@ -59,12 +59,16 @@ pub(in crate::graphics) trait BindingRead {
     }
 
     fn table_sources(&self, table: BindingTable, consumed: u128) -> TableSources<'_>;
+    /// Visit selected deferred handles in slot order. The masks are disjoint
+    /// and already account for local writes shadowing inherited symbols.
     fn deferred_words(
         &self,
         _table: BindingTable,
         _count: u8,
-        _visit: &mut dyn FnMut(usize, Option<u64>),
-    ) {
+        _masks: [u128; 2],
+        _visit: &mut dyn FnMut(usize, u64),
+    ) -> Result<(), BootFault> {
+        Ok(())
     }
 
     fn uniform(&self, slot: usize) -> Result<Range, BootFault>;
