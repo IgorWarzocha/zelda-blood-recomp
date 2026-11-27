@@ -40,6 +40,8 @@ The Forest tape cache reached 9,664 to 9,704 idle tapes at the 512 MiB charged l
 
 Mixed programmes keep isolated draws in the surrounding recorder. Their original samples and adjacent report/reset operations stay in one ordered query ledger without a separate draw tape. Qualify the resulting physical command chain and precise output in Forest before closing the rendering or observation rows.
 
+The same private shading-rate image survived 11 rendering reopens in 11 captured Forest displays. All 11 graphics batches retired. Most cuts still required conversion or had no matching rate image. Reference: `9b6f624b`.
+
 Source coverage and the remaining workload checks are mapped in [raw producer observations](raw-producer-observations.md). Exact cuts now include copies, fills, shader buffer writes and final readers. Conditional shape is retained with its source. These rows remain open for original-game qualification.
 
 - [ ] **Resident report operands.** Follow each real report to its condition consumer. Keep GPU operands resident where qualified. References: `64a2e6a`, `faea6dc`, `918bc93`, `1466d11`.

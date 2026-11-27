@@ -20,6 +20,8 @@ Use the [Fritchii](https://github.com/Frizti/Fritchii/pull/75) and [OoT Direct N
 
   Forest retired 112 partial D32 imports without reading the old depth image. The packed transfer covered 378 exact rectangles and avoided 191.9 MB of old-depth copy payload. Partial GOBs retain the original preservation path. Reference: `8dcf430f`.
 
+  Forest retired 11 same-primary shading-rate reopens without converting the image again. The capture still recorded 3,157 conversions. Reference: `9b6f624b`.
+
 - [ ] **Host Zstd only if reached work warrants it.** Measure remaining real decode after the continuation cut. Use the [original-call capture contract](zstd-original-call-capture.md) to preserve dictionary, entropy history, checksum, error and consumption semantics. Unsupported inputs must decline before any effect. Reference: [streamed blocks](https://github.com/zortos293/Lichii/commit/4e3142e4f9).
 - [x] **Zstd sequence continuation.** Keep all 13 entries to the original sequence core at `main+0xF02E0` addressable while retaining the live admission, preemption, fault and side-exit rules. Reference: [host Zstd proposal](https://github.com/zortos293/Lichii/pull/869).
 
