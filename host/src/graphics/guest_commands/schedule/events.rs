@@ -44,8 +44,14 @@ impl Edge {
         } = self.origin;
         prefix_trace::event(format_args!(
             "edge={edge} queue_identity={queue} reservation={reservation} fragment={fragment} point={point} operation={} word={} backing={} value={} producer={:?} batch={batch:?} status={status} physical={} observed={:?} wrap={:?}",
-            self.operation, self.word, self.backing, self.value, self.producer,
-            self.physical, self.observed, self.wrap,
+            self.operation,
+            self.word,
+            self.backing,
+            self.value,
+            self.producer,
+            self.physical,
+            self.observed,
+            self.wrap,
         ));
     }
 }
@@ -176,12 +182,14 @@ pub(super) fn advance(
             let result = if !*add {
                 Some(*value)
             } else if nominated && native.prepare(gpu)? {
-                native.preparation.pending_event_value(word.physical_address())
+                native
+                    .preparation
+                    .pending_event_value(word.physical_address())
             } else {
                 None
             };
             if prefix_trace::issue(queue.identity) {
-                native.event_edges.push(origin.edge(
+                native.mark_event(origin.edge(
                     word,
                     *value,
                     if *add { "add" } else { "set" },
@@ -190,7 +198,8 @@ pub(super) fn advance(
                     None,
                 ));
             }
-            if nominated && (!*add || gpu.event_demands.needs_signal(queue.identity, word, result)) {
+            if nominated && (!*add || gpu.event_demands.needs_signal(queue.identity, word, result))
+            {
                 // Unknown ADD is a potential release, not a decision. Submit
                 // through the actual atomic and let the blocked queue recheck.
                 flush(queue, gpu, native, "event-consumer-demand")?;
@@ -281,8 +290,18 @@ pub(super) fn advance(
                     }));
                 }
                 EventValue::Pending(producer) => {
-                    blocked(queue, gpu, word, *value, *wrap, None, "unknown-add", Some((producer.value(), false)));
-                    gpu.event_demands.blocked(queue.identity, word, *value, *wrap);
+                    blocked(
+                        queue,
+                        gpu,
+                        word,
+                        *value,
+                        *wrap,
+                        None,
+                        "unknown-add",
+                        Some((producer.value(), false)),
+                    );
+                    gpu.event_demands
+                        .blocked(queue.identity, word, *value, *wrap);
                     return Ok(Some(Block::Physical(producer, "event-value")));
                 }
                 EventValue::Cpu(current) => Some((current, matches_wait(current, *value, *wrap))),
@@ -307,7 +326,14 @@ pub(super) fn advance(
                     None => "canonical-publication",
                 };
                 origin
-                    .edge(word, *value, "wait", None, observed.map(|(v, _)| v), Some(*wrap))
+                    .edge(
+                        word,
+                        *value,
+                        "wait",
+                        None,
+                        observed.map(|(v, _)| v),
+                        Some(*wrap),
+                    )
                     .report("event-check", queue.identity, None, status);
             }
             match observed {
@@ -332,7 +358,8 @@ pub(super) fn advance(
                 }
                 None => {
                     blocked(queue, gpu, word, *value, *wrap, None, "publication", None);
-                    gpu.event_demands.blocked(queue.identity, word, *value, *wrap);
+                    gpu.event_demands
+                        .blocked(queue.identity, word, *value, *wrap);
                     Ok(Some(Block::Publish(word.address())))
                 }
             }
@@ -378,7 +405,7 @@ fn device_wait(
             if ready { "ready" } else { "blocked" },
         );
         if ready {
-            native.event_edges.push(edge);
+            native.mark_event(edge);
         }
     }
 }

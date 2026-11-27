@@ -125,9 +125,9 @@ impl Ordered {
         self.programs.len() + self.pending.len()
     }
 
-    pub(super) fn closed_ready(&self) -> usize {
+    pub(super) fn ready_worker_prefix(&self) -> usize {
         if self.work.submitted != 0
-            && self.pending.iter().all(|slot| match &slot.output {
+            && self.pending.iter().rev().all(|slot| match &slot.output {
                 Output::Ready(_) => true,
                 Output::Encoding { job, .. } => job.ready(),
             })

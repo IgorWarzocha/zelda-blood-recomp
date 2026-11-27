@@ -172,13 +172,24 @@ impl OrderedBatch {
         Ok(())
     }
 
-    /// A closed native frontier is publishable without ending an open group or
-    /// waiting for a recorder. The ordered owner still has to commit its cut.
-    pub fn closed_ready(&self) -> usize {
-        if self.failed || !self.pending.is_empty() {
+    /// The already admitted head can be sealed without a recorder wait. The
+    /// open group, if present, is only original independent recording work;
+    /// none of the following logical inputs has entered this group.
+    pub fn sealable_head(&self) -> usize {
+        if self.failed {
             0
         } else {
-            self.recording.closed_ready()
+            let ready = self.recording.ready_worker_prefix();
+            if ready != 0
+                && self
+                    .pending
+                    .iter()
+                    .all(|part| part.source.can_record_independently())
+            {
+                ready
+            } else {
+                0
+            }
         }
     }
 

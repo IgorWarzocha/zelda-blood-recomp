@@ -13,7 +13,7 @@ mod lineage;
 mod operand;
 pub(in crate::graphics) use operand::Sample;
 mod plan;
-pub(in crate::graphics) use plan::{GateInputs, IssuePreparation};
+pub(in crate::graphics) use plan::{GateInputs, IssuePreparation, PreparedIssue};
 mod publication;
 mod seed;
 mod sources;

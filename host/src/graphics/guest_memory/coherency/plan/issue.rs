@@ -1,10 +1,16 @@
-//! Incremental source preparation and its single final guard/receipt transaction.
+//! Incremental source preparation and exact guard/receipt transactions.
 use super::gate::IssuePreparation;
 use super::*;
 
+pub(in crate::graphics) enum PreparedIssue {
+    All,
+    GuardedImage,
+    Head { programs: usize, groups: usize },
+}
+
 impl Resources {
-    /// Extend only new logical work. False names a guarded image import that
-    /// requires the retained prefix to be submitted before its separate transfer.
+    /// Extend only new logical work. A ready head stops before any of the next
+    /// original programme's inputs has been captured or its effects admitted.
     pub(in crate::graphics) fn prepare_issue_prefix(
         &mut self,
         device: &mut nvn::Device,
@@ -12,7 +18,8 @@ impl Resources {
         logical: &[nvn::Program],
         preparation: &mut IssuePreparation,
         wait_pending: bool,
-    ) -> Result<bool, BootFault> {
+        offer_head: bool,
+    ) -> Result<PreparedIssue, BootFault> {
         if preparation.prepared > logical.len() {
             return Err(fault(
                 "ordered preparation outlived its original logical prefix",
@@ -23,9 +30,18 @@ impl Resources {
             format_args!("programs={}", logical.len() - preparation.prepared),
         );
         while let Some(program) = logical.get(preparation.prepared) {
+            if offer_head && preparation.prepared != 0 {
+                let groups = preparation.sealable_head();
+                if groups != 0 {
+                    return Ok(PreparedIssue::Head {
+                        programs: preparation.prepared,
+                        groups,
+                    });
+                }
+            }
             if self.has_pending_image_import(program) {
                 if !preparation.is_empty() || wait_pending {
-                    return Ok(false);
+                    return Ok(PreparedIssue::GuardedImage);
                 }
                 // An empty optional-selection cut has applied no effects.
                 preparation.aliases = None;
@@ -36,7 +52,7 @@ impl Resources {
             self.append_issue_input(device, capture_loan, preparation, program, input, None)?;
             preparation.prepared += 1;
         }
-        Ok(true)
+        Ok(PreparedIssue::All)
     }
 
     pub(in crate::graphics) fn submit_on(
@@ -45,13 +61,19 @@ impl Resources {
         space: &SharedSpace,
         logical: &[nvn::Program],
     ) -> Result<nvn::Submission, BootFault> {
-        self.submit_issue_on(device, space, logical, IssuePreparation::default(), None)
+        let mut preparation = IssuePreparation::default();
+        if let PreparedIssue::GuardedImage =
+            self.prepare_issue_prefix(device, space, logical, &mut preparation, false, false)?
+        {
+            self.submit_after_guarded_image(device, space, logical, preparation, None)
+        } else {
+            self.submit_prepared_issue(device, space, preparation, None)
+        }
     }
 
-    /// Accept all logical work, including any not yet prepared at a conditional
-    /// cut. An image import submits only the retained earlier chunk, then resumes
-    /// the suffix from its original index and returns the last actual receipt.
-    pub(in crate::graphics) fn submit_issue_on(
+    /// Consume an already discovered guarded image boundary, then resume the
+    /// suffix at its original index. The guarded import itself is a consumer.
+    pub(in crate::graphics) fn submit_after_guarded_image(
         &mut self,
         device: &mut nvn::Device,
         space: &SharedSpace,
@@ -59,13 +81,7 @@ impl Resources {
         mut preparation: IssuePreparation,
         mut producer: Option<&nvn::Submission>,
     ) -> Result<nvn::Submission, BootFault> {
-        while !self.prepare_issue_prefix(
-            device,
-            space,
-            logical,
-            &mut preparation,
-            producer.is_some(),
-        )? {
+        loop {
             let prior = producer.take();
             let receipt = if preparation.is_empty() {
                 // A guarded image import is itself an ordered consumer.
@@ -85,12 +101,16 @@ impl Resources {
                     receipt.value(),
                 ),
             );
+            if !matches!(
+                self.prepare_issue_prefix(device, space, logical, &mut preparation, false, false)?,
+                PreparedIssue::GuardedImage
+            ) {
+                return self.submit_prepared_issue(device, space, preparation, None);
+            }
         }
-        self.submit_prepared_issue(device, space, preparation, producer)
     }
 
-    /// The original Prefix has already produced all its inputs and closed
-    /// native groups. Do not prepare it again at an early physical supply cut.
+    /// All inputs have been admitted. Do not prepare them again at acceptance.
     pub(in crate::graphics) fn submit_prepared_issue(
         &mut self,
         device: &mut nvn::Device,

@@ -149,7 +149,6 @@ fn event(kind: &str, narrow: bool) -> bool {
                 | "nvn_compressed_attachment_region"
                 | "nvn_alias_transfers_accepted"
                 | "nvn_graphics_transfer_retirement"
-                | "nvn_supply_frontier"
         );
     }
     matches!(
@@ -231,7 +230,6 @@ fn event(kind: &str, narrow: bool) -> bool {
             | "nvn_compressed_attachment_region"
             | "nvn_alias_transfers_accepted"
             | "nvn_graphics_transfer_retirement"
-            | "nvn_supply_frontier"
             | "nvn_alias_geometry"
             | "nvn_input_plan"
             | "nvn_resident_heap"

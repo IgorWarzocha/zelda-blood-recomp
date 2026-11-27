@@ -86,7 +86,7 @@ impl Resources {
 
 pub(in crate::graphics) use coherency::{
     EventValue, GateInputs, IssuePreparation, NativeRawPage, NativeRawPublication, PagePublication,
-    Sample,
+    PreparedIssue, Sample,
 };
 pub(super) use descriptor::{
     Cached as DescriptorCached, DescriptorIdentity, DescriptorPool, DescriptorStamp,

@@ -64,8 +64,8 @@ impl AliasPrefix {
         self.encoding.logical
     }
 
-    pub(in crate::graphics::guest_memory) fn closed_ready(&self) -> usize {
-        self.encoding.closed_ready()
+    pub(in crate::graphics::guest_memory) fn sealable_head(&self) -> usize {
+        self.encoding.sealable_head()
     }
 
     pub(in crate::graphics::guest_memory) fn wait_before_suffix(

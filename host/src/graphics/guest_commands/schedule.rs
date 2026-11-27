@@ -128,7 +128,7 @@ impl Prefix {
                     } else {
                         // Prepare earlier unconditional work once before
                         // optional admission, preserving its first fault.
-                        if !native.prepare(gpu)? {
+                        if !native.prepare_for_suffix(queue, gpu)? {
                             flush(queue, gpu, native, "guarded-image-import")?;
                             continue;
                         }
