@@ -1,23 +1,32 @@
 use super::*;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
+mod damage;
 mod groups;
+use damage::Damage;
+pub(super) use damage::Demand;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Producer {
+    None,
+    // Canonical Image authority covers every byte of this geometry.
+    // A read-only native replica can share it without altering the plane.
+    Shared,
+    Exclusive,
+}
 
 struct Ready {
     geometry: Weak<AliasGeometry>,
     surface: u64,
     bounds: Range<u64>,
-    /// Every exact geometry run is currently owned by this Image plane.
-    /// Matching contents alone, including a mirror, never proves this.
-    /// A foreign read acquisition must revoke this before
-    /// admitting its replica, so a retained producer has no stale read aliases.
-    producer: bool,
+    producer: Producer,
+    damage: Damage,
     // Sorted by the original flag allocation. Re-admitting an effect must
     // reuse a surviving subscription rather than reactivate duplicate links.
     readers: Vec<Weak<AtomicU64>>,
 }
 
-/// The image already represents these bytes; this does not grant raw authority.
+/// A replica records where its physical image is current independently of raw authority.
 /// Weak geometry identity cannot be recycled while the entry exists.
 #[derive(Default)]
 pub(super) struct Replicas {
@@ -39,45 +48,62 @@ fn class(r: &Range<u64>) -> u32 {
 }
 
 impl Replicas {
-    pub(super) fn has(&self, image: &Image) -> bool {
-        let k = Arc::as_ptr(&image.geometry) as usize;
+    fn entry(&self, image: &Image) -> Option<&Ready> {
         self.ready
-            .get(&k)
-            .is_some_and(|r| r.surface == image.surface.identity())
+            .get(&(Arc::as_ptr(&image.geometry) as usize))
+            .filter(|r| r.surface == image.surface.identity())
+    }
+
+    pub(super) fn demand<'a>(&'a self, image: &Image) -> Demand<'a> {
+        self.entry(image)
+            .map_or(Demand::First, |r| r.damage.demand())
     }
 
     pub(super) fn owns(&self, image: &Image) -> bool {
-        self.ready
-            .get(&(Arc::as_ptr(&image.geometry) as usize))
-            .is_some_and(|r| r.producer && r.surface == image.surface.identity())
+        self.entry(image)
+            .is_some_and(|r| r.producer != Producer::None)
     }
 
-    pub(super) fn produced(&mut self, image: &Image) {
-        self.admit(image);
-        if let Some(ready) = self.ready.get_mut(&(Arc::as_ptr(&image.geometry) as usize))
-            && ready.surface == image.surface.identity()
-        {
-            ready.producer = true;
+    /// Old replicas are invalidated even if the canonical owner can remain in
+    /// place. An exclusive producer has already invalidated every foreign reader.
+    pub(super) fn begin_write(&mut self, image: &Image) -> bool {
+        let producer = self.entry(image).map_or(Producer::None, |r| r.producer);
+        if producer == Producer::Exclusive {
+            return true;
         }
+        self.invalidate_ranges(&image.geometry.ranges, Some(image), false);
+        self.ready
+            .get_mut(&(Arc::as_ptr(&image.geometry) as usize))
+            .expect("operation admitted its writer")
+            .producer = Producer::Exclusive;
+        producer != Producer::None
     }
 
     pub(super) fn admit(&mut self, image: &Image) {
         let id = Arc::as_ptr(&image.geometry) as usize;
-        let std::collections::hash_map::Entry::Vacant(slot) = self.ready.entry(id) else {
-            return;
-        };
+        if let Some(ready) = self.ready.get_mut(&id) {
+            if ready.surface == image.surface.identity() {
+                ready.damage = Damage::Clean;
+                return;
+            }
+            self.remove(id);
+        }
         let span = bounds(image);
         self.starts
             .entry(class(&span))
             .or_default()
             .insert((span.start, id));
-        slot.insert(Ready {
-            geometry: Arc::downgrade(&image.geometry),
-            surface: image.surface.identity(),
-            bounds: span,
-            producer: false,
-            readers: Vec::new(),
-        });
+        self.ready.insert(
+            id,
+            Ready {
+                geometry: Arc::downgrade(&image.geometry),
+                surface: image.surface.identity(),
+                bounds: span,
+                producer: Producer::None,
+                damage: Damage::Clean,
+                readers: Vec::new(),
+            },
+        );
         self.admissions += 1;
         if self.admissions >= self.ready.len().max(4096) as u64 {
             self.admissions = 0;
@@ -93,14 +119,14 @@ impl Replicas {
     }
 
     pub(super) fn invalidate(&mut self, range: &Range<u64>, writer: Option<&Image>) {
-        self.invalidate_ranges(std::slice::from_ref(range), writer);
+        self.invalidate_ranges(std::slice::from_ref(range), writer, false);
     }
 
-    pub(super) fn invalidate_image(&mut self, writer: &Image) {
-        self.invalidate_ranges(&writer.geometry.ranges, Some(writer));
+    pub(super) fn retire(&mut self, range: &Range<u64>) {
+        self.invalidate_ranges(std::slice::from_ref(range), None, true);
     }
 
-    fn invalidate_ranges(&mut self, ranges: &[Range<u64>], writer: Option<&Image>) {
+    fn invalidate_ranges(&mut self, ranges: &[Range<u64>], writer: Option<&Image>, retire: bool) {
         let Some(first) = ranges.first() else {
             return;
         };
@@ -117,18 +143,39 @@ impl Replicas {
             let first = envelope.start.saturating_sub(max - 1);
             for &(_, id) in starts.range((first, 0)..(envelope.end, 0)) {
                 let r = self.ready.get_mut(&id).unwrap();
-                if writing == Some((r.surface, id)) {
+                if writing == Some((r.surface, id)) || !retire && matches!(r.damage, Damage::Full) {
                     continue;
                 }
                 // The envelope only nominates candidates. Exact geometry runs
                 // preserve readiness and producer proofs in untouched holes.
-                if !overlap(&r.bounds, &envelope) || !touches(r, ranges) {
+                if !overlap(&r.bounds, &envelope) {
                     continue;
                 }
-                if Some(r.surface) != writing.map(|(surface, _)| surface) {
+                let Some(geometry) = r.geometry.upgrade() else {
                     stale.push(id);
+                    continue;
+                };
+                if retire || Some(r.surface) == writing.map(|(surface, _)| surface) {
+                    if ranges
+                        .iter()
+                        .any(|range| geometry_intersects(&geometry, range))
+                    {
+                        if retire {
+                            stale.push(id);
+                        } else {
+                            // A different region of the same physical surface
+                            // observes its native write. Only the ledger owner changed.
+                            r.producer = Producer::None;
+                        }
+                    }
                 } else {
-                    r.producer = false;
+                    let clean = r.damage.is_clean();
+                    if r.damage.mark(&geometry.ranges, ranges) {
+                        r.producer = Producer::None;
+                        if clean {
+                            r.clear_readers(self.identity);
+                        }
+                    }
                 }
             }
         }
@@ -137,9 +184,9 @@ impl Replicas {
         }
     }
 
-    /// A new representation preserves bytes but ends the no-foreign-replica
-    /// proof on intersecting producers, whether or not raw was materialised.
-    pub(super) fn represented_elsewhere(&mut self, ranges: &[Range<u64>]) {
+    /// An image replica shares unchanged authority. An actual image-to-raw
+    /// export replaces the affected canonical Image plane with Mirrored.
+    pub(super) fn represented_elsewhere(&mut self, ranges: &[Range<u64>], to_raw: bool) {
         let Some(first) = ranges.first() else {
             return;
         };
@@ -149,8 +196,16 @@ impl Replicas {
             let first = envelope.start.saturating_sub(max - 1);
             for &(_, id) in starts.range((first, 0)..(envelope.end, 0)) {
                 let ready = self.ready.get_mut(&id).unwrap();
-                if ready.producer && overlap(&ready.bounds, &envelope) && touches(ready, ranges) {
-                    ready.producer = false;
+                if (ready.producer == Producer::Exclusive
+                    || to_raw && ready.producer == Producer::Shared)
+                    && overlap(&ready.bounds, &envelope)
+                    && touches(ready, ranges)
+                {
+                    ready.producer = if to_raw {
+                        Producer::None
+                    } else {
+                        Producer::Shared
+                    };
                 }
             }
         }
@@ -159,15 +214,21 @@ impl Replicas {
     fn remove(&mut self, id: usize) {
         let removed = self.ready.remove(&id).unwrap();
         self.membership_slots -= removed.readers.capacity();
-        for reader in removed.readers.iter().filter_map(Weak::upgrade) {
-            let _ = reader.compare_exchange(self.identity, 0, Ordering::Relaxed, Ordering::Relaxed);
-        }
+        removed.clear_readers(self.identity);
         let span = removed.bounds;
         let class = class(&span);
         let starts = self.starts.get_mut(&class).unwrap();
         starts.remove(&(span.start, id));
         if starts.is_empty() {
             self.starts.remove(&class);
+        }
+    }
+}
+
+impl Ready {
+    fn clear_readers(&self, identity: u64) {
+        for reader in self.readers.iter().filter_map(Weak::upgrade) {
+            let _ = reader.compare_exchange(identity, 0, Ordering::Relaxed, Ordering::Relaxed);
         }
     }
 }

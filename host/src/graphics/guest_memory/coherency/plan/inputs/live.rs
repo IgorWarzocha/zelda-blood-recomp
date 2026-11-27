@@ -74,7 +74,7 @@ impl Resources {
                     .map(|prefix| Wanted::select(&self.aliases, &state, &plan, pending, prefix))
                     .transpose()
                     .map_err(InputFailure::Preservation)?;
-                capture::prepare_holes(&state, reads, pending, &mut staged, &mut holes);
+                pending.prepare_holes(&state, reads, &mut staged, &mut holes);
                 wanted
             };
             let mut preserved = None;
@@ -158,5 +158,48 @@ impl Resources {
             WordLoan::new(Some(space), memory),
             preserved,
         ))
+    }
+}
+
+impl IssueInputs {
+    /// All three cursors borrow the operation's authority at the same cut.
+    /// Only the original row's intersection with canonical bytes is captured.
+    fn prepare_holes(
+        &self,
+        state: &State,
+        reads: &[(Arc<Pool>, Range<u64>)],
+        staged: &mut Staging,
+        holes: &mut Vec<(usize, Range<u64>)>,
+    ) {
+        use input_trace::Origin;
+        let mut committed = state.raw.hole_cursor();
+        let mut pending = self.writers.raw.hole_cursor();
+        let mut converted = self.writers.converted.hole_cursor();
+        let trace = staged.trace_plan.is_some();
+        for (row, (pool, range)) in reads.iter().enumerate() {
+            let mut accepted = range.start;
+            committed.visit(range, |gap| {
+                if trace {
+                    staged.trace(pool, accepted..gap.start, || Origin::AcceptedRawGpu);
+                    accepted = gap.end;
+                }
+                let mut blocked = gap.start;
+                pending.visit(&gap, |raw_hole| {
+                    converted.visit(&raw_hole, |hole| {
+                        if trace {
+                            staged.trace(pool, blocked..hole.start, || Origin::PendingGpu);
+                            blocked = hole.end;
+                        }
+                        holes.push((row, hole));
+                    });
+                });
+                if trace {
+                    staged.trace(pool, blocked..gap.end, || Origin::PendingGpu);
+                }
+            });
+            if trace {
+                staged.trace(pool, accepted..range.end, || Origin::AcceptedRawGpu);
+            }
+        }
     }
 }

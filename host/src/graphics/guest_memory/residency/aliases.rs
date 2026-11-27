@@ -260,7 +260,7 @@ impl Aliases {
     pub fn retire(&mut self, range: Range<u64>) {
         self.host_visible.lock().ranges.remove(range.clone());
         self.words.retire(range.clone());
-        self.replicas.invalidate(&range, None);
+        self.replicas.retire(&range);
         self.current.remove(range);
         self.coverage_epoch = planes::CoverageEpoch::default();
     }
