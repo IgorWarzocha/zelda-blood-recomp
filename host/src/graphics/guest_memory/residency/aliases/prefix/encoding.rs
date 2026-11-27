@@ -90,6 +90,7 @@ impl Encoding {
                         raw: &shape.backing,
                         region: shape.region.as_ref().unwrap(),
                         mask: &b.mask,
+                        repair: b.mask.repair(),
                         to_raw: b.to_raw,
                         replica: b.replica.as_deref(),
                     }

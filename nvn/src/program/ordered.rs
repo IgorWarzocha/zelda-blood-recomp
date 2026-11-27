@@ -77,6 +77,7 @@ pub struct AliasTransfer<'a> {
     pub raw: &'a PhysicalSlice,
     pub region: &'a tiling::Region,
     pub mask: &'a [Range<u64>],
+    pub repair: Option<&'a tiling::DepthRepair>,
     pub to_raw: bool,
     pub replica: Option<&'a crate::ImageReplica>,
 }

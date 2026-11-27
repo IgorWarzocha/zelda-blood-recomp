@@ -339,6 +339,7 @@ pub(crate) struct Encoding {
     pub(crate) dependency_work: [u64; 12],
     pub(crate) copy_work: [u64; 5],
     pub(crate) detile_work: [u64; 2],
+    depth_route_ids: Box<[u64]>,
     pub(crate) buffer_work: [u64; 4],
     pub has_shaders: bool,
     scene: Vec<Arc<crate::scene::SceneOp>>,
@@ -402,6 +403,19 @@ impl Encoding {
 
     pub fn accepted(&self, receipt: &crate::Submission) {
         let value = receipt.value();
+        if !self.depth_route_ids.is_empty()
+            && platform::frame_trace::event_enabled("nvn_tile_alias_window")
+        {
+            for id in &self.depth_route_ids {
+                platform::frame_trace::event(
+                    "nvn_tile_alias_window",
+                    format_args!(
+                        "stage=accepted route_id={id} timeline={} batch={value}",
+                        receipt.timeline.trace_id
+                    ),
+                );
+            }
+        }
         if !self.generated_commands.is_empty() {
             self.last_generated_use.store(value, Ordering::Release);
         }

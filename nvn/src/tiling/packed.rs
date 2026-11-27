@@ -31,6 +31,11 @@ impl Transfer {
         copy.buffer_offset = at;
         self.packed_end = end;
         self.append_raw_hazards(next);
+        if !next.route_ids.is_empty() {
+            let mut ids = std::mem::take(&mut self.route_ids).into_vec();
+            ids.extend_from_slice(&next.route_ids);
+            self.route_ids = ids.into_boxed_slice();
+        }
         self.chunks.append(&mut next.chunks);
         true
     }

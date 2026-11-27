@@ -16,31 +16,35 @@ struct Rect {
     y: Range<u32>,
 }
 
+pub(super) fn supports(region: &Region) -> bool {
+    let g = region.geometry;
+    matches!(region.aspect(), vk::ImageAspectFlags::COLOR | vk::ImageAspectFlags::DEPTH)
+        && region.stride == 0
+        && region.chunks.len() == 1
+        && region.image.extent[2] == 1
+        && region.image.offset[2] == 0
+        && g.tile_d == 0
+        && (g.block.bytes, g.block.width, g.block.height) == (4, 1, 1)
+}
+
 pub(super) fn windows(
     region: &Region,
     old: &Window,
     exact: &[Range<u64>],
     allow_texels: bool,
-) -> Option<Vec<Window>> {
-    let g = region.geometry;
-    if !matches!(
-        old.image.aspects,
-        vk::ImageAspectFlags::COLOR | vk::ImageAspectFlags::DEPTH
-    ) || region.stride != 0
-        || region.chunks.len() != 1
-        || old.image.extent[2] != 1
-        || old.origin[2] != 0
-        || g.tile_d != 0
-        || (g.block.bytes, g.block.width, g.block.height) != (4, 1, 1)
-    {
-        return None;
+) -> Result<Vec<Window>, &'static str> {
+    if !supports(region) {
+        return Err("island_geometry");
     }
-
+    let g = region.geometry;
     let partial = exact
         .iter()
         .any(|r| ((r.start ^ g.base) | (r.end ^ g.base)) & 511 != 0);
-    if partial && (!allow_texels || exact.len() > TEXEL_INTERVALS) {
-        return None;
+    if partial && !allow_texels {
+        return Err("partial_gob");
+    }
+    if partial && exact.len() > TEXEL_INTERVALS {
+        return Err("interval_limit");
     }
     let [x, y, _] = old.origin;
     let (left, top, right, bottom) = if partial {
@@ -58,11 +62,11 @@ pub(super) fn windows(
             (y + old.rows) / 8,
         )
     };
-    let width = right.checked_sub(left)? as usize;
-    let height = bottom.checked_sub(top)? as usize;
-    let cells = width.checked_mul(height)?;
+    let width = right.checked_sub(left).ok_or("island_extent")? as usize;
+    let height = bottom.checked_sub(top).ok_or("island_extent")? as usize;
+    let cells = width.checked_mul(height).ok_or("island_extent")?;
     if cells == 0 || cells > (SCRATCH / 512) as usize {
-        return None;
+        return Err("island_extent");
     }
 
     // One row-major texel mask per GOB. Whole GOBs need one assignment;
@@ -72,19 +76,19 @@ pub(super) fn windows(
     let mut grid = vec![0u128; cells];
     let mut selected = 0;
     for r in exact {
-        let mut at = r.start.checked_sub(g.base)?;
-        let end = r.end.checked_sub(g.base)?;
+        let mut at = r.start.checked_sub(g.base).ok_or("outside_window")?;
+        let end = r.end.checked_sub(g.base).ok_or("outside_window")?;
         if (at | end) & 3 != 0 {
-            return None;
+            return Err("partial_texel");
         }
         selected += end - at;
         while at < end {
             let gob = at / 512;
             let tile = gob / block;
-            let col = (tile % pitch).checked_sub(u64::from(left))? as usize;
-            let row = (tile / pitch * block + gob % block).checked_sub(u64::from(top))? as usize;
+            let col = (tile % pitch).checked_sub(u64::from(left)).ok_or("outside_window")? as usize;
+            let row = (tile / pitch * block + gob % block).checked_sub(u64::from(top)).ok_or("outside_window")? as usize;
             if col >= width || row >= height {
-                return None;
+                return Err("outside_window");
             }
             let lo = (at % 512) as u32;
             let bytes = (end - at).min(u64::from(512 - lo)) as u32;
@@ -103,7 +107,7 @@ pub(super) fn windows(
     for (band, gobs) in grid.chunks_exact(width).enumerate() {
         let y = (top + band as u32) * 8;
         if !partial || gobs.iter().all(|g| *g == ALL_ROWS * u128::from(*g as u16)) {
-            sweep(gobs, 0, y..y + 8, left, limit, &mut rects)?;
+            sweep(gobs, 0, y..y + 8, left, limit, &mut rects).ok_or("rectangle_limit")?;
         } else {
             for lane in 0..8 {
                 sweep(
@@ -113,7 +117,7 @@ pub(super) fn windows(
                     left,
                     limit,
                     &mut rects,
-                )?;
+                ).ok_or("rectangle_limit")?;
             }
         }
     }
@@ -140,10 +144,10 @@ pub(super) fn windows(
                 size: row * rows,
             })
         })
-        .collect::<Option<Vec<_>>>()?;
+        .collect::<Option<Vec<_>>>().ok_or("outside_window")?;
     // All emitted pixels are selected by the inverse above. Equal byte
     // cardinality proves that there is no uncovered selected lane either.
-    (windows.iter().map(|w| u64::from(w.size)).sum::<u64>() == selected).then_some(windows)
+    (windows.iter().map(|w| u64::from(w.size)).sum::<u64>() == selected).then_some(windows).ok_or("incomplete_cover")
 }
 
 fn lanes(mut at: u32, end: u32) -> u128 {

@@ -35,7 +35,58 @@ COUNTERS = {
     "nvn_preparation_capacity": ("full_admissions",),
     "nvn_data_publication": ("budget_declines", "unretained_publications", "allocations"),
 }
-SELECTED = TOTALS.keys() | PEAKS.keys() | COUNTERS.keys() | {"nvn_retirement"}
+SELECTED = TOTALS.keys() | PEAKS.keys() | COUNTERS.keys() | {"nvn_retirement", "nvn_tile_alias_window"}
+
+
+def depth_routes(selected, start, end):
+    """Count each accepted D32 execution, joining only its original physical timeline."""
+    costs = ("required_bytes", "selected_bytes", "chunks", "depth_overwrite_rects", "full_preservation_windows",
+             "image_copy_in_bytes", "image_copy_out_bytes", "old_image_seed_bytes", "tile_dispatches")
+    plans, frontier, accepted = {}, {}, []
+    planned_in_window = 0
+    for now, kind, detail in selected:
+        if now >= end:
+            break
+        if kind == "nvn_graphics_transfer_retirement":
+            row = fields(detail)
+            if "timeline" in row and "completed" in row:
+                timeline = row["timeline"]
+                frontier[timeline] = max(frontier.get(timeline, 0), row["completed"])
+        elif kind == "nvn_tile_alias_window":
+            row = fields(detail)
+            route_id = row.get("route_id")
+            if not route_id:
+                continue
+            stage = word(detail, "stage")
+            if stage == "native_plan":
+                planned_in_window += int(now >= start)
+                reverse, route, alternative, decline = (word(detail, key) for key in
+                                                        ("reverse", "route", "alternative", "sparse_decline"))
+                if (reverse in ("true", "false") and route and alternative and decline
+                        and all(key in row for key in costs)):
+                    group = ("export" if reverse == "true" else "import", route, alternative, decline)
+                    plans[route_id] = (group, {key: row[key] for key in costs})
+            elif stage == "accepted" and now >= start and "timeline" in row and "batch" in row:
+                accepted.append((route_id, row["timeline"], row["batch"]))
+    if not plans and not accepted:
+        return None
+    phases = {"accepted": defaultdict(Counter), "physically_completed_by_window_end": defaultdict(Counter)}
+    missing = Counter()
+    for route_id, timeline, batch in accepted:
+        for phase, groups in phases.items():
+            if phase != "accepted" and frontier.get(timeline, 0) < batch:
+                continue
+            if route_id not in plans:
+                missing[phase] += 1
+                continue
+            route, values = plans[route_id]
+            groups[route].update(values)
+            groups[route]["transfer_occurrences"] += 1
+    return dict(plans_in_window=planned_in_window, accepted_occurrences=len(accepted),
+                **{phase: dict(missing_plan_details=missing[phase],
+                               routes=[dict(direction=d, route=r, alternative=a, sparse_decline=s, **counts)
+                                       for (d, r, a, s), counts in sorted(groups.items())])
+                   for phase, groups in phases.items()})
 
 
 def capture(path):
@@ -69,6 +120,7 @@ def summarize(receipt, intervals):
     start, end = window["start_ns"], window["end_ns"]
     rows = defaultdict(list)
     cuts, retire = Counter(), Counter()
+    terminal = Counter()
     wait_begins, wait_ends = {}, {}
     for now, kind, detail in selected:
         if not start <= now < end:
@@ -77,6 +129,9 @@ def summarize(receipt, intervals):
         rows[kind].append((now, values))
         if kind == "nvn_issue_cut":
             cuts[word(detail, "cause") or "unknown"] += 1
+        elif kind == "nvn_link_recording":
+            if disposition := word(detail, "terminal_recorded"):
+                terminal[disposition] += 1
         elif kind == "nvn_retirement":
             key = (word(detail, "kind") or "unknown", word(detail, "route") or "unknown")
             retire[":".join(key)] += values.get("programs", 0)
@@ -107,7 +162,15 @@ def summarize(receipt, intervals):
                 display_gap_ms=dict(median=median(gaps) / 1e6, max=max(gaps) / 1e6),
                 display_issues=display["display_issues"], display_limits=display["display_limits"],
                 issue_cuts=cuts, observed_accepted_chains=len(accepted),
+                d32_routes_on_acceptance_in_window=depth_routes(selected, start, end),
                 observed_completed_chains=finished, observed_timeline_frontier=highest_completed,
+                terminal_recording_on_accepted_cuts=dict(
+                    dispositions={key: terminal[key] for key in (
+                        "worker", "issuer_claim", "inline_full_window", "inline_no_pool",
+                        "inline_ordered_state", "no_pending")},
+                    pool_offers=terminal["worker"] + terminal["issuer_claim"],
+                    completed_recordings=sum(terminal.values()) - terminal["no_pending"],
+                ) if terminal else None,
                 realization_waits=dict(complete=len(complete_waits),
                     unmatched_begins=len(wait_begins) - len(complete_waits),
                     capacity_completed=len(capacity),

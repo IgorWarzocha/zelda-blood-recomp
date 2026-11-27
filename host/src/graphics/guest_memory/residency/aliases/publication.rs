@@ -118,11 +118,13 @@ impl Resources {
                     let geometry = &transfer.image.geometry;
                     let shape = geometry.region.as_ref().unwrap();
                     let surface = &transfer.image.surface;
-                    let mask = Some(transfer.mask.as_slice());
+                    let mask = &*transfer.mask;
                     if transfer.to_raw {
-                        r.retile(surface, &geometry.backing, shape, mask)?;
+                        r.retile(surface, &geometry.backing, shape, Some(mask))?;
+                    } else if let Some(plan) = transfer.mask.repair() {
+                        r.detile_repair(&geometry.backing, surface, shape, mask, plan)?;
                     } else {
-                        r.detile(&geometry.backing, surface, shape, mask)?;
+                        r.detile(&geometry.backing, surface, shape, Some(mask))?;
                     }
                 }
                 Ok(())

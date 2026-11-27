@@ -1,5 +1,5 @@
 //! Seal each operation's exact transfer footprint once for ownership and encoding.
-use super::{BootFault, Bridge, Image, unsupported, writes};
+use super::{BootFault, Bridge, BridgeMask, Cut, Image, OwnerPlane, unsupported, writes};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     ops::Range,
@@ -50,7 +50,7 @@ pub(super) struct Copies {
 }
 
 enum Target {
-    Raw(Image, Runs),
+    Raw(Image, Runs, bool),
     Direct(Direct),
 }
 
@@ -81,10 +81,16 @@ struct Direct {
 /// ready image replica without changing the bytes' existing raw authority.
 pub(super) struct SealedCopies {
     to_raw: RawCopies,
-    to_image: Vec<(Image, Runs)>,
+    to_image: Vec<Import>,
     direct: Vec<Direct>,
     source_ranges: usize,
     stored_ranges: usize,
+}
+
+struct Import {
+    image: Image,
+    runs: Runs,
+    repair: Option<Box<nvn::tiling::DepthRepair>>,
 }
 
 impl Copies {
@@ -105,6 +111,7 @@ impl Copies {
     pub fn acquire_image(
         &mut self,
         image: &Image,
+        partial: bool,
         qualify: impl FnOnce(&mut SourceRuns<'_>) -> Option<(Arc<Image>, nvn::ImageReplica)>,
     ) {
         let mut source = SourceRuns {
@@ -122,14 +129,14 @@ impl Copies {
         } else if source.to_image.ranges.is_empty() {
             return;
         } else {
-            Target::Raw(image.clone(), source.to_image)
+            Target::Raw(image.clone(), source.to_image, partial)
         };
         self.targets
             .entry(Arc::as_ptr(&image.geometry) as usize)
             .or_insert(target);
     }
 
-    pub fn seal(mut self) -> SealedCopies {
+    pub fn seal(mut self, cut: &Cut<'_>) -> SealedCopies {
         // The old bridge acquires all source images before any replica is
         // overwritten. Retain that snapshot rule if a proposed native copy's
         // source is also any destination, or its destination overlaps another
@@ -142,8 +149,8 @@ impl Copies {
         let mut source_ranges = 0;
         let mut stored_ranges = 0;
         for target in self.targets.into_values() {
-            let (image, mut runs) = match target {
-                Target::Raw(image, runs) => (image, runs),
+            let (image, mut runs, partial) = match target {
+                Target::Raw(image, runs, partial) => (image, runs, partial),
                 Target::Direct(entry) if conflicts.as_ref().unwrap().allows(&entry) => {
                     direct.push(entry);
                     continue;
@@ -156,7 +163,7 @@ impl Copies {
                         raw.push(part.clone(), self.measure);
                         runs.push(part.clone(), self.measure);
                     }
-                    (entry.dst, runs)
+                    (entry.dst, runs, false)
                 }
             };
             if self.measure {
@@ -164,7 +171,16 @@ impl Copies {
                 stored_ranges += runs.ranges.len();
             }
             runs.seal();
-            to_image.push((image, runs));
+            let repair = if partial {
+                cut.depth_repair(&image, &runs.ranges)
+            } else {
+                None
+            };
+            to_image.push(Import {
+                image,
+                runs,
+                repair,
+            });
         }
         for (_, runs) in self.to_raw.values_mut() {
             if self.measure {
@@ -202,7 +218,7 @@ impl DirectConflicts {
         let mut conflicts = Self::default();
         for target in targets.values() {
             match target {
-                Target::Raw(image, _) => {
+                Target::Raw(image, _, _) => {
                     conflicts.ordinary.insert(image.surface.identity());
                     conflicts.destinations.insert(image.surface.identity());
                 }
@@ -240,7 +256,7 @@ impl SealedCopies {
             .chain(
                 self.to_image
                     .iter()
-                    .map(|(image, runs)| (image, runs.ranges.as_slice(), false)),
+                    .map(|import| (&import.image, import.runs.ranges.as_slice(), false)),
             )
             .chain(
                 self.direct
@@ -251,21 +267,27 @@ impl SealedCopies {
 
     pub fn append(self, index: usize, out: &mut Vec<Bridge>) -> Result<(), BootFault> {
         let to_image = out.len() + self.to_raw.len();
-        for (to_raw, (image, runs)) in self
+        for (to_raw, image, runs, repair) in self
             .to_raw
             .into_values()
-            .map(|group| (true, group))
-            .chain(self.to_image.into_iter().map(|group| (false, group)))
+            .map(|(image, runs)| (true, image, runs, None))
+            .chain(
+                self.to_image
+                    .into_iter()
+                    .map(|i| (false, i.image, i.runs, i.repair)),
+            )
         {
             if let Err(reason) = &image.geometry.region {
                 return Err(unsupported("NVN GPU image alias", reason));
             }
-            let base = image.geometry.backing.address();
-            let mut mask = runs.ranges;
-            for range in &mut mask {
-                range.start -= base;
-                range.end -= base;
-            }
+            let mask = match repair {
+                Some(plan) => BridgeMask::Repair(plan),
+                None => {
+                    let mut mask = runs.ranges;
+                    relative(&mut mask, image.geometry.backing.address());
+                    BridgeMask::Exact(mask)
+                }
+            };
             out.push(Bridge {
                 index,
                 image,
@@ -285,7 +307,7 @@ impl SealedCopies {
         out.extend(self.direct.into_iter().map(|d| Bridge {
             index,
             image: d.dst,
-            mask: Vec::new(),
+            mask: BridgeMask::Exact(Vec::new()),
             to_raw: false,
             replica: Some(d.copy),
         }));
@@ -298,4 +320,67 @@ fn raw_group<'a>(groups: &'a mut RawCopies, image: &Image) -> &'a mut Runs {
         .entry(Arc::as_ptr(&image.geometry) as usize)
         .or_insert_with(|| (image.clone(), Runs::default()))
         .1
+}
+
+impl Cut<'_> {
+    fn depth_repair(
+        &self,
+        image: &Image,
+        required: &[Range<u64>],
+    ) -> Option<Box<nvn::tiling::DepthRepair>> {
+        let geometry = &image.geometry;
+        let region = geometry.region.as_ref().ok()?;
+        if !region.supports_alias_repair() {
+            return None;
+        }
+        let base = geometry.backing.address();
+        let mut mask = required.to_vec();
+        relative(&mut mask, base);
+        region
+            .plan_depth_repair(&geometry.backing, &image.surface, mask, |window| {
+                // The full native window borrows the original physical rows.
+                // A narrowed window queries only its actual texels.
+                let physical;
+                let ranges = if std::ptr::eq(window, region.ranges()) {
+                    &geometry.ranges
+                } else {
+                    physical = window
+                        .iter()
+                        .map(|r| base + r.start..base + r.end)
+                        .collect::<Vec<_>>();
+                    &physical
+                };
+                let mut available = Runs::default();
+                self.accepted.current.visible_ranges(
+                    &self.state.pending.current,
+                    ranges,
+                    |part, owner| match owner {
+                        // An image-backed byte is usable only when the original
+                        // required acquisition already nominated its export.
+                        // Same-surface images and authority holes contribute none.
+                        OwnerPlane::Image(_) => {
+                            let first = required.partition_point(|r| r.end <= part.start);
+                            for r in required[first..].iter().take_while(|r| r.start < part.end) {
+                                available.push(
+                                    r.start.max(part.start) - base..r.end.min(part.end) - base,
+                                    false,
+                                );
+                            }
+                        }
+                        OwnerPlane::Raw | OwnerPlane::CpuSeed | OwnerPlane::Mirrored(_) => {
+                            available.push(part.start - base..part.end - base, false);
+                        }
+                    },
+                );
+                available.ranges
+            })
+            .map(Box::new)
+    }
+}
+
+fn relative(mask: &mut [Range<u64>], base: u64) {
+    for range in mask {
+        range.start -= base;
+        range.end -= base;
+    }
 }

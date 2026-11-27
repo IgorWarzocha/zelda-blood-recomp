@@ -109,9 +109,17 @@ impl TilingKernel {
         }
     }
 
+    fn max_dispatch_words(&self) -> u32 {
+        self.0.ctx.caps.limits.max_compute_work_group_count[0].saturating_mul(64)
+    }
+
+    pub(super) fn dispatch_count(&self, size: u32) -> u32 {
+        size.div_ceil(4).div_ceil(self.max_dispatch_words())
+    }
+
     pub(super) fn dispatch(&self, cmd: vk::CommandBuffer, mut words: [u32; 16], size: u32) {
         let p = &self.0;
-        let max_words = p.ctx.caps.limits.max_compute_work_group_count[0].saturating_mul(64);
+        let max_words = self.max_dispatch_words();
         let end = size.div_ceil(4);
         let mut first = 0;
         while first < end {

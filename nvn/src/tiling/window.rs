@@ -4,6 +4,7 @@ use super::region::{Chunk, Region, coverage};
 use crate::TextureRegion;
 use std::ops::Range;
 
+#[derive(Clone)]
 pub(super) struct Window {
     pub image: TextureRegion,
     pub origin: [u32; 3],

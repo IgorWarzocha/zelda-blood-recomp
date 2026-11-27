@@ -343,7 +343,10 @@ impl Device {
             use platform::frame_trace as trace;
             trace::event(
                 "nvn_graphics_transfer_retirement",
-                format_args!("completed={value} physical_owners={count}"),
+                format_args!(
+                    "completed={value} physical_owners={count} timeline={}",
+                    self.timeline.trace_id
+                ),
             );
             let begin = trace::event_enabled("nvn_retirement").then(trace::now_ns);
             let mut returns = crate::program::tapes::Returns::default();

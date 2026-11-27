@@ -56,6 +56,7 @@ impl Facts {
             dependency_work: self.dependencies,
             copy_work: self.copies,
             detile_work: [0; 2],
+            depth_route_ids: Box::default(),
             buffer_work: self.buffers,
             writes: self
                 .writes

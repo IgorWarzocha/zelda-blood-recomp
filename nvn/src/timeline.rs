@@ -5,9 +5,12 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
+static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
+
 pub(crate) struct Timeline {
     pub ctx: Arc<Context>,
     pub semaphore: vk::Semaphore,
+    pub trace_id: u64,
     lost: AtomicBool,
     observed: AtomicU64,
 }
@@ -24,6 +27,11 @@ impl Timeline {
         Ok(Arc::new(Self {
             ctx: ctx.clone(),
             semaphore,
+            trace_id: if platform::frame_trace::configured() {
+                NEXT_TRACE_ID.fetch_add(1, Ordering::Relaxed)
+            } else {
+                0
+            },
             lost: AtomicBool::new(false),
             observed: AtomicU64::new(0),
         }))
