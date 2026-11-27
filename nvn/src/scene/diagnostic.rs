@@ -34,6 +34,7 @@ pub(crate) struct FsrReads {
     hdr: ColorRead,
     upscaled: ColorRead,
     resolve: Arc<ResolveCapture>,
+    camera: Option<(u64, [u32; 7])>,
 }
 
 pub struct CapturedFsr {
@@ -41,6 +42,8 @@ pub struct CapturedFsr {
     pub upscaled: CapturedColor,
     /// The retained guest window crop, before WSI scaling/overlay.
     pub window: Result<CapturedColor, Error>,
+    /// Verified origin submission and the validated SDK camera words it supplied.
+    pub camera: Option<(u64, [u32; 7])>,
     resolve: Arc<ResolveCapture>,
 }
 
@@ -99,10 +102,17 @@ impl FsrCapture {
     }
 
     pub(crate) fn reads(&self) -> FsrReads {
+        let state = self.frame.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        let camera = state
+            .accepted_capture
+            .as_ref()
+            .zip(state.camera)
+            .map(|(receipt, packet)| (receipt.value(), packet.packet_words()));
         FsrReads {
             hdr: self.hdr.read(),
             upscaled: self.upscaled.read(),
             resolve: self.resolve.clone(),
+            camera,
         }
     }
 }
@@ -123,6 +133,7 @@ impl FsrReads {
             hdr: unsafe { self.hdr.completed() },
             upscaled: unsafe { self.upscaled.completed() },
             window: window.map(|read| unsafe { read.completed() }),
+            camera: self.camera,
             resolve: self.resolve,
         }
     }

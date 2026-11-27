@@ -55,14 +55,33 @@ impl Trace {
     pub(crate) fn accepted(&mut self, value: u64, programs: &[Program]) {
         for (program, source) in programs.iter().enumerate() {
             let mut previous_launch = None;
-            for (op, action) in source.0.ops().enumerate() {
+            let actions = source
+                .0
+                .streams()
+                .flat_map(|stream| stream.ops().map(move |op| (op, stream.gate.is_some())));
+            for (op, (action, gated)) in actions.enumerate() {
                 if self.scanned == MAX_OPS {
                     self.clipped += 1;
                     return;
                 }
                 self.scanned += 1;
                 let at = (value, program, op);
-                self.projection.note(at, action);
+                if let Op::Scene(scene) = action
+                    && let Some((bank, slot, previous, reset)) = scene.camera_origin(self.epoch)
+                {
+                    self.projection.camera(
+                        at,
+                        bank,
+                        slot,
+                        previous,
+                        reset,
+                        (
+                            source.0.encoding().ok().map(|e| e.command_count()),
+                            programs.len() - program - 1,
+                        ),
+                    );
+                }
+                self.projection.note(at, action, gated);
                 if let Some(foliage) = &mut self.foliage {
                     foliage.note(at, source, action, &mut previous_launch);
                 }

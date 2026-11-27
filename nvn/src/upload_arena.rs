@@ -160,6 +160,10 @@ impl UploadWitness {
         self.address
     }
 
+    pub(crate) fn generation(&self) -> u64 {
+        self.epoch
+    }
+
     pub fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), UploadMiss> {
         let owner = self.owner.upgrade().ok_or(UploadMiss::Released)?;
         let mapped = owner.arena.get().ok_or(UploadMiss::Released)?;

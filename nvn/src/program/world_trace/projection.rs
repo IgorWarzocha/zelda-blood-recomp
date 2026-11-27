@@ -1,8 +1,9 @@
-//! Join prior accepted native writers to two original projection consumption cuts.
+//! Diagnose original projection and full camera producer cuts.
 use crate::{
     PhysicalSlice,
-    allocation::Buffer,
+    allocation::{Buffer, Span},
     commands::{CopyOrigin, Op},
+    upload_arena::UploadWitness,
 };
 use std::{
     fmt::Write,
@@ -10,6 +11,7 @@ use std::{
 };
 
 const MAX_WRITES: usize = 32_768;
+const CAMERA_BYTES: usize = native_vk::scene::CAMERA_BYTES as usize;
 
 #[derive(Default)]
 pub(super) struct Projection {
@@ -24,15 +26,39 @@ struct WriteAt {
     size: u64,
     at: (u64, usize, usize),
     kind: &'static str,
-    src: Option<u64>,
+    gated: bool,
+    src: Option<CopySource>,
+}
+
+#[derive(Clone)]
+struct CopySource {
+    address: u64,
+    cpu_alias: Option<(u64, u64)>,
+    upload: Option<UploadWitness>,
+}
+
+impl CopySource {
+    fn capture(span: &Span) -> Self {
+        let address = span.buffer.address + span.offset;
+        Self {
+            address,
+            cpu_alias: span
+                .buffer
+                .guest_origin
+                .get()
+                .filter(|pool| pool.contains(address, span.len))
+                .and_then(|pool| pool.cpu_alias(address, span.len)),
+            upload: UploadWitness::transfer(span),
+        }
+    }
 }
 
 impl Projection {
-    pub(super) fn note(&mut self, at: (u64, usize, usize), op: &Op) {
+    pub(super) fn note(&mut self, at: (u64, usize, usize), op: &Op, gated: bool) {
         let (kind, src) = match op {
             Op::Copy { origin, src, .. } => (
                 CopyOrigin::NAMES[origin.stat_index()],
-                Some(src.buffer.address + src.offset),
+                Some(CopySource::capture(src)),
             ),
             Op::Launch(launch) => (launch.kind(), None),
             Op::EventSignal(_) => ("event_signal", None),
@@ -54,7 +80,8 @@ impl Projection {
                 size: span.len,
                 at,
                 kind,
-                src,
+                gated,
+                src: src.clone(),
             });
         });
     }
@@ -91,7 +118,7 @@ impl Projection {
             }
             hits += 1;
             if hits <= 16 {
-                let source = row.src.map(|src| src + (a - row.offset));
+                let source = row.src.as_ref().map(|src| src.address + (a - row.offset));
                 writeln!(
                     out,
                     "  {:?} {} projection_bytes=[{}, {}) src_intersection_physical={}",
@@ -109,6 +136,92 @@ impl Projection {
             "  intersecting_native_writers={hits}; no hit excludes only recorded native writes. CPU watch must catch same-value stores."
         )
         .unwrap();
+        self.cuts.push(out);
+    }
+
+    pub(super) fn camera(
+        &mut self,
+        at: (u64, usize, usize),
+        bank: &PhysicalSlice,
+        slot: usize,
+        previous: Option<usize>,
+        reset: bool,
+        commands: (Option<usize>, usize),
+    ) {
+        if bank.size() != CAMERA_BYTES as u64 {
+            return;
+        }
+        let lo = bank.span.offset;
+        let hi = lo + bank.size();
+        let owner = Arc::downgrade(&bank.span.buffer);
+        let mut out = format!(
+            "camera_cut={at:?} physical={:#x} slot={slot} previous_slot={previous:?} force_reset={reset} program_commands={:?} later_programs={} camera_point=none accepted_tail={} clipped={}\n",
+            bank.address(),
+            commands.0,
+            commands.1,
+            at.0,
+            self.omitted,
+        );
+        let mut hits = 0;
+        let mut values = [0; CAMERA_BYTES];
+        let mut seen = [false; CAMERA_BYTES];
+        let mut upload_bytes = 0;
+        for row in self.writes.iter().rev() {
+            let a = lo.max(row.offset);
+            let b = hi.min(row.offset + row.size);
+            if a >= b || !row.owner.ptr_eq(&owner) {
+                continue;
+            }
+            hits += 1;
+            let from = (a - lo) as usize;
+            let to = (b - lo) as usize;
+            let offset = a - row.offset;
+            let mut bytes = [0; CAMERA_BYTES];
+            let mut miss = None;
+            let src = row.src.as_ref();
+            let upload = !row.gated
+                && src.and_then(|s| s.upload.as_ref()).is_some_and(|w| {
+                    w.read(offset, &mut bytes[..to - from])
+                        .inspect_err(|err| miss = Some(format!("{err:?}")))
+                        .is_ok()
+                });
+            let mut newest = 0;
+            for i in from..to {
+                if !std::mem::replace(&mut seen[i], true) {
+                    newest += 1;
+                    if upload {
+                        values[i] = bytes[i - from];
+                    }
+                }
+            }
+            if upload {
+                upload_bytes += newest;
+            }
+            if hits <= 16 {
+                let physical = src.map(|s| s.address + offset);
+                let cpu_alias = src.and_then(|s| s.cpu_alias.map(|(p, a)| (p, a + offset)));
+                let upload_generation =
+                    src.and_then(|s| s.upload.as_ref().map(UploadWitness::generation));
+                writeln!(
+                    out,
+                    "  {:?} {} camera_bytes=[{from}, {to}) newest={newest} gated={} src_physical={physical:?} src_cpu_alias={cpu_alias:?} immutable_upload={upload} upload_generation={upload_generation:?} upload_miss={miss:?}",
+                    row.at, row.kind, row.gated,
+                )
+                .unwrap();
+            }
+        }
+        writeln!(
+            out,
+            "  intersecting_native_writers={hits} recorded_latest_upload_bytes={upload_bytes}/{CAMERA_BYTES}; CPU stores, external aliases and writes before arming are not excluded"
+        )
+        .unwrap();
+        if self.omitted == 0 && upload_bytes == CAMERA_BYTES {
+            out.push_str("  native_upload_candidate_hex=");
+            for byte in values {
+                write!(out, "{byte:02x}").unwrap();
+            }
+            out.push('\n');
+        }
         self.cuts.push(out);
     }
 

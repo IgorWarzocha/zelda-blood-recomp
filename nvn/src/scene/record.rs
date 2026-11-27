@@ -56,6 +56,20 @@ impl Recorder<'_> {
 }
 
 impl SceneOp {
+    /// The armed lineage consumes the actual accepted native capture, not the
+    /// earlier SDK marker that prepared it.
+    pub(crate) fn camera_origin(
+        &self,
+        epoch: u64,
+    ) -> Option<(&crate::PhysicalSlice, usize, Option<usize>, bool)> {
+        (matches!(self.phase, Phase::Capture) && self.frame.epoch == epoch).then_some((
+            &self.frame.origin.camera,
+            self.frame.slot,
+            self.frame.previous,
+            self.frame.reset,
+        ))
+    }
+
     fn new(frame: &Arc<Frame>, phase: Phase) -> Self {
         Self {
             frame: frame.clone(),

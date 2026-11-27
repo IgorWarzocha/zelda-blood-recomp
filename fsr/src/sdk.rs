@@ -181,6 +181,20 @@ impl SdkCamera {
     pub fn reset(self) -> bool {
         self.reset
     }
+
+    /// Canonical words of the validated camera handoff. Diagnostic replay can
+    /// compare exact floats without a second read of the GPU packet allocation.
+    pub fn packet_words(self) -> [u32; 7] {
+        [
+            self.jitter[0].to_bits(),
+            self.jitter[1].to_bits(),
+            u32::from(self.reset),
+            self.fov_y.to_bits(),
+            self.near_plane.to_bits(),
+            self.far_plane.to_bits(),
+            1,
+        ]
+    }
 }
 
 /// Scene inputs with the exact camera packet published by the origin draw.

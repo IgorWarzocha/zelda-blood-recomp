@@ -210,6 +210,9 @@ pub(super) fn publish(
                     Ok(temporal) => writeln!(receipt, "temporal={temporal:?}").unwrap(),
                     Err(error) => writeln!(receipt, "temporal unavailable: {error}").unwrap(),
                 }
+                if let Some((tail, words)) = captured.camera {
+                    writeln!(receipt, "fault_verified_camera_tail={tail} sdk_camera_words={words:08x?}").unwrap();
+                }
                 match captured.timing() {
                     Ok(timing) => writeln!(receipt, "gpu_timestamp_envelopes={timing:?}").unwrap(),
                     Err(error) => writeln!(receipt, "gpu timestamps unavailable: {error}").unwrap(),
