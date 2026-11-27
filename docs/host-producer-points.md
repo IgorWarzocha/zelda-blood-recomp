@@ -11,10 +11,13 @@ An early CPU observation owns a real producer point, exact released bytes and th
 | HostVisible | Current alias interval and its original accepted release owner | An overlapping write, CPU seed, publication or backing retirement revokes its interval |
 | DirectPatch | The same HostVisible owner and exact physical source slice | After that original publication attempt completes or is discarded |
 
-Each point owns a fresh event and independent snapshot. Its event is reset before
-admission, set once by the device, never host-signalled, and never reused. The
-device retains a strong point owner to the physical tail even when every CPU
-observer drops early. An observer may retain the already retired point longer.
+Each point owns an independent snapshot slice and, on the native path, a fresh
+event. A cohort in one physical batch shares a readback buffer and command pool.
+It holds at most 64 points and 256 KiB of snapshot bytes. Each point retains its
+own primary command, exact host release, readiness and verdict. Events are reset
+before admission, set once by the device, never host-signalled, and never reused.
+The device retains the points to the physical tail even when every CPU observer
+drops early. An observer can retain a point and its bounded cohort after retirement.
 
 A point's successful prefix verdict never calls the final Submission verifier.
 A later software shader fault therefore cannot replace an earlier point's
@@ -140,8 +143,8 @@ graphics queue. The image-initialization lane does not receive a bank writer.
 
 The prefix copy's source dependency includes all earlier graphics/compute shader
 writes. Its bank read-to-later-shader dependency prevents suffix writes from
-racing the copy. The copied destination is separate mapped storage, is armed
-before submission, and has no subsequent device writer or host reset. Its
+racing the copy. Each copy writes a disjoint coherent mapped range armed before
+submission. That range has no subsequent device writer or host reset. Its
 ENABLED/MAGIC check still rejects a missing or invalid copy; zero fault words
 alone are not completion.
 

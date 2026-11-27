@@ -140,6 +140,9 @@ impl Device {
         // instead of rescanning the complete suffix for every host point.
         let mut suffix: usize = encodings.iter().map(|e| e.command_count()).sum();
         let mut prefix = 0;
+        let began =
+            platform::frame_trace::event_enabled(audit::EVENT).then(platform::frame_trace::now_ns);
+        let mut prefixes = crate::fault::Prefixes::new(&self.preparation.0.fault, groups.len())?;
         let points = groups
             .into_iter()
             .map(|((after, command), spans)| {
@@ -150,7 +153,7 @@ impl Device {
                 let report_bytes = spans.iter().map(PhysicalSlice::size).sum();
                 Point::prepare(
                     &self.timeline,
-                    &self.preparation.0.fault,
+                    &mut prefixes,
                     value,
                     after,
                     command,
@@ -162,7 +165,20 @@ impl Device {
             })
             .collect::<Result<Vec<_>, Error>>();
         match points {
-            Ok(points) => Ok((value, points)),
+            Ok(points) => {
+                if let Some(begin) = began {
+                    let (cohorts, bytes, lanes) = prefixes.recorded_storage(points.len());
+                    platform::frame_trace::event(
+                        audit::EVENT,
+                        format_args!(
+                            "phase=prefix-storage batch_hint={value} points={} cohorts={cohorts} logical_bytes={bytes} lanes={lanes} begin_ns={begin} end_ns={}",
+                            points.len(),
+                            platform::frame_trace::now_ns(),
+                        ),
+                    );
+                }
+                Ok((value, points))
+            }
             Err(Error::Vulkan(
                 vk::Result::ERROR_OUT_OF_DEVICE_MEMORY | vk::Result::ERROR_OUT_OF_HOST_MEMORY,
             )) => {

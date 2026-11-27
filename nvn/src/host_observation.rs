@@ -22,7 +22,7 @@ pub(crate) struct Point {
     pub(crate) report_bytes: u64,
     marker: Option<native::Marker>,
     signal: OnceLock<u64>,
-    snapshot: Arc<fault::Snapshot>,
+    snapshot: fault::Prefix,
     spans: Box<[PhysicalSlice]>,
     observed: AtomicBool,
 }
@@ -30,7 +30,7 @@ pub(crate) struct Point {
 impl Point {
     pub(crate) fn prepare(
         timeline: &Arc<Timeline>,
-        bank: &Arc<fault::Bank>,
+        prefixes: &mut fault::Prefixes<'_>,
         value: u64,
         after: usize,
         after_command: usize,
@@ -42,12 +42,11 @@ impl Point {
         let marker = native_marker
             .then(|| native::Marker::new(&timeline.ctx))
             .transpose()?;
-        let snapshot = fault::Snapshot::prefix(bank, value, |ctx, command| {
+        let snapshot = prefixes.record(value, |ctx, command| {
             native::release(ctx, command, &spans);
             if let Some(marker) = &marker {
                 marker.record(ctx, command);
             }
-            Ok(())
         })?;
         Ok(Arc::new(Self {
             timeline: timeline.clone(),

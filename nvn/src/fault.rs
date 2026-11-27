@@ -1,8 +1,10 @@
 //! Per-producer snapshots of the device's sticky, shader-written fault bank.
 mod bank;
+mod prefix;
 use crate::{Error, allocation::Buffer, context::Context};
 use ash::vk;
 pub(crate) use bank::Bank;
+pub(crate) use prefix::{Prefix, Prefixes};
 use std::{
     collections::VecDeque,
     ptr::NonNull,
@@ -31,14 +33,6 @@ unsafe impl Sync for Slot {}
 
 impl Slot {
     fn new(bank: &Arc<Bank>, size: u64) -> Result<Self, Error> {
-        Self::recorded(bank, size, |_, _| Ok(()))
-    }
-
-    fn recorded(
-        bank: &Arc<Bank>,
-        size: u64,
-        finish: impl FnOnce(&Context, vk::CommandBuffer) -> Result<(), Error>,
-    ) -> Result<Self, Error> {
         let source = &bank.buffer;
         let ctx = &source.ctx;
         let staging = Buffer::readback(ctx, size)?;
@@ -61,8 +55,7 @@ impl Slot {
                 ctx.vk
                     .begin_command_buffer(command, &vk::CommandBufferBeginInfo::default())?;
             }
-            record_copy(ctx, command, source.handle, staging.handle, size)?;
-            finish(ctx, command)?;
+            record_copy(ctx, command, source.handle, staging.handle, 0, size);
             unsafe { ctx.vk.end_command_buffer(command)? };
             let mapped = staging.map_readback()?.cast::<u32>();
             unsafe {
@@ -92,37 +85,6 @@ impl Slot {
         // validate against the success bytes from a previous incarnation.
         unsafe { self.mapped.as_ptr().write_volatile(0) };
     }
-
-    fn read(&self, lanes: usize, producer: u64) -> Verdict {
-        let bytes = self.mapped.as_ptr().cast::<[u32; WORDS]>();
-        let mut result = Verdict::Clean;
-        for i in 0..lanes {
-            let words = unsafe { bytes.add(i).read_volatile() }.map(u32::from_le);
-            if words[0] != ENABLED || words[7] != MAGIC {
-                return Verdict::Lost;
-            }
-            if words[1] != 0 || words[2..7] != [0; 5] {
-                let source = if i == 0 {
-                    None
-                } else {
-                    let Some(key) = self.bank.key(i) else {
-                        return Verdict::Lost;
-                    };
-                    use std::fmt::Write;
-                    let mut hex = String::with_capacity(64);
-                    for byte in key {
-                        write!(hex, "{byte:02x}").expect("string write");
-                    }
-                    eprintln!(
-                        "nvn: original shader fault key={hex} producer={producer} lane={i} words={words:x?}"
-                    );
-                    Some(key)
-                };
-                result = Verdict::Fault { words, source };
-            }
-        }
-        result
-    }
 }
 
 impl Drop for Slot {
@@ -139,8 +101,9 @@ fn record_copy(
     command: vk::CommandBuffer,
     bank: vk::Buffer,
     staging: vk::Buffer,
+    offset: u64,
     size: u64,
-) -> Result<(), Error> {
+) {
     let shaders = vk::PipelineStageFlags2::ALL_GRAPHICS | vk::PipelineStageFlags2::COMPUTE_SHADER;
     let fault_write = vk::AccessFlags2::SHADER_STORAGE_WRITE;
     let copy = vk::PipelineStageFlags2::COPY;
@@ -167,6 +130,7 @@ fn record_copy(
             .dst_stage_mask(shaders)
             .dst_access_mask(fault_write | vk::AccessFlags2::SHADER_STORAGE_READ),
         scope(staging)
+            .offset(offset)
             .src_stage_mask(copy)
             .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
             .dst_stage_mask(vk::PipelineStageFlags2::HOST)
@@ -183,7 +147,7 @@ fn record_copy(
             staging,
             &[vk::BufferCopy {
                 src_offset: 0,
-                dst_offset: 0,
+                dst_offset: offset,
                 size,
             }],
         );
@@ -192,7 +156,38 @@ fn record_copy(
             &vk::DependencyInfo::default().buffer_memory_barriers(&after),
         );
     }
-    Ok(())
+}
+
+/// The caller's original completion and host acquire cover these exact lanes.
+fn read_verdict(bank: &Bank, mapped: NonNull<u32>, lanes: usize, producer: u64) -> Verdict {
+    let bytes = mapped.as_ptr().cast::<[u32; WORDS]>();
+    let mut result = Verdict::Clean;
+    for i in 0..lanes {
+        let words = unsafe { bytes.add(i).read_volatile() }.map(u32::from_le);
+        if words[0] != ENABLED || words[7] != MAGIC {
+            return Verdict::Lost;
+        }
+        if words[1] != 0 || words[2..7] != [0; 5] {
+            let source = if i == 0 {
+                None
+            } else {
+                let Some(key) = bank.key(i) else {
+                    return Verdict::Lost;
+                };
+                use std::fmt::Write;
+                let mut hex = String::with_capacity(64);
+                for byte in key {
+                    write!(hex, "{byte:02x}").expect("string write");
+                }
+                eprintln!(
+                    "nvn: original shader fault key={hex} producer={producer} lane={i} words={words:x?}"
+                );
+                Some(key)
+            };
+            result = Verdict::Fault { words, source };
+        }
+    }
+    result
 }
 
 #[derive(Clone, Copy)]
@@ -231,33 +226,13 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
-    /// A private copy for an interior host observation. It never enters the
-    /// tail snapshot pool, so later copies, bank writes and slot reuse cannot
-    /// alter this verdict. The submitting owner retains it to physical retirement.
-    pub(crate) fn prefix(
-        bank: &Arc<Bank>,
-        value: u64,
-        finish: impl FnOnce(&Context, vk::CommandBuffer) -> Result<(), Error>,
-    ) -> Result<Arc<Self>, Error> {
-        let (lanes, size) = bank.snapshot_shape()?;
-        let slot = Arc::new(Slot::recorded(bank, size, finish)?);
-        slot.arm();
-        Ok(Arc::new(Self {
-            value,
-            slot,
-            lanes,
-            verdict: OnceLock::new(),
-            diagnostic: None,
-        }))
-    }
-
     pub(crate) fn command(&self) -> vk::CommandBuffer {
         self.slot.command
     }
 
     fn published(&self) -> Verdict {
         *self.verdict.get_or_init(|| {
-            let verdict = self.slot.read(self.lanes, self.value);
+            let verdict = read_verdict(&self.slot.bank, self.slot.mapped, self.lanes, self.value);
             if let Some(diagnostic) = &self.diagnostic {
                 diagnostic.report(self.value, matches!(verdict, Verdict::Clean));
             }

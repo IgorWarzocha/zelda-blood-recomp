@@ -31,11 +31,19 @@ impl Cuts {
     }
 
     pub(super) fn record_event(&mut self, address: u64, after: usize) {
-        self.rows.push(Cut { kind: Kind::Event(address), after, shaders: self.shaders });
+        self.rows.push(Cut {
+            kind: Kind::Event(address),
+            after,
+            shaders: self.shaders,
+        });
     }
 
     pub(super) fn record_host(&mut self, point: Arc<crate::host_observation::Point>, after: usize) {
-        self.rows.push(Cut { kind: Kind::Host(point), after, shaders: self.shaders });
+        self.rows.push(Cut {
+            kind: Kind::Host(point),
+            after,
+            shaders: self.shaders,
+        });
     }
 
     pub(in crate::device) fn offset(&mut self, commands: usize) {
@@ -44,7 +52,12 @@ impl Cuts {
         }
     }
 
-    pub(in crate::device) fn shift_through(&mut self, cursor: &mut usize, before: usize, inserted: usize) {
+    pub(in crate::device) fn shift_through(
+        &mut self,
+        cursor: &mut usize,
+        before: usize,
+        inserted: usize,
+    ) {
         while let Some(row) = self.rows.get_mut(*cursor).filter(|row| row.after <= before) {
             row.after += inserted;
             *cursor += 1;
@@ -52,8 +65,13 @@ impl Cuts {
     }
 
     pub(super) fn tail_shaders(&self, shaders: bool) -> bool {
-        shaders && self.rows.iter().rev().find(|row| matches!(&row.kind, Kind::Event(_)))
-            .is_none_or(|last| last.shaders < self.shaders || self.shaders == 0)
+        shaders
+            && self
+                .rows
+                .iter()
+                .rev()
+                .find(|row| matches!(&row.kind, Kind::Event(_)))
+                .is_none_or(|last| last.shaders < self.shaders || self.shaders == 0)
     }
 
     pub(super) fn prepare<'a, 'b>(
@@ -65,22 +83,24 @@ impl Cuts {
         if self.rows.is_empty() {
             return Ok(result);
         }
-        let original = std::mem::take(buffers).into_owned();
-        let mut output = Vec::with_capacity(original.len() + self.rows.len());
         let mut at = 0;
         let mut shaders = 0;
+        let mut commands = Vec::new();
         for (index, cut) in self.rows.into_iter().enumerate() {
-            if cut.after <= at || cut.after > original.len() {
+            if cut.after <= at || cut.after > buffers.len() {
                 return Err(Error::Invalid("event signal command position"));
             }
-            output.extend_from_slice(&original[at..cut.after]);
             at = cut.after;
             // The fault bank is cumulative. Lend the preceding immutable
             // snapshot when no additional guest shader ran before this signal.
             let is_event = matches!(&cut.kind, Kind::Event(_));
             let snapshot = if is_event && cut.shaders > shaders {
-                let snapshot = device.faults.prepare(&device.preparation.0.fault, Vec::new())?;
-                output.push(vk::CommandBufferSubmitInfo::default().command_buffer(snapshot.command()));
+                let snapshot = device
+                    .faults
+                    .prepare(&device.preparation.0.fault, Vec::new())?;
+                commands.push(
+                    vk::CommandBufferSubmitInfo::default().command_buffer(snapshot.command()),
+                );
                 result.insertions.push(at);
                 Some(snapshot)
             } else {
@@ -91,13 +111,24 @@ impl Cuts {
             }
             result.points.push(Point {
                 kind: cut.kind,
-                after: output.len(),
+                after: at + commands.len(),
                 value: device.submitted + index as u64 + 1,
                 snapshot,
             });
         }
-        output.extend_from_slice(&original[at..]);
-        *buffers = Cow::Owned(output);
+        if !commands.is_empty() {
+            // Host points are already recorded in the original sequence.
+            // Only a newly inserted guest-event snapshot changes the chain.
+            let mut output = Vec::with_capacity(buffers.len() + commands.len());
+            let mut at = 0;
+            for (&after, command) in result.insertions.iter().zip(commands) {
+                output.extend_from_slice(&buffers[at..after]);
+                output.push(command);
+                at = after;
+            }
+            output.extend_from_slice(&buffers[at..]);
+            *buffers = Cow::Owned(output);
+        }
         Ok(result)
     }
 }
@@ -123,29 +154,58 @@ impl Prepared {
         if self.insertions.is_empty() {
             return Cow::Borrowed(waits);
         }
-        Cow::Owned(waits.iter().map(|&(at, wait)| {
-            (at + self.insertions.partition_point(|&inserted| inserted <= at), wait)
-        }).collect())
+        Cow::Owned(
+            waits
+                .iter()
+                .map(|&(at, wait)| {
+                    (
+                        at + self.insertions.partition_point(|&inserted| inserted <= at),
+                        wait,
+                    )
+                })
+                .collect(),
+        )
     }
 
-    pub(super) fn finish_positions(&mut self, epoch: usize, end: usize, terminal_wait: bool, tail: u64) {
+    pub(super) fn finish_positions(
+        &mut self,
+        epoch: usize,
+        end: usize,
+        terminal_wait: bool,
+        tail: u64,
+    ) {
         for point in &mut self.points {
             point.after += epoch;
         }
         // If there is no later operation, the final signal itself is exactly
         // the event point. Do not emit an empty second submit just for a tail.
-        if let Some(last) = self.points.last_mut().filter(|p| p.after == end && !terminal_wait) {
+        if let Some(last) = self
+            .points
+            .last_mut()
+            .filter(|p| p.after == end && !terminal_wait)
+        {
             last.value = tail;
         }
     }
 
-    pub(super) fn signals(&self, timeline: &Timeline, tail: u64) -> Vec<(usize, vk::SemaphoreSubmitInfo<'static>)> {
-        self.points.iter().filter(|p| p.value != tail).map(|p| {
-            (p.after, vk::SemaphoreSubmitInfo::default()
-                .semaphore(timeline.semaphore)
-                .value(p.value)
-                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS))
-        }).collect()
+    pub(super) fn signals(
+        &self,
+        timeline: &Timeline,
+        tail: u64,
+    ) -> Vec<(usize, vk::SemaphoreSubmitInfo<'static>)> {
+        self.points
+            .iter()
+            .filter(|p| p.value != tail)
+            .map(|p| {
+                (
+                    p.after,
+                    vk::SemaphoreSubmitInfo::default()
+                        .semaphore(timeline.semaphore)
+                        .value(p.value)
+                        .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
+                )
+            })
+            .collect()
     }
 
     pub(super) fn cancel(self, faults: &mut Faults, lost: bool) {
@@ -187,7 +247,10 @@ impl Prepared {
             };
             platform::frame_trace::event(
                 "nvn_event_producer_point",
-                format_args!("batch={tail} producer={} physical={} after_command={}", point.value, address, point.after),
+                format_args!(
+                    "batch={tail} producer={} physical={} after_command={}",
+                    point.value, address, point.after
+                ),
             );
             receipts.insert(address, receipt);
         }
