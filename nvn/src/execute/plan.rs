@@ -12,6 +12,7 @@ use binding::Ready;
 mod interface;
 pub(crate) mod lifetime;
 mod local;
+mod provenance;
 mod retention;
 pub(crate) use retention::Cache;
 mod stats;
@@ -26,6 +27,11 @@ pub(super) struct WeakPlan(Weak<Mutex<State>>);
 impl WeakPlan {
     pub fn upgrade(&self) -> Option<LaunchPlan> {
         self.0.upgrade().map(LaunchPlan)
+    }
+
+    fn matches(&self, plan: &LaunchPlan) -> bool {
+        // The weak owner holds this allocation even after its State dies.
+        std::ptr::eq(self.0.as_ptr(), Arc::as_ptr(&plan.0))
     }
 }
 
@@ -52,10 +58,6 @@ impl LaunchPlan {
 
     pub(super) fn downgrade(&self) -> WeakPlan {
         WeakPlan(Arc::downgrade(&self.0))
-    }
-
-    pub fn identity(&self) -> usize {
-        Arc::as_ptr(&self.0) as usize
     }
 
     pub(super) fn generated_state(
@@ -117,21 +119,70 @@ impl LaunchPlan {
         action: &Action,
         accesses: Option<&Arc<TextureEffects>>,
     ) -> Result<Arc<Ready>, Error> {
-        let cache = plan.and_then(|_| device_cache(p));
-        let Some(cache) = cache else {
+        let Some((plan, cache)) = plan.and_then(|site| Some((site, device_cache(p)?))) else {
             return Binding::build(p, packet, action, accesses);
         };
+        if provenance::enabled() {
+            return plan.bind_traced(&cache, p, Admission { packet, accesses }, action);
+        }
+        plan.bind_cached(&cache, p, Admission { packet, accesses }, action, None)
+    }
+
+    #[cold]
+    fn bind_traced(
+        &self,
+        cache: &Cache,
+        p: &Pipeline,
+        admission: Admission<'_>,
+        action: &Action,
+    ) -> Result<Arc<Ready>, Error> {
+        let mut visit = provenance::Visit::begin(self, admission.accesses.is_some());
+        let result = self.bind_cached(cache, p, admission, action, visit.as_mut());
+        if let Some(visit) = visit {
+            visit.finish(&result);
+        }
+        result
+    }
+
+    fn bind_cached(
+        &self,
+        cache: &Cache,
+        p: &Pipeline,
+        Admission { packet, accesses }: Admission<'_>,
+        action: &Action,
+        mut visit: Option<&mut provenance::Visit>,
+    ) -> Result<Arc<Ready>, Error> {
         let layouts = action.binding_layouts();
         // The working set or an admitted invocation owns this binding. Current
         // material, layout, targets and device schema still qualify the loan.
-        if let Some(binding) = plan.and_then(|plan| plan.0.lock().unwrap().binding.upgrade())
-            && binding
+        let current = {
+            let site = self.0.lock().unwrap();
+            let current = site.binding.upgrade();
+            if current.is_none()
+                && let Some(visit) = visit.as_deref_mut()
+            {
+                visit.fast = if Weak::ptr_eq(&site.binding, &Weak::new()) {
+                    provenance::Check::Absent
+                } else {
+                    provenance::Check::ExpiredWrapper
+                };
+            }
+            current
+        };
+        if let Some(binding) = current {
+            let outcome = binding
                 .product
-                .matches(p, &packet.materials, layouts, action)
-                .is_ok()
-        {
-            stats::binding_hit(binding.product.interface.lends_schema(p));
-            return Ok(binding);
+                .matches(p, &packet.materials, layouts, action);
+            if let Some(visit) = visit.as_deref_mut() {
+                visit.fast.observed(&binding.product, 0, outcome);
+            }
+            if outcome.is_ok() {
+                if let Some(visit) = visit {
+                    visit.loan = "live_wrapper";
+                }
+                stats::binding_hit(&binding.product.interface, p);
+                return Ok(binding);
+            }
         }
         let mut key = std::hash::DefaultHasher::new();
         use std::hash::{Hash, Hasher};
@@ -147,26 +198,25 @@ impl LaunchPlan {
         let miss = std::cell::Cell::new(stats::BindingMiss::Empty);
         let binding = cache.binding(
             key.finish(),
-            plan.map_or(0, Self::identity),
+            self,
             Admission { packet, accesses },
             |binding| match binding.matches(p, &packet.materials, layouts, action) {
                 Ok(()) => {
-                    stats::binding_hit(binding.interface.lends_schema(p));
-                    true
+                    stats::binding_hit(&binding.interface, p);
+                    Ok(())
                 }
                 Err(reason) => {
                     miss.set(reason);
-                    false
+                    Err(reason)
                 }
             },
             || {
                 stats::binding_build(miss.get());
                 Binding::build(p, packet, action, accesses)
             },
+            visit,
         )?;
-        if let Some(plan) = plan {
-            plan.0.lock().unwrap().binding = Arc::downgrade(&binding);
-        }
+        self.0.lock().unwrap().binding = Arc::downgrade(&binding);
         Ok(binding)
     }
 }

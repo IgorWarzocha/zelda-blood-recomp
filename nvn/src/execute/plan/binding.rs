@@ -91,9 +91,13 @@ impl Binding {
     pub(super) fn lend(
         self: &Arc<Self>,
         accesses: Option<&Arc<TextureEffects>>,
+        loan: Option<&mut &'static str>,
     ) -> Result<Arc<Ready>, Error> {
         let mut current = self.live.lock().unwrap();
         if let Some(ready) = current.upgrade() {
+            if let Some(loan) = loan {
+                *loan = "live_wrapper";
+            }
             return Ok(ready);
         }
         // Only a matched current Action and material tuple enter here. They
@@ -124,6 +128,9 @@ impl Binding {
             accesses,
         });
         *current = Arc::downgrade(&ready);
+        if let Some(loan) = loan {
+            *loan = "restored_wrapper";
+        }
         stats::wrapper_restore();
         Ok(ready)
     }

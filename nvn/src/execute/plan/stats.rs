@@ -21,6 +21,18 @@ pub(super) enum BindingMiss {
     Rows,
 }
 
+impl BindingMiss {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Empty => "absent",
+            Self::Schema => "schema",
+            Self::Targets => "targets",
+            Self::Layout => "layout",
+            Self::Rows => "rows",
+        }
+    }
+}
+
 static DEFERRED: AtomicU64 = AtomicU64::new(0);
 static EVICTED: AtomicU64 = AtomicU64::new(0);
 static UNRETAINED: AtomicU64 = AtomicU64::new(0);
@@ -31,7 +43,15 @@ static ACROSS_SITES: AtomicU64 = AtomicU64::new(0);
 static DECLINES: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 static EVICTIONS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
+#[inline]
+pub(super) fn configured() -> bool {
+    platform::frame_trace::configured()
+}
+
 pub(super) fn request(planned: bool, pipeline: &super::Pipeline) {
+    if !configured() {
+        return;
+    }
     PLANNED.fetch_add(u64::from(planned), Ordering::Relaxed);
     let requests = REQUESTS.fetch_add(1, Ordering::Relaxed) + 1;
     if requests % 1024 == 0 && platform::frame_trace::event_enabled("nvn_launch_plan") {
@@ -76,16 +96,25 @@ pub(super) fn request(planned: bool, pipeline: &super::Pipeline) {
     }
 }
 pub(super) fn watch_owners(requests: usize, owners: usize) {
+    if !configured() {
+        return;
+    }
     WATCH_REQUESTS.fetch_add(requests as u64, Ordering::Relaxed);
     WATCH_OWNERS.fetch_add(owners as u64, Ordering::Relaxed);
 }
-pub(super) fn binding_hit(schema: bool) {
+pub(super) fn binding_hit(interface: &super::Interface, pipeline: &super::Pipeline) {
+    if !configured() {
+        return;
+    }
     BINDING_HITS.fetch_add(1, Ordering::Relaxed);
-    if schema {
+    if interface.lends_schema(pipeline) {
         BINDING_SCHEMA_LENDS.fetch_add(1, Ordering::Relaxed);
     }
 }
 pub(super) fn binding_build(reason: BindingMiss) {
+    if !configured() {
+        return;
+    }
     BINDING_BUILDS.fetch_add(1, Ordering::Relaxed);
     BINDING_MISSES[reason as usize].fetch_add(1, Ordering::Relaxed);
 }
@@ -95,9 +124,14 @@ pub(super) fn wrapper_restore() {
     }
 }
 pub(super) fn deferred() {
-    DEFERRED.fetch_add(1, Ordering::Relaxed);
+    if configured() {
+        DEFERRED.fetch_add(1, Ordering::Relaxed);
+    }
 }
 pub(super) fn evicted(reason: &str) {
+    if !configured() {
+        return;
+    }
     EVICTED.fetch_add(1, Ordering::Relaxed);
     EVICTIONS[match reason {
         "host" => 0,
@@ -109,6 +143,9 @@ pub(super) fn evicted(reason: &str) {
     .fetch_add(1, Ordering::Relaxed);
 }
 pub(super) fn decline(reason: &str) {
+    if !configured() {
+        return;
+    }
     UNRETAINED.fetch_add(1, Ordering::Relaxed);
     DECLINES[match reason {
         "collision" => 0,
@@ -122,14 +159,22 @@ pub(super) fn decline(reason: &str) {
     .fetch_add(1, Ordering::Relaxed);
 }
 pub(super) fn revoked() {
-    RETIRED.fetch_add(1, Ordering::Relaxed);
+    if configured() {
+        RETIRED.fetch_add(1, Ordering::Relaxed);
+    }
 }
 pub(super) fn raced() {
-    RACES.fetch_add(1, Ordering::Relaxed);
+    if configured() {
+        RACES.fetch_add(1, Ordering::Relaxed);
+    }
 }
 pub(super) fn repeat_eviction() {
-    AFTER_EVICTION.fetch_add(1, Ordering::Relaxed);
+    if configured() {
+        AFTER_EVICTION.fetch_add(1, Ordering::Relaxed);
+    }
 }
-pub(super) fn shared_site() {
-    ACROSS_SITES.fetch_add(1, Ordering::Relaxed);
+pub(super) fn binding_origin(origin: Option<&super::WeakPlan>, site: &super::LaunchPlan) {
+    if origin.is_some_and(|origin| !origin.matches(site)) {
+        ACROSS_SITES.fetch_add(1, Ordering::Relaxed);
+    }
 }

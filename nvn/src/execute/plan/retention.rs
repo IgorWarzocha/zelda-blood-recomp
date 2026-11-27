@@ -1,6 +1,7 @@
 //! One device-wide working set, independent of recorder site and invocation
 //! leases. Exact resource owners can remove just their cached variants.
 use super::*;
+mod admission;
 use std::{
     collections::{BTreeSet, HashMap},
     sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
@@ -56,10 +57,11 @@ struct Shard {
 struct Entry {
     value: Arc<Binding>,
     installed: u64,
-    site: usize,
+    site: Option<WeakPlan>,
     use_clock: u64,
     host: usize,
     heap: u64,
+    removal: Option<&'static str>,
     _backing: Option<BackingLease>,
     _links: Vec<lifetime::Lease>,
     _revoke: Arc<dyn Fn() + Send + Sync>,
@@ -92,7 +94,9 @@ impl Drop for BackingLease {
                 let bytes = *bytes;
                 owner.entries.remove(key);
                 owner.bytes -= bytes;
-                BACKING.fetch_sub(bytes, Relaxed);
+                if stats::configured() {
+                    BACKING.fetch_sub(bytes, Relaxed);
+                }
             }
         }
     }
@@ -100,9 +104,14 @@ impl Drop for BackingLease {
 
 impl Drop for Entry {
     fn drop(&mut self) {
-        HOST.fetch_sub(self.host as u64, Relaxed);
-        HEAP.fetch_sub(self.heap, Relaxed);
-        ENTRIES.fetch_sub(1, Relaxed);
+        if let Some(reason) = self.removal {
+            provenance::removed(&self.value, self.installed, reason);
+        }
+        if stats::configured() {
+            HOST.fetch_sub(self.host as u64, Relaxed);
+            HEAP.fetch_sub(self.heap, Relaxed);
+            ENTRIES.fetch_sub(1, Relaxed);
+        }
     }
 }
 
@@ -119,8 +128,9 @@ impl Shard {
         }
     }
 
-    fn remove(&mut self, key: u64) -> Option<Entry> {
-        let entry = self.rows.remove(&key)?;
+    fn remove(&mut self, key: u64, reason: &'static str) -> Option<Entry> {
+        let mut entry = self.rows.remove(&key)?;
+        entry.removal = Some(reason);
         self.order.remove(&(entry.use_clock, key));
         if entry._backing.is_some() {
             self.backing_order.remove(&(entry.use_clock, key));
@@ -130,11 +140,12 @@ impl Shard {
         Some(entry)
     }
 
-    fn evict(&mut self, key: u64, retired: &mut Vec<Entry>) {
-        let mut entry = self.remove(key).unwrap();
+    fn evict(&mut self, key: u64, retired: &mut Vec<Entry>, reason: &'static str) {
+        let mut entry = self.remove(key, reason).unwrap();
         drop(entry._backing.take());
         retired.push(entry);
-        if self.evicted_index.insert(key) {
+        stats::evicted(reason);
+        if stats::configured() && self.evicted_index.insert(key) {
             self.evicted_keys.push_back(key);
             if self.evicted_keys.len() > EVICTED_HISTORY {
                 self.evicted_index
@@ -177,200 +188,13 @@ impl Cache {
                     break;
                 }
                 let &(_, victim) = state.order.first().unwrap();
-                state.evict(victim, &mut retired);
-                stats::evicted("host");
+                state.evict(victim, &mut retired, "host");
             }
         }
     }
 
     pub(super) fn host_limit(&self) -> usize {
         self.host_limit.load(Relaxed)
-    }
-
-    pub(super) fn binding(
-        &self,
-        key: u64,
-        site: usize,
-        Admission { packet, accesses }: Admission<'_>,
-        lend: impl Fn(&Binding) -> bool,
-        build: impl FnOnce() -> Result<Arc<Ready>, Error>,
-    ) -> Result<Arc<Ready>, Error> {
-        let shard = &self.shards[(key % SHARDS as u64) as usize];
-        let mut state = shard
-            .lock()
-            .map_err(|_| Error::Invalid("launch working set poisoned"))?;
-        if let Some((hit, origin)) = state
-            .rows
-            .get(&key)
-            .filter(|entry| lend(&entry.value))
-            .map(|entry| (entry.value.clone(), entry.site))
-        {
-            if site != origin {
-                stats::shared_site();
-            }
-            state.touch(key, self.tick());
-            drop(state);
-            return hit.lend(accesses);
-        }
-        // Native allocation/descriptor work never holds the hash shard.
-        drop(state);
-        let result = build()?;
-        let mut retired = Vec::new();
-        let mut state = shard.lock().unwrap();
-        if let Some((hit, origin)) = state
-            .rows
-            .get(&key)
-            .filter(|entry| lend(&entry.value))
-            .map(|entry| (entry.value.clone(), entry.site))
-        {
-            if site != origin {
-                stats::shared_site();
-            }
-            state.touch(key, self.tick());
-            stats::raced();
-            drop(state);
-            return hit.lend(accesses);
-        }
-        if let Some(entry) = state.rows.get(&key) {
-            if !entry.value.expired_material() {
-                stats::decline("collision");
-                return Ok(result);
-            }
-            // A weak original wrapper is no longer qualified. A newly
-            // admitted exact key may replace that inactive nomination.
-            retired.extend(state.remove(key));
-        }
-        if state.evicted_index.contains(&key) {
-            stats::repeat_eviction();
-        }
-        if result.product.bound.as_deref().is_some_and(
-            |bound| matches!(bound, Bound::Heap(heap) if !heap.snapshot.optionally_retainable()),
-        ) {
-            // Execute the already built result. Return a cached table loan
-            // rather than rebuilding or stranding the budget in dead recipes.
-            if self.reclaim_one(key, &mut state, &mut retired, Pressure::Tables) {
-                stats::evicted("product");
-            }
-            stats::decline("product");
-            return Ok(result);
-        }
-        let host = result.product.bytes(packet);
-        let heap = result
-            .product
-            .bound
-            .as_ref()
-            .map_or(0, |b| b.retained_heap_bytes());
-        let host_limit = self.host_limit() / SHARDS;
-        if host > host_limit || heap > HEAP_LIMIT {
-            stats::decline("oversize");
-            return Ok(result);
-        }
-        // A pressure shrink is retired in bounded maintenance cohorts, not
-        // by the first required draw arriving at an over-limit shard.
-        if state.host > host_limit {
-            stats::decline("pressure");
-            return Ok(result);
-        }
-        let mut watch = lifetime::Watch::default();
-        for image in result.images.iter() {
-            watch.image_identity(&image.surface);
-        }
-        let retains_backing = result.product.set_backing();
-        for material in packet.materials.iter().flatten() {
-            material.watch_launch_plan(&mut watch, retains_backing);
-            if retains_backing {
-                for surface in material.read_surfaces().chain(material.written_surfaces()) {
-                    watch.image(surface);
-                }
-            }
-        }
-        // Include conservative bucket slack, recency nodes and the revoke
-        // closure, not just the value stored in the shard's hash table.
-        let word = std::mem::size_of::<usize>();
-        let host = host
-            + 2 * std::mem::size_of::<Entry>()
-            + 12 * word
-            + watch.len() * (6 * word + std::mem::size_of::<lifetime::Lease>());
-        if host > host_limit {
-            stats::decline("oversize");
-            return Ok(result);
-        }
-        while state.host + host > host_limit || state.heap + heap > HEAP_LIMIT {
-            let &(_, victim) = state.order.first().unwrap();
-            let reason = if state.host + host > host_limit {
-                "host"
-            } else {
-                "heap"
-            };
-            state.evict(victim, &mut retired);
-            stats::evicted(reason);
-        }
-        let backing = if watch.footprints().next().is_some() {
-            let Some(backing) = self.reclaim_backing(key, &mut state, &watch, &mut retired) else {
-                stats::decline("backing");
-                drop(state);
-                drop(retired);
-                return Ok(result);
-            };
-            Some(backing)
-        } else {
-            None
-        };
-        let installed = self.tick();
-        let weak = Arc::downgrade(shard);
-        let revoke: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            if let Some(shard) = weak.upgrade() {
-                let entry = {
-                    let mut shard = shard.lock().unwrap();
-                    if shard
-                        .rows
-                        .get(&key)
-                        .is_some_and(|entry| entry.installed == installed)
-                    {
-                        shard.remove(key)
-                    } else {
-                        None
-                    }
-                };
-                if entry.is_some() {
-                    stats::revoked();
-                }
-                drop(entry);
-            }
-        });
-        let Some(links) = watch.register(&revoke) else {
-            stats::decline("retired");
-            drop(state);
-            drop(retired);
-            return Ok(result);
-        };
-        let use_clock = self.tick();
-        state.host += host;
-        state.heap += heap;
-        HOST.fetch_add(host as u64, Relaxed);
-        HEAP.fetch_add(heap, Relaxed);
-        ENTRIES.fetch_add(1, Relaxed);
-        state.order.insert((use_clock, key));
-        if backing.is_some() {
-            state.backing_order.insert((use_clock, key));
-        }
-        state.rows.insert(
-            key,
-            Entry {
-                value: result.product.clone(),
-                installed,
-                site,
-                use_clock,
-                host,
-                heap,
-                _links: links,
-                _backing: backing,
-                _revoke: revoke,
-            },
-        );
-        drop(state);
-        drop(retired);
-        Ok(result)
     }
 
     fn tick(&self) -> u64 {
@@ -394,7 +218,6 @@ impl Cache {
             if !self.reclaim_one(key, local, retired, Pressure::Backing) {
                 return None;
             }
-            stats::evicted("backing");
         }
         self.acquire_backing(watch)
     }
@@ -425,10 +248,14 @@ impl Cache {
                 peer = Some((other, victim));
             }
         }
+        let reason = match pressure {
+            Pressure::Backing => "backing",
+            Pressure::Tables => "product",
+        };
         if let Some((mut owner, victim)) = peer {
-            owner.evict(victim, retired);
+            owner.evict(victim, retired, reason);
         } else if let Some((_, victim)) = local_victim {
-            local.evict(victim, retired);
+            local.evict(victim, retired, reason);
         } else {
             return false;
         }
@@ -450,7 +277,9 @@ impl Cache {
             backing.entries.entry(key).or_insert((bytes, 0)).1 += 1;
         }
         backing.bytes += new;
-        BACKING.fetch_add(new, Relaxed);
+        if stats::configured() {
+            BACKING.fetch_add(new, Relaxed);
+        }
         Some(BackingLease {
             owner: self.backing.clone(),
             keys,
