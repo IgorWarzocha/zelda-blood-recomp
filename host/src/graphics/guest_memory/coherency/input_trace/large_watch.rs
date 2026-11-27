@@ -60,7 +60,8 @@ struct Sample {
     uses: usize,
     dirty: u64,
     copied: u64,
-    first_change: Option<Range<u64>>,
+    scanned_copy_bytes: u64,
+    sampled_changes: [Option<Range<u64>>; 2],
     changes: usize,
     write_overlap: u64,
 }
@@ -106,8 +107,7 @@ impl Rows {
         counts: memory::CpuWatchCounts,
         scans: [Option<CpuAsyncWatchSpan>; 2],
         reused: u64,
-        stamp_count: usize,
-        first_change: Option<Range<u64>>,
+        changes: &[(u64, Range<u64>, Option<Arc<CpuSourceStamp>>)],
     ) {
         let Some(Probe {
             range,
@@ -153,6 +153,23 @@ impl Rows {
                 .map(|(part, _)| part.end - part.start)
                 .sum()
         });
+        // Exact staged bytes may change with a clean native scan, for example
+        // after canonical publication. Intersect the actual seed fragments
+        // with the scan geometry, not the enclosing original input.
+        let scanned_copy_bytes = changes
+            .iter()
+            .map(|(_, part, _)| {
+                scans
+                    .iter()
+                    .flatten()
+                    .map(|scan| {
+                        part.end
+                            .min(scan.end)
+                            .saturating_sub(part.start.max(scan.start))
+                    })
+                    .sum::<u64>()
+            })
+            .sum();
         self.samples.push(Sample {
             pool: pool.serial,
             pool_cpu: pool.address,
@@ -175,8 +192,11 @@ impl Rows {
             projection_truncated: plan.truncated,
             uses: 1,
             dirty: counts.async_dirty_pages,
-            first_change,
-            changes: stamp_count,
+            scanned_copy_bytes,
+            sampled_changes: std::array::from_fn(|i| {
+                changes.get(i).map(|(_, part, _)| part.clone())
+            }),
+            changes: changes.len(),
             write_overlap,
         });
     }
@@ -222,9 +242,12 @@ impl Accepted {
                 item.uses += row.uses;
                 item.dirty += row.dirty;
                 item.copied += row.copied;
+                item.scanned_copy_bytes += row.scanned_copy_bytes;
+                if item.sampled_changes[0].is_none() {
+                    item.sampled_changes = row.sampled_changes;
+                }
                 item.changes += row.changes;
                 item.write_overlap += row.write_overlap;
-                item.first_change = item.first_change.take().or(row.first_change);
             } else if self.rows.len() < MAX_BATCH_ROWS {
                 self.rows.push((gated, row));
             } else {
@@ -266,9 +289,9 @@ impl Accepted {
                     )
                 });
             let shaders = row.shaders.iter().map(hex).collect::<Vec<_>>().join(",");
-            let (change, change_bytes) = row
-                .first_change
-                .map_or((0, 0), |r| (r.start, r.end - r.start));
+            let [(change, change_bytes), (second, second_bytes)] = row
+                .sampled_changes
+                .map(|part| part.map_or((0, 0), |r| (r.start, r.end - r.start)));
             let begin = row.range.start;
             let end = row.range.end;
             let scans = row
@@ -292,7 +315,7 @@ impl Accepted {
             platform::frame_trace::event(
                 EVENT,
                 format_args!(
-                    "batch={batch} pool={} pool_cpu={:#x} pool_bytes={} pool_flags={:#x} pool_raw={:#x} gpu_gated={} cpu={begin:#x} bytes={} page_start={:#x} page_end={:#x} cpu_map={mapping:#x} offset={offset:#x} topology={topology} topology_changed={} shared={shared} uses={} async_dirty_pages={} copied_bytes={} changed_ranges={} first_change={change:#x} first_change_bytes={change_bytes} seed_native_epoch={native} seed_canonical_epoch={canonical} mixed_stamps={} same_program_write_overlap={} source={} role={role:?} role_op={operation} role_cpu={cpu:#x} role_bytes={len} caller={caller:#x} native_map={native_map:#x} shaders={shaders} projection_truncated={} async_spans_per_use={} async_pages_per_use={} sync_pages_per_use={} scan_geometry_complete={scan_geometry_complete} scans={scans}",
+                    "batch={batch} pool={} pool_cpu={:#x} pool_bytes={} pool_flags={:#x} pool_raw={:#x} gpu_gated={} cpu={begin:#x} bytes={} page_start={:#x} page_end={:#x} cpu_map={mapping:#x} offset={offset:#x} topology={topology} topology_changed={} shared={shared} uses={} async_dirty_pages={} copied_bytes={} changed_ranges={} first_change={change:#x} first_change_bytes={change_bytes} second_change={second:#x} second_change_bytes={second_bytes} copied_in_sampled_scans={} seed_native_epoch={native} seed_canonical_epoch={canonical} mixed_stamps={} same_program_write_overlap={} source={} role={role:?} role_op={operation} role_cpu={cpu:#x} role_bytes={len} caller={caller:#x} native_map={native_map:#x} shaders={shaders} projection_truncated={} async_spans_per_use={} async_pages_per_use={} sync_pages_per_use={} scan_geometry_complete={scan_geometry_complete} scans={scans}",
                     row.pool,
                     row.pool_cpu,
                     row.pool_bytes,
@@ -307,6 +330,7 @@ impl Accepted {
                     row.dirty,
                     row.copied,
                     row.changes,
+                    row.scanned_copy_bytes,
                     row.mixed_stamps,
                     row.write_overlap,
                     row.source,

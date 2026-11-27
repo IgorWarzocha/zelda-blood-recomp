@@ -127,11 +127,7 @@ impl Coherence {
                         counts,
                         scans,
                         staged.reused_bytes - old_reused,
-                        staged.stamps.len() - old_stamps,
-                        staged
-                            .stamps
-                            .get(old_stamps)
-                            .map(|(_, range, _)| range.clone()),
+                        &staged.stamps[old_stamps..],
                     );
                 }
             } else if before.is_some()
