@@ -46,18 +46,7 @@ impl<'a> LinkImages<'a> {
     ) -> Result<Arc<[Arc<Effect>]>, BootFault> {
         use std::collections::hash_map::Entry;
         match self.effects.entry(material.identity()) {
-            Entry::Occupied(rows) => {
-                if material.ordered_probe_join() {
-                    platform::frame_trace::event(
-                        "nvn_ordered_material_owners",
-                        format_args!(
-                            "edge=alias resolved={} route=issue-lend",
-                            material.identity()
-                        ),
-                    );
-                }
-                Ok(rows.get().clone())
-            }
+            Entry::Occupied(rows) => Ok(rows.get().clone()),
             Entry::Vacant(slot) => {
                 let mut entries = self.registry.0.lock().map_err(fault)?;
                 let product = entries.material(self.pools, material)?;

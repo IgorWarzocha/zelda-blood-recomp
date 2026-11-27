@@ -32,25 +32,11 @@ impl DescriptorMaterial {
                 .ordered
                 .as_ref()
                 .ok_or(Error::Invalid("material does not need ordered linking"))?;
-            let probe = diagnostics::Probe::begin();
             let resolved = plan
                 .resolved
                 .lock()
                 .map_err(|_| Error::Invalid("ordered descriptor cache poisoned"))?
                 .complete();
-            if let Some(probe) = probe {
-                probe.record(
-                    self,
-                    None,
-                    resolved.as_ref(),
-                    "complete-only",
-                    if resolved.is_some() {
-                        "lend"
-                    } else {
-                        "unavailable"
-                    },
-                );
-            }
             return Ok(resolved.map(|material| MaterialBinding {
                 source: self.clone(),
                 resolved: DescriptorMaterial(material),
@@ -81,29 +67,13 @@ impl DescriptorMaterial {
             return Err(Error::Invalid("invalid ordered material slots"));
         }
         let key = selected.unwrap_or(&[usize::MAX]);
-        let probe = diagnostics::Probe::begin();
         let mut cache = plan
             .resolved
             .lock()
             .map_err(|_| Error::Invalid("ordered descriptor cache poisoned"))?;
-        let lookup = match cache.get(key) {
-            linked::Lookup::Empty => "empty",
-            linked::Lookup::Absent => "absent",
-            linked::Lookup::Dead => "dead-weak",
-            linked::Lookup::Hit(material, effects, retained) => {
-                drop(cache);
-                if let Some(probe) = probe {
-                    probe.record(
-                        self,
-                        selected,
-                        Some(&material),
-                        if retained { "strong" } else { "weak" },
-                        "exact-lend",
-                    );
-                }
-                return Ok(Some(self.binding(material, effects, true)));
-            }
-        };
+        if let Some((material, effects)) = cache.get(key) {
+            return Ok(Some(self.binding(material, effects, true)));
+        }
         if selected.is_some_and(|slots| slots.windows(2).any(|w| w[0] >= w[1])) {
             return Err(Error::Invalid("invalid ordered material slots"));
         }
@@ -142,10 +112,6 @@ impl DescriptorMaterial {
                 let replacement = match &descriptor.value {
                     DescriptorValue::DeferredSampled(image) if !descriptor.write => {
                         let Some(view) = view(image)? else {
-                            drop(cache);
-                            if let Some(probe) = probe {
-                                probe.record(self, selected, None, lookup, "cold-selected");
-                            }
                             return Ok(None);
                         };
                         *left.get_mut(&descriptor.binding).unwrap() -= 1;
@@ -205,16 +171,6 @@ impl DescriptorMaterial {
             omitted_deferred,
         };
         cache.insert(key, &resolved.0, effects.clone());
-        drop(cache);
-        if let Some(probe) = probe {
-            probe.record(
-                self,
-                selected,
-                Some(&resolved.0),
-                lookup,
-                if reused { "complete-lend" } else { "build" },
-            );
-        }
         Ok(Some(self.binding(resolved.0, effects, reused)))
     }
 

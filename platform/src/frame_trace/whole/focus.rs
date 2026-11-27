@@ -7,14 +7,12 @@ use std::{
 pub(in crate::frame_trace) struct Focus {
     lead: Option<Duration>,
     narrow: AtomicBool,
-    pub(in crate::frame_trace) ordered_material: bool,
 }
 
 impl Focus {
     pub(in crate::frame_trace) fn new(
         whole: Option<Duration>,
         on_trigger: bool,
-        selected_guest: bool,
     ) -> Result<Self, String> {
         let texture = super::texture_lineage();
         let lead = match std::env::var_os("ZELDA_FRAME_CAUSAL_TEXTURE_LEAD_SECONDS") {
@@ -32,21 +30,9 @@ impl Focus {
                 Some(duration)
             }
         };
-        let ordered_material = match std::env::var_os("ZELDA_FRAME_CAUSAL_ORDERED_MATERIAL") {
-            None => false,
-            Some(value)
-                if value == "1" && on_trigger && !texture && lead.is_none() && !selected_guest =>
-            {
-                true
-            }
-            Some(_) => {
-                return Err("ordered material capture requires 1, whole-on-trigger and no texture or guest focus".into());
-            }
-        };
         Ok(Self {
             lead,
             narrow: AtomicBool::new(texture || lead.is_some()),
-            ordered_material,
         })
     }
 
@@ -59,26 +45,6 @@ impl Focus {
     }
 
     pub(in crate::frame_trace) fn event(&self, kind: &str) -> bool {
-        if self.ordered_material {
-            // Preserve the accepted readback batch, its actual queue call and
-            // fault-checked page publication, plus direct-image retirement.
-            return matches!(
-                kind,
-                "capture_start"
-                    | "guest_present_publication"
-                    | "guest_present_complete"
-                    | "present_publication"
-                    | "present_complete"
-                    | "nvn_ordered_material"
-                    | "nvn_ordered_material_owners"
-                    | "nvn_cpu_readback"
-                    | "nvn_readback_copy_groups"
-                    | "nvn_queue_submit"
-                    | "nvn_fault_publication"
-                    | "nvn_alias_transfers_accepted"
-                    | "nvn_graphics_transfer_retirement"
-            );
-        }
         let narrow = self.narrow();
         super::event(kind, narrow)
             || (narrow
@@ -93,7 +59,7 @@ impl Focus {
     }
 
     pub(in crate::frame_trace) fn span(&self, kind: &str) -> bool {
-        !self.ordered_material && super::span(kind, self.narrow())
+        super::span(kind, self.narrow())
     }
 
     pub(in crate::frame_trace) fn widen(

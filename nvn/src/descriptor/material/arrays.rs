@@ -203,9 +203,6 @@ impl SampledBinding {
     pub(super) fn launch_key(&self) -> (u32, usize, usize) {
         (self.binding, self.first, Arc::as_ptr(&self.rows) as usize)
     }
-    pub(super) fn diagnostic_owner(&self) -> std::sync::Weak<dyn Send + Sync> {
-        Arc::downgrade(&self.rows) as std::sync::Weak<dyn Send + Sync>
-    }
 }
 
 #[derive(Clone)]

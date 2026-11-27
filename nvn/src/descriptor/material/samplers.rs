@@ -119,7 +119,4 @@ impl SamplerGroup {
     pub(super) fn launch_key(&self) -> (u32, usize, usize) {
         (self.binding, self.first, Arc::as_ptr(&self.rows.0) as usize)
     }
-    pub(super) fn diagnostic_owner(&self) -> std::sync::Weak<dyn Send + Sync> {
-        Arc::downgrade(&self.rows.0) as std::sync::Weak<dyn Send + Sync>
-    }
 }

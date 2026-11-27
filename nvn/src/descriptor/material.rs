@@ -10,7 +10,6 @@ use std::{
 };
 mod arrays;
 mod charge;
-mod diagnostics;
 mod effects;
 mod heap;
 mod inputs;

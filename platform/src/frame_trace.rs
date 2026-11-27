@@ -65,11 +65,11 @@ fn trace() -> Option<&'static Trace> {
             Ok(guest) => guest,
             Err(error) => { eprintln!("frame.causal FAILED {error}"); return None; }
         };
-        let focus = match whole::Focus::new(whole, whole_on_trigger, selected_guest.is_some()) {
+        let focus = match whole::Focus::new(whole, whole_on_trigger) {
             Ok(focus) => focus,
             Err(error) => { eprintln!("frame.causal FAILED {error}"); return None; }
         };
-        eprintln!("frame.causal armed path={path:?} trigger={trigger:?} whole_seconds={whole:?} whole_on_trigger={whole_on_trigger} texture_lead_seconds={} ordered_material={} default_after_first_present_s=10 frames={FRAMES} bounded_collection_cap_s=2; whole mode starts first present unless explicitly on-trigger and filters per-SVC events; private opt-in timing capture, no added waits", focus.lead_seconds(), focus.ordered_material);
+        eprintln!("frame.causal armed path={path:?} trigger={trigger:?} whole_seconds={whole:?} whole_on_trigger={whole_on_trigger} texture_lead_seconds={} default_after_first_present_s=10 frames={FRAMES} bounded_collection_cap_s=2; whole mode starts first present unless explicitly on-trigger and filters per-SVC events; private opt-in timing capture, no added waits", focus.lead_seconds());
         Some(Trace {
             path: path.into(), trigger, whole, whole_on_trigger, focus, selected_guest, state: AtomicU8::new(ARMED),
             probe_phase: phase::Phase::new(),
@@ -121,12 +121,6 @@ pub fn event_enabled(kind: &'static str) -> bool {
             } else {
                 trace.whole.is_none() || trace.focus.event(kind)
             }
-    })
-}
-
-pub fn ordered_material_probe_active() -> bool {
-    trace().is_some_and(|trace| {
-        trace.focus.ordered_material && trace.state.load(Ordering::Acquire) == ACTIVE
     })
 }
 
@@ -424,11 +418,10 @@ fn writer(trace: &Trace, receiver: mpsc::Receiver<String>, started: Instant) {
         };
         writeln!(
             file,
-            "# frame-causal-v2 scope=guest_present_completion host_display_separate=true cpu_clock=CLOCK_MONOTONIC gpu_ticks=calibrated_DEVICE frames={frame_limit} whole_run={} whole_on_trigger={} texture_lineage={} ordered_material={} selected_guest={:?} texture_lead_seconds={} collection_cap_ns={} records_limit={record_limit} tail_min_ns=20000000 gpu_envelopes_include_dependencies_not_busy_time=true span_end_is_scope_exit_not_success=true",
+            "# frame-causal-v2 scope=guest_present_completion host_display_separate=true cpu_clock=CLOCK_MONOTONIC gpu_ticks=calibrated_DEVICE frames={frame_limit} whole_run={} whole_on_trigger={} texture_lineage={} selected_guest={:?} texture_lead_seconds={} collection_cap_ns={} records_limit={record_limit} tail_min_ns=20000000 gpu_envelopes_include_dependencies_not_busy_time=true span_end_is_scope_exit_not_success=true",
             trace.whole.is_some(),
             trace.whole_on_trigger,
             trace.whole.is_some() && whole::texture_lineage(),
-            trace.focus.ordered_material,
             trace.selected_guest,
             trace.focus.lead_seconds(),
             cap.as_nanos()

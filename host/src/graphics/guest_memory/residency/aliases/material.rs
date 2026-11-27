@@ -150,7 +150,6 @@ impl Entries {
         self.materials.report();
         self.materials.requests += 1;
         let id = source.identity();
-        let probe = source.ordered_count() == 0 && source.ordered_probe_join();
         if let Some(known) = self.materials.entries.get_mut(&id)
             && known.map.is_none_or(|r| {
                 r == pools.descriptor_map_revision() || known.product.mapping.current()
@@ -167,12 +166,6 @@ impl Entries {
             known.checked_owner = self.installs;
             known.map = known.map.map(|_| pools.descriptor_map_revision());
             self.materials.lent += 1;
-            if probe {
-                platform::frame_trace::event(
-                    "nvn_ordered_material_owners",
-                    format_args!("edge=alias resolved={id} route=registry-lend"),
-                );
-            }
             return Ok(known.product.clone());
         }
         if self.materials.installed.is_multiple_of(128) {
@@ -207,12 +200,6 @@ impl Entries {
         };
         self.materials.installed += 1;
         self.materials.composed_rows += composed_rows;
-        if probe {
-            platform::frame_trace::event(
-                "nvn_ordered_material_owners",
-                format_args!("edge=alias resolved={id} route=registry-build rows={composed_rows}"),
-            );
-        }
         self.materials.entries.insert(
             id,
             MaterialLoan {
