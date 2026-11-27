@@ -26,42 +26,34 @@ impl ImagePublication {
     }
 
     fn update(&mut self, slot: usize, values: &Arc<RegisterBank>) -> bool {
-        let mut different = false;
         let cache = &mut self.banks[slot];
-        if !cache
-            .as_ref()
-            .is_some_and(|previous| Arc::ptr_eq(values, &previous.values))
-        {
-            let previous = cache
-                .as_ref()
-                .filter(|p| values.same_declaration(&p.values));
-            different = previous.is_none();
-            let words = values
-                .sections()
-                .iter()
-                .enumerate()
-                .map(|(index, section)| {
-                    if let Some(p) = previous
-                        && values.same_section(&p.values, section)
-                    {
-                        return p.words[index].clone();
-                    }
-                    let words = values.section_words(section);
-                    if let Some(p) = previous
-                        && words.as_ref() == p.words[index].as_ref()
-                    {
-                        p.words[index].clone()
-                    } else {
-                        different = true;
-                        words
-                    }
-                })
-                .collect();
+        let Some(previous) = cache
+            .as_mut()
+            .filter(|previous| values.same_declaration(&previous.values))
+        else {
             *cache = Some(BankSections {
                 values: values.clone(),
-                words,
+                words: values
+                    .sections()
+                    .iter()
+                    .map(|section| values.section_words(section, None).unwrap())
+                    .collect(),
             });
+            return true;
+        };
+        if Arc::ptr_eq(values, &previous.values) {
+            return false;
         }
+        let mut different = false;
+        for (section, words) in values.sections().iter().zip(&mut previous.words) {
+            if !values.same_section(&previous.values, section)
+                && let Some(changed) = values.section_words(section, Some(words))
+            {
+                *words = changed;
+                different = true;
+            }
+        }
+        previous.values = values.clone();
         different
     }
 

@@ -134,27 +134,33 @@ impl RegisterBank {
     pub(in crate::graphics::guest_shaders) fn section_words(
         &self,
         section: &Section,
-    ) -> Arc<[u32]> {
+        prior: Option<&[u32]>,
+    ) -> Option<Arc<[u32]>> {
         match section.source {
             n::PrivateWordSource::Table(index) => {
                 let index = usize::from(index);
                 let run = &self.declaration.layout.runs()[index];
                 let table = &self.tables[index];
-                run.section_words(section.byte, section.words, |slot, lane| {
-                    table.word(slot, lane)
-                })
-                .collect()
+                changed_words(
+                    run.section_words(section.byte, section.words, |slot, lane| {
+                        table.word(slot, lane)
+                    }),
+                    prior,
+                )
             }
-            n::PrivateWordSource::Launch(index) => Arc::from([self.launch[usize::from(index)]]),
+            n::PrivateWordSource::Launch(index) => {
+                Some(Arc::from([self.launch[usize::from(index)]]))
+            }
             n::PrivateWordSource::Literal(value) => {
-                std::iter::repeat_n(value, section.words).collect()
+                Some(std::iter::repeat_n(value, section.words).collect())
             }
-            n::PrivateWordSource::Overlay { .. } => (0..section.words)
-                .map(|i| {
+            n::PrivateWordSource::Overlay { .. } => changed_words(
+                (0..section.words).map(|i| {
                     self.word(section.byte + i * 4)
                         .expect("source section within bank")
-                })
-                .collect(),
+                }),
+                prior,
+            ),
         }
     }
 
@@ -206,4 +212,29 @@ impl RegisterBank {
         }
         true
     }
+}
+
+fn changed_words(
+    mut words: impl Iterator<Item = u32>,
+    prior: Option<&[u32]>,
+) -> Option<Arc<[u32]>> {
+    let Some(prior) = prior else {
+        return Some(words.collect());
+    };
+    // The same source declaration fixes the extent. Only the first changed
+    // value needs a new section; the matching prefix is already available.
+    for (at, &before) in prior.iter().enumerate() {
+        let word = words.next().expect("matching source section extent");
+        if word != before {
+            return Some(
+                prior[..at]
+                    .iter()
+                    .copied()
+                    .chain(std::iter::once(word))
+                    .chain(words)
+                    .collect(),
+            );
+        }
+    }
+    None
 }

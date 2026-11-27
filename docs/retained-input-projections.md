@@ -26,9 +26,11 @@ Guest uniform buffers, including geometry C17, retain their admitted mappings.
 
 The host selects the original local and inherited register tables. The source
 plan records which table, launch word or literal supplies each section. A
-changed section reads that source directly. Unchanged sections retain their
-existing shared words. Arbitrary CPU selectors and unaligned byte overlays use
-the same logical layout without constructing another private bank.
+changed table owner compares only the section's consumed words. Allocate a new
+section on the first changed word and reuse the matched prefix; a coarse owner
+miss with unchanged words keeps the existing section and image. Arbitrary CPU
+selectors and unaligned byte overlays use the same logical layout without
+constructing another private bank.
 
 The image owns its header and operand sections. The native consumer chooses its
 physical placement. Explicit generated commands publish directly into their
