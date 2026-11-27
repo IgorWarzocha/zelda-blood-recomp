@@ -63,6 +63,7 @@ pub(super) type Cuts = [u64; CUT_WORK];
 #[derive(Default)]
 pub(super) struct Rendering<'a> {
     current: Option<&'a Launch>,
+    rate_draw: Option<&'a Launch>,
     heap: Option<usize>,
     native_state: bool,
     rate_reopens: bool,
@@ -140,13 +141,10 @@ impl<'a> Rendering<'a> {
         self.current.filter(|_| self.native_state)
     }
 
-    /// The live instance owns the prior conversion receipt. Any intervening
-    /// helper, real guest barrier or generated body ends that instance.
+    /// The conversion precedes the guest gate and owns a private image. A
+    /// buffer-only query or compare cut may end rendering without revoking it.
     pub(super) fn reopen_rate(&self, next: &Launch, images: &Images) -> Option<vk::Image> {
-        if !self.rate_reopens {
-            return None;
-        }
-        let prior = self.prior_draw()?.draw()?;
+        let prior = self.rate_draw?.draw()?;
         let next = next.draw()?;
         let (prior_rate, rate) = prior.rate.as_ref().zip(next.rate.as_ref())?;
         let source = rate.source().surface().0.handle;
@@ -167,6 +165,9 @@ impl<'a> Rendering<'a> {
         self.heap = heap;
         self.native_state = true;
         self.current = Some(launch);
+        if self.rate_reopens {
+            self.rate_draw = draw.rate.is_some().then_some(launch);
+        }
         self.work[usize::from(continued)] += 1;
         if draw.rate.is_some() {
             self.work[4 + usize::from(continued || reopened)] += 1;
@@ -183,6 +184,7 @@ impl<'a> Rendering<'a> {
     /// instance. Keep accounting, but no native-state witness crosses it.
     pub(super) fn finished_region(&mut self) {
         self.current = None;
+        self.rate_draw = None;
         self.invalidate_draw_state();
         self.count_cut(Cut::Command(Command::IslandBody));
     }
@@ -206,6 +208,9 @@ impl<'a> Rendering<'a> {
     pub(super) fn end(&mut self, ctx: &Context, cmd: vk::CommandBuffer, cut: Cut) {
         // Every helper or outside-rendering cut invalidates native heap state.
         self.invalidate_draw_state();
+        if !matches!(cut, Cut::QueryOutput | Cut::Command(Command::Compare)) {
+            self.rate_draw = None;
+        }
         if self.current.take().is_some() {
             self.count_cut(cut);
             unsafe { ctx.vk.cmd_end_rendering(cmd) };

@@ -40,8 +40,6 @@ pub(super) fn record_prepared<'a>(
         }
     }
     let mut mark_index = 0;
-    // Only an ordinary unpredicated primary owns the adjacent-scope proof.
-    let mut rate_reopens = native.is_empty() && marks.is_none();
     let mut at = 0;
     let mut retained = native.iter().peekable();
     let mut buffers = BufferScope::default();
@@ -69,7 +67,6 @@ pub(super) fn record_prepared<'a>(
             if let Some(use_) = entry.gate.and_then(|gate| gate.read_for(entry.op)) {
                 buffers.add(&use_.span, use_.scope);
             }
-            rate_reopens &= entry.gate.is_none();
             if let Op::Launch(launch) = entry.op
                 && let Some(owner) = &launch.samples
             {
@@ -85,7 +82,7 @@ pub(super) fn record_prepared<'a>(
     let mut dependencies = dependencies::Pending::default();
     let mut seen = Hazards::default();
     let mut images = Images::default();
-    let mut rendering = Rendering::ordinary(rate_reopens);
+    let mut rendering = Rendering::ordinary(marks.is_none());
     let batches = if marks.is_none() {
         compare_batch::Batch::plan(&entries)
     } else {

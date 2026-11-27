@@ -191,10 +191,7 @@ impl GameRenderer {
                 command,
                 &attachment,
                 set,
-                rate.rates,
-                extent,
-                rate.flip_y,
-                height,
+                &kernel::Parameters::new(rate.rates, extent, texel, rate.flip_y, height),
             );
             self.finish_graphics()
         })();

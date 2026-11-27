@@ -31,6 +31,41 @@ pub(super) struct Kernel {
     pub layout: vk::PipelineLayout,
     pub descriptors: vk::DescriptorSetLayout,
 }
+
+pub(super) struct Parameters {
+    bytes: [u8; Parameters::BYTES],
+    groups: [u32; 2],
+}
+
+impl Parameters {
+    pub(super) const BYTES: usize = 22 * 4;
+
+    pub(super) fn new(
+        rates: [u32; 16],
+        extent: vk::Extent2D,
+        texel: vk::Extent2D,
+        flip_y: bool,
+        height: u32,
+    ) -> Self {
+        let words = rates.into_iter().chain([
+            extent.width,
+            extent.height,
+            texel.width,
+            texel.height,
+            u32::from(flip_y),
+            height,
+        ]);
+        let mut bytes = [0; Self::BYTES];
+        for (slot, word) in bytes.chunks_exact_mut(4).zip(words) {
+            slot.copy_from_slice(&word.to_ne_bytes());
+        }
+        Self {
+            bytes,
+            groups: [extent.width.div_ceil(8), extent.height.div_ceil(8)],
+        }
+    }
+}
+
 impl Converter {
     pub(super) fn kernel(&self) -> Kernel {
         Kernel {
@@ -89,15 +124,11 @@ impl Kernel {
         command: vk::CommandBuffer,
         attachment: &Allocation,
         set: vk::DescriptorSet,
-        rates: [u32; 16],
-        extent: vk::Extent2D,
-        flip_y: bool,
-        height: u32,
+        parameters: &Parameters,
     ) {
         let Self {
             pipeline, layout, ..
         } = self;
-        let texel = attachment.texel;
         // Contents are discarded every execution. A replay may still follow a
         // previous use of this private destination as a KHR rate attachment.
         let begin = vk::ImageMemoryBarrier2::default()
@@ -121,18 +152,7 @@ impl Kernel {
                 &vk::DependencyInfo::default().image_memory_barriers(&[begin]),
             )
         };
-        let params: Vec<u8> = rates
-            .into_iter()
-            .chain([
-                extent.width,
-                extent.height,
-                texel.width,
-                texel.height,
-                u32::from(flip_y),
-                height,
-            ])
-            .flat_map(u32::to_ne_bytes)
-            .collect();
+        let [x, y] = parameters.groups;
         unsafe {
             device.cmd_bind_pipeline(command, vk::PipelineBindPoint::COMPUTE, pipeline);
             device.cmd_bind_descriptor_sets(
@@ -143,13 +163,14 @@ impl Kernel {
                 &[set],
                 &[],
             );
-            device.cmd_push_constants(command, layout, vk::ShaderStageFlags::COMPUTE, 0, &params);
-            device.cmd_dispatch(
+            device.cmd_push_constants(
                 command,
-                extent.width.div_ceil(8),
-                extent.height.div_ceil(8),
-                1,
+                layout,
+                vk::ShaderStageFlags::COMPUTE,
+                0,
+                &parameters.bytes,
             );
+            device.cmd_dispatch(command, x, y, 1);
         }
         // KHR attachment reads have their own pipeline stage/access; an
         // ALL_COMMANDS read/write barrier alone does not declare the layout.

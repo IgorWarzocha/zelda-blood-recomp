@@ -40,7 +40,7 @@ impl Converter {
                         .set_layouts(&[self.descriptors])
                         .push_constant_ranges(&[vk::PushConstantRange::default()
                             .stage_flags(vk::ShaderStageFlags::COMPUTE)
-                            .size(88)]),
+                            .size(super::kernel::Parameters::BYTES as u32)]),
                     None,
                 )
             }

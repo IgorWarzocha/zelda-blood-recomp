@@ -1,6 +1,6 @@
 //! Retain conversion descriptors and output storage through the recorded draw.
 //! Re-executing the pass consumes the current source, not a CPU snapshot.
-use super::{Allocation, Converter};
+use super::{Allocation, Converter, kernel::Parameters};
 use crate::{Error, graphics::RetainedDevice};
 use ash::vk;
 use std::sync::Arc;
@@ -13,10 +13,7 @@ pub struct RatePass {
     kernel: Arc<RateKernel>,
     output: Option<Allocation>,
     set: vk::DescriptorSet,
-    extent: vk::Extent2D,
-    height: u32,
-    flip_y: bool,
-    rates: [u32; 16],
+    parameters: Parameters,
 }
 impl RateKernel {
     pub fn new(device: &RetainedDevice) -> Result<Arc<Self>, Error> {
@@ -72,10 +69,7 @@ impl RateKernel {
             kernel: self.clone(),
             output: Some(output),
             set,
-            extent,
-            height,
-            flip_y,
-            rates,
+            parameters: Parameters::new(rates, extent, texel, flip_y, height),
         })
     }
 }
@@ -109,10 +103,7 @@ impl RatePass {
             cmd,
             self.output.as_ref().unwrap(),
             self.set,
-            self.rates,
-            self.extent,
-            self.flip_y,
-            self.height,
+            &self.parameters,
         );
     }
 }
