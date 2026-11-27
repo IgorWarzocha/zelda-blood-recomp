@@ -79,14 +79,10 @@ impl DrawTemplate {
         generation: u64,
         receipt: std::sync::Weak<std::sync::atomic::AtomicBool>,
     ) {
-        let sites: Vec<_> = self
-            .state
-            .lock()
-            .unwrap()
-            .stages
-            .iter()
-            .flat_map(StageProcedures::sites)
-            .collect();
+        let mut sites = Vec::new();
+        for stage in &self.state.lock().unwrap().stages {
+            stage.extend_sites(&mut sites);
+        }
         for site in sites {
             site.nominate(generation, receipt.clone());
         }
@@ -106,7 +102,7 @@ impl DrawTemplate {
         // The original procedure slot owns qualified source/IO variants; fresh
         // capture still supplies every bank, descriptor and pointer receipt.
         let program = shaders.stage_template(source.clone(), Some(interface.clone()))?;
-        let (owner, retired) = self.state.lock().unwrap().stages[output].install(program);
+        let (owner, retired) = self.state.lock().unwrap().stages[output].install(program, shaders);
         drop(retired);
 
         Ok(owner)

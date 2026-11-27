@@ -711,6 +711,7 @@ dependencies = [
  "nvn",
  "platform",
  "player",
+ "quick_cache",
  "rangemap",
  "rt-module",
  "shader",

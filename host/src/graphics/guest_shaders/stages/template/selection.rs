@@ -31,6 +31,8 @@ struct Prior {
 }
 
 impl StageSite {
+    pub(super) const INLINE_BYTES: usize = size_of::<Site>() + 2 * size_of::<usize>();
+
     pub(super) fn packet(
         &self,
         input: &resident::PacketInputs<'_>,

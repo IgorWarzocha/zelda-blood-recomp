@@ -26,7 +26,8 @@ impl Template {
         generation: u64,
         receipt: std::sync::Weak<std::sync::atomic::AtomicBool>,
     ) {
-        let sites: Vec<_> = self.procedure.lock().unwrap().sites().collect();
+        let mut sites = Vec::new();
+        self.procedure.lock().unwrap().extend_sites(&mut sites);
         for site in sites {
             site.nominate(generation, receipt.clone());
         }
@@ -41,7 +42,7 @@ impl Template {
             return Ok((procedure.program.clone(), procedure.site.clone(), true));
         }
         let program = shaders.stage_template(source.clone(), None)?;
-        let (procedure, retired) = self.procedure.lock().unwrap().install(program);
+        let (procedure, retired) = self.procedure.lock().unwrap().install(program, shaders);
         drop(retired);
         Ok((procedure.program.clone(), procedure.site.clone(), false))
     }

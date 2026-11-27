@@ -7,10 +7,11 @@ use std::{
     collections::{HashMap, VecDeque},
     fmt,
     hash::{Hash, Hasher},
+    mem::size_of,
     sync::{OnceLock, Weak},
 };
 
-const MAX_CLASSES: usize = 256;
+const INDEX_BUDGET: usize = 512 * 1024;
 type Rows = CatalogueRows<CheckedView>;
 type Publication = OnceLock<Weak<nvn::SampledRows>>;
 
@@ -36,6 +37,16 @@ struct Entry {
     _recipe: Weak<PackedRows>,
     publication: Arc<Publication>,
 }
+
+// Cover both container slack and weak allocation cells. The index owns
+// neither the scalar/row arrays nor their physical image storage.
+const ENTRY_CHARGE: usize = (4 * (size_of::<(Key, Entry)>() + size_of::<usize>())
+    + 2 * size_of::<Key>()
+    + size_of::<Publication>()
+    + size_of::<PackedRows>()
+    + size_of::<nvn::SampledRows>()
+    + 6 * size_of::<usize>())
+.next_power_of_two();
 
 pub(super) struct Group {
     pub class: ImageClass,
@@ -75,6 +86,7 @@ pub(super) struct Products {
     expired: Count,
     unequal: Count,
     reused: Count,
+    evictions: u64,
     checks_ns: u64,
 }
 
@@ -92,7 +104,8 @@ impl Products {
         };
         let started = platform::frame_trace::event_enabled("nvn_stage_preparation")
             .then(std::time::Instant::now);
-        let candidate = match self.entries.get(&key) {
+        let prior = self.entries.get(&key);
+        let candidate = match prior {
             None => {
                 self.absent.add(count);
                 None
@@ -136,19 +149,20 @@ impl Products {
             _recipe: Arc::downgrade(packed),
             publication: rows.native_publication.clone(),
         };
-        if self.entries.insert(key, entry).is_none() {
+        if prior.is_none() {
+            if (self.order.len() + 1) * ENTRY_CHARGE > INDEX_BUDGET {
+                self.entries.remove(&self.order.pop_front().unwrap());
+                self.evictions += u64::from(started.is_some());
+            }
             self.order.push_back(key);
         }
-        while self.order.len() > MAX_CLASSES {
-            self.entries.remove(&self.order.pop_front().unwrap());
-        }
+        self.entries.insert(key, entry);
         rows
     }
 }
 
 impl fmt::Display for Products {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        use std::mem::size_of;
         let entries = self.entries.len();
         // A conservative metadata bound includes weak allocation control cells.
         // The index never owns the row arrays or sampled image storage.
@@ -162,8 +176,12 @@ impl fmt::Display for Products {
                         + 6 * size_of::<usize>());
         write!(
             f,
-            "catalogue_products_built={} catalogue_product_rows_built={} catalogue_native_checks_ns={} catalogue_native_index_entries={entries} catalogue_native_index_bound_bytes={index_bytes}",
-            self.built.products, self.built.rows, self.checks_ns
+            "catalogue_products_built={} catalogue_product_rows_built={} catalogue_native_checks_ns={} catalogue_native_index_entries={entries} catalogue_native_index_bound_bytes={index_bytes} catalogue_native_index_charged_bytes={} catalogue_native_index_limit_bytes={INDEX_BUDGET} catalogue_native_index_evictions={}",
+            self.built.products,
+            self.built.rows,
+            self.checks_ns,
+            entries * ENTRY_CHARGE,
+            self.evictions
         )?;
         for (name, count) in [
             ("absent", &self.absent),

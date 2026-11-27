@@ -52,6 +52,7 @@ pub(in crate::graphics::guest_shaders::stages) struct Registry {
     sources: HashMap<usize, Source>,
     inserted: usize,
     counts: Arc<Counts>,
+    pub(super) sites: Arc<sites::AlternateSites>,
 }
 
 impl Registry {
@@ -120,6 +121,9 @@ impl Registry {
     }
 
     pub(in crate::graphics::guest_shaders::stages) fn report(&self, previous_requests: u64) {
+        if platform::frame_trace::event_enabled("nvn_stage_template") {
+            self.sites.report(previous_requests);
+        }
         let c = &self.counts;
         platform::frame_trace::event(
             "nvn_global_window_loans",
