@@ -43,6 +43,7 @@ pub(crate) struct TapeActions {
     previous: Vec<u8>,
     roots: Option<roots::Roots>,
     ordinals: Option<ordinals::Slots>,
+    ordinary_root_control: bool,
 }
 
 impl TapeActions {
@@ -213,6 +214,7 @@ impl TapeActions {
         for required in scratch_groups {
             scratch.push(Storage::new(ctx, required.size, Some(required))?);
         }
+        static ORDINARY_ROOT_CONTROL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         Ok(Some(Self {
             fixed,
             actions,
@@ -223,6 +225,9 @@ impl TapeActions {
             previous: Vec::new(),
             roots: roots.allocate(ctx)?,
             ordinals: ordinals.allocate(ctx)?,
+            ordinary_root_control: *ORDINARY_ROOT_CONTROL.get_or_init(|| {
+                std::env::var_os("ZELDA_DIAG_TAPE_ORDINARY_STAGE_ROOTS").is_some_and(|v| v == "1")
+            }),
         }))
     }
 
@@ -264,13 +269,14 @@ impl TapeActions {
                             action.roots.clone(),
                             inputs.roots,
                             inputs.root_count,
+                            self.ordinary_root_control,
                             |bytes| emit(Field::Roots, bytes),
                             root_work.as_deref_mut().map(|work| &mut work[..3]),
                         )?;
                         if layout.explicit
                             && let Some(work) = root_work.as_deref_mut()
                         {
-                            work[2] += u64::from(!patched);
+                            work[2] += u64::from(!patched || self.ordinary_root_control);
                             work[5] += inputs
                                 .ordinals
                                 .iter()

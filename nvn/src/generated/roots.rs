@@ -72,6 +72,7 @@ pub(super) fn publish(
     slots: Range<usize>,
     inputs: &[(u8, StageRoot)],
     count: usize,
+    ordinary_control: bool,
     mut emit: impl FnMut(&[u8]) -> Result<(), Error>,
     mut work: Option<&mut [u64]>,
 ) -> Result<bool, Error> {
@@ -99,29 +100,39 @@ pub(super) fn publish(
             if let Some(slot) = rows.next_if(|row| row.stage == *stage)
                 && slot.len >= image.contents().bytes
             {
-                let address = storage.address + slot.offset as u64;
-                if slot
-                    .previous
-                    .as_ref()
-                    .is_none_or(|old| !Arc::ptr_eq(old, image.contents()))
-                {
-                    image.contents().publish(
-                        address,
-                        slot.previous.as_deref(),
-                        |offset, data| {
-                            storage.write_private(slot.offset + offset, data)?;
-                            if let Some(work) = work.as_deref_mut() {
-                                work[1] += data.len() as u64;
-                            }
-                            Ok(())
-                        },
-                    )?;
-                    slot.previous = Some(image.contents().clone());
+                if ordinary_control {
+                    // Keep the same slot/ordinal qualification and token
+                    // layout; only the address of the image changes.
+                    static REACHED: std::sync::Once = std::sync::Once::new();
+                    REACHED.call_once(|| {
+                        eprintln!("nvn: explicit tape ordinary stage root control reached")
+                    });
+                    root.address()?
+                } else {
+                    let address = storage.address + slot.offset as u64;
+                    if slot
+                        .previous
+                        .as_ref()
+                        .is_none_or(|old| !Arc::ptr_eq(old, image.contents()))
+                    {
+                        image.contents().publish(
+                            address,
+                            slot.previous.as_deref(),
+                            |offset, data| {
+                                storage.write_private(slot.offset + offset, data)?;
+                                if let Some(work) = work.as_deref_mut() {
+                                    work[1] += data.len() as u64;
+                                }
+                                Ok(())
+                            },
+                        )?;
+                        slot.previous = Some(image.contents().clone());
+                    }
+                    if let Some(work) = work.as_deref_mut() {
+                        work[0] += 1;
+                    }
+                    address
                 }
-                if let Some(work) = work.as_deref_mut() {
-                    work[0] += 1;
-                }
-                address
             } else {
                 complete = false;
                 root.address()?
