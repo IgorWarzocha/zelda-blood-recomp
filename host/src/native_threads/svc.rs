@@ -36,6 +36,14 @@ impl Workers {
                     platform::frame_trace::thread_cpu_ns()
                 ),
             );
+            if matches!(imm, 0x34 | 0x35) {
+                super::guest_call(
+                    cpu,
+                    regs.pc,
+                    "address_svc_call",
+                    format_args!("svc={imm} address={}", regs.x[0]),
+                );
+            }
         }
         let pc = regs.pc;
         let wake = self.guest_wake(thread);

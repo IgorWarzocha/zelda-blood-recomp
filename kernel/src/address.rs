@@ -124,8 +124,8 @@ impl crate::Kernel {
         }
         let waiting = self.address_waiters.len(addr);
         let mut failed = false;
-        if kind != 0 {
-            let next = signal_value(kind, value, count, waiting);
+        let next = (kind != 0).then(|| signal_value(kind, value, count, waiting));
+        if let Some(next) = next {
             let mut expected = value as u32;
             failed = !self.words.cas_u32(addr, &mut expected, next as u32)?;
         }
@@ -138,16 +138,16 @@ impl crate::Kernel {
                     .ids(addr)
                     .next()
                     .expect("one address waiter");
-                self.wake(id, 0)?;
+                self.signal_address_waiter(id, regs, next)?;
             } else if count == 1 {
                 if let Some(id) = self.best_of(self.address_waiters.ids(addr))? {
-                    self.wake(id, 0)?;
+                    self.signal_address_waiter(id, regs, next)?;
                 }
             } else {
                 let candidates = self.ordered_waiters(self.address_waiters.ids(addr), waiting)?;
                 let limit = if count <= 0 { waiting } else { count as usize };
                 for (_, _, id) in candidates.into_iter().take(limit) {
-                    self.wake(id, 0)?;
+                    self.signal_address_waiter(id, regs, next)?;
                 }
             }
         }
@@ -166,6 +166,37 @@ impl crate::Kernel {
             0
         };
         Ok(Exec::Done(SvcHandled::Kernel))
+    }
+
+    fn signal_address_waiter(
+        &mut self,
+        id: ThreadId,
+        regs: &Registers,
+        stored: Option<i32>,
+    ) -> Result<(), KernelError> {
+        let actor = self
+            .acting
+            .filter(|actor| platform::frame_trace::selected_guest_active(actor.raw()));
+        let Some(actor) = actor else {
+            return self.wake(id, 0);
+        };
+        let seq = self.thread(id)?.wait.seq;
+        self.wake(id, 0)?;
+        platform::frame_trace::guest_event(
+            "address_signal_wake",
+            actor.raw(),
+            format_args!(
+                "waiter={} address={} seq={seq} kind={} value={} count={} stored={stored:?} pc={} lr={}",
+                id.raw(),
+                regs.x[0],
+                regs.x[1] as i32,
+                regs.x[2] as i32,
+                regs.x[3] as i32,
+                regs.pc,
+                regs.x[30],
+            ),
+        );
+        Ok(())
     }
 }
 

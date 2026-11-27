@@ -8,6 +8,7 @@ mod events;
 mod gate;
 mod incident;
 mod owner_scope;
+mod release_trace;
 mod svc;
 mod wait_host;
 mod wake;
@@ -15,6 +16,7 @@ mod worker;
 
 pub(crate) use events::EventNotifier;
 pub(crate) use owner_scope::with_host_owners;
+pub(crate) use release_trace::guest_call;
 pub(crate) use wake::Wake;
 
 use std::collections::{HashMap, HashSet, VecDeque};
