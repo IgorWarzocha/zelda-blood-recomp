@@ -1,14 +1,22 @@
 //! Reuse pure queued geometry before materialization. Pointer table contents
 //! and native mapping authority are separate, fresh ordered admissions.
 use super::*;
-use crate::graphics::guest_shaders::{banks::BufferProof, roots::AccessBounds};
+use crate::graphics::guest_shaders::{
+    banks::{
+        BufferProof,
+        program::{CapturedBanks, SparseWrites},
+    },
+    roots::AccessBounds,
+};
 
 #[derive(Default)]
 pub(super) struct Inputs {
     program: Weak<program::Program>,
     proof: Option<BufferProof>,
     bounds: Option<Arc<AccessBounds>>,
-    banks: Option<Arc<Banks>>,
+    captured: CapturedBanks,
+    words: Option<program::SelectorWords>,
+    geometry_banks: Option<Arc<Banks>>,
     geometry: Option<(Launch, Arc<Geometry>)>,
     windows: Option<Arc<[Window]>>,
 }
@@ -22,6 +30,8 @@ pub(super) struct Geometry {
 
 pub(super) struct Capture {
     pub banks: Arc<Banks>,
+    pub words: Arc<[Option<u32>]>,
+    pub sparse: SparseWrites,
     pub geometry: Arc<Geometry>,
     pub bound_loan: bool,
     pub geometry_loan: bool,
@@ -31,7 +41,6 @@ impl Inputs {
     /// The retained access bounds and weak binding-owner proof describe
     /// geometry only. Publication pressure cannot invalidate either.
     pub fn retire_snapshots(&mut self) -> impl Sized + use<> {
-        let banks = self.banks.take();
         let geometry = if self
             .geometry
             .as_ref()
@@ -41,7 +50,47 @@ impl Inputs {
         } else {
             self.geometry.take()
         };
-        (banks, geometry, self.windows.take())
+        (
+            std::mem::take(&mut self.captured),
+            self.words.take(),
+            self.geometry_banks.take(),
+            geometry,
+            self.windows.take(),
+        )
+    }
+
+    pub fn values(
+        &mut self,
+        source: &n::Source,
+        program: &Arc<program::Program>,
+        input: &dyn BindingRead,
+        launch: Launch,
+    ) -> Result<(Arc<Banks>, Arc<[Option<u32>]>, SparseWrites), BootFault> {
+        if self.program.as_ptr() != Arc::as_ptr(program) {
+            *self = Self {
+                program: Arc::downgrade(program),
+                ..Default::default()
+            };
+        }
+        let (banks, changed, sparse) = self.captured.capture(&program.banks, input, launch)?;
+        let words = match &mut self.words {
+            Some(previous)
+                if program.same_handle_inputs(source, changed, previous, &banks, launch) =>
+            {
+                previous.launch = launch;
+                if !Arc::ptr_eq(&previous.banks, &banks) {
+                    previous.banks = banks.clone();
+                }
+                previous.words.clone()
+            }
+            _ => {
+                let selected = program.handles(source, banks.clone(), launch);
+                let words = selected.words.clone();
+                self.words = Some(selected);
+                words
+            }
+        };
+        Ok((banks, words, sparse))
     }
 
     pub fn capture(
@@ -50,14 +99,8 @@ impl Inputs {
         program: &Arc<program::Program>,
         input: &dyn BindingRead,
         launch: Launch,
-        banks: Banks,
     ) -> Result<Capture, BootFault> {
-        if self.program.as_ptr() != Arc::as_ptr(program) {
-            *self = Self {
-                program: Arc::downgrade(program),
-                ..Default::default()
-            };
-        }
+        let (banks, words, sparse) = self.values(source, program, input, launch)?;
         let mask = program.windows.owner_mask();
         let owners = input.buffer_owners(mask);
         let bound_loan = owners
@@ -82,13 +125,8 @@ impl Inputs {
             }
             self.proof = owners.map(|owners| owners.retain());
         }
-        let banks = resident::Operands::admit_banks(
-            self.banks.as_ref(),
-            banks,
-            program.banks.packet_plan().slots,
-        );
         let same_banks = program.geometry_ignores_banks()
-            || self.banks.as_ref().is_some_and(|prior| {
+            || self.geometry_banks.as_ref().is_some_and(|prior| {
                 Arc::ptr_eq(prior, &banks) || program.same_geometry_banks(prior, &banks)
             });
         let prior = self.geometry.as_ref();
@@ -121,10 +159,12 @@ impl Inputs {
                 bank_independent: program.geometry_ignores_banks(),
             })
         };
-        self.banks = Some(banks.clone());
+        self.geometry_banks = Some(banks.clone());
         self.geometry = Some((launch, geometry.clone()));
         Ok(Capture {
             banks,
+            words,
+            sparse,
             geometry,
             bound_loan,
             geometry_loan,

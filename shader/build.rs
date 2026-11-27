@@ -51,6 +51,12 @@ fn retention_source_digest(path: &std::path::Path, digest: [u8; 32]) -> [u8; 32]
             "4fc4ed79ca2a1831753757c441b368978a69fe428a1dc6f5a8c3ae313b62a180",
             "c01f132a3989832fae3b1e68df2be147858b5e3b88e8bb70272cb30ee44a48b2",
         ),
+        // #385 exposes admitted word coordinates to the host. It does not
+        // change the evaluator, shader ABI, or anything consumed by emission.
+        Some("../ampere-spirv/src/interface/offset/evaluate/program.rs") => (
+            "e7d03f11b4fffdc051511329fab46ce0d61a344f89d49b15d85ddad501ded064",
+            "e74eda2358f5c39da7df19c1badb9b36ff85b6656a49e0c2da35076e7c8f0ba7",
+        ),
         Some("../ampere-spirv/src/source.rs") => (
             "d2d39c61402fabb0b292c8e059a778c73c632feecab9b9e15f91181281f673bd",
             "72715282e834e52f961f7070cc6fda67e505e03f5ac6b54d1f0d70de75100df5",

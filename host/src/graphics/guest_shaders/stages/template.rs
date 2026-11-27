@@ -74,16 +74,16 @@ impl State {
         self.recipes.requested(&self.compilation, &self.stable)?;
         timing.mark("demand");
         let program = &template.program;
-        let (banks, sparse) = program.banks.capture(input.bindings, input.launch, true)?;
-        let words = program.handles(source, &banks, input.launch);
         let geometry::Capture {
             banks,
+            words,
+            sparse,
             geometry,
             bound_loan,
             geometry_loan,
         } = input
             .site
-            .capture_geometry(source, program, input.bindings, input.launch, banks)?;
+            .capture_geometry(source, program, input.bindings, input.launch)?;
         timing.mark("roots");
         let directory = Pools::new(resources, input.textures, input.samplers, records);
         let scope = resources.descriptor_scope();
@@ -103,12 +103,12 @@ impl State {
                 source,
                 &program.analysis,
                 program.descriptors,
-                words,
+                words.clone(),
                 &directory,
                 device.caps(),
                 Some(&program.qualification),
             )?;
-            input.site.remember(&selected, scope);
+            input.site.remember(&selected, scope, &words);
             selected
         };
         super::super::input_lineage::capture(

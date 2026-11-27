@@ -21,6 +21,8 @@ pub(super) struct Program {
     pub descriptors: [bool; 2],
     pub scene_origin_reader: bool,
     geometry_banks: u32,
+    handle_banks: u32,
+    handle_words: Option<Box<[(u8, u32)]>>,
 }
 
 impl Program {
@@ -33,7 +35,7 @@ impl Program {
         let windows = roots::AccessProgram::new(&analysis, &banks.shapes);
         let tables = roots::indexed::Program::new(&analysis, &banks.shapes);
         let qualification = resident::QualificationProgram::new(&analysis);
-        let handles = analysis
+        let handles: Box<[Handle]> = analysis
             .images
             .iter()
             .map(|usage| match usage.handle {
@@ -48,6 +50,29 @@ impl Program {
                     }),
             })
             .collect();
+        let mut coordinates = Vec::new();
+        let mut complete = true;
+        for handle in &handles {
+            match handle {
+                Handle::Constant(bank, byte) => coordinates.push((*bank, *byte)),
+                Handle::Scalar(term) => {
+                    complete &= scalar
+                        .visit_constant_words(term, |bank, byte| coordinates.push((bank, byte)));
+                }
+                Handle::Unknown => {}
+            }
+        }
+        coordinates.retain(|&(bank, _)| usize::from(bank) < n::CBUF_COUNT);
+        coordinates.sort_unstable();
+        coordinates.dedup();
+        let handle_banks = if complete {
+            coordinates
+                .iter()
+                .fold(0, |mask, &(bank, _)| mask | (1 << bank))
+        } else {
+            u32::MAX
+        };
+        let handle_words = complete.then(|| coordinates.into_boxed_slice());
         let hints = analysis
             .global_hint_keys()
             .iter()
@@ -85,6 +110,8 @@ impl Program {
             descriptors,
             scene_origin_reader,
             geometry_banks,
+            handle_banks,
+            handle_words,
         })
     }
 
@@ -109,14 +136,46 @@ impl Program {
         true
     }
 
-    pub fn handles(&self, source: &n::Source, banks: &Banks, launch: Launch) -> Vec<Option<u32>> {
+    pub fn same_handle_inputs(
+        &self,
+        source: &n::Source,
+        changed_banks: u32,
+        before: &SelectorWords,
+        banks: &Banks,
+        launch: Launch,
+    ) -> bool {
+        let groups = |launch| match launch {
+            Launch::Compute(groups) => Some(groups),
+            _ => None,
+        };
+        if before.uses_compute && groups(before.launch) != groups(launch) {
+            return false;
+        }
+        let changed = self.handle_banks
+            & (changed_banks | u32::from(before.launch.driver_patch() != launch.driver_patch()));
+        // A changed C0 launch word or buffer binding may share a bank with
+        // a selector. Only a changed selector input can alter its evaluation.
+        changed == 0
+            || self.handle_words.as_ref().is_some_and(|words| {
+                words.iter().all(|&(bank, byte)| {
+                    changed & (1 << bank) == 0
+                        || before.banks.word(source, before.launch, bank, byte)
+                            == banks.word(source, launch, bank, byte)
+                })
+            })
+    }
+
+    pub fn handles(&self, source: &n::Source, banks: Arc<Banks>, launch: Launch) -> SelectorWords {
         let mut read = |bank, byte| banks.word(source, launch, bank, byte);
-        self.handles
+        let mut uses_compute = false;
+        let words = self
+            .handles
             .iter()
             .map(|handle| match handle {
                 Handle::Constant(bank, byte) => read(*bank, *byte),
                 Handle::Unknown => None,
                 Handle::Scalar(term) => term.eval_queued_uniform(&mut read).or_else(|| {
+                    uses_compute |= self.analysis.program.stage == n::Stage::Compute;
                     if let Launch::Compute(groups) = launch {
                         self.scalar
                             .evaluator(groups, self.analysis.program.local_size)
@@ -127,7 +186,13 @@ impl Program {
                     }
                 }),
             })
-            .collect()
+            .collect();
+        SelectorWords {
+            banks,
+            launch,
+            words,
+            uses_compute,
+        }
     }
 
     pub fn hints(&self, source: &n::Source, banks: &Banks, launch: Launch) -> Vec<Option<u64>> {
@@ -150,7 +215,18 @@ impl Program {
             + self.windows.retained_bytes()
             + self.tables.retained_bytes()
             + self.qualification.retained_bytes()
+            + self
+                .handle_words
+                .as_deref()
+                .map_or(0, std::mem::size_of_val)
             + std::mem::size_of_val(self.handles.as_ref())
             + std::mem::size_of_val(self.hints.as_ref())
     }
+}
+
+pub(super) struct SelectorWords {
+    pub banks: Arc<Banks>,
+    pub launch: Launch,
+    pub words: Arc<[Option<u32>]>,
+    uses_compute: bool,
 }
