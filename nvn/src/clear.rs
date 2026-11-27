@@ -215,12 +215,20 @@ impl Clear {
             true,
         )
     }
-    pub(crate) fn destination(&self) -> (vk::PipelineStageFlags2, vk::AccessFlags2) {
+    pub(crate) fn destination(
+        &self,
+        predicated: bool,
+    ) -> (vk::PipelineStageFlags2, vk::AccessFlags2) {
         use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
         if self.aspects == vk::ImageAspectFlags::COLOR {
             (
                 P::COLOR_ATTACHMENT_OUTPUT,
-                A::COLOR_ATTACHMENT_READ | A::COLOR_ATTACHMENT_WRITE,
+                A::COLOR_ATTACHMENT_WRITE
+                    | if predicated {
+                        A::COLOR_ATTACHMENT_READ
+                    } else {
+                        A::empty()
+                    },
             )
         } else {
             (

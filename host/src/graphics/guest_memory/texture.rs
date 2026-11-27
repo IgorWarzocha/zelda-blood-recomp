@@ -48,6 +48,10 @@ pub(in crate::graphics) struct TextureBinding {
 }
 
 impl TextureBinding {
+    pub(in crate::graphics) fn view_format(&self) -> u32 {
+        self.view.format(self.desc.format)
+    }
+
     pub(super) fn backing_serial(&self) -> u64 {
         self.owner.pool.serial
     }

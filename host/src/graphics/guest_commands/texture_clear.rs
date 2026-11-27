@@ -8,10 +8,32 @@ use nvn::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Number {
+pub(super) enum Number {
     Float,
     Sint,
     Uint,
+}
+
+impl Number {
+    pub(super) fn color(self, words: [u32; 4]) -> vk::ClearColorValue {
+        match self {
+            Self::Float => vk::ClearColorValue {
+                float32: words.map(f32::from_bits),
+            },
+            Self::Sint => vk::ClearColorValue {
+                int32: words.map(|word| word as i32),
+            },
+            Self::Uint => vk::ClearColorValue { uint32: words },
+        }
+    }
+}
+
+pub(super) fn plain_color_mask(format: u32) -> Option<u32> {
+    match format {
+        0x01..=0x0c => Some(1),
+        0x0d..=0x18 => Some(3),
+        _ => None,
+    }
 }
 
 pub(super) struct ClearTexture {
@@ -119,12 +141,10 @@ fn value(
     let required = if info.depth || info.stencil {
         if info.depth && info.stencil { 3 } else { 1 }
     } else {
-        match format {
-            0x01..=0x0c => 1,
-            0x0d..=0x18 => 3,
+        plain_color_mask(format).unwrap_or_else(|| match format {
             0x19..=0x24 | 0x37 | 0x3c | 0x3f..=0x40 | 0x6d..=0x78 | 0x95 => 7,
             _ => 15,
-        }
+        })
     };
     if mask & required == 0 {
         return Ok(None);
@@ -183,19 +203,11 @@ fn value(
             1
         };
     }
-    let color = match number {
-        Number::Float => vk::ClearColorValue {
-            float32: words.map(f32::from_bits),
-        },
-        Number::Sint => vk::ClearColorValue {
-            int32: words.map(|word| word as i32),
-        },
-        Number::Uint => vk::ClearColorValue { uint32: words },
-    };
+    let color = number.color(words);
     Ok(Some(vk::ClearValue { color }))
 }
 
-fn native_number(format: vk::Format) -> Number {
+pub(super) fn native_number(format: vk::Format) -> Number {
     use vk::Format as F;
     match format {
         F::R8_UINT

@@ -3,6 +3,7 @@ use super::{
     BootFault, Call, count, fault,
     graphics::{GraphicsRead, words},
     raster,
+    texture_clear::{Number, native_number, plain_color_mask},
 };
 use crate::graphics::{
     guest_memory::{TextureBinding, TextureUsage},
@@ -15,6 +16,7 @@ pub(super) enum Clear {
     Color {
         slot: usize,
         write: u32,
+        number: Number,
         value: vk::ClearColorValue,
     },
     DepthStencil {
@@ -39,16 +41,17 @@ impl Clear {
                 let slot = Self::color_slot(x[1])?;
                 let write = x[3] as u32;
                 let values = words(call, x[2])?;
-                let value = match name {
-                    "nvnCommandBufferClearColori" => vk::ClearColorValue {
-                        int32: values.map(|x| x as i32),
-                    },
-                    "nvnCommandBufferClearColorui" => vk::ClearColorValue { uint32: values },
-                    _ => vk::ClearColorValue {
-                        float32: values.map(f32::from_bits),
-                    },
+                let number = match name {
+                    "nvnCommandBufferClearColori" => Number::Sint,
+                    "nvnCommandBufferClearColorui" => Number::Uint,
+                    _ => Number::Float,
                 };
-                Self::Color { slot, write, value }
+                Self::Color {
+                    slot,
+                    write,
+                    number,
+                    value: number.color(values),
+                }
             }
             "nvnCommandBufferClearDepthStencil" => Self::DepthStencil {
                 write_depth: x[1] as u8 != 0,
@@ -76,7 +79,12 @@ impl Clear {
                 .ok_or_else(|| fault("NVN clear has no attachments in its resolved queue state"))
         };
         let (binding, aspects, value) = match self {
-            Self::Color { slot, write, value } => {
+            Self::Color {
+                slot,
+                write,
+                number,
+                value,
+            } => {
                 let components = write & 0xf;
                 if components == 0 {
                     return Ok(());
@@ -89,7 +97,13 @@ impl Clear {
                 };
                 if components != 0xf {
                     return record_masked_color(
-                        binding, components, value, graphics, modes, device, recording,
+                        binding,
+                        components,
+                        (number, value),
+                        graphics,
+                        modes,
+                        device,
+                        recording,
                     );
                 }
                 (
@@ -131,15 +145,12 @@ impl Clear {
                         .aspects
                         .contains(vk::ImageAspectFlags::STENCIL)
                     {
-                        let Some(layers) = layer_views(binding, graphics, modes, device)? else {
-                            return Ok(());
-                        };
-                        for (view, area) in layers {
+                        for view in layer_views(&covered.view, device)? {
                             device
                                 .record(recording, |record| {
                                     record.clear_stencil_masked(
                                         &view,
-                                        area,
+                                        covered.area,
                                         1,
                                         stencil,
                                         u32::from(stencil_mask),
@@ -202,42 +213,109 @@ fn coverage(
 fn record_masked_color(
     binding: &TextureBinding,
     mask: u32,
-    value: vk::ClearColorValue,
+    (number, value): (Number, vk::ClearColorValue),
     graphics: &dyn GraphicsRead,
     modes: DeviceModes,
     device: &mut Device,
     recording: &mut Recording,
 ) -> Result<(), BootFault> {
-    let Some(layers) = layer_views(binding, graphics, modes, device)? else {
+    let Some(covered) = coverage(binding, graphics, modes, device)? else {
         return Ok(());
     };
-    for (view, area) in layers {
-        device
-            .record(recording, |record| {
-                record.clear_color_masked(&view, area, 1, mask, value)
-            })
-            .map_err(fault)?;
+    let complete = complete_color_mask(binding, &covered.view, mask, number, value);
+    if complete {
+        clear_covered(
+            &covered,
+            vk::ImageAspectFlags::COLOR,
+            vk::ClearValue { color: value },
+            device,
+            recording,
+        )?;
+    } else {
+        for view in layer_views(&covered.view, device)? {
+            device
+                .record(recording, |record| {
+                    record.clear_color_masked(&view, covered.area, 1, mask, value)
+                })
+                .map_err(fault)?;
+        }
+    }
+    if platform::frame_trace::event_enabled("nvn_masked_color_clear") {
+        platform::frame_trace::event(
+            "nvn_masked_color_clear",
+            format_args!(
+                "image={:x} guest_format={} view_format={} native_format={} mask={mask:#x} exact_overwrite={complete} area={:?} layers={}",
+                covered.view.surface().identity(),
+                binding.desc.format,
+                binding.view_format(),
+                covered.view.info().format.as_raw(),
+                covered.area,
+                covered.layers,
+            ),
+        );
     }
     Ok(())
+}
+
+fn complete_color_mask(
+    binding: &TextureBinding,
+    view: &nvn::TextureView,
+    mask: u32,
+    number: Number,
+    value: vk::ClearColorValue,
+) -> bool {
+    let Some(present) = plain_color_mask(binding.desc.format) else {
+        return false;
+    };
+    if mask & present != present
+        || binding.view_format() != binding.desc.format
+        || !view.is_identity_color_attachment()
+    {
+        return false;
+    }
+    let words = unsafe { value.uint32 };
+    let words = &words[..present.count_ones() as usize];
+    let format = view.info().format;
+    if native_number(format) != number && words.iter().any(|&word| word != 0) {
+        return false;
+    }
+    // The draw and clear must agree after format conversion, not just on
+    // which channels exist. Do not substitute for an inexact or exceptional
+    // value that could be rounded or handled differently by the export.
+    use vk::Format as F;
+    words.iter().copied().all(|word| match format {
+        F::R8_UINT | F::R8G8_UINT => u8::try_from(word).is_ok(),
+        F::R16_UINT | F::R16G16_UINT => u16::try_from(word).is_ok(),
+        F::R8_SINT | F::R8G8_SINT => i8::try_from(word as i32).is_ok(),
+        F::R16_SINT | F::R16G16_SINT => i16::try_from(word as i32).is_ok(),
+        F::R32_UINT | F::R32G32_UINT | F::R32_SINT | F::R32G32_SINT => true,
+        F::R32_SFLOAT | F::R32G32_SFLOAT => word == 0 || f32::from_bits(word).is_normal(),
+        F::R16_SFLOAT | F::R16G16_SFLOAT => {
+            // Binary16 normal exponent range in binary32, with no truncated
+            // mantissa bits. Neither path needs to round a retained value.
+            word == 0 || (113..=142).contains(&((word >> 23) & 255)) && word & 0x1fff == 0
+        }
+        F::R8_UNORM
+        | F::R8G8_UNORM
+        | F::R16_UNORM
+        | F::R16G16_UNORM
+        | F::R8_SNORM
+        | F::R8G8_SNORM
+        | F::R16_SNORM
+        | F::R16G16_SNORM => word == 0 || word == 1.0f32.to_bits(),
+        _ => false,
+    })
 }
 
 /// One draw writes only the first layer of a layered attachment. Return a
 /// single-layer view for every layer the attachment clear would have covered.
 fn layer_views(
-    binding: &TextureBinding,
-    graphics: &dyn GraphicsRead,
-    modes: DeviceModes,
+    full: &nvn::TextureView,
     device: &mut Device,
-) -> Result<Option<Vec<(nvn::TextureView, vk::Rect2D)>>, BootFault> {
-    let prepared = binding.prepare_view(TextureUsage::Attachment)?;
-    let info = prepared.info().clone();
-    let area = raster::scissor(graphics, prepared.extent, modes.upper_left)?;
-    if area.extent.width == 0 || area.extent.height == 0 {
-        return Ok(None);
-    }
-    let full = prepared.realize_prepared(device)?;
+) -> Result<Vec<nvn::TextureView>, BootFault> {
+    let info = full.info();
     if info.layers.len() <= 1 {
-        return Ok(Some(vec![(full, area)]));
+        return Ok(vec![full.clone()]);
     }
     let surface = full.surface().clone();
     let mut views = Vec::with_capacity(info.layers.len());
@@ -251,9 +329,9 @@ fn layer_views(
             | vk::ImageViewType::CUBE_ARRAY => vk::ImageViewType::TYPE_2D,
             kind => kind,
         };
-        views.push((device.texture_view(&surface, one).map_err(fault)?, area));
+        views.push(device.texture_view(&surface, one).map_err(fault)?);
     }
-    Ok(Some(views))
+    Ok(views)
 }
 
 fn clear_covered(

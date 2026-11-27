@@ -154,7 +154,7 @@ impl TextureBinding {
         let desc = &self.desc;
         let target = self.descriptor_target();
         let (_, kind) = shape(target)?;
-        let info = layout::format_info(self.view.format(desc.format)).map_err(fault)?;
+        let info = layout::format_info(self.view_format()).map_err(fault)?;
         let mut aspects = aspect(info);
         if info.depth && info.stencil && usage != TextureUsage::Attachment {
             aspects = if self.view.depth_stencil(self.owner.depth_stencil) == 1 {
@@ -255,7 +255,7 @@ impl TextureBinding {
     ) -> Result<PreparedTextureView, BootFault> {
         let info = self.view_info(usage)?;
         let base = layout::block_geometry(self.desc.format).map_err(fault)?;
-        let view = layout::block_geometry(self.view.format(self.desc.format)).map_err(fault)?;
+        let view = layout::block_geometry(self.view_format()).map_err(fault)?;
         let [mut w, mut h, _] = extent(&self.desc, info.levels.start);
         if base.width > 1 && view.width == 1 {
             if base.bytes != view.bytes || info.levels.len() != 1 || info.layers.len() != 1 {

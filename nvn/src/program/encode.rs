@@ -134,7 +134,7 @@ pub(super) fn record_op<'a>(
         }
         Op::Clear(c) => {
             let s = c.view.surface();
-            let (stages, access) = c.destination();
+            let (stages, access) = c.destination(gate.is_some());
             s.0.barrier(cmd, false, stages, access);
             images.write(s);
             c.encode(cmd, gate);

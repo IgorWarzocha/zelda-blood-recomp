@@ -64,6 +64,15 @@ impl TextureView {
     pub fn surface(&self) -> &Surface {
         &self.0.surface
     }
+    pub fn is_identity_color_attachment(&self) -> bool {
+        let info = self.info();
+        let image = &self.surface().0;
+        info.aspects == vk::ImageAspectFlags::COLOR
+            && info.usage.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT)
+            && info.swizzle == [vk::ComponentSwizzle::IDENTITY; 4]
+            && info.format == image.format
+            && image.astc.is_none()
+    }
 }
 pub struct TextureUpload<'a> {
     pub level: u32,
