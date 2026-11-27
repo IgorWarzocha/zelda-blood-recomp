@@ -64,10 +64,37 @@ pub(crate) fn note(
 
 pub struct AccessPoint {
     pub index: usize,
+    // A launch already owns every access operand here. Only standalone
+    // commands need a separately accumulated image effect.
     pub physical: PhysicalAccesses,
-    pub images: Option<Arc<TextureEffects>>,
-    pub materials: [Option<DescriptorMaterial>; 8],
-    pub qualifiers: Vec<Arc<dyn crate::TextureQualifier>>,
+    step_images: Option<Arc<TextureEffects>>,
+    has_materials: bool,
+}
+
+impl AccessPoint {
+    pub fn images(&self) -> Option<&Arc<TextureEffects>> {
+        match self.physical.launch_owner() {
+            Some(launch) => {
+                let images = launch.local_accesses();
+                (!images.accesses().is_empty()).then_some(images)
+            }
+            None => self.step_images.as_ref(),
+        }
+    }
+
+    pub fn materials(&self) -> &[Option<DescriptorMaterial>] {
+        match self.physical.launch_owner() {
+            Some(launch) if self.has_materials => launch.materials(),
+            _ => &[],
+        }
+    }
+
+    pub fn qualifiers(&self) -> &[Arc<dyn crate::TextureQualifier>] {
+        match self.physical.launch_owner() {
+            Some(launch) => launch.qualifiers(),
+            None => &[],
+        }
+    }
 }
 
 /// Representation transfer inserted immediately before one sealed native op.
@@ -360,29 +387,26 @@ pub(super) fn collect(
         if matches!(op, Op::Timestamp(_)) {
             publication.timestamps.push(index);
         }
-        let images = if let Op::Launch(launch) = op {
-            let product = launch.local_accesses();
-            (!product.accesses().is_empty()).then(|| product.clone())
-        } else {
+        let step_images = if !matches!(op, Op::Launch(_)) {
             step.op(op);
             let rows = step.take();
             (!rows.is_empty()).then(|| Arc::new(TextureEffects::new(rows)))
+        } else {
+            None
         };
-        let materials = match op {
+        let has_materials = match op {
             Op::Launch(launch) => {
                 let late = launch.needs_materials();
                 if late {
                     late_launches.push(index);
                 }
-                (late
-                    || launch
-                        .materials()
-                        .iter()
-                        .flatten()
-                        .any(|m| m.texture_accesses().len() != 0))
-                .then(|| launch.materials())
+                late || launch
+                    .materials()
+                    .iter()
+                    .flatten()
+                    .any(|m| m.texture_accesses().len() != 0)
             }
-            _ => None,
+            _ => false,
         };
         let begin = cursor;
         while raw.get(cursor).is_some_and(|row| row.index == index) {
@@ -401,14 +425,22 @@ pub(super) fn collect(
                 .insert(access.address, access.address + access.size);
         }
         operation_views += usize::from(begin != cursor);
-        if physical.is_empty() && images.is_none() && materials.is_none() {
+        let point = AccessPoint {
+            index,
+            physical,
+            step_images,
+            has_materials,
+        };
+        let images = point.images();
+        if point.physical.is_empty() && images.is_none() && !has_materials {
             continue;
         }
         // Publication needs membership at surface granularity and geometry
         // only for writes. Alias planning still gets *every* use at its op.
-        for group in materials
-            .into_iter()
-            .flat_map(|groups| groups.iter().flatten())
+        for group in point
+            .materials()
+            .iter()
+            .flatten()
             .filter(|g| seen_materials.insert(g.identity()))
         {
             for surfaces in group.import_surfaces() {
@@ -441,16 +473,7 @@ pub(super) fn collect(
                 );
             }
         }
-        points.push(AccessPoint {
-            index,
-            physical,
-            images,
-            materials: materials.cloned().unwrap_or_default(),
-            qualifiers: match op {
-                Op::Launch(launch) => launch.qualifiers().to_vec(),
-                _ => Vec::new(),
-            },
-        });
+        points.push(point);
     }
     debug_assert_eq!(cursor, raw.len(), "footprint has no consuming operation");
     raw.sealed(operation_views);

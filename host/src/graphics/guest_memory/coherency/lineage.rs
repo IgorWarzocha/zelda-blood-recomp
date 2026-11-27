@@ -90,7 +90,11 @@ impl Rows {
         }
         if textures::enabled() {
             for point in program.access_points() {
-                for access in point.images.iter().flat_map(|effects| effects.accesses()) {
+                for access in point
+                    .images()
+                    .into_iter()
+                    .flat_map(|effects| effects.accesses())
+                {
                     let Some(trace) = textures::tracked(access.surface.identity()) else {
                         continue;
                     };

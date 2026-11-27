@@ -80,11 +80,16 @@ impl PhysicalAccesses {
     }
 
     fn uses(&self) -> impl Iterator<Item = UseRef<'_>> + Clone {
-        let uses = match &self.0 {
-            Owner::Launch(uses) => Some(uses),
+        self.launch_owner()
+            .into_iter()
+            .flat_map(Launch::buffer_uses)
+    }
+
+    pub(super) fn launch_owner(&self) -> Option<&Launch> {
+        match &self.0 {
+            Owner::Launch(launch) => Some(launch),
             _ => None,
-        };
-        uses.into_iter().flat_map(|launch| launch.buffer_uses())
+        }
     }
 
     pub fn iter(&self) -> impl Iterator<Item = PhysicalAccess> + Clone + '_ {

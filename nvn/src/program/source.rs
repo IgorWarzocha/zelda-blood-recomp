@@ -191,7 +191,7 @@ impl Source {
                     .iter()
                     .find(|point| {
                         point
-                            .images
+                            .images()
                             .iter()
                             .flat_map(|effects| effects.accesses())
                             .any(|a| a.surface.identity() == image.identity())
@@ -206,7 +206,7 @@ impl Source {
             {
                 let owner = metadata.points.iter().find_map(|point| {
                     point
-                        .materials
+                        .materials()
                         .iter()
                         .flatten()
                         .position(|material| {
@@ -237,7 +237,7 @@ impl Source {
                     ));
                 }
                 if let Some((material, owner)) = point
-                    .materials
+                    .materials()
                     .iter()
                     .flatten()
                     .enumerate()
@@ -293,7 +293,11 @@ impl Source {
                         .physical
                         .iter()
                         .any(|r| query.physical(r.address, r.size))
-                        || point.materials.iter().flatten().any(|m| query.material(m))
+                        || point
+                            .materials()
+                            .iter()
+                            .flatten()
+                            .any(|m| query.material(m))
                 })
         };
         if self.metadata.get().is_some() {

@@ -64,7 +64,7 @@ impl Entries {
         let mut selectors = false;
         for (source_point, point) in program.access_points().iter().enumerate() {
             let mut writers_complete = true;
-            let images = if let Some(effects) = &point.images {
+            let images = if let Some(effects) = point.images() {
                 let product = self.effect_rows(pools, effects, false)?;
                 mappings.push(product.mapping);
                 writers_complete &= !product.missing_writer;
@@ -75,7 +75,7 @@ impl Entries {
             };
             let mut materials = Vec::new();
             for dir in point
-                .materials
+                .materials()
                 .iter()
                 .flatten()
                 .filter(|dir| dir.texture_accesses().len() != 0 || dir.ordered_count() != 0)
@@ -86,12 +86,12 @@ impl Entries {
                 writers_complete &= !product.missing_writer;
                 if !product.effects.is_empty() || dir.ordered_count() != 0 {
                     let qualifier = point
-                        .qualifiers
+                        .qualifiers()
                         .iter()
                         .find(|q| q.material() == dir.identity())
                         .filter(|_| {
                             point
-                                .materials
+                                .materials()
                                 .iter()
                                 .flatten()
                                 .filter(|m| m.identity() == dir.identity())
