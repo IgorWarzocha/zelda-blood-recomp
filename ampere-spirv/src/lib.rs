@@ -83,9 +83,12 @@ fn compile_using(
             binding: specialization.samplers[0].binding,
         });
     }
-    let (spirv, control_flow) = emit::native_module(&guest, &prepared, specialization)?;
+    let (emitted, control_flow) = emit::native_module(&guest, &prepared, specialization)?;
+    let spirv::Emitted {
+        words: spirv,
+        interface: reflected,
+    } = emitted;
     let fingerprint = artifact_fingerprint(&spirv, guest.stage);
-    let reflected = interface_reflect::reflect(&spirv)?;
     let (warps, buffer_int64_atomics) = guest_requirements(&guest.words);
     Ok(Artifact {
         fingerprint,

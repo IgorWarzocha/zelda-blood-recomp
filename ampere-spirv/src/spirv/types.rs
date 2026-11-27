@@ -2,21 +2,83 @@
 //! emitting declarations through generated SPIR-V instruction types.
 
 use super::*;
+use crate::{interface::Scalar, interface_reflect::Type};
+
+trait Declaration: Inst<IdResult = IdResult> {
+    fn interface_type(&self) -> Option<Type> {
+        None
+    }
+}
+
+impl Declaration for OpTypeInt {
+    fn interface_type(&self) -> Option<Type> {
+        let scalar = if self.signedness.0 == 0 {
+            Scalar::Uint
+        } else {
+            Scalar::Sint
+        };
+        Some(Type::Scalar(scalar, self.width.0))
+    }
+}
+
+impl Declaration for OpTypeFloat {
+    fn interface_type(&self) -> Option<Type> {
+        Some(Type::Scalar(Scalar::Float, self.width.0))
+    }
+}
+
+impl Declaration for OpTypeVector {
+    fn interface_type(&self) -> Option<Type> {
+        Some(Type::Vector(
+            self.component_type.as_u32(),
+            self.component_count.0,
+        ))
+    }
+}
+
+macro_rules! element_types {
+    ($($op:ident: $element:ident),* $(,)?) => {$(
+        impl Declaration for $op {
+            fn interface_type(&self) -> Option<Type> {
+                Some(Type::Element(self.$element.as_u32()))
+            }
+        }
+    )*};
+}
+
+element_types!(
+    OpTypePointer: ty,
+    OpTypeArray: element_type,
+    OpTypeRuntimeArray: element_type,
+);
+
+macro_rules! other_types {
+    ($($op:ident),* $(,)?) => {$(impl Declaration for $op {})*};
+}
+
+other_types!(
+    OpTypeVoid,
+    OpTypeBool,
+    OpTypeCooperativeMatrixKHR,
+    OpTypeStruct,
+    OpTypeFunction,
+    OpTypeImage,
+    OpTypeSampler,
+    OpTypeSampledImage,
+);
 
 impl Module {
-    fn ty<I: Inst<IdResult = IdResult>>(
-        &mut self,
-        operands: &[u32],
-        make: impl FnOnce(IdResult) -> I,
-    ) -> u32 {
+    fn ty<I: Declaration>(&mut self, operands: &[u32], make: impl FnOnce(IdResult) -> I) -> u32 {
         let key = (I::META.opcode, operands.to_vec());
         if let Some(&id) = self.type_ids.get(&key) {
             return id;
         }
         let id = self.id();
-        self.types.push_inst(make(IdResult(id)));
-        self.fma_types
-            .declare(u32::from(I::META.opcode), id, operands);
+        let instruction = make(IdResult(id));
+        if let Some(ty) = instruction.interface_type() {
+            self.reflection.define(id, ty);
+        }
+        self.types.push_inst(instruction);
         self.type_ids.insert(key, id);
         id
     }
@@ -138,6 +200,7 @@ impl Module {
         if let Some(&id) = self.constant_ids.get(&key) {
             return id;
         }
+        self.reflection.check_literal(ty, wide);
         let id = self.id();
         let value = if wide {
             LiteralConst::from(bits)
@@ -167,6 +230,7 @@ impl Module {
             assert_eq!((ty, bits), (old_ty, old_bits), "conflicting native SpecId");
             return id;
         }
+        self.reflection.check_literal(ty, false);
         let id = self.id();
         self.types.push_inst(OpSpecConstant {
             id_result_type: IdResultType::from(ty),
@@ -180,6 +244,8 @@ impl Module {
 
     pub(crate) fn variable(&mut self, pointer: u32, storage_class: StorageClass) -> u32 {
         let id_result = IdResult(self.id());
+        self.reflection
+            .variable(id_result.0, pointer, storage_class);
         self.types
             .push_inst(OpVariable {
                 id_result_type: IdResultType::from(pointer),

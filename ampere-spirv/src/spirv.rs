@@ -1,5 +1,6 @@
 use crate::error::Error;
-use crate::interface::{FmaFeatures, FmaTypes};
+use crate::interface::FmaFeatures;
+use crate::interface_reflect::{Reflected, Reflection};
 use rspirv2::core::{inst::*, inst_meta::*, operands::*};
 use rspirv2::inst::{Inst, MaybeIdResult};
 use rspirv2::module::{SpirvHeader, SpirvVersion};
@@ -9,6 +10,11 @@ use rspirv2::vec::RawInstVec;
 use std::collections::{HashMap, HashSet};
 
 mod types;
+
+pub(crate) struct Emitted {
+    pub words: Vec<u32>,
+    pub interface: Reflected,
+}
 
 /// Zelda's stable section order and interned declaration IDs. Instructions
 /// are encoded into packed sections at the producer; no instruction tree.
@@ -29,7 +35,7 @@ pub(crate) struct Module {
     decoration_ids: HashSet<(u32, Decoration)>,
     member_decoration_ids: HashSet<(u32, u32, Decoration)>,
     fma_features: FmaFeatures,
-    fma_types: FmaTypes,
+    reflection: Reflection,
     fma_declared: bool,
 }
 
@@ -56,6 +62,7 @@ impl Module {
     }
 
     pub(crate) fn capability(&mut self, capability: Capability) {
+        self.reflection.capability(capability);
         self.capabilities.push_inst(OpCapability { capability });
     }
 
@@ -115,6 +122,7 @@ impl Module {
     }
 
     pub(crate) fn execution_mode(&mut self, function: u32, mode: ExecutionMode) {
+        self.reflection.execution_mode(&mode);
         self.entry.push_inst(OpExecutionMode {
             entry_point: IdRef::from(function),
             mode,
@@ -123,6 +131,7 @@ impl Module {
 
     pub(crate) fn decorate(&mut self, target: u32, decoration: Decoration) {
         if self.decoration_ids.insert((target, decoration.clone())) {
+            self.reflection.decorate(target, &decoration);
             self.annotations.push_inst(OpDecorate {
                 target: IdRef::from(target),
                 decoration,
@@ -263,10 +272,8 @@ impl Module {
 
     pub(crate) fn ext(&mut self, ty: u32, set: u32, operation: u32, args: &[u32]) -> u32 {
         if operation == 50
-            && self
-                .fma_types
-                .get(ty)
-                .is_some_and(|f| self.fma_features.contains(f))
+            && let Some(widths) = self.reflection.fma_width(ty)
+            && self.fma_features.contains(widths)
         {
             if !self.fma_declared {
                 self.extension("SPV_KHR_fma");
@@ -276,7 +283,9 @@ impl Module {
             let [a, b, c] = *args else {
                 unreachable!("GLSL Fma takes three arguments")
             };
-            return spv_result!(*self, OpFmaKHR, ty, operand_1: IdRef::from(a), operand_2: IdRef::from(b), operand_3: IdRef::from(c));
+            let result = spv_result!(*self, OpFmaKHR, ty, operand_1: IdRef::from(a), operand_2: IdRef::from(b), operand_3: IdRef::from(c));
+            self.reflection.emitted_fma(widths);
+            return result;
         }
         let id = spv_result!(*self, OpExtInst, ty, set: IdRef::from(set), instruction: LiteralInteger(operation), id_ref: refs(args));
         if operation == 50 {
@@ -355,7 +364,8 @@ impl Module {
         });
     }
 
-    pub(crate) fn switch(
+    /// Only the U32 PC dispatch and source table produce switch selectors.
+    pub(crate) fn switch_u32(
         &mut self,
         selector: u32,
         default: u32,
@@ -378,7 +388,8 @@ impl Module {
         Ok(())
     }
 
-    pub(crate) fn finish(self) -> Vec<u32> {
+    pub(crate) fn finish(self) -> Result<Emitted, Error> {
+        let interface = self.reflection.finish()?;
         let sections = [
             self.capabilities,
             self.extensions,
@@ -395,7 +406,7 @@ impl Module {
         for section in sections {
             words.extend(section.into_vec());
         }
-        words
+        Ok(Emitted { words, interface })
     }
 }
 

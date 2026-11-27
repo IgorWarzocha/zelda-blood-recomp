@@ -1,17 +1,14 @@
-//! Reflect the interface actually emitted, not every host-available binding.
-//! One rspirv parse supplies types, decorations, capabilities and execution modes.
-//! `OpFmaKHR` widths stay here: the parser does not classify them.
-use std::collections::BTreeMap;
+//! Interface and feature receipts carried by the instructions actually emitted.
+use std::collections::HashMap;
 
-use rspirv::binary::{Consumer, ParseAction, parse_words};
-use rspirv::dr::{Instruction, ModuleHeader, Operand};
-use rspirv::spirv::{BuiltIn, Capability, Decoration, ExecutionMode, Op, StorageClass};
+use rspirv2::core::operands::{BuiltIn, Capability, Decoration, ExecutionMode, StorageClass};
 
 use crate::{
     Error,
-    interface::{FmaFeatures, FmaTypes, Io, MeshOutput, Scalar},
+    interface::{FmaFeatures, Io, MeshOutput, Scalar},
 };
 
+#[derive(Default)]
 pub(crate) struct Reflected {
     pub inputs: Vec<Io>,
     pub outputs: Vec<Io>,
@@ -25,10 +22,15 @@ pub(crate) struct Reflected {
 }
 
 #[derive(Clone, Copy)]
-enum Type {
-    Scalar(Scalar),
+pub(crate) enum Type {
+    Scalar(Scalar, u32),
     Vector(u32, u32),
     Element(u32),
+}
+
+struct DeclaredType {
+    shape: Type,
+    fma: Option<FmaFeatures>,
 }
 
 #[derive(Default)]
@@ -41,191 +43,126 @@ struct Decorations {
 }
 
 #[derive(Default)]
-struct Reflector {
-    types: BTreeMap<u32, Type>,
+pub(crate) struct Reflection {
+    types: HashMap<u32, DeclaredType>,
     variables: Vec<(u32, u32, StorageClass)>,
-    decorations: BTreeMap<u32, Decorations>,
-    fma_types: FmaTypes,
-    shader_fma: FmaFeatures,
-    cooperative_matrix: bool,
-    vulkan_memory_model: bool,
-    preserved_float16: bool,
-    denorm_flush_32: bool,
-    mesh_output: Option<MeshOutput>,
+    decorations: HashMap<u32, Decorations>,
+    result: Reflected,
+    bad_literal: bool,
 }
 
-pub(crate) fn reflect(words: &[u32]) -> Result<Reflected, Error> {
-    let mut reflector = Reflector::default();
-    if parse_words(words, &mut reflector).is_err() {
-        return Err(Error::Code);
-    }
-    reflector.finish()
-}
-
-impl Consumer for Reflector {
-    fn initialize(&mut self) -> ParseAction {
-        ParseAction::Continue
-    }
-
-    fn finalize(&mut self) -> ParseAction {
-        ParseAction::Continue
-    }
-
-    fn consume_header(&mut self, _: ModuleHeader) -> ParseAction {
-        ParseAction::Continue
-    }
-
-    fn consume_instruction(&mut self, inst: Instruction) -> ParseAction {
-        if self.note(&inst).is_err() {
-            ParseAction::Stop
-        } else {
-            ParseAction::Continue
-        }
-    }
-}
-
-impl Reflector {
-    fn note(&mut self, inst: &Instruction) -> Result<(), ()> {
-        match inst.class.opcode {
-            Op::TypeInt => {
-                let id = inst.result_id.ok_or(())?;
-                let signed = literal(inst.operands.get(1)).ok_or(())?;
-                self.types.insert(
-                    id,
-                    Type::Scalar(if signed == 0 {
-                        Scalar::Uint
-                    } else {
-                        Scalar::Sint
-                    }),
-                );
-            }
-            Op::TypeFloat => {
-                let id = inst.result_id.ok_or(())?;
-                let width = literal(inst.operands.first()).ok_or(())?;
-                self.types.insert(id, Type::Scalar(Scalar::Float));
-                self.fma_types.declare(22, id, &[width]);
-            }
-            Op::TypeVector => {
-                let id = inst.result_id.ok_or(())?;
-                let element = id_ref(inst.operands.first()).ok_or(())?;
-                let count = literal(inst.operands.get(1)).ok_or(())?;
-                self.types.insert(id, Type::Vector(element, count));
-                self.fma_types.declare(23, id, &[element, count]);
-            }
-            Op::TypeArray | Op::TypeRuntimeArray => {
-                let id = inst.result_id.ok_or(())?;
-                self.types
-                    .insert(id, Type::Element(id_ref(inst.operands.first()).ok_or(())?));
-            }
-            Op::TypePointer => {
-                let id = inst.result_id.ok_or(())?;
-                self.types
-                    .insert(id, Type::Element(id_ref(inst.operands.get(1)).ok_or(())?));
-            }
-            Op::Variable => self.variable(inst)?,
-            Op::Decorate => self.decorate(inst)?,
-            Op::Capability => self.capability(inst),
-            Op::ExecutionMode => self.execution_mode(inst),
-            Op::FmaKHR => {
-                let width = self.fma_types.get(inst.result_type.ok_or(())?).ok_or(())?;
-                self.shader_fma = self.shader_fma.union(width);
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
-    fn variable(&mut self, inst: &Instruction) -> Result<(), ()> {
-        let (Some(id), Some(ty)) = (inst.result_id, inst.result_type) else {
-            return Err(());
-        };
-        if let Some(Operand::StorageClass(storage @ (StorageClass::Input | StorageClass::Output))) =
-            inst.operands.first()
-        {
-            self.variables.push((id, ty, *storage));
-        }
-        Ok(())
-    }
-
-    fn decorate(&mut self, inst: &Instruction) -> Result<(), ()> {
-        let Some(Operand::IdRef(target)) = inst.operands.first() else {
-            return Ok(());
-        };
-        let entry = self.decorations.entry(*target).or_default();
-        match inst.operands.get(1) {
-            Some(Operand::Decoration(Decoration::Location)) => {
-                entry.location = literal(inst.operands.get(2));
-            }
-            Some(Operand::Decoration(Decoration::Component)) => {
-                entry.component = literal(inst.operands.get(2)).ok_or(())?;
-            }
-            Some(Operand::Decoration(Decoration::BuiltIn)) => {
-                entry.builtin = match inst.operands.get(2) {
-                    Some(Operand::BuiltIn(built_in)) => Some(*built_in),
-                    _ => None,
-                };
-            }
-            Some(Operand::Decoration(Decoration::Flat)) => entry.flat = true,
-            Some(Operand::Decoration(Decoration::PerPrimitiveEXT)) => entry.per_primitive = true,
-            _ => {}
-        }
-        Ok(())
-    }
-
-    fn capability(&mut self, inst: &Instruction) {
-        if let Some(Operand::Capability(capability)) = inst.operands.first() {
-            match capability {
-                Capability::CooperativeMatrixKHR => self.cooperative_matrix = true,
-                Capability::VulkanMemoryModel => self.vulkan_memory_model = true,
-                Capability::DenormPreserve => self.preserved_float16 = true,
-                Capability::DenormFlushToZero => self.denorm_flush_32 = true,
-                _ => {}
-            }
-        }
-    }
-
-    fn execution_mode(&mut self, inst: &Instruction) {
-        if self.mesh_output.is_some() {
-            return;
-        }
-        self.mesh_output = match inst.operands.get(1) {
-            Some(Operand::ExecutionMode(ExecutionMode::OutputPoints)) => Some(MeshOutput::Points),
-            Some(Operand::ExecutionMode(ExecutionMode::OutputLinesEXT)) => Some(MeshOutput::Lines),
-            Some(Operand::ExecutionMode(ExecutionMode::OutputTrianglesEXT)) => {
-                Some(MeshOutput::Triangles)
-            }
+impl Reflection {
+    pub(crate) fn define(&mut self, id: u32, ty: Type) {
+        let fma = match ty {
+            Type::Scalar(Scalar::Float, 16) => Some(FmaFeatures {
+                float16: true,
+                float32: false,
+            }),
+            Type::Scalar(Scalar::Float, 32) => Some(FmaFeatures {
+                float16: false,
+                float32: true,
+            }),
+            Type::Vector(element, _) => self.fma_width(element),
             _ => None,
         };
+        self.types.insert(id, DeclaredType { shape: ty, fma });
     }
 
-    fn finish(self) -> Result<Reflected, Error> {
-        let mut inputs = Vec::new();
-        let mut outputs = Vec::new();
-        let mut shading_rate = false;
+    pub(crate) fn check_literal(&mut self, ty: u32, wide: bool) {
+        // A context-dependent literal has the declared scalar's word width.
+        // Preserve the previous parser's one-word default for untracked types.
+        let fits = match self.types.get(&ty).map(|ty| ty.shape) {
+            Some(Type::Scalar(Scalar::Float, 8)) => false,
+            Some(Type::Scalar(_, 8 | 16 | 32)) => !wide,
+            Some(Type::Scalar(_, 64)) => wide,
+            Some(Type::Scalar(_, _)) => false,
+            _ => !wide,
+        };
+        self.bad_literal |= !fits;
+    }
+
+    pub(crate) fn fma_width(&self, ty: u32) -> Option<FmaFeatures> {
+        self.types.get(&ty)?.fma
+    }
+
+    pub(crate) fn emitted_fma(&mut self, widths: FmaFeatures) {
+        self.result.shader_fma = self.result.shader_fma.union(widths);
+    }
+
+    pub(crate) fn variable(&mut self, id: u32, ty: u32, storage: StorageClass) {
+        if matches!(storage, StorageClass::Input | StorageClass::Output) {
+            self.variables.push((id, ty, storage));
+        }
+    }
+
+    pub(crate) fn decorate(&mut self, target: u32, decoration: &Decoration) {
+        match *decoration {
+            Decoration::Location(location) => {
+                self.decorations.entry(target).or_default().location = Some(location.0);
+            }
+            Decoration::Component(component) => {
+                self.decorations.entry(target).or_default().component = component.0;
+            }
+            Decoration::BuiltIn(builtin) => {
+                self.decorations.entry(target).or_default().builtin = Some(builtin);
+            }
+            Decoration::Flat => self.decorations.entry(target).or_default().flat = true,
+            Decoration::PerPrimitiveEXT => {
+                self.decorations.entry(target).or_default().per_primitive = true;
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn capability(&mut self, capability: Capability) {
+        match capability {
+            Capability::CooperativeMatrixKHR => self.result.cooperative_matrix = true,
+            Capability::VulkanMemoryModel => self.result.vulkan_memory_model = true,
+            Capability::DenormPreserve => self.result.preserved_float16 = true,
+            Capability::DenormFlushToZero => self.result.denorm_flush_32 = true,
+            _ => {}
+        }
+    }
+
+    pub(crate) fn execution_mode(&mut self, mode: &ExecutionMode) {
+        if self.result.mesh_output.is_none() {
+            self.result.mesh_output = match mode {
+                ExecutionMode::OutputPoints => Some(MeshOutput::Points),
+                ExecutionMode::OutputLinesEXT => Some(MeshOutput::Lines),
+                ExecutionMode::OutputTrianglesEXT => Some(MeshOutput::Triangles),
+                _ => None,
+            };
+        }
+    }
+
+    pub(crate) fn finish(mut self) -> Result<Reflected, Error> {
+        if self.bad_literal {
+            return Err(Error::Code);
+        }
         for (variable, mut ty, storage) in self.variables {
             let Some(decoration) = self.decorations.get(&variable) else {
                 continue;
             };
-            shading_rate |= storage == StorageClass::Output
+            self.result.writes_shading_rate |= storage == StorageClass::Output
                 && decoration.builtin == Some(BuiltIn::PrimitiveShadingRateKHR);
             let Some(location) = decoration.location else {
                 continue;
             };
             let mut components = 1;
             let scalar = loop {
-                match self.types.get(&ty).ok_or(Error::Code)? {
-                    Type::Scalar(scalar) => break *scalar,
-                    Type::Element(element) => ty = *element,
+                match self.types.get(&ty).ok_or(Error::Code)?.shape {
+                    Type::Scalar(scalar, _) => break scalar,
+                    Type::Element(element) => ty = element,
                     Type::Vector(element, count) => {
-                        components = *count;
-                        ty = *element;
+                        components = count;
+                        ty = element;
                     }
                 }
             };
             let out = if storage == StorageClass::Input {
-                &mut inputs
+                &mut self.result.inputs
             } else {
-                &mut outputs
+                &mut self.result.outputs
             };
             for component in decoration.component..decoration.component + components {
                 out.push(Io {
@@ -237,32 +174,12 @@ impl Reflector {
                 });
             }
         }
-        inputs.sort_unstable_by_key(|io| (io.location, io.component));
-        outputs.sort_unstable_by_key(|io| (io.location, io.component));
-        Ok(Reflected {
-            inputs,
-            outputs,
-            writes_shading_rate: shading_rate,
-            cooperative_matrix: self.cooperative_matrix,
-            vulkan_memory_model: self.vulkan_memory_model,
-            preserved_float16: self.preserved_float16,
-            denorm_flush_32: self.denorm_flush_32,
-            shader_fma: self.shader_fma,
-            mesh_output: self.mesh_output,
-        })
-    }
-}
-
-fn literal(operand: Option<&Operand>) -> Option<u32> {
-    match operand {
-        Some(Operand::LiteralBit32(value)) => Some(*value),
-        _ => None,
-    }
-}
-
-fn id_ref(operand: Option<&Operand>) -> Option<u32> {
-    match operand {
-        Some(Operand::IdRef(value)) => Some(*value),
-        _ => None,
+        self.result
+            .inputs
+            .sort_unstable_by_key(|io| (io.location, io.component));
+        self.result
+            .outputs
+            .sort_unstable_by_key(|io| (io.location, io.component));
+        Ok(self.result)
     }
 }

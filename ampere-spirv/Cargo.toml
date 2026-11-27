@@ -8,6 +8,5 @@ license = "GPL-3.0-or-later"
 description = "Translate one guest Ampere vertex stage directly to SPIR-V."
 
 [dependencies]
-rspirv = "0.13.0"
 rspirv2 = "0.2.0"
 sha2 = "0.10"

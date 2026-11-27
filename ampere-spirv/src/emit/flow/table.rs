@@ -22,7 +22,7 @@ impl Gen {
         let missing = self.module.id();
         let merge = self.module.id();
         self.module.selection_merge(merge);
-        self.module.switch(
+        self.module.switch_u32(
             pc,
             missing,
             cases

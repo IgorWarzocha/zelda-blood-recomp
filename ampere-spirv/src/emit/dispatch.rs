@@ -86,7 +86,7 @@ impl Gen {
             })
             .collect();
         self.module.selection_merge(after);
-        self.module.switch(pc, missing, cases)?;
+        self.module.switch_u32(pc, missing, cases)?;
         self.module.label_id(missing);
         if self.native.is_some() {
             let shift = self.uconst(4);

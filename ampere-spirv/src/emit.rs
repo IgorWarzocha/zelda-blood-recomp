@@ -8,7 +8,7 @@ use crate::blocks::Term;
 use crate::decode::{Alu, BranchGuard, Cmp, Dest, Guard, Inst, Operand, Val};
 use crate::error::Error;
 use crate::program::{Guest, Stage};
-use crate::spirv::Module;
+use crate::spirv::{Emitted, Module};
 mod alu;
 mod attributes;
 mod collectives;
@@ -93,7 +93,7 @@ pub(crate) fn native_module(
     guest: &Guest,
     prepared: &crate::source::Prepared,
     specialization: &crate::interface::Specialization,
-) -> Result<(Vec<u32>, crate::interface::ControlFlow), Error> {
+) -> Result<(Emitted, crate::interface::ControlFlow), Error> {
     module_inner(guest, prepared, Some(specialization))
 }
 
@@ -101,7 +101,7 @@ fn module_inner(
     guest: &Guest,
     prepared: &crate::source::Prepared,
     specialization: Option<&crate::interface::Specialization>,
-) -> Result<(Vec<u32>, crate::interface::ControlFlow), Error> {
+) -> Result<(Emitted, crate::interface::ControlFlow), Error> {
     let insts = &prepared.instructions;
     let analysis = &prepared.analysis;
     let mut module = Module::new();
@@ -235,7 +235,7 @@ fn module_inner(
     code.native_packed_half_modes(function);
     code.native_denorm_flush_mode(function);
     code.native_vertex_modes(function);
-    Ok((code.module.finish(), control_flow))
+    Ok((code.module.finish()?, control_flow))
 }
 
 fn take_module(module: &mut Module) -> Module {
