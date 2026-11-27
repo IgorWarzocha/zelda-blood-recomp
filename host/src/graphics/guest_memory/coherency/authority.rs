@@ -2,6 +2,7 @@
 //! Readers take SharedSpace before this owner. A pending write transaction
 //! bridges native guard arming and publication of the actual GPU receipt.
 use super::*;
+use std::ops::ControlFlow;
 use std::sync::{Mutex, MutexGuard};
 
 #[derive(Clone, Default)]
@@ -28,13 +29,18 @@ pub(super) struct PendingWrites {
 }
 
 impl PendingWrites {
-    pub(super) fn visit_holes(&self, range: &Range<u64>, mut visit: impl FnMut(Range<u64>)) {
+    pub(super) fn visit_holes<B>(
+        &self,
+        range: &Range<u64>,
+        mut visit: impl FnMut(Range<u64>) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
         if self.converted.any() {
             for hole in self.raw.holes(range) {
-                self.converted.holes(&hole).for_each(&mut visit);
+                self.converted.holes(&hole).try_for_each(&mut visit)?;
             }
+            ControlFlow::Continue(())
         } else {
-            self.raw.holes(range).for_each(visit);
+            self.raw.holes(range).try_for_each(visit)
         }
     }
 

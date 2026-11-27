@@ -3,6 +3,7 @@
 use super::*;
 use input_trace::Origin;
 use staging::CaptureSource;
+use std::ops::ControlFlow;
 
 impl Coherence {
     pub(super) fn capture(
@@ -319,12 +320,13 @@ pub(super) fn prepare_holes(
                 accepted = gap.end;
             }
             let mut blocked = gap.start;
-            pending.visit_holes(&gap, |hole| {
+            let _ = pending.visit_holes::<std::convert::Infallible>(&gap, |hole| {
                 if trace {
                     staged.trace(pool, blocked..hole.start, || Origin::PendingGpu);
                     blocked = hole.end;
                 }
                 holes.push((row, hole));
+                ControlFlow::Continue(())
             });
             if trace {
                 staged.trace(pool, blocked..gap.end, || Origin::PendingGpu);
