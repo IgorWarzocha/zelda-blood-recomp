@@ -5,13 +5,9 @@ use super::native_backend::{GuestDevice, SharedDevice, lock_device, try_lock_pub
 use crate::{fault::BootFault, map::SharedSpace};
 use memory::{CpuGuardBroker, CpuGuardFault, CpuGuardOwner, CpuGuardProgress};
 use std::{
-    sync::{Arc, LazyLock, Mutex, TryLockError},
+    sync::{Arc, Mutex, TryLockError},
     time::Duration,
 };
-
-static DETACHED_RAW_READBACK: LazyLock<bool> = LazyLock::new(|| {
-    std::env::var_os("ZELDA_NVN_DETACHED_RAW_READBACK").as_deref() == Some("1".as_ref())
-});
 
 pub(crate) fn start_native(
     space: SharedSpace,
@@ -197,11 +193,7 @@ impl Publisher {
             unreachable!("native guard admission resolved before polling");
         };
         let bytes = *bytes;
-        let work = match work
-            .take()
-            .unwrap()
-            .into_ready_raw(page, !page.write && *DETACHED_RAW_READBACK)
-        {
+        let work = match work.take().unwrap().into_ready_raw(page) {
             Ok(work) => {
                 let space = self.space.clone();
                 let raw = self.raw.clone();

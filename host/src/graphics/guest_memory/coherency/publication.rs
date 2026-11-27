@@ -105,17 +105,21 @@ impl PagePublication {
     pub(in crate::graphics) fn into_ready_raw(
         mut self,
         fault: memory::CpuGuardFault,
-        allow_staged: bool,
     ) -> Result<ReadyRaw, Self> {
         let original = self.pages.first().is_some_and(|page| {
             page.address == fault.address && page.generation == fault.generation
         });
-        // All image sources contribute a codec, including ones that need
-        // no conversion. A raw readback has no borrowed mapped patches.
         let raw = match &self.source {
             Captured::Mapped => true,
             Captured::Staged { readback, codecs } => {
-                allow_staged && readback.is_some() && codecs.is_empty()
+                // All image sources carry a codec. Keep expanded linear
+                // streaming reads off the shared page-publication credit.
+                !fault.write
+                    && readback.is_some()
+                    && codecs.is_empty()
+                    && matches!(self.scope.as_slice(), [scope]
+                        if scope.start == fault.address
+                            && scope.end - scope.start <= memory::CpuGuardFault::OBSERVATION_WINDOW_BYTES)
             }
         };
         if !original || !raw {
