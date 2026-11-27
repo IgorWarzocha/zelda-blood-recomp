@@ -93,6 +93,13 @@ impl<T> PreparedMetadata<T> {
         self.slot.completed.load(Ordering::Acquire)
     }
 
+    pub(in crate::program) fn ready_with(&self, accept: impl FnOnce(&T) -> bool) -> bool {
+        self.ready()
+            && self.slot.state.try_lock().ok().is_some_and(
+                |state| matches!(&*state, ResultState::Completed(Ok(value)) if accept(value)),
+            )
+    }
+
     /// Give the original head a live producer without waiting for its result.
     /// Returns true when this head starts work that had no queue credit.
     pub fn require(&mut self, pool: &RecordingPool) -> bool {

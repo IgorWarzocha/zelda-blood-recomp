@@ -5,7 +5,7 @@ use super::super::{
 };
 use super::*;
 use crate::graphics::{guest_memory::PoolUse, native_window::PresentJob};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub(in crate::graphics::guest_commands) enum Work {
     Wait {
@@ -31,6 +31,7 @@ impl Work {
 pub(in crate::graphics::guest_commands) struct ReservedWork {
     reservation: Arc<Reservation>,
     active: Option<Prefix>,
+    supplied_drained_head: bool,
 }
 
 impl ReservedWork {
@@ -38,6 +39,7 @@ impl ReservedWork {
         Self {
             reservation,
             active: None,
+            supplied_drained_head: false,
         }
     }
 
@@ -47,6 +49,11 @@ impl ReservedWork {
         gpu: &mut Gpu<'_>,
         ready: &mut Ready,
     ) -> Result<Advance, BootFault> {
+        static DRAIN_PREFIX: OnceLock<bool> = OnceLock::new();
+        let supply_drained = *DRAIN_PREFIX.get_or_init(|| {
+            std::env::var("ZELDA_NVN_DRAINED_GRAPHICS_PREFIX").as_deref() == Ok("1")
+        });
+        let mut prior_fragment = None;
         loop {
             if self.active.is_none() {
                 let prefix = match self.reservation.next()? {
@@ -81,13 +88,42 @@ impl ReservedWork {
                         queue.identity, prefix.reservation, prefix.ordinal,
                     ));
                 }
+                if supply_drained
+                    && !self.supplied_drained_head
+                    && let Some(after) = prior_fragment
+                    && let Some(drained) = ready.drained_supply(gpu)
+                {
+                    // Only one additional cut per reservation. The next
+                    // fragment is owned but wholly untouched by this cut.
+                    let programs = ready.programs.len();
+                    flush(queue, gpu, ready, "graphics-drained-prefix")?;
+                    self.supplied_drained_head = true;
+                    let batch = queue
+                        .tail
+                        .as_ref()
+                        .expect("nonempty native submission")
+                        .value();
+                    platform::frame_trace::event(
+                        "nvn_prefix_edge",
+                        format_args!(
+                            "edge=graphics-supply queue_identity={} reservation={} fragment={after} next_fragment={} drained={drained} batch={batch} programs={programs}",
+                            queue.identity, prefix.reservation, prefix.ordinal,
+                        ),
+                    );
+                    self.active = Some(prefix);
+                    return Ok(Advance::Runnable);
+                }
                 self.active = Some(prefix);
             }
             let advance = self.active.as_mut().unwrap().drive(queue, gpu, ready)?;
             if !matches!(advance, Advance::Complete) {
                 return Ok(advance);
             }
-            ready.completed(self.active.take().unwrap().native, queue, gpu)?;
+            let finished = self.active.take().unwrap();
+            if supply_drained && !self.supplied_drained_head {
+                prior_fragment = Some(finished.ordinal);
+            }
+            ready.completed(finished.native, queue, gpu)?;
             if gpu.completed_cut(ready) {
                 return Ok(Advance::Runnable);
             }

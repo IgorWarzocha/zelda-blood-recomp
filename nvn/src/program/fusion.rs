@@ -172,6 +172,12 @@ impl OrderedBatch {
         Ok(())
     }
 
+    /// At least one closed physical group exists and every closed product is
+    /// ready. Any open group was already admitted for independent recording.
+    pub fn recorded_prefix_ready(&self) -> bool {
+        !self.failed && self.recording.recorded_prefix_ready()
+    }
+
     /// Close only the encoding group. Host alias/guard preparation and queue
     /// acceptance remain one transaction around this physical wait position.
     pub fn wait_before(

@@ -200,6 +200,15 @@ impl Ordered {
         self.programs.len() + self.pending.len()
     }
 
+    pub(super) fn recorded_prefix_ready(&self) -> bool {
+        self.failure.is_none()
+            && self.len() != 0
+            && self.pending.iter().all(|slot| match slot {
+                Output::Ready(_) => true,
+                Output::Encoding { job, .. } => job.ready_with(|(result, _)| result.is_ok()),
+            })
+    }
+
     pub(super) fn offer(
         &mut self,
         device: &Device,

@@ -36,6 +36,16 @@ impl Ready {
         self.owners.len() + self.ends.len() >= nvn::CommandCapacity::current().ready_prefixes
     }
 
+    pub fn drained_supply(&self, gpu: &Gpu<'_>) -> Option<u64> {
+        if self.gpu_gates == 0 || self.producer.is_some() {
+            return None;
+        }
+        let drained = gpu.device.drained_graphics_tail()?;
+        self.preparation
+            .recorded_prefix_ready(self.programs.len())
+            .then_some(drained)
+    }
+
     pub fn push(&mut self, program: nvn::Program) {
         self.programs.push(program);
     }

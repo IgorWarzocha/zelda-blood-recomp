@@ -68,6 +68,10 @@ impl AliasPrefix {
         self.encoding.logical
     }
 
+    pub(in crate::graphics::guest_memory) fn recorded_prefix_ready(&self) -> bool {
+        self.audit.is_none() && self.encoding.recorded_prefix_ready()
+    }
+
     pub(in crate::graphics::guest_memory) fn wait_before_suffix(
         &mut self,
         receipt: nvn::Submission,
