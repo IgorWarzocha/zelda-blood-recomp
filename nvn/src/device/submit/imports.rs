@@ -29,7 +29,7 @@ pub(super) fn accepted(ctx: &Context, batch: u64, programs: &[Program]) {
         if let Some(raw) = buffer.memory.imported_memory()
             && allocations.insert(raw)
         {
-            allocation_bytes += buffer.memory.block_bytes();
+            allocation_bytes += buffer.memory.bytes;
         }
     }
     if uses != 0 {

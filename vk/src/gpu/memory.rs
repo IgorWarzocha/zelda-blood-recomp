@@ -4,30 +4,14 @@
 //! vk-mem 0.5 cannot attach a per-allocation `VkMemoryAllocateInfo` pNext, so
 //! DMA-BUF and host-pointer imports stay direct `vkAllocateMemory`.
 
-use ash::vk::{self, Handle};
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex, RwLock, Weak},
-};
+use ash::vk;
+use std::sync::{Arc, RwLock};
 use vk_mem::{Alloc, AllocationCreateFlags, AllocationCreateInfo, MemoryUsage};
 
 use crate::error::Error;
 
-/// One Vulkan memory block. Interested leases share this identity so a
-/// cache charges its backing once.
-pub struct BlockLive {
-    pub bytes: u64,
-}
-
-impl BlockLive {
-    pub fn new(bytes: u64) -> Self {
-        Self { bytes }
-    }
-}
-
 struct Inner {
     allocator: vk_mem::Allocator,
-    blocks: Mutex<HashMap<u64, Weak<BlockLive>>>,
 }
 
 pub struct DeviceAllocator {
@@ -44,27 +28,11 @@ pub struct GpuAllocation {
     pub offset: u64,
     pub size: u64,
     pub memory_type: u32,
-    block_bytes: u64,
     pub flags: vk::MemoryPropertyFlags,
     pub mapped: Option<usize>,
 }
 
 impl GpuAllocation {
-    pub fn block_witness(&self) -> Arc<BlockLive> {
-        let id = self.memory.as_raw();
-        let mut blocks = self.inner.blocks.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(live) = blocks.get(&id).and_then(Weak::upgrade) {
-            return live;
-        }
-        // Sweep on new block identities, not every allocation from a live block.
-        if blocks.len() >= blocks.capacity() {
-            blocks.retain(|_, weak| weak.strong_count() != 0);
-        }
-        let live = Arc::new(BlockLive::new(self.block_bytes));
-        blocks.insert(id, Arc::downgrade(&live));
-        live
-    }
-
     pub unsafe fn bind_buffer(&self, buffer: vk::Buffer) -> Result<(), vk::Result> {
         unsafe {
             self.inner
@@ -123,10 +91,7 @@ impl DeviceAllocator {
         let allocator = unsafe { vk_mem::Allocator::new(info) }?;
         let props = *unsafe { allocator.get_memory_properties() };
         Ok(Self {
-            inner: RwLock::new(Some(Arc::new(Inner {
-                allocator,
-                blocks: Mutex::new(HashMap::new()),
-            }))),
+            inner: RwLock::new(Some(Arc::new(Inner { allocator }))),
             props,
             coherent_system_bits: coherent_system_bits(&props),
             budget,
@@ -187,8 +152,7 @@ impl DeviceAllocator {
     }
 
     fn finish(&self, inner: Arc<Inner>, allocation: vk_mem::Allocation) -> GpuAllocation {
-        let info = inner.allocator.get_allocation_info2(&allocation);
-        let base = info.allocation_info;
+        let base = inner.allocator.get_allocation_info(&allocation);
         let flags = self.props.memory_types[base.memory_type as usize].property_flags;
         GpuAllocation {
             inner,
@@ -197,7 +161,6 @@ impl DeviceAllocator {
             offset: base.offset,
             size: base.size,
             memory_type: base.memory_type,
-            block_bytes: info.block_size,
             flags,
             mapped: std::ptr::NonNull::new(base.mapped_data as *mut u8)
                 .map(|pointer| pointer.as_ptr() as usize),

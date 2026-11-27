@@ -32,7 +32,6 @@ pub use gpu::install_host_overlay_hooks;
 pub use gpu::maintenance8;
 pub use gpu::reserve_shader_disk_cache;
 pub use gpu::scene;
-pub use gpu::{BlockLive, DeviceAllocator, GpuAllocation, GpuRequest};
 pub use gpu::{
     BufferBinding, BufferPublication, BufferReadback, BufferReadbackCookie,
     BufferReadbackCookieFacts, BufferReadbackEvidence, BufferReadbackSourceFacts,
@@ -45,6 +44,7 @@ pub use gpu::{
     Recorded, RecordedBufferReadback, RecordedCounters, SealedBatch, Submitted, SubmittedBatch,
     SubmittedCounters, anchor_gpu_operation_profile,
 };
+pub use gpu::{DeviceAllocator, GpuAllocation, GpuRequest};
 pub use gpu::{RecordedScene, SceneCamera, SceneOutput, SceneSettings};
 pub use ids::{CompletionFence, GuestTicket};
 pub use image::{

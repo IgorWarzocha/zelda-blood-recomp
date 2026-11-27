@@ -9,7 +9,6 @@ pub(crate) struct Memory {
     pub(super) host_cached: bool,
     pub(super) flags: vk::MemoryPropertyFlags,
     mapped: Option<usize>,
-    witness: Arc<native_vk::BlockLive>,
     backing: Backing,
     _charge: Option<audit::Charge>,
     // Keep device dispatch alive through the backing's final release.
@@ -37,14 +36,6 @@ impl Drop for Memory {
 }
 
 impl Memory {
-    pub(crate) fn witness(&self) -> &Arc<native_vk::BlockLive> {
-        &self.witness
-    }
-
-    pub(crate) fn block_bytes(&self) -> u64 {
-        self.witness.bytes
-    }
-
     pub(crate) fn imported_readonly(&self) -> bool {
         matches!(self.backing, Backing::Imported { .. })
     }
@@ -84,7 +75,6 @@ impl Memory {
             host_cached: gpu.flags.contains(vk::MemoryPropertyFlags::HOST_CACHED),
             flags: gpu.flags,
             mapped: gpu.mapped,
-            witness: gpu.block_witness(),
             _charge: audit::Charge::new(heap, site, gpu.size),
             backing: Backing::Vma { _lease: gpu },
             _device: ctx.renderer.allocation_owner(),
@@ -101,7 +91,6 @@ impl Memory {
         credit: Option<super::dma_buf::Credit>,
     ) -> Self {
         let kind = ctx.heaps.memory_types[index as usize];
-        let witness = Arc::new(native_vk::BlockLive::new(bytes));
         Self {
             bytes,
             host_cached: kind
@@ -109,7 +98,6 @@ impl Memory {
                 .contains(vk::MemoryPropertyFlags::HOST_CACHED),
             flags: kind.property_flags,
             mapped: None,
-            witness,
             _charge: audit::Charge::new(kind.heap_index, site, bytes),
             backing: Backing::Imported {
                 device: ctx.vk.clone(),
