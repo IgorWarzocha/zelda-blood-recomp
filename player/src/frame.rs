@@ -63,7 +63,7 @@ impl std::fmt::Display for Error {
             Self::Clock => f.write_str("present completion timestamps are not monotonic"),
             Self::FsrUnavailable { assets } => write!(
                 f,
-                "FSR 4.1.1 requires a configured native scene consumer (assets {}); restart with FSR411_PRESET=off to run without it",
+                "FSR 4.1.2 requires a configured native scene consumer (assets {}); restart with FSR411_PRESET=off to run without it",
                 assets.display()
             ),
         }

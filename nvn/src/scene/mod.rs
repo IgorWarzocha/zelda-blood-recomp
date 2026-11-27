@@ -15,7 +15,7 @@ use crate::{
     context::Context,
 };
 use ash::vk;
-use native_vk::scene::{SLOTS, SceneDevice, SceneGpu};
+use native_vk::scene::{SLOTS, SceneDevice, SceneGpu, SdkCamera, SdkImage};
 use std::sync::{Arc, Mutex};
 
 pub use crate::readback::color::CapturedColor;
@@ -80,13 +80,14 @@ struct History {
 
 struct Slot {
     output: Output,
+    camera_packet: Arc<Buffer>,
     last_user: Option<Submission>,
 }
 
 #[derive(Clone)]
 struct Output {
     sampled: TextureView,
-    storage: TextureView,
+    sdk: SdkImage,
 }
 
 #[derive(Clone)]
@@ -100,6 +101,7 @@ struct Frame {
     reset: bool,
     origin: SceneOrigin,
     output: Output,
+    camera_packet: Arc<Buffer>,
     state: Mutex<FrameState>,
 }
 
@@ -108,7 +110,8 @@ struct FrameState {
     captured: bool,
     resolved: bool,
     claimed_capture: bool,
-    accepted_capture: Option<u64>,
+    accepted_capture: Option<Submission>,
+    camera: Option<SdkCamera>,
     accepted_resolve: Option<u64>,
 }
 
@@ -143,7 +146,6 @@ impl Scene {
                     instance: &context.instance,
                     device: &context.vk,
                     physical: context.physical,
-                    family: context.family,
                     allocator: context.renderer.allocator(),
                     limits: &context.caps.limits,
                     enabled,
@@ -161,6 +163,7 @@ impl Scene {
             .map(|_| {
                 Ok(Slot {
                     output: Output::new(device, extent, capture_color)?,
+                    camera_packet: Buffer::readback(&context, SdkCamera::BYTES as u64)?,
                     last_user: None,
                 })
             })
@@ -218,6 +221,7 @@ impl Scene {
             (Some(prev), prior.checked_add(1) != Some(epoch))
         });
         let output = current.output.clone();
+        let camera_packet = current.camera_packet.clone();
         state.live = Some(epoch);
         Ok(SceneAdmission::Frame(SceneFrame(Arc::new(Frame {
             owner: Arc::clone(&self.owner),
@@ -227,12 +231,41 @@ impl Scene {
             reset,
             origin,
             output,
+            camera_packet,
             state: Mutex::new(FrameState::default()),
         }))))
     }
 }
 
 impl SceneFrame {
+    /// At the existing composite boundary, acquire the exact origin receipt.
+    /// Never wait inside the Vulkan recorder or while holding the renderer.
+    pub fn camera_pending(&self) -> Result<Option<Submission>, Error> {
+        let frame = &self.0;
+        let mut state = frame
+            .state
+            .lock()
+            .map_err(|_| Error::Invalid("FSR frame poisoned"))?;
+        if state.camera.is_some() {
+            return Ok(None);
+        }
+        let receipt = state
+            .accepted_capture
+            .as_ref()
+            .ok_or(Error::Invalid("FSR origin not submitted"))?;
+        if !receipt.completed()? {
+            return Ok(Some(receipt.clone()));
+        }
+        let mapped = crate::readback::DiagnosticReadback::map(&frame.camera_packet)?;
+        let packet = mapped
+            .bytes()
+            .get(..SdkCamera::BYTES)
+            .ok_or(Error::Invalid("FSR camera packet size"))?;
+        state.camera =
+            Some(SdkCamera::from_packet(packet).map_err(|e| Error::Loader(e.to_string()))?);
+        Ok(None)
+    }
+
     pub fn slot(&self) -> usize {
         self.0.slot
     }
@@ -322,9 +355,30 @@ impl Output {
                 },
             flags: vk::ImageCreateFlags::empty(),
         })?;
-        let view = |usage, alpha| TextureViewInfo {
+        // The SDK owns its identity storage view. Keep only the sampled view
+        // the guest companion uses, including its alpha-one contract.
+        let sdk = unsafe {
+            SdkImage::new(
+                surface.0.handle,
+                &vk::ImageCreateInfo::default()
+                    .image_type(vk::ImageType::TYPE_2D)
+                    .format(format)
+                    .extent(vk::Extent3D {
+                        width: extent[0],
+                        height: extent[1],
+                        depth: extent[2],
+                    })
+                    .mip_levels(1)
+                    .array_layers(1)
+                    .samples(vk::SampleCountFlags::TYPE_1)
+                    .tiling(vk::ImageTiling::OPTIMAL)
+                    .usage(surface.0.info.usage),
+            )
+        }
+        .map_err(|error| Error::Loader(error.to_string()))?;
+        let view = TextureViewInfo {
             format,
-            usage,
+            usage: sampled,
             kind: vk::ImageViewType::TYPE_2D,
             aspects: vk::ImageAspectFlags::COLOR,
             levels: 0..1,
@@ -333,13 +387,12 @@ impl Output {
                 vk::ComponentSwizzle::IDENTITY,
                 vk::ComponentSwizzle::IDENTITY,
                 vk::ComponentSwizzle::IDENTITY,
-                alpha,
+                vk::ComponentSwizzle::ONE,
             ],
         };
         Ok(Self {
-            sampled: device.texture_view(&surface, view(sampled, vk::ComponentSwizzle::ONE))?,
-            storage: device
-                .texture_view(&surface, view(storage, vk::ComponentSwizzle::IDENTITY))?,
+            sampled: device.texture_view(&surface, view)?,
+            sdk,
         })
     }
 }

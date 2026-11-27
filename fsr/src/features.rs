@@ -1,12 +1,9 @@
-//! Queried FSR prerequisites and typed device-create feature requests.
-use crate::{Error, Facts, missing};
+//! The official SDK chooses its model. Request actual Vulkan features, not
+//! the old captured INT8 provider's hardcoded prerequisite list.
+use crate::Error;
+use crate::sdk::features::{CooperativeMatrix2, Float8};
 use ash::vk;
-
-pub const EXTENSIONS: [&std::ffi::CStr; 3] = [
-    c"VK_KHR_push_descriptor",
-    c"VK_KHR_compute_shader_derivatives",
-    c"VK_VALVE_shader_mixed_float_dot_product",
-];
+use std::ffi::CStr;
 
 /// VALVE feature ABI missing from ash 0.38; matches vulkan_core.h.
 #[repr(C)]
@@ -38,91 +35,165 @@ unsafe impl TaggedStructure for MixedFeatures {
 unsafe impl vk::ExtendsPhysicalDeviceFeatures2 for MixedFeatures {}
 unsafe impl vk::ExtendsDeviceCreateInfo for MixedFeatures {}
 
-pub struct Requirements {
-    pub facts: Facts,
-    pub mixed: MixedFeatures,
-    /// KHR and NV use the same feature structure and structure type.
-    pub derivatives: vk::PhysicalDeviceComputeShaderDerivativesFeaturesNV<'static>,
+#[derive(Clone, Debug)]
+pub struct Facts {
+    pub fp8: bool,
+    missing: Option<&'static str>,
+}
+pub fn missing(facts: &Facts) -> Option<&'static str> {
+    facts.missing
 }
 
+pub struct Requirements {
+    pub facts: Facts,
+    mixed: MixedFeatures,
+    derivatives: vk::PhysicalDeviceComputeShaderDerivativesFeaturesNV<'static>,
+    coherent: vk::PhysicalDeviceCoherentMemoryFeaturesAMD<'static>,
+    float8: Float8,
+    matrix2: CooperativeMatrix2,
+    pub extensions: Vec<&'static CStr>,
+    variable_pointers: vk::Bool32,
+    variable_pointers_storage: vk::Bool32,
+    storage16: vk::Bool32,
+    int8: vk::Bool32,
+    integer_dot: vk::Bool32,
+}
 impl Requirements {
-    /// Query support only. These facts do not attest logical-device enablement.
-    ///
     /// # Safety
-    /// `physical` must belong to `instance`, supporting Vulkan 1.3.
+    /// physical belongs to this instance.
     pub unsafe fn query(
         instance: &ash::Instance,
         physical: vk::PhysicalDevice,
     ) -> Result<Self, Error> {
-        let properties = unsafe { instance.get_physical_device_properties(physical) };
-        if properties.api_version < vk::API_VERSION_1_3 {
-            return Err(Error::Requirement("Vulkan 1.3"));
-        }
-        let extensions = unsafe { instance.enumerate_device_extension_properties(physical) }
-            .map_err(|err| Error::Vulkan("vkEnumerateDeviceExtensionProperties", err.as_raw()))?;
-        let has = |name: &std::ffi::CStr| {
-            extensions
+        let props = unsafe { instance.get_physical_device_properties(physical) };
+        let available = unsafe { instance.enumerate_device_extension_properties(physical) }
+            .map_err(|e| Error::Vulkan("vkEnumerateDeviceExtensionProperties", e.as_raw()))?;
+        let has = |name: &CStr| {
+            available
                 .iter()
-                .any(|ext| unsafe { std::ffi::CStr::from_ptr(ext.extension_name.as_ptr()) == name })
+                .any(|e| unsafe { CStr::from_ptr(e.extension_name.as_ptr()) == name })
         };
-        let mut mixed = MixedFeatures::default();
-        let mut derivatives = vk::PhysicalDeviceComputeShaderDerivativesFeaturesNV::default();
+        let push = c"VK_KHR_push_descriptor";
+        let mixed_name = c"VK_VALVE_shader_mixed_float_dot_product";
+        let derivatives_name = c"VK_KHR_compute_shader_derivatives";
+        let coherent_name = c"VK_AMD_device_coherent_memory";
+        let matrix_name = c"VK_KHR_cooperative_matrix";
+        let float8_name = c"VK_EXT_shader_float8";
+        let matrix2_name = c"VK_NV_cooperative_matrix2";
+        let fp8_ext = has(matrix_name) && has(float8_name) && has(matrix2_name);
+        let mut f11 = vk::PhysicalDeviceVulkan11Features::default();
         let mut f12 = vk::PhysicalDeviceVulkan12Features::default();
         let mut f13 = vk::PhysicalDeviceVulkan13Features::default();
-        let mut features = vk::PhysicalDeviceFeatures2::default()
+        let mut mixed = MixedFeatures::default();
+        let mut derivatives = vk::PhysicalDeviceComputeShaderDerivativesFeaturesNV::default();
+        let mut coherent = vk::PhysicalDeviceCoherentMemoryFeaturesAMD::default();
+        let mut matrix = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default();
+        let mut float8 = Float8::default();
+        let mut matrix2 = CooperativeMatrix2::default();
+        let mut query = vk::PhysicalDeviceFeatures2::default()
+            .push_next(&mut f11)
             .push_next(&mut f12)
             .push_next(&mut f13);
-        if has(EXTENSIONS[2]) {
-            features = features.push_next(&mut mixed);
+        if has(mixed_name) {
+            query = query.push_next(&mut mixed);
         }
-        if has(EXTENSIONS[1]) {
-            features = features.push_next(&mut derivatives);
+        if has(derivatives_name) {
+            query = query.push_next(&mut derivatives);
         }
-        unsafe { instance.get_physical_device_features2(physical, &mut features) };
-        let core = features.features;
-        let mut floats = vk::PhysicalDeviceFloatControlsProperties::default();
-        let mut subgroup = vk::PhysicalDeviceSubgroupProperties::default();
-        let mut properties = vk::PhysicalDeviceProperties2::default()
-            .push_next(&mut floats)
-            .push_next(&mut subgroup);
-        unsafe { instance.get_physical_device_properties2(physical, &mut properties) };
-        let facts = Facts {
-            shader_float16: f12.shader_float16 != 0,
-            shader_int8: f12.shader_int8 != 0,
-            shader_int16: core.shader_int16 != 0,
-            shader_integer_dot_product: f13.shader_integer_dot_product != 0,
-            mixed_float16_acc_f32: mixed.float16_acc_f32 != 0,
-            compute_derivative_group_linear: derivatives.compute_derivative_group_linear != 0,
-            subgroup_compute: subgroup
-                .supported_stages
-                .contains(vk::ShaderStageFlags::COMPUTE),
-            subgroup_quad: subgroup
-                .supported_operations
-                .contains(vk::SubgroupFeatureFlags::QUAD),
-            denorm_preserve_f16: floats.shader_denorm_preserve_float16 != 0,
-            storage_write_without_format: core.shader_storage_image_write_without_format != 0,
-            synchronization2: f13.synchronization2 != 0,
-            push_descriptor: has(EXTENSIONS[0]),
-            mixed_extension: has(EXTENSIONS[2]),
-            derivatives_extension: has(EXTENSIONS[1]),
+        if has(coherent_name) {
+            query = query.push_next(&mut coherent);
+        }
+        if fp8_ext {
+            query = query
+                .push_next(&mut matrix)
+                .push_next(&mut float8)
+                .push_next(&mut matrix2);
+        }
+        unsafe {
+            instance.get_physical_device_features2(physical, &mut query);
+        }
+        let core = query.features;
+        let fp8 = fp8_ext
+            && matrix.cooperative_matrix != 0
+            && float8.shader_float8 != 0
+            && float8.cooperative_matrix != 0
+            && matrix2.conversions != 0
+            && f11.storage_buffer16_bit_access != 0
+            && f11.variable_pointers != 0
+            && f12.vulkan_memory_model != 0;
+        let int8 = has(mixed_name)
+            && mixed.float16_acc_f32 != 0
+            && f12.shader_int8 != 0
+            && f13.shader_integer_dot_product != 0;
+        let missing = if props.vendor_id != 0x1002 {
+            Some("AMD Radeon")
+        } else if props.api_version < vk::API_VERSION_1_3 {
+            Some("Vulkan 1.3")
+        } else if !has(push) {
+            Some("VK_KHR_push_descriptor (game camera)")
+        } else if !has(derivatives_name) || derivatives.compute_derivative_group_linear == 0 {
+            Some("compute shader derivatives")
+        } else if f12.shader_float16 == 0
+            || core.shader_int16 == 0
+            || core.shader_storage_image_write_without_format == 0
+        {
+            Some("FP16 / storage image support")
+        } else if f13.synchronization2 == 0 || f13.subgroup_size_control == 0 {
+            Some("synchronization2 / subgroup size control")
+        } else if props.device_id == 0x7550 && !fp8_ext {
+            Some(
+                "RDNA4 FP8 cooperative matrix extensions (VK_KHR_cooperative_matrix, VK_EXT_shader_float8, VK_NV_cooperative_matrix2)",
+            )
+        } else if props.device_id == 0x7550 && !fp8 {
+            Some("RDNA4 FP8 cooperative matrix feature bits")
+        } else if !fp8 && !int8 {
+            Some("FSR 4 ML features")
+        } else {
+            None
         };
-        // Return clean requests, never links into the temporary query chain.
-        mixed = MixedFeatures::default();
-        mixed.float16_acc_f32 = facts.mixed_float16_acc_f32.into();
-        derivatives = vk::PhysicalDeviceComputeShaderDerivativesFeaturesNV::default()
-            .compute_derivative_group_linear(facts.compute_derivative_group_linear);
+        let mut extensions = vec![push, derivatives_name];
+        let mixed_enabled = has(mixed_name) && mixed.float16_acc_f32 != 0;
+        let coherent_enabled = has(coherent_name) && coherent.device_coherent_memory != 0;
+        if mixed_enabled {
+            extensions.push(mixed_name);
+        }
+        if coherent_enabled {
+            extensions.push(coherent_name);
+        }
+        if fp8 {
+            extensions.extend([float8_name, matrix2_name]);
+        }
+        let mut clean_mixed = MixedFeatures::default();
+        clean_mixed.float16_acc_f32 = mixed_enabled.into();
+        let clean_derivatives = vk::PhysicalDeviceComputeShaderDerivativesFeaturesNV::default()
+            .compute_derivative_group_linear(derivatives.compute_derivative_group_linear != 0)
+            .compute_derivative_group_quads(derivatives.compute_derivative_group_quads != 0);
+        let mut clean_float8 = Float8::default();
+        clean_float8.shader_float8 = fp8.into();
+        clean_float8.cooperative_matrix = fp8.into();
+        let mut clean_matrix2 = CooperativeMatrix2::default();
+        clean_matrix2.conversions = fp8.into();
         Ok(Self {
-            facts,
-            mixed,
-            derivatives,
+            facts: Facts { fp8, missing },
+            mixed: clean_mixed,
+            derivatives: clean_derivatives,
+            coherent: vk::PhysicalDeviceCoherentMemoryFeaturesAMD::default()
+                .device_coherent_memory(coherent_enabled),
+            float8: clean_float8,
+            matrix2: clean_matrix2,
+            extensions,
+            variable_pointers: f11.variable_pointers,
+            variable_pointers_storage: f11.variable_pointers_storage_buffer,
+            storage16: f11.storage_buffer16_bit_access,
+            int8: f12.shader_int8,
+            integer_dot: f13.shader_integer_dot_product,
         })
     }
 
-    /// Merge prerequisites into the caller's single core/1.2/1.3 chain.
-    /// Also attach `mixed`, `derivatives` and enable all `EXTENSIONS` at creation.
     pub fn enable(
         &self,
         core: &mut vk::PhysicalDeviceFeatures,
+        f11: &mut vk::PhysicalDeviceVulkan11Features<'_>,
         f12: &mut vk::PhysicalDeviceVulkan12Features<'_>,
         f13: &mut vk::PhysicalDeviceVulkan13Features<'_>,
     ) -> Result<(), Error> {
@@ -131,10 +202,38 @@ impl Requirements {
         }
         core.shader_int16 = vk::TRUE;
         core.shader_storage_image_write_without_format = vk::TRUE;
+        f11.storage_buffer16_bit_access = self.storage16;
+        f11.variable_pointers = self.variable_pointers;
+        f11.variable_pointers_storage_buffer = self.variable_pointers_storage;
         f12.shader_float16 = vk::TRUE;
-        f12.shader_int8 = vk::TRUE;
-        f13.shader_integer_dot_product = vk::TRUE;
+        f12.shader_int8 = self.int8;
+        if self.facts.fp8 {
+            f12.vulkan_memory_model = vk::TRUE;
+        }
+        f13.shader_integer_dot_product = self.integer_dot;
         f13.synchronization2 = vk::TRUE;
+        f13.subgroup_size_control = vk::TRUE;
         Ok(())
+    }
+
+    /// Add only SDK-specific structures. The caller owns the shared core and
+    /// KHR cooperative-matrix structs, which may have other consumers.
+    pub fn chain<'a>(
+        &'a mut self,
+        mut chain: vk::PhysicalDeviceFeatures2<'a>,
+    ) -> vk::PhysicalDeviceFeatures2<'a> {
+        chain = chain.push_next(&mut self.derivatives);
+        if self.mixed.float16_acc_f32 != 0 {
+            chain = chain.push_next(&mut self.mixed);
+        }
+        if self.coherent.device_coherent_memory != 0 {
+            chain = chain.push_next(&mut self.coherent);
+        }
+        if self.facts.fp8 {
+            chain = chain
+                .push_next(&mut self.float8)
+                .push_next(&mut self.matrix2);
+        }
+        chain
     }
 }

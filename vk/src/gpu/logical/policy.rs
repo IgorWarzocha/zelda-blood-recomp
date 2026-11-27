@@ -14,7 +14,10 @@ pub(super) fn fsr(
             })?;
     let missing = fsr::missing(&requirements.facts);
     let enabled = missing.is_none();
-    eprintln!("vk: FSR 4.1.1 enabled={enabled} missing={missing:?}");
+    eprintln!(
+        "vk: FSR SDK 4.1.2 enabled={enabled} fp8_features={} missing={missing:?}",
+        requirements.facts.fp8
+    );
     Ok((requirements, enabled))
 }
 
@@ -70,8 +73,12 @@ pub(super) fn v12(
     supported12: &vk::PhysicalDeviceVulkan12Features<'_>,
     native_bindless: bool,
 ) -> vk::PhysicalDeviceVulkan12Features<'static> {
+    let host_query_reset = supported12.host_query_reset != 0;
+    eprintln!(
+        "vk: host query reset={host_query_reset} (unsupported devices end rendering before GPU query resets)"
+    );
     vk::PhysicalDeviceVulkan12Features::default()
-        .host_query_reset(supported12.host_query_reset != 0)
+        .host_query_reset(host_query_reset)
         .sampler_filter_minmax(supported12.sampler_filter_minmax != 0)
         .sampler_mirror_clamp_to_edge(supported12.sampler_mirror_clamp_to_edge != 0)
         .runtime_descriptor_array(native_bindless)

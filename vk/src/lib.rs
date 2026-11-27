@@ -44,8 +44,7 @@ pub use gpu::{
     Recorded, RecordedBufferReadback, RecordedCounters, SealedBatch, Submitted, SubmittedBatch,
     SubmittedCounters, anchor_gpu_operation_profile,
 };
-pub use gpu::{DeviceAllocator, GpuAllocation, GpuRequest};
-pub use gpu::{RecordedScene, SceneCamera, SceneOutput, SceneSettings};
+pub use gpu::{DeviceAllocator, GpuAllocation, GpuRequest, SceneSettings};
 pub use ids::{CompletionFence, GuestTicket};
 pub use image::{
     DeviceCaps, Image, ImageFlags, ImageKind, ResolvedView, ViewRequest, ViewType, ViewUse,

@@ -1,6 +1,6 @@
 #![recursion_limit = "256"]
 // Complete Send/Sync proofs through the retained native resource/schema graph.
-//! Host entry for a prepared ExeFS, its RomFS, and FSR 4.1.1 assets.
+//! Host entry for a prepared ExeFS, its RomFS, and FSR 4.1.2 SDK files.
 //!
 //! The lifter assigns bases. `rt-module` relocates and seals `main`, `subsdk0`,
 //! and `sdk`. A matching native guest library executes against Rust-owned

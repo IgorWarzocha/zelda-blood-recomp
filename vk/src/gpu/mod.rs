@@ -26,6 +26,7 @@ mod shading_rate;
 
 mod session;
 
+pub use game::SceneSettings;
 pub use game::graphics;
 pub use game::install_host_overlay_hooks;
 pub use game::scene_runtime as scene;
@@ -41,6 +42,5 @@ pub use game::{
     Recorded, RecordedBufferReadback, RecordedCounters, SealedBatch, Submitted, SubmittedBatch,
     SubmittedCounters, anchor_gpu_operation_profile,
 };
-pub use game::{RecordedScene, SceneCamera, SceneOutput, SceneSettings};
 pub use memory::{DeviceAllocator, GpuAllocation, Request as GpuRequest};
 pub(crate) use session::Session;

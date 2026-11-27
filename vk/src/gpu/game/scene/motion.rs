@@ -6,7 +6,7 @@
 //! Capture depth at its defining draw; record motion at the final HDR consumer.
 mod depth;
 mod pass;
-mod resources;
+pub(super) mod resources;
 mod sync;
 
 use super::camera::MOTION_CAMERA_BYTES;
@@ -169,17 +169,17 @@ impl Motion {
         })
     }
 
-    pub(super) fn color(&self) -> fsr::View {
-        self.color.view()
+    pub(super) fn color(&self) -> &Image {
+        &self.color
     }
-    pub(super) fn depth(&self, slot: usize) -> fsr::View {
-        self.depth.view(slot)
+    pub(super) fn depth(&self, slot: usize) -> &Image {
+        self.depth.image(slot)
     }
-    pub(super) fn motion(&self) -> fsr::View {
-        self.motion.view()
+    pub(super) fn motion(&self) -> &Image {
+        &self.motion
     }
-    pub(super) fn flow(&self) -> fsr::View {
-        self.evidence.view()
+    pub(super) fn flow(&self) -> &Image {
+        &self.evidence
     }
 
     pub(super) fn capture_depth(

@@ -1,4 +1,4 @@
-//! Scene kernels shared by both Vulkan command owners. Does not submit, wait,
+//! Scene kernels owned by the NVN renderer. Does not submit, wait,
 //! classify guest draws, or acknowledge scene output.
 use super::{
     SceneSettings,
@@ -10,6 +10,8 @@ use crate::Error;
 use ash::vk;
 use std::sync::Arc;
 
+pub use fsr::sdk::{SdkCamera, SdkImage};
+use fsr::sdk::{SdkFrame, SdkUpscaler};
 pub use fsr::{Facts as FsrFacts, features, missing};
 
 pub const CAMERA_BYTES: u64 = 21 * 16;
@@ -21,7 +23,6 @@ pub struct SceneDevice<'a> {
     pub instance: &'a ash::Instance,
     pub device: &'a ash::Device,
     pub physical: vk::PhysicalDevice,
-    pub family: u32,
     pub allocator: &'a crate::gpu::memory::DeviceAllocator,
     pub limits: &'a vk::PhysicalDeviceLimits,
     pub enabled: FsrFacts,
@@ -31,9 +32,13 @@ pub struct SceneDevice<'a> {
 }
 
 pub struct SceneGpu {
+    // SDK-created views of scene inputs are destroyed before their images.
+    fsr: SdkUpscaler,
     camera: Camera,
     motion: Motion,
-    fsr: fsr::Upscaler,
+    device: ash::Device,
+    last_dispatch: Option<std::time::Instant>,
+    metres_per_unit: f32,
     push: ash::khr::push_descriptor::Device,
     input: [u32; 2],
     settings: SceneSettings,
@@ -46,23 +51,7 @@ pub struct DepthCamera {
     pub camera_offset: u64,
 }
 
-#[derive(Clone, Copy)]
-pub struct CameraStatus {
-    pub buffer: vk::Buffer,
-    pub offset: u64,
-}
-
 impl SceneGpu {
-    pub fn check_assets(settings: &SceneSettings) -> Result<(), Error> {
-        Self::check_settings(settings)?;
-        fsr::load(
-            &settings.assets,
-            &fsr::asset_set(settings.output_width, settings.output_height, false),
-        )
-        .map_err(failure)?;
-        Ok(())
-    }
-
     fn check_settings(settings: &SceneSettings) -> Result<(), Error> {
         if settings.output_width == 0
             || settings.output_height == 0
@@ -120,29 +109,35 @@ impl SceneGpu {
                 "scene motion requires linear-sampled, copyable D32 depth",
             ));
         }
-        let mut fsr = unsafe {
-            fsr::Upscaler::from_device(
-                gpu.instance.clone(),
-                gpu.device.clone(),
+        if let Some(reason) = missing(&gpu.enabled) {
+            return Err(failure(reason));
+        }
+        let adapter = std::env::var_os("ZELDA_FSR_SDK_ADAPTER")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| settings.assets.join("libzelda_fsr_sdk.so"));
+        // The public SDK defaults to one metre per scene unit. Zelda's actual
+        // unit scale should be checked against Radeon captures.
+        let metres_per_unit: f32 = match std::env::var("ZELDA_FSR_METRES_PER_UNIT") {
+            Ok(v) => v.parse().map_err(failure)?,
+            Err(std::env::VarError::NotPresent) => 1.0,
+            Err(e) => return Err(failure(e)),
+        };
+        if !metres_per_unit.is_finite() || metres_per_unit <= 0.0 {
+            return Err(failure("invalid FSR metres-per-unit"));
+        }
+        let fsr = unsafe {
+            SdkUpscaler::from_device(
+                &adapter,
+                &settings.assets,
+                gpu.instance,
                 gpu.physical,
-                gpu.family,
-                gpu.enabled,
+                gpu.device.handle(),
+                input,
+                [settings.output_width, settings.output_height],
                 gpu.owner,
             )
         }
         .map_err(failure)?;
-        let request = fsr::Request {
-            assets: settings.assets.clone(),
-            ultra_performance: false,
-            output_width: settings.output_width,
-            output_height: settings.output_height,
-        };
-        if let Some(capture) = gpu.compute_capture {
-            // The capture is borrowed from this renderer's enabled diagnostics.
-            unsafe { fsr.build_captured(&request, &capture) }.map_err(failure)?;
-        } else {
-            fsr.build(&request).map_err(failure)?;
-        }
         let alignment = gpu
             .limits
             .min_uniform_buffer_offset_alignment
@@ -167,6 +162,9 @@ impl SceneGpu {
             )?,
             push: ash::khr::push_descriptor::Device::new(gpu.instance, gpu.device),
             fsr,
+            device: gpu.device.clone(),
+            last_dispatch: None,
+            metres_per_unit,
             input,
             settings: settings.clone(),
         })
@@ -186,7 +184,7 @@ impl SceneGpu {
         source: DepthCamera,
         reset: bool,
         fault_bank: Option<vk::Buffer>,
-    ) -> Result<CameraStatus, Error> {
+    ) -> Result<(), Error> {
         if slot >= SLOTS || previous.is_some_and(|n| n >= SLOTS) {
             return Err(failure("invalid scene capture slot"));
         }
@@ -203,14 +201,30 @@ impl SceneGpu {
             fault_bank,
         );
         self.motion.capture_depth(command, slot, source.depth)?;
-        Ok(self.status(slot))
+        Ok(())
     }
 
-    pub(super) fn status(&self, slot: usize) -> CameraStatus {
-        CameraStatus {
-            buffer: self.camera.buffer(slot),
-            offset: self.camera.status,
-        }
+    /// Publish the SDK's small camera packet from the existing origin dispatch.
+    /// The destination is retained by the same frame slot; no submission here.
+    ///
+    /// # Safety
+    /// The caller has recorded capture and owns a 28-byte transfer destination.
+    pub unsafe fn copy_sdk_camera(
+        &self,
+        command: vk::CommandBuffer,
+        slot: usize,
+        destination: vk::Buffer,
+    ) {
+        unsafe {
+            self.device.cmd_copy_buffer(
+                command,
+                self.camera.buffer(slot),
+                destination,
+                &[vk::BufferCopy::default()
+                    .src_offset(self.camera.temporal)
+                    .size(SdkCamera::BYTES as u64)],
+            )
+        };
     }
 
     /// Capture the actual GPU jitter/reset and previous-effective minus
@@ -307,46 +321,17 @@ impl SceneGpu {
     }
 
     /// # Safety
-    /// This scene's resolve immediately precedes the diagnostic in queue order.
-    /// Destination owns two full-size packed RGBA16F planes through completion.
-    pub unsafe fn copy_fsr_pass_diagnostic(
-        &self,
-        command: vk::CommandBuffer,
-        destination: vk::Buffer,
-    ) -> Result<(), Error> {
-        if !self.settings.sharpen {
-            return Err(failure(
-                "pre-RCAS capture requires the sharpened resolve route",
-            ));
-        }
-        unsafe { self.fsr.copy_quality_diagnostic(command, destination) }.map_err(failure)
-    }
-
-    /// # Safety
     /// Enqueue each capture and resolve exactly once in order on the same
     /// graphics/compute queue. Hold slot resources until physical completion.
     /// Caller has ordered the exact HDR input and full-canvas output in GENERAL.
-    pub unsafe fn resolve(
-        &mut self,
-        command: vk::CommandBuffer,
-        slot: usize,
-        color: vk::Image,
-        output: (vk::Image, vk::ImageView),
-        reset: bool,
-    ) -> Result<(), Error> {
-        unsafe { self.resolve_observed(command, slot, color, output, reset, None) }
-    }
-
-    /// # Safety
-    /// Same contract as resolve. Optional timestamps use three fresh queries
-    /// from this queue's device, retained until physical completion.
+    /// Optional timestamps use three fresh queries retained through completion.
     pub unsafe fn resolve_observed(
         &mut self,
         command: vk::CommandBuffer,
         slot: usize,
         color: vk::Image,
-        output: (vk::Image, vk::ImageView),
-        reset: bool,
+        output: SdkImage,
+        camera: SdkCamera,
         timing: Option<(&ash::Device, vk::QueryPool)>,
     ) -> Result<(), Error> {
         if slot >= SLOTS {
@@ -377,37 +362,71 @@ impl SceneGpu {
                 buffer,
                 offset: self.camera.constants,
             },
-            reset,
+            camera.reset != 0,
         )?;
         stamp(1);
-        self.fsr
-            .record(&fsr::Frame {
-                command,
-                color: self.motion.color(),
-                depth: self.motion.depth(slot),
-                motion: self.motion.motion(),
-                output: fsr::View {
-                    image: output.0,
-                    view: output.1,
-                    width: self.settings.output_width,
-                    height: self.settings.output_height,
-                },
-                render_width: self.input[0],
-                render_height: self.input[1],
-                temporal: Some(fsr::GpuTemporal {
-                    buffer,
-                    offset: self.camera.temporal,
-                }),
-                jitter: [0.0; 2],
-                motion_scale: [1.0; 2],
-                pre_exposure: 1.0,
-                sharpness: self.settings.sharpness,
-                sharpen: self.settings.sharpen,
-                reset,
-                auto_exposure: true,
-                ultra_performance: false,
-            })
-            .map_err(failure)?;
+        let inputs = [
+            self.motion.color(),
+            self.motion.depth(slot),
+            self.motion.motion(),
+        ];
+        let sdk = [inputs[0].sdk()?, inputs[1].sdk()?, inputs[2].sdk()?];
+        // The SDK registers COMPUTE_READ inputs in SHADER_READ_ONLY_OPTIMAL.
+        // Return them to GENERAL after dispatch; the motion and capture owners
+        // continue to use GENERAL. The SDK returns output in GENERAL.
+        let transition = |into_sdk: bool| {
+            let barriers = inputs.map(|image| {
+                vk::ImageMemoryBarrier2::default()
+                    .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                    .src_access_mask(vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE)
+                    .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                    .dst_access_mask(vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE)
+                    .old_layout(if into_sdk {
+                        vk::ImageLayout::GENERAL
+                    } else {
+                        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
+                    })
+                    .new_layout(if into_sdk {
+                        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
+                    } else {
+                        vk::ImageLayout::GENERAL
+                    })
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(image.image)
+                    .subresource_range(image.range())
+            });
+            unsafe {
+                self.device.cmd_pipeline_barrier2(
+                    command,
+                    &vk::DependencyInfo::default().image_memory_barriers(&barriers),
+                )
+            };
+        };
+        transition(true);
+        // The provider's own persistent history needs ordering across dispatches.
+        super::barrier(&self.device, command);
+        let now = std::time::Instant::now();
+        let delta_ms = self.last_dispatch.map_or(1000.0 / 60.0, |last| {
+            (now.duration_since(last).as_secs_f32() * 1000.0).max(0.001)
+        });
+        let frame = SdkFrame {
+            command,
+            color: sdk[0],
+            depth: sdk[1],
+            motion: sdk[2],
+            output,
+            camera,
+            motion_scale: [1.0; 2],
+            meters_per_unit: self.metres_per_unit,
+            delta_ms,
+            pre_exposure: 1.0,
+            sharpness: self.settings.sharpness,
+            sharpen: u32::from(self.settings.sharpen),
+        };
+        unsafe { self.fsr.record(&frame) }.map_err(failure)?;
+        self.last_dispatch = Some(now);
+        transition(false);
         stamp(2);
         Ok(())
     }
