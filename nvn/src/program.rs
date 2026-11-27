@@ -37,7 +37,7 @@ use crate::{
     map::Maps,
 };
 use ash::vk;
-pub use fusion::{LinkedBatch, OrderedBatch};
+pub use fusion::{BatchRecording, LinkedBatch, OrderedBatch};
 pub(crate) use observation::{Effects as ObservationEffects, PointSupport};
 pub use ordered::{AccessPoint, AliasTransfer, LaunchMaterials, PhysicalAccess};
 pub(crate) use ordered::{Positioned, note};

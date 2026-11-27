@@ -306,7 +306,7 @@ impl Resources {
         device: &mut nvn::Device,
         space: &SharedSpace,
         inputs: CapturedInputs,
-        aliases: residency::AliasBatch,
+        aliases: residency::AliasBatch<nvn::BatchRecording>,
         producer: Option<&nvn::Submission>,
     ) -> Result<nvn::Submission, BootFault> {
         let _issue = platform::frame_trace::Span::begin(
@@ -342,10 +342,6 @@ impl Resources {
                     preservation,
                 },
         } = inputs;
-        let (releases, blocked) = self
-            .coherence
-            .fault_releases
-            .destinations(&pending_writes.raw);
         let mut armed = Vec::new();
         let mut prearmed = residency::Intervals::default();
         let mut preserved_pages = 0;
@@ -353,6 +349,13 @@ impl Resources {
             prearmed.set(range.clone(), ());
             preserved_pages += (range.end - range.start) / PAGE_SIZE;
         }
+        // Only immutable guard geometry overlaps recording. A live observer
+        // and PTE changes belong after the original FIFO recording verdict.
+        let aliases = aliases.finish()?;
+        let (releases, blocked) = self
+            .coherence
+            .fault_releases
+            .destinations(&pending_writes.raw);
         let mut authority_pending = false;
         let prepare = (|| {
             let mut memory = locked_space(space)?;

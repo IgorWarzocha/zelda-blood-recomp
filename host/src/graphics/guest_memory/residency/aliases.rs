@@ -74,13 +74,26 @@ pub(super) struct Access {
     pub write: bool,
 }
 
-pub(in crate::graphics::guest_memory) struct AliasBatch {
-    programs: nvn::LinkedBatch,
+pub(in crate::graphics::guest_memory) struct AliasBatch<Programs = nvn::LinkedBatch> {
+    programs: Programs,
     pending: Pending,
     replicas: replicas::Replicas,
     bridges: usize,
     bytes: u64,
     direct: usize,
+}
+
+impl AliasBatch<nvn::BatchRecording> {
+    pub(in crate::graphics::guest_memory) fn finish(self) -> Result<AliasBatch, BootFault> {
+        Ok(AliasBatch {
+            programs: self.programs.finish().map_err(fault)?,
+            pending: self.pending,
+            replicas: self.replicas,
+            bridges: self.bridges,
+            bytes: self.bytes,
+            direct: self.direct,
+        })
+    }
 }
 
 impl AliasBatch {
@@ -321,7 +334,7 @@ impl Aliases {
         if prefix.programs() != programs.len() {
             return Err(fault("ordered alias prefix changed programme sequence"));
         }
-        prefix.finish(device)
+        prefix.seal(device)?.finish()
     }
 }
 

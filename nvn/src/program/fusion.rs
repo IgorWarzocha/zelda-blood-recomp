@@ -271,8 +271,8 @@ impl OrderedBatch {
         let cache = self.first_cache.take().filter(|_| !fused);
         let group = recording::Group { first, tail };
         let independent = group.can_record_independently();
-        if let Some(pool) = self.pool.as_deref().filter(|_| independent && !tail_cut) {
-            self.recording.start(device, pool, group, cache)?;
+        if let Some(pool) = self.pool.as_deref().filter(|_| independent) {
+            self.recording.offer(device, pool, group, cache, tail_cut)?;
         } else {
             let program = self
                 .recording
@@ -284,21 +284,34 @@ impl OrderedBatch {
         Ok(())
     }
 
-    pub fn finish(mut self, device: &Device) -> Result<LinkedBatch, Error> {
-        self.recording.begin_finish();
+    /// Close the physical groups before the issue owner prepares CPU guards.
+    /// Scene/window recording has already consumed its ordered host state.
+    pub fn seal(mut self, device: &Device) -> Result<BatchRecording, Error> {
         if let Err(error) = self.check_cut(device) {
             self.recording.drain()?;
             return Err(error);
         }
         self.flush(device, true)?;
-        self.recording.drain()?;
-        self.stats.record_wall_ns = self.recording.work.service_ns;
-        self.stats.recording = self.recording.work;
+        Ok(BatchRecording(self))
+    }
+}
+
+/// Owns the original groups, recording pool and ordered cache publications.
+#[must_use]
+pub struct BatchRecording(OrderedBatch);
+
+impl BatchRecording {
+    pub fn finish(self) -> Result<LinkedBatch, Error> {
+        let mut batch = self.0;
+        batch.recording.begin_finish();
+        batch.recording.drain()?;
+        batch.stats.record_wall_ns = batch.recording.work.service_ns;
+        batch.stats.recording = batch.recording.work;
         Ok(LinkedBatch {
-            programs: self.recording.programs,
-            waits: self.waits,
-            logical: self.logical,
-            stats: self.stats,
+            programs: batch.recording.programs,
+            waits: batch.waits,
+            logical: batch.logical,
+            stats: batch.stats,
         })
     }
 }

@@ -146,9 +146,7 @@ impl Cut<'_> {
                     }
                 };
                 work.acquire_image(image, |runs| {
-                    if whole
-                        && let Some((prior, replica)) = self.direct_replica(image)
-                    {
+                    if whole && let Some((prior, replica)) = self.direct_replica(image) {
                         if AUDIT {
                             source_visits[2] += image
                                 .geometry
