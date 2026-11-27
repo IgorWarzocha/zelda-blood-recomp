@@ -239,6 +239,7 @@ fn event(kind: &str, narrow: bool) -> bool {
             | "nvn_astc_direct_seed"
             | "nvn_astc_direct_decline"
             | "nvn_alias_image_replica"
+            | "nvn_alias_provenance"
             | "nvn_tile_alias_window"
             | "nvn_compressed_attachment_region"
             | "nvn_alias_transfers_accepted"
