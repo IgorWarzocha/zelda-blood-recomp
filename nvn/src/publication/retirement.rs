@@ -4,7 +4,10 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
+        atomic::{
+            AtomicBool, AtomicU64, AtomicUsize,
+            Ordering::{Acquire, Relaxed},
+        },
     },
 };
 
@@ -12,12 +15,27 @@ use std::{
 /// Current native consumers retain their independent physical leases. None
 /// means the owner is borrowed now; Some reports whether a product was released.
 pub trait DormantInputs: Send + Sync {
-    fn reclaim(&self) -> Option<bool>;
+    fn reclaim(&self, receipt: &Arc<AtomicBool>) -> Option<bool>;
+}
+
+struct Candidate {
+    owner: Weak<dyn DormantInputs>,
+    receipt: Weak<AtomicBool>,
+}
+
+impl Candidate {
+    fn live(&self) -> bool {
+        self.owner.strong_count() != 0
+            && self
+                .receipt
+                .upgrade()
+                .is_some_and(|receipt| receipt.load(Acquire))
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Retirement {
-    entries: Mutex<VecDeque<Weak<dyn DormantInputs>>>,
+    entries: Mutex<VecDeque<Candidate>>,
     sweep: Mutex<()>,
     pending: AtomicUsize,
     nominated: AtomicU64,
@@ -33,13 +51,10 @@ impl Retirement {
     const LIMIT: usize = 16_384;
     const BATCH: usize = 32;
 
-    pub fn nominate(&self, owner: &Arc<dyn DormantInputs>) -> bool {
+    pub fn nominate(&self, owner: &Arc<dyn DormantInputs>, receipt: &Arc<AtomicBool>) -> bool {
         let mut entries = self.entries.lock().unwrap();
         for _ in 0..Self::BATCH {
-            if entries
-                .front()
-                .is_none_or(|entry| entry.strong_count() != 0)
-            {
+            if entries.front().is_none_or(Candidate::live) {
                 break;
             }
             entries.pop_front();
@@ -54,13 +69,16 @@ impl Retirement {
             self.refused.fetch_add(1, Relaxed);
             return false;
         }
-        entries.push_back(Arc::downgrade(owner));
+        entries.push_back(Candidate {
+            owner: Arc::downgrade(owner),
+            receipt: Arc::downgrade(receipt),
+        });
         self.nominated.fetch_add(1, Relaxed);
         true
     }
 
-    /// Service independent nomination pressure before a reuse miss allocates.
-    /// Callbacks may return storage without holding the nomination mutex.
+    /// Metadata pressure removes stale nominations only. Physical pressure may
+    /// call live owners without holding the nomination mutex.
     pub(super) fn reclaim(&self, storage_pressure: bool) -> bool {
         let index_pressure = || self.pending.load(Relaxed) >= Self::LIMIT - Self::BATCH;
         if !storage_pressure && !index_pressure() {
@@ -72,6 +90,20 @@ impl Retirement {
         if !storage_pressure && !index_pressure() {
             return false;
         }
+        if !storage_pressure {
+            let mut entries = self.entries.lock().unwrap();
+            self.index_sweeps.fetch_add(1, Relaxed);
+            for _ in 0..entries.len().min(Self::BATCH) {
+                let entry = entries.pop_front().unwrap();
+                if entry.live() {
+                    entries.push_back(entry);
+                } else {
+                    self.pending.fetch_sub(1, Relaxed);
+                    self.expired.fetch_add(1, Relaxed);
+                }
+            }
+            return false;
+        }
         let entries: Vec<_> = {
             let mut entries = self.entries.lock().unwrap();
             let count = entries.len().min(Self::BATCH);
@@ -80,19 +112,22 @@ impl Retirement {
         if entries.is_empty() {
             return false;
         }
-        if storage_pressure {
-            self.storage_sweeps.fetch_add(1, Relaxed);
-        } else {
-            self.index_sweeps.fetch_add(1, Relaxed);
-        }
+        self.storage_sweeps.fetch_add(1, Relaxed);
+        let mut returned = false;
         for entry in entries {
-            let Some(owner) = entry.upgrade() else {
+            let Some(receipt) = entry.receipt.upgrade().filter(|r| r.load(Acquire)) else {
                 self.pending.fetch_sub(1, Relaxed);
                 self.expired.fetch_add(1, Relaxed);
                 continue;
             };
-            match owner.reclaim() {
+            let Some(owner) = entry.owner.upgrade() else {
+                self.pending.fetch_sub(1, Relaxed);
+                self.expired.fetch_add(1, Relaxed);
+                continue;
+            };
+            match owner.reclaim(&receipt) {
                 Some(true) => {
+                    returned = true;
                     self.pending.fetch_sub(1, Relaxed);
                     self.reclaimed.fetch_add(1, Relaxed);
                 }
@@ -106,7 +141,7 @@ impl Retirement {
                 }
             }
         }
-        true
+        returned
     }
 }
 impl std::fmt::Display for Retirement {

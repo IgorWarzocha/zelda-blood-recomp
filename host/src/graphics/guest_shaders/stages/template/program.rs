@@ -88,6 +88,10 @@ impl Program {
         })
     }
 
+    pub fn geometry_ignores_banks(&self) -> bool {
+        self.geometry_banks == 0
+    }
+
     pub fn same_geometry_banks(&self, before: &Banks, current: &Banks) -> bool {
         let mut banks = self.geometry_banks;
         while banks != 0 {

@@ -46,7 +46,7 @@ impl StageSite {
             .map_err(fault)?
             .packet(input, cache, device);
         if self.0.nominated.load(Acquire) {
-            self.register(|owner| device.nominate_dormant_inputs(owner));
+            self.register(|owner, receipt| device.nominate_dormant_inputs(owner, receipt));
         }
         result
     }
@@ -59,6 +59,9 @@ impl StageSite {
             if generation < retirement.generation {
                 return;
             }
+            if generation != retirement.generation {
+                retirement.queued = false;
+            }
             retirement.generation = generation;
             retirement.owner = owner;
         }
@@ -66,21 +69,26 @@ impl StageSite {
         // Never wait behind an admitted packet while retiring SDK authority.
         // A currently borrowed site registers after its packet completes.
         if let Ok(publication) = self.0.publication.try_lock() {
-            self.register(|owner| publication.nominate_dormant_inputs(owner));
+            self.register(|owner, receipt| publication.nominate_dormant_inputs(owner, receipt));
         }
     }
 
-    fn register(&self, nominate: impl FnOnce(&Arc<dyn nvn::DormantInputs>) -> bool) {
+    fn register(
+        &self,
+        nominate: impl FnOnce(&Arc<dyn nvn::DormantInputs>, &Arc<AtomicBool>) -> bool,
+    ) {
         let mut retirement = self.0.retirement.lock().unwrap();
-        if !retirement
+        let Some(receipt) = retirement
             .owner
             .upgrade()
-            .is_some_and(|owner| owner.load(Acquire))
-        {
+            .filter(|owner| owner.load(Acquire))
+        else {
             self.0.nominated.store(false, Release);
-        } else if !retirement.queued {
+            return;
+        };
+        if !retirement.queued {
             let owner: Arc<dyn nvn::DormantInputs> = self.0.clone();
-            retirement.queued = nominate(&owner);
+            retirement.queued = nominate(&owner, &receipt);
         }
     }
 
@@ -149,35 +157,34 @@ impl StageSite {
 }
 
 impl nvn::DormantInputs for Site {
-    fn reclaim(&self) -> Option<bool> {
+    fn reclaim(&self, receipt: &Arc<AtomicBool>) -> Option<bool> {
         let mut retirement = self.retirement.try_lock().ok()?;
-        let owner = retirement.owner.upgrade();
-        if owner.as_ref().is_none_or(|owner| !owner.load(Acquire)) {
+        if retirement.owner.as_ptr() != Arc::as_ptr(receipt) {
+            // An older queue position cannot reclaim a newer nomination.
+            return Some(false);
+        }
+        if !receipt.load(Acquire) {
             retirement.queued = false;
             self.nominated.store(false, Release);
             return Some(false);
         }
         let mut publication = self.publication.try_lock().ok()?;
         let mut inputs = self.inputs.try_lock().ok()?;
-        let mut material = self.material.try_lock().ok()?;
-        if !owner.unwrap().load(Acquire) {
+        if !receipt.load(Acquire) {
             retirement.queued = false;
             self.nominated.store(false, Release);
             return Some(false);
         }
-        let old = (
-            std::mem::take(&mut *publication),
-            std::mem::take(&mut *inputs),
-            material.take(),
-        );
+        let old = std::mem::take(&mut *publication);
+        let snapshots = inputs.retire_snapshots();
         retirement.queued = false;
-        drop(material);
         drop(inputs);
         drop(publication);
         drop(retirement);
         // Immutable source/IO procedures remain installed. Current packets own
         // every admitted Span; release only this dormant site's cached inputs.
         drop(old);
+        drop(snapshots);
         Some(true)
     }
 }

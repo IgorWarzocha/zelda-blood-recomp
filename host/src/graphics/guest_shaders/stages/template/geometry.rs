@@ -17,6 +17,7 @@ pub(super) struct Geometry {
     pub windows: Arc<[Window]>,
     pub tables: roots::indexed::Tables,
     pub hints: Arc<[Option<u64>]>,
+    bank_independent: bool,
 }
 
 pub(super) struct Capture {
@@ -27,6 +28,22 @@ pub(super) struct Capture {
 }
 
 impl Inputs {
+    /// The retained access bounds and weak binding-owner proof describe
+    /// geometry only. Publication pressure cannot invalidate either.
+    pub fn retire_snapshots(&mut self) -> impl Sized + use<> {
+        let banks = self.banks.take();
+        let geometry = if self
+            .geometry
+            .as_ref()
+            .is_some_and(|(_, geometry)| geometry.bank_independent)
+        {
+            None
+        } else {
+            self.geometry.take()
+        };
+        (banks, geometry, self.windows.take())
+    }
+
     pub fn capture(
         &mut self,
         source: &n::Source,
@@ -70,9 +87,10 @@ impl Inputs {
             banks,
             program.banks.packet_plan().slots,
         );
-        let same_banks = self.banks.as_ref().is_some_and(|prior| {
-            Arc::ptr_eq(prior, &banks) || program.same_geometry_banks(prior, &banks)
-        });
+        let same_banks = program.geometry_ignores_banks()
+            || self.banks.as_ref().is_some_and(|prior| {
+                Arc::ptr_eq(prior, &banks) || program.same_geometry_banks(prior, &banks)
+            });
         let prior = self.geometry.as_ref();
         let geometry_loan =
             same_bounds && same_banks && prior.is_some_and(|(old, _)| *old == launch);
@@ -100,6 +118,7 @@ impl Inputs {
                 windows,
                 tables,
                 hints,
+                bank_independent: program.geometry_ignores_banks(),
             })
         };
         self.banks = Some(banks.clone());

@@ -4,7 +4,7 @@ use crate::{
     Error, PhysicalInputs, PhysicalReadRole, PhysicalSlice, PhysicalUse, Preparation,
     allocation::Span,
 };
-use std::sync::Arc;
+use std::sync::{Arc, atomic::AtomicBool};
 mod bank;
 mod retirement;
 mod sparse;
@@ -49,8 +49,12 @@ impl Drop for DataPublication {
 }
 
 impl Preparation {
-    pub fn nominate_dormant_inputs(&self, owner: &Arc<dyn DormantInputs>) -> bool {
-        self.0.publications.nominate(owner)
+    pub fn nominate_dormant_inputs(
+        &self,
+        owner: &Arc<dyn DormantInputs>,
+        receipt: &Arc<AtomicBool>,
+    ) -> bool {
+        self.0.publications.nominate(owner, receipt)
     }
 }
 
@@ -81,10 +85,14 @@ impl DataPublication {
         self.inputs.clone()
     }
 
-    pub fn nominate_dormant_inputs(&self, owner: &Arc<dyn DormantInputs>) -> bool {
+    pub fn nominate_dormant_inputs(
+        &self,
+        owner: &Arc<dyn DormantInputs>,
+        receipt: &Arc<AtomicBool>,
+    ) -> bool {
         self.store
             .upgrade()
-            .is_some_and(|store| store.nominate(owner))
+            .is_some_and(|store| store.nominate(owner, receipt))
     }
 
     pub fn retained(&self) -> bool {

@@ -127,8 +127,12 @@ pub(crate) struct Store {
 }
 
 impl Store {
-    pub(super) fn nominate(&self, owner: &Arc<dyn super::DormantInputs>) -> bool {
-        self.dormant.nominate(owner)
+    pub(super) fn nominate(
+        &self,
+        owner: &Arc<dyn super::DormantInputs>,
+        receipt: &Arc<std::sync::atomic::AtomicBool>,
+    ) -> bool {
+        self.dormant.nominate(owner, receipt)
     }
 
     pub(super) fn retire(&self, slot: Slot) {
