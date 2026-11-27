@@ -12,6 +12,7 @@ use std::{
         Arc, Weak,
         atomic::{AtomicU32, Ordering},
     },
+    time::{Duration, Instant},
 };
 mod shared;
 
@@ -25,7 +26,12 @@ pub struct Compiler {
     pub(super) archive_progress: ArchiveProgress,
 }
 
-const MAX_RETAINED_BYTES: usize = 256 * 1024 * 1024;
+const BASE_RETAINED_BYTES: usize = 256 << 20;
+const MAX_RETAINED_BYTES: usize = 512 << 20;
+// Expansion is optional and shares host/cgroup capacity with native uploads,
+// driver allocation and cold compilation.
+const HEADROOM_RESERVE: u64 = 4 << 30;
+const HEADROOM_INTERVAL: Duration = Duration::from_secs(1);
 // Small modules still consume a hash entry and an allocation. Charge a floor
 // without making the number of differently sized products the eviction budget.
 const MIN_RETAINED_BYTES: usize = 64 * 1024;
@@ -92,6 +98,8 @@ pub(super) struct Artifacts {
     entries: HashMap<[u8; 32], Entry>,
     order: VecDeque<[u8; 32]>,
     retained_bytes: usize,
+    ceiling: usize,
+    headroom_at: Option<Instant>,
     inserted_since_prune: usize,
     evicted: u64,
     transient: bool,
@@ -103,6 +111,8 @@ impl Default for Artifacts {
             entries: HashMap::new(),
             order: VecDeque::new(),
             retained_bytes: 0,
+            ceiling: BASE_RETAINED_BYTES,
+            headroom_at: None,
             inserted_since_prune: 0,
             evicted: 0,
             transient: false,
@@ -173,7 +183,7 @@ impl Artifacts {
 
     fn prune(&mut self) {
         self.inserted_since_prune += 1;
-        if self.inserted_since_prune >= INDEX_PRUNE_INTERVAL {
+        if self.inserted_since_prune >= INDEX_PRUNE_INTERVAL.max(self.entries.len() / 4) {
             self.entries
                 .retain(|_, entry| entry.artifact.strong_count() != 0);
             self.inserted_since_prune = 0;
@@ -194,12 +204,44 @@ impl Artifacts {
         if entry.bytes > MAX_RETAINED_BYTES {
             return;
         }
+        let bytes = entry.bytes;
+        if self.retained_bytes + bytes > BASE_RETAINED_BYTES {
+            self.refresh_ceiling();
+        }
+        if bytes > self.ceiling {
+            self.trim(false);
+            return;
+        }
+        let crossed_base = self.retained_bytes <= BASE_RETAINED_BYTES
+            && self.retained_bytes + bytes > BASE_RETAINED_BYTES;
+        let entry = self.entries.get_mut(&key).expect("indexed artifact");
         entry.retained = Some(Arc::clone(artifact));
         entry.referenced = true;
         self.retained_bytes += entry.bytes;
         self.order.push_back(key);
+        self.trim(crossed_base);
+    }
+
+    fn refresh_ceiling(&mut self) {
+        let now = Instant::now();
+        if self
+            .headroom_at
+            .is_some_and(|at| now.duration_since(at) < HEADROOM_INTERVAL)
+        {
+            return;
+        }
+        self.headroom_at = Some(now);
+        self.ceiling = platform::memory::memory_headroom().map_or(BASE_RETAINED_BYTES, |p| {
+            // Headroom already reflects allocated storage. Account for the
+            // existing charge before granting credit for further retention.
+            ((self.retained_bytes as u64 + p.available_bytes).saturating_sub(HEADROOM_RESERVE))
+                .clamp(BASE_RETAINED_BYTES as u64, MAX_RETAINED_BYTES as u64) as usize
+        });
+    }
+
+    fn trim(&mut self, crossed_base: bool) {
         let mut report = false;
-        while self.retained_bytes > MAX_RETAINED_BYTES {
+        while self.retained_bytes > self.ceiling {
             let key = self.order.pop_front().expect("retained artifact order");
             let entry = self.entries.get_mut(&key).expect("retained artifact index");
             if entry.referenced {
@@ -214,11 +256,12 @@ impl Artifacts {
             self.evicted += 1;
             report |= self.evicted.is_power_of_two();
         }
-        if report {
+        if report || (crossed_base && self.retained_bytes > BASE_RETAINED_BYTES) {
             eprintln!(
-                "native.artifact_cache retained={} charged_bytes={} indexed={} evicted={}; budget is compiler ownership, external product/queue owners remain live",
+                "native.artifact_cache retained={} charged_bytes={} ceiling={} indexed={} evicted={}; budget is compiler ownership, external product/queue owners remain live",
                 self.order.len(),
                 self.retained_bytes,
+                self.ceiling,
                 self.entries.len(),
                 self.evicted,
             );

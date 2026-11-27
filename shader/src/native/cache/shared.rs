@@ -19,7 +19,8 @@ struct Index {
 impl Index {
     fn prune(&mut self) {
         self.insertions += 1;
-        if self.insertions >= 128 {
+        let indexed = self.artifacts.len() + self.loads.len();
+        if self.insertions >= 128.max(indexed / 4) {
             self.artifacts.retain(|_, value| value.strong_count() != 0);
             self.loads.retain(|_, value| value.strong_count() != 0);
             self.insertions = 0;
