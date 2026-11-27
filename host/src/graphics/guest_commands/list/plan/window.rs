@@ -40,21 +40,18 @@ impl Entry {
         }
     }
 
-    fn ready(&mut self) -> bool {
+    fn packets(&mut self) -> Option<&mut guest_shaders::StagePackets> {
         match self {
-            Self::Draw(draw) => draw.ready(),
-            Self::Conditional(body) => body.ready(),
-            Self::Dispatch(body) => body.packets.ready(),
-            _ => true,
+            Self::Draw(draw) => Some(draw.packets()),
+            Self::Conditional(body) => body.packets(),
+            Self::Dispatch(body) => Some(&mut body.packets),
+            Self::Samples(..) | Self::Barrier(..) => None,
         }
     }
 
     async fn wait_ready(&mut self, records: &nvn::RecordingPool, reservation: Option<usize>) {
-        match self {
-            Self::Draw(draw) => draw.wait_ready(records, reservation).await,
-            Self::Conditional(body) => body.wait_ready(records, reservation).await,
-            Self::Dispatch(body) => body.packets.wait_ready(records, reservation).await,
-            _ => {}
+        if let Some(packets) = self.packets() {
+            packets.wait_ready(records, reservation).await;
         }
     }
 
@@ -191,10 +188,10 @@ impl Window {
             if runtime.preempt() {
                 yield_owner().await;
             }
-            if !head.ready() {
-                if !drain && !full {
-                    break;
-                }
+            if !head
+                .packets()
+                .is_none_or(guest_shaders::StagePackets::ready)
+            {
                 // Do not hold an earlier partial recording, even below the
                 // normal seal size, behind a different producer's receipt.
                 let kind = head.kind();
@@ -202,8 +199,30 @@ impl Window {
                     .pending
                     .as_ref()
                     .map_or(0, nvn::Recording::native_commands);
-                self.native.flush_ready(runtime.device, &mut self.pending)?;
+                if prefix_ops != 0 {
+                    self.native.flush_ready(runtime.device, &mut self.pending)?;
+                }
                 self.publish(output)?;
+                let head = self.entries.front_mut().unwrap();
+                if let Some(serial) = head
+                    .packets()
+                    .and_then(|packets| packets.require_head(runtime.recording_pool))
+                {
+                    platform::frame_trace::event(
+                        "nvn_realization_head",
+                        format_args!(
+                            "queue_identity={} reservation={} serial={serial} reason={kind} cut={drain} full={full} prefix_ops={prefix_ops} pending_entries={}",
+                            runtime.queue,
+                            runtime.reservation,
+                            self.entries.len(),
+                        ),
+                    );
+                }
+                // No speculative credit may mean this head had no producer.
+                // Dispatch it now. Capture later operands only while it runs.
+                if !drain && !full {
+                    return Ok(());
+                }
                 self.waits += 1;
                 self.capacity_waits += usize::from(!drain);
                 let _wait = platform::frame_trace::Span::begin(

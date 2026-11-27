@@ -22,6 +22,8 @@ Use the [Fritchii](https://github.com/Frizti/Fritchii/pull/75) and [OoT Direct N
 
   Predicate preview now qualifies the two original words under one authority loan. Private verdict allocation belongs to ordered device admission. Inline consumers borrow the comparison's embedded gate instead of a separately allocated owner. Pending validation: accepted operands, original render decisions and physical retirement.
 
+  Forest exposed a deferred capture-window head without a producer. Its two stage packets took 30 microseconds after launch, but dispatch waited until the suffix filled the launch window. The ordered head now publishes earlier work and activates its own receipt independently of suffix capacity. Verify the admission-to-first-prefix gap and original Q1 SET to Q2 EQUAL in game.
+
   Tape candidates share one current gate layout. The cache checks idle candidates once and inspects immutable in-flight nominations outside the idle lock. Check actual gate topology reuse, recorded work and physical completion together.
 
 ## Guest execution

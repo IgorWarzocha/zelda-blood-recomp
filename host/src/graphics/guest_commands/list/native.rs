@@ -115,8 +115,8 @@ impl Native {
         Ok(plan)
     }
 
-    /// A consumer is about to suspend. Do not enqueue older ready metadata
-    /// behind the successor's already-admitted stage jobs.
+    /// An admitted successor is pending. Do not enqueue earlier ready metadata
+    /// behind it, even when the capture window still has room.
     pub(super) fn flush_ready(
         &mut self,
         device: &crate::graphics::native_backend::Preparation,

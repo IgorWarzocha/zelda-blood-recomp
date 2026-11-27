@@ -52,14 +52,9 @@ impl Activation {
         self.notify.wake_by_ref();
     }
 
-    pub(super) fn take_ready(&self) -> Option<Work> {
+    pub(super) fn take_admitted(&self) -> Option<Work> {
         let mut state = self.state.lock().unwrap();
-        let ready = match &*state {
-            State::Admitted(Work::Pending(receipt)) => receipt.ready(),
-            State::Admitted(_) => true,
-            _ => false,
-        };
-        if ready {
+        if matches!(*state, State::Admitted(_)) {
             let State::Admitted(work) = std::mem::replace(&mut *state, State::Taken) else {
                 unreachable!()
             };

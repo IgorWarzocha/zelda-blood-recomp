@@ -93,22 +93,33 @@ impl<T> PreparedMetadata<T> {
         self.slot.completed.load(Ordering::Acquire)
     }
 
-    /// Start a deferred fallback only when its owning operation reaches the
-    /// ordered head. A returned job has never run and can finish locally.
+    /// Give the original head a live producer without waiting for its result.
+    /// Returns true when this head starts work that had no queue credit.
+    pub fn require(&mut self, pool: &RecordingPool) -> bool {
+        if self.ready() {
+            return false;
+        }
+        self.promote();
+        let Some(job) = self.inline.take() else {
+            return false;
+        };
+        if let Err(mpsc::SendError(Work::Metadata(job))) = pool
+            .send
+            .as_ref()
+            .expect("live retained recording pool")
+            .send_required(Work::Metadata(job))
+        {
+            // The closed queue returned the unstarted original job.
+            job();
+        }
+        true
+    }
+
     pub fn poll_ready(&mut self, pool: &RecordingPool, cx: &Context<'_>) -> Poll<()> {
         if self.ready() {
             return Poll::Ready(());
         }
-        self.promote();
-        if let Some(job) = self.inline.take()
-            && let Err(mpsc::SendError(Work::Metadata(job))) = pool
-                .send
-                .as_ref()
-                .expect("live retained recording pool")
-                .send_required(Work::Metadata(job))
-        {
-            job();
-        }
+        self.require(pool);
         let mut state = self.slot.state.lock().unwrap();
         if let ResultState::Waiting(waiter) = &mut *state {
             if waiter.as_ref().is_none_or(|w| !w.will_wake(cx.waker())) {

@@ -34,16 +34,8 @@ impl Captured {
         }))
     }
 
-    pub(super) fn ready(&mut self) -> bool {
-        self.packets.ready()
-    }
-
-    pub(super) async fn wait_ready(
-        &mut self,
-        records: &nvn::RecordingPool,
-        reservation: Option<usize>,
-    ) {
-        self.packets.wait_ready(records, reservation).await;
+    pub(super) fn packets(&mut self) -> &mut guest_shaders::StagePackets {
+        &mut self.packets
     }
 
     pub(super) fn record(
@@ -109,18 +101,8 @@ impl Conditional {
         self.draw.is_some()
     }
 
-    pub(super) fn ready(&mut self) -> bool {
-        self.draw.as_mut().is_none_or(Captured::ready)
-    }
-
-    pub(super) async fn wait_ready(
-        &mut self,
-        records: &nvn::RecordingPool,
-        reservation: Option<usize>,
-    ) {
-        if let Some(draw) = self.draw.as_mut() {
-            draw.wait_ready(records, reservation).await;
-        }
+    pub(super) fn packets(&mut self) -> Option<&mut guest_shaders::StagePackets> {
+        self.draw.as_mut().map(Captured::packets)
     }
 
     pub(super) fn record(

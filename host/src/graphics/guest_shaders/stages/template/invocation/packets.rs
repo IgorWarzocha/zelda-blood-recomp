@@ -66,19 +66,30 @@ enum Work {
 pub(in crate::graphics) struct StagePackets(Work);
 
 impl StagePackets {
-    /// Poll only. Backpressure or an actual ordered cut executes inline fallback.
+    /// Move admitted work, whether complete or not, to its original head.
     pub(in crate::graphics) fn ready(&mut self) -> bool {
         if let Work::Waiting(activation) = &self.0
-            && let Some(work) = activation.take_ready()
+            && let Some(work) = activation.take_admitted()
         {
             self.0 = work;
-            return true;
         }
         match &self.0 {
             Work::Waiting(_) => false,
             Work::Pending(pending) => pending.ready(),
             Work::Failed(..) | Work::Empty => true,
         }
+    }
+
+    pub(in crate::graphics) fn require_head(
+        &mut self,
+        records: &nvn::RecordingPool,
+    ) -> Option<usize> {
+        if let Work::Pending(batch) = &mut self.0
+            && batch.require(records)
+        {
+            return Some(batch.serial());
+        }
+        None
     }
 
     pub(in crate::graphics) async fn wait_ready(
