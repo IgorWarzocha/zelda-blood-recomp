@@ -21,6 +21,8 @@ def arguments(parser):
                         help="with whole-on-trigger: record texture ownership and queue producer receipts for this long before broad causal collection")
     parser.add_argument("--frame-causal-guest", type=int, metavar="THREAD_ID",
                         help="include detailed wait-to-CPU-event edges for one guest thread in the whole capture")
+    parser.add_argument("--frame-causal-ordered-material", action="store_true",
+                        help="with whole-on-trigger: capture bounded ordered material identities and their alias and native binding routes")
 
 
 def validate(parser, args):
@@ -33,6 +35,10 @@ def validate(parser, args):
     lead = args.frame_causal_texture_lead
     if lead is not None and (not args.frame_causal_whole_on_trigger or not 0 < lead < whole):
         parser.error("--frame-causal-texture-lead requires whole-on-trigger and a positive duration shorter than the whole capture")
+    if args.frame_causal_ordered_material and (
+            not args.frame_causal_whole_on_trigger or lead is not None or
+            args.frame_causal_guest is not None):
+        parser.error("--frame-causal-ordered-material requires whole-on-trigger without a guest or texture lead focus")
     if whole is not None:
         if args.mode != "performance" or not args.frame_causal_manual or not 1 <= whole <= 120:
             parser.error("--frame-causal-whole-seconds requires performance mode, --frame-causal-manual and 1-120 seconds")
@@ -58,6 +64,8 @@ def causal_environment(args, env, out):
         env["ZELDA_FRAME_CAUSAL_TEXTURE_LEAD_SECONDS"] = str(args.frame_causal_texture_lead)
     if args.frame_causal_guest is not None:
         env["ZELDA_FRAME_CAUSAL_GUEST"] = str(args.frame_causal_guest)
+    if args.frame_causal_ordered_material:
+        env["ZELDA_FRAME_CAUSAL_ORDERED_MATERIAL"] = "1"
     if args.frame_causal_movie:
         env["ZELDA_FRAME_CAUSAL_TRACE"] = str(out / "frame-causal.tsv")
         return None

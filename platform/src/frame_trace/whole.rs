@@ -201,7 +201,6 @@ fn event(kind: &str, narrow: bool) -> bool {
             | "nvn_tape_fragment_changes"
             | "nvn_tape_root_slots"
             | "nvn_ordered_material"
-            | "nvn_ordered_material_owners"
             | "nvn_word_projection"
             | "nvn_predicate_values"
             | "nvn_stage_preparation"
