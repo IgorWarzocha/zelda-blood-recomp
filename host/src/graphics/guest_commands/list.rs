@@ -120,7 +120,7 @@ pub(super) enum Launch {
 }
 
 pub(super) struct List {
-    id: u64,
+    pub(super) id: u64,
     pub sources: Box<[u64]>,
     pub device: DeviceRef,
     pub command_bytes: u64,

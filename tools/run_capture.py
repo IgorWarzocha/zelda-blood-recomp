@@ -19,15 +19,16 @@ def arguments(parser):
                         help="with --frame-causal-manual and --frame-causal-whole-seconds: start overview at the first fault-checked guest present after the manual marker")
     parser.add_argument("--frame-causal-texture-lead", type=int, metavar="SECONDS",
                         help="with whole-on-trigger: record texture ownership and queue producer receipts for this long before broad causal collection")
-    parser.add_argument("--frame-causal-guest", type=int, metavar="THREAD_ID",
-                        help="include detailed wait-to-CPU-event edges for one guest thread in the whole capture")
+    parser.add_argument("--frame-causal-guest", type=int, action="append", metavar="THREAD_ID",
+                        help="include detailed wait-to-CPU-event edges for a guest thread; repeat once to join two threads")
 
 
 def validate(parser, args):
     whole = args.frame_causal_whole_seconds
-    if args.frame_causal_guest is not None and (
-            whole is None or not 0 < args.frame_causal_guest < 2**64):
-        parser.error("--frame-causal-guest requires a whole capture and a positive u64 thread ID")
+    guests = args.frame_causal_guest or []
+    if guests and (whole is None or len(guests) > 2 or len(set(guests)) != len(guests)
+                   or any(not 0 < guest < 2**64 for guest in guests)):
+        parser.error("--frame-causal-guest requires a whole capture and one or two distinct positive u64 thread IDs")
     if args.frame_causal_whole_on_trigger and (not args.frame_causal_manual or whole is None):
         parser.error("--frame-causal-whole-on-trigger requires --frame-causal-manual and --frame-causal-whole-seconds")
     lead = args.frame_causal_texture_lead
@@ -57,7 +58,7 @@ def causal_environment(args, env, out):
     if args.frame_causal_texture_lead is not None:
         env["ZELDA_FRAME_CAUSAL_TEXTURE_LEAD_SECONDS"] = str(args.frame_causal_texture_lead)
     if args.frame_causal_guest is not None:
-        env["ZELDA_FRAME_CAUSAL_GUEST"] = str(args.frame_causal_guest)
+        env["ZELDA_FRAME_CAUSAL_GUEST"] = ",".join(map(str, args.frame_causal_guest))
     if args.frame_causal_movie:
         env["ZELDA_FRAME_CAUSAL_TRACE"] = str(out / "frame-causal.tsv")
         return None

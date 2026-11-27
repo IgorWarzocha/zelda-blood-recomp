@@ -37,7 +37,7 @@ struct Trace {
     whole: Option<Duration>,
     whole_on_trigger: bool,
     focus: whole::Focus,
-    selected_guest: Option<u64>,
+    selected_guests: [Option<u64>; 2],
     probe_phase: phase::Phase,
     state: AtomicU8,
     control: Mutex<Control>,
@@ -61,8 +61,8 @@ fn trace() -> Option<&'static Trace> {
             Ok(enabled) => enabled,
             Err(error) => { eprintln!("frame.causal FAILED {error}"); return None; }
         };
-        let selected_guest = match whole::selected_guest(whole) {
-            Ok(guest) => guest,
+        let selected_guests = match whole::selected_guests(whole) {
+            Ok(guests) => guests,
             Err(error) => { eprintln!("frame.causal FAILED {error}"); return None; }
         };
         let focus = match whole::Focus::new(whole, whole_on_trigger) {
@@ -71,7 +71,7 @@ fn trace() -> Option<&'static Trace> {
         };
         eprintln!("frame.causal armed path={path:?} trigger={trigger:?} whole_seconds={whole:?} whole_on_trigger={whole_on_trigger} texture_lead_seconds={} default_after_first_present_s=10 frames={FRAMES} bounded_collection_cap_s=2; whole mode starts first present unless explicitly on-trigger and filters per-SVC events; private opt-in timing capture, no added waits", focus.lead_seconds());
         Some(Trace {
-            path: path.into(), trigger, whole, whole_on_trigger, focus, selected_guest, state: AtomicU8::new(ARMED),
+            path: path.into(), trigger, whole, whole_on_trigger, focus, selected_guests, state: AtomicU8::new(ARMED),
             probe_phase: phase::Phase::new(),
             control: Mutex::new(Control { first: None, guest_window: 0, guest_frame: 0, window: 0, last_frame: 0, frames: 0 }),
             sender: OnceLock::new(),
@@ -124,15 +124,15 @@ pub fn event_enabled(kind: &'static str) -> bool {
     })
 }
 
-/// Opt into the detailed scheduling edges of one selected guest worker.
+/// Opt into the detailed scheduling edges of a selected guest worker.
 pub fn selected_guest_active(guest: u64) -> bool {
     trace().is_some_and(|t| {
-        t.selected_guest == Some(guest) && t.state.load(Ordering::Acquire) == ACTIVE && !t.focus.narrow()
+        t.selected_guests.contains(&Some(guest)) && t.state.load(Ordering::Acquire) == ACTIVE && !t.focus.narrow()
     })
 }
 
 pub fn selected_guest_capture_active() -> bool {
-    trace().is_some_and(|t| t.selected_guest.is_some() && t.state.load(Ordering::Acquire) == ACTIVE && !t.focus.narrow())
+    trace().is_some_and(|t| t.selected_guests[0].is_some() && t.state.load(Ordering::Acquire) == ACTIVE && !t.focus.narrow())
 }
 
 pub fn guest_event_enabled(kind: &'static str, guest: u64) -> bool {
@@ -418,11 +418,12 @@ fn writer(trace: &Trace, receiver: mpsc::Receiver<String>, started: Instant) {
         };
         writeln!(
             file,
-            "# frame-causal-v2 scope=guest_present_completion host_display_separate=true cpu_clock=CLOCK_MONOTONIC gpu_ticks=calibrated_DEVICE frames={frame_limit} whole_run={} whole_on_trigger={} texture_lineage={} selected_guest={:?} texture_lead_seconds={} collection_cap_ns={} records_limit={record_limit} tail_min_ns=20000000 gpu_envelopes_include_dependencies_not_busy_time=true span_end_is_scope_exit_not_success=true",
+            "# frame-causal-v2 scope=guest_present_completion host_display_separate=true cpu_clock=CLOCK_MONOTONIC gpu_ticks=calibrated_DEVICE frames={frame_limit} whole_run={} whole_on_trigger={} texture_lineage={} selected_guest={:?} selected_guest_peer={:?} texture_lead_seconds={} collection_cap_ns={} records_limit={record_limit} tail_min_ns=20000000 gpu_envelopes_include_dependencies_not_busy_time=true span_end_is_scope_exit_not_success=true",
             trace.whole.is_some(),
             trace.whole_on_trigger,
             trace.whole.is_some() && whole::texture_lineage(),
-            trace.selected_guest,
+            trace.selected_guests[0],
+            trace.selected_guests[1],
             trace.focus.lead_seconds(),
             cap.as_nanos()
         )?;
