@@ -2,15 +2,22 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     mem::size_of,
-    sync::{Arc, LazyLock, Mutex, OnceLock, Weak},
+    sync::{
+        Arc, LazyLock, Mutex, OnceLock, Weak,
+        atomic::{AtomicU8, Ordering::Relaxed},
+    },
 };
 
 use crate::{Error, analysis, decode, interface::Analysis, program, sha256};
 mod owner;
-pub use owner::DecodedSource;
+pub use owner::{DecodedSource, SourceBytes};
 
-const MAX_RECENT_SOURCES: usize = 256;
 const MAX_RECENT_BYTES: usize = 256 * 1024 * 1024;
+// Bound index/queue overhead without evicting small programs just by count.
+const MIN_RECENT_CHARGE: usize = 64 * 1024;
+const NOT_RETAINED: u8 = 0;
+const RETAINED: u8 = 1;
+const REFERENCED: u8 = 2;
 type Key = ([u8; 32], [u8; 32]);
 type Result = std::result::Result<Arc<Prepared>, Error>;
 
@@ -83,7 +90,8 @@ impl Prepared {
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.constants));
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.native_constants));
         for ranges in self.analysis.constant_read_ranges.iter().flatten() {
-            bytes = bytes.saturating_add(std::mem::size_of_val(ranges.as_ref()) + 2 * size_of::<usize>());
+            bytes = bytes
+                .saturating_add(std::mem::size_of_val(ranges.as_ref()) + 2 * size_of::<usize>());
         }
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.images));
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.image_handle_sources));
@@ -138,6 +146,9 @@ fn vector_bytes<T>(items: &Vec<T>) -> usize {
 #[derive(Default)]
 struct Entry {
     prepared: OnceLock<Result>,
+    // Cache lock owns changes to the clock state. Entries are also borrowed
+    // concurrently for decoding and emission outside that lock.
+    clock: AtomicU8,
 }
 
 impl Entry {
@@ -149,6 +160,10 @@ impl Entry {
                 .map_or(0, |prepared| prepared.retained_bytes),
         )
     }
+
+    fn recent_charge(&self) -> usize {
+        self.retained_bytes().max(MIN_RECENT_CHARGE)
+    }
 }
 
 #[derive(Default)]
@@ -157,19 +172,22 @@ struct Cache {
     recent: VecDeque<Arc<Entry>>,
     retained_bytes: usize,
     peak_bytes: usize,
-    capacity_evictions: u64,
     byte_evictions: u64,
     oversized: u64,
     decodes: u64,
     joins: u64,
     ready_hits: u64,
+    dead_weak_reopens: u64,
     next_weak_prune: usize,
 }
 
 impl Cache {
     fn entry(&mut self, key: Key) -> Arc<Entry> {
-        if let Some(entry) = self.entries.get(&key).and_then(Weak::upgrade) {
-            return entry;
+        if let Some(old) = self.entries.get(&key) {
+            if let Some(entry) = old.upgrade() {
+                return entry;
+            }
+            self.dead_weak_reopens += 1;
         }
         // The weak index must not grow with every source visited in an archive.
         // Running callers keep their entry alive even when it is not retained.
@@ -177,7 +195,7 @@ impl Cache {
             self.entries.retain(|_, entry| entry.strong_count() != 0);
             // Live Source owners can outnumber the recent cache. Do not
             // rescan them at every new decode once that happens.
-            self.next_weak_prune = self.entries.len() + MAX_RECENT_SOURCES * 2;
+            self.next_weak_prune = self.entries.len() + 512.max(self.entries.len() / 4);
         }
         let entry = Arc::new(Entry::default());
         self.entries.insert(key, Arc::downgrade(&entry));
@@ -185,29 +203,31 @@ impl Cache {
     }
 
     fn remember(&mut self, entry: &Arc<Entry>) -> Vec<Arc<Entry>> {
-        if let Some(index) = self.recent.iter().position(|old| Arc::ptr_eq(old, entry)) {
-            let old = self.recent.remove(index).unwrap();
-            self.recent.push_back(old);
+        if entry.clock.load(Relaxed) != NOT_RETAINED {
+            entry.clock.store(REFERENCED, Relaxed);
+            return Vec::new();
+        }
+        let bytes = entry.recent_charge();
+        if bytes > MAX_RECENT_BYTES {
+            self.oversized += 1;
             return Vec::new();
         }
         let mut retired = Vec::new();
-        let bytes = entry.retained_bytes();
-        if bytes <= MAX_RECENT_BYTES {
-            self.retained_bytes += bytes;
-            self.recent.push_back(Arc::clone(entry));
-        } else {
-            self.oversized += 1;
-        }
-        while self.recent.len() > MAX_RECENT_SOURCES || self.retained_bytes > MAX_RECENT_BYTES {
-            if self.retained_bytes > MAX_RECENT_BYTES {
-                self.byte_evictions += 1;
-            } else {
-                self.capacity_evictions += 1;
-            }
+        while self.retained_bytes > MAX_RECENT_BYTES - bytes {
             let old = self.recent.pop_front().unwrap();
-            self.retained_bytes -= old.retained_bytes();
+            if old.clock.load(Relaxed) == REFERENCED {
+                old.clock.store(RETAINED, Relaxed);
+                self.recent.push_back(old);
+                continue;
+            }
+            old.clock.store(NOT_RETAINED, Relaxed);
+            self.byte_evictions += 1;
+            self.retained_bytes -= old.recent_charge();
             retired.push(old);
         }
+        self.retained_bytes += bytes;
+        self.recent.push_back(Arc::clone(entry));
+        entry.clock.store(RETAINED, Relaxed);
         self.peak_bytes = self.peak_bytes.max(self.retained_bytes);
         retired
     }
@@ -216,14 +236,32 @@ impl Cache {
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(Cache::default()));
 
 pub(crate) fn prepare(control: &[u8], code: &[u8]) -> Result {
-    acquire(control, code)?.prepared.get().unwrap().clone()
+    acquire(key(control, code), control, code)?
+        .prepared
+        .get()
+        .unwrap()
+        .clone()
 }
 
-fn acquire(control: &[u8], code: &[u8]) -> std::result::Result<Arc<Entry>, Error> {
+fn key(control: &[u8], code: &[u8]) -> Key {
     // Hash the two complete immutable inputs separately, preserving their
     // boundaries without retaining the source archive or a caller's owner.
-    let key = (sha256(control), sha256(code));
-    let entry = CACHE.lock().unwrap().entry(key);
+    (sha256(control), sha256(code))
+}
+
+fn acquire(key: Key, control: &[u8], code: &[u8]) -> std::result::Result<Arc<Entry>, Error> {
+    let entry = {
+        let mut cache = CACHE.lock().unwrap();
+        let entry = cache.entry(key);
+        if entry.clock.load(Relaxed) != NOT_RETAINED {
+            // Strong retention is granted only after the outcome publishes.
+            cache.ready_hits += 1;
+            entry.clock.store(REFERENCED, Relaxed);
+            entry.prepared.get().unwrap().as_ref().map_err(|err| *err)?;
+            return Ok(entry);
+        }
+        entry
+    };
     // Only callers for the same source wait here. Decoding, scalar/CFG work,
     // memory accounting and later emission never hold the process-wide lock.
     let ready = entry.prepared.get().is_some();

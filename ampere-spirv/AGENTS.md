@@ -1,4 +1,4 @@
-- `DecodedSource` owns immutable analysis and proved CFG → analysis, barriers and emission. Reuse without reparsing or reproving. Structure only with entry, exit and effect proofs. Failed proof → dispatch at every legal PC, including straight-region interiors.
+- Original `SourceBytes` lends its exact control/code key across borrowers. `DecodedSource` lends immutable analysis and proved CFG to barriers and emission. Retain recent decoding by charged bytes, not a separate slot cutoff; eviction does not revoke live borrowers. Structure only with entry, exit and effect proofs. Failed proof → dispatch at every legal PC, including straight-region interiors.
 
 ### Operand proofs
 

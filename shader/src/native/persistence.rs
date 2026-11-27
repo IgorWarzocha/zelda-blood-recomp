@@ -67,8 +67,7 @@ impl Source {
     /// compile or inspect a paired task's complete instruction graph.
     pub fn fork_inputs(&self) -> Self {
         Self {
-            control: std::sync::Arc::clone(&self.control),
-            code: std::sync::Arc::clone(&self.code),
+            bytes: self.bytes.clone(),
             task: self
                 .task
                 .as_ref()

@@ -2,13 +2,62 @@
 use super::*;
 use crate::interface::{Artifact, Specialization};
 
+/// Original immutable inputs and their exact pair identity. Task decoration
+/// and per-borrower analysis cells belong to the shader runtime, not the bytes.
+pub struct SourceBytes {
+    data: Box<[u8]>,
+    control_len: usize,
+    key: OnceLock<Key>,
+}
+
+impl std::fmt::Debug for SourceBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SourceBytes")
+            .field("control_bytes", &self.control_len)
+            .field("code_bytes", &self.code().len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl SourceBytes {
+    pub fn new(control: &[u8], code: &[u8]) -> Self {
+        let mut data = Vec::with_capacity(control.len() + code.len());
+        data.extend_from_slice(control);
+        data.extend_from_slice(code);
+        Self {
+            data: data.into_boxed_slice(),
+            control_len: control.len(),
+            key: OnceLock::new(),
+        }
+    }
+
+    pub fn control(&self) -> &[u8] {
+        &self.data[..self.control_len]
+    }
+
+    pub fn code(&self) -> &[u8] {
+        &self.data[self.control_len..]
+    }
+
+    pub fn decode(self: &Arc<Self>) -> std::result::Result<DecodedSource, Error> {
+        let (control, code) = self.data.split_at(self.control_len);
+        let key = *self.key.get_or_init(|| key(control, code));
+        let entry = acquire(key, control, code)?;
+        let prepared = entry.prepared.get().unwrap().as_ref().unwrap().clone();
+        Ok(DecodedSource {
+            entry,
+            prepared,
+            bytes: self.clone(),
+        })
+    }
+}
+
 #[derive(Clone)]
 pub struct DecodedSource {
     // Keep the weak cache entry discoverable while any real source owns it.
-    _entry: Arc<Entry>,
+    entry: Arc<Entry>,
     prepared: Arc<Prepared>,
-    control: Arc<[u8]>,
-    code: Arc<[u8]>,
+    bytes: Arc<SourceBytes>,
 }
 
 impl std::fmt::Debug for DecodedSource {
@@ -25,30 +74,17 @@ impl DecodedSource {
     pub fn recent_cache_progress() -> impl std::fmt::Display {
         let cache = CACHE.lock().unwrap();
         format!(
-            "decoded_recent={} decoded_bytes={} decoded_peak_bytes={} decoded_slots_limit={MAX_RECENT_SOURCES} decoded_bytes_limit={MAX_RECENT_BYTES} decoded_slot_evictions={} decoded_byte_evictions={} decoded_oversized={} decoded_cold={} decoded_inflight={} decoded_ready_hits={}",
+            "decoded_recent={} decoded_charged_bytes={} decoded_peak_charged_bytes={} decoded_charge_limit={MAX_RECENT_BYTES} decoded_byte_evictions={} decoded_oversized={} decoded_cold={} decoded_inflight={} decoded_ready_hits={} decoded_dead_weak_reopens={}",
             cache.recent.len(),
             cache.retained_bytes,
             cache.peak_bytes,
-            cache.capacity_evictions,
             cache.byte_evictions,
             cache.oversized,
             cache.decodes,
             cache.joins,
             cache.ready_hits,
+            cache.dead_weak_reopens,
         )
-    }
-
-    /// The complete immutable byte pair owns one decoded program and analysis.
-    /// Runtime resource values and paired task decoration never enter it.
-    pub fn new(control: Arc<[u8]>, code: Arc<[u8]>) -> std::result::Result<Self, Error> {
-        let entry = acquire(&control, &code)?;
-        let prepared = entry.prepared.get().unwrap().as_ref().unwrap().clone();
-        Ok(Self {
-            _entry: entry,
-            prepared,
-            control,
-            code,
-        })
     }
 
     pub fn analysis(&self) -> Arc<Analysis> {
@@ -58,7 +94,7 @@ impl DecodedSource {
     /// Charge the decoded product at the owner that pins it. Original input
     /// storage is charged separately by the source owner.
     pub fn retained_bytes(&self) -> usize {
-        self._entry.retained_bytes()
+        self.entry.retained_bytes()
     }
 
     /// Prove this exact image use is an ordinary normalised D2 sample at LOD 0.
@@ -88,8 +124,12 @@ impl DecodedSource {
         task: Option<(&[u8], &[u8])>,
         specialization: &Specialization,
     ) -> std::result::Result<Artifact, Error> {
-        crate::compile_using(&self.control, &self.code, task, specialization, || {
-            Ok(Arc::clone(&self.prepared))
-        })
+        crate::compile_using(
+            self.bytes.control(),
+            self.bytes.code(),
+            task,
+            specialization,
+            || Ok(Arc::clone(&self.prepared)),
+        )
     }
 }

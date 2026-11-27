@@ -28,7 +28,7 @@ pub use analysis::analyze;
 pub use error::Error;
 pub use program::Stage;
 pub use program::inspect;
-pub use source::DecodedSource;
+pub use source::{DecodedSource, SourceBytes};
 
 /// Compile the original native source against actual resident resource types.
 /// Descriptor counts and scalar classes belong to the specialization identity.

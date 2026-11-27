@@ -65,7 +65,10 @@ pub fn identity() -> String {
     let native = Path::new(crate::NATIVE_MODULE);
     let native_digest = crate::sha256::sha256(&fs::read(native).expect("read native source"));
     let previous = crate::native_source_digest(native, native_digest);
-    let lowering_digest = crate::sha256::sha256(&fs::read(lowering).expect("read native lowering"));
+    let lowering_digest = crate::native_source_digest(
+        lowering,
+        crate::sha256::sha256(&fs::read(lowering).expect("read native lowering")),
+    );
     let equivalent = previous != native_digest
         && crate::matches_digest(
             lowering_digest,

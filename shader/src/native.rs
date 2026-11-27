@@ -30,8 +30,7 @@ pub use scene::ScenePostprocessStage;
 
 #[derive(Clone, Debug)]
 pub struct Source {
-    control: Arc<[u8]>,
-    code: Arc<[u8]>,
+    bytes: Arc<ampere_spirv::SourceBytes>,
     task: Option<Arc<Source>>,
     task_identity: Option<u64>,
     identity: OnceLock<[u8; 32]>,
@@ -61,8 +60,7 @@ impl Source {
             .as_ref()
             .and_then(|task| crate::ampere::identity(task.control(), task.code()).ok());
         Self {
-            control: Arc::from(control),
-            code: Arc::from(code),
+            bytes: Arc::new(ampere_spirv::SourceBytes::new(control, code)),
             task,
             task_identity,
             identity: OnceLock::new(),
@@ -75,14 +73,14 @@ impl Source {
 
     pub fn identity(&self) -> [u8; 32] {
         *self.identity.get_or_init(|| {
-            let control_len = (self.control.len() as u64).to_le_bytes();
-            let code_len = (self.code.len() as u64).to_le_bytes();
+            let control_len = (self.control().len() as u64).to_le_bytes();
+            let code_len = (self.code().len() as u64).to_le_bytes();
             let parts = [
                 b"NATIVE-AMPERE-SOURCE-1".as_slice(),
                 &control_len,
-                &self.control,
+                self.control(),
                 &code_len,
-                &self.code,
+                self.code(),
             ];
             if let Some(task) = &self.task {
                 ampere_spirv::sha256_parts(parts.into_iter().chain([
@@ -96,17 +94,19 @@ impl Source {
     }
 
     pub fn control(&self) -> &[u8] {
-        &self.control
+        self.bytes.control()
     }
     pub fn code(&self) -> &[u8] {
-        &self.code
+        self.bytes.code()
     }
     pub fn task(&self) -> Option<&Arc<Source>> {
         self.task.as_ref()
     }
 
     pub fn info(&self) -> Result<ProgramInfo, Error> {
-        *self.info.get_or_init(|| inspect(&self.control, &self.code))
+        *self
+            .info
+            .get_or_init(|| inspect(self.control(), self.code()))
     }
 
     pub fn analysis(&self) -> Result<Arc<Analysis>, Error> {
@@ -119,12 +119,11 @@ impl Source {
     pub fn original_identity(&self) -> Result<u64, Error> {
         *self.original_identity.get_or_init(|| {
             self.info()?;
-            let (control, code) = crate::ampere::source_parts(&self.control, &self.code).map_err(
-                |error| match error {
+            let (control, code) = crate::ampere::source_parts(self.control(), self.code())
+                .map_err(|error| match error {
                     crate::ampere::Error::Control => Error::Control,
                     crate::ampere::Error::Code => Error::Code,
-                },
-            )?;
+                })?;
             if control.len() > 0x10000 {
                 return Err(Error::Control);
             }
@@ -145,9 +144,7 @@ impl Source {
 
     fn decoded(&self) -> Result<&ampere_spirv::DecodedSource, Error> {
         self.decoded
-            .get_or_init(|| {
-                ampere_spirv::DecodedSource::new(Arc::clone(&self.control), Arc::clone(&self.code))
-            })
+            .get_or_init(|| self.bytes.decode())
             .as_ref()
             .map_err(|error| *error)
     }

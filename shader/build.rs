@@ -11,6 +11,7 @@ const LOWERING_MODULE: &str = "src/native/lowering.rs";
 // publication arm. The old optimized arm and source analysis are unchanged.
 // Preserve their namespaces for these bytes only, not for future source edits.
 fn native_source_digest(path: &std::path::Path, digest: [u8; 32]) -> [u8; 32] {
+    let digest = retention_source_digest(path, digest);
     if path == std::path::Path::new("../ampere-spirv/src/source.rs") {
         // Only recent retention policy and cache accounting changed.
         return equivalent_digest(
@@ -40,6 +41,35 @@ fn native_source_digest(path: &std::path::Path, digest: [u8; 32]) -> [u8; 32] {
         );
     }
     digest
+}
+
+// Exact lifetime/retention-only migration. The admitted control/code spans,
+// SHA pair, Prepared::decode and specialised emission remain unchanged.
+fn retention_source_digest(path: &std::path::Path, digest: [u8; 32]) -> [u8; 32] {
+    let (current, previous) = match path.to_str() {
+        Some("../ampere-spirv/src/lib.rs") => (
+            "4fc4ed79ca2a1831753757c441b368978a69fe428a1dc6f5a8c3ae313b62a180",
+            "c01f132a3989832fae3b1e68df2be147858b5e3b88e8bb70272cb30ee44a48b2",
+        ),
+        Some("../ampere-spirv/src/source.rs") => (
+            "d2d39c61402fabb0b292c8e059a778c73c632feecab9b9e15f91181281f673bd",
+            "72715282e834e52f961f7070cc6fda67e505e03f5ac6b54d1f0d70de75100df5",
+        ),
+        Some("../ampere-spirv/src/source/owner.rs") => (
+            "fa050ce409112d3a9fa03253ec6d3905235b672fca6e38a5f492aeeafca9ade2",
+            "8fb13b6d0082a57950a72e434b1edb32898ae1e48f7308c15d19d640924e97b4",
+        ),
+        Some(NATIVE_MODULE) => (
+            "817ad32832b76ede1868d32dd0c05392b9c8d12003945023a4000c93f7ca61bc",
+            "8fd3504e1a18604f35794324204d496020a68106270d6b86b8c6e55f4221fdbb",
+        ),
+        Some(LOWERING_MODULE) => (
+            "ccbfe66b5b720697adce960bab695d99b7a339c02e7f9487d8e0b2602c77cf25",
+            "28d381b1eb4fcdb53967685e44f7a6d2c59123fb40c76a89fc8573f151f3345a",
+        ),
+        _ => return digest,
+    };
+    equivalent_digest(digest, current, previous)
 }
 
 fn eligibility_source_digest(path: &std::path::Path, digest: [u8; 32]) -> [u8; 32] {

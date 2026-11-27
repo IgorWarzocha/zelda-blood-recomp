@@ -216,12 +216,8 @@ impl Pool {
             let expired = source.is_none();
             let result = source.filter(|_| admitted).map(|source| {
                 // Do not permanently pin speculative IR in a real Program.
-                // DecodedSource::new shares the SAME cache as demand decoded().
-                ampere_spirv::DecodedSource::new(
-                    Arc::clone(&source.control),
-                    Arc::clone(&source.code),
-                )
-                .map(|decoded| decoded.analysis())
+                // Same immutable inputs and exact decode key as demand.
+                source.bytes.decode().map(|decoded| decoded.analysis())
             });
             let ready = result.as_ref().map_or(0, |_| self.now());
             job.timing.ready.store(ready, Ordering::Release);
@@ -304,7 +300,7 @@ impl Source {
             return;
         }
         let identity = self.identity();
-        let bytes = self.control.len().saturating_add(self.code.len());
+        let bytes = self.control().len().saturating_add(self.code().len());
         let Ok(mut queue) = pool.queue.try_lock() else {
             pool.enqueue_skipped.fetch_add(1, Ordering::Relaxed);
             return;

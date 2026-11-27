@@ -6,7 +6,7 @@ fn lower(source: &Source, specialization: &Specialization) -> Result<Artifact, C
         source
             .task
             .as_ref()
-            .map(|task| (&*task.control, &*task.code)),
+            .map(|task| (task.control(), task.code())),
         specialization,
     )?)
 }
