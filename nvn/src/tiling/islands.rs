@@ -1,16 +1,27 @@
-//! Disjoint complete-GOB rectangles for an exact masked block-linear copy.
-use super::{region::Region, window::Window};
+//! Exact 32-bit rectangles in original block-linear GOB order.
+use super::{
+    region::{Region, SCRATCH},
+    window::Window,
+};
 use ash::vk;
 use std::ops::Range;
 
-const MAX_RECTS: usize = 8;
+const GOB_RECTS: usize = 8;
+const TEXEL_RECTS: usize = 12;
+const TEXEL_INTERVALS: usize = 4096;
+const ALL_ROWS: u128 = u128::MAX / u16::MAX as u128;
 
 struct Rect {
-    x: Range<usize>,
-    y: Range<usize>,
+    x: Range<u32>,
+    y: Range<u32>,
 }
 
-pub(super) fn windows(region: &Region, old: &Window, exact: &[Range<u64>]) -> Option<Vec<Window>> {
+pub(super) fn windows(
+    region: &Region,
+    old: &Window,
+    exact: &[Range<u64>],
+    allow_texels: bool,
+) -> Option<Vec<Window>> {
     let g = region.geometry;
     if !matches!(
         old.image.aspects,
@@ -25,86 +36,173 @@ pub(super) fn windows(region: &Region, old: &Window, exact: &[Range<u64>]) -> Op
         return None;
     }
 
-    // Invert the same block-linear GOB order as packed_address. Clip the
-    // candidate grid to entirely contained GOBs, including at image edges.
-    // The caller's exact mask was already intersected with this Region.
-    let [x, y, _] = old.origin;
-    let (left, top) = (x.div_ceil(64), y.div_ceil(8));
-    let width = ((x + old.row) / 64).checked_sub(left)? as usize;
-    let height = ((y + old.rows) / 8).checked_sub(top)? as usize;
-    if width == 0
-        || height == 0
-        || exact.iter().any(|r| {
-            r.start < g.base
-                || !(r.start - g.base).is_multiple_of(512)
-                || !(r.end - g.base).is_multiple_of(512)
-        })
-    {
+    let partial = exact
+        .iter()
+        .any(|r| ((r.start ^ g.base) | (r.end ^ g.base)) & 511 != 0);
+    if partial && (!allow_texels || exact.len() > TEXEL_INTERVALS) {
         return None;
     }
+    let [x, y, _] = old.origin;
+    let (left, top, right, bottom) = if partial {
+        (
+            x / 64,
+            y / 8,
+            (x + old.row).div_ceil(64),
+            (y + old.rows).div_ceil(8),
+        )
+    } else {
+        (
+            x.div_ceil(64),
+            y.div_ceil(8),
+            (x + old.row) / 64,
+            (y + old.rows) / 8,
+        )
+    };
+    let width = right.checked_sub(left)? as usize;
+    let height = bottom.checked_sub(top)? as usize;
+    let cells = width.checked_mul(height)?;
+    if cells == 0 || cells > (SCRATCH / 512) as usize {
+        return None;
+    }
+
+    // One row-major texel mask per GOB. Whole GOBs need one assignment;
+    // only the ends of authority intervals touch the 16-byte sector inverse.
     let pitch = u64::from(g.row_bytes.div_ceil(64));
     let block = 1u64 << g.tile_h;
-    let mut bits = vec![0u64; (width * height).div_ceil(64)];
-    for range in exact {
-        for gob in (range.start - g.base) / 512..(range.end - g.base) / 512 {
+    let mut grid = vec![0u128; cells];
+    let mut selected = 0;
+    for r in exact {
+        let mut at = r.start.checked_sub(g.base)?;
+        let end = r.end.checked_sub(g.base)?;
+        if (at | end) & 3 != 0 {
+            return None;
+        }
+        selected += end - at;
+        while at < end {
+            let gob = at / 512;
             let tile = gob / block;
             let col = (tile % pitch).checked_sub(u64::from(left))? as usize;
             let row = (tile / pitch * block + gob % block).checked_sub(u64::from(top))? as usize;
             if col >= width || row >= height {
                 return None;
             }
-            let i = row * width + col;
-            bits[i / 64] |= 1 << (i % 64);
-        }
-    }
-
-    // Each band contributes only its positive horizontal runs. Extend an
-    // identical run vertically; do not draw or copy through holes.
-    let contains = |i: usize| bits[i / 64] & (1 << (i % 64)) != 0;
-    let mut rects = Vec::<Rect>::new();
-    for row in 0..height {
-        let mut col = 0;
-        while col < width {
-            if !contains(row * width + col) {
-                col += 1;
-                continue;
-            }
-            let start = col;
-            col += 1;
-            while col < width && contains(row * width + col) {
-                col += 1;
-            }
-            let x = start..col;
-            if let Some(rect) = rects.iter_mut().find(|r| r.x == x && r.y.end == row) {
-                rect.y.end += 1;
-            } else if rects.len() == MAX_RECTS {
-                return None;
+            let lo = (at % 512) as u32;
+            let bytes = (end - at).min(u64::from(512 - lo)) as u32;
+            let bits = &mut grid[row * width + col];
+            if bytes == 512 {
+                *bits = u128::MAX;
             } else {
-                rects.push(Rect { x, y: row..row + 1 });
+                *bits |= lanes(lo, lo + bytes);
+            }
+            at += u64::from(bytes);
+        }
+    }
+
+    let limit = if partial { TEXEL_RECTS } else { GOB_RECTS };
+    let mut rects = Vec::new();
+    for (band, gobs) in grid.chunks_exact(width).enumerate() {
+        let y = (top + band as u32) * 8;
+        if !partial || gobs.iter().all(|g| *g == ALL_ROWS * u128::from(*g as u16)) {
+            sweep(gobs, 0, y..y + 8, left, limit, &mut rects)?;
+        } else {
+            for lane in 0..8 {
+                sweep(
+                    gobs,
+                    lane * 16,
+                    y + lane..y + lane + 1,
+                    left,
+                    limit,
+                    &mut rects,
+                )?;
             }
         }
     }
 
-    Some(
-        rects
-            .into_iter()
-            .map(|r| {
-                let bx = (left + r.x.start as u32) * 64;
-                let by = (top + r.y.start as u32) * 8;
-                let row = r.x.len() as u32 * 64;
-                let rows = r.y.len() as u32 * 8;
-                let mut image = old.image;
-                image.offset[0] += (bx - x) / 4;
-                image.offset[1] += by - y;
-                image.extent = [row / 4, rows, 1];
-                Window {
-                    image,
-                    origin: [bx, by, 0],
-                    row,
-                    rows,
-                    size: row * rows,
-                }
+    let windows = rects
+        .into_iter()
+        .map(|r| {
+            let bx = r.x.start * 4;
+            let by = r.y.start;
+            let row = (r.x.end - r.x.start) * 4;
+            let rows = r.y.end - by;
+            if bx < x || by < y || bx + row > x + old.row || by + rows > y + old.rows {
+                return None;
+            }
+            let mut image = old.image;
+            image.offset[0] += (bx - x) / 4;
+            image.offset[1] += by - y;
+            image.extent = [row / 4, rows, 1];
+            Some(Window {
+                image,
+                origin: [bx, by, 0],
+                row,
+                rows,
+                size: row * rows,
             })
-            .collect(),
-    )
+        })
+        .collect::<Option<Vec<_>>>()?;
+    // All emitted pixels are selected by the inverse above. Equal byte
+    // cardinality proves that there is no uncovered selected lane either.
+    (windows.iter().map(|w| u64::from(w.size)).sum::<u64>() == selected).then_some(windows)
+}
+
+fn lanes(mut at: u32, end: u32) -> u128 {
+    let mut result = 0;
+    while at < end {
+        // Invert packed_address within a GOB: x32, y4, x16, y2, y1,
+        // then the 16-byte sector's contiguous (four-texel) lane.
+        let sector = at / 16;
+        let x = (sector & 16) / 2 + (sector & 4) + (at % 16) / 4;
+        let y = (sector & 8) / 2 + (sector & 3);
+        let next = end.min((sector + 1) * 16);
+        let n = (next - at) / 4;
+        result |= ((1u128 << n) - 1) << (16 * y + x);
+        at = next;
+    }
+    result
+}
+
+fn sweep(
+    gobs: &[u128],
+    shift: u32,
+    y: Range<u32>,
+    left: u32,
+    limit: usize,
+    rects: &mut Vec<Rect>,
+) -> Option<()> {
+    let mut run: Option<Range<u32>> = None;
+    let mut emit = |x| {
+        if let Some(r) = rects.iter_mut().find(|r| r.x == x && r.y.end == y.start) {
+            r.y.end = y.end;
+        } else if rects.len() == limit {
+            return None;
+        } else {
+            rects.push(Rect { x, y: y.clone() });
+        }
+        Some(())
+    };
+    for (col, gob) in gobs.iter().enumerate() {
+        let x = (left + col as u32) * 16;
+        let mut row = (gob >> shift) as u16;
+        if row & 1 == 0
+            && let Some(r) = run.take()
+        {
+            emit(r)?;
+        }
+        while row != 0 {
+            let start = row.trailing_zeros();
+            let end = start + (row >> start).trailing_ones();
+            let r = run.take().map_or(x + start, |r| r.start)..x + end;
+            if end == 16 {
+                run = Some(r);
+                break;
+            }
+            emit(r)?;
+            row &= u16::MAX << end;
+        }
+    }
+    if let Some(r) = run {
+        emit(r)?;
+    }
+    Some(())
 }

@@ -263,6 +263,7 @@ impl Recorder<'_> {
         // Determine actual conversion rectangles before allocating a mask or
         // requiring an old-image read. A partial subresource can still wholly
         // overwrite one or more of its individual conversion rectangles.
+        let trace = masked && platform::frame_trace::event_enabled("nvn_tile_alias_window");
         let mut previous_bytes = 0u64;
         let mut issued_bytes = 0u64;
         let mut seed_bytes_avoided = 0u64;
@@ -274,33 +275,40 @@ impl Recorder<'_> {
         } else {
             info.format == vk::Format::D32_SFLOAT
         };
+        let texel_islands = !reverse && base.is_multiple_of(4);
         let mut windows = Vec::with_capacity(region.chunks.len());
         for chunk in &region.chunks {
             let Some((window, partial)) = window::Window::select(region, chunk, exact, masked)
             else {
                 continue;
             };
-            previous_bytes += u64::from(chunk.size);
+            if trace {
+                previous_bytes += u64::from(chunk.size);
+            }
             if partial
                 && can_split
-                && let Some(rects) = islands::windows(region, &window, exact)
+                && let Some(rects) = islands::windows(region, &window, exact, texel_islands)
             {
                 island_rects = rects.len();
-                island_envelope = u64::from(window.size);
-                island_bytes = rects.iter().map(|r| u64::from(r.size)).sum();
-                if !reverse {
-                    seed_bytes_avoided += island_envelope;
+                if trace {
+                    island_envelope = u64::from(window.size);
+                    island_bytes = rects.iter().map(|r| u64::from(r.size)).sum();
+                    if !reverse {
+                        seed_bytes_avoided += island_envelope;
+                    }
+                    issued_bytes += island_bytes;
                 }
-                issued_bytes += island_bytes;
                 windows.extend(rects.into_iter().map(|r| (r, false)));
                 continue;
             }
             if partial && !reverse && info.format == vk::Format::D32_SFLOAT {
                 mask_trace::depth(image, raw, region, &window, exact);
             }
-            issued_bytes += u64::from(window.size);
-            if masked && !partial && !reverse && image.0.astc.is_none() {
-                seed_bytes_avoided += u64::from(window.size);
+            if trace {
+                issued_bytes += u64::from(window.size);
+                if !partial && !reverse && image.0.astc.is_none() {
+                    seed_bytes_avoided += u64::from(window.size);
+                }
             }
             windows.push((window, partial));
         }
@@ -359,7 +367,7 @@ impl Recorder<'_> {
                         let mut copy = prepared.copy;
                         if island_rects > 1 {
                             // A single original chunk bounds the sum of
-                            // disjoint whole GOBs; every size aligns the next.
+                            // disjoint 32-bit texels; every size aligns the next.
                             copy.buffer_offset = packed_end;
                             packed_end += u64::from(c.size);
                         }
@@ -388,7 +396,7 @@ impl Recorder<'_> {
                 ],
             });
         }
-        if masked && platform::frame_trace::event_enabled("nvn_tile_alias_window") {
+        if trace {
             let (
                 depth_overwrite_rects,
                 depth_seed_bytes,
