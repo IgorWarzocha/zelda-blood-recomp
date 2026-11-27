@@ -106,6 +106,8 @@ def main():
                         help="sample this user's host with cpu-clock:u without sudo; excludes scheduler/futex events")
     parser.add_argument("--perf-include-kernel", action="store_true",
                         help="sample user and kernel CPU with the existing PID-scoped sudo recorder; excludes --perf-unprivileged")
+    parser.add_argument("--perf-switch-events", action="store_true",
+                        help="retain PID-scoped host context switches beside CPU samples (no system scheduler tracepoints)")
     parser.add_argument("--perf-decoder", default="perf", metavar="BINARY",
                         help="offline perf script binary; recording still uses system perf")
     parser.add_argument("--perf-unwind-style", choices=("libdw", "libunwind"),
@@ -241,6 +243,7 @@ def main():
                     cpu_only=args.cpu_only, perf_unprivileged=args.perf_unprivileged,
                     no_causal_trigger=args.no_causal_trigger, causal_triggered=False,
                     perf_include_kernel=args.perf_include_kernel, cpu_event=cpu_event,
+                    perf_switch_events=args.perf_switch_events,
                     perf_stack_bytes=None if args.guest_ips_only else stack, decoder=decoder)
     if not args.guest_ips_only:
         from profile_maps import snapshot_host
@@ -260,6 +263,8 @@ def main():
     save()
     configurations = [("perf", ["-p", str(args.pid), "-e", cpu_event,
                                  "-F", "199" if args.whole_run or load_mode else "999"])]
+    if args.perf_switch_events:
+        configurations[0][1].append("--switch-events")
     if not args.guest_ips_only:
         configurations[0][1].extend(["--call-graph", f"dwarf,{stack}"])
     if args.perf_unprivileged and not args.guest_ips_only:

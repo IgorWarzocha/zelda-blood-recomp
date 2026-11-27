@@ -177,6 +177,8 @@ def export_recordings(recordings, decoder):
             recording.evidence["samples_unwind"] = decoder["unwind"] or "perf default"
             formats = [("samples.txt", [*unwind, "--no-inline", "-F", "tid,time,ip,sym,dso,dsoff"]),
                        ("ips.txt", ["-G", "-F", "tid,time,ip,sym,dso"])]
+            if "--switch-events" in recording.command:
+                formats.append(("switches.txt", ["--show-switch-events", "-G", "-F", "tid,time"]))
         for name, arguments in formats:
             executable = decoder["executable"] if recording.name == "perf" else "perf"
             command = [executable, "script", "--ns", "--show-lost-events",
