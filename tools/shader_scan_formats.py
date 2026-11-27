@@ -12,7 +12,7 @@ import struct
 
 
 MAX_RECORD = 64 << 20
-ABI = 1
+REQUEST_ABI = 1
 STAGES = ("vertex", "tess-control", "tess-eval", "geometry",
           "fragment", "compute", "task", "mesh")
 HEX = re.compile(r"[0-9a-f]{64}\Z")
@@ -170,7 +170,7 @@ def graphics_source(root, request):
     if (len(data) <= 44 or data[:8] not in (
             b"TKNGFX01", b"TKNGFX02", b"TKNGFX03", b"TKNGFX04", b"TKNGFX05",
             b"TKNGFX06", b"TKNGFX07", b"TKNGFX08")
-            or u32(data, 8) != ABI or sha(data).hex() != request):
+            or u32(data, 8) != REQUEST_ABI or sha(data).hex() != request):
         raise ValueError("unsupported graphics request or identity mismatch")
     return data[12:44].hex()
 
@@ -204,7 +204,7 @@ def artifact_payload(path, expected_sha=None):
     payload = memoryview(output).cast("B")
     abi, stage, words = struct.unpack_from("<IBI", payload, 32)
     end = 41 + words * 4
-    if abi != ABI or stage >= len(STAGES) or end >= len(payload):
+    if abi not in (1, 2) or stage >= len(STAGES) or end >= len(payload):
         raise ValueError("unsupported artifact ABI/stage or SPIR-V extent")
     spirv = payload[41:end]
     if (words < 5 or u32(spirv, 0) != 0x07230203 or

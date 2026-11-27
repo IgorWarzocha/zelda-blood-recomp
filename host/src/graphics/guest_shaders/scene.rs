@@ -1,9 +1,8 @@
 //! Fork the known postprocess stages without touching their original roots.
-use super::{banks::Bank, resident::StagePacket, roots, *};
+use super::{banks::Bank, resident::StagePacket, *};
 use n::ScenePostprocessStage as Stage;
 use nvn::{
-    Descriptor, DescriptorMaterial, DescriptorValue, Device, PhysicalSlice, PhysicalUse,
-    ShaderPacket, TextureView,
+    Descriptor, DescriptorMaterial, DescriptorValue, PhysicalUse, ShaderPacket, TextureView,
 };
 use std::collections::BTreeMap;
 mod compaction;
@@ -21,8 +20,9 @@ pub(super) fn uses_indirect_driver_header(stage: Stage) -> bool {
 pub(super) struct Original {
     stage: Stage,
     root: n::RootState,
-    driver: Option<Arc<[u8]>>,
-    driver_use: Option<usize>,
+    driver: Option<Arc<super::banks::RegisterBank>>,
+    image: Arc<nvn::StageOperandImage>,
+    analysis: Arc<n::Analysis>,
     global_uses: std::ops::Range<usize>,
 }
 
@@ -31,18 +31,20 @@ impl Original {
         stage: Stage,
         banks: &Banks,
         root: n::RootState,
-        driver_use: Option<usize>,
+        image: Arc<nvn::StageOperandImage>,
+        analysis: Arc<n::Analysis>,
         global_uses: std::ops::Range<usize>,
     ) -> Box<Self> {
         let driver = match &banks.banks[0] {
-            Bank::Bytes(bytes) => Some(bytes.dense()),
+            Bank::Registers(inputs) => Some(inputs.clone()),
             _ => None,
         };
         Box::new(Self {
             stage,
             root,
             driver,
-            driver_use,
+            image,
+            analysis,
             global_uses,
         })
     }
@@ -62,7 +64,7 @@ impl Original {
             .driver
             .as_deref()
             .filter(|_| self.stage == Stage::Pack)?;
-        let word = |at: usize| Some(u32::from_le_bytes(driver.get(at..at + 4)?.try_into().ok()?));
+        let word = |at| driver.word(at);
         let mut writers = material.descriptors().iter().filter(|desc| desc.write);
         let DescriptorValue::Texture(output) = &writers.next()?.value else {
             return None;
@@ -118,25 +120,22 @@ impl StagePacket {
         self.scene.as_ref().map(|scene| scene.stage)
     }
 
-    pub fn scene_driver(&self) -> Result<&[u8], BootFault> {
+    pub fn scene_driver(&self) -> Result<&super::banks::RegisterBank, BootFault> {
         self.scene
             .as_ref()
             .and_then(|scene| scene.driver.as_deref())
             .ok_or_else(|| fault("NVN scene stage has no original C0 owner"))
     }
 
-    pub fn fork_scene(
-        &self,
-        device: &Device,
-        request: ScenePatch<'_>,
-    ) -> Result<ShaderPacket, BootFault> {
+    pub fn fork_scene(&self, request: ScenePatch<'_>) -> Result<ShaderPacket, BootFault> {
         let original = self
             .scene
             .as_ref()
             .filter(|scene| scene.stage == request.stage)
             .ok_or_else(|| fault("native scene fork source identity"))?;
         let mut root = original.root.clone();
-        let mut driver = overlay(original, &request)?;
+        let driver = overlay(original, &request)?;
+        let mut pointers = None;
         // The checked originals have these complete global call sites:
         // Classify: two atomics (C0+120) and four STGs (C0+110);
         // Resolve: two loads (C0+130/+1c0). Both roots are replaced.
@@ -158,7 +157,7 @@ impl StagePacket {
         assert!(skipped.start <= skipped.end && skipped.end <= inputs);
         let mut uses = Vec::with_capacity(inputs - skipped.len() + 5);
         for (index, use_) in self.uses.iter().take(inputs).enumerate() {
-            if skipped.contains(&index) || driver.is_some() && original.driver_use == Some(index) {
+            if skipped.contains(&index) {
                 continue;
             }
             if use_.write {
@@ -171,14 +170,16 @@ impl StagePacket {
         let material = replace_images(self, &request)?;
         match (request.stage, request.compaction) {
             (Stage::TileClassify | Stage::TileResolve, Some(compaction)) => {
-                compaction.bind(
-                    request.stage,
-                    driver
-                        .as_deref_mut()
-                        .ok_or_else(|| fault("FSR compaction has no private C0"))?,
-                    &mut root,
-                    &mut uses,
-                )?;
+                pointers = Some(
+                    compaction.bind(
+                        request.stage,
+                        driver
+                            .ok_or_else(|| fault("FSR compaction has no private C0"))?
+                            .len(),
+                        &mut root,
+                        &mut uses,
+                    )?,
+                );
             }
             (Stage::Pack, None) => {
                 root.memory_address = 0;
@@ -198,20 +199,38 @@ impl StagePacket {
                 "native scene fork requires an invariant driver header",
             ));
         }
-        if let Some(bytes) = driver {
-            let slice = device.constant(&bytes).map_err(fault)?;
-            root.constants[0].address = slice.address();
-            uses.push(PhysicalUse {
-                range: slice,
-                write: false,
-                read_role: nvn::PhysicalReadRole::Private,
-            });
+        let mut writes = Vec::new();
+        if driver.is_some() {
+            let layout = &original.analysis.operand_layout;
+            let mut set = |byte: usize, value: u32| {
+                if let Some(at) = layout.location(0, byte, 4) {
+                    writes.push((at, value));
+                }
+            };
+            for &(byte, value) in request.words {
+                set(byte, value);
+            }
+            if let Some(groups) = request.groups {
+                for (index, value) in groups.into_iter().enumerate() {
+                    set(4 + index * 4, value);
+                }
+            }
+            for (byte, pointer) in pointers.into_iter().flatten() {
+                set(byte, pointer as u32);
+                set(byte + 4, (pointer >> 32) as u32);
+            }
         }
-        let slice = device
-            .constant(&roots::words(root.words()))
+        let image = original
+            .image
+            .fork(root.words().to_vec(), &writes)
             .map_err(fault)?;
-        let mut roots = [0; n::STAGE_COUNT];
-        roots[self.artifact.stage.native_index()] = slice.address();
+        let slice = image
+            .place(nvn::OperandPlacement::Immutable)
+            .map_err(fault)?;
+        let roots = Arc::from([(
+            self.artifact.stage.native_index() as u8,
+            nvn::StageRoot::Physical(slice.clone()),
+        )]);
         let mut materials = [const { None }; 8];
         materials[0] = material;
         uses.push(PhysicalUse {
@@ -229,7 +248,6 @@ impl StagePacket {
                 .into_iter()
                 .collect(),
             roots,
-            immutable_roots: Default::default(),
             uses: uses.into(),
             materials,
             qualifiers: Default::default(),
@@ -237,7 +255,10 @@ impl StagePacket {
     }
 }
 
-fn overlay(original: &Original, request: &ScenePatch<'_>) -> Result<Option<Vec<u8>>, BootFault> {
+fn overlay<'a>(
+    original: &'a Original,
+    request: &ScenePatch<'_>,
+) -> Result<Option<&'a super::banks::RegisterBank>, BootFault> {
     match request.stage {
         Stage::Composite if request.words.is_empty() && request.groups.is_none() => {
             return Ok(None);
@@ -248,25 +269,20 @@ fn overlay(original: &Original, request: &ScenePatch<'_>) -> Result<Option<Vec<u
         _ if request.groups.is_some_and(|groups| !groups.contains(&0)) => {}
         _ => return Err(fault("native scene fork lacks a direct dispatch domain")),
     }
-    let mut driver = original
+    let inputs = original
         .driver
         .as_deref()
-        .ok_or_else(|| fault("native scene fork C0 missing"))?
-        .to_vec();
+        .ok_or_else(|| fault("native scene fork C0 missing"))?;
     let mut used = std::collections::BTreeSet::new();
-    for &(offset, word) in request.words {
+    for &(offset, _) in request.words {
         if offset < 16 || offset % 4 != 0 || !used.insert(offset) {
             return Err(fault("native scene C0 overlay offset"));
         }
-        driver
-            .get_mut(offset..offset.saturating_add(4))
-            .ok_or_else(|| fault("native scene C0 overlay range"))?
-            .copy_from_slice(&word.to_le_bytes());
+        if offset.saturating_add(4) > inputs.len() {
+            return Err(fault("native scene C0 overlay range"));
+        }
     }
-    if let Some(groups) = request.groups {
-        driver[4..16].copy_from_slice(&roots::words(groups));
-    }
-    Ok(Some(driver))
+    Ok(Some(inputs))
 }
 
 fn replace_images(

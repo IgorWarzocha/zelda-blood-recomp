@@ -40,8 +40,7 @@ pub struct ShaderPacket {
     /// Exact selected guest sources, absent outside bounded source diagnostics.
     pub diagnostic_sources: Option<Arc<[[u8; 32]]>>,
     pub null_checks: Vec<Arc<[crate::NullCheck]>>,
-    pub roots: [u64; 8],
-    pub immutable_roots: Arc<[(u8, crate::ImmutableRoot)]>,
+    pub roots: Arc<[(u8, crate::StageRoot)]>,
     pub uses: crate::PhysicalInputs,
     /// Original immutable material owners, in guest order, without a second array owner.
     pub materials: [Option<DescriptorMaterial>; 8],

@@ -182,11 +182,16 @@ impl TapeActions {
                 stream: end..next,
                 scratch,
                 roots: if explicit {
-                    roots.add(operands.immutable, shape.push_bytes.min(64))
+                    roots.add(operands.roots, operands.root_count)
                 } else {
                     0..0
                 },
-                ordinals: if explicit && !operands.immutable.is_empty() {
+                ordinals: if explicit
+                    && operands
+                        .roots
+                        .iter()
+                        .any(|(_, root)| matches!(root, crate::StageRoot::Image(_)))
+                {
                     ordinals.add(operands.ordinals)
                 } else {
                     0..0
@@ -231,7 +236,7 @@ impl TapeActions {
         &mut self,
         launches: impl ExactSizeIterator<Item = &'a Launch>,
         mut changes: Option<&mut Changes>,
-        root_work: &mut [u64; 6],
+        mut root_work: Option<&mut [u64; 6]>,
     ) -> Result<([u64; 2], bool), Error> {
         if launches.len() != self.actions.len() {
             return Err(Error::Invalid("retained tape action count"));
@@ -250,24 +255,23 @@ impl TapeActions {
                             }
                             Ok(())
                         };
-                        let patched = if layout.explicit
-                            && !action.roots.is_empty()
-                            && let Some(roots) = self.roots.as_mut()
+                        let patched = roots::publish(
+                            if layout.explicit {
+                                self.roots.as_mut()
+                            } else {
+                                None
+                            },
+                            action.roots.clone(),
+                            inputs.roots,
+                            inputs.root_count,
+                            |bytes| emit(Field::Roots, bytes),
+                            root_work.as_deref_mut().map(|work| &mut work[..3]),
+                        )?;
+                        if layout.explicit
+                            && let Some(work) = root_work.as_deref_mut()
                         {
-                            roots.publish(
-                                action.roots.clone(),
-                                inputs.immutable,
-                                inputs.roots,
-                                |bytes| emit(Field::Roots, bytes),
-                                (&mut root_work[..3]).try_into().unwrap(),
-                            )?
-                        } else {
-                            emit(Field::Roots, roots::bytes(inputs.roots))?;
-                            false
-                        };
-                        if layout.explicit {
-                            root_work[2] += u64::from(!patched);
-                            root_work[5] += inputs
+                            work[2] += u64::from(!patched);
+                            work[5] += inputs
                                 .ordinals
                                 .iter()
                                 .filter(|table| table.address != 0)
@@ -282,7 +286,7 @@ impl TapeActions {
                                 inputs.ordinals,
                                 inputs.heap,
                                 |bytes| emit(Field::Heap, bytes),
-                                &mut root_work[3..],
+                                root_work.as_deref_mut().map(|work| &mut work[3..]),
                             )?;
                         } else {
                             emit(Field::Heap, inputs.heap)?;

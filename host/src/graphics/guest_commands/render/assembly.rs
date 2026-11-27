@@ -28,21 +28,16 @@ impl Assembly {
             .flatten()
             .filter_map(|s| s.diagnostic_source.as_deref());
         let diagnostic_sources = sources.clone().next().map(|_| sources.copied().collect());
-        let mut roots = [0; 8];
-        let mut immutable_roots = Vec::new();
-        let mut all_immutable = true;
-        for stage in stages.iter().flatten() {
-            let slot = stage.artifact.stage.native_index();
-            roots[slot] = stage.root;
-            immutable_roots.extend(
-                stage
-                    .immutable_root
-                    .iter()
-                    .cloned()
-                    .map(|root| (slot as u8, root)),
-            );
-            all_immutable &= stage.immutable_root.is_some();
-        }
+        let roots = stages
+            .iter()
+            .flatten()
+            .map(|stage| {
+                (
+                    stage.artifact.stage.native_index() as u8,
+                    stage.root.clone(),
+                )
+            })
+            .collect();
         let uses =
             nvn::PhysicalInputs::join(stages.iter().flatten().map(|stage| stage.uses.clone()));
         Self {
@@ -52,11 +47,6 @@ impl Assembly {
                 diagnostic_sources,
                 null_checks,
                 roots,
-                immutable_roots: if all_immutable {
-                    immutable_roots.into()
-                } else {
-                    Arc::default()
-                },
                 uses,
                 materials,
                 qualifiers,

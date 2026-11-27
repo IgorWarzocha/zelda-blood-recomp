@@ -54,6 +54,7 @@ pub(super) struct State {
     pub root: u32,
     root_snapshot: root_snapshot::Snapshot,
     constant_banks: u32,
+    operands: std::sync::Arc<OperandLayout>,
     pub(super) root_hints: root_hints::Hints,
     packed_half: bool,
     packed_half_used: bool,
@@ -221,9 +222,16 @@ impl State {
             push64,
             root: 0,
             root_snapshot: root_snapshot::Snapshot::default(),
+            operands: analysis.operand_layout.clone(),
             constant_banks: analysis
                 .native_constants
                 .iter()
+                .filter(|use_| {
+                    analysis
+                        .operand_layout
+                        .packed_extent(usize::from(use_.bank))
+                        .is_none()
+                })
                 .fold(0, |mask, use_| mask | (1 << use_.bank)),
             root_hints,
             packed_half: spec.preserved_float16,

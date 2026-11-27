@@ -16,6 +16,42 @@ operands. State-only children retain their original outgoing checks and lifetime
 Buffer reuse holds weak original binding/table identities plus the consumed local
 write mask; those identities prove binding values, never guest-byte authority.
 
+## Native stage operands
+
+The compiler and host share one source-owned byte layout for private C0, C2 and
+C17 values. Fixed accesses address compact ranges directly within the stage
+operand image. Indexed accesses retain dense ranges in that image and the
+original executed bounds and fault checks. C1 remains immutable source storage.
+Guest uniform buffers, including geometry C17, retain their admitted mappings.
+
+The host selects the original local and inherited register tables. The source
+plan records which table, launch word or literal supplies each section. A
+changed section reads that source directly. Unchanged sections retain their
+existing shared words. Arbitrary CPU selectors and unaligned byte overlays use
+the same logical layout without constructing another private bank.
+
+The image owns its header and operand sections. The native consumer chooses its
+physical placement. Explicit generated commands publish directly into their
+exclusive shader-data storage, with dense pointers relocated to that final
+address. Ordinary commands lazily obtain one retained placement. Both storage
+owners write contiguous changed words and retain their backing through physical
+completion. An identical image keeps its identity across packet rebuilds so an
+ordinary command can reuse its baked address.
+
+GPU-written launch values use fresh writable placements and preserve their
+original copy dependencies. Scene forks patch the same compiled offsets. The
+existing bounded dispatch capture retains a full logical C0 observer inside the
+image when configured. Physical artifacts use ABI 2 while address-free request
+identities stay compatible with the observed request inventory.
+
+Retaining an original register table can make a later setter copy that table.
+This displaced cost and useful Forest throughput still require the matched
+desktop comparison. Build success does not establish runtime acceptance.
+
+Sources: [compiler layout](../ampere-spirv/src/interface/operands.rs),
+[selected operands](../host/src/graphics/guest_shaders/banks/program/operands.rs),
+[native image](../nvn/src/operands.rs).
+
 ## Boundary
 
 A physical pool registration records its immutable SDK incarnation and

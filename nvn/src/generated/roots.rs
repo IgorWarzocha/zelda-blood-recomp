@@ -1,7 +1,7 @@
-//! Immutable stage headers may use a tape-local address. All of their
-//! original pointers, limits and fault lanes still come from the invocation.
+//! Explicit token rows keep their stable BDA. Its pointee is published by
+//! the current invocation directly into the exclusively leased shader storage.
 use super::storage::Storage;
-use crate::{Error, ImmutableRoot, context::Context};
+use crate::{Error, StageRoot, context::Context, operands::Contents};
 use ash::vk;
 use std::{ops::Range, sync::Arc};
 
@@ -15,33 +15,34 @@ struct Row {
     stage: u8,
     offset: usize,
     len: usize,
-    previous: Option<ImmutableRoot>,
+    previous: Option<Arc<Contents>>,
 }
 
 pub(super) struct Roots {
-    // Separate from the DGC input buffer: the driver preprocesses the
-    // fixed pointers, not the pointed-to shader data.
     storage: Storage,
     rows: Vec<Row>,
 }
 
 impl Plan {
-    pub fn add(&mut self, inputs: &[(u8, ImmutableRoot)], stage_bytes: u32) -> Range<usize> {
+    pub fn add(&mut self, inputs: &[(u8, StageRoot)], count: usize) -> Range<usize> {
         let start = self.rows.len();
-        for (stage, input) in inputs {
-            if u32::from(*stage) * 8 >= stage_bytes {
+        for (stage, root) in inputs {
+            let StageRoot::Image(image) = root else {
+                continue;
+            };
+            if usize::from(*stage) >= count {
                 continue;
             }
+            let len = image.contents().bytes;
             let offset = self.size.next_multiple_of(16);
             self.rows.push(Row {
                 stage: *stage,
                 offset,
-                len: input.len,
+                len,
                 previous: None,
             });
-            self.size = offset + input.len;
+            self.size = offset + len;
         }
-        self.rows[start..].sort_by_key(|row| row.stage);
         start..self.rows.len()
     }
 
@@ -53,9 +54,7 @@ impl Plan {
             Ok(storage) => storage,
             Err(Error::Vulkan(
                 vk::Result::ERROR_OUT_OF_DEVICE_MEMORY | vk::Result::ERROR_OUT_OF_HOST_MEMORY,
-            )) => {
-                return Ok(None);
-            }
+            )) => return Ok(None),
             Err(error) => return Err(error),
         };
         if storage.address == 0 || storage.address % 16 != 0 {
@@ -68,64 +67,82 @@ impl Plan {
     }
 }
 
-impl Roots {
-    pub fn publish(
-        &mut self,
-        slots: Range<usize>,
-        inputs: &[(u8, ImmutableRoot)],
-        record: &[u64],
-        mut emit: impl FnMut(&[u8]) -> Result<(), Error>,
-        work: &mut [u64; 3],
-    ) -> Result<bool, Error> {
-        let mut complete = true;
-        let mut first = 0;
-        for slot in &mut self.rows[slots] {
-            let at = usize::from(slot.stage);
-            if at < first {
-                complete = false;
-                continue;
-            }
-            let original = record[at];
-            let Some((_, input)) = inputs.iter().find(|(stage, input)| {
-                *stage == slot.stage && input.len == slot.len && input.source_address == original
-            }) else {
-                complete = false;
-                continue;
-            };
-            if slot
-                .previous
-                .as_ref()
-                .is_none_or(|old| !Arc::ptr_eq(&old.words, &input.words))
+pub(super) fn publish(
+    tape: Option<&mut Roots>,
+    slots: Range<usize>,
+    inputs: &[(u8, StageRoot)],
+    count: usize,
+    mut emit: impl FnMut(&[u8]) -> Result<(), Error>,
+    mut work: Option<&mut [u64]>,
+) -> Result<bool, Error> {
+    const ZERO: [u8; 64] = [0; 64];
+    let mut target = tape.map(|tape| {
+        let rows = tape.rows[slots].iter_mut().peekable();
+        (&mut tape.storage, rows)
+    });
+    let mut next = 0;
+    let mut complete = !inputs.is_empty();
+    for (stage, root) in inputs {
+        let at = usize::from(*stage);
+        if at >= count {
+            break;
+        }
+        if next != at {
+            emit(&ZERO[..(at - next) * 8])?;
+        }
+        // Both streams use the Vulkan stage order established at admission.
+        // A changed stage set can leave an older tape row unused.
+        let address = if let Some((storage, rows)) = &mut target
+            && let StageRoot::Image(image) = root
+        {
+            while rows.next_if(|row| row.stage < *stage).is_some() {}
+            if let Some(slot) = rows.next_if(|row| row.stage == *stage)
+                && slot.len >= image.contents().bytes
             {
+                let address = storage.address + slot.offset as u64;
                 if slot
                     .previous
                     .as_ref()
-                    .is_none_or(|old| old.bytes() != input.bytes())
+                    .is_none_or(|old| !Arc::ptr_eq(old, image.contents()))
                 {
-                    self.storage.write_private(slot.offset, input.bytes())?;
-                    work[1] += slot.len as u64;
+                    image.contents().publish(
+                        address,
+                        slot.previous.as_deref(),
+                        |offset, data| {
+                            storage.write_private(slot.offset + offset, data)?;
+                            if let Some(work) = work.as_deref_mut() {
+                                work[1] += data.len() as u64;
+                            }
+                            Ok(())
+                        },
+                    )?;
+                    slot.previous = Some(image.contents().clone());
                 }
-                slot.previous = Some(input.clone());
+                if let Some(work) = work.as_deref_mut() {
+                    work[0] += 1;
+                }
+                address
+            } else {
+                complete = false;
+                root.address()?
             }
-            emit(bytes(&record[first..at]))?;
-            emit(&(self.storage.address + slot.offset as u64).to_ne_bytes())?;
-            first = at + 1;
-            work[0] += 1;
-        }
-        emit(bytes(&record[first..]))?;
-        Ok(complete)
+        } else {
+            complete = false;
+            root.address()?
+        };
+        emit(&address.to_ne_bytes())?;
+        next = at + 1;
     }
+    if next < count {
+        emit(&ZERO[..(count - next) * 8])?;
+    }
+    Ok(complete)
+}
 
+impl Roots {
     pub fn retained_bytes(&self) -> u64 {
-        // Charge every held publication shadow conservatively, even if
-        // different slots physically share the same original Arc.
         self.storage.leased_bytes()
             + (self.rows.capacity() * std::mem::size_of::<Row>()) as u64
             + self.rows.iter().map(|row| row.len as u64).sum::<u64>()
     }
-}
-
-pub(super) fn bytes(words: &[u64]) -> &[u8] {
-    // The packet owns initialized native addresses without padding.
-    unsafe { std::slice::from_raw_parts(words.as_ptr().cast(), std::mem::size_of_val(words)) }
 }

@@ -35,16 +35,11 @@ pub(super) struct Reasons {
     input_bytes: u64,
 }
 
-fn key_bytes(key: &Key) -> usize {
-    size_of::<Key>() + 2 * size_of::<usize>() + key.words.capacity() * size_of::<Option<u32>>()
-}
-
 impl Reasons {
-    // Every lookup receives a newly constructed handle-word vector. These
-    // constant-time totals count its capacity, not allocator size classes.
+    // Count exact selector payload bytes presented to the material cache.
     pub(super) fn request(&mut self, key: &Key) {
         self.input_words += key.words.len() as u64;
-        self.input_bytes += (key.words.capacity() * size_of::<Option<u32>>()) as u64;
+        self.input_bytes += (key.words.len() * size_of::<Option<u32>>()) as u64;
     }
 
     pub(super) fn built(&mut self, key: &Arc<Key>, missing: bool) {
@@ -59,21 +54,21 @@ impl Reasons {
         if missing {
             self.compare(key);
         }
-        let bytes = key_bytes(key);
+        let bytes = key.retained_bytes();
         if bytes > PAYLOAD_BYTES {
             self.oversized += 1;
             return;
         }
         self.bytes += bytes;
         if let Some(old) = self.previous.insert(key.source, key.clone()) {
-            self.bytes -= key_bytes(&old);
+            self.bytes -= old.retained_bytes();
         } else {
             self.order.push_back(key.source);
         }
         while self.previous.len() > MAX_SOURCES || self.bytes > PAYLOAD_BYTES {
             let source = self.order.pop_front().expect("retained scalar key source");
             let old = self.previous.remove(&source).expect("retained scalar key");
-            self.bytes -= key_bytes(&old);
+            self.bytes -= old.retained_bytes();
             self.evictions += 1;
         }
     }
@@ -93,7 +88,7 @@ impl Reasons {
             self.words += 1;
             self.word_count += u64::from(old.words.len() != key.words.len());
             let (mut unknown, mut tic, mut sampler) = (false, false, false);
-            for (old, new) in old.words.iter().zip(&key.words) {
+            for (old, new) in old.words.iter().zip(key.words.iter()) {
                 match (old, new) {
                     (Some(a), Some(b)) => {
                         tic |= a & TIC_MASK != b & TIC_MASK;

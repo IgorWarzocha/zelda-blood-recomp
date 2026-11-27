@@ -40,6 +40,7 @@ impl Identity {
                 .map(|kind| match kind {
                     Kind::NativeDraw { fixed, images, .. } => fixed.bytes() + images.bytes() as u64,
                     Kind::Draw { images, .. } => images.bytes() as u64,
+                    Kind::Dispatch { fixed, .. } => fixed.operand_bytes(),
                     _ => 0,
                 })
                 .sum::<u64>()

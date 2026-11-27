@@ -20,6 +20,11 @@ Use the [Fritchii](https://github.com/Frizti/Fritchii/pull/75) and [OoT Direct N
 
 ## Resources and shaders
 
+The [native stage operand image](retained-input-projections.md#native-stage-operands)
+places private shader inputs at their final native consumer. Measure reached
+ordinary and explicit generated placements alongside admission work, physical
+retirement and displayed Forest progress; a warmed ABI 2 build is required.
+
 The [rendering coverage map](rendering-checklist-coverage.md) identifies implemented
 global-read, sampler, wave-size, fog and mesh mechanisms and the remaining
 original-producer joins needed for desktop acceptance.

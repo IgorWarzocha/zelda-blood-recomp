@@ -79,7 +79,7 @@ impl Slots {
         operands: &[OrdinalOperand],
         roots: &[u8],
         mut emit: impl FnMut(&[u8]) -> Result<(), Error>,
-        work: &mut [u64],
+        mut work: Option<&mut [u64]>,
     ) -> Result<(), Error> {
         let mut first = 0;
         for slot in &mut self.slots[slots] {
@@ -99,14 +99,21 @@ impl Slots {
                 .as_ref()
                 .is_some_and(|last| Arc::ptr_eq(last, words))
             {
-                publish(&mut self.storage, slot, words, &mut work[1])?;
+                publish(
+                    &mut self.storage,
+                    slot,
+                    words,
+                    work.as_deref_mut().map(|work| &mut work[1]),
+                )?;
                 slot.last = Some(words.clone());
             }
             emit(&roots[first..at])?;
             emit(&(self.storage.address + slot.offset as u64).to_ne_bytes())?;
             first = at + 8;
-            work[0] += 1;
-            work[2] -= 1;
+            if let Some(work) = work.as_deref_mut() {
+                work[0] += 1;
+                work[2] -= 1;
+            }
         }
         emit(&roots[first..])
     }
@@ -127,7 +134,7 @@ fn publish(
     storage: &mut Storage,
     slot: &Slot,
     words: &[(u32, u32)],
-    written: &mut u64,
+    mut written: Option<&mut u64>,
 ) -> Result<(), Error> {
     let mut prior = slot.last.as_deref().unwrap_or_default().iter().peekable();
     let mut bytes = [0u8; 1024];
@@ -142,7 +149,9 @@ fn publish(
         }
         if used != 0 && (first + (used / 4) as u32 != ordinal || used == bytes.len()) {
             storage.write_private(slot.offset + first as usize * 4, &bytes[..used])?;
-            *written += used as u64;
+            if let Some(written) = written.as_deref_mut() {
+                *written += used as u64;
+            }
             used = 0;
         }
         if used == 0 {
@@ -153,7 +162,9 @@ fn publish(
     }
     if used != 0 {
         storage.write_private(slot.offset + first as usize * 4, &bytes[..used])?;
-        *written += used as u64;
+        if let Some(written) = written {
+            *written += used as u64;
+        }
     }
     Ok(())
 }

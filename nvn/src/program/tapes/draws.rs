@@ -7,7 +7,6 @@ use std::sync::Arc;
 pub(super) struct Draws {
     pub actions: Option<TapeActions>,
     pub publication: [u64; 2],
-    pub root_work: [u64; 6],
 }
 
 impl Draws {
@@ -15,12 +14,12 @@ impl Draws {
         ctx: &Arc<Context>,
         entries: &[Entry<'_>],
         input: &Identity,
+        root_work: Option<&mut [u64; 6]>,
     ) -> Result<Option<Self>, Error> {
         if input.draws.is_empty() {
             return Ok(Some(Self {
                 actions: None,
                 publication: [0; 2],
-                root_work: [0; 6],
             }));
         }
         let inputs = input.draws.iter().enumerate().map(|(i, &at)| {
@@ -33,16 +32,14 @@ impl Draws {
         let Some(mut actions) = TapeActions::new(ctx, input.regions, inputs)? else {
             return Ok(None);
         };
-        let mut root_work = [0; 6];
         let (publication, _) = actions.publish(
             (0..input.draws.len()).map(|i| input.launch(entries, i)),
             None,
-            &mut root_work,
+            root_work,
         )?;
         Ok(Some(Self {
             actions: Some(actions),
             publication,
-            root_work,
         }))
     }
 }

@@ -84,6 +84,7 @@ impl Cache {
         work: &mut [u64; WORK],
     ) -> Result<Option<Product>, Error> {
         let hash = plan::key(entries, &sources);
+        let trace = platform::frame_trace::event_enabled("nvn_ordered_batch");
         let mut discarded = Vec::new();
         let mut dynamic_indirect = Vec::new();
         let (prior, last_use) = {
@@ -140,7 +141,7 @@ impl Cache {
                     identity.dynamic_draws(entries, &mut dynamic_indirect);
                 }
             }
-            if selected.is_none() && platform::frame_trace::event_enabled("nvn_ordered_batch") {
+            if selected.is_none() && trace {
                 let reason = idle
                     .active
                     .get(&hash)
@@ -181,7 +182,8 @@ impl Cache {
                     }
                 };
                 let timestamps = Batches::from_counts(input.sources.iter().copied(), engine)?;
-                let Some(draws) = draws::Draws::new(ctx, entries, &input)? else {
+                let root_work = trace.then(|| (&mut work[ROOT_WORK]).try_into().unwrap());
+                let Some(draws) = draws::Draws::new(ctx, entries, &input, root_work)? else {
                     work[14] = 1;
                     return Ok(None);
                 };
@@ -191,7 +193,6 @@ impl Cache {
                         .as_ref()
                         .map_or([0; 4], TapeActions::recording_work),
                 );
-                work[ROOT_WORK].copy_from_slice(&draws.root_work);
                 work[4..6].copy_from_slice(&draws.publication);
                 let mut template = record::record(
                     ctx,
@@ -227,7 +228,7 @@ impl Cache {
                     (0..template.identity.draws.len())
                         .map(|i| template.identity.launch(entries, i)),
                     changes.as_deref_mut(),
-                    (&mut work[ROOT_WORK]).try_into().unwrap(),
+                    trace.then(|| (&mut work[ROOT_WORK]).try_into().unwrap()),
                 )?
             } else {
                 ([0; 2], false)

@@ -3,6 +3,7 @@ use super::*;
 mod bounds;
 mod immutable;
 mod load;
+mod operands;
 mod outlined;
 mod qualified;
 mod vector;
@@ -37,12 +38,16 @@ impl Gen {
         if self.stage == Stage::Compute
             && bytes == 4
             && self.uint_literal(bank) == Some(0)
-            && let Some(axis) = self.uint_literal(byte)
+            && let Some(axis) = self
+                .uint_literal(byte)
                 .and_then(crate::analysis::constants::compute_group_axis)
             && let Some(&groups) = self.builtins.get(&24)
         {
             let values = self.module.load(self.vec3u, groups);
             return self.module.with_id(81, self.uint_ty, &[values, axis]);
+        }
+        if let Some((slot, offset)) = self.native_packed_operand(bank, byte) {
+            return self.native_packed_scalar(slot, offset, bank, site, bytes);
         }
         if let Some(value) = self.native_qualified_cbuf(bank, byte, bytes) {
             return value;

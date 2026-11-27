@@ -77,14 +77,15 @@ impl Preparation {
             p
         };
         drop(cached);
-        let mut roots = [0; 8];
-        roots[..2].copy_from_slice(&[slot.address(), element.address()]);
+        let roots = Arc::from([
+            (0, crate::StageRoot::Physical(slot.clone())),
+            (1, crate::StageRoot::Physical(element.clone())),
+        ]);
         Ok(NullCheck {
             pipeline,
             packet: ShaderPacket {
                 diagnostic_sources: None,
                 roots,
-                immutable_roots: Default::default(),
                 uses: vec![
                     PhysicalUse {
                         range: slot,

@@ -145,7 +145,8 @@ impl Lineage {
             .as_ref()
             .is_none_or(|proof| !Arc::ptr_eq(&proof.packet, packet) || proof.groups != groups)
         {
-            let plan = scene_parameters(stage, packet.scene_driver()?, input, full, full, groups)
+            let driver = packet.scene_driver()?;
+            let plan = scene_parameters(stage, |at| driver.word(at), input, full, full, groups)
                 .map_err(fault)?;
             *cache = Some(ParameterProof {
                 packet: packet.clone(),
@@ -324,17 +325,14 @@ impl Compute {
             Dispatch::Direct(groups) => Some(*groups),
             _ => None,
         };
-        let fork = original.fork_scene(
-            device,
-            ScenePatch {
-                stage: self.stage,
-                words: &self.words,
-                compaction: self.compaction.as_deref(),
-                images: &self.replacements,
-                groups,
-                canonical_output: self.canvas.is_some(),
-            },
-        )?;
+        let fork = original.fork_scene(ScenePatch {
+            stage: self.stage,
+            words: &self.words,
+            compaction: self.compaction.as_deref(),
+            images: &self.replacements,
+            groups,
+            canonical_output: self.canvas.is_some(),
+        })?;
         device
             .record(recording, |r| {
                 if let Some((surface, region)) = &self.initialize {

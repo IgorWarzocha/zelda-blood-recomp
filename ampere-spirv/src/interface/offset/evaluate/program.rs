@@ -95,6 +95,23 @@ impl ScalarProgram {
         evaluator
     }
 
+    /// Visit the original word coordinates of this admitted root, including
+    /// all conditionals, without activating a numeric evaluator.
+    pub fn visit_constant_words(
+        &self,
+        expression: &ScalarExpr,
+        mut visit: impl FnMut(u8, u32),
+    ) -> bool {
+        let Some(root) = self.0.existing(expression) else {
+            return false;
+        };
+        for &slot in &self.0.nodes[root].words {
+            let (bank, byte) = self.0.words[slot];
+            visit(bank, byte);
+        }
+        true
+    }
+
     /// Immutable dependency membership, including every conditional arm.
     /// This supplies no word values or authority to observe mutable banks.
     pub fn constant_banks(&self) -> u32 {
