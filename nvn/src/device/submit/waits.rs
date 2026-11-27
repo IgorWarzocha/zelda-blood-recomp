@@ -46,7 +46,6 @@ pub(super) fn queue(
     unsafe { ctx.renderer.submit(&batches, vk::Fence::null(), value) }
 }
 
-
 /// Multiple completion points, one actual driver call. At each boundary the
 /// preceding group signals its own value; waits at that position belong to
 /// the following group. A semaphore is signalled at most once per SubmitInfo.
@@ -62,19 +61,29 @@ pub(super) fn queue_points(
 ) -> Result<(), vk::Result> {
     let offset = |index| index + usize::from(epoch && (index != 0 || epoch_before_first_wait));
     let infos: Vec<_> = waits.iter().map(|(_, info)| *info).collect();
-    let mut boundaries = std::collections::BTreeSet::from([0, buffers.len()]);
-    boundaries.extend(waits.iter().map(|(at, _)| offset(*at)));
-    boundaries.extend(points.iter().map(|(at, _)| *at));
-    let positions: Vec<_> = boundaries.into_iter().collect();
-    let mut batches = Vec::with_capacity(positions.len());
+    let mut batches = Vec::with_capacity(waits.len() + points.len() + 1);
     let mut next_wait = 0;
     let mut next_point = 0;
-    for pair in positions.windows(2) {
-        let (start, end) = (pair[0], pair[1]);
+    let mut start = 0;
+    while start < buffers.len() {
         let first_wait = next_wait;
-        while waits.get(next_wait).is_some_and(|(at, _)| offset(*at) == start) {
+        while waits
+            .get(next_wait)
+            .is_some_and(|(at, _)| offset(*at) == start)
+        {
             next_wait += 1;
         }
+        // Both lists already own increasing physical positions. Emit their
+        // next shared boundary directly; waits at it apply to the next group.
+        let end = buffers
+            .len()
+            .min(
+                waits
+                    .get(next_wait)
+                    .map_or(buffers.len(), |(at, _)| offset(*at)),
+            )
+            .min(points.get(next_point).map_or(buffers.len(), |(at, _)| *at));
+        debug_assert!(end > start);
         let mut batch = vk::SubmitInfo2::default()
             .command_buffer_infos(&buffers[start..end])
             .wait_semaphore_infos(&infos[first_wait..next_wait]);
@@ -87,12 +96,15 @@ pub(super) fn queue_points(
             return unsafe { ctx.renderer.submit(&batches, vk::Fence::null(), value) };
         }
         batches.push(batch);
+        start = end;
     }
     // A genuine terminal wait follows the last command. If a point at the
     // end must precede it, this empty group carries that original wait only.
-    batches.push(vk::SubmitInfo2::default()
-        .wait_semaphore_infos(&infos[next_wait..])
-        .signal_semaphore_infos(signals));
+    batches.push(
+        vk::SubmitInfo2::default()
+            .wait_semaphore_infos(&infos[next_wait..])
+            .signal_semaphore_infos(signals),
+    );
     unsafe { ctx.renderer.submit(&batches, vk::Fence::null(), value) }
 }
 

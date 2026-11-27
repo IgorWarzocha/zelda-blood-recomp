@@ -76,22 +76,55 @@ impl Device {
             decline(raw, "effects");
             return Ok((base_tail, Vec::new()));
         }
+        let plan_begin =
+            platform::frame_trace::event_enabled(audit::EVENT).then(platform::frame_trace::now_ns);
         let placement = Placement::new(&encodings, &effects);
+        let mut missing = Ranges::default();
+        let candidates = raw
+            .iter()
+            .filter_map(|slice| {
+                let (last_touch, command) = placement.locate(slice)?;
+                let command = command?;
+                if command.needs_coverage {
+                    let (start, end) = extent(slice);
+                    missing.insert(start, end);
+                }
+                Some((slice, last_touch, command))
+            })
+            .collect::<Vec<_>>();
+        placement.subtract_writes(&mut missing);
         // Both ordinals refer to the retained actual physical sequence, after
         // leading counter reductions and before the final host-release companion.
         let mut groups = BTreeMap::<(usize, usize), Vec<PhysicalSlice>>::new();
-        for slice in raw {
-            let Some((last_touch, Some(command))) = placement.locate(slice) else {
+        for (slice, last_touch, end) in candidates {
+            let (start, stop) = extent(slice);
+            if end.needs_coverage && missing.overlaps(start, stop) {
                 continue;
-            };
+            }
             // The recorded cut or complete original programme supplies the
             // exact prefix. Last touch excludes every later physical consumer.
             groups
-                .entry((last_touch + 1, command))
+                .entry((last_touch + 1, end.command))
                 .or_default()
                 .push(slice.clone());
         }
         let native_marker = self.host_points.supported;
+        if let Some(begin) = plan_begin {
+            platform::frame_trace::event(
+                audit::EVENT,
+                format_args!(
+                    "phase=exact batch_hint={base_tail} programs={} ranges={} endpoints={} uncovered_writer_bytes={} begin_ns={begin} end_ns={}",
+                    encodings.len(),
+                    raw.len(),
+                    groups.len(),
+                    missing
+                        .ranges()
+                        .map(|range| range.end - range.start)
+                        .sum::<u64>(),
+                    platform::frame_trace::now_ns(),
+                ),
+            );
+        }
         if groups.is_empty() {
             decline(raw, "coverage_or_last_touch");
             return Ok((base_tail, Vec::new()));
@@ -103,14 +136,17 @@ impl Device {
                 groups.len() as u64
             })
             .ok_or(Error::Invalid("timeline exhausted"))?;
+        // Group keys are ordered. Advance one exact command-count cursor
+        // instead of rescanning the complete suffix for every host point.
+        let mut suffix: usize = encodings.iter().map(|e| e.command_count()).sum();
+        let mut prefix = 0;
         let points = groups
             .into_iter()
             .map(|((after, command), spans)| {
-                let suffix = encodings[after - 1..]
-                    .iter()
-                    .map(|encoding| encoding.command_count())
-                    .sum::<usize>()
-                    - command;
+                while prefix < after - 1 {
+                    suffix -= encodings[prefix].command_count();
+                    prefix += 1;
+                }
                 let report_bytes = spans.iter().map(PhysicalSlice::size).sum();
                 Point::prepare(
                     &self.timeline,
@@ -118,7 +154,7 @@ impl Device {
                     value,
                     after,
                     command,
-                    suffix,
+                    suffix - command,
                     report_bytes,
                     spans,
                     native_marker,
@@ -144,32 +180,39 @@ impl Device {
 struct Placement<'a> {
     encodings: &'a [&'a Encoding],
     effects: &'a [&'a ObservationEffects],
-    written: Ranges,
+}
+
+struct Endpoint {
+    command: usize,
+    needs_coverage: bool,
+}
+
+fn extent(slice: &PhysicalSlice) -> (u64, u64) {
+    (slice.address(), slice.address() + slice.size())
 }
 
 impl<'a> Placement<'a> {
     fn new(encodings: &'a [&'a Encoding], effects: &'a [&'a ObservationEffects]) -> Self {
-        // No later touch means this union can prove a prefix assembled by
-        // several programmes, including a final read-only consumer.
-        let mut written = Ranges::default();
-        for range in effects.iter().flat_map(|effect| effect.writes.ranges()) {
-            written.insert(range.start, range.end);
-        }
-        Self {
-            encodings,
-            effects,
-            written,
+        Self { encodings, effects }
+    }
+
+    fn subtract_writes(&self, missing: &mut Ranges) {
+        // The last physical touch is already known for every candidate.
+        // Only still-missing demanded bytes need the older writer union.
+        for effect in self.effects.iter().rev() {
+            let Some(bounds) = missing.bounds() else {
+                break;
+            };
+            effect
+                .writes
+                .intersections(bounds.start, bounds.end, |start, end| {
+                    missing.remove(start, end);
+                });
         }
     }
 
-    fn covers(&self, start: u64, end: u64) -> bool {
-        let mut gap = false;
-        self.written.gaps(start, end, |_, _| gap = true);
-        !gap
-    }
-
-    fn locate(&self, slice: &PhysicalSlice) -> Option<(usize, Option<usize>)> {
-        let (start, end) = (slice.address(), slice.address() + slice.size());
+    fn locate(&self, slice: &PhysicalSlice) -> Option<(usize, Option<Endpoint>)> {
+        let (start, end) = extent(slice);
         let last = self
             .effects
             .iter()
@@ -179,12 +222,17 @@ impl<'a> Placement<'a> {
             .report_cuts
             .iter()
             .find(|cut| cut.covers(slice) && cut.after_command < encoding.command_count())
-            .map(|cut| cut.after_command)
+            .map(|cut| Endpoint {
+                command: cut.after_command,
+                needs_coverage: false,
+            })
             .or_else(|| {
                 // Release at the existing last touching programme's end
                 // only when there is a real suffix in the original call.
-                (last + 1 < self.encodings.len() && self.covers(start, end))
-                    .then_some(encoding.command_count())
+                (last + 1 < self.encodings.len()).then(|| Endpoint {
+                    command: encoding.command_count(),
+                    needs_coverage: !self.effects[last].writes.covers(start, end),
+                })
             });
         Some((last, command))
     }

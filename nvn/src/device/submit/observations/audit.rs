@@ -1,5 +1,5 @@
 //! Explain the existing decline without recording or granting a producer point.
-use super::{PhysicalSlice, Placement, PointSupport};
+use super::{PhysicalSlice, Placement, PointSupport, Ranges, extent};
 use crate::surface::PendingSeed;
 
 pub(super) const EVENT: &str = "nvn_host_point_candidate";
@@ -32,7 +32,14 @@ pub(super) fn declined(tail: u64, plan: &Placement<'_>, raw: &[PhysicalSlice]) {
             raw.len().min(MAX_RANGES)
         ),
     );
-    for (ordinal, slice) in raw.iter().take(MAX_RANGES).enumerate() {
+    let samples = &raw[..raw.len().min(MAX_RANGES)];
+    let mut missing = Ranges::default();
+    for slice in samples {
+        let (start, end) = extent(slice);
+        missing.insert(start, end);
+    }
+    plan.subtract_writes(&mut missing);
+    for (ordinal, slice) in samples.iter().enumerate() {
         let start = slice.address();
         let bytes = slice.size();
         let end = start + bytes;
@@ -46,9 +53,13 @@ pub(super) fn declined(tail: u64, plan: &Placement<'_>, raw: &[PhysicalSlice]) {
             .effects
             .iter()
             .rposition(|e| e.writes.overlaps(start, end));
-        let (touch, command) = plan
-            .locate(slice)
-            .map_or((None, None), |(last, command)| (Some(last), command));
+        let covered = !missing.overlaps(start, end);
+        let (touch, command) = plan.locate(slice).map_or((None, None), |(last, endpoint)| {
+            let command = endpoint
+                .filter(|point| !point.needs_coverage || covered)
+                .map(|point| point.command);
+            (Some(last), command)
+        });
         let scene_before = touch.is_some_and(|last| {
             plan.encodings[..last]
                 .iter()
@@ -67,7 +78,7 @@ pub(super) fn declined(tail: u64, plan: &Placement<'_>, raw: &[PhysicalSlice]) {
                 "phase=range batch_hint={tail} ordinal={ordinal} raw={start:#x} bytes={bytes} pool_cpu={origin:?} writer={:?} last_touch={:?} covered={} cut_command={command:?} last_program_commands={touch_commands:?} scene_before={scene_before} scene_at={scene_at} scene_after={scene_after}",
                 last_writer.map(|at| at + 1),
                 touch.map(|at| at + 1),
-                plan.covers(start, end)
+                covered
             ),
         );
     }

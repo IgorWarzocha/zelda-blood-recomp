@@ -47,6 +47,12 @@ impl Ranges {
         self.0.iter().map(|(&start, &end)| start..end)
     }
 
+    pub(crate) fn bounds(&self) -> Option<std::ops::Range<u64>> {
+        let (&start, _) = self.0.first_key_value()?;
+        let (_, &end) = self.0.last_key_value()?;
+        Some(start..end)
+    }
+
     pub(crate) fn intersections(&self, a: u64, b: u64, mut visit: impl FnMut(u64, u64)) {
         if a >= b {
             return;
