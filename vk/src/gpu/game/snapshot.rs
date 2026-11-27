@@ -24,7 +24,7 @@ impl GameRenderer {
             }
             Err(error) => return Err(error),
         };
-        if let Err(error) = buffer.upload(&self.logical.device, 0, bytes) {
+        if let Err(error) = buffer.upload(0, bytes) {
             self.lifetime.recycle_buffer(kind, buffer);
             return Err(error);
         }
@@ -64,7 +64,7 @@ impl GameRenderer {
             }
         };
         if supported {
-            if let Err(error) = buffer.upload(&self.logical.device, 0, &bytes) {
+            if let Err(error) = buffer.upload(0, &bytes) {
                 self.lifetime.recycle_buffer(kind, buffer);
                 return Err(error);
             }
@@ -197,7 +197,7 @@ impl GameRenderer {
             return Ok(());
         }
         let buffer = self.pooled_buffer(Kind::Snapshot, size)?;
-        if let Err(error) = buffer.upload(&self.logical.device, 0, bytes) {
+        if let Err(error) = buffer.upload(0, bytes) {
             self.lifetime.recycle_buffer(Kind::Snapshot, buffer);
             return Err(error);
         }

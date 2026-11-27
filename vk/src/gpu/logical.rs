@@ -370,12 +370,14 @@ impl Logical {
             .queue_create_infos(&queue_info)
             .enabled_extension_names(&extensions)
             .push_next(&mut features);
-        let (device, device_fault) = device::create(
+        let (device, device_fault, allocator) = device::create(
             loaded,
             adapter,
             &info,
             has(c"VK_EXT_physical_device_drm"),
             fault_reporting.then_some((masked_fault_reporting, lost_on_masked)),
+            memory_budget,
+            supported12.buffer_device_address != 0,
         )?;
         eprintln!("vk: maintenance10 depth/stencil copy enabled={maintenance10}");
         let queue = unsafe { device.get_device_queue(adapter.family, 0) };
@@ -470,8 +472,7 @@ impl Logical {
             cooperative_matrix,
             vulkan_memory_model: timeline.vulkan_memory_model != 0
                 && timeline.vulkan_memory_model_device_scope != 0,
-            buffer_device_address: supported12.buffer_device_address != 0
-                && supported.shader_int64 != 0,
+            buffer_device_address: bda,
             native_subgroup_size: subgroup.subgroup_size,
             native_subgroup_stages: subgroup.supported_stages,
             native_subgroup_operations: subgroup.supported_operations,
@@ -491,6 +492,7 @@ impl Logical {
             attachment_feedback,
             pipeline_cache,
             pipeline_capture,
+            allocator,
         })
     }
 }

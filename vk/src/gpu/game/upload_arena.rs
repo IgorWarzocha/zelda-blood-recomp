@@ -57,7 +57,7 @@ impl GameRenderer {
             .ok_or(Error::Phase)?;
         // No CPU writes can revisit an earlier slice, even if the GPU has not
         // started it. Completion-owned recycling is the only way to reuse bytes.
-        page.buffer.upload(&self.logical.device, offset, bytes)?;
+        page.buffer.upload(offset, bytes)?;
         page.used = offset.checked_add(size).ok_or(Error::Memory)?;
         Ok((page.buffer.buffer, offset))
     }

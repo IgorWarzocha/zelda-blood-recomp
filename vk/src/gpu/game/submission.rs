@@ -126,6 +126,17 @@ impl Drop for DeviceLifetime {
         if !self.idle_proven.load(Ordering::Acquire)
             && unsafe { self.logical.device.device_wait_idle() }.is_err()
         {
+            // Pending sparse unbinds are not proven retired. Keep their VMA
+            // leases and the device dispatch table alive with the lost device.
+            let sparse = self.sparse.get_mut().unwrap_or_else(|p| p.into_inner());
+            std::mem::forget(sparse.take());
+            let buffers = self
+                .buffer_pool
+                .get_mut()
+                .unwrap_or_else(|p| p.into_inner());
+            std::mem::forget(std::mem::take(buffers));
+            std::mem::forget(self.image_pool.clone());
+            self.abandon_device();
             return;
         }
         self.buffer_pool
@@ -151,8 +162,18 @@ impl Drop for DeviceLifetime {
         if self.parent.is_some() {
             return;
         }
-        self.logical.destroy();
-        unsafe { self.loaded.instance().destroy_instance(None) };
+        if self.logical.destroy() {
+            unsafe { self.loaded.instance().destroy_instance(None) };
+        } else {
+            self.abandon_device();
+        }
+    }
+}
+
+impl DeviceLifetime {
+    fn abandon_device(&self) {
+        std::mem::forget(self.logical.clone());
+        std::mem::forget(self.loaded.clone());
     }
 }
 

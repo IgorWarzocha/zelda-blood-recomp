@@ -180,8 +180,10 @@ impl Queue {
         } else if self.bind_queue == vk::Queue::null() {
             Err(Error::Phase)
         } else {
-            let _queue = queue_access.lock().map_err(|_| Error::Device)?;
-            self.bind_groups(device, self.bind_queue, &buffers, &bind_refs)
+            queue_access
+                .lock()
+                .map_err(|_| Error::Device)
+                .and_then(|_queue| self.bind_groups(device, self.bind_queue, &buffers, &bind_refs))
         };
         let value = match value {
             Ok(value) => value,
@@ -318,8 +320,7 @@ impl GameRenderer {
                 return Ok(());
             }
             let prepared = pages.prepare(
-                &self.logical.device,
-                &self.adapter.memory,
+                &self.logical.allocator,
                 offset,
                 size,
                 self.logical.max_readback_size,

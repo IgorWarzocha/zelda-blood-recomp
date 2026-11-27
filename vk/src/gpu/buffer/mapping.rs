@@ -13,12 +13,7 @@ impl Buffer {
         Ok(unsafe { std::slice::from_raw_parts(pointer as *const u8, range.len()) })
     }
 
-    pub(in crate::gpu) fn bytes_range(
-        &self,
-        device: &ash::Device,
-        offset: u64,
-        size: u64,
-    ) -> Result<Vec<u8>, Error> {
+    pub(in crate::gpu) fn bytes_range(&self, offset: u64, size: u64) -> Result<Vec<u8>, Error> {
         if let Some(range) = &self.imported {
             self.checked_range(offset, size)?;
             return range.read(offset, size).map_err(|error| {
@@ -26,7 +21,7 @@ impl Buffer {
                 Error::Memory
             });
         }
-        self.with_mapped_bytes_range(device, offset, size, |bytes| bytes.to_vec())
+        self.with_mapped_bytes_range(offset, size, |bytes| bytes.to_vec())
     }
 
     fn checked_range(&self, offset: u64, size: u64) -> Result<std::ops::Range<usize>, Error> {
@@ -49,7 +44,6 @@ impl Buffer {
     /// Imported guest memory must retain its watched-access path, not a slice.
     pub(in crate::gpu) fn with_mapped_bytes_range<R>(
         &self,
-        device: &ash::Device,
         offset: u64,
         size: u64,
         read: impl FnOnce(&[u8]) -> R,
@@ -61,37 +55,15 @@ impl Buffer {
         if range.is_empty() {
             return Ok(read(&[]));
         }
-        if let Some(pointer) = self.host_mapping {
-            let bytes = unsafe {
-                std::slice::from_raw_parts((pointer as *const u8).add(range.start), range.len())
-            };
-            return Ok(read(bytes));
-        }
-        let pointer =
-            unsafe { device.map_memory(self.memory, 0, self.size, vk::MemoryMapFlags::empty()) }
-                .map_err(|_| Error::Memory)?;
-        struct Mapping<'a> {
-            device: &'a ash::Device,
-            memory: vk::DeviceMemory,
-        }
-        impl Drop for Mapping<'_> {
-            fn drop(&mut self) {
-                unsafe { self.device.unmap_memory(self.memory) };
-            }
-        }
-        let _mapping = Mapping {
-            device,
-            memory: self.memory,
-        };
+        let pointer = self.host_mapping.ok_or(Error::Memory)?;
         let bytes = unsafe {
-            std::slice::from_raw_parts(pointer.cast::<u8>().add(range.start), range.len())
+            std::slice::from_raw_parts((pointer as *const u8).add(range.start), range.len())
         };
         Ok(read(bytes))
     }
 
     /// Only an unpublished, freshly acquired private snapshot may be filled.
-    /// Its dedicated mapping or disjoint slab lease is coherent and remains
-    /// owned until actual completion; imported/sparse memory cannot use this API.
+    /// Its coherent VMA lease remains owned until actual completion.
     pub(in crate::gpu) fn fill_snapshot(
         &mut self,
         size: u64,
@@ -111,12 +83,7 @@ impl Buffer {
         fill(bytes)
     }
 
-    pub(in crate::gpu) fn upload(
-        &self,
-        device: &ash::Device,
-        offset: u64,
-        bytes: &[u8],
-    ) -> Result<(), Error> {
+    pub(in crate::gpu) fn upload(&self, offset: u64, bytes: &[u8]) -> Result<(), Error> {
         if !self.host_access {
             return Err(Error::Memory);
         }
@@ -135,27 +102,14 @@ impl Buffer {
                 Error::Memory
             });
         }
-        if let Some(pointer) = self.host_mapping {
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    bytes.as_ptr(),
-                    (pointer as *mut u8).add(offset as usize),
-                    bytes.len(),
-                )
-            };
-            return Ok(());
-        }
-        let pointer =
-            unsafe { device.map_memory(self.memory, 0, self.size, vk::MemoryMapFlags::empty()) }
-                .map_err(|_| Error::Memory)?;
+        let pointer = self.host_mapping.ok_or(Error::Memory)?;
         unsafe {
             std::ptr::copy_nonoverlapping(
                 bytes.as_ptr(),
-                pointer.cast::<u8>().add(offset as usize),
+                (pointer as *mut u8).add(offset as usize),
                 bytes.len(),
             )
         };
-        unsafe { device.unmap_memory(self.memory) };
         Ok(())
     }
 }

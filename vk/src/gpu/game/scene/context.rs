@@ -42,7 +42,7 @@ impl Context {
                     device: &logical.device,
                     physical: renderer.adapter.physical,
                     family: logical.family,
-                    memory: &renderer.adapter.memory,
+                    allocator: &logical.allocator,
                     limits: &logical.limits,
                     enabled,
                     owner: renderer.lifetime.clone(),

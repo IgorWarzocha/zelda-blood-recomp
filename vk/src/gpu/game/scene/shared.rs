@@ -22,7 +22,7 @@ pub struct SceneDevice<'a> {
     pub device: &'a ash::Device,
     pub physical: vk::PhysicalDevice,
     pub family: u32,
-    pub memory: &'a vk::PhysicalDeviceMemoryProperties,
+    pub allocator: &'a crate::gpu::memory::DeviceAllocator,
     pub limits: &'a vk::PhysicalDeviceLimits,
     pub enabled: FsrFacts,
     pub owner: Arc<dyn Send + Sync>,
@@ -151,14 +151,14 @@ impl SceneGpu {
         Ok(Self {
             camera: Camera::new(
                 gpu.device.clone(),
-                gpu.memory,
+                gpu.allocator,
                 alignment,
                 gpu.compute_capture
                     .map(|c| c.with_source("vk.scene_camera")),
             )?,
             motion: Motion::new(
                 gpu.device.clone(),
-                *gpu.memory,
+                gpu.allocator,
                 input[0],
                 input[1],
                 alignment,

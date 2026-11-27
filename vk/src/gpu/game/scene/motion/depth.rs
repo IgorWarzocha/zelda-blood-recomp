@@ -12,7 +12,7 @@ pub(super) struct DepthCaptures {
 impl DepthCaptures {
     pub fn new(
         device: &ash::Device,
-        memory: &vk::PhysicalDeviceMemoryProperties,
+        allocator: &crate::gpu::memory::DeviceAllocator,
         width: u32,
         height: u32,
         readback: bool,
@@ -21,7 +21,7 @@ impl DepthCaptures {
         for _ in 0..SLOTS {
             images.push(Image::new(
                 device,
-                memory,
+                allocator,
                 width,
                 height,
                 vk::Format::D32_SFLOAT,

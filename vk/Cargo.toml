@@ -13,3 +13,4 @@ fsr = { path = "../fsr" }
 libc = "0.2.191"
 memory = { path = "../memory" }
 platform = { path = "../platform" }
+vk-mem = { version = "0.5.0", default-features = false, features = ["loaded"] }

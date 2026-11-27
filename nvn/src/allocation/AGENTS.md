@@ -1,9 +1,6 @@
 - Placement follows consumers. Prefer local raw/shader-read storage, coherent and preferably host-cached readback. Mapping is not byte authority or completion.
-- Query Vulkan memory requirements 2 per resource, including required/preferred dedicated allocation. Bind original handle at lease offset and exact requirement size. Keep large/dedicated allocations independent.
-- Pool compatible memory types/classes only. Separate optimal from linear images/buffers → distinct granularity domains. Coalesce returned disjoint regions only.
-- Reuse regions first. New reservations use remaining device budget and may shrink under pressure. Occupancy alone does not disable pooling. Keep preflight and driver errors.
-- Original Buffer/Image destruction returns Memory lease. Commands, maps, views, readback and upload observers retain resource. No logical-retirement recycling.
-- Map coherent blocks once → add bind offset. No per-buffer unmap/free. Noncoherent mapping needs separate atom-aligned flush/invalidate contract.
-- Block retains device, never Context. Bound idle bytes against actual budget. Tune per-class retention to absorb reuse bursts; trim idle excess under pressure before reserving. Allocate, map and destroy outside allocator lock.
-- Charge shared blocks once by physical witness. Separate alloc/map events from leases and reserved/leased/free/idle gauges. Bytes held are not bandwidth.
-- Optional read-only DMA-BUF imports admit the retained exporter and initial live credit before Vulkan object creation. Grow that same credit to the actual binding requirements. Keep exact fd memory types, dedicated requirements, immutable payload and final physical lease; release credit only with the original allocation.
+- Logical-device VMA owns suballocation, granularity and dedicated binding. NVN keeps exact type and headroom policy. Completed buffer bins reuse the original VkBuffer without an allocation. Reserve and reclaim policy must not treat a returned lease as a released VkDeviceMemory block.
+- Original Buffer/Image destruction returns the VMA lease. Commands, maps, views, readback and upload observers retain the resource. No logical-retirement recycling.
+- Host-visible leases are `HOST_COHERENT` and persistently mapped at the lease start. No per-buffer map or unmap. A noncoherent type is not selected here; its flush and invalidate stay with the caller that needs them.
+- The shared weak block witness charges that `VkDeviceMemory` once. The actual lease retains the device, not `Context`.
+- DMA-BUF and host-pointer imports stay direct `vkAllocateMemory`. vk-mem 0.5 cannot attach a per-allocation import `pNext`. Keep the exact fd or host pointer, dedicated requirements, immutable payload and final physical lease. Release the import credit only with that allocation.

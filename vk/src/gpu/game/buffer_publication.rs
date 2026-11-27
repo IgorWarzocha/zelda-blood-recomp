@@ -187,7 +187,7 @@ impl GameRenderer {
             // directly into disjoint mapped slices, not another full-size Vec.
             for batch in &mut batches {
                 for (region, payload) in batch.regions.iter().zip(&batch.payloads) {
-                    staging.upload(&self.logical.device, region.src_offset, payload.bytes())?;
+                    staging.upload(region.src_offset, payload.bytes())?;
                 }
                 batch.payloads.clear();
             }

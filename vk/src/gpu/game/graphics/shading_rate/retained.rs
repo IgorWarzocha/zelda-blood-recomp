@@ -60,7 +60,7 @@ impl RateKernel {
             height: height.div_ceil(texel.height),
         };
         let d = self.device.device();
-        let output = Allocation::create(d, &self.device.heaps, extent, texel)?;
+        let output = Allocation::create(d, self.device.allocator(), extent, texel)?;
         let set = match self.converter.kernel().bind(d, &output, source) {
             Ok(s) => s,
             Err(e) => {

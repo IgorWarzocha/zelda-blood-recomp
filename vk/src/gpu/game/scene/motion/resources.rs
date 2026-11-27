@@ -1,27 +1,13 @@
 //! Private allocations. The scene owner retires all recorded work before drop.
 use crate::Error;
+use crate::gpu::memory::{DeviceAllocator, GpuAllocation, allocation_error};
 use ash::vk;
-
-fn memory_type(
-    memory: &vk::PhysicalDeviceMemoryProperties,
-    bits: u32,
-    flags: vk::MemoryPropertyFlags,
-) -> Result<u32, Error> {
-    (0..memory.memory_type_count)
-        .find(|&i| {
-            bits & (1 << i) != 0
-                && memory.memory_types[i as usize]
-                    .property_flags
-                    .contains(flags)
-        })
-        .ok_or(Error::Memory)
-}
 
 pub(super) struct Image {
     device: ash::Device,
     pub image: vk::Image,
     pub view: vk::ImageView,
-    allocation: vk::DeviceMemory,
+    allocation: Option<GpuAllocation>,
     pub width: u32,
     pub height: u32,
     pub aspect: vk::ImageAspectFlags,
@@ -30,7 +16,7 @@ pub(super) struct Image {
 impl Image {
     pub fn new(
         device: &ash::Device,
-        memory: &vk::PhysicalDeviceMemoryProperties,
+        allocator: &DeviceAllocator,
         width: u32,
         height: u32,
         format: vk::Format,
@@ -41,7 +27,7 @@ impl Image {
             device: device.clone(),
             image: vk::Image::null(),
             view: vk::ImageView::null(),
-            allocation: vk::DeviceMemory::null(),
+            allocation: None,
             width,
             height,
             aspect,
@@ -64,23 +50,11 @@ impl Image {
             result.image = device
                 .create_image(&info, None)
                 .map_err(|_| Error::Memory)?;
-            let needs = device.get_image_memory_requirements(result.image);
-            let index = memory_type(
-                memory,
-                needs.memory_type_bits,
-                vk::MemoryPropertyFlags::DEVICE_LOCAL,
-            )?;
-            result.allocation = device
-                .allocate_memory(
-                    &vk::MemoryAllocateInfo::default()
-                        .allocation_size(needs.size)
-                        .memory_type_index(index),
-                    None,
-                )
-                .map_err(|_| Error::Memory)?;
-            device
-                .bind_image_memory(result.image, result.allocation, 0)
-                .map_err(|_| Error::Memory)?;
+            result.allocation = Some(
+                allocator
+                    .bind_local_image(result.image)
+                    .map_err(allocation_error)?,
+            );
             result.view = source_view(device, result.image, format, aspect)?;
         }
         Ok(result)
@@ -111,7 +85,6 @@ impl Drop for Image {
         unsafe {
             self.device.destroy_image_view(self.view, None);
             self.device.destroy_image(self.image, None);
-            self.device.free_memory(self.allocation, None);
         }
     }
 }

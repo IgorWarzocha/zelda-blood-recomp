@@ -64,7 +64,6 @@ impl BufferReadbackTicket {
         let guard = self.storage.buffer.lock().map_err(|_| Error::Device)?;
         let buffer = guard.as_ref().ok_or(Error::Missing)?;
         facts.marker_observed = Some(buffer.with_mapped_bytes_range(
-            &owner.logical.device,
             facts.marker_offset,
             8,
             |bytes| u64::from_le_bytes(bytes.try_into().unwrap()),
@@ -108,7 +107,6 @@ impl GameRenderer {
                             // Snapshot creation keeps a coherent mapping. The explicit
                             // annotation excludes the adjacent GPU-writable header.
                             Some(buffer.with_mapped_bytes_range(
-                                &self.logical.device,
                                 request.offset + hint.byte_offset,
                                 4,
                                 |bytes| u32::from_le_bytes(bytes.try_into().unwrap()),

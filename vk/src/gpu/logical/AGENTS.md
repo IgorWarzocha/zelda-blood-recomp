@@ -1,4 +1,5 @@
 - Enabled features, not queried support → immutable logical receipt for shaders/pipelines. No per-request reconstruction. Missing dynamic colour → complete baked-colour fallback, keep unrelated routes.
+- One VMA owner per logical device, including presentation peers. Budgets and device-address flags follow actual enablement. Prove idle and destroy retained resources before dropping VMA, then destroy the device. An unproved retirement keeps device memory and dispatch alive.
 - Logical.fsr proves enablement. Merge prerequisites into single core/1.2/1.3 chain without dropping unrelated features.
 - Cache selected-device immutable properties/exact formats. Mutable budget/surface/fault retain actual observers. No transient pNext in metadata.
 - In float_controls.rs qualify preserved F16 and F32 FTZ independently of matrix tiles/subgroup width. Revisit 32_BIT_ONLY independence before F64. Same proof in compiler/pipeline validation.
