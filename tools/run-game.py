@@ -324,6 +324,7 @@ def main():
         checkpoint_reported = False
         preparation_reported = False
         scene_reported = False
+        visual_return_reported = False
         reported_events = len(gate.events)
         try:
             while proc.poll() is None:
@@ -398,6 +399,10 @@ def main():
                             "video-nonblank-observed" in gate.seen and not scene_reported):
                         publish(out, [args.checkpoint_to], "checkpoint")
                         scene_reported = True
+                    if (args.checkpoint_to and not visual_return_reported and
+                            "post-input-visual-return" in gate.seen):
+                        publish(out, [args.checkpoint_to], "checkpoint")
+                        visual_return_reported = True
                 if gate.present_at is None and elapsed >= 60 and not preparation_reported:
                     preparation_reported = True
                     gate.checkpoint("preparation-progress-check", elapsed,
