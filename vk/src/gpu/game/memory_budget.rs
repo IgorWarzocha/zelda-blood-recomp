@@ -12,7 +12,7 @@ static AUDIT: LazyLock<bool> =
 #[derive(Default)]
 pub(super) struct Samples(Mutex<Option<(Instant, [u64; 3])>>);
 
-type Headroom = (Option<[u64; 2]>, Option<u64>);
+type Headroom = (Option<[u64; 2]>, Option<platform::memory::MemoryPressure>);
 
 /// Advisory headroom shared by all growth paths on the logical device,
 /// including the presentation peer. Never used as a physical memory grant.
@@ -20,7 +20,15 @@ type Headroom = (Option<[u64; 2]>, Option<u64>);
 pub(super) struct CapacitySamples(Mutex<Option<(Instant, Headroom)>>);
 
 impl DeviceLifetime {
-    pub(super) fn runtime_memory_headroom(&self, physical: vk::PhysicalDevice) -> Headroom {
+    pub(super) fn runtime_memory_headroom(
+        &self,
+        physical: vk::PhysicalDevice,
+    ) -> (Option<[u64; 2]>, Option<u64>) {
+        let (device, host) = self.runtime_memory_capacity(physical);
+        (device, host.map(|pressure| pressure.available_bytes))
+    }
+
+    pub(super) fn runtime_memory_capacity(&self, physical: vk::PhysicalDevice) -> Headroom {
         let mut sample = self
             .capacity_samples
             .0
@@ -36,7 +44,7 @@ impl DeviceLifetime {
             .memory_budget
             .then(|| local(self.loaded.instance(), physical))
             .filter(|value| value[1] != 0);
-        let host = platform::memory::memory_headroom().map(|p| p.available_bytes);
+        let host = platform::memory::memory_headroom();
         let value = (device, host);
         *sample = Some((Instant::now(), value));
         value

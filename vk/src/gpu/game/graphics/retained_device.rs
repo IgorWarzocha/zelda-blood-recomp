@@ -204,6 +204,13 @@ impl RetainedDevice {
         self.owner.runtime_memory_headroom(self.physical)
     }
 
+    /// The same advisory sample including the original host and cgroup limits.
+    pub fn runtime_memory_capacity(
+        &self,
+    ) -> (Option<[u64; 2]>, Option<platform::memory::MemoryPressure>) {
+        self.owner.runtime_memory_capacity(self.physical)
+    }
+
     /// Spare bytes after the existing desktop GPU reserve and host capture
     /// reserve. This governs speculation only, never required work or
     /// physical allocation success.
