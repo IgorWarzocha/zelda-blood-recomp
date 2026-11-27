@@ -1,6 +1,7 @@
 //! A bounded selection of observed exact requests, projected once into work owners.
-use super::{graphics, publication::*};
+use super::graphics;
 use crate::*;
+use receipt::{Compiled, Owner, Plan, Product, State};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     io::{Read, Write},
@@ -10,6 +11,7 @@ use std::{
     },
 };
 mod archive;
+pub(super) mod receipt;
 pub(crate) use archive::plan_archive;
 
 const SELECTION_LIMIT: usize = 4096;
@@ -154,15 +156,14 @@ pub(super) fn product(
     source: &n::Source,
     spec: &n::Specialization,
     fingerprint: &[u8; 32],
-) -> Result<String, Error> {
+) -> Result<Product, Error> {
     let files = compiler
         .prepared_files(source, spec)
         .map_err(|e| e.to_string())?;
-    Ok(format!(
-        "\"fingerprint\":{},\"files\":{}",
-        string(&hex(fingerprint)),
-        file_list(&files)?
-    ))
+    Ok(Product {
+        fingerprint: hex(fingerprint),
+        files: receipt::files(files)?,
+    })
 }
 
 fn plan(
@@ -190,22 +191,23 @@ fn plan(
             let (_, source, spec) = kind.inputs(root, target, device, &mut inputs)?;
             let canonical = n::compilation_identity(&source, &spec).map_err(|e| e.to_string())?;
             let source_id = source.identity();
-            let head = format!(
-                "\"canonical\":{},\"source\":{}",
-                string(&hex(&canonical)),
-                string(&hex(&source_id))
-            );
+            let owner = Owner {
+                canonical: hex(&canonical),
+                source: hex(&source_id),
+            };
             if owners.contains(&canonical) {
-                return Ok(format!("{head},\"state\":\"alias\""));
+                return Ok((owner, State::Alias));
             }
             let detail = if let Some(artifact) = compiler
                 .load_prepared(&source, &spec)
                 .map_err(|e| e.to_string())?
             {
-                format!(
-                    "{head},\"state\":\"warm\",{}",
-                    product(&mut compiler, &source, &spec, &artifact.fingerprint)?
-                )
+                State::Warm(product(
+                    &mut compiler,
+                    &source,
+                    &spec,
+                    &artifact.fingerprint,
+                )?)
             } else {
                 let paths = match input_paths.entry(source_id) {
                     std::collections::hash_map::Entry::Vacant(entry) => {
@@ -219,21 +221,33 @@ fn plan(
                     }
                     std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                 };
-                let mut files = vec![string(&kind.path())];
+                let mut files = vec![kind.path()];
                 for path in paths {
-                    files.push(string(
-                        path.to_str().ok_or("unsupported native source path")?,
-                    ));
+                    files.push(
+                        path.to_str()
+                            .ok_or("unsupported native source path")?
+                            .into(),
+                    );
                 }
-                format!("{head},\"state\":\"cold\",\"inputs\":[{}]", files.join(","))
+                State::Cold { inputs: files }
             };
             owners.insert(canonical);
-            Ok(detail)
+            Ok((owner, detail))
         })();
-        let row = result.unwrap_or_else(|error| {
-            format!("\"state\":\"unavailable\",\"detail\":{}", string(&error))
-        });
-        write(output, &format!("{{\"index\":{index},{row}}}"))?;
+        let (owner, state) = match result {
+            Ok((owner, state)) => (Some(owner), state),
+            Err(detail) => (None, State::Unavailable { detail }),
+        };
+        receipt::write(
+            output,
+            &Plan {
+                index,
+                request: None,
+                owner,
+                candidate: None,
+                state,
+            },
+        )?;
     }
     Ok(())
 }
@@ -347,7 +361,7 @@ fn compile(
                             )?,
                         };
                         product(&mut compiler, &source, &spec, &artifact.fingerprint)
-                            .map(|product| format!("\"state\":\"ready\",{product}"))
+                            .map(State::Ready)
                     })();
                     if tx.send((canonical, result)).is_err() {
                         break;
@@ -357,14 +371,11 @@ fn compile(
         }
         drop(tx);
         for (canonical, result) in &rx {
-            let row = match result {
-                Ok(product) => product,
-                Err(error) => format!("\"state\":\"unavailable\",\"detail\":{}", string(&error)),
+            let row = Compiled {
+                canonical: hex(&canonical),
+                state: result.unwrap_or_else(|detail| State::Unavailable { detail }),
             };
-            if let Err(error) = write(
-                output,
-                &format!("{{\"canonical\":{},{row}}}", string(&hex(&canonical))),
-            ) {
+            if let Err(error) = receipt::write(output, &row) {
                 cancel.store(true, Ordering::Release);
                 drop(rx);
                 return Err(error);

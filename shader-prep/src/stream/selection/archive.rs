@@ -43,29 +43,32 @@ pub(crate) fn plan_archive(
     identities.extend(roster.iter().flatten());
     let roster_id = hex(&n::preparation_digest(&identities));
     let mut output = std::io::BufWriter::new(std::io::stdout().lock());
-    write(
+    receipt::write(
         &mut output,
-        &format!(
-            "{{\"archive_roster\":{},\"sources\":{},\"programs\":{}}}",
-            string(&roster_id),
-            roster.len(),
-            inventory.programs.len(),
-        ),
+        &serde_json::json!({
+            "archive_roster": roster_id,
+            "sources": roster.len(),
+            "programs": inventory.programs.len(),
+        }),
     )?;
     let mut compiler = n::Compiler::default();
     compiler.set_directory(root);
     let mut index = 0;
     let original = |output: &mut dyn Write, compiler: &mut n::Compiler, index, digest: [u8; 32]| {
         let request = format!("original\t{}", hex(&digest));
-        let row = admit(root, digest, target, compiler).unwrap_or_else(|error| {
-            format!("\"state\":\"unavailable\",\"detail\":{}", string(&error))
-        });
-        write(
+        let (owner, state) = match admit(root, digest, target, compiler) {
+            Ok((owner, state)) => (Some(owner), state),
+            Err(detail) => (None, State::Unavailable { detail }),
+        };
+        receipt::write(
             output,
-            &format!(
-                "{{\"index\":{index},\"request\":{},{row}}}",
-                string(&request)
-            ),
+            &Plan {
+                index,
+                request: Some(request),
+                owner,
+                candidate: None,
+                state,
+            },
         )
     };
     for &digest in &roster[..compute] {
@@ -81,13 +84,12 @@ pub(crate) fn plan_archive(
     let mut asset_roster = Vec::new();
     candidates.work_bytes(&mut asset_roster);
     let asset_roster = hex(&n::preparation_digest(&asset_roster));
-    write(
+    receipt::write(
         &mut output,
-        &format!(
-            "{{\"asset_candidates\":{},\"asset_roster\":{}}}",
-            candidates.len(),
-            string(&asset_roster)
-        ),
+        &serde_json::json!({
+            "asset_candidates": candidates.len(),
+            "asset_roster": asset_roster,
+        }),
     )?;
     candidates.selected(root, &mut output, &mut compiler, index)?;
     index += candidates.len();
@@ -104,17 +106,16 @@ fn owner(digest: &[u8; 32]) -> [u8; 32] {
     n::preparation_digest(&key)
 }
 
-fn typed(compiler: &n::Compiler, source: &n::Source) -> Result<String, Error> {
+fn typed(compiler: &n::Compiler, source: &n::Source) -> Result<State, Error> {
     let files = compiler
         .prepared_eligibility_files(source)
         .map_err(|e| e.to_string())?;
     if files.is_empty() {
         return Err("archive typed source has no checked eligibility receipt".into());
     }
-    Ok(format!(
-        "\"state\":\"typed\",\"files\":{}",
-        file_list(&files)?
-    ))
+    Ok(State::Typed {
+        files: receipt::files(files)?,
+    })
 }
 
 fn admit(
@@ -122,14 +123,10 @@ fn admit(
     digest: [u8; 32],
     target: CpuPreparationTarget,
     compiler: &mut n::Compiler,
-) -> Result<String, Error> {
+) -> Result<(Owner, State), Error> {
     let source = n::Source::load_original(root, &digest)?;
     let identity = hex(&digest);
-    let head = format!(
-        "\"canonical\":{},\"source\":{}",
-        string(&hex(&owner(&digest))),
-        string(&identity)
-    );
+    let canonical = hex(&owner(&digest));
     let state = match compiler.retained_archive_eligibility(&source) {
         Some(n::ArchiveEligibility::Typed) => Some(typed(compiler, &source)?),
         Some(n::ArchiveEligibility::Compute) => {
@@ -138,17 +135,22 @@ fn admit(
                 .load_prepared(&source, &spec)
                 .map_err(|e| e.to_string())?
                 .map(|artifact| {
-                    product(compiler, &source, &spec, &artifact.fingerprint)
-                        .map(|p| format!("\"state\":\"warm\",{p}"))
+                    product(compiler, &source, &spec, &artifact.fingerprint).map(State::Warm)
                 })
                 .transpose()?
         }
         None => None,
     };
-    Ok(match state {
-        Some(state) => format!("{head},{state}"),
-        None => format!("{head},\"state\":\"cold\",\"inputs\":[\"originals/{identity}.source\"]"),
-    })
+    let state = state.unwrap_or_else(|| State::Cold {
+        inputs: vec![format!("originals/{identity}.source")],
+    });
+    Ok((
+        Owner {
+            canonical,
+            source: identity,
+        },
+        state,
+    ))
 }
 
 pub(super) fn compile(
@@ -158,7 +160,7 @@ pub(super) fn compile(
     target: CpuPreparationTarget,
     compiler: &mut n::Compiler,
     cancel: &AtomicBool,
-) -> Result<String, Error> {
+) -> Result<State, Error> {
     if owner(&digest) != canonical {
         return Err("packet differs from its archive source owner".into());
     }
@@ -166,8 +168,7 @@ pub(super) fn compile(
         sources::Outcome::Compute(artifact) => {
             let source = n::Source::load_original(root, &digest)?;
             let spec = target.original_specialization(&source)?;
-            product(compiler, &source, &spec, &artifact.fingerprint)
-                .map(|p| format!("\"state\":\"ready\",{p}"))
+            product(compiler, &source, &spec, &artifact.fingerprint).map(State::Ready)
         }
         sources::Outcome::Typed => typed(compiler, &n::Source::load_original(root, &digest)?),
         sources::Outcome::Unavailable(error) => Err(error),

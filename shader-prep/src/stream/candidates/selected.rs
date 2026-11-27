@@ -1,5 +1,11 @@
 //! Lend proved asset candidates to the same parcel broker as original sources.
-use super::super::{graphics, publication, selection};
+use super::super::{
+    graphics,
+    selection::{
+        self,
+        receipt::{self, Candidate, Owner, Plan, State},
+    },
+};
 use super::*;
 use std::io::Write;
 
@@ -17,59 +23,54 @@ impl Candidates {
             let index = first + offset;
             let variant = &job.variants[0];
             let source_key = hex(&variant.original);
-            let head = format!(
-                "\"index\":{index},\"canonical\":{},\"source\":{},\"originals\":[{}],\"profile_groups\":{:?}",
-                publication::string(&hex(&job.identity)),
-                publication::string(&source_key),
-                job.variants
-                    .iter()
-                    .map(|v| publication::string(&hex(&v.original)))
-                    .collect::<Vec<_>>()
-                    .join(","),
-                job.variants
-                    .iter()
-                    .flat_map(|v| v.profiles.iter().copied())
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
-                    .collect::<Vec<_>>(),
-            );
+            let mut selector = format!("candidate\t{source_key}");
             // Profile group membership is provenance; the representative is
             // already admitted under the same exact canonical executable key.
-            let (selector, state) = (|| -> Result<_, Error> {
+            let state = (|| -> Result<_, Error> {
                 let source = n::Source::load_original(root, &variant.original)?;
-                Ok(match compiler.load_prepared(&source, &variant.spec).map_err(|e| e.to_string())? {
-                Some(asset) => (
-                    format!("candidate\t{source_key}"),
-                    format!(
-                        "\"state\":\"warm\",{}",
-                        selection::product(compiler, &source, &variant.spec, &asset.fingerprint)?
-                    ),
-                ),
-                None => {
-                    let bytes = n::ColdRequest::encode(&source, &variant.spec)
-                        .map_err(|e| e.to_string())?;
-                    if bytes.len() > MAX_PAYLOAD {
-                        return Err("asset candidate exceeds its typed vertex parcel bound".into());
-                    }
-                    let digest = hex(&n::preparation_digest(&bytes));
-                    (
-                        format!("candidate\t{source_key}\t{digest}\t{}", hex(&bytes)),
-                        format!(
-                            "\"state\":\"cold\",\"inputs\":[\"originals/{source_key}.source\"]"
-                        ),
+                if let Some(asset) = compiler
+                    .load_prepared(&source, &variant.spec)
+                    .map_err(|e| e.to_string())?
+                {
+                    return selection::product(
+                        compiler,
+                        &source,
+                        &variant.spec,
+                        &asset.fingerprint,
                     )
+                    .map(State::Warm);
                 }
+                let bytes =
+                    n::ColdRequest::encode(&source, &variant.spec).map_err(|e| e.to_string())?;
+                if bytes.len() > MAX_PAYLOAD {
+                    return Err("asset candidate exceeds its typed vertex parcel bound".into());
+                }
+                let digest = hex(&n::preparation_digest(&bytes));
+                selector = format!("{selector}\t{digest}\t{}", hex(&bytes));
+                Ok(State::Cold {
+                    inputs: vec![format!("originals/{source_key}.source")],
                 })
-            })().unwrap_or_else(|e| (
-                format!("candidate\t{source_key}"),
-                format!("\"state\":\"unavailable\",\"detail\":{}", publication::string(&e)),
-            ));
-            publication::write(
+            })()
+            .unwrap_or_else(|detail| State::Unavailable { detail });
+            receipt::write(
                 output,
-                &format!(
-                    "{{{head},\"request\":{},{state}}}",
-                    publication::string(&selector)
-                ),
+                &Plan {
+                    index,
+                    request: Some(selector),
+                    owner: Some(Owner {
+                        canonical: hex(&job.identity),
+                        source: source_key,
+                    }),
+                    candidate: Some(Candidate {
+                        originals: job.variants.iter().map(|v| hex(&v.original)).collect(),
+                        profile_groups: job
+                            .variants
+                            .iter()
+                            .flat_map(|v| v.profiles.iter().copied())
+                            .collect(),
+                    }),
+                    state,
+                },
             )?;
         }
         Ok(())
@@ -86,7 +87,7 @@ pub(in crate::stream) fn compile(
     device: graphics::Device,
     compiler: &mut n::Compiler,
     cancel: &AtomicBool,
-) -> Result<String, Error> {
+) -> Result<State, Error> {
     if payload.len() > 2 * MAX_PAYLOAD || !payload.is_ascii() || payload.len() % 2 != 0 {
         return Err("invalid asset candidate parcel extent".into());
     }
@@ -116,6 +117,5 @@ pub(in crate::stream) fn compile(
         .load_prepared(&source, &spec)
         .map_err(|e| e.to_string())?
         .ok_or("asset candidate did not publish an ordinary checked artifact")?;
-    selection::product(compiler, &source, &spec, &artifact.fingerprint)
-        .map(|product| format!("\"state\":\"ready\",{product}"))
+    selection::product(compiler, &source, &spec, &artifact.fingerprint).map(State::Ready)
 }
