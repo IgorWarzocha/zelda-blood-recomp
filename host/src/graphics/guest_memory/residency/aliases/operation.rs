@@ -18,7 +18,7 @@ impl Cut<'_> {
         if range.is_empty() {
             return;
         }
-        let mut phase = Phase::begin();
+        let mut phase = Phase::begin(self.state.measure);
         // This is positive authority for every byte, not absence of a writer.
         // The accepted ledger stays borrowed for the entire cut. Any pending
         // overlap keeps the ordered overlay path, including Image producers.
@@ -55,7 +55,7 @@ impl Cut<'_> {
         writers: Option<&replicas::WriterProof>,
         source_visits: &mut [u64; 4],
     ) -> Result<SealedCopies, BootFault> {
-        let mut work = Copies::default();
+        let mut work = Copies::new(self.state.measure);
         if writers.is_some() {
             self.state.writer_proof_hits += 1;
         } else {
@@ -93,64 +93,77 @@ impl Cut<'_> {
                     self.state.saved_probes += image.geometry.ranges.len();
                     continue;
                 }
-                if let Some((prior, replica)) = self.direct_replica(image) {
-                    if AUDIT {
-                        source_visits[2] += image
-                            .geometry
-                            .ranges
-                            .iter()
-                            .map(|r| r.end - r.start)
-                            .sum::<u64>();
-                    }
-                    work.direct(prior, image, replica);
-                    continue;
-                }
-                self.accepted.current.visible_ranges(
-                    &self.state.pending.current,
-                    &image.geometry.ranges,
-                    |part, source| {
-                        match source {
-                            OwnerPlane::Image(prior)
-                                if prior.surface.identity() == image.surface.identity() =>
-                            {
-                                return;
-                            }
-                            OwnerPlane::Mirrored(prior) if prior.matches(&image.surface) => return,
-                            OwnerPlane::Image(prior) => {
-                                work.raw(prior, part.clone());
-                            }
-                            _ => {}
-                        }
+                work.acquire_image(image, |runs| {
+                    if let Some((prior, replica)) = self.direct_replica(image) {
                         if AUDIT {
-                            let index = match source {
-                                OwnerPlane::CpuSeed => 0,
-                                OwnerPlane::Raw => 1,
-                                OwnerPlane::Image(_) => 2,
-                                OwnerPlane::Mirrored(_) => 3,
-                            };
-                            source_visits[index] += part.end - part.start;
+                            source_visits[2] += image
+                                .geometry
+                                .ranges
+                                .iter()
+                                .map(|r| r.end - r.start)
+                                .sum::<u64>();
                         }
-                        work.image(image, part);
-                    },
-                );
+                        return Some((prior.clone(), replica));
+                    }
+                    self.accepted.current.visible_ranges(
+                        &self.state.pending.current,
+                        &image.geometry.ranges,
+                        |part, source| {
+                            match source {
+                                OwnerPlane::Image(prior)
+                                    if prior.surface.identity() == image.surface.identity() =>
+                                {
+                                    return;
+                                }
+                                OwnerPlane::Mirrored(prior) if prior.matches(&image.surface) => {
+                                    return;
+                                }
+                                OwnerPlane::Image(prior) => {
+                                    runs.raw(prior, part.clone());
+                                }
+                                _ => {}
+                            }
+                            if AUDIT {
+                                let index = match source {
+                                    OwnerPlane::CpuSeed => 0,
+                                    OwnerPlane::Raw => 1,
+                                    OwnerPlane::Image(_) => 2,
+                                    OwnerPlane::Mirrored(_) => 3,
+                                };
+                                source_visits[index] += part.end - part.start;
+                            }
+                            runs.image(part);
+                        },
+                    );
+                    None
+                });
             }
         }
         // Both transfer directions see the original operation cut. Publish
         // their replicas before applying the ordinary operation's writes.
         let work = work.seal();
-        self.state.mirror_source_ranges += work.source_ranges();
+        if self.state.measure {
+            let [source, stored, reuses] = work.measured_ranges();
+            self.state.mirror_source_ranges += source;
+            self.state.mirror_stored_ranges += stored;
+            self.state.mirror_target_reuses += reuses;
+        }
         for span in work.raw_ranges() {
             self.state.pending.words.invalidate(span.clone());
         }
         for (image, spans, to_raw) in work.groups() {
             self.state.replicas.represented_elsewhere(spans);
-            self.state.mirror_ranges += spans.len();
+            if self.state.measure {
+                self.state.mirror_ranges += spans.len();
+            }
             if !to_raw {
                 // Reading current raw bytes into an image does not replace
                 // their authority. The image is admitted below after all copy
                 // directions are planned. Actual writes still revoke replicas.
-                self.state.image_replica_copies += 1;
-                self.state.image_replica_ranges += spans.len();
+                if self.state.measure {
+                    self.state.image_replica_copies += 1;
+                    self.state.image_replica_ranges += spans.len();
+                }
                 continue;
             }
             let mirror = OwnerPlane::Mirrored(image.surface.downgrade());
@@ -251,8 +264,8 @@ impl Cut<'_> {
 struct Phase(Option<u64>);
 
 impl Phase {
-    fn begin() -> Self {
-        Self(platform::frame_trace::configured().then(platform::frame_trace::now_ns))
+    fn begin(measure: bool) -> Self {
+        Self(measure.then(platform::frame_trace::now_ns))
     }
 
     fn lap(&mut self) -> u64 {

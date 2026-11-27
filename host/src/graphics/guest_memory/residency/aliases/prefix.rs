@@ -50,7 +50,10 @@ impl Aliases {
         workers: Option<Arc<nvn::RecordingPool>>,
     ) -> AliasPrefix {
         AliasPrefix {
-            state: CutState::default(),
+            state: CutState {
+                measure: platform::frame_trace::event_enabled("nvn_alias"),
+                ..CutState::default()
+            },
             initialized: false,
             encoding: encoding::Encoding::new(workers),
             audit: preflight::Audit::begin(),

@@ -26,6 +26,8 @@ Use the [Fritchii](https://github.com/Frizti/Fritchii/pull/75) and [OoT Direct N
 
   Forest retired 11 same-primary shading-rate reopens without converting the image again. The capture still recorded 3,157 conversions. Reference: `9b6f624b`.
 
+  Alias planning now folds source fragments into each destination's transfer runs as they arrive. Repeated operands at the same operation cut borrow that acquisition decision. Check the original transfer bytes, direct-copy fallback and physical retirement on the Forest event path.
+
 - [ ] **Host Zstd only if reached work warrants it.** Measure remaining real decode after the continuation cut. Use the [original-call capture contract](zstd-original-call-capture.md) to preserve dictionary, entropy history, checksum, error and consumption semantics. Unsupported inputs must decline before any effect. Reference: [streamed blocks](https://github.com/zortos293/Lichii/commit/4e3142e4f9).
 - [x] **Zstd sequence continuation.** Keep all 13 entries to the original sequence core at `main+0xF02E0` addressable while retaining the live admission, preemption, fault and side-exit rules. Reference: [host Zstd proposal](https://github.com/zortos293/Lichii/pull/869).
 
