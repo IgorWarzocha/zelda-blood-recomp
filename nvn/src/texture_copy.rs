@@ -77,12 +77,7 @@ impl Recorder<'_> {
                 for y in 0..rows {
                     let offset = z * pitch + y * row;
                     TransferRegions::push_run(&mut ranges, offset, offset + tight);
-                    self.attach(
-                        &source.slice(offset, tight)?,
-                        !download,
-                        download,
-                        download,
-                    )?
+                    self.attach(&source.slice(offset, tight)?, !download, download, download)?
                 }
             }
         }
@@ -231,6 +226,7 @@ impl ImageReplica {
     ) -> Option<Self> {
         let a = &src.0;
         let b = &dst.0;
+        let aspect = from.aspect();
         if Arc::ptr_eq(a, b)
             || !Arc::ptr_eq(&a.ctx, &b.ctx)
             || a.format != b.format
@@ -239,7 +235,10 @@ impl ImageReplica {
             || b.info.samples != 1
             || a.astc.is_some()
             || b.astc.is_some()
-            || from.aspect() != vk::ImageAspectFlags::COLOR
+            // Same-format single-aspect depth copies need no colour/depth
+            // reinterpretation. Their original layout must still match
+            // every coordinate and byte through the same backing.
+            || (aspect != vk::ImageAspectFlags::COLOR && aspect != vk::ImageAspectFlags::DEPTH)
             || !a.info.usage.contains(vk::ImageUsageFlags::TRANSFER_SRC)
             || !b.info.usage.contains(vk::ImageUsageFlags::TRANSFER_DST)
             || !src_raw.same_range(dst_raw)
