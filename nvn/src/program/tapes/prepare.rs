@@ -2,7 +2,7 @@
 //! sit between ordinary operations. Both use the same cache and recording path.
 use super::super::stream::{Entry, Prepared};
 use super::*;
-use crate::commands::Op;
+use crate::{commands::Op, context::Context};
 
 pub(in crate::program) fn draw_count(ctx: &Context, entries: &[Entry<'_>]) -> usize {
     entries
