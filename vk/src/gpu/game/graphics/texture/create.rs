@@ -14,16 +14,6 @@ impl GameRenderer {
         if self.graphics.images.contains_key(&id) || self.graphics.views.contains_key(&id) {
             return Err(Error::Phase);
         }
-        let prepared = self.prepare_texture_samples(spec, samples)?;
-        self.create_texture_prepared(id, prepared)
-    }
-
-    /// Query exact native costs without allocating image memory or recording GPU work.
-    pub fn prepare_texture_samples(
-        &mut self,
-        spec: &TextureSpec<'_>,
-        samples: u32,
-    ) -> Result<PreparedTexture, Error> {
         let samples = super::super::super::native::sample_count(samples)?;
         if self.is_faulted() {
             return Err(Error::Device);
@@ -119,6 +109,7 @@ impl GameRenderer {
             texture_failure(spec, "validate-image-spec", &failures);
             return Err(error);
         }
+        let subresources = subresources.map_err(|_| Error::Memory)?;
         let mut flags = vk::ImageCreateFlags::empty();
         let block_views = spec
             .view_formats
@@ -201,21 +192,13 @@ impl GameRenderer {
             flags,
             usage,
             list_enabled: !spec.view_formats.is_empty() || samples != vk::SampleCountFlags::TYPE_1,
-            formats: formats.clone(),
+            formats,
         };
         self.poll_completed()?;
-        let pooled = self
-            .lifetime
-            .image_pool
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .acquire(&pool_key);
-        if let Some(mut image) = pooled {
-            image.initialized.fill(vk::ImageAspectFlags::empty());
-            image.generation = 0;
-            return Ok(PreparedTexture::pooled(self.lifetime.clone(), image));
+        if self.reuse_texture(id, &pool_key)? {
+            return Ok(());
         }
-        let mut list = vk::ImageFormatListCreateInfo::default().view_formats(&formats);
+        let mut list = vk::ImageFormatListCreateInfo::default().view_formats(&pool_key.formats);
         let mut info = vk::ImageCreateInfo::default()
             .flags(flags)
             .image_type(spec.kind)
@@ -230,26 +213,17 @@ impl GameRenderer {
         if !spec.view_formats.is_empty() || samples != vk::SampleCountFlags::TYPE_1 {
             info = info.push_next(&mut list);
         }
-        let device = &self.logical.device;
-        let mut created = unsafe { device.create_image(&info, None) };
+        let mut created = unsafe { self.logical.device.create_image(&info, None) };
         if matches!(created, Err(vk::Result::ERROR_FORMAT_NOT_SUPPORTED)) && raw_color {
             usage &= !vk::ImageUsageFlags::COLOR_ATTACHMENT;
             pool_key.usage = usage;
             info.usage = usage;
             static REPORTED: std::sync::Once = std::sync::Once::new();
             REPORTED.call_once(|| eprintln!("vk: BC colour attachment image unsupported; retaining sampled image, attachment use remains unsupported"));
-            let pooled = self
-                .lifetime
-                .image_pool
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .acquire(&pool_key);
-            if let Some(mut image) = pooled {
-                image.initialized.fill(vk::ImageAspectFlags::empty());
-                image.generation = 0;
-                return Ok(PreparedTexture::pooled(self.lifetime.clone(), image));
+            if self.reuse_texture(id, &pool_key)? {
+                return Ok(());
             }
-            created = unsafe { device.create_image(&info, None) };
+            created = unsafe { self.logical.device.create_image(&info, None) };
         }
         let handle = created.map_err(|error| {
             texture_failure(spec, "create_image", &[]);
@@ -258,11 +232,26 @@ impl GameRenderer {
             );
             Error::Memory
         })?;
-        let requirements = unsafe { device.get_image_memory_requirements(handle) };
-        if requirements.size == 0 {
+        let mut bind = || {
+            self.lifetime.check_device_faults()?;
+            self.poll_completed()?;
+            self.logical.allocator.bind_local_image(handle).map_err(|result| {
+                eprintln!("vk.texture_failure operation=allocate-and-bind-image id={id} result={result:?}");
+                crate::gpu::memory::allocation_error(result)
+            })
+        };
+        let memory = match bind() {
+            Ok(memory) => memory,
+            Err(error) => {
+                unsafe { self.logical.device.destroy_image(handle, None) };
+                return Err(error);
+            }
+        };
+        let allocation_bytes = memory.size;
+        if allocation_bytes == 0 {
             texture_failure(spec, "driver-returned-zero-image-allocation", &[]);
             eprintln!("vk.texture_failure effective_usage={usage:?} flags={flags:?}");
-            unsafe { device.destroy_image(handle, None) };
+            unsafe { self.logical.device.destroy_image(handle, None) };
             return Err(Error::Unsupported);
         }
         if block_views {
@@ -275,18 +264,78 @@ impl GameRenderer {
             if REPORTED.fetch_or(bit, std::sync::atomic::Ordering::Relaxed) & bit == 0 {
                 eprintln!(
                     "vk: native compressed-block render views format={:?} kind={:?} extent={e:?} flags={flags:?} allocation_bytes={}",
-                    spec.format, spec.kind, requirements.size
+                    spec.format, spec.kind, allocation_bytes
                 );
             }
         }
-        Ok(PreparedTexture::unbound(
-            self.lifetime.clone(),
+        let image = Texture {
             handle,
-            requirements,
-            pool_key,
+            memory,
+            allocation_bytes,
+            allocation_total: self.graphics.texture_memory.clone(),
+            format: spec.format,
+            extent: e,
+            levels: spec.levels,
+            layers: spec.layers,
+            aspect: aspect(spec.format),
+            usage,
+            initialized: vec![vk::ImageAspectFlags::empty(); subresources],
+            generation: 0,
+            samples,
+            kind: spec.kind,
             cube,
             attachment_slices,
-        ))
+            pool_key,
+        };
+        self.graphics
+            .texture_memory
+            .allocated
+            .fetch_add(allocation_bytes, std::sync::atomic::Ordering::AcqRel);
+        self.install_texture(id, image)
+    }
+
+    fn reuse_texture(&mut self, id: u64, key: &pool::Key) -> Result<bool, Error> {
+        let image = self
+            .lifetime
+            .image_pool
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .acquire(key);
+        let Some(mut image) = image else {
+            return Ok(false);
+        };
+        if let Err(error) = self.lifetime.check_device_faults() {
+            self.lifetime
+                .image_pool
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .put(&self.logical.device, image);
+            return Err(error);
+        }
+        image.initialized.fill(vk::ImageAspectFlags::empty());
+        image.generation = 0;
+        self.install_texture(id, image)?;
+        Ok(true)
+    }
+
+    fn install_texture(&mut self, id: u64, image: Texture) -> Result<(), Error> {
+        let (handle, aspect, levels, layers) =
+            (image.handle, image.aspect, image.levels, image.layers);
+        self.graphics.images.insert(id, image);
+        self.note_texture_write(id)?;
+        let command = self.begin_graphics()?;
+        self.note_image_uses(command, [handle]);
+        super::super::command::image_barrier(
+            &self.logical.device,
+            command,
+            handle,
+            aspect,
+            levels,
+            layers,
+            vk::ImageLayout::UNDEFINED,
+            vk::ImageLayout::GENERAL,
+        );
+        self.finish_graphics()
     }
 }
 

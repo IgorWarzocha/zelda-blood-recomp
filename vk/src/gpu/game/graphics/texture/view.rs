@@ -105,7 +105,7 @@ impl GameRenderer {
             "view layer range contained by array layers or selected mip Z slices"
         );
         reject!(
-            !image.view_formats.contains(&spec.format),
+            !image.view_formats().contains(&spec.format),
             "view format in image format list"
         );
         reject!(
@@ -119,7 +119,7 @@ impl GameRenderer {
         );
         reject!(spec.usage.is_empty(), "nonempty view usage");
         // Only ask the driver about a format already accepted by the image.
-        let features = image.view_formats.contains(&spec.format).then(|| {
+        let features = image.view_formats().contains(&spec.format).then(|| {
             self.logical
                 .formats
                 .format(spec.format)
@@ -253,7 +253,7 @@ fn view_failure(
         image.layers,
         image.aspect,
         image.usage,
-        image.view_formats,
+        image.view_formats(),
         image.kind,
         image.cube,
         image.attachment_slices

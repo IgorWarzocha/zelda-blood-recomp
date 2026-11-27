@@ -280,7 +280,7 @@ impl GameRenderer {
             image.usage,
             image.kind,
             image.cube,
-            image.view_formats
+            image.view_formats()
         );
         for layer in view.base_layer..view.base_layer + view.layers {
             let initialization_layer = if view.depth_slice { 0 } else { layer };

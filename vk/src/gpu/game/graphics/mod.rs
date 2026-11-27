@@ -67,7 +67,7 @@ pub use shading_rate::palette as rate_palette;
 pub use shading_rate::retained::{RateKernel, RatePass};
 mod texel;
 pub(in crate::gpu::game) mod texture;
-pub use texture::{PreparedTexture, compatible_texture_view_formats};
+pub use texture::compatible_texture_view_formats;
 mod upload;
 mod vertex;
 mod vertex_format;

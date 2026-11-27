@@ -163,7 +163,7 @@ impl GameRenderer {
             return Err(Error::Missing);
         }
         let plane_format = plane_format(image.format, aspect)?;
-        if aspect == vk::ImageAspectFlags::COLOR && !image.view_formats.contains(&plane_format) {
+        if aspect == vk::ImageAspectFlags::COLOR && !image.view_formats().contains(&plane_format) {
             return Err(Error::Unsupported);
         }
         // UINT format-class views carry raw color bits, including NaN payloads,

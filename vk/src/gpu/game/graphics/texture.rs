@@ -2,8 +2,6 @@ mod copy;
 mod create;
 mod format_support;
 mod lifetime;
-mod prepared;
-pub use prepared::PreparedTexture;
 pub(in crate::gpu::game) mod pool;
 pub(super) mod sampler;
 mod transfer;
@@ -35,13 +33,16 @@ pub(in super::super) struct Texture {
     pub initialized: Vec<vk::ImageAspectFlags>,
     pub generation: u64,
     pub samples: vk::SampleCountFlags,
-    pub view_formats: Vec<vk::Format>,
     pub kind: vk::ImageType,
     pub cube: bool,
     pub attachment_slices: bool,
     pool_key: pool::Key,
 }
 impl Texture {
+    pub(super) fn view_formats(&self) -> &[vk::Format] {
+        &self.pool_key.formats
+    }
+
     pub(super) fn view_extent(&self, view: &View) -> vk::Extent3D {
         let (bw, bh) = if block_view_compatible(self.format, view.format) {
             let (w, h, _) = super::upload::block(self.format).unwrap();
