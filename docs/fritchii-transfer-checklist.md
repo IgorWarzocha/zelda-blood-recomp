@@ -17,7 +17,7 @@ Use the [Fritchii](https://github.com/Frizti/Fritchii/pull/75) and [OoT Direct N
 
   Speculative early heads made 82 separate driver calls in the final capture, spending 10.36 ms inside those locked calls. All 82 physically retired, but the capture showed no earlier blocked wait release and no detached raw page loan before its head's next queue cut. Removed this cut and its separate recorder frontier. Keep demonstrating useful consumer lead when splitting native acceptance from later preparation.
 
-  Input diagnostics now keep proved resident compares on their original inline path. Count accepted operands without preparing standalone compare programmes for observation. Optional bodies consume the original seed-admitted receipt directly. Compare actual native programmes, Q1 event acceptance and genuine displays.
+  Input diagnostics now keep proved resident compares on their original inline path. Forest accepted and physically covered 10,187 inline comparisons without a standalone host preparation pass. Optional bodies consume the original seed-admitted receipt. Over the first ten displayed intervals, Q1 used 9,277 fewer logical programmes and 133 fewer physical programmes. Physical recording still needs attention.
 
 ## Guest execution
 
