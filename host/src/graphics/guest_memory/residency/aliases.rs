@@ -140,24 +140,18 @@ impl Resources {
             WordLoan::new(self.space.as_ref(), None),
         )?;
         let receipt = batch.submit_after_releasing(&self.aliases, device, None, &[], 0)?;
-        self.aliases.commit(batch, &receipt);
+        self.aliases.commit(batch, &receipt, &[]);
         Ok(())
     }
 }
 
 impl Aliases {
-    fn cut(&mut self) -> Cut<'_> {
-        let replicas = std::mem::take(&mut self.replicas);
-        Cut::new(
-            self,
-            CutState {
-                replicas,
-                ..Default::default()
-            },
-        )
-    }
-
-    pub fn commit(&mut self, batch: AliasBatch, receipt: &nvn::Submission) {
+    pub fn commit(
+        &mut self,
+        batch: AliasBatch,
+        receipt: &nvn::Submission,
+        fault_releases: &[nvn::PhysicalSlice],
+    ) {
         if batch.pending.events[0] != 0
             && platform::frame_trace::event_enabled("nvn_event_device_issue")
         {
@@ -172,18 +166,7 @@ impl Aliases {
         }
         self.accept(batch.pending, Some(receipt));
         self.replicas = batch.replicas;
-        let mut released = 0;
-        let mut visible = self.host_visible.lock();
-        for range in receipt.released_timestamps() {
-            released += usize::from(self.accept_raw_release(range, receipt, &mut visible.ranges));
-        }
-        drop(visible);
-        if released != 0 {
-            platform::frame_trace::event(
-                "nvn_timestamp_host_release",
-                format_args!("batch={} ranges={released}", receipt.value()),
-            );
-        }
+        self.commit_host_releases(fault_releases, receipt);
         if batch.bridges != 0 && self.reported < 4 {
             self.reported += 1;
             eprintln!(
@@ -193,14 +176,20 @@ impl Aliases {
         }
     }
 
-    pub fn commit_fault_releases(
-        &mut self,
-        spans: &[nvn::PhysicalSlice],
-        receipt: &nvn::Submission,
-    ) {
+    fn commit_host_releases(&self, spans: &[nvn::PhysicalSlice], receipt: &nvn::Submission) {
+        let mut timestamps = receipt.released_timestamps().peekable();
+        if spans.is_empty() && timestamps.peek().is_none() {
+            return;
+        }
         let mut committed = 0;
         let mut bytes = 0;
         let mut visible = self.host_visible.lock();
+        // Both release classes consume the same accepted physical receipt
+        // and final plane. Qualify against that plane under one ledger loan.
+        let mut released = 0;
+        for range in timestamps {
+            released += usize::from(self.accept_raw_release(range, receipt, &mut visible.ranges));
+        }
         for span in spans {
             let start = span.address();
             if self.accept_raw_release(start..start + span.size(), receipt, &mut visible.ranges) {
@@ -209,6 +198,12 @@ impl Aliases {
             }
         }
         drop(visible);
+        if released != 0 {
+            platform::frame_trace::event(
+                "nvn_timestamp_host_release",
+                format_args!("batch={} ranges={released}", receipt.value()),
+            );
+        }
         if !spans.is_empty() {
             platform::frame_trace::event(
                 "nvn_fault_host_release",
@@ -326,7 +321,7 @@ impl Aliases {
         if prefix.programs() != programs.len() {
             return Err(fault("ordered alias prefix changed programme sequence"));
         }
-        prefix.finish(self, device)
+        prefix.finish(device)
     }
 }
 

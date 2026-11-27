@@ -31,20 +31,21 @@ pub(super) struct CutState {
 
 pub(super) struct Cut<'a> {
     pub(super) accepted: &'a Aliases,
-    pub(super) state: CutState,
+    pub(super) state: &'a mut CutState,
 }
 
 impl<'a> Cut<'a> {
-    pub(super) fn new(accepted: &'a Aliases, state: CutState) -> Self {
+    pub(super) fn new(accepted: &'a Aliases, state: &'a mut CutState) -> Self {
         Self { accepted, state }
-    }
-
-    pub(super) fn detach(self) -> CutState {
-        self.state
     }
 }
 
 impl CutState {
+    pub(super) fn finish(mut self) -> (Pending, replicas::Replicas) {
+        self.pending.raw_writes.seal();
+        (self.pending, self.replicas)
+    }
+
     pub(super) fn report(&self, programs: usize) {
         if !self.measure {
             return;

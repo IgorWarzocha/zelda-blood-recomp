@@ -100,9 +100,7 @@ impl AliasPrefix {
             return;
         }
         self.begin(accepted);
-        let mut cut = Cut::new(accepted, std::mem::take(&mut self.state));
-        cut.apply_cpu_seeds(seeds);
-        self.state = cut.detach();
+        Cut::new(accepted, &mut self.state).apply_cpu_seeds(seeds);
     }
 
     /// The physical copy is an ordinary programme at this exact prefix position.
@@ -177,26 +175,25 @@ impl AliasPrefix {
             launches: Vec::new(),
             selection: Stats::default(),
         };
-        let raw = points.raw_writers(program);
-        let cut = Cut::new(accepted, std::mem::take(&mut self.state));
+        let raw = points
+            .has_word_selectors()
+            .then(|| points.raw_writers(program));
+        let audit = self.audit.is_some();
+        let cut = Cut::new(accepted, &mut self.state);
         // The gate has not executed the body and denies every selector
         // overlap with its possible writers. Consume the actual choices
         // directly under the original loan, no predictive selector replay.
-        let slots: Vec<_> = points
-            .iter()
-            .map(|point| {
-                cut.select_blocked(
-                    point,
-                    loan,
-                    &mut chosen.selection,
-                    self.audit.is_some(),
-                    |at| raw.blocks(at) || points.image_writers().blocks(at),
-                )
+        let mut select = |point: &AliasPoint| {
+            cut.select_blocked(point, loan, &mut chosen.selection, audit, |at| {
+                raw.is_some_and(|raw| raw.blocks(at)) || points.image_writers().blocks(at)
             })
-            .collect();
+        };
+        let (single, multiple) = match &**points {
+            [point] => (Some(select(point)), Vec::new()),
+            _ => (None, points.iter().map(select).collect::<Vec<_>>()),
+        };
         loan.finish_operation();
-        self.state = cut.detach();
-        for (point, slots) in points.iter().zip(slots) {
+        for (point, slots) in points.iter().zip(single.into_iter().chain(multiple)) {
             let mut prepared = if let Some(slots) = slots {
                 match point.link_ready(slots, images, &mut chosen.selection)? {
                     Ok(prepared) => Some(prepared),
@@ -239,7 +236,7 @@ impl AliasPrefix {
             ));
         }
         self.begin(accepted);
-        let mut cut = Cut::new(accepted, std::mem::take(&mut self.state));
+        let mut cut = Cut::new(accepted, &mut self.state);
         let result: Result<Step, BootFault> = (|| {
             let (mut prepared, mut launches, mut selection) = match chosen {
                 Some(chosen) => (
@@ -375,7 +372,6 @@ impl AliasPrefix {
                 report_demands,
             })
         })();
-        self.state = cut.detach();
         self.encoding
             .append(device, program, result?, self.audit.is_some());
         Ok(())
@@ -383,12 +379,11 @@ impl AliasPrefix {
 
     pub(in crate::graphics::guest_memory) fn finish(
         mut self,
-        accepted: &Aliases,
         device: &mut nvn::Device,
     ) -> Result<AliasBatch, BootFault> {
         self.state.report(self.encoding.logical);
         let programs = self.encoding.finish(device, self.audit)?;
-        let (pending, replicas) = Cut::new(accepted, self.state).finish();
+        let (pending, replicas) = self.state.finish();
         Ok(AliasBatch {
             programs,
             pending,

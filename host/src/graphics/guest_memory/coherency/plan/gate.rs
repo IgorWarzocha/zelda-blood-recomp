@@ -153,7 +153,6 @@ impl Resources {
                 &mut LinkImages::new(&self.images, &self.pools),
                 &mut capture_loan,
             );
-        capture_loan.finish_operation();
         let mut chosen = chosen.map_err(|_| "selected-material")??;
         let draw = source.select(chosen.take_launches())?;
         Ok(GateCandidate {

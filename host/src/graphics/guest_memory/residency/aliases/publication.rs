@@ -95,7 +95,11 @@ impl Resources {
             }
         }
         let images = rows::Effect::new(images);
-        let mut cut = self.aliases.cut();
+        let mut state = CutState {
+            replicas: std::mem::take(&mut self.aliases.replicas),
+            ..CutState::default()
+        };
+        let mut cut = Cut::new(&self.aliases, &mut state);
         let mut bridges = Vec::new();
         cut.operation::<false>(
             raw,
@@ -107,7 +111,7 @@ impl Resources {
         )?
         .append(0, &mut bridges)?;
         if bridges.is_empty() {
-            let (_, replicas) = cut.finish();
+            let (_, replicas) = state.finish();
             self.aliases.replicas = replicas;
             return read(device, &[]);
         }
@@ -131,7 +135,7 @@ impl Resources {
                 Ok(())
             })
             .map_err(fault)?;
-        let (pending, replicas) = cut.finish();
+        let (pending, replicas) = state.finish();
         self.aliases.revoke_writers(&pending);
         let accepted = read(device, &[work])?;
         self.aliases.accept(pending, None);

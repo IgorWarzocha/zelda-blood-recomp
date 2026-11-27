@@ -381,8 +381,7 @@ impl Resources {
         for protection in protections {
             protection.accept(&mut armed);
         }
-        self.aliases.commit(aliases, &receipt);
-        self.aliases.commit_fault_releases(&releases, &receipt);
+        self.aliases.commit(aliases, &receipt, &releases);
         for seed in seeds {
             seed.trace_video(&receipt);
         }

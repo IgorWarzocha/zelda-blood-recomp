@@ -132,7 +132,7 @@ impl Resources {
                 "nvn_issue_aliases",
                 format_args!("link_programs={programs}"),
             );
-            prefix.finish(&self.aliases, device)?
+            prefix.finish(device)?
         };
         // Preserve the native recording verdict ahead of guard geometry faults.
         self.submit_captured_on(device, space, inputs?, aliases, producer)

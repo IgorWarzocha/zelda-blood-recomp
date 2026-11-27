@@ -2,11 +2,6 @@
 use super::*;
 
 impl Cut<'_> {
-    pub fn finish(mut self) -> (Pending, replicas::Replicas) {
-        self.state.pending.raw_writes.seal();
-        (self.state.pending, self.state.replicas)
-    }
-
     pub(super) fn apply_cpu_seeds(&mut self, seeds: &[SeedRange]) {
         for seed in seeds {
             self.write_raw_plane(seed.range.clone(), OwnerPlane::CpuSeed);
