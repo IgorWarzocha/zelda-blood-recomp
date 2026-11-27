@@ -4,6 +4,7 @@ import argparse
 from contextlib import ExitStack
 import datetime
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -23,6 +24,7 @@ import run_capture
 import run_gamescope
 import run_host_build
 import run_resources
+from run_input_route import InputRoute, button
 from run_window_capture import WindowCapture
 from run_owned_process import HostProcess, identity, stop_launch
 from run_visual import VisualGate
@@ -52,14 +54,6 @@ def memory_snapshot(pid):
         return dict(process={k: status[k].strip() for k in ("VmRSS", "VmHWM", "VmSwap", "Threads") if k in status}, drm=drm)
     except OSError as error:
         return dict(unavailable=str(error))
-
-
-def button(path, down):
-    # Existing game-local live input works independently of desktop focus.
-    # Atomic replacement prevents a poll from observing a partially written line.
-    pending = path.with_suffix(".pending")
-    pending.write_text("A\n" if down else "\n")
-    pending.replace(path)
 
 
 def resident_vram_kib(snapshot):
@@ -117,11 +111,11 @@ def main():
     parser.add_argument("--observe-after-visual-failure-seconds", type=int, default=0,
                         help="diagnostic observation after the first visual failure, capped by the run budget (0-300 seconds; default: 0)")
     parser.add_argument("--input-delay", type=float, default=30,
-                        help="seconds before pressing A, from pipeline readiness in load mode "
+                        help="minimum seconds before pressing A, from pipeline readiness in load mode "
                              "or first guest present in performance mode (default 30)")
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument("--input-pulses", type=int, default=3,
-                        help="automatic A presses (default 3: Continue, first save, Load)")
+                        help="default 3 follows rendered Continue, first save and Load; other counts are timed diagnostics")
     inputs.add_argument("--movie-only", dest="input_pulses", action="store_const", const=None,
                         help="disable automatic input for movie-only or externally controlled runs")
     parser.add_argument("--interrupt-at", type=int,
@@ -150,8 +144,8 @@ def main():
         parser.error("--preparation-seconds must be positive")
     if not 0 <= args.observe_after_visual_failure_seconds <= 300:
         parser.error("--observe-after-visual-failure-seconds must be between 0 and 300")
-    if args.input_delay < 0:
-        parser.error("--input-delay must be nonnegative")
+    if not math.isfinite(args.input_delay) or args.input_delay < 0:
+        parser.error("--input-delay must be finite and nonnegative")
     if args.input_pulses is not None and args.input_pulses < 1:
         parser.error("--input-pulses requires a positive count")
     if args.memory_gib is not None and args.memory_gib < 1:
@@ -184,7 +178,9 @@ def main():
         parser.error("--report-to contains a duplicate scope and destination")
     nested_display = args.private_display or args.visible_gamescope
     display_tools = ("gamescope", "gamescopectl") if nested_display else ("hyprctl", "grim")
-    for tool in (*display_tools, "pgrep", "systemd-run", *( ["gdb"] if debugger else [])):
+    rendered_route = args.input_pulses == 3
+    for tool in (*display_tools, "pgrep", "systemd-run", *(["gdb"] if debugger else []),
+                 *(["tesseract"] if rendered_route else [])):
         if not shutil.which(tool):
             parser.error(f"required tool unavailable: {tool}")
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
@@ -193,7 +189,7 @@ def main():
     run_resources.register_evidence(out)
     prune(out.parent)
     print(f"Run artifacts: {out}", flush=True)
-    gate = VisualGate(out)
+    gate = VisualGate(out, menu_route=rendered_route)
     observation = Observation(args.observe_after_visual_failure_seconds)
     gate.checkpoint("runner-started", 0)
     try:
@@ -207,7 +203,6 @@ def main():
     if debugger:
         env["ZELDA_GUEST_ORDINARY_RX"] = "1"
     causal_trigger = run_capture.causal_environment(args, env, out)
-    causal_input_at = None
     env.pop("ZELDA_HOST_BDA_LEDGER", None)
     if args.host_bda_ledger:
         env["ZELDA_HOST_BDA_LEDGER"] = str(out / "host-bda-ledger.txt")
@@ -228,8 +223,10 @@ def main():
                     flags={k: v for k, v in env.items() if k.startswith("ZELDA_")})
     (out / "run.json").write_text(json.dumps(manifest, indent=2))
     live_input = out / "live-input.txt" if args.input_pulses else None
+    route = None
     if live_input is not None:
         button(live_input, False)
+        route = InputRoute(live_input, args.input_pulses, args.input_delay, args.mode)
         env["DKB_LIVE_INPUT"] = str(live_input)
     observed_input = Path(env["DKB_LIVE_INPUT"]) if env.get("DKB_LIVE_INPUT") else None
     if args.build:
@@ -292,6 +289,7 @@ def main():
                                      startup_wall_seconds=gate.startup_seconds),
                     interrupt_at=args.interrupt_at, debugger=debugger,
                     input_delay=args.input_delay, input_pulses=args.input_pulses,
+                    input_route="rendered-menus" if rendered_route else "timed" if route else None,
                     memory_gib=args.memory_gib, command=command,
                     live_input=env.get("DKB_LIVE_INPUT"),
                     flags={k: v for k, v in env.items() if k.startswith("ZELDA_")})
@@ -313,10 +311,7 @@ def main():
         launcher = identity(proc.pid)
         host = cleanup.enter_context(HostProcess(proc.pid, host_command, out))
         start = time.monotonic()
-        pid, held, input_a3_ns = None, False, None
-        presses = 0
-        next_press = 0.0
-        input_finished_at = None
+        pid = None
         window_capture = WindowCapture(out, backend if nested_display else None)
         previous_memory = None
         timed_out = False
@@ -326,25 +321,20 @@ def main():
         checkpoint_reported = False
         preparation_reported = False
         scene_reported = False
-        ready_at = None
         reported_events = len(gate.events)
         try:
             while proc.poll() is None:
                 elapsed = time.monotonic() - start
                 pid = host.find()
-                previous_ready = ready_at
                 gate.observe_log(elapsed)
                 if gpu_telemetry:
                     gpu_telemetry.observe(elapsed, gate.present_at)
                 if gpu_dpm:
                     gpu_dpm.observe()
                 ready_at = gate.ready_at
-                if args.mode == "load" and previous_ready is None and ready_at is not None:
-                    inputs.write(f"{elapsed:.3f}s: ready; automatic input starts after {args.input_delay:g}s of readiness\n")
-                    inputs.flush()
-                if args.input_pulses is not None:
-                    budget = (args.preparation_seconds if input_finished_at is None
-                              else input_finished_at + seconds)
+                if route is not None:
+                    budget = (args.preparation_seconds if route.finished_at is None
+                              else route.finished_at + seconds)
                 else:
                     budget = (args.preparation_seconds if gate.present_at is None
                               else gate.present_at + seconds)
@@ -354,16 +344,12 @@ def main():
                     timed_out = True
                     break
                 if (args.mode == "performance" or (gate.failure and observation.seconds)) and elapsed >= deadline:
+                    if rendered_route and not route.load_observed and route.finished_at is not None:
+                        gate.fail(elapsed, "no rendered Load transition within the post-input budget",
+                                  presses=route.press, last_rendered_sample=gate.last_sample)
                     budget_stopped = gate.present_at is not None and not gate.failure
                     timed_out = not budget_stopped and not gate.failure
                     break
-                input_start = ready_at if args.mode == "load" else gate.present_at
-                input_active = ((not gate.failure or observing_failure) and input_start is not None
-                                and elapsed >= input_start + args.input_delay
-                                and (held or elapsed >= next_press)
-                                and (args.mode == "load" or "video-nonblank-observed" in gate.seen))
-                input_active = input_active and (args.input_pulses is None or
-                                                 presses < args.input_pulses or held)
                 # The host's runtime deadline can itself be stuck behind the
                 # replay lock. Stop the inferior, not the debugger/process group,
                 # so the existing GDB post-run commands capture the real stall.
@@ -376,36 +362,15 @@ def main():
                             dict(elapsed=elapsed, pid=pid, reason=gate.failure["reason"] if gate.failure else "requested stack capture" if args.interrupt_at is not None else
                                  "preparation ceiling reached" if ready_at is None else "gameplay runtime budget reached"), indent=2))
                         print(f"{elapsed:.0f}s: interrupted game for actual all-thread GDB stall capture", flush=True)
-                if live_input is not None and input_active:
-                    if causal_input_at is None:
-                        causal_input_at = elapsed
-                    gate.checkpoint("menu-gameplay-input-started", elapsed,
-                                    meaning="A input only; menu and gameplay not verified")
-                    held = not held
-                    button(live_input, held)
-                    edge = time.monotonic_ns()
-                    if held:
-                        presses += 1
-                    elif args.mode == "performance":
-                        next_press = elapsed + 5.0
-                    inputs.write(json.dumps(dict(monotonic_ns=edge, host_pid=pid,
-                                                 press=presses, buttons="A" if held else "")) + "\n")
-                    inputs.flush()
-                    if not held and presses == 3:
-                        input_a3_ns = edge
-                    if not held and args.input_pulses is not None and presses >= args.input_pulses:
-                        input_finished_at = elapsed
-                        gate.checkpoint("automatic-input-complete", elapsed, monotonic_ns=edge, presses=presses,
-                                        meaning="input released; scene awaits inspection, not verified gameplay")
-                elif live_input is not None and held:
-                    held = False
-                    button(live_input, False)
+                if route is not None and not interrupted:
+                    route.advance(gate, pid, elapsed, inputs)
                 gate.observe_input(observed_input, elapsed)
-                if causal_trigger is not None and causal_input_at is not None and elapsed >= causal_input_at + args.frame_causal_on_input:
+                if (causal_trigger is not None and route is not None and route.started_at is not None
+                        and elapsed >= route.started_at + args.frame_causal_on_input):
                     causal_trigger.touch(exist_ok=False)
                     gate.checkpoint("frame-causal-triggered", elapsed, trigger=str(causal_trigger))
                     causal_trigger = None
-                memory = window_capture.observe(pid, elapsed, gate, stderr, memory_snapshot)
+                memory = window_capture.observe(pid, elapsed, gate, stderr, memory_snapshot, route)
                 if memory is not None:
                     resident = resident_vram_kib(memory)
                     if previous_memory is not None and resident is not None:
@@ -444,7 +409,9 @@ def main():
         finally:
             if gpu_telemetry:
                 gpu_telemetry.finish()
-            if live_input is not None:
+            if route is not None and route.held:
+                route.edge(False, pid, time.monotonic() - start, inputs, gate.present_frame, cleanup=True)
+            elif live_input is not None:
                 button(live_input, False)
             kill_escalated = stop_launch(proc, launcher, host, out, debugger)
             if kill_escalated:
@@ -452,12 +419,15 @@ def main():
                                 reason="owned host or launcher did not exit after SIGTERM",
                                 signal="SIGKILL", receipt="runner-stop.json")
         if slice_capture:
-            finish_slice_capture(out, slice_capture, launch_ns, time.monotonic_ns(), input_a3_ns)
+            finish_slice_capture(out, slice_capture, launch_ns, time.monotonic_ns(),
+                                 route.a3_release_ns if route else None)
         code = (run_gamescope.exit_code(out, proc.returncode)
                 if nested_display else proc.returncode)
         (out / "exit.txt").write_text(str(code) + "\n")
     result, exit_code = finish(out, gate, args.mode, code, timed_out,
-                               interrupted, budget_stopped, kill_escalated)
+                               interrupted, budget_stopped, kill_escalated,
+                               incomplete_route=(rendered_route and not route.load_observed
+                                                 and args.interrupt_at is None))
     try:
         update_roster(out, profile)
     except (OSError, ValueError, KeyError) as error:

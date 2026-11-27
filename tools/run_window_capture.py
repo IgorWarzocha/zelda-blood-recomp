@@ -17,14 +17,15 @@ class WindowCapture:
         self.latest = None
         self.manual = None
 
-    def observe(self, pid, elapsed, gate, stderr, memory_snapshot):
+    def observe(self, pid, elapsed, gate, stderr, memory_snapshot, input_route=None):
         if pid is None:
             return None
         # Startup readiness comes from logs. Wait for a guest present before
         # asking the compositor for pixels, then sample long transitions sparsely.
         requested = self.request.exists()
         # Leave headroom under VisualGate's ten-second missing-evidence limit.
-        interval = 8 if "video-nonblank-observed" in gate.seen else 4
+        route_sample = input_route is not None and input_route.wants_sample(gate, elapsed)
+        interval = 8 if "video-nonblank-observed" in gate.seen and not route_sample else 4
         if not requested and (gate.present_at is None or
                               self.last_at is not None and elapsed < self.last_at + interval):
             return None
@@ -60,9 +61,9 @@ class WindowCapture:
             if code == 0:
                 with Image.open(raw) as source:
                     image = source.convert("RGB")
-                    image.thumbnail((1280, 720), Image.Resampling.LANCZOS)
-                    image.save(path, "WEBP", quality=80, method=3)
-                gate.inspect(raw, elapsed, image_name=path.name)
+                gate.inspect(image, elapsed, path.name, observer=input_route)
+                image.thumbnail((1280, 720), Image.Resampling.LANCZOS)
+                image.save(path, "WEBP", quality=80, method=3)
                 self.retain(path, gate, requested)
             else:
                 path.unlink(missing_ok=True)

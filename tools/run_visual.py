@@ -2,31 +2,28 @@
 import json
 import re
 
-from PIL import Image, ImageChops
+from PIL import ImageChops
 
 
-def pixels(path):
-    with Image.open(path) as source:
-        width, height = source.size
-        # Exclude window edges, letterboxing and the top-right diagnostic HUD.
-        image = source.convert("RGB").crop((width // 10, height // 4,
-                                            width * 9 // 10, height * 9 // 10))
-        channels = image.split()
-        maximum = ImageChops.lighter(ImageChops.lighter(*channels[:2]), channels[2])
-        minimum = ImageChops.darker(ImageChops.darker(*channels[:2]), channels[2])
-        high, low = maximum.histogram(), minimum.histogram()
-        count = image.width * image.height
-        black = sum(high[:4]) / count
-        white = sum(low[240:]) / count
+def pixels(source):
+    width, height = source.size
+    # Exclude window edges, letterboxing and the top-right diagnostic HUD.
+    image = source.crop((width // 10, height // 4, width * 9 // 10, height * 9 // 10))
+    channels = image.split()
+    maximum = ImageChops.lighter(ImageChops.lighter(*channels[:2]), channels[2])
+    minimum = ImageChops.darker(ImageChops.darker(*channels[:2]), channels[2])
+    high, low = maximum.histogram(), minimum.histogram()
+    count = image.width * image.height
+    black = sum(high[:4]) / count
+    white = sum(low[240:]) / count
+    loading_indicator = False
+    if black >= 0.9995:
         # Zelda's loading triangle is outside the scene crop, below the HUD.
-        corner = source.convert("RGB").crop((width * 9 // 10, height * 9 // 10,
-                                              width, height))
+        corner = source.crop((width * 9 // 10, height * 9 // 10, width, height))
         red, green, blue = corner.split()
         bright = ImageChops.lighter(ImageChops.lighter(red, green), blue)
         marker = bright.point(lambda value: 255 if value >= 32 else 0)
-        box = marker.getbbox()
-        loading_indicator = False
-        if black >= 0.9995 and box is not None:
+        if (box := marker.getbbox()) is not None:
             left, top, right, bottom = box
             marker_width, marker_height = right - left, bottom - top
             fill = marker.histogram()[255] / (marker_width * marker_height)
@@ -35,15 +32,15 @@ def pixels(path):
                                  8 <= marker_width < corner.width // 2 and
                                  8 <= marker_height < corner.height // 2 and
                                  0.2 <= fill <= 0.7)
-        return dict(classification="black" if black >= 0.9995 else
-                    "white" if white >= 0.995 else "nonblank",
-                    black_fraction=black, white_fraction=white,
-                    maximum_rgb=maximum.getextrema()[1], pixels=count,
-                    loading_indicator=loading_indicator)
+    return dict(classification="black" if black >= 0.9995 else
+                "white" if white >= 0.995 else "nonblank",
+                black_fraction=black, white_fraction=white,
+                maximum_rgb=maximum.getextrema()[1], pixels=count,
+                loading_indicator=loading_indicator)
 
 
 class VisualGate:
-    def __init__(self, out, grace=10.0, blank_seconds=5.0):
+    def __init__(self, out, grace=10.0, blank_seconds=5.0, menu_route=False):
         self.out = out
         self.grace = grace
         self.blank_seconds = blank_seconds
@@ -62,6 +59,11 @@ class VisualGate:
         self.seen = set()
         self.offset = 0
         self.tail = ""
+        self.menu_route = menu_route
+        self.active_movies = set()
+        self.present_frame = 0
+        self.present_private_ns = 0
+        self.present_origin_ns = None
 
     def checkpoint(self, stage, elapsed, **evidence):
         if stage in self.seen:
@@ -107,6 +109,22 @@ class VisualGate:
                     self.visible_source_at = elapsed
         for match in re.finditer(r"video: picture progress [^\n]*elapsed_ns=(\d+)", text):
             self.media_seconds = int(match[1]) / 1e9
+        if self.menu_route:
+            bridge = re.search(r"present\.clock_bridge: private_ns=(\d+) monotonic_before_ns=(\d+)", text)
+            if bridge:
+                self.present_origin_ns = int(bridge[2]) - int(bridge[1])
+            for match in re.finditer(r"present\.counter: frames=(\d+) last_present_ns=(\d+)", text):
+                self.present_frame, self.present_private_ns = map(int, match.groups())
+            for match in re.finditer(r"video: movie lifecycle source=(\d+) state=(\w+)", text):
+                source = int(match[1])
+                if match[2] in ("Active", "Draining"):
+                    self.active_movies.add(source)
+                else:
+                    self.active_movies.discard(source)
+
+    def present_after(self, monotonic_ns):
+        return (self.present_origin_ns is not None
+                and self.present_origin_ns + self.present_private_ns > monotonic_ns)
 
     def observe_input(self, path, elapsed):
         if path is None or self.interactive_at is not None:
@@ -130,18 +148,16 @@ class VisualGate:
     def failure_details(self):
         return {k: v for k, v in self.failure.items() if k != "elapsed"}
 
-    def inspect(self, path, elapsed, image_name=None):
+    def inspect(self, image, elapsed, image_name, observer=None):
         if self.present_at is None:
             return
-        try:
-            evidence = pixels(path)
-        except (OSError, ValueError) as error:
-            return self.fail(elapsed, "game image capture unreadable", error=str(error))
+        evidence = pixels(image)
         self.last_sample = elapsed
-        image_name = image_name or path.name
         evidence.update(elapsed=elapsed, image=image_name)
         with (self.out / "visual-samples.jsonl").open("a") as stream:
             stream.write(json.dumps(evidence) + "\n")
+        if observer is not None:
+            observer.observe(self, image, evidence, elapsed)
         kind = evidence["classification"]
         if kind == "nonblank":
             if (self.blank_kind == "black" and self.blank_since is not None

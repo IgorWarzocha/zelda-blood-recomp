@@ -112,7 +112,7 @@ def environment(inherited, delay=0, *,
 
 
 def finish(out, gate, mode, returncode, timed_out, interrupted, budget_stopped=False,
-           kill_escalated=False):
+           kill_escalated=False, incomplete_route=False):
     debugger = out / "gdb.txt"
     # GDB stacks can be large; signal/exit markers are all the runner interprets.
     fault, exited = None, False
@@ -135,6 +135,8 @@ def finish(out, gate, mode, returncode, timed_out, interrupted, budget_stopped=F
               "incomplete-debugger" if incomplete else
               "budget-complete" if budget_stopped and returncode == -15 else
               "process-error" if returncode not in (0, 124) else "ended")
+    if incomplete_route and status in ("ended", "budget-complete"):
+        status = "input-route-incomplete"
     result = dict(status=status, runner_exit=returncode, signal=fault,
                   outcome=gate.failure["reason"] if gate.failure else status,
                   intentional_interrupt=intentional, runner_escalated_stop=kill_escalated, gameplay_verified=False,
@@ -163,6 +165,7 @@ def verification(out):
                     process=result.get("status", "unknown"),
                     first_present=stages.get("first-guest-present"),
                     nonblank_window=stages.get("video-nonblank-observed"),
+                    load_transition=stages.get("load-transition-observed"),
                     post_input_visual=stages.get("post-input-visual-return"),
                     gameplay="unverified", forest="unverified",
                     dpm_restore=dpm.get("restored", "pending/unknown") if dpm else "not-run",
@@ -174,6 +177,7 @@ def verification(out):
              f"Guest present: {'observed' if evidence['first_present'] else 'not observed'}; "
              f"nonblank window: {'observed' if evidence['nonblank_window'] else 'not observed'}",
              f"Post-input visual return: {evidence['post_input_visual']['image'] if evidence['post_input_visual'] else 'not observed'}",
+             f"Rendered Load transition: {'observed' if evidence['load_transition'] else 'not observed'}",
              "Gameplay / forest / 60 FPS acceptance: UNVERIFIED",
              f"DPM restoration: {evidence['dpm_restore']}"]
     (out / "verification.txt").write_text("\n".join(lines) + "\n")
