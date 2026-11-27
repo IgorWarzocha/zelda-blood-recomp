@@ -2,9 +2,9 @@
 use super::*;
 
 impl Cut<'_> {
-    pub fn finish(mut self) -> Pending {
+    pub fn finish(mut self) -> (Pending, replicas::Replicas) {
         self.state.pending.raw_writes.seal();
-        self.state.pending
+        (self.state.pending, self.state.replicas)
     }
 
     pub(super) fn apply_cpu_seeds(&mut self, seeds: &[SeedRange]) {
@@ -32,7 +32,7 @@ impl Cut<'_> {
                 .is_none();
         self.state.raw_work_wall_ns[0] += phase.lap();
         self.state.pending.words.invalidate(range.clone());
-        self.state.pending.replicas.invalidate(&range, None);
+        self.state.replicas.invalidate(&range, None);
         self.state.raw_work_wall_ns[1] += phase.lap();
         if retained {
             // Equal ownership does not establish equal content. Keep the write
@@ -81,7 +81,7 @@ impl Cut<'_> {
             }
         }
         for group in images.clone() {
-            if self.state.pending.replicas.group_ready(group) {
+            if self.state.replicas.group_ready(group) {
                 self.state.saved_probes += group.range_visits();
                 self.state.read_group_hits += 1;
                 self.state.read_group_rows += group.len();
@@ -89,7 +89,7 @@ impl Cut<'_> {
             }
             for access in group.all().filter(|a| a.read || predicate && a.write) {
                 let image = &access.image;
-                if self.state.pending.replicas.has(image) {
+                if self.state.replicas.has(image) {
                     self.state.saved_probes += image.geometry.ranges.len();
                     continue;
                 }
@@ -143,7 +143,7 @@ impl Cut<'_> {
             self.state.pending.words.invalidate(span.clone());
         }
         for (image, spans, to_raw) in work.groups() {
-            self.state.pending.replicas.represented_elsewhere(spans);
+            self.state.replicas.represented_elsewhere(spans);
             self.state.mirror_ranges += spans.len();
             if !to_raw {
                 // Reading current raw bytes into an image does not replace
@@ -157,14 +157,14 @@ impl Cut<'_> {
             self.state.pending.current.set_disjoint(spans, mirror);
         }
         for group in images.clone() {
-            if self.state.pending.replicas.group_ready(group) {
+            if self.state.replicas.group_ready(group) {
                 continue;
             }
             for access in group.all().filter(|a| a.read || a.write) {
-                self.state.pending.replicas.admit(&access.image);
+                self.state.replicas.admit(&access.image);
             }
             if group.read_only() {
-                if self.state.pending.replicas.admit_group(group) {
+                if self.state.replicas.admit_group(group) {
                     self.state.read_groups_built += 1;
                 } else {
                     self.state.read_group_declines += 1;
@@ -176,7 +176,7 @@ impl Cut<'_> {
             self.write_raw_plane(range, OwnerPlane::Raw);
         }
         for access in images.flat_map(rows::Group::writes) {
-            let retained = self.state.pending.replicas.owns(&access.image);
+            let retained = self.state.replicas.owns(&access.image);
             let bounds = replicas::bounds(&access.image);
             self.state.pending.words.invalidate(bounds.clone());
             if retained {
@@ -192,7 +192,7 @@ impl Cut<'_> {
                     .image_writes
                     .record(&access.image.geometry);
             } else {
-                self.state.pending.replicas.invalidate_image(&access.image);
+                self.state.replicas.invalidate_image(&access.image);
                 self.state.producer_misses += 1;
                 self.state.producer_ranges_written += access.image.geometry.ranges.len();
                 let ranges = &access.image.geometry.ranges;
@@ -200,7 +200,7 @@ impl Cut<'_> {
                     .pending
                     .current
                     .set_disjoint(ranges, OwnerPlane::Image(Arc::new(access.image.clone())));
-                self.state.pending.replicas.produced(&access.image);
+                self.state.replicas.produced(&access.image);
             }
         }
         Ok(work)
@@ -231,7 +231,7 @@ impl Cut<'_> {
                 dst.geometry.region.as_ref().ok()?,
             ),
         )?;
-        if !self.state.pending.replicas.owns(src) {
+        if !self.state.replicas.owns(src) {
             let mut owned = 0;
             accepted.visible_ranges(pending, ranges, |part, owner| {
                 if owner == source {

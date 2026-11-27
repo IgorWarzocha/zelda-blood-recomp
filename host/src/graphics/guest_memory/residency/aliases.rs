@@ -62,7 +62,6 @@ pub(in crate::graphics::guest_memory) struct Aliases {
 #[derive(Default)]
 pub(super) struct Pending {
     current: Planes,
-    replicas: replicas::Replicas,
     image_writes: writes::Journal,
     raw_writes: writes::RawJournal,
     words: Words,
@@ -78,6 +77,7 @@ pub(super) struct Access {
 pub(in crate::graphics::guest_memory) struct AliasBatch {
     programs: nvn::LinkedBatch,
     pending: Pending,
+    replicas: replicas::Replicas,
     bridges: usize,
     bytes: u64,
     direct: usize,
@@ -148,10 +148,7 @@ impl Aliases {
         Cut::new(
             self,
             CutState {
-                pending: Pending {
-                    replicas,
-                    ..Default::default()
-                },
+                replicas,
                 ..Default::default()
             },
         )
@@ -171,6 +168,7 @@ impl Aliases {
             );
         }
         self.accept(batch.pending, Some(receipt));
+        self.replicas = batch.replicas;
         let mut released = 0;
         let mut visible = self.host_visible.lock();
         for range in receipt.released_timestamps() {
@@ -259,7 +257,6 @@ impl Aliases {
     fn accept(&mut self, pending: Pending, receipt: Option<&nvn::Submission>) {
         self.current.commit(pending.current);
         self.words.commit(pending.words, receipt);
-        self.replicas = pending.replicas;
     }
 
     pub fn retire(&mut self, range: Range<u64>) {

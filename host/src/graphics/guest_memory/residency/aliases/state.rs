@@ -4,6 +4,9 @@ use super::*;
 #[derive(Default)]
 pub(super) struct CutState {
     pub(super) pending: Pending,
+    // Planner-local knowledge of which image representations can be reused
+    // by the next operation. Not an accepted range/word or CPU-owner delta.
+    pub(super) replicas: replicas::Replicas,
     pub(super) saved_probes: usize,
     pub(super) read_group_hits: usize,
     pub(super) read_group_rows: usize,
@@ -51,7 +54,7 @@ impl CutState {
                 self.read_group_rows,
                 self.read_groups_built,
                 self.read_group_declines,
-                self.pending.replicas.group_link_bytes(),
+                self.replicas.group_link_bytes(),
                 self.producer_hits,
                 self.producer_misses,
                 self.producer_ranges_saved,

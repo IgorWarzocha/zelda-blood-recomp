@@ -107,7 +107,8 @@ impl Resources {
         )?
         .append(0, &mut bridges)?;
         if bridges.is_empty() {
-            self.aliases.replicas = cut.finish().replicas;
+            let (_, replicas) = cut.finish();
+            self.aliases.replicas = replicas;
             return read(device, &[]);
         }
         let work = device
@@ -130,10 +131,11 @@ impl Resources {
                 Ok(())
             })
             .map_err(fault)?;
-        let pending = cut.finish();
+        let (pending, replicas) = cut.finish();
         self.aliases.revoke_writers(&pending);
         let accepted = read(device, &[work])?;
         self.aliases.accept(pending, None);
+        self.aliases.replicas = replicas;
         Ok(accepted)
     }
 }

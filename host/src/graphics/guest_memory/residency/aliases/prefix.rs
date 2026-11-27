@@ -88,7 +88,7 @@ impl AliasPrefix {
 
     fn begin(&mut self, accepted: &mut Aliases) {
         if !self.initialized {
-            self.state.pending.replicas = std::mem::take(&mut accepted.replicas);
+            self.state.replicas = std::mem::take(&mut accepted.replicas);
             self.initialized = true;
         }
     }
@@ -125,7 +125,7 @@ impl AliasPrefix {
         points: &[AliasPoint],
     ) -> bool {
         let replicas = if self.initialized {
-            &self.state.pending.replicas
+            &self.state.replicas
         } else {
             &accepted.replicas
         };
@@ -391,9 +391,11 @@ impl AliasPrefix {
     ) -> Result<AliasBatch, BootFault> {
         self.state.report(self.encoding.logical);
         let programs = self.encoding.finish(device, self.audit)?;
+        let (pending, replicas) = Cut::new(accepted, self.state).finish();
         Ok(AliasBatch {
             programs,
-            pending: Cut::new(accepted, self.state).finish(),
+            pending,
+            replicas,
             bridges: self.encoding.count,
             bytes: self.encoding.bytes,
             direct: self.encoding.direct,
