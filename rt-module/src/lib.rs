@@ -28,7 +28,6 @@ mod error;
 mod hash;
 mod identity;
 mod layout;
-mod lz4;
 mod nso;
 mod patch;
 mod read;

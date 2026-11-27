@@ -6,3 +6,6 @@ rust-version.workspace = true
 publish = false
 license = "GPL-3.0-or-later"
 description = "Loads ExeFS NSO modules at layout bases, relocates the data segment, and returns each sealed image."
+
+[dependencies]
+lz4_flex = { version = "0.14.2", default-features = false, features = ["safe-decode", "safe-encode"] }

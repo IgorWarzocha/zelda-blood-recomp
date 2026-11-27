@@ -2,7 +2,6 @@
 
 use crate::bytes::read_u32;
 use crate::error::LoadError;
-use crate::lz4;
 use crate::record::{ModuleName, PAGE};
 
 pub(crate) struct NsoImage {
@@ -151,7 +150,12 @@ fn place(
             segment: index,
         })?;
     if seg.compressed {
-        if !lz4::decompress(src, into) {
+        let decoded = if src.is_empty() {
+            Ok(0)
+        } else {
+            lz4_flex::block::decompress_into(src, into)
+        };
+        if decoded.ok() != Some(into.len()) {
             return Err(LoadError::Lz4 {
                 name,
                 segment: index,
