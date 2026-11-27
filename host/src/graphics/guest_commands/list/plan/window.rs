@@ -164,6 +164,32 @@ impl Window {
         }
     }
 
+    pub(super) fn publish_demand(
+        &mut self,
+        runtime: &mut Realization<'_>,
+        output: &mut Output<'_>,
+    ) -> Result<(), BootFault> {
+        let ops = self
+            .pending
+            .as_ref()
+            .map_or(0, nvn::Recording::native_commands);
+        if ops == 0 || !output.wants_prefix() {
+            return Ok(());
+        }
+        self.native.flush_ready(runtime.device, &mut self.pending)?;
+        self.publish(output)?;
+        platform::frame_trace::event(
+            "nvn_realization_demand",
+            format_args!(
+                "queue_identity={} reservation={} prefix_ops={ops} pending_entries={}",
+                runtime.queue,
+                runtime.reservation,
+                self.entries.len(),
+            ),
+        );
+        Ok(())
+    }
+
     pub(super) async fn advance(
         &mut self,
         runtime: &mut Realization<'_>,

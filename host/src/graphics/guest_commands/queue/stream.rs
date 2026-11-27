@@ -24,6 +24,10 @@ struct Stream {
 }
 
 impl Publisher for Stream {
+    fn wants_prefix(&self) -> bool {
+        self.reservation.wants_prefix()
+    }
+
     fn publish(&mut self, native: Arc<Native>) -> Result<(), BootFault> {
         // The accepted job owns a metadata read lease. An empty closing set at
         // admission stays empty until this producer finishes; no full device

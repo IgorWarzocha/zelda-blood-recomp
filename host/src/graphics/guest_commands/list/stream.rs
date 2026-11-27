@@ -3,6 +3,7 @@
 use super::*;
 
 pub(in crate::graphics::guest_commands) trait Publisher {
+    fn wants_prefix(&self) -> bool;
     fn publish(&mut self, native: Arc<Native>) -> Result<(), BootFault>;
 }
 
@@ -26,6 +27,10 @@ pub(super) struct Output<'a> {
 impl<'a> Output<'a> {
     pub(super) fn new(publisher: &'a mut dyn Publisher) -> Self {
         Self { publisher }
+    }
+
+    pub(super) fn wants_prefix(&self) -> bool {
+        self.publisher.wants_prefix()
     }
 
     pub(super) fn move_prefix(&mut self, native: &mut Native) -> Result<(), BootFault> {

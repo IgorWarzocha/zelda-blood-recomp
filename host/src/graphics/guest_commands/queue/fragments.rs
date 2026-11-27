@@ -3,7 +3,10 @@
 use super::super::{list::Native, schedule::Prefix, sync::SyncPlan};
 use super::*;
 use crate::graphics::guest_memory::PoolUse;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{
+    Mutex, MutexGuard,
+    atomic::{AtomicBool, Ordering},
+};
 
 pub(in crate::graphics::guest_commands) enum Published {
     Prefix(Prefix),
@@ -16,7 +19,6 @@ pub(in crate::graphics::guest_commands) enum Published {
 #[derive(Default)]
 struct Inbox {
     prefixes: VecDeque<Prefix>,
-    waiting: bool,
     closed: bool,
     cancelled: bool,
     failure: Option<BootFault>,
@@ -25,6 +27,8 @@ struct Inbox {
 pub(in crate::graphics::guest_commands) struct Reservation {
     pub end: Issue,
     inbox: Mutex<Inbox>,
+    // Written only under `inbox`; the producer also reads it at checkpoints.
+    waiting: AtomicBool,
     wake: Arc<crate::native_threads::Wake>,
 }
 
@@ -33,6 +37,7 @@ impl Reservation {
         Arc::new(Self {
             end: Issue::pending(),
             inbox: Mutex::default(),
+            waiting: AtomicBool::new(false),
             wake,
         })
     }
@@ -41,6 +46,13 @@ impl Reservation {
         self.inbox
             .lock()
             .map_err(|_| fault("NVN prepared fragment inbox poisoned"))
+    }
+
+    pub(super) fn wants_prefix(&self) -> bool {
+        // A hint for when to seal. Actual wait registration and publication
+        // still serialize under the inbox lock; a missed hint delays only
+        // this optional cut.
+        self.waiting.load(Ordering::Relaxed)
     }
 
     pub(super) fn publish(
@@ -61,9 +73,13 @@ impl Reservation {
             // prefix has an infallible insertion into its owned FIFO.
             let prefix = Prefix::new(native, syncs, self.end.trace_key(), ordinal)?;
             inbox.prefixes.push_back(prefix);
+            let wake = self.wants_prefix();
+            if wake {
+                self.waiting.store(false, Ordering::Relaxed);
+            }
             (
                 inbox.prefixes.len(),
-                std::mem::take(&mut inbox.waiting),
+                wake,
                 trace.then(platform::frame_trace::now_ns),
             )
         };
@@ -87,7 +103,7 @@ impl Reservation {
         } else if inbox.closed {
             Published::Closed
         } else {
-            inbox.waiting = true;
+            self.waiting.store(true, Ordering::Relaxed);
             Published::Waiting
         })
     }

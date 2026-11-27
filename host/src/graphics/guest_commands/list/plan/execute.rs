@@ -27,7 +27,13 @@ impl ExecutionPlan {
         let result = async {
             let mut previewed = 0;
             for (at, step) in self.steps.iter().enumerate() {
-                if runtime.preempt() || (at != 0 && at % 128 == 0) {
+                if runtime.preempt() {
+                    yield_owner().await;
+                } else if at != 0 && at % 128 == 0 {
+                    // Lend completed work before yielding the actor to
+                    // another queue. Do not split a recording per draw or
+                    // at every already-running stage head.
+                    window.publish_demand(runtime, output)?;
                     yield_owner().await;
                 }
                 if at == previewed {
