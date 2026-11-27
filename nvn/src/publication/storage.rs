@@ -123,7 +123,7 @@ impl Retired {
 pub(crate) struct Store {
     retired: Mutex<Retired>,
     counts: Arc<Counts>,
-    dormant: super::retirement::Retirement,
+    dormant: Arc<super::retirement::Retirement>,
 }
 
 impl Store {
@@ -134,7 +134,7 @@ impl Store {
     pub(super) fn nominate(
         &self,
         owner: &Arc<dyn super::DormantInputs>,
-        receipt: &Arc<std::sync::atomic::AtomicBool>,
+        receipt: &Arc<super::DormantReceipt>,
         origin: super::retirement::Origin,
     ) -> bool {
         self.dormant.nominate(owner, receipt, origin)

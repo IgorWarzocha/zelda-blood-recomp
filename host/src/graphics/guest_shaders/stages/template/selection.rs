@@ -20,7 +20,7 @@ struct Site {
 
 #[derive(Default)]
 struct Retirement {
-    owner: Weak<AtomicBool>,
+    owner: Weak<nvn::DormantReceipt>,
     generation: u64,
     registration: Registration,
 }
@@ -63,7 +63,7 @@ impl StageSite {
 
     /// Only an actual retired control-slot nomination supplies this receipt.
     /// Consuming or evicting that nomination revokes it without a site walk.
-    pub(in crate::graphics) fn nominate(&self, generation: u64, owner: Weak<AtomicBool>) {
+    pub(in crate::graphics) fn nominate(&self, generation: u64, owner: Weak<nvn::DormantReceipt>) {
         {
             let mut retirement = self.0.retirement.lock().unwrap();
             if generation < retirement.generation
@@ -88,17 +88,17 @@ impl StageSite {
     fn register(
         &self,
         retired_generation: Option<u64>,
-        nominate: impl FnOnce(&Arc<dyn nvn::DormantInputs>, &Arc<AtomicBool>, bool) -> Option<bool>,
+        nominate: impl FnOnce(
+            &Arc<dyn nvn::DormantInputs>,
+            &Arc<nvn::DormantReceipt>,
+            bool,
+        ) -> Option<bool>,
     ) {
         let mut retirement = self.0.retirement.lock().unwrap();
         if retired_generation.is_some_and(|generation| generation != retirement.generation) {
             return;
         }
-        let Some(receipt) = retirement
-            .owner
-            .upgrade()
-            .filter(|owner| owner.load(Acquire))
-        else {
+        let Some(receipt) = retirement.owner.upgrade().filter(|owner| owner.live()) else {
             self.0.registration_pending.store(false, Release);
             return;
         };
@@ -181,20 +181,20 @@ impl StageSite {
 }
 
 impl nvn::DormantInputs for Site {
-    fn reclaim(&self, receipt: &Arc<AtomicBool>) -> Option<bool> {
+    fn reclaim(&self, receipt: &Arc<nvn::DormantReceipt>) -> Option<bool> {
         let mut retirement = self.retirement.try_lock().ok()?;
         if retirement.owner.as_ptr() != Arc::as_ptr(receipt) {
             // An older queue position cannot reclaim a newer nomination.
             return Some(false);
         }
-        if !receipt.load(Acquire) {
+        if !receipt.live() {
             retirement.registration = Registration::Pending;
             self.registration_pending.store(false, Release);
             return Some(false);
         }
         let mut publication = self.publication.try_lock().ok()?;
         let mut inputs = self.inputs.try_lock().ok()?;
-        if !receipt.load(Acquire) {
+        if !receipt.live() {
             retirement.registration = Registration::Pending;
             self.registration_pending.store(false, Release);
             return Some(false);

@@ -24,7 +24,7 @@ impl Template {
     pub(in crate::graphics::guest_commands) fn nominate_inputs(
         &self,
         generation: u64,
-        receipt: std::sync::Weak<std::sync::atomic::AtomicBool>,
+        receipt: std::sync::Weak<nvn::DormantReceipt>,
     ) {
         let mut sites = Vec::new();
         self.procedure.lock().unwrap().extend_sites(&mut sites);

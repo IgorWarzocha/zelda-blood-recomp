@@ -77,7 +77,7 @@ impl DrawTemplate {
     pub(in crate::graphics::guest_commands) fn nominate_inputs(
         &self,
         generation: u64,
-        receipt: std::sync::Weak<std::sync::atomic::AtomicBool>,
+        receipt: std::sync::Weak<nvn::DormantReceipt>,
     ) {
         let mut sites = Vec::new();
         for stage in &self.state.lock().unwrap().stages {

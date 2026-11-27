@@ -4,14 +4,14 @@ use crate::{
     Error, PhysicalInputs, PhysicalReadRole, PhysicalSlice, PhysicalUse, Preparation,
     allocation::Span,
 };
-use std::sync::{Arc, atomic::AtomicBool};
+use std::sync::Arc;
 mod bank;
 mod retirement;
 mod sparse;
 mod storage;
 mod words;
-pub use retirement::DormantInputs;
 use retirement::Origin;
+pub use retirement::{DormantInputs, DormantReceipt};
 pub use sparse::SparseData;
 use storage::Slot;
 pub(crate) use storage::{PhysicalCharge, Store};
@@ -59,7 +59,7 @@ impl Preparation {
     pub fn nominate_dormant_inputs(
         &self,
         owner: &Arc<dyn DormantInputs>,
-        receipt: &Arc<AtomicBool>,
+        receipt: &Arc<DormantReceipt>,
         prior_refusal: bool,
     ) -> bool {
         let origin = if prior_refusal {
@@ -102,7 +102,7 @@ impl DataPublication {
     pub fn nominate_dormant_inputs(
         &self,
         owner: &Arc<dyn DormantInputs>,
-        receipt: &Arc<AtomicBool>,
+        receipt: &Arc<DormantReceipt>,
     ) -> Option<bool> {
         self.store
             .upgrade()

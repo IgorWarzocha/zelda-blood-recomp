@@ -3,10 +3,7 @@
 //! nomination retains only cells and their qualified optional physical products;
 //! it owns no old List, Context, descriptor book or control-memory authority.
 use super::*;
-use std::sync::atomic::{
-    AtomicBool, AtomicU64, AtomicUsize,
-    Ordering::{Relaxed, Release},
-};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 #[derive(Default)]
 struct Budget {
@@ -51,12 +48,12 @@ pub(in crate::graphics::guest_commands) struct Nomination {
     generation: u64,
     product: Arc<Product>,
     budget: Arc<Budget>,
-    physical: Arc<AtomicBool>,
+    physical: Arc<nvn::DormantReceipt>,
     charged: bool,
 }
 impl Nomination {
     fn revoke(&mut self) {
-        self.physical.store(false, Release);
+        self.physical.revoke();
         if !std::mem::take(&mut self.charged) {
             return;
         }
@@ -71,6 +68,7 @@ impl Nomination {
 impl Drop for Nomination {
     fn drop(&mut self) {
         self.revoke();
+        self.physical.release();
     }
 }
 
@@ -78,10 +76,12 @@ impl Drop for Nomination {
 #[derive(Default)]
 pub(in crate::graphics::guest_commands) struct Retirement {
     retired: Vec<Nomination>,
-    arm: Option<(Arc<Product>, u64, std::sync::Weak<AtomicBool>)>,
+    arm: Option<(Arc<Product>, u64, std::sync::Weak<nvn::DormantReceipt>)>,
 }
 impl Drop for Retirement {
     fn drop(&mut self) {
+        // Return revoked index credits before arming the replacement.
+        drop(std::mem::take(&mut self.retired));
         if let Some((product, generation, receipt)) = self.arm.take() {
             product.nominate_inputs(generation, receipt);
         }
@@ -137,7 +137,7 @@ impl Registry {
             work.retired.push(old);
             self.budget.evictions.fetch_add(1, Relaxed);
         }
-        let physical = Arc::new(AtomicBool::new(true));
+        let physical = Arc::new(nvn::DormantReceipt::default());
         work.arm = Some((product.clone(), generation, Arc::downgrade(&physical)));
         self.budget.nominated.fetch_add(1, Relaxed);
         self.order.insert(generation, control);

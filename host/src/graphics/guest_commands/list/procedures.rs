@@ -163,11 +163,7 @@ impl Product {
         (lent, retired)
     }
 
-    fn nominate_inputs(
-        &self,
-        generation: u64,
-        receipt: std::sync::Weak<std::sync::atomic::AtomicBool>,
-    ) {
+    fn nominate_inputs(&self, generation: u64, receipt: std::sync::Weak<nvn::DormantReceipt>) {
         for cell in &self.cells {
             match cell {
                 Cell::Draw(_, owner) => owner.nominate_inputs(generation, receipt.clone()),

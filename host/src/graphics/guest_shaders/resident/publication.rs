@@ -42,7 +42,7 @@ impl Publication {
     pub(in crate::graphics::guest_shaders) fn nominate_dormant_inputs(
         &self,
         owner: &Arc<dyn nvn::DormantInputs>,
-        receipt: &Arc<std::sync::atomic::AtomicBool>,
+        receipt: &Arc<nvn::DormantReceipt>,
     ) -> Option<bool> {
         self.root.nominate_dormant_inputs(owner, receipt)
     }
