@@ -1,6 +1,5 @@
 //! Host-only refreshes reuse immutable pixels, not guest present receipts.
 use super::*;
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 const REFRESH: Duration = Duration::from_millis(100);
@@ -19,7 +18,11 @@ struct Availability {
     refresh: [u64; 5],
 }
 
-pub(super) fn run(mut renderer: GameRenderer, receiver: mpsc::Receiver<Request>) {
+pub(super) fn run(
+    mut renderer: GameRenderer,
+    receiver: mpsc::Receiver<Request>,
+    stopping: &AtomicBool,
+) {
     let mut pending: Option<Frame> = None;
     let mut current: Option<Display> = None;
     let started = Instant::now();
@@ -80,7 +83,15 @@ pub(super) fn run(mut renderer: GameRenderer, receiver: mpsc::Receiver<Request>)
                     display.crop,
                     display.extent,
                     display.overlay.as_ref(),
-                    false,
+                    WsiSource::Guest(stopping),
+                );
+                platform::frame_trace::event(
+                    "wsi_guest_disposition",
+                    format_args!(
+                        "producer={:?} outcome={:?}",
+                        frame.submitted,
+                        outcome.map(|o| o.map(|_| ())),
+                    ),
                 );
                 // Failed replacements keep the host deadline armed. A new
                 // completed source replaces pixels, not its retry obligation.
@@ -118,7 +129,7 @@ pub(super) fn run(mut renderer: GameRenderer, receiver: mpsc::Receiver<Request>)
                             display.crop,
                             display.extent,
                             display.overlay.as_ref(),
-                            true,
+                            WsiSource::HostRefresh,
                         )?;
                         availability.observe(&outcome, true);
                         if let PresentOutcome::Displayed(_) = outcome {

@@ -8,11 +8,13 @@
 
 use super::*;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 /// Long enough for a driver to signal an image it has already released.
-/// The guest thread waits on this call, so a hidden window must not sit here
-/// for a frame. Later presents only poll the held image.
+/// Later attempts only poll the held image.
 const FRESH_WAIT_NS: u64 = 1_000_000;
+const GUEST_RETRY_BUDGET: Duration = Duration::from_millis(16);
+const GUEST_RETRY_STEP: Duration = Duration::from_millis(1);
 
 pub(super) struct ReadyImage {
     pub index: u32,
@@ -28,6 +30,53 @@ pub(super) enum Acquired {
 
 impl GameRenderer {
     pub(super) fn acquire_swapchain_image(
+        &mut self,
+        id: u64,
+        window_extent: vk::Extent2D,
+        source_srgb: bool,
+        overlay: bool,
+        source: WsiSource<'_>,
+    ) -> Result<Acquired, Error> {
+        let started = Instant::now();
+        let deadline = started + GUEST_RETRY_BUDGET;
+        let mut acquired = self.try_acquire_swapchain_image(
+            id,
+            window_extent,
+            source_srgb,
+            overlay,
+            matches!(source, WsiSource::HostRefresh),
+        )?;
+        let WsiSource::Guest(stopping) = source else {
+            return Ok(acquired);
+        };
+        // No WSI image commands have been issued for this frame. Retry only
+        // acquisition, keeping the same source, producer and reply ahead of
+        // later frames and host redraws. A held image keeps its original fence.
+        while matches!(
+            acquired,
+            Acquired::Unavailable(PresentUnavailable::NotReady | PresentUnavailable::Timeout)
+        ) {
+            let probe_at = deadline.min(Instant::now() + GUEST_RETRY_STEP);
+            while !stopping.load(Ordering::Acquire) {
+                let delay = probe_at.saturating_duration_since(Instant::now());
+                if delay.is_zero() {
+                    break;
+                }
+                std::thread::park_timeout(delay);
+            }
+            if stopping.load(Ordering::Acquire) || Instant::now() >= deadline {
+                break;
+            }
+            acquired =
+                self.try_acquire_swapchain_image(id, window_extent, source_srgb, overlay, false)?;
+            if let Acquired::Ready(image) = &mut acquired {
+                image.acquire_ns = nanos(started);
+            }
+        }
+        Ok(acquired)
+    }
+
+    fn try_acquire_swapchain_image(
         &mut self,
         id: u64,
         window_extent: vk::Extent2D,

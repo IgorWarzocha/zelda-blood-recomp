@@ -3,7 +3,11 @@ mod renderer;
 mod worker;
 use super::*;
 use crate::gpu::game::{CompletionWaiter, Submitted, graphics::texture::Texture};
-use std::sync::{Mutex, mpsc};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 use std::thread::JoinHandle;
 
 type Before = fn() -> Result<(Option<PresentOverlay>, [u32; 2]), String>;
@@ -66,6 +70,7 @@ enum Request {
 pub(in crate::gpu::game) struct HostPresenter {
     sender: mpsc::SyncSender<Request>,
     worker: Option<JoinHandle<()>>,
+    stopping: Arc<AtomicBool>,
 }
 
 impl HostPresenter {
@@ -76,9 +81,11 @@ impl HostPresenter {
         // the guest renderer and SDK issue owners are borrowed. Synchronous
         // legacy callers still own their ordinary reply wait.
         let (sender, receiver) = mpsc::sync_channel(MAX_PRESENTS_IN_FLIGHT);
+        let stopping = Arc::new(AtomicBool::new(false));
+        let worker_stopping = stopping.clone();
         let worker = std::thread::Builder::new()
             .name("host-presentation".into())
-            .spawn(move || worker::run(renderer, receiver))
+            .spawn(move || worker::run(renderer, receiver, &worker_stopping))
             .map_err(|error| {
                 eprintln!("vk: cannot start host presentation owner: {error}");
                 Error::Device
@@ -86,12 +93,18 @@ impl HostPresenter {
         Ok(Self {
             sender,
             worker: Some(worker),
+            stopping,
         })
     }
 }
 
 impl Drop for HostPresenter {
     fn drop(&mut self) {
+        // Interrupt the WSI backoff even if Stop is behind admitted frames.
+        self.stopping.store(true, Ordering::Release);
+        if let Some(worker) = &self.worker {
+            worker.thread().unpark();
+        }
         let _ = self.sender.send(Request::Stop);
         if let Some(worker) = self.worker.take() {
             if worker.join().is_err() {

@@ -11,11 +11,17 @@ pub(in crate::gpu::game) use acquire::release_wsi_fences;
 use ash::vk;
 pub(super) use host::HostPresenter;
 pub use host::install_host_overlay_hooks;
-use std::time::Instant;
+use std::{sync::atomic::AtomicBool, time::Instant};
 
 /// Bounded physical present overlap, shared with guest queue backpressure.
 pub const MAX_PRESENTS_IN_FLIGHT: usize = 4;
 pub(super) const PRESENT_SLOTS: usize = MAX_PRESENTS_IN_FLIGHT;
+
+#[derive(Clone, Copy)]
+enum WsiSource<'a> {
+    Guest(&'a AtomicBool),
+    HostRefresh,
+}
 
 struct PresentSlot {
     submitted: Option<super::Submitted>,
@@ -142,7 +148,7 @@ impl GameRenderer {
         crop: vk::Rect2D,
         window_extent: vk::Extent2D,
         overlay: Option<&PresentOverlay>,
-        host_refresh: bool,
+        source: WsiSource<'_>,
     ) -> Result<PresentOutcome<PresentTimings>, Error> {
         if self.is_faulted() {
             return Err(Error::Device);
@@ -199,7 +205,7 @@ impl GameRenderer {
             window_extent,
             source_srgb,
             overlay.is_some(),
-            host_refresh,
+            source,
         )? {
             acquire::Acquired::Ready(image) => image,
             acquire::Acquired::Unavailable(reason) => {
