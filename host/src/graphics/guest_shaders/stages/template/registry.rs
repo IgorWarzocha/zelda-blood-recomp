@@ -56,6 +56,10 @@ pub(in crate::graphics::guest_shaders::stages) struct Registry {
 }
 
 impl Registry {
+    pub(in crate::graphics::guest_shaders::stages) fn maintain_sites(&self) {
+        self.sites.maintain();
+    }
+
     pub(super) fn get(
         &mut self,
         source: Arc<n::Source>,
@@ -121,9 +125,6 @@ impl Registry {
     }
 
     pub(in crate::graphics::guest_shaders::stages) fn report(&self, previous_requests: u64) {
-        if platform::frame_trace::event_enabled("nvn_stage_template") {
-            self.sites.report(previous_requests);
-        }
         let c = &self.counts;
         platform::frame_trace::event(
             "nvn_global_window_loans",
@@ -134,10 +135,14 @@ impl Registry {
                 c.geometry_loans.load(Relaxed),
             ),
         );
+        if !platform::frame_trace::event_enabled("nvn_stage_template") {
+            return;
+        }
+        let sites = self.sites.snapshot(previous_requests);
         platform::frame_trace::event(
             "nvn_stage_template",
             format_args!(
-                "previous_requests={previous_requests} template_requests={} template_builds={} template_lends={} source_program_builds={} source_program_lends={} invocation_captures={} executable_hits={} executable_builds={} executable_owner_hits={} executable_type_checks={} program_live_bytes={} program_peak_bytes={} indexed_packets={} indexed_material_lends={} sparse_banks={} sparse_dense_bytes={} sparse_words={} site_builds={} site_lends={} site_returns={} site_interface_lends={} site_evictions={}",
+                "previous_requests={previous_requests} template_requests={} template_builds={} template_lends={} source_program_builds={} source_program_lends={} invocation_captures={} executable_hits={} executable_builds={} executable_owner_hits={} executable_type_checks={} program_live_bytes={} program_peak_bytes={} indexed_packets={} indexed_material_lends={} sparse_banks={} sparse_dense_bytes={} sparse_words={} site_builds={} site_lends={} site_returns={} site_interface_lends={} site_evictions={} {sites}",
                 c.template_requests.load(Relaxed),
                 c.template_builds.load(Relaxed),
                 c.template_lends.load(Relaxed),

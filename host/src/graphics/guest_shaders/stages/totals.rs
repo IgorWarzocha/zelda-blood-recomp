@@ -12,6 +12,7 @@ impl Cache {
             // Retired material charges remain maintenance at their original
             // cadence; constructing an inactive report is not that maintenance.
             self.selections.maintain_retention();
+            self.templates.maintain_sites();
             if ![
                 "nvn_stage_template",
                 "nvn_view_effects",
