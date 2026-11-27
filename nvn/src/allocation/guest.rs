@@ -43,6 +43,10 @@ impl GuestOrigin {
                 .checked_sub(self.address)
                 .is_some_and(|offset| offset <= self.bytes && bytes <= self.bytes - offset)
     }
+
+    pub(crate) fn pool_serial(&self) -> Option<u64> {
+        self.cpu.get().map(|(pool, _)| *pool)
+    }
 }
 
 /// The SDK pool book publishes and retires this one original registration.

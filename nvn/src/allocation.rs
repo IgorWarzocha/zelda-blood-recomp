@@ -33,6 +33,11 @@ impl Pool {
     pub fn size(&self) -> u64 {
         self.0.size
     }
+
+    /// Exact lease bytes, not reservation or physical residency.
+    pub fn allocation_bytes(&self) -> u64 {
+        self.0.memory.bytes
+    }
 }
 
 pub(crate) struct Buffer {

@@ -33,6 +33,9 @@ const VIRTUAL: u32 = 0x200;
 // without depending on a still-live device or reading any guest bytes.
 static TRACE_OWNERS: std::sync::LazyLock<bool> =
     std::sync::LazyLock::new(|| std::env::var_os("ZELDA_NVN_TRACE_BUFFER_OWNERS").is_some());
+static AUDIT_POOLS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+    std::env::var_os("ZELDA_GPU_MEMORY_AUDIT").as_deref() == Some("1".as_ref())
+});
 
 pub(super) struct Pool {
     pub serial: u64,
@@ -284,9 +287,12 @@ impl Pools {
             self.next_va = end;
         }
         self.addresses.insert(address, pool.clone());
-        if *TRACE_OWNERS {
+        if *TRACE_OWNERS || *AUDIT_POOLS {
             eprintln!(
-                "nvn.pool_owner install serial={serial} address={address:x} bytes={size:x} flags={flags:x}"
+                "nvn.pool_owner install serial={serial} address={address:x} bytes={size:x} flags={flags:x} physical={:?} memory_flags={:#x} lease_bytes={}",
+                pool.physical_range(),
+                pool.memory_properties(),
+                pool.native.as_ref().map_or(0, nvn::Pool::allocation_bytes)
             );
         }
         if let Some(registration) = &pool.physical_registration {
@@ -324,7 +330,7 @@ impl Pools {
             device.unmap(pool.address).map_err(fault)?;
         }
         self.addresses.remove(&pool.address);
-        if *TRACE_OWNERS {
+        if *TRACE_OWNERS || *AUDIT_POOLS {
             eprintln!("nvn.pool_owner retire serial={}", pool.serial);
         }
         if let Some(registration) = &pool.physical_registration {
