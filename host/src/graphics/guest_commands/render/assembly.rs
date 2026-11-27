@@ -43,8 +43,11 @@ impl Assembly {
             );
             all_immutable &= stage.immutable_root.is_some();
         }
-        let uses =
-            nvn::PhysicalInputs::join(stages.iter().flatten().map(|stage| stage.uses.clone()));
+        let uses = nvn::ShaderInputs::stages(stages.each_ref().map(|stage| {
+            stage
+                .as_ref()
+                .map_or_else(Default::default, |s| s.uses.clone())
+        }));
         Self {
             selector,
             stages,

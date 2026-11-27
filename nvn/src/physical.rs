@@ -9,7 +9,7 @@ mod allocation;
 mod inputs;
 pub use allocation::AllocationWitness;
 pub(crate) use inputs::Effects as InputEffects;
-pub use inputs::PhysicalInputs;
+pub use inputs::{PhysicalInputs, ShaderInputs};
 #[derive(Clone)]
 enum Origin {
     Anonymous,

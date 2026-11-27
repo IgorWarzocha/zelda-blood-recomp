@@ -43,7 +43,7 @@ pub struct ShaderPacket {
     pub null_checks: Vec<Arc<[crate::NullCheck]>>,
     pub roots: [u64; 8],
     pub immutable_roots: Arc<[(u8, crate::ImmutableRoot)]>,
-    pub uses: crate::PhysicalInputs,
+    pub uses: crate::ShaderInputs,
     /// Original immutable material owners, in guest order, without a second array owner.
     pub materials: [Option<DescriptorMaterial>; 8],
     pub qualifiers: Vec<Arc<dyn TextureQualifier>>,

@@ -84,7 +84,7 @@ impl StagePacket {
                 .collect(),
             roots,
             immutable_roots: Default::default(),
-            uses: self.uses.clone(),
+            uses: self.uses.clone().into(),
             materials,
             qualifiers: self.qualifier.iter().cloned().collect(),
         }

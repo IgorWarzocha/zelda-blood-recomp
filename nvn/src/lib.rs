@@ -62,7 +62,7 @@ pub use publication::{DataPublication, DormantInputs, DormantReceipt, ImmutableR
 mod upload_arena;
 pub use map::{BindingSpan, MapVacancy, MapWitness};
 pub use physical::{
-    AllocationWitness, PhysicalInputs, PhysicalReadRole, PhysicalSlice, PhysicalUse,
+    AllocationWitness, PhysicalInputs, PhysicalReadRole, PhysicalSlice, PhysicalUse, ShaderInputs,
 };
 pub use pipeline::{
     BindingLayout, ComputeJob, GraphicsIdentity, GraphicsJob, GraphicsStage, Pipeline,

@@ -9,6 +9,44 @@ use plan::Plan;
 #[derive(Clone, Default)]
 pub struct PhysicalInputs(Inputs);
 
+/// A launch lends each completed stage's groups in original order instead of
+/// flattening them into another allocation. Compute and internal helpers use
+/// the first slot.
+#[derive(Clone, Default)]
+pub struct ShaderInputs([PhysicalInputs; 4]);
+
+impl ShaderInputs {
+    pub fn stages(stages: [PhysicalInputs; 4]) -> Self {
+        Self(stages)
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.iter().map(PhysicalInputs::len).sum()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &PhysicalUse> + Clone {
+        self.0.iter().flat_map(PhysicalInputs::iter)
+    }
+
+    pub(crate) fn products(&self) -> impl Iterator<Item = &PhysicalInputs> + Clone {
+        self.0.iter()
+    }
+}
+
+impl From<PhysicalInputs> for ShaderInputs {
+    fn from(input: PhysicalInputs) -> Self {
+        let mut stages = Self::default();
+        stages.0[0] = input;
+        stages
+    }
+}
+
+impl From<Vec<PhysicalUse>> for ShaderInputs {
+    fn from(rows: Vec<PhysicalUse>) -> Self {
+        Self::from(PhysicalInputs::from(rows))
+    }
+}
+
 #[derive(Clone, Default)]
 enum Inputs {
     #[default]

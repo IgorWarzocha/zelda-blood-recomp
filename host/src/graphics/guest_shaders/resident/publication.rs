@@ -116,7 +116,7 @@ impl Publication {
         let diagnostic_source = diagnostic.then(|| input.source.identity());
         let fade_vertex = diagnostic_source == Some(nvn::scene::FADE_VERTEX);
         let fade_fragment = diagnostic_source == Some(nvn::scene::FADE_FRAGMENT);
-        let mut groups: [nvn::PhysicalInputs; n::CBUF_COUNT + 3] = Default::default();
+        let mut groups: [nvn::PhysicalInputs; n::CBUF_COUNT + 4] = Default::default();
         let mut bank_uses = 0;
         let mut holes = Vec::new();
         let mut constants = [n::ConstantBank::default(); n::CBUF_COUNT];
@@ -191,7 +191,6 @@ impl Publication {
         groups[n::CBUF_COUNT] = windows.uses.clone();
         groups[n::CBUF_COUNT + 1] = hint_use;
         groups[n::CBUF_COUNT + 2] = lookup_uses.clone();
-        let uses = nvn::PhysicalInputs::join(groups);
         let null_checks = null_checks.clone();
         let mut state = roots::state(constants, windows.memory, image, facts.fault, input.words);
         state.hint_address = hint_address;
@@ -222,7 +221,13 @@ impl Publication {
             )
         };
         if fade_vertex {
-            fade_operand = fade::vertex(input, windows.spans.get().unwrap(), &uses);
+            fade_operand = fade::vertex(
+                input,
+                windows.spans.get().unwrap(),
+                groups[..n::CBUF_COUNT + 3]
+                    .iter()
+                    .flat_map(nvn::PhysicalInputs::iter),
+            );
         }
         if facts.tagged {
             let ranges: Vec<_> = windows
@@ -250,7 +255,8 @@ impl Publication {
             write: false,
             read_role: nvn::PhysicalReadRole::Private,
         };
-        let uses = nvn::PhysicalInputs::join([uses, vec![root_input].into()]);
+        groups[n::CBUF_COUNT + 3] = vec![root_input].into();
+        let uses = nvn::PhysicalInputs::join(groups);
         let defer = input.runtime_directory
             && device.caps().partial_descriptors
             && !facts.origin_reader

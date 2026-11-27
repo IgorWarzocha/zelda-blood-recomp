@@ -3,10 +3,10 @@
 use super::{Bank, PacketInputs, n};
 use nvn::scene::FadeOperand;
 
-pub(super) fn vertex(
+pub(super) fn vertex<'a>(
     recipe: &PacketInputs<'_>,
     spans: &[n::MemorySpan],
-    uses: &nvn::PhysicalInputs,
+    mut uses: impl Iterator<Item = &'a nvn::PhysicalUse>,
 ) -> Option<FadeOperand> {
     // The exact overlay VS reads color basis vectors at C0[0x170]+0x30..0x70,
     // with two weights at +0x70..0x78. C0[0x178] is SSBO 6's declared bound.
@@ -27,7 +27,7 @@ pub(super) fn vertex(
             && s.guest.checked_add(s.bytes).is_some_and(|high| end <= high)
     })?;
     let physical = span.physical.checked_add(guest - span.guest)?;
-    let data = uses.iter().find_map(|use_| {
+    let data = uses.find_map(|use_| {
         let offset = physical.checked_sub(use_.range.address())?;
         use_.range.slice(offset, bytes).ok()
     })?;

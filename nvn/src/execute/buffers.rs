@@ -36,7 +36,10 @@ pub(super) fn shader_stages(stages: S) -> P {
 }
 
 fn inputs(packet: &ShaderPacket) -> impl Iterator<Item = &crate::PhysicalInputs> + Clone {
-    std::iter::once(&packet.uses).chain(packet.materials.iter().flatten().map(|m| m.buffers()))
+    packet
+        .uses
+        .products()
+        .chain(packet.materials.iter().flatten().map(|m| m.buffers()))
 }
 
 pub(super) fn admit(
