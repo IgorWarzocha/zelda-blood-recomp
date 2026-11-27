@@ -218,6 +218,7 @@ fn event(kind: &str, narrow: bool) -> bool {
             | "nvn_recording_owners"
             | "nvn_execution_plan"
             | "nvn_command_window"
+            | "nvn_realization_demand"
             | "nvn_realization_head"
             | "nvn_launch_plan"
             | "nvn_launch_provenance"
