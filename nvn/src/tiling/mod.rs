@@ -1,7 +1,7 @@
 //! GPU-only transfers between a proven image region and its raw NVN alias.
 pub(crate) mod capture;
-mod depth;
 mod detile_run;
+mod islands;
 mod linear;
 mod packed;
 mod raw;
@@ -265,8 +265,14 @@ impl Recorder<'_> {
         let mut previous_bytes = 0u64;
         let mut issued_bytes = 0u64;
         let mut seed_bytes_avoided = 0u64;
-        let mut depth_overwrite_rects = 0;
-        let mut depth_seed_bytes = 0;
+        let mut island_rects = 0;
+        let mut island_envelope = 0;
+        let mut island_bytes = 0;
+        let can_split = if reverse {
+            base.is_multiple_of(4) && image.0.astc.is_none()
+        } else {
+            info.format == vk::Format::D32_SFLOAT
+        };
         let mut windows = Vec::with_capacity(region.chunks.len());
         for chunk in &region.chunks {
             let Some((window, partial)) = window::Window::select(region, chunk, exact, masked)
@@ -275,13 +281,16 @@ impl Recorder<'_> {
             };
             previous_bytes += u64::from(chunk.size);
             if partial
-                && !reverse
-                && let Some(rects) = depth::windows(region, &window, exact)
+                && can_split
+                && let Some(rects) = islands::windows(region, &window, exact)
             {
-                depth_overwrite_rects = rects.len();
-                depth_seed_bytes = u64::from(window.size);
-                seed_bytes_avoided += depth_seed_bytes;
-                issued_bytes += rects.iter().map(|r| u64::from(r.size)).sum::<u64>();
+                island_rects = rects.len();
+                island_envelope = u64::from(window.size);
+                island_bytes = rects.iter().map(|r| u64::from(r.size)).sum();
+                if !reverse {
+                    seed_bytes_avoided += island_envelope;
+                }
+                issued_bytes += island_bytes;
                 windows.extend(rects.into_iter().map(|r| (r, false)));
                 continue;
             }
@@ -344,7 +353,7 @@ impl Recorder<'_> {
                     }
                     None => {
                         let mut copy = prepared.copy;
-                        if depth_overwrite_rects > 1 {
+                        if island_rects > 1 {
                             // A single original chunk bounds the sum of
                             // disjoint whole GOBs; every size aligns the next.
                             copy.buffer_offset = packed_end;
@@ -376,6 +385,16 @@ impl Recorder<'_> {
             });
         }
         if masked && platform::frame_trace::event_enabled("nvn_tile_alias_window") {
+            let (
+                depth_overwrite_rects,
+                depth_seed_bytes,
+                retile_island_rects,
+                retile_holes_avoided,
+            ) = if reverse {
+                (0, 0, island_rects, island_envelope - island_bytes)
+            } else {
+                (island_rects, island_envelope, 0, 0)
+            };
             let raw_pool = buffer
                 .guest_origin
                 .get()
@@ -383,7 +402,7 @@ impl Recorder<'_> {
             platform::frame_trace::event(
                 "nvn_tile_alias_window",
                 format_args!(
-                    "image={:x} image_lease_bytes={} raw_pool={raw_pool:?} raw_base={:#x} backing_offset={} backing_bytes={} format={} reverse={reverse} encoded={} chunks={} previous_bytes={previous_bytes} issued_bytes={issued_bytes} seed_bytes_avoided={seed_bytes_avoided} depth_overwrite_rects={depth_overwrite_rects} depth_seed_bytes={depth_seed_bytes} ranges={}",
+                    "image={:x} image_lease_bytes={} raw_pool={raw_pool:?} raw_base={:#x} backing_offset={} backing_bytes={} format={} reverse={reverse} encoded={} chunks={} previous_bytes={previous_bytes} issued_bytes={issued_bytes} seed_bytes_avoided={seed_bytes_avoided} depth_overwrite_rects={depth_overwrite_rects} depth_seed_bytes={depth_seed_bytes} retile_island_rects={retile_island_rects} retile_holes_avoided={retile_holes_avoided} ranges={}",
                     image.identity(),
                     image.allocation_bytes(),
                     buffer.address,

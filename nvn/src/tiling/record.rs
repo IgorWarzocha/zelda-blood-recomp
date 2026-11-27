@@ -51,7 +51,7 @@ impl Transfer {
 
     pub fn record(&self, cmd: vk::CommandBuffer) {
         if self.packed_end != 0 && self.chunks.len() > 1 {
-            return self.record_full(cmd);
+            return self.record_packed(cmd);
         }
         let img = &self.image.0;
         let d = &img.ctx.vk;

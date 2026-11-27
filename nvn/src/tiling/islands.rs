@@ -1,4 +1,4 @@
-//! Exact complete-GOB overwrites for a masked block-linear depth import.
+//! Disjoint complete-GOB rectangles for an exact masked block-linear copy.
 use super::{region::Region, window::Window};
 use ash::vk;
 use std::ops::Range;
@@ -12,9 +12,10 @@ struct Rect {
 
 pub(super) fn windows(region: &Region, old: &Window, exact: &[Range<u64>]) -> Option<Vec<Window>> {
     let g = region.geometry;
-    if region.format.format != vk::Format::D32_SFLOAT
-        || old.image.aspects != vk::ImageAspectFlags::DEPTH
-        || region.stride != 0
+    if !matches!(
+        old.image.aspects,
+        vk::ImageAspectFlags::COLOR | vk::ImageAspectFlags::DEPTH
+    ) || region.stride != 0
         || region.chunks.len() != 1
         || old.image.extent[2] != 1
         || old.origin[2] != 0
