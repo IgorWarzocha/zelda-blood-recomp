@@ -115,8 +115,8 @@ impl Native {
         Ok(plan)
     }
 
-    /// An admitted successor is pending. Do not enqueue earlier ready metadata
-    /// behind it, even when the capture window still has room.
+    /// Seal ahead of an actual stage wait or a head without prior dispatch.
+    /// Earlier ready metadata needs no recording-pool credit here.
     pub(super) fn flush_ready(
         &mut self,
         device: &crate::graphics::native_backend::Preparation,

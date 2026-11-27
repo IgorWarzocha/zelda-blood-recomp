@@ -192,22 +192,25 @@ impl Window {
                 .packets()
                 .is_none_or(guest_shaders::StagePackets::ready)
             {
-                // Do not hold an earlier partial recording, even below the
-                // normal seal size, behind a different producer's receipt.
                 let kind = head.kind();
-                let prefix_ops = self
-                    .pending
-                    .as_ref()
-                    .map_or(0, nvn::Recording::native_commands);
+                let started = head
+                    .packets()
+                    .and_then(|packets| packets.require_head(runtime.recording_pool));
+                let suspending = drain || full;
+                // A running speculative producer is not a recording cut.
+                // Seal only before suspending or at a head that lacked a producer.
+                let prefix_ops = if suspending || started.is_some() {
+                    self.pending
+                        .as_ref()
+                        .map_or(0, nvn::Recording::native_commands)
+                } else {
+                    0
+                };
                 if prefix_ops != 0 {
                     self.native.flush_ready(runtime.device, &mut self.pending)?;
                 }
                 self.publish(output)?;
-                let head = self.entries.front_mut().unwrap();
-                if let Some(serial) = head
-                    .packets()
-                    .and_then(|packets| packets.require_head(runtime.recording_pool))
-                {
+                if let Some(serial) = started {
                     platform::frame_trace::event(
                         "nvn_realization_head",
                         format_args!(
@@ -218,9 +221,8 @@ impl Window {
                         ),
                     );
                 }
-                // No speculative credit may mean this head had no producer.
-                // Dispatch it now. Capture later operands only while it runs.
-                if !drain && !full {
+                // Keep discovering the suffix instead of waiting for this receipt.
+                if !suspending {
                     return Ok(());
                 }
                 self.waits += 1;
