@@ -3,7 +3,7 @@
 use crate::CallError;
 use crate::disk;
 
-use super::copy::{CopyStats, copy_tree};
+use super::copy::copy_tree;
 use super::{SaveTransaction, journal};
 
 impl SaveTransaction {
@@ -11,8 +11,7 @@ impl SaveTransaction {
         let source = self.newest().to_path_buf();
         let work = self.layout.working_copy.clone();
         disk::remove_tree(&work).map_err(journal)?;
-        let mut stats = CopyStats::default();
-        if let Err(err) = copy_tree(&source, &work, None, false, &mut stats) {
+        if let Err(err) = copy_tree(&source, &work, None, false) {
             let _ = disk::remove_tree(&work);
             return Err(journal(err));
         }

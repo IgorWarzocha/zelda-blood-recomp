@@ -4,21 +4,15 @@ use std::path::Path;
 
 use crate::disk::{self, NodeKind};
 
-#[derive(Default)]
-pub(crate) struct CopyStats {
-    pub files: u32,
-    pub linked: u32,
-    pub bytes: u64,
-}
-
+/// Returns whether every copied file was linked to the base.
 pub(crate) fn copy_tree(
     src: &Path,
     dst: &Path,
     base: Option<&Path>,
     durable: bool,
-    stats: &mut CopyStats,
-) -> std::io::Result<()> {
+) -> std::io::Result<bool> {
     std::fs::create_dir(dst)?;
+    let mut all_linked = true;
     for item in disk::list_dir(src)? {
         if item.kind == NodeKind::Link {
             continue;
@@ -27,25 +21,21 @@ pub(crate) fn copy_tree(
         let to = dst.join(&item.name);
         let base_child = existing_child(base, &item.name);
         if item.kind == NodeKind::Dir {
-            copy_tree(&from, &to, base_child.as_deref(), durable, stats)?;
+            all_linked &= copy_tree(&from, &to, base_child.as_deref(), durable)?;
             continue;
         }
         let linked = base_child.as_ref().is_some_and(|base_file| {
             disk::same_bytes(&from, base_file) && std::fs::hard_link(base_file, &to).is_ok()
         });
-        if linked {
-            stats.linked = stats.linked.saturating_add(1);
-        } else {
-            stats.bytes = stats
-                .bytes
-                .saturating_add(disk::copy_file(&from, &to, durable)?);
+        if !linked {
+            disk::copy_file(&from, &to, durable)?;
+            all_linked = false;
         }
-        stats.files = stats.files.saturating_add(1);
     }
     if durable {
         let _ = sync_dir(dst);
     }
-    Ok(())
+    Ok(all_linked)
 }
 
 pub(crate) fn same_tree(left: &Path, right: &Path) -> std::io::Result<bool> {

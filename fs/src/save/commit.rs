@@ -4,7 +4,7 @@ use crate::FsResult;
 use crate::disk::{self, NodeKind};
 use crate::{CallError, HostFault};
 
-use super::copy::{CopyStats, copy_tree, same_tree};
+use super::copy::{copy_tree, same_tree};
 use super::swap::{SwapStatus, swap_in};
 use super::{CommitProgress, CommitStop, MOVE_TRIES, SaveTransaction};
 
@@ -41,17 +41,20 @@ impl SaveTransaction {
             _ => Some(newest),
         };
         disk::remove_tree(&staging).map_err(super::journal)?;
-        let mut stats = CopyStats::default();
-        if copy_tree(&work, &staging, base.as_deref(), true, &mut stats).is_err() {
-            let _ = disk::remove_tree(&staging);
-            return Err(CallError::Guest(FsResult::INVALID_ARGUMENT));
-        }
+        let all_linked = match copy_tree(&work, &staging, base.as_deref(), true) {
+            Ok(all_linked) => all_linked,
+            Err(_) => {
+                let _ = disk::remove_tree(&staging);
+                return Err(CallError::Guest(FsResult::INVALID_ARGUMENT));
+            }
+        };
         if stop == Some(CommitStop::AfterStage) {
             return Ok(CommitProgress::Stopped(CommitStop::AfterStage));
         }
-        let identical = base.as_ref().is_some_and(|base_path| {
-            stats.linked == stats.files && same_tree(&staging, base_path).unwrap_or(false)
-        });
+        let identical = all_linked
+            && base
+                .as_ref()
+                .is_some_and(|base_path| same_tree(&staging, base_path).unwrap_or(false));
         if identical {
             let _ = disk::remove_tree(&staging);
             self.activity.dirty = false;

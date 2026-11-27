@@ -32,6 +32,7 @@ pub(crate) fn rename_path(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// Removes a tree. A symbolic link is unlinked and not followed. Missing is success.
+/// After a child fails, still attempt its siblings and return the first error.
 pub(crate) fn remove_tree(path: &Path) -> io::Result<()> {
     match kind(path)? {
         NodeKind::Missing => Ok(()),

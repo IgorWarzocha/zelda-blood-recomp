@@ -1,7 +1,7 @@
-//! Positional copy, compare, and hash of one file.
+//! Copy, compare, and hash of one file.
 
 use std::fs::File;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Read};
 use std::path::Path;
 
 use std::os::unix::fs::FileExt;
@@ -12,28 +12,21 @@ use super::meta::{DiskId, identity};
 
 const CHUNK: usize = 64 * 1024;
 
-pub(crate) fn copy_file(src: &Path, dst: &Path, durable: bool) -> io::Result<u64> {
+pub(crate) fn copy_file(src: &Path, dst: &Path, durable: bool) -> io::Result<()> {
     let input = File::open(src)?;
-    let output = std::fs::OpenOptions::new()
+    let mut output = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(dst)?;
     let len = input.metadata()?.len();
-    let mut buffer = vec![0u8; CHUNK.min(len as usize).max(1)];
-    let mut at = 0u64;
-    while at < len {
-        let want = ((len - at) as usize).min(buffer.len());
-        let got = input.read_at(&mut buffer[..want], at)?;
-        if got == 0 {
-            return Err(io::Error::new(ErrorKind::UnexpectedEof, "copy"));
-        }
-        output.write_all_at(&buffer[..got], at)?;
-        at += got as u64;
+    // Copy only the captured length and reject an early EOF before publishing.
+    if len != 0 && io::copy(&mut input.take(len), &mut output)? != len {
+        return Err(io::Error::new(ErrorKind::UnexpectedEof, "copy"));
     }
     if durable {
         output.sync_all()?;
     }
-    Ok(len)
+    Ok(())
 }
 
 /// False when either file cannot be read. Callers treat that as "not the same".
