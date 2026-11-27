@@ -1,8 +1,10 @@
 //! GPU-only transfers between a proven image region and its raw NVN alias.
 pub(crate) mod capture;
+mod depth;
 mod detile_run;
 mod linear;
 mod packed;
+mod raw;
 mod record;
 mod region;
 pub(crate) mod seed;
@@ -60,40 +62,6 @@ enum FootprintOwner {
 }
 
 impl Transfer {
-    fn hazard_ranges(&self) -> impl Iterator<Item = Range<u64>> + '_ {
-        self.raw_runs
-            .is_empty()
-            .then(|| self.raw.offset..self.raw.offset + self.raw.len)
-            .into_iter()
-            .chain(self.raw_runs.iter().cloned())
-    }
-
-    pub(crate) fn visit_raw(&self, mut visit: impl FnMut(&Span)) {
-        if self.raw_runs.is_empty() {
-            visit(&self.raw);
-        } else {
-            let mut span = self.raw.clone();
-            for range in &self.raw_runs {
-                span.offset = range.start;
-                span.len = range.end - range.start;
-                visit(&span);
-            }
-        }
-    }
-
-    fn append_raw_hazards(&mut self, next: &Self) {
-        let ranges = self.hazard_ranges().chain(next.hazard_ranges()).collect();
-        let ranges = merge(ranges);
-        let end = (self.raw.offset + self.raw.len).max(next.raw.offset + next.raw.len);
-        self.raw.offset = self.raw.offset.min(next.raw.offset);
-        self.raw.len = end - self.raw.offset;
-        self.raw_runs = if (2..=MAX_RAW_HAZARDS).contains(&ranges.len()) {
-            ranges
-        } else {
-            Vec::new()
-        };
-    }
-
     pub fn image(&self) -> &Surface {
         &self.image
     }
@@ -297,6 +265,8 @@ impl Recorder<'_> {
         let mut previous_bytes = 0u64;
         let mut issued_bytes = 0u64;
         let mut seed_bytes_avoided = 0u64;
+        let mut depth_overwrite_rects = 0;
+        let mut depth_seed_bytes = 0;
         let mut windows = Vec::with_capacity(region.chunks.len());
         for chunk in &region.chunks {
             let Some((window, partial)) = window::Window::select(region, chunk, exact, masked)
@@ -304,6 +274,17 @@ impl Recorder<'_> {
                 continue;
             };
             previous_bytes += u64::from(chunk.size);
+            if partial
+                && !reverse
+                && let Some(rects) = depth::windows(region, &window, exact)
+            {
+                depth_overwrite_rects = rects.len();
+                depth_seed_bytes = u64::from(window.size);
+                seed_bytes_avoided += depth_seed_bytes;
+                issued_bytes += rects.iter().map(|r| u64::from(r.size)).sum::<u64>();
+                windows.extend(rects.into_iter().map(|r| (r, false)));
+                continue;
+            }
             issued_bytes += u64::from(window.size);
             if masked && !partial && !reverse && image.0.astc.is_none() {
                 seed_bytes_avoided += u64::from(window.size);
@@ -329,7 +310,8 @@ impl Recorder<'_> {
             None
         };
         let workspace = self.tiling.get(self.ctx)?;
-        let mut chunks = Vec::new();
+        let mut chunks = Vec::with_capacity(windows.len());
+        let mut packed_end = 0;
         for (c, masked) in windows {
             let prepared = c.image.prepare(image)?;
             debug_assert_eq!(prepared.size, u64::from(c.size));
@@ -360,7 +342,16 @@ impl Recorder<'_> {
                             decode,
                         }
                     }
-                    None => Target::Copy(prepared.copy),
+                    None => {
+                        let mut copy = prepared.copy;
+                        if depth_overwrite_rects > 1 {
+                            // A single original chunk bounds the sum of
+                            // disjoint whole GOBs; every size aligns the next.
+                            copy.buffer_offset = packed_end;
+                            packed_end += u64::from(c.size);
+                        }
+                        Target::Copy(copy)
+                    }
                 },
                 size: c.size,
                 masked,
@@ -392,7 +383,7 @@ impl Recorder<'_> {
             platform::frame_trace::event(
                 "nvn_tile_alias_window",
                 format_args!(
-                    "image={:x} image_lease_bytes={} raw_pool={raw_pool:?} raw_base={:#x} backing_offset={} backing_bytes={} format={} reverse={reverse} encoded={} chunks={} previous_bytes={previous_bytes} issued_bytes={issued_bytes} seed_bytes_avoided={seed_bytes_avoided} ranges={}",
+                    "image={:x} image_lease_bytes={} raw_pool={raw_pool:?} raw_base={:#x} backing_offset={} backing_bytes={} format={} reverse={reverse} encoded={} chunks={} previous_bytes={previous_bytes} issued_bytes={issued_bytes} seed_bytes_avoided={seed_bytes_avoided} depth_overwrite_rects={depth_overwrite_rects} depth_seed_bytes={depth_seed_bytes} ranges={}",
                     image.identity(),
                     image.allocation_bytes(),
                     buffer.address,
@@ -429,9 +420,9 @@ impl Recorder<'_> {
                 offset: aligned,
                 len: end - aligned,
             },
-            raw_runs: word_runs(exact, raw.span.offset),
+            raw_runs: raw::word_runs(exact, raw.span.offset),
             copy_alignment: u64::from(b.bytes) * 4,
-            packed_end: 0,
+            packed_end,
             _mask: masks,
             chunks,
             reverse,
@@ -461,28 +452,4 @@ fn intersects(a: &[Range<u64>], b: &[Range<u64>]) -> bool {
             .first()
             .is_some_and(|v| v.start < r.end)
     })
-}
-
-// Alias shader reads and reverse atomics touch containing 32-bit words. Keep
-// word-aligned holes out of the dependency ledger unless a very fragmented
-// mask would explode the native barrier plan. Byte ownership is still exact.
-const MAX_RAW_HAZARDS: usize = 128;
-
-fn word_runs(exact: &[Range<u64>], base: u64) -> Vec<Range<u64>> {
-    let mut rows: Vec<Range<u64>> = Vec::new();
-    for range in exact {
-        let start = (base + range.start) & !3;
-        let end = (base + range.end).next_multiple_of(4);
-        if let Some(last) = rows.last_mut()
-            && start <= last.end
-        {
-            last.end = last.end.max(end);
-            continue;
-        }
-        if rows.len() == MAX_RAW_HAZARDS {
-            return Vec::new();
-        }
-        rows.push(start..end);
-    }
-    if rows.len() == 1 { Vec::new() } else { rows }
 }
