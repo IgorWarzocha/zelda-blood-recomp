@@ -1,6 +1,7 @@
 //! Original large CPU holes whose complete page envelope reached one async
 //! scan. Count repeated scans without keeping one trace record per consumer.
 use super::*;
+use crate::graphics::guest_memory::lineage::hex;
 
 const EVENT: &str = "nvn_input_watch_range";
 const COVERAGE: &str = "nvn_input_watch_range_coverage";
@@ -253,12 +254,7 @@ impl Accepted {
                         role.native_map.unwrap_or(0),
                     )
                 });
-            let shaders = row
-                .shaders
-                .iter()
-                .map(lineage::hex)
-                .collect::<Vec<_>>()
-                .join(",");
+            let shaders = row.shaders.iter().map(hex).collect::<Vec<_>>().join(",");
             let (change, change_bytes) = row
                 .first_change
                 .map_or((0, 0), |r| (r.start, r.end - r.start));
