@@ -1,7 +1,7 @@
 //! Keep immediately ready Native prefixes together until a real issue cut.
 //! Original completion identities and admitted owners remain with this prefix.
 use super::*;
-use crate::graphics::guest_memory::{GateInputs, IssuePreparation, PredicatePrefix, PreparedIssue};
+use crate::graphics::guest_memory::{BoundGate, IssuePreparation, PredicatePrefix, PreparedIssue};
 
 struct PositionedEdge {
     at: usize,
@@ -184,18 +184,12 @@ impl Ready {
         Ok(())
     }
 
-    pub fn push_gate(
-        &mut self,
-        body: nvn::Program,
-        inputs: GateInputs,
-        gpu: &mut Gpu<'_>,
-    ) -> Result<(), BootFault> {
-        gpu.resources.accept_gpu_gated_draw(
+    pub fn push_gate(&mut self, bound: BoundGate, gpu: &mut Gpu<'_>) -> Result<(), BootFault> {
+        let body = gpu.resources.accept_gpu_gated_draw(
             gpu.device,
             gpu.space,
             &mut self.preparation,
-            &body,
-            inputs,
+            bound,
         )?;
         self.programs.push(body);
         self.gpu_gates += 1;

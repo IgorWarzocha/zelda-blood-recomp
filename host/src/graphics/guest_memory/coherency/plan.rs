@@ -14,7 +14,7 @@ mod inputs;
 mod issue;
 mod planes;
 mod preservation;
-pub(in crate::graphics) use gate::{GateInputs, IssuePreparation};
+pub(in crate::graphics) use gate::{BoundGate, IssuePreparation};
 pub(super) use inputs::IssueInputs;
 pub(in crate::graphics) use issue::PreparedIssue;
 
@@ -65,12 +65,11 @@ impl Plans {
 
     fn select(
         &mut self,
-        device: &nvn::Device,
         pools: &Pools,
         images: &residency::Registry,
         program: &nvn::Program,
+        projected: &[nvn::CpuAccess],
     ) -> Result<Arc<Plan>, BootFault> {
-        let projected = program.cpu_accesses(device).map_err(fault)?;
         let (key, lifetime) = program.source_lifetime_key();
         self.requests += 1;
         let revision = pools.descriptor_map_revision();

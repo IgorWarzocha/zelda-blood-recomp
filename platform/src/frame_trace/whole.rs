@@ -89,6 +89,7 @@ fn span(kind: &str, narrow: bool) -> bool {
             | "nvn_input_plan_projection"
             | "nvn_input_capture"
             | "nvn_input_guards"
+            | "nvn_predicate_admission"
             | "nvn_project_queued_words"
             | "nvn_stage_root_worker"
             | "nvn_cpu_gpu_wait"

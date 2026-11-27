@@ -127,37 +127,6 @@ impl Launch {
             buffer_operands: self.buffer_operands.clone(),
         }))
     }
-    /// A gated selection is lent only to the original source/material choice.
-    /// Compare retained owners; do not rebuild descriptor rows or native binds.
-    pub(crate) fn matches_materials(&self, original: &Self, resolved: &[MaterialBinding]) -> bool {
-        if self.packet.materials.iter().flatten().count()
-            != original.packet.materials.iter().flatten().count()
-        {
-            return false;
-        }
-        let mut choices = resolved.iter();
-        self.packet
-            .materials
-            .iter()
-            .flatten()
-            .zip(original.packet.materials.iter().flatten())
-            .all(|(bound, source)| {
-                let expected = if source.ordered_count() == 0 {
-                    source
-                } else {
-                    let Some(choice) = choices
-                        .next()
-                        .filter(|choice| choice.matches_source(source))
-                    else {
-                        return false;
-                    };
-                    choice.material()
-                };
-                bound.identity() == expected.identity()
-            })
-            && choices.next().is_none()
-    }
-
     pub(crate) fn local_accesses(&self) -> &Arc<crate::TextureEffects> {
         self.resources.accesses()
     }

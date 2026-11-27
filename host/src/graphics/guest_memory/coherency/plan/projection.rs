@@ -68,28 +68,25 @@ impl PlanProjection {
 impl IssuePlan {
     pub(super) fn borrow(
         &self,
-        device: &nvn::Device,
         pools: &Pools,
         images: &residency::Registry,
         program: &nvn::Program,
-    ) -> Result<Option<Arc<Plan>>, BootFault> {
+    ) -> Option<Arc<Plan>> {
         let source = program.source_lifetime_key().0;
         let Some((_, plan)) = self.0.get().filter(|(id, _)| *id == source) else {
-            return Ok(None);
+            return None;
         };
         if plan
             .requalify(pools.descriptor_map_revision(), images.install_epoch())
             .is_none()
         {
-            return Ok(None);
+            return None;
         }
-        // This is still the original occurrence and its live mapping verdict.
-        program.cpu_accesses(device).map_err(fault)?;
         platform::frame_trace::event(
             "nvn_input_plan_detached",
             format_args!("source={source} rows={}", plan.buffers.reads.len()),
         );
-        Ok(Some(plan.clone()))
+        Some(plan.clone())
     }
 }
 
@@ -98,11 +95,10 @@ impl Resources {
     /// ordinary body path. Do not create an input verdict for a skipped body.
     pub(in crate::graphics) fn retain_conditional_plan(
         &mut self,
-        device: &nvn::Device,
         program: &nvn::Program,
         offer: &IssuePlan,
     ) {
-        if let Ok(Some(plan)) = offer.borrow(device, &self.pools, &self.images, program) {
+        if let Some(plan) = offer.borrow(&self.pools, &self.images, program) {
             self.coherence
                 .plans
                 .entries

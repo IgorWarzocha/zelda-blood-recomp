@@ -47,7 +47,7 @@ impl Compiled {
         Program(Arc::new(Self {
             source,
             _bridges: Vec::new(),
-            _launches: Vec::new(),
+            _launches: LaunchOps::default(),
             _report_cuts: Box::default(),
             gate: None,
             gate_original: None,
@@ -72,7 +72,7 @@ impl Compiled {
             fusion::Fragment {
                 source,
                 bridges,
-                launches: replacements,
+                launches: LaunchOps::Ordered(replacements),
                 gate: None,
                 report_cuts: Box::default(),
             },

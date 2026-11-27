@@ -2,9 +2,7 @@ use super::{
     BootFault, add, fault,
     schedule::{Block, Gpu},
 };
-use crate::graphics::guest_memory::{
-    DeviceWords, GateInputs, IssuePlan, IssuePreparation, Operand,
-};
+use crate::graphics::guest_memory::{BoundGate, DeviceWords, IssuePlan, IssuePreparation, Operand};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Condition {
@@ -13,7 +11,7 @@ pub(super) struct Condition {
 }
 
 pub(super) enum DeviceGate {
-    Ready(nvn::Program, GateInputs),
+    Ready(BoundGate),
     Metadata(nvn::PredicateMetadata),
     Declined,
 }
@@ -29,11 +27,12 @@ impl Condition {
         preparation: &mut IssuePreparation,
         input_plan: Option<&IssuePlan>,
     ) -> DeviceGate {
+        let _trace = platform::frame_trace::Span::begin(
+            "nvn_predicate_admission",
+            format_args!("address={}", self.address),
+        );
         let mut attempt = || -> Result<DeviceGate, &'static str> {
-            if !gpu.device.caps().conditional_rendering {
-                return Err("capability");
-            }
-            let body = match body.prepare_predicate() {
+            let body = match body.prepare_predicate(gpu.device) {
                 nvn::PredicatePreparation::Ready(body) => body,
                 nvn::PredicatePreparation::Metadata(wait) => return Ok(DeviceGate::Metadata(wait)),
                 nvn::PredicatePreparation::Declined(reason) => return Err(reason),
@@ -41,28 +40,26 @@ impl Condition {
             let operands = words
                 .bind(gpu.device, self.address)
                 .ok_or("operand-mapping")?;
-            let (draw, mut inputs) = gpu.resources.qualify_gpu_gated_draw(
+            let candidate = gpu.resources.qualify_gpu_gated_draw(
                 gpu.device,
                 gpu.space,
-                &body,
+                body,
                 preparation,
                 input_plan,
             )?;
             let resources = &*gpu.resources;
             let lineage = || resources.predicate_lineage(self.address, prefix, tail);
-            let encoded = if resources.resident_predicate(words, preparation, &inputs) {
-                gpu.device
-                    .predicate_program(draw, operands, self.not_equal, self.address, lineage)
-            } else {
-                gpu.device
-                    .predicate_programs(draw, operands, self.not_equal, self.address, lineage)
-                    .map(|[comparison, body]| {
-                        inputs.retain_comparison(comparison);
-                        body
-                    })
-            };
-            encoded
-                .map(|body| DeviceGate::Ready(body, inputs))
+            let inline = resources.resident_predicate(words, preparation, &candidate);
+            candidate
+                .bind(
+                    gpu.device,
+                    operands,
+                    self.not_equal,
+                    self.address,
+                    inline,
+                    lineage,
+                )
+                .map(DeviceGate::Ready)
                 .map_err(|error| {
                     platform::frame_trace::event(
                         "nvn_predicate_device",

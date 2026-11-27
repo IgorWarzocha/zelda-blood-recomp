@@ -14,7 +14,7 @@ mod operand;
 pub(in crate::graphics) use operand::Sample;
 mod plan;
 pub(in crate::graphics) use plan::{
-    GateInputs, IssuePlan, IssuePreparation, PlanProjection, PreparedIssue,
+    BoundGate, IssuePlan, IssuePreparation, PlanProjection, PreparedIssue,
 };
 mod publication;
 mod seed;

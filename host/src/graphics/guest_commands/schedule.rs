@@ -156,7 +156,7 @@ impl Prefix {
                                 &mut native.preparation,
                                 input_plan.as_ref(),
                             ) {
-                                DeviceGate::Ready(gated, inputs) => {
+                                DeviceGate::Ready(gated) => {
                                     platform::frame_trace::event(
                                         "nvn_predicate_device",
                                         format_args!(
@@ -167,7 +167,7 @@ impl Prefix {
                                             native.programs.len()
                                         ),
                                     );
-                                    native.push_gate(gated, inputs, gpu)?;
+                                    native.push_gate(gated, gpu)?;
                                     self.program += 1;
                                     self.point += 1;
                                     continue;
@@ -219,11 +219,8 @@ impl Prefix {
                                 self.program += programs;
                                 self.point += points;
                             } else if let Some(plan) = input_plan {
-                                gpu.resources.retain_conditional_plan(
-                                    gpu.device,
-                                    &list.programs[self.program],
-                                    plan,
-                                );
+                                gpu.resources
+                                    .retain_conditional_plan(&list.programs[self.program], plan);
                             }
                             None
                         }

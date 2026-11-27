@@ -197,20 +197,23 @@ impl Device {
             return Err(Error::WrongDevice);
         }
         if !program._bridges.is_empty()
-            || !program._launches.is_empty()
-                && (program.gate.is_none() || program._launches.len() != launches.len())
             || !program.tail.is_empty()
             || transfers
                 .last()
                 .is_some_and(|t| t.before >= program.source.ops.len())
             || transfers.windows(2).any(|w| w[0].before > w[1].before)
-            || !program
-                .source
-                .metadata()
-                .late_launches
-                .iter()
-                .copied()
-                .eq(launches.iter().map(|l| l.at))
+            || if program.gate.is_some() {
+                !launches.is_empty()
+            } else {
+                !program._launches.is_empty()
+                    || !program
+                        .source
+                        .metadata()
+                        .late_launches
+                        .iter()
+                        .copied()
+                        .eq(launches.iter().map(|l| l.at))
+            }
         {
             return Err(Error::Invalid("invalid native alias positions"));
         }
@@ -239,22 +242,20 @@ impl Device {
         launches: &[LaunchMaterials],
         report_cuts: Box<[super::observation::ReportSelection]>,
     ) -> Result<Fragment, Error> {
-        let replacements = launches
-            .iter()
-            .enumerate()
-            .map(|(index, choice)| {
-                let Op::Launch(launch) = &program.source.ops[choice.at] else {
-                    return Err(Error::Invalid("ordered material is not a launch"));
-                };
-                if let Some(Op::Launch(bound)) = program._launches.get(index) {
-                    if !bound.matches_materials(launch, &choice.bindings) {
-                        return Err(Error::Invalid("predicate material selection changed"));
-                    }
-                    return Ok(Op::Launch(bound.clone()));
-                }
-                launch.bind_materials(&choice.bindings).map(Op::Launch)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let replacements = if program.gate.is_some() {
+            program._launches.lend_gate()?
+        } else {
+            let bound = launches
+                .iter()
+                .map(|choice| {
+                    let Op::Launch(launch) = &program.source.ops[choice.at] else {
+                        return Err(Error::Invalid("ordered material is not a launch"));
+                    };
+                    launch.bind_materials(&choice.bindings).map(Op::Launch)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            super::LaunchOps::Ordered(bound)
+        };
         let mut parts = Vec::new();
         for group in transfers.chunk_by(|a, b| a.before == b.before) {
             if group.iter().all(|transfer| transfer.replica.is_some()) {

@@ -10,10 +10,12 @@ mod dependencies;
 mod encode;
 mod fusion;
 mod images;
+mod launch_ops;
 mod observation;
 mod ordered;
 mod outputs;
 mod predicate;
+use launch_ops::LaunchOps;
 mod preparation;
 pub(crate) mod probe;
 mod raw;
@@ -39,7 +41,7 @@ pub use fusion::{LinkedBatch, OrderedBatch};
 pub(crate) use observation::{Effects as ObservationEffects, PointSupport};
 pub use ordered::{AccessPoint, AliasTransfer, LaunchMaterials, PhysicalAccess};
 pub(crate) use ordered::{Positioned, note};
-pub use predicate::{PredicateMetadata, PredicatePreparation};
+pub use predicate::{PredicateMetadata, PredicatePreparation, PredicateSource};
 pub use preparation::{PreparedMetadata, RecordingPool};
 pub use raw::RawProducer;
 use source::Source;
@@ -239,14 +241,12 @@ impl Program {
         !self.0.source.metadata().late_launches.is_empty()
     }
 
-    /// Qualify the original draw using its exact ordered material selection.
-    /// The returned body retains those native bindings through physical issue.
-    pub fn predicate_draw_selected(
-        &self,
-        device: &crate::Device,
-        launches: &[crate::LaunchMaterials],
-    ) -> Result<crate::PredicateDraw, &'static str> {
-        predicate::selected(self, device, launches)
+    pub fn bound_launch_count(&self) -> usize {
+        if self.0.gate.is_some() {
+            self.0._launches.len()
+        } else {
+            0
+        }
     }
 
     pub(crate) fn submission_diagnostics(&self, out: &mut Vec<crate::predicate::diagnostic::Item>) {
@@ -296,7 +296,7 @@ pub(crate) enum RecordingMode {
 pub(crate) struct Compiled {
     source: Arc<Source>,
     _bridges: Vec<(usize, Vec<Op>)>,
-    _launches: Vec<Op>,
+    _launches: LaunchOps,
     _report_cuts: Box<[observation::ReportSelection]>,
     gate: Option<crate::predicate::Binding>,
     gate_original: Option<Program>,

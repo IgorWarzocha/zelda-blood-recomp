@@ -15,7 +15,6 @@ struct Step {
     points: usize,
     bridges: Vec<Bridge>,
     launches: Vec<nvn::LaunchMaterials>,
-    selection: Stats,
     report_demands: Vec<nvn::PhysicalSlice>,
 }
 
@@ -27,8 +26,8 @@ pub(in crate::graphics::guest_memory) struct Choices {
 }
 
 impl Choices {
-    pub(in crate::graphics::guest_memory) fn launches(&self) -> &[nvn::LaunchMaterials] {
-        &self.launches
+    pub(in crate::graphics::guest_memory) fn take_launches(&mut self) -> Vec<nvn::LaunchMaterials> {
+        std::mem::take(&mut self.launches)
     }
 }
 
@@ -374,7 +373,6 @@ impl AliasPrefix {
                 points: points.len(),
                 bridges,
                 launches,
-                selection,
                 report_demands,
             })
         })();

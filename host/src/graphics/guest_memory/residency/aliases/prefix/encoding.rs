@@ -113,8 +113,19 @@ impl Encoding {
                 &step.launches,
                 &step.report_demands,
             )?;
-            step.selection
-                .emit_encoding(step.launches.len(), transfers.len(), reused);
+            if platform::frame_trace::event_enabled("nvn_ordered_encoding") {
+                let bound = program.bound_launch_count();
+                let launches = step.launches.len() + bound;
+                if launches != 0 {
+                    platform::frame_trace::event(
+                        "nvn_ordered_encoding",
+                        format_args!(
+                            "launches={launches} bound={bound} bridges={} reused={reused}",
+                            transfers.len()
+                        ),
+                    );
+                }
+            }
             Ok(())
         })();
         // A native error must not replace a later error in the earlier

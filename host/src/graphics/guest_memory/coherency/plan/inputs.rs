@@ -268,7 +268,8 @@ impl Resources {
         program: &nvn::Program,
         pending: &IssueInputs,
     ) -> Result<(OperationInput, WordLoan<'a>), BootFault> {
-        let plan = self.select_issue_plan(device, program, None)?;
+        let rows = program.cpu_accesses(device).map_err(fault)?;
+        let plan = self.select_issue_plan(program, rows, None)?;
         let (input, loan, _) = self
             .capture_planned_input(device, space, program, pending, plan, None)
             .map_err(InputFailure::ordered_fault)?;

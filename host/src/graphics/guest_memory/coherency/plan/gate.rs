@@ -56,8 +56,7 @@ impl IssuePreparation {
     }
 }
 
-pub(in crate::graphics) struct GateInputs {
-    comparison: Option<nvn::Program>,
+struct GateInputs {
     input: OperationInput,
     chosen: Choices,
     protection: Option<Protection>,
@@ -65,9 +64,34 @@ pub(in crate::graphics) struct GateInputs {
     predecessors: usize,
 }
 
-impl GateInputs {
-    pub(in crate::graphics) fn retain_comparison(&mut self, program: nvn::Program) {
-        self.comparison = Some(program);
+pub(in crate::graphics) struct GateCandidate {
+    draw: nvn::PredicateDraw,
+    inputs: GateInputs,
+}
+
+pub(in crate::graphics) struct BoundGate {
+    body: nvn::Program,
+    compare: Option<nvn::Program>,
+    inputs: GateInputs,
+}
+
+impl GateCandidate {
+    pub(in crate::graphics) fn bind(
+        self,
+        device: &mut nvn::Device,
+        operands: [nvn::PredicateOperand; 2],
+        not_equal: bool,
+        address: u64,
+        inline: bool,
+        lineage: impl FnOnce() -> nvn::PredicateLineage,
+    ) -> Result<BoundGate, nvn::Error> {
+        let (body, compare) =
+            device.predicate_program(self.draw, operands, not_equal, address, inline, lineage)?;
+        Ok(BoundGate {
+            body,
+            compare,
+            inputs: self.inputs,
+        })
     }
 }
 
@@ -76,19 +100,20 @@ impl Resources {
         &mut self,
         device: &mut nvn::Device,
         space: &SharedSpace,
-        program: &nvn::Program,
+        source: nvn::PredicateSource,
         preparation: &mut IssuePreparation,
         projected: Option<&IssuePlan>,
-    ) -> Result<(nvn::PredicateDraw, GateInputs), &'static str> {
+    ) -> Result<GateCandidate, &'static str> {
         let _trace = platform::frame_trace::Span::begin(
             "nvn_issue",
             format_args!("conditional_admission=1"),
         );
+        let program = source.program();
         if self.has_pending_image_import(program) {
             return Err("guarded-image-import");
         }
         let plan = self
-            .select_issue_plan(device, program, projected)
+            .select_issue_plan(program, source.cpu_accesses(), projected)
             .map_err(|_| "cpu-input-capture")?;
         if !plan.images.is_empty() {
             return Err("converted-cpu-write");
@@ -133,19 +158,18 @@ impl Resources {
                 &mut capture_loan,
             );
         capture_loan.finish_operation();
-        let chosen = chosen.map_err(|_| "selected-material")??;
-        let draw = program.predicate_draw_selected(device, chosen.launches())?;
-        Ok((
+        let mut chosen = chosen.map_err(|_| "selected-material")??;
+        let draw = source.select(chosen.take_launches())?;
+        Ok(GateCandidate {
             draw,
-            GateInputs {
-                comparison: None,
+            inputs: GateInputs {
                 input,
                 chosen,
                 protection: preserved.protection,
                 extra: preserved.extra,
                 predecessors: preserved.predecessors,
             },
-        ))
+        })
     }
 
     /// Consume both eight-byte operands at the original compare cut. A complete
@@ -155,9 +179,9 @@ impl Resources {
         &self,
         words: DeviceWords,
         preparation: &IssuePreparation,
-        inputs: &GateInputs,
+        candidate: &GateCandidate,
     ) -> bool {
-        if inputs.extra.is_some() || input_trace::active() {
+        if candidate.inputs.extra.is_some() || input_trace::active() {
             return false;
         }
         let Ok(state) = self.coherence.authority.lock() else {
@@ -177,17 +201,21 @@ impl Resources {
         device: &mut nvn::Device,
         space: &SharedSpace,
         preparation: &mut IssuePreparation,
-        body: &nvn::Program,
-        inputs: GateInputs,
-    ) -> Result<(), BootFault> {
+        bound: BoundGate,
+    ) -> Result<nvn::Program, BootFault> {
+        let BoundGate {
+            body,
+            compare,
+            inputs,
+        } = bound;
         let _trace = platform::frame_trace::Span::begin(
             "nvn_issue",
             format_args!(
                 "conditional_accept=1 compare_inline={}",
-                u8::from(inputs.comparison.is_none()),
+                u8::from(compare.is_none()),
             ),
         );
-        if let Some(comparison) = inputs.comparison {
+        if let Some(comparison) = compare {
             let (input, loan) =
                 self.capture_issue_input(device, space, &comparison, &preparation.inputs)?;
             self.append_issue_input(device, loan, preparation, &comparison, input, None)?;
@@ -204,7 +232,7 @@ impl Resources {
             device,
             WordLoan::new(Some(space), None),
             preparation,
-            body,
+            &body,
             inputs.input,
             Some(inputs.chosen),
         )?;
@@ -212,7 +240,7 @@ impl Resources {
             .inputs
             .admit_preservation(inputs.protection, extra, inputs.predecessors);
         preparation.prepared += 1;
-        Ok(())
+        Ok(body)
     }
 
     pub(super) fn append_issue_seed(

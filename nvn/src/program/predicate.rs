@@ -8,7 +8,7 @@ use std::sync::Arc;
 mod diagnostic;
 
 pub enum PredicatePreparation {
-    Ready(Program),
+    Ready(PredicateSource),
     Metadata(PredicateMetadata),
     Declined(&'static str),
 }
@@ -16,6 +16,10 @@ pub enum PredicatePreparation {
 /// Original pending recording. Its caller is already subscribed to the
 /// recording pool's progress notification. Readiness is not a gate verdict.
 pub struct PredicateMetadata(Program);
+
+/// Prepared, supported body under the current ordered device cut. The live
+/// resource owner still chooses its materials and qualifies old bytes.
+pub struct PredicateSource(Program);
 
 impl PredicateMetadata {
     pub fn result_available(&self) -> bool {
@@ -34,10 +38,16 @@ impl Program {
         self.0.source.predicate_shape().is_ok()
     }
 
-    pub fn prepare_predicate(&self) -> PredicatePreparation {
+    pub fn prepare_predicate(&self, device: &Device) -> PredicatePreparation {
         use PredicatePreparation as P;
+        if !device.caps().conditional_rendering {
+            return P::Declined("capability");
+        }
         match self.poll_preparation(None) {
-            Ok(PreparationPoll::Ready(body)) => P::Ready(body),
+            Ok(PreparationPoll::Ready(body)) => match shape(&body, device) {
+                Ok(()) => P::Ready(PredicateSource(body)),
+                Err(reason) => P::Declined(reason),
+            },
             Ok(PreparationPoll::Recording) => {
                 // Subscribe only for independent sealing we can actually use.
                 // The immutable operation shape does not need sealed metadata.
@@ -59,41 +69,47 @@ impl Program {
 
 /// Own the exact successful operation-local selection, without asking an
 /// unused captured catalogue row to become ready.
-pub(super) fn selected(
-    program: &Program,
-    device: &Device,
-    choices: &[LaunchMaterials],
-) -> Result<crate::PredicateDraw, &'static str> {
-    shape(program, device)?;
-    let body = &program.0;
-    if !body
-        .source
-        .metadata()
-        .late_launches
-        .iter()
-        .copied()
-        .eq(choices.iter().map(|choice| choice.at))
-    {
-        return Err("draw-selected-positions");
+impl PredicateSource {
+    pub fn program(&self) -> &Program {
+        &self.0
     }
-    let launches = choices
-        .iter()
-        .map(|choice| {
-            let Op::Launch(launch) = &body.source.ops[choice.at] else {
-                return Err("draw-selected-operation");
-            };
-            launch
-                .bind_materials(&choice.bindings)
-                .map(Op::Launch)
-                .map_err(|_| "draw-selected-binding")
+
+    pub fn cpu_accesses(&self) -> &[crate::CpuAccess] {
+        &self.0.0.source.metadata().cpu.rows
+    }
+
+    pub fn select(
+        self,
+        choices: Vec<LaunchMaterials>,
+    ) -> Result<crate::PredicateDraw, &'static str> {
+        let body = &self.0.0;
+        let positions = &body.source.metadata().late_launches;
+        if positions.len() != choices.len() {
+            return Err("draw-selected-positions");
+        }
+        let launches = positions
+            .iter()
+            .zip(choices)
+            .map(|(&position, choice)| {
+                if position != choice.at {
+                    return Err("draw-selected-positions");
+                }
+                let Op::Launch(launch) = &body.source.ops[choice.at] else {
+                    return Err("draw-selected-operation");
+                };
+                launch
+                    .bind_materials(&choice.bindings)
+                    .map(Op::Launch)
+                    .map_err(|_| "draw-selected-binding")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        // Every late launch is covered by the exact position check above.
+        // Other launches already own their checked binding from construction.
+        Ok(crate::PredicateDraw {
+            original: self.0,
+            launches,
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    // Every late launch is covered by the exact position check above.
-    // Other launches already own their checked binding from construction.
-    Ok(crate::PredicateDraw {
-        original: program.clone(),
-        launches,
-    })
+    }
 }
 
 fn shape(program: &Program, device: &Device) -> Result<(), &'static str> {
@@ -112,9 +128,6 @@ fn shape(program: &Program, device: &Device) -> Result<(), &'static str> {
     // Operation shape belongs to the sealed source, including permanent
     // declines. Reuse it without borrowing an old map, upload or image verdict.
     body.source.predicate_shape()?;
-    if !body.uploads_ready().is_ok_and(|ready| ready) {
-        return Err("draw-upload");
-    }
     // A skipped writer preserves the existing image version. The host also
     // qualifies exact raw writes and rejects representation changes that
     // cannot preserve the original version. This fact remains invocation-local.
@@ -263,7 +276,7 @@ impl crate::PredicateDraw {
             Product::Linking(None),
         );
         let product = Arc::get_mut(&mut gated.0).unwrap();
-        product._launches = self.launches;
+        product._launches = super::LaunchOps::gate(self.launches);
         product.gate = Some(gate);
         product.gate_original = Some(original);
         gated

@@ -1,5 +1,5 @@
 //! Physical grouping of already linked fragments within one issue cut.
-use super::{Product, Source, stream::Stream};
+use super::{LaunchOps, Product, Source, stream::Stream};
 use crate::{CommandCapacity, Device, Error, Program, RecordingPool, Submission, commands::Op};
 use std::sync::Arc;
 
@@ -9,7 +9,7 @@ mod report;
 pub(super) struct Fragment {
     pub source: Arc<Source>,
     pub bridges: Vec<(usize, Vec<Op>)>,
-    pub launches: Vec<Op>,
+    pub launches: LaunchOps,
     pub gate: Option<crate::predicate::Binding>,
     pub report_cuts: Box<[super::observation::ReportSelection]>,
 }
@@ -36,7 +36,7 @@ impl Fragment {
     }
 
     fn owned_encoding_input_bytes(&self) -> usize {
-        self.launches.capacity() * std::mem::size_of::<Op>()
+        self.launches.owned_bytes()
             + self.bridges.capacity() * std::mem::size_of::<(usize, Vec<Op>)>()
             + self
                 .bridges

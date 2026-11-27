@@ -307,15 +307,6 @@ impl Cut<'_> {
 }
 
 impl Stats {
-    pub fn emit_encoding(&self, launches: usize, bridges: usize, reused: bool) {
-        if launches != 0 {
-            platform::frame_trace::event(
-                "nvn_ordered_encoding",
-                format_args!("launches={launches} bridges={bridges} reused={reused}"),
-            );
-        }
-    }
-
     pub fn emit_materials(&self) {
         if self.ordered != 0 {
             platform::frame_trace::event(

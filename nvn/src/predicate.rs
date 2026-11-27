@@ -92,16 +92,23 @@ pub(crate) struct Comparison {
 }
 
 impl Device {
-    pub fn predicate_programs(
+    /// Inline only when the ordered caller has admitted the original reads
+    /// without a representation bridge or intervening preservation copy.
+    /// Otherwise keep the comparison programme at its original position.
+    pub fn predicate_program(
         &mut self,
         draw: PredicateDraw,
         operands: [PredicateOperand; 2],
         not_equal: bool,
         guest_address: u64,
+        inline: bool,
         lineage: impl FnOnce() -> PredicateLineage,
-    ) -> Result<[Program; 2], Error> {
+    ) -> Result<(Program, Option<Program>), Error> {
         let comparison =
-            self.draw_comparison(&draw, operands, not_equal, guest_address, lineage, false)?;
+            self.draw_comparison(&draw, operands, not_equal, guest_address, lineage, inline)?;
+        if inline {
+            return Ok((draw.with_gpu_gate(Binding::inline(comparison)), None));
+        }
         let mut recording = self.begin_recording();
         self.record(&mut recording, |r| {
             let result = PhysicalSlice::private(comparison.result().clone(), true);
@@ -114,23 +121,7 @@ impl Device {
         })?;
         let prelude = self.finish_linkable(recording)?;
         let gated = draw.with_gpu_gate(Binding::Separate(comparison.gate.clone()));
-        Ok([prelude, gated])
-    }
-
-    /// The caller has already admitted the two original reads at this ordered
-    /// cut. Neither a representation bridge nor a preservation copy separates
-    /// this comparison from the gated body. Both still execute on the device.
-    pub fn predicate_program(
-        &mut self,
-        draw: PredicateDraw,
-        operands: [PredicateOperand; 2],
-        not_equal: bool,
-        guest_address: u64,
-        lineage: impl FnOnce() -> PredicateLineage,
-    ) -> Result<Program, Error> {
-        let comparison =
-            self.draw_comparison(&draw, operands, not_equal, guest_address, lineage, true)?;
-        Ok(draw.with_gpu_gate(Binding::inline(comparison)))
+        Ok((gated, Some(prelude)))
     }
 
     fn draw_comparison(
@@ -144,9 +135,6 @@ impl Device {
     ) -> Result<Arc<Comparison>, Error> {
         if !Arc::ptr_eq(self.context(), &draw.original.0.ctx) {
             return Err(Error::WrongDevice);
-        }
-        if !self.caps().conditional_rendering {
-            return Err(Error::Invalid("native render predicate unsupported"));
         }
         let engine = match &self.predicates {
             Some(engine) => engine.clone(),
