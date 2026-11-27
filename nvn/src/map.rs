@@ -21,6 +21,7 @@ pub(crate) struct Mapping {
     inserted: u64,
     pub start: u64,
     end: u64,
+    cpu: Option<Option<u64>>,
     buffer: Span,
 }
 /// Ownership established together with the affine device range. The common
@@ -54,16 +55,13 @@ impl Mapping {
     }
 
     /// Project through this admitted affine owner, never the current map tree.
-    pub(crate) fn cpu_alias(&self, caller: u64, bytes: u64) -> Option<(u64, u64)> {
-        if caller < self.start || caller.checked_add(bytes)? > self.end {
-            return None;
-        }
-        let physical = self.buffer.buffer.address + self.buffer.offset + (caller - self.start);
-        self.buffer
-            .buffer
-            .guest_origin
-            .get()?
-            .cpu_alias(physical, bytes)
+    pub(crate) fn cpu_origin(&self) -> Option<(&Arc<crate::allocation::GuestOrigin>, u64)> {
+        let origin = self.buffer.buffer.guest_origin.get()?;
+        let base = self.cpu.or_else(|| {
+            let physical = self.buffer.buffer.address + self.buffer.offset;
+            origin.cpu_window(physical, self.buffer.len)
+        })??;
+        Some((origin, base))
     }
 
     pub(crate) fn current(&self) -> bool {
@@ -169,6 +167,11 @@ impl Index {
                 inserted,
                 start,
                 end,
+                cpu: pool
+                    .0
+                    .guest_origin
+                    .get()
+                    .and_then(|origin| origin.cpu_window(pool.0.address + offset, len)),
                 buffer: Span {
                     buffer: pool.0.clone(),
                     offset,

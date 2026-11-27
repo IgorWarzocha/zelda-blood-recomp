@@ -1,13 +1,16 @@
-//! CPU alias geometry is sealed from the original native Mapping owners.
-//! This product carries no source bytes, CPU authority or completion verdict.
+//! The caller-coordinate footprint emits the final CPU inputs in the same
+//! sweep. The registration lends geometry, not byte or submission authority.
 use super::{Error, Program};
-use crate::Device;
-use crate::{BufferAccess, map::Mapping};
-use std::sync::{Arc, Weak};
+use crate::{BufferAccess, CpuPool, Device, map::Mapping};
+use std::{
+    collections::HashMap,
+    ops::Range,
+    sync::{Arc, OnceLock, Weak},
+};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct CpuAccess {
-    pub pool: u64,
+    pub pool: usize,
     pub caller: u64,
     pub address: u64,
     pub size: u64,
@@ -15,40 +18,101 @@ pub struct CpuAccess {
     pub write: bool,
 }
 
-#[derive(Default)]
-pub(super) struct Projection {
-    pub rows: Vec<CpuAccess>,
-    pub mapping_fragments: usize,
+pub struct CpuRange {
+    pub pool: usize,
+    pub range: Range<u64>,
 }
 
-impl Projection {
-    pub fn new(accesses: &[BufferAccess], mappings: &[Arc<Mapping>]) -> Self {
+#[derive(Default)]
+pub struct CpuInputs {
+    owners: Vec<CpuPool>,
+    reads: Vec<CpuRange>,
+    writes: Vec<CpuRange>,
+    lineage: Vec<CpuAccess>,
+    fragments: usize,
+}
+
+impl CpuInputs {
+    pub fn owners(&self) -> &[CpuPool] {
+        &self.owners
+    }
+
+    pub fn reads(&self) -> &[CpuRange] {
+        &self.reads
+    }
+
+    pub fn writes(&self) -> &[CpuRange] {
+        &self.writes
+    }
+
+    pub fn lineage(&self) -> &[CpuAccess] {
+        &self.lineage
+    }
+
+    pub fn fragments(&self) -> usize {
+        self.fragments
+    }
+
+    pub(crate) fn project(
+        accesses: impl Iterator<Item = BufferAccess>,
+        mut mappings: &[Arc<Mapping>],
+    ) -> Self {
         let mut product = Self::default();
-        let mut first = 0;
+        let mut owners = HashMap::new();
+        let mut reads = Projected::default();
+        let mut writes = Projected::default();
+        // Positive rows lend their already-projected base and original owner.
+        // Unregistered pools can acquire a CPU origin before this sealing cut.
+        let mut active = None;
+        let mut last_owner = None;
+        static LINEAGE: OnceLock<bool> = OnceLock::new();
+        let lineage = crate::input_authority_diagnostics()
+            || *LINEAGE.get_or_init(|| std::env::var_os("ZELDA_NVN_INPUT_LINEAGE").is_some());
         for access in accesses {
             let end = access.address + access.size;
-            while mappings
-                .get(first)
-                .is_some_and(|map| map.end() <= access.address)
-            {
-                first += 1;
-            }
-            for map in mappings[first..].iter().take_while(|map| map.start < end) {
+            while let [map, remaining @ ..] = mappings {
+                if map.start >= end {
+                    break;
+                }
+                if map.end() <= access.address {
+                    mappings = remaining;
+                    active = None;
+                    continue;
+                }
                 let caller = access.address.max(map.start);
-                let size = end.min(map.end()) - caller;
-                let Some((pool, address)) = map.cpu_alias(caller, size) else {
+                let stop = end.min(map.end());
+                let Some((pool, base, serial)) = active.or_else(|| {
+                    let (origin, base) = map.cpu_origin()?;
+                    let key = Arc::as_ptr(origin);
+                    let pool = match last_owner {
+                        Some((old, pool)) if old == key => pool,
+                        _ => *owners.entry(key).or_insert_with(|| {
+                            let index = product.owners.len();
+                            product.owners.push(CpuPool(origin.clone()));
+                            index
+                        }),
+                    };
+                    last_owner = Some((key, pool));
+                    Some((pool, base, product.owners[pool].serial()))
+                }) else {
+                    if stop == end {
+                        break;
+                    }
+                    mappings = remaining;
                     continue;
                 };
-                product.mapping_fragments += 1;
-                if let Some(previous) = product.rows.last_mut()
-                    && previous.pool == pool
-                    && previous.caller + previous.size == caller
-                    && previous.address + previous.size == address
-                    && (previous.read, previous.write) == (access.read, access.write)
-                {
-                    previous.size += size;
-                } else {
-                    product.rows.push(CpuAccess {
+                active = Some((pool, base, serial));
+                let address = base + (caller - map.start);
+                let size = stop - caller;
+                product.fragments += 1;
+                if access.read {
+                    reads.push(pool, address..address + size, serial);
+                }
+                if access.write {
+                    writes.push(pool, address..address + size, 0);
+                }
+                if lineage {
+                    product.note(CpuAccess {
                         pool,
                         caller,
                         address,
@@ -57,9 +121,71 @@ impl Projection {
                         write: access.write,
                     });
                 }
+                if stop == end {
+                    break;
+                }
+                mappings = remaining;
+                active = None;
             }
         }
+        product.reads = reads.finish(|span| product.owners[span.pool].serial());
+        product.writes = writes.finish(|_| 0);
         product
+    }
+
+    fn note(&mut self, access: CpuAccess) {
+        if let Some(previous) = self.lineage.last_mut()
+            && previous.pool == access.pool
+            && previous.caller + previous.size == access.caller
+            && previous.address + previous.size == access.address
+            && (previous.read, previous.write) == (access.read, access.write)
+        {
+            previous.size += access.size;
+        } else {
+            self.lineage.push(access);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Projected {
+    spans: Vec<CpuRange>,
+    last: (u64, u64),
+    reorder: bool,
+}
+
+impl Projected {
+    fn push(&mut self, pool: usize, range: Range<u64>, order: u64) {
+        let key = (order, range.start);
+        self.reorder |= key < self.last;
+        self.last = key;
+        if let Some(prev) = self.spans.last_mut()
+            && prev.pool == pool
+            && prev.range.start <= range.start
+            && prev.range.end >= range.start
+        {
+            prev.range.end = prev.range.end.max(range.end);
+        } else {
+            self.spans.push(CpuRange { pool, range });
+        }
+    }
+
+    fn finish(mut self, order: impl Fn(&CpuRange) -> u64) -> Vec<CpuRange> {
+        // A virtual alias can reverse canonical order. Coalesce after
+        // reordering only for that actual operand shape.
+        if self.reorder {
+            self.spans
+                .sort_unstable_by_key(|span| (order(span), span.range.start));
+            self.spans.dedup_by(|next, previous| {
+                if next.pool == previous.pool && next.range.start <= previous.range.end {
+                    previous.range.end = previous.range.end.max(next.range.end);
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+        self.spans
     }
 }
 
@@ -75,22 +201,16 @@ impl Program {
     }
 
     /// Requalify only removed Mapping owners before lending their projection.
-    /// A matching device revision performs no row or page-table walk.
-    pub fn cpu_accesses(&self, device: &Device) -> Result<&[CpuAccess], Error> {
+    pub fn cpu_inputs(&self, device: &Device) -> Result<&CpuInputs, Error> {
         if !Arc::ptr_eq(&self.0.ctx, device.context()) {
             return Err(Error::WrongDevice);
         }
         self.0.validate(&device.maps)?;
-        Ok(&self.0.source.metadata().cpu.rows)
+        Ok(&self.0.source.metadata().cpu)
     }
 
-    pub fn cpu_projection_fragments(&self) -> usize {
-        self.0.source.metadata().cpu.mapping_fragments
-    }
-
-    /// Structural rows for a detached reader. This grants no device or live
-    /// mapping authority; ordered use must still qualify the original source.
-    pub fn sealed_cpu_projection(&self) -> Option<&[CpuAccess]> {
-        Some(&self.0.source.sealed_metadata()?.cpu.rows)
+    /// Geometry only. Ordered use must still qualify the original source.
+    pub fn sealed_cpu_inputs(&self) -> Option<&CpuInputs> {
+        Some(&self.0.source.sealed_metadata()?.cpu)
     }
 }

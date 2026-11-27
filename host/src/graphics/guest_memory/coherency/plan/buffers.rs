@@ -13,53 +13,63 @@ impl Buffers {
     pub fn new(
         pools: &crate::graphics::guest_memory::pool::Index,
         program: &nvn::Program,
-        projected: &[nvn::CpuAccess],
+        inputs: &nvn::CpuInputs,
         revision: u64,
     ) -> Result<Self, BootFault> {
-        let mut reads = Vec::new();
-        let mut writes = Vec::new();
+        // Receipts are in original caller order, including on a fault.
+        let owners: Vec<_> = inputs
+            .owners()
+            .iter()
+            .map(|receipt| pools.cpu_projection_owner(receipt))
+            .collect::<Result<_, _>>()?;
+        let reads = inputs
+            .reads()
+            .iter()
+            .map(|span| (owners[span.pool].clone(), span.range.clone()))
+            .collect();
+        let writes = inputs
+            .writes()
+            .iter()
+            .map(|span| CpuSpan {
+                pool: owners[span.pool].clone(),
+                range: span.range.clone(),
+            })
+            .collect();
+        Ok(Self {
+            reads,
+            writes,
+            pools: owners.iter().map(|pool| pool.serial).collect(),
+            trace: Self::trace(program, inputs, &owners, revision),
+        })
+    }
+
+    fn trace(
+        program: &nvn::Program,
+        inputs: &nvn::CpuInputs,
+        owners: &[Arc<Pool>],
+        revision: u64,
+    ) -> input_trace::Plan {
         let mut trace = input_trace::Plan::default();
         let provenance = input_trace::Provenance::new(program);
-        let mut owners = HashMap::<u64, Arc<Pool>>::new();
-        for access in projected {
-            let pool = match owners.entry(access.pool) {
-                std::collections::hash_map::Entry::Occupied(owner) => owner.into_mut(),
-                std::collections::hash_map::Entry::Vacant(owner) => {
-                    owner.insert(pools.cpu_projection_owner(access)?)
-                }
-            };
+        for access in inputs.lineage() {
+            let serial = owners[access.pool].serial;
             let (caller, end, lo) = (access.caller, access.caller + access.size, access.address);
-            let hi = lo + access.size;
             trace
                 .lineage
-                .map(pool.serial, caller..end, lo, access.read, access.write);
-            if access.read {
-                reads.push((pool.clone(), lo..hi));
-                if let Some(provenance) = &provenance {
-                    trace.project(provenance, pool.serial, caller..end, lo);
+                .map(serial, caller..end, lo, access.read, access.write);
+            if let Some(provenance) = &provenance {
+                if access.read {
+                    trace.project(provenance, serial, caller..end, lo);
                 }
-            }
-            if access.write {
-                if provenance.is_some() {
-                    trace.write(pool.serial, lo..hi);
+                if access.write {
+                    trace.write(serial, lo..lo + access.size);
                 }
-                writes.push(CpuSpan {
-                    pool: pool.clone(),
-                    range: lo..hi,
-                });
             }
         }
         if let Some(provenance) = provenance {
             trace.finish(provenance, revision);
         }
-        coalesce_reads(&mut reads);
-        coalesce(&mut writes);
-        Ok(Self {
-            reads,
-            writes: writes.into(),
-            pools: owners.into_keys().collect(),
-            trace,
-        })
+        trace
     }
 
     pub fn with_image_writes(&self, mut images: Writes) -> Arc<[CpuSpan]> {

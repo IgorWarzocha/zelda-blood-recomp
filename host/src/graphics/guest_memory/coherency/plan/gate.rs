@@ -125,7 +125,7 @@ impl Resources {
             return Err("guarded-image-import");
         }
         let plan = self
-            .select_issue_plan(program, source.cpu_accesses(), projected)
+            .select_issue_plan(program, source.cpu_inputs(), projected)
             .map_err(|_| "cpu-input-capture")?;
         if !plan.images.is_empty() {
             return Err("converted-cpu-write");

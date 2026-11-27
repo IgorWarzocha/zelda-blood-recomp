@@ -1,7 +1,7 @@
 mod accesses;
 mod cpu_projection;
 pub use accesses::PhysicalAccesses;
-pub use cpu_projection::CpuAccess;
+pub use cpu_projection::{CpuAccess, CpuInputs, CpuRange};
 mod buffers;
 mod compare_batch;
 pub(crate) use buffers::visit as visit_scene_buffer_uses;
@@ -211,8 +211,8 @@ impl Program {
             Arc::downgrade(&owner.0) as std::sync::Weak<dyn Send + Sync>,
         )
     }
-    pub fn buffer_accesses(&self) -> &[crate::BufferAccess] {
-        &self.0.source.metadata().accesses
+    pub fn buffer_writer_count(&self) -> usize {
+        self.0.source.metadata().buffer_writers
     }
 
     pub fn input_read_provenance(&self) -> (u64, &[crate::InputRead], bool) {

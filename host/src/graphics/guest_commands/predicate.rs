@@ -224,9 +224,8 @@ impl Cursor {
                         bodies
                             .iter()
                             .filter(|p| p.needs_linking())
-                            .flat_map(nvn::Program::buffer_accesses)
-                            .filter(|r| r.write)
-                            .count(),
+                            .map(nvn::Program::buffer_writer_count)
+                            .sum::<usize>(),
                         bodies
                             .iter()
                             .filter(|p| p.needs_linking())

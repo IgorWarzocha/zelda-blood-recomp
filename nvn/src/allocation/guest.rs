@@ -1,8 +1,11 @@
 //! Original physical-pool membership, independent of mapping and byte authority.
 use super::{Error, Pool};
-use std::sync::{
-    Arc, OnceLock,
-    atomic::{AtomicU8, Ordering},
+use std::{
+    any::Any,
+    sync::{
+        Arc, OnceLock, Weak,
+        atomic::{AtomicU8, Ordering},
+    },
 };
 
 const UNCLAIMED: u8 = 0;
@@ -15,6 +18,7 @@ pub(crate) struct GuestOrigin {
     bytes: u64,
     state: AtomicU8,
     cpu: OnceLock<(u64, Option<u64>)>,
+    sdk: OnceLock<Weak<dyn Any + Send + Sync>>,
 }
 
 impl GuestOrigin {
@@ -24,17 +28,29 @@ impl GuestOrigin {
             bytes,
             state: AtomicU8::new(UNCLAIMED),
             cpu: OnceLock::new(),
+            sdk: OnceLock::new(),
         }
     }
 
     /// Immutable SDK projection, independent of current bytes and registration.
     pub(crate) fn cpu_alias(&self, address: u64, bytes: u64) -> Option<(u64, u64)> {
+        let &(pool, base) = self.cpu.get()?;
+        Some((pool, self.project(base?, address, bytes)?))
+    }
+
+    /// An absent registration may still publish; a registered lack of CPU
+    /// backing cannot change.
+    pub(crate) fn cpu_window(&self, address: u64, bytes: u64) -> Option<Option<u64>> {
+        let &(_, base) = self.cpu.get()?;
+        Some(base.and_then(|base| self.project(base, address, bytes)))
+    }
+
+    fn project(&self, base: u64, address: u64, bytes: u64) -> Option<u64> {
         let offset = address.checked_sub(self.address)?;
         if offset > self.bytes || bytes > self.bytes - offset {
             return None;
         }
-        let &(pool, base) = self.cpu.get()?;
-        Some((pool, base?.checked_add(offset)?))
+        base.checked_add(offset)
     }
 
     pub(crate) fn contains(&self, address: u64, bytes: u64) -> bool {
@@ -49,12 +65,33 @@ impl GuestOrigin {
     }
 }
 
+/// Original registration receipt, not an owner of the SDK pool or its memory.
+pub struct CpuPool(pub(crate) Arc<GuestOrigin>);
+
+impl CpuPool {
+    pub fn serial(&self) -> u64 {
+        self.0.pool_serial().expect("CPU projection registration")
+    }
+
+    pub fn live_owner<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        if self.0.state.load(Ordering::Acquire) != PUBLISHED {
+            return None;
+        }
+        self.0.sdk.get()?.upgrade()?.downcast().ok()
+    }
+}
+
 /// The SDK pool book publishes and retires this one original registration.
 /// Retained native footprints keep only its receipt, never this publishing owner.
 pub struct GuestRegistration(Arc<GuestOrigin>);
 
 impl GuestRegistration {
-    pub fn publish(&self) {
+    pub fn publish<T: Any + Send + Sync>(&self, owner: &Arc<T>) {
+        let owner = Arc::downgrade(owner) as Weak<dyn Any + Send + Sync>;
+        assert!(
+            self.0.sdk.set(owner).is_ok(),
+            "SDK pool owner published twice"
+        );
         assert!(
             self.0
                 .state

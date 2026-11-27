@@ -4,7 +4,7 @@ use std::sync::Arc;
 mod audit;
 mod guest;
 pub(crate) use guest::GuestOrigin;
-pub use guest::GuestRegistration;
+pub use guest::{CpuPool, GuestRegistration};
 #[cfg(target_os = "linux")]
 pub(crate) mod dma_buf;
 mod memory;

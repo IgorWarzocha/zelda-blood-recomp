@@ -40,6 +40,7 @@ static AUDIT_POOLS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
 });
 
 pub(super) struct Pool {
+    book: Arc<()>,
     pub serial: u64,
     pub address: u64,
     pub size: u64,
@@ -139,6 +140,7 @@ pub(super) struct Pools {
 /// publish a new index; remapping and retirement retain the metadata write lease.
 #[derive(Clone, Default)]
 pub(super) struct Index {
+    book: Arc<()>,
     addresses: BTreeMap<u64, Arc<Pool>>,
     pages: BTreeMap<u64, (Arc<Pool>, u64)>,
     cpu_pages: BTreeSet<u64>,
@@ -277,6 +279,7 @@ impl Pools {
             return Err(error);
         }
         let pool = Arc::new(Pool {
+            book: self.book.clone(),
             serial,
             address,
             size,
@@ -302,7 +305,7 @@ impl Pools {
             );
         }
         if let Some(registration) = &pool.physical_registration {
-            registration.publish();
+            registration.publish(&pool);
         }
         self.entries.insert(object, pool)?;
         Ok(true)

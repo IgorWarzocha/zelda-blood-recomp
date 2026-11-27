@@ -2,12 +2,12 @@
 use crate::hazards::Ranges;
 use crate::physical::InputGroup;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     sync::{Arc, Weak},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BufferAccess {
+pub(crate) struct BufferAccess {
     pub address: u64,
     pub size: u64,
     pub read: bool,
@@ -120,29 +120,57 @@ impl Footprint {
             self.overwritten.insert(start, end)
         }
     }
-    pub(crate) fn seal(self) -> (Vec<BufferAccess>, InputReads) {
-        let mut edges = BTreeMap::<u64, u8>::new();
-        for (mask, set) in [(1, self.input), (2, self.writes)] {
-            for (a, b) in set.into_iter() {
-                *edges.entry(a).or_default() ^= mask;
-                *edges.entry(b).or_default() ^= mask;
-            }
-        }
-        let mut last = 0;
+    pub(crate) fn freeze_group(self) -> Box<[BufferAccess]> {
+        Self::accesses(self.input, self.writes).collect()
+    }
+
+    pub(crate) fn seal(
+        self,
+        mappings: &[Arc<crate::map::Mapping>],
+    ) -> (crate::CpuInputs, InputReads, usize) {
+        let mut writers = 0;
+        let cpu = crate::CpuInputs::project(
+            Self::accesses(self.input, self.writes).inspect(|range| {
+                writers += usize::from(range.write);
+            }),
+            mappings,
+        );
+        (cpu, self.trace, writers)
+    }
+
+    fn accesses(input: Ranges, writes: Ranges) -> impl Iterator<Item = BufferAccess> {
+        let mut reads = input.into_iter().flat_map(|(a, b)| [a, b]).peekable();
+        let mut writes = writes.into_iter().flat_map(|(a, b)| [a, b]).peekable();
+        let mut last = 0u64;
         let mut mask = 0u8;
-        let mut spans = Vec::new();
-        for (pos, delta) in edges {
-            if mask != 0 {
-                spans.push(BufferAccess {
+        std::iter::from_fn(move || {
+            loop {
+                let read = reads.peek().copied();
+                let write = writes.peek().copied();
+                let pos = match (read, write) {
+                    (Some(a), Some(b)) => a.min(b),
+                    (Some(a), None) | (None, Some(a)) => a,
+                    (None, None) => return None,
+                };
+                let access = (mask != 0).then_some(BufferAccess {
                     address: last,
                     size: pos - last,
                     read: mask & 1 != 0,
                     write: mask & 2 != 0,
-                })
+                });
+                if read == Some(pos) {
+                    reads.next();
+                    mask ^= 1;
+                }
+                if write == Some(pos) {
+                    writes.next();
+                    mask ^= 2;
+                }
+                last = pos;
+                if access.is_some() {
+                    return access;
+                }
             }
-            mask ^= delta;
-            last = pos;
-        }
-        (spans, self.trace)
+        })
     }
 }

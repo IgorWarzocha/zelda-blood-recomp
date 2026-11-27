@@ -90,7 +90,7 @@ impl Plan {
             context,
             mappings: mappings.into_boxed_slice(),
             uploads: uploads.into_boxed_slice(),
-            logical: logical.seal().0.into_boxed_slice(),
+            logical: logical.freeze_group(),
             effects: effects.into_boxed_slice(),
             scope,
         })

@@ -44,7 +44,7 @@ pub(super) struct Plans {
     inserted: u64,
     requests: u64,
     lends: u64,
-    projection_rows: u64,
+    cpu_ranges: u64,
     buffer_lends: u64,
     mapping_lends: u64,
     mapping_fragments: u64,
@@ -68,7 +68,7 @@ impl Plans {
         pools: &Pools,
         images: &residency::Registry,
         program: &nvn::Program,
-        projected: &[nvn::CpuAccess],
+        inputs: &nvn::CpuInputs,
     ) -> Result<Arc<Plan>, BootFault> {
         let (key, lifetime) = program.source_lifetime_key();
         self.requests += 1;
@@ -91,9 +91,9 @@ impl Plans {
             self.buffer_lends += 1;
             previous.buffers.clone()
         } else {
-            self.projection_rows += projected.len() as u64;
-            self.mapping_fragments += program.cpu_projection_fragments() as u64;
-            Arc::new(buffers::Buffers::new(pools, program, projected, revision)?)
+            self.cpu_ranges += (inputs.reads().len() + inputs.writes().len()) as u64;
+            self.mapping_fragments += inputs.fragments() as u64;
+            Arc::new(buffers::Buffers::new(pools, program, inputs, revision)?)
         };
         let plan = {
             let mut entries = images.entries()?;
@@ -116,11 +116,11 @@ impl Plans {
             platform::frame_trace::event(
                 "nvn_input_plan",
                 format_args!(
-                    "requests={} lends={} builds={} projected_rows={} original_mapping_fragments={} retained_buffers={} unchanged_image_storage={}",
+                    "requests={} lends={} builds={} cpu_ranges={} original_mapping_fragments={} retained_buffers={} unchanged_image_storage={}",
                     self.requests,
                     self.lends,
                     self.inserted,
-                    self.projection_rows,
+                    self.cpu_ranges,
                     self.mapping_fragments,
                     self.buffer_lends,
                     self.mapping_lends,
@@ -202,23 +202,6 @@ fn coalesce(ranges: &mut Vec<CpuSpan>) {
             && ranges[out - 1].range.end >= ranges[i].range.start
         {
             ranges[out - 1].range.end = ranges[out - 1].range.end.max(ranges[i].range.end);
-        } else {
-            ranges.swap(out, i);
-            out += 1;
-        }
-    }
-    ranges.truncate(out);
-}
-
-fn coalesce_reads(ranges: &mut Reads) {
-    ranges.sort_unstable_by_key(|(pool, range)| (pool.serial, range.start));
-    let mut out = 0;
-    for i in 0..ranges.len() {
-        if out > 0
-            && ranges[out - 1].0.serial == ranges[i].0.serial
-            && ranges[out - 1].1.end >= ranges[i].1.start
-        {
-            ranges[out - 1].1.end = ranges[out - 1].1.end.max(ranges[i].1.end);
         } else {
             ranges.swap(out, i);
             out += 1;

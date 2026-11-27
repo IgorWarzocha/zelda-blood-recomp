@@ -5,7 +5,7 @@ impl Resources {
     pub(in crate::graphics::guest_memory::coherency::plan) fn select_issue_plan(
         &mut self,
         program: &nvn::Program,
-        rows: &[nvn::CpuAccess],
+        geometry: &nvn::CpuInputs,
         projected: Option<&IssuePlan>,
     ) -> Result<Arc<Plan>, BootFault> {
         if let Some(plan) =
@@ -15,6 +15,6 @@ impl Resources {
         }
         self.coherence
             .plans
-            .select(&self.pools, &self.images, program, rows)
+            .select(&self.pools, &self.images, program, geometry)
     }
 }

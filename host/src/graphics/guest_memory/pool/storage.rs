@@ -10,25 +10,20 @@ impl Pool {
 }
 
 impl Index {
-    /// Join a sealed native projection to the original live SDK incarnation.
-    /// The native Mapping owns the affine projection, not this lookup.
-    pub fn cpu_projection_owner(&self, access: &nvn::CpuAccess) -> Result<Arc<Pool>, BootFault> {
-        let owner = self
-            .addresses
-            .range(..=access.address)
-            .next_back()
-            .map(|(_, p)| p);
-        owner
+    /// The original registration belongs to this book. Pool registrations
+    /// never overlap in the address index, so a current owner has unchanged
+    /// predecessor precedence throughout its originally admitted extent.
+    pub fn cpu_projection_owner(&self, receipt: &nvn::CpuPool) -> Result<Arc<Pool>, BootFault> {
+        receipt
+            .live_owner::<Pool>()
             .filter(|pool| {
-                pool.serial == access.pool
+                Arc::ptr_eq(&self.book, &pool.book)
                     && pool.is_live()
+                    && pool.serial <= self.serial
+                    && pool.serial == receipt.serial()
                     && pool.source == Some(pool.address)
-                    && access.address >= pool.address
-                    && access.address - pool.address <= pool.size
-                    && access.size <= pool.size - (access.address - pool.address)
             })
-            .cloned()
-            .ok_or_else(|| fault(("retired native CPU projection", access.pool)))
+            .ok_or_else(|| fault(("retired native CPU projection", receipt.serial())))
     }
 
     /// Keep mapped physical pieces. An incomplete or non-affine

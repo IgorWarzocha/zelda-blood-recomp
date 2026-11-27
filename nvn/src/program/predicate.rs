@@ -74,8 +74,8 @@ impl PredicateSource {
         &self.0
     }
 
-    pub fn cpu_accesses(&self) -> &[crate::CpuAccess] {
-        &self.0.0.source.metadata().cpu.rows
+    pub fn cpu_inputs(&self) -> &crate::CpuInputs {
+        &self.0.0.source.metadata().cpu
     }
 
     pub fn select(

@@ -31,14 +31,15 @@ impl PlanProjection {
             "nvn_input_plan_projection",
             format_args!("source={source} role=conditional"),
         );
-        let Some(rows) = program.sealed_cpu_projection() else {
+        let Some(inputs) = program.sealed_cpu_inputs() else {
             return;
         };
         if !self.pools.mapping.current() {
             return;
         }
         let pools = self.pools.geometry();
-        let Ok(buffers) = buffers::Buffers::new(pools.index, program, rows, pools.revision) else {
+        let Ok(buffers) = buffers::Buffers::new(pools.index, program, inputs, pools.revision)
+        else {
             return;
         };
         let Some(mut entries) = self.images.try_entries() else {
