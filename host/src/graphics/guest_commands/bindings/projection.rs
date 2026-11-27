@@ -4,7 +4,7 @@ use crate::{
     fault::BootFault,
     graphics::{
         fault,
-        guest_shaders::{BindingRead, BindingTable, BufferOwners, Range, TableSources},
+        guest_shaders::{BindingRead, BindingWrites, BufferOwners, Range},
     },
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -63,75 +63,6 @@ impl<'a> BindingProjection<'a> {
 }
 
 impl BindingRead for BindingProjection<'_> {
-    fn table_sources(&self, table: BindingTable, consumed: u128) -> TableSources<'_> {
-        let written = |registers: &Registers| {
-            registers.patch.writes[self.stage]
-                .as_ref()
-                .map_or(0, |mask| {
-                    crate::graphics::guest_shaders::table_mask(table, mask.words())
-                })
-        };
-        let local = consumed & written(self.local);
-        let inherited = consumed & !local & written(self.incoming);
-        let local_stage = &self.local.stages[self.stage];
-        let incoming_stage = &self.incoming.stages[self.stage];
-        let deferred = matches!(
-            table,
-            BindingTable::Image | BindingTable::Texture | BindingTable::Sampler
-        ) && ((local != 0 && local_stage.deferred.is_some())
-            || (inherited != 0 && incoming_stage.deferred.is_some()));
-        TableSources::new(
-            table,
-            (local, &local_stage.bindings),
-            (inherited, &incoming_stage.bindings),
-            deferred,
-        )
-    }
-
-    fn deferred_words(
-        &self,
-        table: BindingTable,
-        count: u8,
-        masks: [u128; 2],
-        visit: &mut dyn FnMut(usize, u64),
-    ) -> Result<(), BootFault> {
-        let slot: fn(usize) -> Slot = match table {
-            BindingTable::Image => Slot::Image,
-            BindingTable::Texture => Slot::Texture,
-            BindingTable::Sampler => Slot::Sampler,
-            _ => return Ok(()),
-        };
-        let first = slot(0);
-        let last = slot(usize::from(count) - 1);
-        let [mut local, mut inherited] =
-            [(self.local, masks[0]), (self.incoming, masks[1])].map(|(registers, mask)| {
-                registers.stages[self.stage]
-                    .deferred
-                    .as_deref()
-                    .filter(|_| mask != 0)
-                    .into_iter()
-                    .flat_map(move |symbols| symbols.range(first..=last))
-                    .filter_map(move |(&key, &address)| {
-                        let index = key.bit() - first.bit();
-                        (mask & (1 << index) != 0).then_some((index, address))
-                    })
-                    .peekable()
-            });
-        while let Some((index, address)) = match (local.peek(), inherited.peek()) {
-            (Some((a, _)), Some((b, _))) if a < b => local.next(),
-            (_, Some(_)) => inherited.next(),
-            _ => local.next(),
-        } {
-            let word = self
-                .values
-                .get(&address)
-                .copied()
-                .ok_or_else(|| fault("missing submit-time NVN handle"))?;
-            visit(index, word);
-        }
-        Ok(())
-    }
-
     fn buffer_owners(&self, consumed: u64) -> Option<BufferOwners<'_>> {
         let written = self.local.patch.writes[self.stage]
             .as_ref()
@@ -144,6 +75,24 @@ impl BindingRead for BindingProjection<'_> {
         Some(owners)
     }
 
+    fn writes(&self) -> Option<BindingWrites> {
+        let word = |i: usize| {
+            self.local.patch.writes[self.stage]
+                .as_ref()
+                .map_or(0, |mask| mask.words()[i])
+                | self.incoming.patch.writes[self.stage]
+                    .as_ref()
+                    .map_or(0, |mask| mask.words()[i])
+        };
+        Some(BindingWrites {
+            buffers: word(0),
+            image: word(1) as u32,
+            textures: u128::from(word(2)) | u128::from(word(3)) << 64,
+            samplers: u128::from(word(4)) | u128::from(word(5)) << 64,
+            roots: std::array::from_fn(|i| word(6 + i)),
+        })
+    }
+
     fn uniform(&self, slot: usize) -> Result<Range, BootFault> {
         Ok(self.owner(Slot::Uniform(slot)).bindings.ubo[slot])
     }
@@ -152,6 +101,15 @@ impl BindingRead for BindingProjection<'_> {
     }
     fn texture(&self, slot: usize) -> Result<u64, BootFault> {
         self.handle(Slot::Texture(slot))
+    }
+    fn sampler(&self, slot: usize) -> Result<u64, BootFault> {
+        self.handle(Slot::Sampler(slot))
+    }
+    fn image(&self, slot: usize) -> Result<u64, BootFault> {
+        self.handle(Slot::Image(slot))
+    }
+    fn root(&self, bank: usize, word: usize) -> Result<u32, BootFault> {
+        Ok(self.owner(Slot::Constant(bank, word)).bindings.roots[bank][word])
     }
 }
 

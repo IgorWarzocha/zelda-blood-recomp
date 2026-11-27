@@ -121,7 +121,7 @@ impl ColdRequest {
     ) -> Result<Vec<u8>, CompileFailure> {
         let mut bytes = MAGIC.to_vec();
         bytes.extend_from_slice(compiler_identity().as_bytes());
-        REQUEST_ABI_VERSION.put(&mut bytes);
+        ABI_VERSION.put(&mut bytes);
         optimizer::verify()?;
         true.put(&mut bytes);
         source.identity().put(&mut bytes);
@@ -146,7 +146,7 @@ impl ColdRequest {
             return Err("cold request compiler/header/checksum mismatch".into());
         }
         let mut input = &bytes[header..];
-        if u32::get(&mut input).map_err(str::to_owned)? != REQUEST_ABI_VERSION {
+        if u32::get(&mut input).map_err(str::to_owned)? != ABI_VERSION {
             return Err("cold request ABI mismatch".into());
         }
         if !bool::get(&mut input).map_err(str::to_owned)? {

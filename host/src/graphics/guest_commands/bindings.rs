@@ -167,11 +167,7 @@ impl Registers {
             }
             (Value::Buffer(value), Slot::Storage(index)) => {
                 if current.bindings.ssbo[index] != *value {
-                    let bindings = Arc::make_mut(&mut current.bindings);
-                    bindings.ssbo[index] = *value;
-                    let bit = 1 << index;
-                    bindings.oversized_storage = (bindings.oversized_storage & !bit)
-                        | (u16::from(value.size > u64::from(u32::MAX)) << index);
+                    Arc::make_mut(&mut current.bindings).ssbo[index] = *value;
                 }
             }
             (Value::Handle(value), Slot::Texture(index)) => {

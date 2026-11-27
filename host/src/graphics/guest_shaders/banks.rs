@@ -1,13 +1,12 @@
 //! Queue binding state and the native compiler's NVN2 constant banks.
 use super::*;
+mod payload;
 mod policy;
 pub(super) use policy::Policy as ExecutableBankPolicy;
 pub(super) mod program;
 mod read;
-mod tables;
-pub(super) use program::RegisterBank;
-pub(in crate::graphics) use read::{BindingRead, BufferOwners, BufferProof};
-pub(in crate::graphics) use tables::{BindingTable, TableSources, mask as table_mask};
+pub(super) use payload::Payload;
+pub(in crate::graphics) use read::{BindingRead, BindingWrites, BufferOwners, BufferProof};
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub(crate) struct Range {
@@ -18,7 +17,6 @@ pub(crate) struct Range {
 #[derive(Clone, PartialEq)]
 pub(crate) struct Bindings {
     pub ubo: Table<Range, 18>,
-    pub oversized_storage: u16,
     pub ssbo: Table<Range, 16>,
     pub textures: Table<u64, 128>,
     pub samplers: Table<u64, 128>,
@@ -29,57 +27,30 @@ pub(crate) struct Bindings {
 // Recorded launches retain snapshots. A write forks only its own table;
 // unchanged tables carry their identity into the next operand capture.
 #[derive(Clone)]
-pub(crate) struct Table<T, const N: usize>(Arc<TableData<T, N>>);
-
-struct TableData<T, const N: usize> {
-    values: [T; N],
-    version: std::sync::OnceLock<Arc<()>>,
-}
-
-impl<T: Clone, const N: usize> Clone for TableData<T, N> {
-    fn clone(&self) -> Self {
-        Self {
-            values: self.values.clone(),
-            version: Default::default(),
-        }
-    }
-}
-
-impl<T, const N: usize> Table<T, N> {
-    // A capture pins only this small identity. Attaching a proof to a
-    // uniquely writable table never forces its inline values to move.
-    fn version(&self) -> &Arc<()> {
-        self.0.version.get_or_init(|| Arc::new(()))
-    }
-}
+pub(crate) struct Table<T, const N: usize>(Arc<[T; N]>);
 
 impl<T: Default, const N: usize> Default for Table<T, N> {
     fn default() -> Self {
-        Self(Arc::new(TableData {
-            values: std::array::from_fn(|_| T::default()),
-            version: Default::default(),
-        }))
+        Self(Arc::new(std::array::from_fn(|_| T::default())))
     }
 }
 
 impl<T: PartialEq, const N: usize> PartialEq for Table<T, N> {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || self.0.values == other.0.values
+        Arc::ptr_eq(&self.0, &other.0) || self.0.as_ref() == other.0.as_ref()
     }
 }
 
 impl<T, const N: usize> std::ops::Deref for Table<T, N> {
     type Target = [T; N];
     fn deref(&self) -> &Self::Target {
-        &self.0.values
+        &self.0
     }
 }
 
 impl<T: Clone, const N: usize> std::ops::DerefMut for Table<T, N> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        let table = Arc::make_mut(&mut self.0);
-        table.version.take();
-        &mut table.values
+        Arc::make_mut(&mut self.0)
     }
 }
 
@@ -87,7 +58,6 @@ impl Default for Bindings {
     fn default() -> Self {
         Self {
             ubo: Default::default(),
-            oversized_storage: 0,
             ssbo: Default::default(),
             textures: Default::default(),
             samplers: Default::default(),
@@ -129,7 +99,7 @@ impl Launch {
 #[derive(Clone)]
 pub(super) enum Bank {
     Empty,
-    Registers(Arc<RegisterBank>),
+    Bytes(Payload),
     /// Reuse the retained source allocation instead of copying C1 per draw.
     Source {
         offset: usize,
@@ -151,8 +121,15 @@ impl Bank {
             (Self::Source { offset: a, len: x }, Self::Source { offset: b, len: y }) => {
                 a == b && x == y
             }
-            (Self::Registers(a), Self::Registers(b)) => Arc::ptr_eq(a, b),
+            (Self::Bytes(a), Self::Bytes(b)) => a.same_owner(b),
             _ => false,
+        }
+    }
+
+    pub(super) fn same_value(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Bytes(a), Self::Bytes(b)) => a.same(b),
+            _ => self.same_owner(other),
         }
     }
 }
@@ -200,7 +177,7 @@ impl Banks {
         }
         let bytes = match self.banks.get(usize::from(bank))? {
             Bank::Empty | Bank::Guest(_) => return None,
-            Bank::Registers(bytes) => return bytes.word(byte as usize),
+            Bank::Bytes(bytes) => return bytes.word(byte as usize),
             Bank::Source { offset, len } => {
                 source.code().get(*offset..offset.checked_add(*len)?)?
             }
@@ -210,4 +187,8 @@ impl Banks {
             bytes.get(start..start.checked_add(4)?)?.try_into().ok()?,
         ))
     }
+}
+
+fn word(bytes: &mut [u8], at: usize, value: u32) {
+    bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
 }

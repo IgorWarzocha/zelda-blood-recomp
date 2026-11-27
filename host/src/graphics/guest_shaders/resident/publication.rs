@@ -4,7 +4,6 @@ use super::*;
 use nvn::abi as vk;
 mod banks;
 mod lookup;
-mod operands;
 mod proof;
 mod qualifier;
 mod windows;
@@ -16,7 +15,7 @@ pub(in crate::graphics::guest_shaders) struct Publication {
     windows: windows::Windows,
     hints: windows::Hints,
     lookup: lookup::Lookup,
-    root: operands::ImagePublication,
+    root: nvn::DataPublication,
     qualifier: qualifier::Qualifier,
     facts: Option<Facts>,
 }
@@ -77,9 +76,8 @@ impl Publication {
             scene.as_ref().map(|scene| *scene).map_err(|_| ()),
             compatible_reads.then_some(input.analysis.as_ref()),
         );
-        let physical_driver_patch = input
-            .physical_driver_patch(driver_copy_words)
-            .filter(|_| matches!(input.operands.banks.banks[0], Bank::Registers(_)));
+        let physical_driver_patch = input.physical_driver_patch(driver_copy_words);
+        let mutable = physical_driver_patch.is_some() || input.patch_first_group;
         if !same_code {
             if self
                 .facts
@@ -121,21 +119,15 @@ impl Publication {
         let mut bank_uses = 0;
         let mut holes = Vec::new();
         let mut constants = [n::ConstantBank::default(); n::CBUF_COUNT];
+        let mut scene_driver_use = None;
+        let mut indirect_driver = None;
         let mut fade_operand = None;
-        let mut active = input.bank_slots;
+        let mut active = input
+            .bank_plan
+            .map_or((1 << n::CBUF_COUNT) - 1, |plan| plan.slots);
         while active != 0 {
             let slot = active.trailing_zeros() as usize;
             active &= active - 1;
-            if let Bank::Registers(operand) = &input.operands.banks.banks[slot] {
-                constants[slot] = constant(0, operand.len() as u64)?;
-                if !(slot == 0
-                    && physical_driver_patch.is_some()
-                    && input.artifact.stage != n::Stage::Compute)
-                {
-                    constants[slot].flags |= n::CBUF_IMMUTABLE;
-                }
-                continue;
-            }
             let bank = self.banks[slot].bind(
                 slot,
                 input,
@@ -151,9 +143,18 @@ impl Publication {
                         .as_ref()
                         .and_then(|analysis| analysis.constant_read_ranges[slot].as_ref())
                 },
+                if facts.diagnostic || facts.tagged || snapshot {
+                    None
+                } else {
+                    facts.read_ranges.as_ref().map(|a| a.compute_group_reads)
+                },
+                physical_driver_patch,
             )?;
             constants[slot] = bank.constant;
             if let Some(usage) = bank.uses.iter().next() {
+                if slot == 0 && facts.scene.is_some() {
+                    scene_driver_use = Some(bank_uses);
+                }
                 if fade_fragment
                     && slot == 7
                     && let Bank::Guest(range) = input.operands.banks.banks[slot]
@@ -172,6 +173,7 @@ impl Publication {
             bank_uses += bank.uses.len();
             groups[slot] = bank.uses;
             holes.extend_from_slice(bank.holes);
+            indirect_driver = indirect_driver.or(bank.indirect);
         }
         let windows = self.windows.bind(
             &input.operands.windows,
@@ -193,9 +195,31 @@ impl Publication {
         let mut state = roots::state(constants, windows.memory, image, facts.fault, input.words);
         state.hint_address = hint_address;
         state.hint_count = hint_count;
-        let (root_image, mirror) =
-            self.root
-                .image(device, input, &state, physical_driver_patch, snapshot)?;
+        let root_words = state.words();
+        let (root, immutable_root) = if input.patch_first_group {
+            (
+                device
+                    .draw_operand_data(&roots::words(root_words))
+                    .map_err(fault)?,
+                None,
+            )
+        } else if input.graphics_request.is_some()
+            && !mutable
+            && facts.scene.is_none()
+            && !facts.origin_reader
+            && !fade_vertex
+            && !fade_fragment
+            && !facts.tagged
+        {
+            self.root.publish_root(device, root_words).map_err(fault)?
+        } else {
+            (
+                self.root
+                    .publish_rows(device, std::slice::from_ref(&root_words), |words| *words)
+                    .map_err(fault)?,
+                None,
+            )
+        };
         if fade_vertex {
             fade_operand = fade::vertex(input, windows.spans.get().unwrap(), &uses);
         }
@@ -214,70 +238,18 @@ impl Publication {
                 input.operands.windows
             );
         }
-        let physical = physical_driver_patch.is_some() || input.patch_first_group;
-        let inspect = facts.diagnostic
-            || facts.tagged
-            || facts.scene.is_some()
-            || facts.origin_reader
-            || fade_vertex
-            || fade_fragment
-            || snapshot;
-        let mode = if physical {
-            Some(if input.artifact.stage == n::Stage::Compute {
-                nvn::OperandPlacement::ComputePatch
-            } else {
-                nvn::OperandPlacement::DrawPatch
-            })
-        } else if inspect {
-            Some(nvn::OperandPlacement::Immutable)
-        } else {
-            None
-        };
-        let placed = mode
-            .map(|mode| root_image.place(mode))
-            .transpose()
-            .map_err(fault)?;
-        let indirect_driver = physical_driver_patch
-            .map(|(byte, size)| {
-                let offset = operands::patch_location(input, mirror, byte as usize, size as usize)
-                    .ok_or_else(|| fault("driver patch outside compiled stage operands"))?;
-                placed
-                    .as_ref()
-                    .unwrap()
-                    .slice(offset as u64, size)
-                    .map_err(fault)
-            })
-            .transpose()?;
-        let snapshot_driver = if let (Some(first), Some(target), Some((4, 12))) =
-            (mirror, placed.as_ref(), physical_driver_patch)
-        {
-            let offset = first as u64 + 4;
-            let mirror = target.slice(offset, 12).map_err(fault)?;
-            indirect_driver
-                .as_ref()
-                .filter(|d| d.address() != mirror.address())
-                .map(|_| mirror)
-        } else {
-            None
-        };
         let indirect_first_group = input
             .patch_first_group
-            .then(|| placed.as_ref().unwrap().slice(83 * 4, 4))
+            .then(|| root.slice(83 * 4, 4))
             .transpose()
             .map_err(fault)?;
-        let (root, uses) = if let Some(slice) = placed {
-            let root_input = PhysicalUse {
-                range: slice.clone(),
-                write: false,
-                read_role: nvn::PhysicalReadRole::Private,
-            };
-            (
-                nvn::StageRoot::Physical(slice),
-                nvn::PhysicalInputs::join([uses, vec![root_input].into()]),
-            )
-        } else {
-            (nvn::StageRoot::Image(root_image.clone()), uses)
+        let address = root.address();
+        let root_input = PhysicalUse {
+            range: root,
+            write: false,
+            read_role: nvn::PhysicalReadRole::Private,
         };
+        let uses = nvn::PhysicalInputs::join([uses, vec![root_input].into()]);
         let defer = input.runtime_directory
             && device.caps().partial_descriptors
             && !facts.origin_reader
@@ -291,8 +263,7 @@ impl Publication {
                 stage,
                 &input.operands.banks,
                 state,
-                root_image.clone(),
-                input.analysis.clone(),
+                scene_driver_use,
                 scene_windows,
             )
         });
@@ -312,13 +283,13 @@ impl Publication {
             artifact: input.artifact.clone(),
             graphics_request: input.graphics_request,
             rate_selector: input.rate_selector,
-            root,
+            root: address,
+            immutable_root,
             uses,
             layout: input.layout.clone(),
             material,
             qualifier,
             indirect_driver,
-            snapshot_driver,
             driver_copy_words,
             indirect_first_group,
             subgroup32: crate::graphics::guest_shaders::startup::ShaderCaps::from(device.caps())

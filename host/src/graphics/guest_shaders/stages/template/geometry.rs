@@ -8,10 +8,7 @@ pub(super) struct Inputs {
     program: Weak<program::Program>,
     proof: Option<BufferProof>,
     bounds: Option<Arc<AccessBounds>>,
-    current: Option<Arc<Banks>>,
-    uniforms: Option<BufferProof>,
-    words: Option<program::SelectorWords>,
-    geometry_banks: Option<Arc<Banks>>,
+    banks: Option<Arc<Banks>>,
     geometry: Option<(Launch, Arc<Geometry>)>,
     windows: Option<Arc<[Window]>>,
 }
@@ -24,71 +21,31 @@ pub(super) struct Geometry {
 
 pub(super) struct Capture {
     pub banks: Arc<Banks>,
-    pub words: Arc<[Option<u32>]>,
     pub geometry: Arc<Geometry>,
     pub bound_loan: bool,
     pub geometry_loan: bool,
 }
 
 impl Inputs {
-    pub fn values(
-        &mut self,
-        source: &n::Source,
-        program: &Arc<program::Program>,
-        input: &dyn BindingRead,
-        launch: Launch,
-    ) -> Result<(Arc<Banks>, Arc<[Option<u32>]>), BootFault> {
-        if self.program.as_ptr() != Arc::as_ptr(program) {
-            *self = Self {
-                program: Arc::downgrade(program),
-                ..Default::default()
-            };
-        }
-        let (banks, changed) =
-            program
-                .banks
-                .select(&mut self.current, &mut self.uniforms, input, launch)?;
-        let words = match &mut self.words {
-            Some(previous)
-                if program.same_handle_inputs(source, changed, previous, &banks, launch) =>
-            {
-                previous.launch = launch;
-                if !Arc::ptr_eq(&previous.banks, &banks) {
-                    previous.banks = banks.clone();
-                }
-                previous.words.clone()
-            }
-            _ => {
-                let selected = program.handles(source, banks.clone(), launch);
-                let words = selected.words.clone();
-                self.words = Some(selected);
-                words
-            }
-        };
-        Ok((banks, words))
-    }
-
     pub fn capture(
         &mut self,
         source: &n::Source,
         program: &Arc<program::Program>,
         input: &dyn BindingRead,
         launch: Launch,
+        banks: Banks,
     ) -> Result<Capture, BootFault> {
-        let (banks, words) = self.values(source, program, input, launch)?;
+        if self.program.as_ptr() != Arc::as_ptr(program) {
+            *self = Self {
+                program: Arc::downgrade(program),
+                ..Default::default()
+            };
+        }
         let mask = program.windows.owner_mask();
-        let fallback = program.windows.fallback_mask;
-        let owners = (fallback != 0)
-            .then(|| input.buffer_owners(fallback))
-            .flatten();
-        let bound_loan = (fallback == 0
-            || owners
-                .zip(self.proof.as_ref())
-                .is_some_and(|(owners, proof)| owners.matches(proof)))
-            && self
-                .geometry_banks
-                .as_ref()
-                .is_some_and(|old| program.windows.same_captured_bounds(old, &banks));
+        let owners = input.buffer_owners(mask);
+        let bound_loan = owners
+            .zip(self.proof.as_ref())
+            .is_some_and(|(owners, proof)| owners.matches(proof));
         let mut same_bounds = bound_loan;
         if !bound_loan {
             if mask == 0 {
@@ -97,7 +54,7 @@ impl Inputs {
                     self.bounds = Some(AccessBounds::empty());
                 }
             } else {
-                let bounds = program.windows.capture_bounds(input, &banks)?;
+                let bounds = program.windows.capture_bounds(input)?;
                 same_bounds = self
                     .bounds
                     .as_ref()
@@ -108,7 +65,12 @@ impl Inputs {
             }
             self.proof = owners.map(|owners| owners.retain());
         }
-        let same_banks = self.geometry_banks.as_ref().is_some_and(|prior| {
+        let banks = resident::Operands::admit_banks(
+            self.banks.as_ref(),
+            banks,
+            program.banks.packet_plan().slots,
+        );
+        let same_banks = self.banks.as_ref().is_some_and(|prior| {
             Arc::ptr_eq(prior, &banks) || program.same_geometry_banks(prior, &banks)
         });
         let prior = self.geometry.as_ref();
@@ -140,11 +102,10 @@ impl Inputs {
                 hints,
             })
         };
-        self.geometry_banks = Some(banks.clone());
+        self.banks = Some(banks.clone());
         self.geometry = Some((launch, geometry.clone()));
         Ok(Capture {
             banks,
-            words,
             geometry,
             bound_loan,
             geometry_loan,

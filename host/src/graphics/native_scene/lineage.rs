@@ -117,8 +117,8 @@ fn original_product(stage: Stage) -> &'static str {
 
 fn compaction(packet: &StagePacket) -> Option<[(&'static str, u64, u64); 2]> {
     let driver = packet.scene_driver().ok()?;
-    let pointer = |at| Some(u64::from(driver.word(at)?) | u64::from(driver.word(at + 4)?) << 32);
-    let capacity = driver.word(0x78)?;
+    let pointer = |at: usize| Some(u64::from_le_bytes(driver.get(at..at + 8)?.try_into().ok()?));
+    let capacity = u32::from_le_bytes(driver.get(0x78..0x7c)?.try_into().ok()?);
     Some([
         ("guest_tile_list", pointer(0x110)?, u64::from(capacity) * 4),
         ("guest_tile_counter", pointer(0x120)?, 8),

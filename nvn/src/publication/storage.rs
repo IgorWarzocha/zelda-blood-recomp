@@ -127,7 +127,7 @@ pub(crate) struct Store {
 }
 
 impl Store {
-    pub(crate) fn nominate(&self, owner: &Arc<dyn super::DormantInputs>) -> bool {
+    pub(super) fn nominate(&self, owner: &Arc<dyn super::DormantInputs>) -> bool {
         self.dormant.nominate(owner)
     }
 
@@ -153,7 +153,7 @@ impl Store {
             .device_memory_budget()
             .is_some_and(|[used, budget]| budget.saturating_sub(used) < 256 << 20);
         let charge = size.saturating_mul(5).saturating_add(256);
-        // Native bytes, retained operand sections or dense shadow, and slot metadata.
+        // Native bytes, bounded original bank words or dense shadow, and slot metadata.
         let limit = crate::CommandCapacity::current().publication_charge;
         let reuse_pressure =
             pressure || self.counts.retained.load(Relaxed).saturating_add(charge) > REUSE_TARGET;

@@ -7,7 +7,7 @@ impl Cache {
         source: &Arc<n::Source>,
         analysis: &n::Analysis,
         descriptor_usage: [bool; 2],
-        words: Arc<[Option<u32>]>,
+        words: Vec<Option<u32>>,
         directory: &Pools<'_>,
         caps: &nvn::GpuCaps,
         program: Option<&resident::QualificationProgram>,

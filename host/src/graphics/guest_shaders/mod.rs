@@ -25,9 +25,7 @@ use shader::native as n;
 use std::{collections::HashMap, path::Path, sync::Arc};
 
 use banks::Banks;
-pub(super) use banks::{
-    BindingRead, BindingTable, Bindings, BufferOwners, Launch, Range, TableSources, table_mask,
-};
+pub(super) use banks::{BindingRead, BindingWrites, Bindings, BufferOwners, Launch, Range};
 pub(crate) use cold_startup::startup_shader_worker;
 pub(super) use graphics::GraphicsInterface;
 pub(in crate::graphics) use prediction::Nomination as ShaderLead;
@@ -38,7 +36,7 @@ pub(super) use scene::scene_boundary;
 pub(super) use scene::{SceneCompaction, SceneImage, ScenePatch};
 pub(super) use stages::{
     RootWords, StageInvocation, StageInvocationRequest, StagePackets, StageProcedure,
-    StageProcedures,
+    StageProcedures, StageSite, StageTemplate,
 };
 pub(super) use startup::{device_stage, stage_layout};
 pub(super) use startup_graphics::GraphicsStartupProduct;

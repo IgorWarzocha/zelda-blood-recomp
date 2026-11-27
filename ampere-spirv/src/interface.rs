@@ -10,7 +10,7 @@
 
 use crate::program::Stage;
 
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 1;
 pub const STAGE_COUNT: usize = 8;
 pub const ROOT_PUSH_BYTES: u32 = 64;
 pub const IMAGE_BINDING_STRIDE: u32 = 256;
@@ -344,10 +344,6 @@ pub use offset::*;
 
 mod analysis;
 pub use analysis::Analysis;
-mod operands;
-mod private_bank;
-pub use operands::{OperandLayout, OperandRange};
-pub use private_bank::{PrivateBankLayout, PrivateRun, PrivateTable, PrivateWordSource};
 
 /// Output primitive emitted for a mesh shader. Absent for every other stage,
 /// and for a mesh module that did not declare one.

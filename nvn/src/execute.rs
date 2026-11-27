@@ -260,7 +260,7 @@ impl Recorder<'_> {
         for check in packet.null_checks.iter().flat_map(|checks| checks.iter()) {
             check.record(self)?;
         }
-        let (buffer_stages, buffer_writes, mut buffer_scope, roots_ordered) =
+        let (buffer_stages, buffer_writes, mut buffer_scope) =
             buffers::admit(self, packet, p, graphics)?;
         let mut operands = Vec::new();
         match &action {
@@ -295,10 +295,6 @@ impl Recorder<'_> {
             _ => {}
         }
         let resources = LaunchPlan::prepare(plan, p, packet, &action)?;
-        let mut packet = packet.clone();
-        if !roots_ordered {
-            Arc::make_mut(&mut packet.roots).sort_unstable_by_key(|(stage, _)| *stage);
-        }
         self.ops.push(Op::Launch(Arc::new(Launch {
             resources,
             plan: plan.map(LaunchPlan::downgrade),
@@ -306,7 +302,7 @@ impl Recorder<'_> {
             native_state: Default::default(),
             samples: samples.cloned(),
             pipeline: p.clone(),
-            packet,
+            packet: packet.clone(),
             action,
             buffer_stages,
             buffer_writes,

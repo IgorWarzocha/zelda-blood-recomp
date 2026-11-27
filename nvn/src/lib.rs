@@ -58,9 +58,7 @@ mod preparation;
 mod publication;
 pub use predicate::{PredicateDraw, PredicateLineage, PredicateOperand};
 pub use preparation::{BindingCoverage, Preparation, Sealing};
-pub use publication::{DataPublication, DormantInputs};
-mod operands;
-pub use operands::{OperandPlacement, StageOperandImage, StageRoot};
+pub use publication::{DataPublication, DormantInputs, ImmutableRoot, SparseData};
 mod upload_arena;
 pub use map::{BindingSpan, MapVacancy, MapWitness};
 pub use physical::{

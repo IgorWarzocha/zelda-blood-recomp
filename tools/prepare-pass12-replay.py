@@ -94,7 +94,7 @@ def inputs(directory):
     abi, spans, image_count = struct.unpack_from("<3I", data)
     ptr = lambda index: struct.unpack_from("<Q", data, index * 4)[0]
     hints, = struct.unpack_from("<I", data, 86 * 4)
-    if abi not in (1, 2) or image_count or spans > LIMIT // 32 or hints > LIMIT // 32:
+    if abi != 1 or image_count or spans > LIMIT // 32 or hints > LIMIT // 32:
         raise ValueError("unsupported root ABI, image route or directory extent")
     for bank in range(18):
         addr, size = struct.unpack_from("<QI", data, (4 + bank * 4) * 4)
@@ -103,23 +103,6 @@ def inputs(directory):
     c0, c0_bytes = struct.unpack_from("<QI", data, 16)
     if c0 + 4 != driver_address or c0_bytes < 16 or read(driver_address, 12) != grid:
         raise ValueError("driver grid is not the patched C0 input in the replay image")
-    if abi == 2:
-        # The diagnostic observer exposes the original C0 byte image. Native
-        # fixed reads address the exact packed spans compiled for this source.
-        words, = map(int, fields["operand-words"])
-        if not 88 <= words <= LIMIT // 4:
-            raise ValueError("invalid native stage operand extent")
-        native = read(root, words * 4)
-        previous = 0
-        count = sum(name.startswith("c0-span-") for name in fields)
-        for i in range(count):
-            logical, offset, length = map(int, fields[f"c0-span-{i}"])
-            if (logical < previous or offset < 352 or length <= 0
-                    or (logical | offset | length) % 4 or logical + length > c0_bytes
-                    or offset + length > len(native)
-                    or native[offset:offset + length] != read(c0 + logical, length)):
-                raise ValueError("native C0 operand differs from its captured logical input")
-            previous = logical + length
     writable = []
     for table, count, directory in ((ptr(76), spans, True), (ptr(84), hints, False)):
         if count and not table:

@@ -1,7 +1,6 @@
 //! The scene slot owns two access views of its private compaction storage.
 //! Neither view borrows guest-byte authority or another execution's arguments.
 use super::*;
-use nvn::{Device, PhysicalSlice};
 
 const LIST: u64 = 0xff00_0000_0000_0000;
 const COUNTER: u64 = 0xff00_0001_0000_0000;
@@ -71,17 +70,20 @@ impl SceneCompaction {
     pub(super) fn bind(
         &self,
         stage: Stage,
-        driver_len: usize,
+        driver: &mut [u8],
         root: &mut n::RootState,
         uses: &mut Vec<PhysicalUse>,
-    ) -> Result<[(usize, u64); 2], BootFault> {
+    ) -> Result<(), BootFault> {
         let (directory, offsets) = match stage {
             Stage::TileClassify => (&self.classify, [0x110, 0x120]),
             Stage::TileResolve => (&self.resolve, [0x1c0, 0x130]),
             _ => return Err(fault("FSR compaction bound outside its exact stage")),
         };
-        if offsets.iter().any(|&offset| offset + 8 > driver_len) {
-            return Err(fault("FSR private compaction pointer outside C0"));
+        for (offset, token) in offsets.into_iter().zip([LIST, COUNTER]) {
+            driver
+                .get_mut(offset..offset + 8)
+                .ok_or_else(|| fault("FSR private compaction pointer outside C0"))?
+                .copy_from_slice(&token.to_le_bytes());
         }
         root.memory_address = directory.table.range.address();
         root.memory_count = 2;
@@ -94,6 +96,6 @@ impl SceneCompaction {
                 .chain(std::iter::once(&directory.table))
                 .cloned(),
         );
-        Ok([(offsets[0], LIST), (offsets[1], COUNTER)])
+        Ok(())
     }
 }

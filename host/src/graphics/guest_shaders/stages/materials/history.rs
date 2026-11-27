@@ -4,6 +4,7 @@ use super::Key;
 use std::{
     collections::{HashMap, VecDeque},
     fmt,
+    mem::size_of,
     sync::Arc,
 };
 
@@ -41,7 +42,7 @@ impl History {
         }
         // Include key allocation, scalar word capacity and conservative index
         // capacity. The source is only its 32-byte identity, never an owner.
-        let bytes = key.retained_bytes() + 256;
+        let bytes = size_of::<Key>() + key.words.capacity() * size_of::<Option<u32>>() + 256;
         if bytes > MAX_BYTES {
             return;
         }

@@ -12,7 +12,6 @@
 - Guarded constant-bank arms qualify immutable extents and physical base alignment once → aligned literal loads and exact indexed sites certified by the source table. Read guest words at their original PCs. Failed guard → complete original arm. Clear the certificate before cold arms and deferred helpers.
 - Read-only loads need current physical-bank ownership. Original stage may retain proof in `Specialization.readonly_constant_banks` before executable selection. Qualify both executable keys and complete request codec. Default and explicitly decoded legacy masks are zero. Literal bank → choose form at emission. Dynamic bank → original bank guard, then mask. Preserve reached bounds, alignment, faults, vector/scalar fallback and alias-visible loads.
 - Outlined constant helpers keep separate read-only/mutable identities. Pass descriptor/fault args, never entry-function SSA. No unused runtime bank flags or cached guest values. Earlier ordered private compute-argument copies do not invalidate the consuming module promise. Other graphics/mesh patch targets stay conservative.
-- Private C0/C2/C17 fixed reads use the compiled stage operand offsets. Any unproved bank or byte index keeps the complete addressable extent and executed faults; a flat vector crossing its bank field retains scalar bank selection. Layout changes rotate the physical artifact ABI, not address-free requests.
 
 ### Floating-point and position contracts
 

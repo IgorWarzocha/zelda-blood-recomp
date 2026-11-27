@@ -11,7 +11,7 @@ pub struct Parameters {
 /// the model's neighbourhoods or its chosen tiling at a different resolution.
 pub fn parameters(
     stage: ScenePostprocessStage,
-    driver: impl Fn(usize) -> Option<u32>,
+    driver: &[u8],
     old_input: [u32; 2],
     new_input: [u32; 2],
     output: [u32; 2],
@@ -24,7 +24,7 @@ pub fn parameters(
     {
         return Err("scene root domain must be within 2..=65535".into());
     }
-    let roots = Roots(&driver);
+    let roots = Roots(driver);
     let mut plan = Parameters {
         words: Vec::new(),
         groups: None,
@@ -64,11 +64,15 @@ pub fn parameters(
     Ok(plan)
 }
 
-struct Roots<'a>(&'a dyn Fn(usize) -> Option<u32>);
+struct Roots<'a>(&'a [u8]);
 
 impl Roots<'_> {
     fn word(&self, at: usize) -> Result<u32, String> {
-        (self.0)(at).ok_or_else(|| format!("scene driver root C0+{at:x} missing"))
+        let bytes = self
+            .0
+            .get(at..at + 4)
+            .ok_or_else(|| format!("scene driver root C0+{at:x} missing"))?;
+        Ok(u32::from_le_bytes(bytes.try_into().unwrap()))
     }
 
     fn expect(&self, at: usize, expected: u32) -> Result<(), String> {

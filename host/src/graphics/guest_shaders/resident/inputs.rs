@@ -11,6 +11,34 @@ pub(in crate::graphics::guest_shaders) struct Operands {
     pub hints: Arc<[Option<u64>]>,
 }
 
+impl Operands {
+    pub fn admit_banks(prior: Option<&Arc<Banks>>, mut banks: Banks, mut slots: u32) -> Arc<Banks> {
+        if let Some(prior) = prior {
+            let mut changed = false;
+            while slots != 0 {
+                let slot = slots.trailing_zeros() as usize;
+                slots &= slots - 1;
+                let old = &prior.banks[slot];
+                let new = &mut banks.banks[slot];
+                if old.same_value(new) {
+                    if matches!(old, Bank::Bytes(_)) {
+                        *new = old.clone();
+                    }
+                } else {
+                    changed = true;
+                }
+            }
+            if changed {
+                Arc::new(banks)
+            } else {
+                prior.clone()
+            }
+        } else {
+            Arc::new(banks)
+        }
+    }
+}
+
 pub(in crate::graphics::guest_shaders) struct PacketInputs<'a> {
     pub source: &'a Arc<n::Source>,
     pub analysis: &'a Arc<n::Analysis>,
@@ -26,10 +54,14 @@ pub(in crate::graphics::guest_shaders) struct PacketInputs<'a> {
     pub driver_patch: Option<(u64, u64)>,
     pub patch_first_group: bool,
     pub witnesses: &'a Arc<[DescriptorWitness]>,
-    pub bank_slots: u32,
+    pub bank_plan: Option<crate::graphics::guest_shaders::banks::program::PacketPlan>,
 }
 
 impl PacketInputs<'_> {
+    pub(super) fn omits_first_instance(&self) -> bool {
+        self.artifact.stage != n::Stage::Compute && !self.artifact.interface.first_instance_constant
+    }
+
     /// Physical mirrors may omit source-proved unused or builtin-supplied words.
     /// The logical driver patch still excludes GPU-produced values from CPU selectors.
     pub(super) fn driver_copy_words(

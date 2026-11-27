@@ -53,8 +53,7 @@ impl Launch {
             } else {
                 reused[0] = 1;
             }
-            let addresses = self.packet.root_addresses()?;
-            let roots = &*addresses.as_ptr().cast::<[u8; 64]>();
+            let roots = &*self.packet.roots.as_ptr().cast::<[u8; 64]>();
             match self.resources.bound().map(Arc::as_ref) {
                 Some(Bound::Heap(heap)) => heap.snapshot.bind(cmd, roots, same_resident_heap),
                 set => {

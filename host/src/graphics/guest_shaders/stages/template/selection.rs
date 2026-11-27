@@ -28,7 +28,6 @@ struct Retirement {
 struct Prior {
     product: Weak<materials::Product>,
     scope: Weak<DescriptorScope>,
-    words: Weak<[Option<u32>]>,
 }
 
 impl StageSite {
@@ -83,34 +82,19 @@ impl StageSite {
         }
     }
 
-    pub(super) fn preview_words(
-        &self,
-        source: &n::Source,
-        program: &Arc<super::program::Program>,
-        bindings: &dyn BindingRead,
-        launch: Launch,
-    ) -> Result<Arc<[Option<u32>]>, BootFault> {
-        let (_, words) = self
-            .0
-            .inputs
-            .lock()
-            .map_err(fault)?
-            .values(source, program, bindings, launch)?;
-        Ok(words)
-    }
-
     pub(super) fn capture_geometry(
         &self,
         source: &n::Source,
         program: &Arc<super::program::Program>,
         bindings: &dyn BindingRead,
         launch: Launch,
+        banks: Banks,
     ) -> Result<super::geometry::Capture, BootFault> {
         self.0
             .inputs
             .lock()
             .map_err(fault)?
-            .capture(source, program, bindings, launch)
+            .capture(source, program, bindings, launch, banks)
     }
 
     /// Fresh table bytes add only their actual descendant windows to the
@@ -130,13 +114,13 @@ impl StageSite {
 
     pub(super) fn lend(
         &self,
-        words: &Arc<[Option<u32>]>,
+        words: &[Option<u32>],
         directories: [u64; 2],
         null_descriptor: bool,
         scope: &Arc<DescriptorScope>,
     ) -> Option<materials::Selected> {
-        let mut owner = self.0.material.lock().unwrap();
-        let prior = owner.as_mut()?;
+        let owner = self.0.material.lock().unwrap();
+        let prior = owner.as_ref()?;
         // The current submission has already admitted this exact descriptor
         // book/mapping. A changed book re-enters exact slot qualification, even
         // when the handle words and directory object IDs happen to be equal.
@@ -145,28 +129,19 @@ impl StageSite {
             return None;
         }
         let key = &product.cache_key;
-        if key.directories != directories || key.null_descriptor != null_descriptor {
+        if key.directories != directories
+            || key.words != words
+            || key.null_descriptor != null_descriptor
+        {
             return None;
-        }
-        if !std::ptr::eq(prior.words.as_ptr(), Arc::as_ptr(words)) {
-            if !Arc::ptr_eq(&key.words, words) && key.words != *words {
-                return None;
-            }
-            prior.words = Arc::downgrade(words);
         }
         Some(materials::Selected::loan(product))
     }
 
-    pub(super) fn remember(
-        &self,
-        selected: &materials::Selected,
-        scope: &Arc<DescriptorScope>,
-        words: &Arc<[Option<u32>]>,
-    ) {
+    pub(super) fn remember(&self, selected: &materials::Selected, scope: &Arc<DescriptorScope>) {
         *self.0.material.lock().unwrap() = Some(Prior {
             product: selected.nominate(),
             scope: Arc::downgrade(scope),
-            words: Arc::downgrade(words),
         });
     }
 }

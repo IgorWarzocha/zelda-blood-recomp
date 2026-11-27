@@ -74,15 +74,16 @@ impl State {
         self.recipes.requested(&self.compilation, &self.stable)?;
         timing.mark("demand");
         let program = &template.program;
+        let (banks, sparse) = program.banks.capture(input.bindings, input.launch, true)?;
+        let words = program.handles(source, &banks, input.launch);
         let geometry::Capture {
             banks,
-            words,
             geometry,
             bound_loan,
             geometry_loan,
         } = input
             .site
-            .capture_geometry(source, program, input.bindings, input.launch)?;
+            .capture_geometry(source, program, input.bindings, input.launch, banks)?;
         timing.mark("roots");
         let directory = Pools::new(resources, input.textures, input.samplers, records);
         let scope = resources.descriptor_scope();
@@ -102,12 +103,12 @@ impl State {
                 source,
                 &program.analysis,
                 program.descriptors,
-                words.clone(),
+                words,
                 &directory,
                 device.caps(),
                 Some(&program.qualification),
             )?;
-            input.site.remember(&selected, scope, &words);
+            input.site.remember(&selected, scope);
             selected
         };
         super::super::input_lineage::capture(
@@ -145,6 +146,20 @@ impl State {
             .counts
             .geometry_loans
             .fetch_add(u64::from(geometry_loan), Relaxed);
+        if sparse.banks != 0 {
+            template
+                .counts
+                .sparse_banks
+                .fetch_add(sparse.banks, Relaxed);
+            template
+                .counts
+                .sparse_dense_bytes
+                .fetch_add(sparse.dense_bytes, Relaxed);
+            template
+                .counts
+                .sparse_words
+                .fetch_add(sparse.words, Relaxed);
+        }
         template.counts.invocation_captures.fetch_add(1, Relaxed);
         let (witness, extra) = match pointer_witness {
             Ok(expansion) => (Ok(expansion.witness), expansion.windows),

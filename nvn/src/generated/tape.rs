@@ -43,7 +43,6 @@ pub(crate) struct TapeActions {
     previous: Vec<u8>,
     roots: Option<roots::Roots>,
     ordinals: Option<ordinals::Slots>,
-    ordinary_root_control: bool,
 }
 
 impl TapeActions {
@@ -183,16 +182,11 @@ impl TapeActions {
                 stream: end..next,
                 scratch,
                 roots: if explicit {
-                    roots.add(operands.roots, operands.root_count)
+                    roots.add(operands.immutable, shape.push_bytes.min(64))
                 } else {
                     0..0
                 },
-                ordinals: if explicit
-                    && operands
-                        .roots
-                        .iter()
-                        .any(|(_, root)| matches!(root, crate::StageRoot::Image(_)))
-                {
+                ordinals: if explicit && !operands.immutable.is_empty() {
                     ordinals.add(operands.ordinals)
                 } else {
                     0..0
@@ -214,7 +208,6 @@ impl TapeActions {
         for required in scratch_groups {
             scratch.push(Storage::new(ctx, required.size, Some(required))?);
         }
-        static ORDINARY_ROOT_CONTROL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         Ok(Some(Self {
             fixed,
             actions,
@@ -225,9 +218,6 @@ impl TapeActions {
             previous: Vec::new(),
             roots: roots.allocate(ctx)?,
             ordinals: ordinals.allocate(ctx)?,
-            ordinary_root_control: *ORDINARY_ROOT_CONTROL.get_or_init(|| {
-                std::env::var_os("ZELDA_DIAG_TAPE_ORDINARY_STAGE_ROOTS").is_some_and(|v| v == "1")
-            }),
         }))
     }
 
@@ -241,7 +231,7 @@ impl TapeActions {
         &mut self,
         launches: impl ExactSizeIterator<Item = &'a Launch>,
         mut changes: Option<&mut Changes>,
-        mut root_work: Option<&mut [u64; 6]>,
+        root_work: &mut [u64; 6],
     ) -> Result<([u64; 2], bool), Error> {
         if launches.len() != self.actions.len() {
             return Err(Error::Invalid("retained tape action count"));
@@ -260,24 +250,24 @@ impl TapeActions {
                             }
                             Ok(())
                         };
-                        let patched = roots::publish(
-                            if layout.explicit {
-                                self.roots.as_mut()
-                            } else {
-                                None
-                            },
-                            action.roots.clone(),
-                            inputs.roots,
-                            inputs.root_count,
-                            self.ordinary_root_control,
-                            |bytes| emit(Field::Roots, bytes),
-                            root_work.as_deref_mut().map(|work| &mut work[..3]),
-                        )?;
-                        if layout.explicit
-                            && let Some(work) = root_work.as_deref_mut()
+                        let patched = if layout.explicit
+                            && !action.roots.is_empty()
+                            && let Some(roots) = self.roots.as_mut()
                         {
-                            work[2] += u64::from(!patched || self.ordinary_root_control);
-                            work[5] += inputs
+                            roots.publish(
+                                action.roots.clone(),
+                                inputs.immutable,
+                                inputs.roots,
+                                |bytes| emit(Field::Roots, bytes),
+                                (&mut root_work[..3]).try_into().unwrap(),
+                            )?
+                        } else {
+                            emit(Field::Roots, roots::bytes(inputs.roots))?;
+                            false
+                        };
+                        if layout.explicit {
+                            root_work[2] += u64::from(!patched);
+                            root_work[5] += inputs
                                 .ordinals
                                 .iter()
                                 .filter(|table| table.address != 0)
@@ -292,7 +282,7 @@ impl TapeActions {
                                 inputs.ordinals,
                                 inputs.heap,
                                 |bytes| emit(Field::Heap, bytes),
-                                root_work.as_deref_mut().map(|work| &mut work[3..]),
+                                &mut root_work[3..],
                             )?;
                         } else {
                             emit(Field::Heap, inputs.heap)?;

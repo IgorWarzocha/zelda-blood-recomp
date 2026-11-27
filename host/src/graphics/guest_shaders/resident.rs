@@ -36,13 +36,13 @@ pub(crate) struct StagePacket {
     pub artifact: Arc<n::Artifact>,
     graphics_request: Option<[u8; 32]>,
     pub rate_selector: nvn::graphics::rate_palette::Selector,
-    pub root: nvn::StageRoot,
+    pub root: u64,
+    pub immutable_root: Option<nvn::ImmutableRoot>,
     pub uses: nvn::PhysicalInputs,
     pub layout: nvn::DescriptorLayout,
     pub material: Option<DescriptorMaterial>,
     pub qualifier: Option<Arc<dyn nvn::TextureQualifier>>,
     pub indirect_driver: Option<PhysicalSlice>,
-    pub snapshot_driver: Option<PhysicalSlice>,
     pub driver_copy_words: u8,
     pub indirect_first_group: Option<PhysicalSlice>,
     pub subgroup32: bool,
@@ -69,7 +69,8 @@ impl StagePacket {
     }
 
     pub fn single_stage(&self) -> nvn::ShaderPacket {
-        let roots = Arc::from([(self.artifact.stage.native_index() as u8, self.root.clone())]);
+        let mut roots = [0; n::STAGE_COUNT];
+        roots[self.artifact.stage.native_index()] = self.root;
         let mut materials = [const { None }; 8];
         materials[0] = self.material.clone();
         nvn::ShaderPacket {
@@ -82,6 +83,7 @@ impl StagePacket {
                 .into_iter()
                 .collect(),
             roots,
+            immutable_roots: Default::default(),
             uses: self.uses.clone(),
             materials,
             qualifiers: self.qualifier.iter().cloned().collect(),

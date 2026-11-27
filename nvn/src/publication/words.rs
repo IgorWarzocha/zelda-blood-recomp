@@ -1,28 +1,35 @@
 //! Publication values share one storage owner; fixed records keep a dense shadow.
+use super::bank::Bank;
 use crate::Error;
-use crate::operands::Contents;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Form {
-    Operands,
+    Bank,
     Dense,
 }
 
 pub(super) enum Shadow {
-    Operands(Option<Arc<Contents>>),
-    Dense(Box<[u32]>),
+    Bank(Option<Bank>),
+    Dense(Arc<[u32]>),
 }
 impl Shadow {
+    pub fn bank(&self) -> Option<&Bank> {
+        match self {
+            Self::Bank(bank) => bank.as_ref(),
+            _ => None,
+        }
+    }
+
     pub fn new(form: Form, bytes: usize) -> Self {
         match form {
-            Form::Operands => Self::Operands(None),
+            Form::Bank => Self::Bank(None),
             Form::Dense => Self::Dense(vec![0; bytes / 4].into()),
         }
     }
     pub fn form(&self) -> Form {
         match self {
-            Self::Operands(_) => Form::Operands,
+            Self::Bank(_) => Form::Bank,
             Self::Dense(_) => Form::Dense,
         }
     }
@@ -70,7 +77,7 @@ impl<I: Iterator<Item = u32> + Clone> Input for Dense<I> {
         let Shadow::Dense(words) = shadow else {
             unreachable!()
         };
-        let words = &mut **words;
+        let words = Arc::make_mut(words);
         let mut changed = 0;
         for (i, word) in self.words.enumerate() {
             if words[i] != word {
