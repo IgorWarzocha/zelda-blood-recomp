@@ -2,7 +2,7 @@
 use super::*;
 use crate::graphics::guest_commands::list::{LaunchOperands, Realization};
 use crate::graphics::guest_shaders::{
-    StageInvocationRequest, StagePackets, StageProcedures, StageSite, StageTemplate,
+    StageInvocationRequest, StagePackets, StageProcedure, StageProcedures,
 };
 use shader::native::Source;
 use std::sync::Mutex;
@@ -36,14 +36,14 @@ impl Template {
         &self,
         source: &Arc<Source>,
         shaders: &mut guest_shaders::State,
-    ) -> Result<(Arc<StageTemplate>, StageSite, bool), BootFault> {
+    ) -> Result<(Arc<StageProcedure>, bool), BootFault> {
         if let Some(procedure) = self.procedure.lock().unwrap().lend(source, None) {
-            return Ok((procedure.program.clone(), procedure.site.clone(), true));
+            return Ok((procedure, true));
         }
         let program = shaders.stage_template(source.clone(), None)?;
         let (procedure, retired) = self.procedure.lock().unwrap().install(program);
         drop(retired);
-        Ok((procedure.program.clone(), procedure.site.clone(), false))
+        Ok((procedure, false))
     }
 
     pub(in crate::graphics::guest_commands) async fn capture(
@@ -55,18 +55,18 @@ impl Template {
         let source = operands.source(5).ok_or_else(|| {
             fault("NVN dispatch has no compute program in its resolved queue state")
         })?;
-        let (program, site, retained) = runtime.run(|owner| self.program(source, owner.shaders))?;
+        let (procedure, retained) = runtime.run(|owner| self.program(source, owner.shaders))?;
         let bindings = operands.bindings(5);
         let argument_probe = super::super::argument_probe::compute(source, &bindings);
         let mut invocation = runtime.run(|owner| {
             owner.shaders.capture_template(
-                &program,
+                &procedure.program,
                 owner.device,
                 owner.resources,
                 StageInvocationRequest {
                     bindings: &bindings,
                     launch: dispatch.launch(),
-                    site: &site,
+                    site: &procedure.site,
                     words: RootWords::default(),
                     textures: operands.textures(),
                     samplers: operands.samplers(),
