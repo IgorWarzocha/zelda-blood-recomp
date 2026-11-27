@@ -66,13 +66,11 @@ impl AliasPoint {
             if ordered != 0 {
                 let binding = resolve(&group.material, selected.as_deref())?;
                 if group.material.ordered_probe_join() {
-                    let qualifier = group.qualifier.as_deref();
-                    let material_slot = qualifier.map(|q| q.material());
-                    let shader = qualifier.map(|q| q.source());
+                    let shader = group.qualifier.as_deref().map(|q| q.source());
                     platform::frame_trace::event(
                         "nvn_ordered_material_owners",
                         format_args!(
-                            "edge=source parent={} resolved={:?} point={} source_point={} group={group_index} material_slot={material_slot:?} shader={shader:02x?}",
+                            "edge=source parent={} resolved={:?} point={} source_point={} group={group_index} shader={shader:02x?}",
                             group.material.identity(),
                             binding.as_ref().map(|b| b.material().identity()),
                             self.index,
