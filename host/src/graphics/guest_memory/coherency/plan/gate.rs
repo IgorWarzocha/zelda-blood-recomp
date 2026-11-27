@@ -53,11 +53,19 @@ impl IssuePreparation {
 }
 
 struct GateInputs {
-    input: OperationInput,
+    input: SeedAdmitted,
     chosen: Choices,
     protection: Option<Protection>,
     extra: Option<(seed::Seed, nvn::Program)>,
     predecessors: usize,
+}
+
+// A seed-only acceptance can outlive an optional-body decline; the body must
+// not reenter that boundary after material selection.
+struct SeedAdmitted(OperationInput);
+
+pub(in crate::graphics) struct ResidentCompare {
+    pub(super) traced_reads: Option<(usize, usize)>, // pending, committed words
 }
 
 pub(in crate::graphics) struct GateCandidate {
@@ -68,6 +76,7 @@ pub(in crate::graphics) struct GateCandidate {
 pub(in crate::graphics) struct BoundGate {
     body: nvn::Program,
     compare: Option<nvn::Program>,
+    resident: Option<ResidentCompare>,
     inputs: GateInputs,
 }
 
@@ -78,14 +87,21 @@ impl GateCandidate {
         operands: [nvn::PredicateOperand; 2],
         not_equal: bool,
         address: u64,
-        inline: bool,
+        resident: Option<ResidentCompare>,
         lineage: impl FnOnce() -> nvn::PredicateLineage,
     ) -> Result<BoundGate, nvn::Error> {
-        let (body, compare) =
-            device.predicate_program(self.draw, operands, not_equal, address, inline, lineage)?;
+        let (body, compare) = device.predicate_program(
+            self.draw,
+            operands,
+            not_equal,
+            address,
+            resident.is_some(),
+            lineage,
+        )?;
         Ok(BoundGate {
             body,
             compare,
+            resident,
             inputs: self.inputs,
         })
     }
@@ -120,7 +136,7 @@ impl Resources {
         if !aliases.preserves_gated_writes(&self.aliases, &plan.aliases) {
             return Err("image-authority");
         }
-        let (mut input, mut capture_loan, preserved) = match self.capture_planned_input(
+        let (input, mut capture_loan, preserved) = match self.capture_planned_input(
             device,
             space,
             program,
@@ -141,7 +157,8 @@ impl Resources {
         // Current CPU holes are independently valid byte uploads. Their copies
         // precede this exact selection and can survive a cold-body fallback.
         // No body writer/guard authority is admitted by this seed-only step.
-        self.append_issue_seed(device, preparation, &mut input)
+        let input = self
+            .append_issue_seed(device, preparation, input)
             .map_err(|_| "cpu-input-seed")?;
         let chosen = preparation
             .aliases
@@ -149,7 +166,7 @@ impl Resources {
             .select_ready(
                 &self.aliases,
                 program,
-                input.aliases(),
+                input.0.aliases(),
                 &mut LinkImages::new(&self.images, &self.pools),
                 &mut capture_loan,
             );
@@ -175,20 +192,27 @@ impl Resources {
         words: DeviceWords,
         preparation: &IssuePreparation,
         candidate: &GateCandidate,
-    ) -> bool {
-        if candidate.inputs.extra.is_some() || input_trace::active() {
-            return false;
+    ) -> Option<ResidentCompare> {
+        if candidate.inputs.extra.is_some() {
+            return None;
         }
-        let Ok(state) = self.coherence.authority.lock() else {
-            return false;
-        };
-        words.reads().all(|word| {
-            preparation.inputs.resident_predicate_word(&state, word)
-                && !self.aliases.gated_preservation_has_image(
-                    preparation.aliases.as_ref(),
-                    word.physical..word.physical + 8,
-                )
-        })
+        let state = self.coherence.authority.lock().ok()?;
+        let mut traced_reads =
+            platform::frame_trace::event_enabled("nvn_input_bytes").then_some((0, 0));
+        for word in words.reads() {
+            let pending = preparation.inputs.resident_predicate_word(&state, word)?;
+            if self.aliases.gated_preservation_has_image(
+                preparation.aliases.as_ref(),
+                word.physical..word.physical + 8,
+            ) {
+                return None;
+            }
+            if let Some((prefix, accepted)) = &mut traced_reads {
+                *prefix += usize::from(pending);
+                *accepted += usize::from(!pending);
+            }
+        }
+        Some(ResidentCompare { traced_reads })
     }
 
     pub(in crate::graphics) fn accept_gpu_gated_draw(
@@ -201,6 +225,7 @@ impl Resources {
         let BoundGate {
             body,
             compare,
+            resident,
             inputs,
         } = bound;
         let _trace = platform::frame_trace::Span::begin(
@@ -213,7 +238,7 @@ impl Resources {
         if let Some(comparison) = compare {
             let (input, loan) =
                 self.capture_issue_input(device, space, &comparison, &preparation.inputs)?;
-            self.append_issue_input(device, loan, preparation, &comparison, input, None)?;
+            self.append_issue_input(device, loan, preparation, &comparison, input)?;
         }
         let extra = inputs.extra.map(|(seed, program)| {
             preparation.aliases.as_mut().unwrap().push_seed(
@@ -223,7 +248,10 @@ impl Resources {
             );
             seed
         });
-        self.append_issue_input(
+        if !inputs.input.0.matches(&body) {
+            return Err(fault("ordered body changed original programme"));
+        }
+        self.append_issue_body(
             device,
             WordLoan::new(Some(space), None),
             preparation,
@@ -231,6 +259,9 @@ impl Resources {
             inputs.input,
             Some(inputs.chosen),
         )?;
+        if let Some(proof) = resident {
+            preparation.inputs.admit_inline_compare(proof);
+        }
         preparation
             .inputs
             .admit_preservation(inputs.protection, extra, inputs.predecessors);
@@ -238,35 +269,46 @@ impl Resources {
         Ok(body)
     }
 
-    pub(super) fn append_issue_seed(
+    fn append_issue_seed(
         &mut self,
         device: &nvn::Device,
         preparation: &mut IssuePreparation,
-        input: &mut OperationInput,
-    ) -> Result<(), BootFault> {
+        mut input: OperationInput,
+    ) -> Result<SeedAdmitted, BootFault> {
         if let Some(seed) = input.record_seed(device)? {
             let aliases = preparation
                 .aliases
                 .get_or_insert_with(|| self.aliases.prefix(preparation.workers.clone()));
             aliases.push_seed(&mut self.aliases, seed, input.seeds());
         }
-        preparation.inputs.admit_seed(input);
-        Ok(())
+        preparation.inputs.admit_seed(&mut input);
+        Ok(SeedAdmitted(input))
     }
 
     pub(super) fn append_issue_input(
         &mut self,
         device: &mut nvn::Device,
-        mut loan: WordLoan<'_>,
+        loan: WordLoan<'_>,
         preparation: &mut IssuePreparation,
         program: &nvn::Program,
-        mut input: OperationInput,
-        chosen: Option<Choices>,
+        input: OperationInput,
     ) -> Result<(), BootFault> {
         if !input.matches(program) {
             return Err(fault("ordered input changed original programme"));
         }
-        self.append_issue_seed(device, preparation, &mut input)?;
+        let input = self.append_issue_seed(device, preparation, input)?;
+        self.append_issue_body(device, loan, preparation, program, input, None)
+    }
+
+    fn append_issue_body(
+        &mut self,
+        device: &mut nvn::Device,
+        mut loan: WordLoan<'_>,
+        preparation: &mut IssuePreparation,
+        program: &nvn::Program,
+        SeedAdmitted(mut input): SeedAdmitted,
+        chosen: Option<Choices>,
+    ) -> Result<(), BootFault> {
         let aliases = preparation
             .aliases
             .get_or_insert_with(|| self.aliases.prefix(preparation.workers.clone()));
@@ -286,7 +328,7 @@ impl Resources {
         )?;
         preparation
             .inputs
-            .admit(input, program.predicates_image_writes());
+            .admit_body(input, program.predicates_image_writes());
         Ok(())
     }
 }

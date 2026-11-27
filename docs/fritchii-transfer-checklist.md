@@ -17,6 +17,8 @@ Use the [Fritchii](https://github.com/Frizti/Fritchii/pull/75) and [OoT Direct N
 
   Speculative early heads made 82 separate driver calls in the final capture, spending 10.36 ms inside those locked calls. All 82 physically retired, but the capture showed no earlier blocked wait release and no detached raw page loan before its head's next queue cut. Removed this cut and its separate recorder frontier. Keep demonstrating useful consumer lead when splitting native acceptance from later preparation.
 
+  Input diagnostics now keep proved resident compares on their original inline path. Count accepted operands without preparing standalone compare programmes for observation. Optional bodies consume the original seed-admitted receipt directly. Compare actual native programmes, Q1 event acceptance and genuine displays.
+
 ## Guest execution
 
 - **Progress on GPU supply:** In a mixed recording, an isolated draw now stays in the surrounding native primary instead of creating a tape and splitting the command chain. Whole tapes and adjacent draw spans still retain their work. Check accepted primaries, preprocess companions, ordered recording service and completed Forest frames together. The renderer also preserves a small completed-buffer working set under advisory local pressure, with full idle reclaim still available on actual allocation failure.

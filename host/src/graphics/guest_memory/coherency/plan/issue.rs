@@ -38,7 +38,7 @@ impl Resources {
             }
             let (input, capture_loan) =
                 self.capture_issue_input(device, space, program, &preparation.inputs)?;
-            self.append_issue_input(device, capture_loan, preparation, program, input, None)?;
+            self.append_issue_input(device, capture_loan, preparation, program, input)?;
             preparation.prepared += 1;
         }
         Ok(PreparedIssue::All)

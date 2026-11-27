@@ -165,7 +165,7 @@ pub(super) struct Stats {
     memo_words: usize,
     small_seed_words: usize,
     projected_words: usize,
-    first_miss: Option<FirstMiss>,
+    first_miss: Option<Box<FirstMiss>>,
     ordered: usize,
     deferred: usize,
     omitted: usize,
@@ -290,14 +290,14 @@ impl Cut<'_> {
                         Some(OwnerPlane::Image(_)) => "image",
                         Some(OwnerPlane::Mirrored(_)) => "mirror",
                     };
-                    stats.first_miss = Some(FirstMiss {
+                    stats.first_miss = Some(Box::new(FirstMiss {
                         op: point.index,
                         input,
                         source: *source,
                         plane: owner,
                         pending: pending.is_some(),
                         proof,
-                    });
+                    }));
                 }
                 None
             },

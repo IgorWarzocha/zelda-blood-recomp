@@ -49,14 +49,14 @@ impl Condition {
             )?;
             let resources = &*gpu.resources;
             let lineage = || resources.predicate_lineage(self.address, prefix, tail);
-            let inline = resources.resident_predicate(words, preparation, &candidate);
+            let resident = resources.resident_predicate(words, preparation, &candidate);
             candidate
                 .bind(
                     gpu.device,
                     operands,
                     self.not_equal,
                     self.address,
-                    inline,
+                    resident,
                     lineage,
                 )
                 .map(DeviceGate::Ready)

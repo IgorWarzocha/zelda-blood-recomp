@@ -1,4 +1,5 @@
 //! CPU inputs belong to their operation's ordered cut, not the eventual flush.
+use super::gate::ResidentCompare;
 use super::preservation::Protection;
 use super::*;
 use crate::graphics::guest_memory::raw_words::SeedRange;
@@ -33,6 +34,7 @@ struct AdmittedInputs {
     trace: input_trace::Accepted,
     protections: Vec<Protection>,
     preservation: PreservationCounts,
+    compares: CompareCounts,
 }
 
 #[derive(Default)]
@@ -43,6 +45,13 @@ struct InputCounts {
     direct: u64,
     first_write_bytes: u64,
     first_write_pages: u64,
+}
+
+#[derive(Default)]
+struct CompareCounts {
+    inline: usize,
+    pending: usize,
+    committed: usize,
 }
 
 #[derive(Default)]
@@ -177,7 +186,11 @@ impl IssueInputs {
         }
     }
 
-    pub(super) fn resident_predicate_word(&self, state: &State, word: predicate::CpuWord) -> bool {
+    pub(super) fn resident_predicate_word(
+        &self,
+        state: &State,
+        word: predicate::CpuWord,
+    ) -> Option<bool> {
         let bytes = word.at..word.at + 8;
         let page = word.at & !(PAGE_SIZE - 1);
         for images in [&self.admitted.images, &state.images] {
@@ -189,19 +202,24 @@ impl IssueInputs {
                         .any(|part| part.cpu.start < bytes.end && bytes.start < part.cpu.end)
                 })
             }) {
-                return false;
+                return None;
             }
         }
         // A partial prefix write still needs the canonical holes that the
         // ordinary comparison captures. A newer foreign owner cannot lend bytes.
-        let current = self
-            .raw
-            .overlaps(bytes.clone())
-            .next()
-            .or_else(|| state.raw.overlaps(bytes.clone()).next());
-        current.is_some_and(|(span, owner)| {
-            span == bytes && owner.0.serial == word.serial && owner.0.is_live()
-        })
+        let pending = self.raw.overlaps(bytes.clone()).next();
+        let from_pending = pending.is_some();
+        let (span, owner) = pending.or_else(|| state.raw.overlaps(bytes.clone()).next())?;
+        (span == bytes && owner.0.serial == word.serial && owner.0.is_live())
+            .then_some(from_pending)
+    }
+
+    pub(super) fn admit_inline_compare(&mut self, proof: ResidentCompare) {
+        if let Some((pending, committed)) = proof.traced_reads {
+            self.admitted.compares.inline += 1;
+            self.admitted.compares.pending += pending;
+            self.admitted.compares.committed += committed;
+        }
     }
 
     pub(super) fn raw_holes(
@@ -230,8 +248,8 @@ impl IssueInputs {
             .find_map(|guard| guard.generation(page))
     }
 
-    pub(super) fn admit(&mut self, mut input: OperationInput, gpu_gated: bool) {
-        self.admit_seed(&mut input);
+    pub(super) fn admit_body(&mut self, mut input: OperationInput, gpu_gated: bool) {
+        debug_assert!(input.counts.is_none() && input.seed.is_none());
         if let Some(trace) = input.trace.take() {
             self.admitted.trace.admit(trace, gpu_gated);
         }
@@ -317,6 +335,12 @@ impl Resources {
                             direct,
                             first_write_bytes,
                             first_write_pages,
+                        },
+                    compares:
+                        CompareCounts {
+                            inline: inline_compares,
+                            pending: compare_pending_words,
+                            committed: compare_committed_words,
                         },
                     trace,
                     protections,
@@ -406,7 +430,7 @@ impl Resources {
             platform::frame_trace::event(
                 "nvn_input_bytes",
                 format_args!(
-                    "batch={} programs={operations} copied={copied} unchanged={reused} copies={copies} direct={direct} first_write_bytes={first_write_bytes} first_write_pages={first_write_pages}",
+                    "batch={} programs={operations} copied={copied} unchanged={reused} copies={copies} direct={direct} first_write_bytes={first_write_bytes} first_write_pages={first_write_pages} inline_compares={inline_compares} compare_pending_words={compare_pending_words} compare_committed_words={compare_committed_words}",
                     receipt.value(),
                 ),
             );
