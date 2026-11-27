@@ -6,7 +6,7 @@ use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
-use super::meta::{NodeKind, kind, list_dir};
+use super::meta::{NodeKind, kind};
 
 /// Busy rename. Linux `EBUSY` is retried. Other errors return at once.
 pub(crate) fn move_dir(from: &Path, to: &Path, tries: u32) -> io::Result<()> {
@@ -32,35 +32,11 @@ pub(crate) fn rename_path(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// Removes a tree. A symbolic link is unlinked and not followed. Missing is success.
-/// After a child fails, still attempt its siblings and return the first error.
 pub(crate) fn remove_tree(path: &Path) -> io::Result<()> {
     match kind(path)? {
         NodeKind::Missing => Ok(()),
         NodeKind::File | NodeKind::Link => std::fs::remove_file(path),
-        NodeKind::Dir => remove_dir(path),
-    }
-}
-
-fn remove_dir(path: &Path) -> io::Result<()> {
-    let mut first = None;
-    match list_dir(path) {
-        Ok(items) => {
-            for item in items {
-                if let Err(err) = remove_tree(&path.join(&item.name)) {
-                    first.get_or_insert(err);
-                }
-            }
-        }
-        Err(err) => {
-            first.get_or_insert(err);
-        }
-    }
-    if let Err(err) = std::fs::remove_dir(path) {
-        first.get_or_insert(err);
-    }
-    match first {
-        Some(err) => Err(err),
-        None => Ok(()),
+        NodeKind::Dir => std::fs::remove_dir_all(path),
     }
 }
 
