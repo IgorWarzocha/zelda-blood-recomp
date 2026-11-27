@@ -148,6 +148,23 @@ impl<'a> Prepared<'a> {
     ) -> Result<(), Error> {
         let mut at = 0;
         while at < self.entries.len() {
+            let pairable = |entry: &Entry<'_>| {
+                !entry.report_cut
+                    && matches!(entry.op, Op::Launch(launch) if launch.draw().is_some()
+                        && launch.readonly_storage())
+            };
+            // An isolated draw inside a mixed stream cannot share a native
+            // draw body. Keep it on the surrounding recorder: otherwise one
+            // original draw creates its own tape, command-chain break, and
+            // potentially a separate generated-command preprocess primary.
+            // The whole-programme tape path has already had first refusal.
+            if pairable(&self.entries[at])
+                && self.entries.get(at + 1).is_none_or(|next| !pairable(next))
+            {
+                self.declined[8] += 1;
+                at += 1;
+                continue;
+            }
             let count = tapes::draw_count(ctx, &self.entries[at..]);
             if count == 0 {
                 if let Op::Launch(launch) = self.entries[at].op
@@ -171,6 +188,13 @@ impl<'a> Prepared<'a> {
                         self.refusals[index] += 1;
                     }
                 }
+                at += 1;
+                continue;
+            }
+            if count == 1 {
+                // The next draw could share a tape structurally, but lacked
+                // native admission. Keep this isolated draw inline as well.
+                self.declined[8] += 1;
                 at += 1;
                 continue;
             }

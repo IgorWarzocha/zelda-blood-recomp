@@ -15,6 +15,8 @@ Use the [Fritchii](https://github.com/Frizti/Fritchii/pull/75) and [OoT Direct N
 
 ## Guest execution
 
+- **Progress on GPU supply:** In a mixed recording, an isolated draw now stays in the surrounding native primary instead of creating a tape and splitting the command chain. Whole tapes and adjacent draw spans still retain their work. Check accepted primaries, preprocess companions, ordered recording service and completed Forest frames together. The renderer also preserves a small completed-buffer working set under advisory local pressure, with full idle reclaim still available on actual allocation failure.
+
 - [ ] **Host Zstd only if reached work warrants it.** Measure remaining real decode after the continuation cut. Use the [original-call capture contract](zstd-original-call-capture.md) to preserve dictionary, entropy history, checksum, error and consumption semantics. Unsupported inputs must decline before any effect. Reference: [streamed blocks](https://github.com/zortos293/Lichii/commit/4e3142e4f9).
 - [x] **Zstd sequence continuation.** Keep all 13 entries to the original sequence core at `main+0xF02E0` addressable while retaining the live admission, preemption, fault and side-exit rules. Reference: [host Zstd proposal](https://github.com/zortos293/Lichii/pull/869).
 
