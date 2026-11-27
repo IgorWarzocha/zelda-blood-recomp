@@ -114,13 +114,8 @@ impl Prepared {
                 self.analysis
                     .image_handle_sources
                     .iter()
-                    .filter_map(|source| {
-                        if let crate::interface::ImageHandleValue::Loaded(root) = &source.value {
-                            Some(&root.extent)
-                        } else {
-                            None
-                        }
-                    }),
+                    .flat_map(|source| source.value.loads())
+                    .map(|load| &load.root.extent),
             )
         {
             if let Some(displacement) = &extent.displacement {
@@ -130,9 +125,19 @@ impl Prepared {
                 }
             }
         }
+        let mut loads = HashSet::new();
         for source in &self.analysis.image_handle_sources {
-            if let crate::interface::ImageHandleValue::Scalar(value) = &source.value {
-                bytes = bytes.saturating_add(value.retained_bytes(&mut nodes));
+            match &source.value {
+                crate::interface::ImageHandleValue::Scalar(value) => {
+                    bytes = bytes.saturating_add(value.retained_bytes(&mut nodes));
+                }
+                crate::interface::ImageHandleValue::Loaded(cases) => {
+                    if loads.insert(cases.as_ptr()) {
+                        bytes = bytes.saturating_add(
+                            std::mem::size_of_val(cases.as_ref()) + 2 * size_of::<usize>(),
+                        );
+                    }
+                }
             }
         }
         bytes

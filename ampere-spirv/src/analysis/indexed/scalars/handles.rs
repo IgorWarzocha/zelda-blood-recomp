@@ -1,13 +1,20 @@
 //! Exact loaded-word copies share the scalar CFG's clobbers and joins.
 use super::super::{Bank, Origins, arithmetic, consumer};
 use super::*;
-use crate::interface::{GlobalRoot, ImageHandle, ImageHandleSource, ImageHandleValue, PointerPath};
+use crate::interface::{
+    GlobalRoot, ImageHandle, ImageHandleLoad, ImageHandleSource, ImageHandleValue, PointerPath,
+};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Sources(BTreeMap<u16, Loaded>);
 
-pub(in super::super) type Loaded = (GlobalRoot, u32);
+pub(in super::super) type Loaded = Arc<[ImageHandleLoad]>;
+
+// A missing producer is opaque, including one missing CFG predecessor. A
+// bounded may-union widens to opaque rather than forgetting any alternative.
+const MAX_PRODUCERS: usize = 8;
 
 fn key(dest: Dest) -> Option<u16> {
     match dest {
@@ -29,9 +36,29 @@ impl Sources {
     }
 
     pub(super) fn merge(&mut self, other: &Self) -> bool {
-        let old = self.0.len();
-        self.0.retain(|key, value| other.0.get(key) == Some(value));
-        old != self.0.len()
+        let mut changed = false;
+        self.0.retain(|key, values| {
+            let Some(incoming) = other.0.get(key) else {
+                changed = true;
+                return false;
+            };
+            let mut unseen = incoming
+                .iter()
+                .filter(|candidate| !values.contains(candidate));
+            let Some(first) = unseen.next() else {
+                return true;
+            };
+            changed = true;
+            let mut union = values.to_vec();
+            union.push(first.clone());
+            union.extend(unseen.cloned());
+            if union.len() > MAX_PRODUCERS {
+                return false;
+            }
+            *values = union.into();
+            true
+        });
+        changed
     }
 
     fn get(&self, dest: Dest) -> Option<Loaded> {
@@ -135,8 +162,8 @@ impl State {
                 }
                 Some((
                     Dest::Reg(register as u8),
-                    (
-                        GlobalRoot {
+                    Arc::from([ImageHandleLoad {
+                        root: GlobalRoot {
                             instruction: index as u32 * 16,
                             bank: origin.bank,
                             byte: origin.byte,
@@ -144,8 +171,8 @@ impl State {
                             path: origin.path,
                             extent: extent.clone(),
                         },
-                        part * 4,
-                    ),
+                        word_offset: part * 4,
+                    }]),
                 ))
             })
             .collect()
@@ -182,25 +209,22 @@ impl State {
             .image_sources
             .as_ref()
             .and_then(|sources| sources.get(dest));
-        let (value, word_offset) = match (scalar, loaded) {
-            (Some(value), _) if value.invocation_invariant() => {
-                (ImageHandleValue::Scalar(value), 0)
-            }
+        let value = match (scalar, loaded) {
+            (Some(value), _) if value.invocation_invariant() => ImageHandleValue::Scalar(value),
             // Block entry gives unknown registers an abstract Range. Keep the
             // original load witness instead of replacing it with that range.
-            (_, Some((origin, word_offset))) => (ImageHandleValue::Loaded(origin), word_offset),
+            (_, Some(origins)) => ImageHandleValue::Loaded(origins),
             (Some(value), None) if value.bounded_value() != Some((0, u32::MAX)) => {
                 // SEL, first-active and bounded CFG values can identify a small
                 // complete handle set despite differing between invocations.
                 // Runtime retains the opaque route when that set is too large.
-                (ImageHandleValue::Scalar(value), 0)
+                ImageHandleValue::Scalar(value)
             }
             _ => return None,
         };
         Some(ImageHandleSource {
             instruction: usage.instruction,
             value,
-            word_offset,
         })
     }
 }

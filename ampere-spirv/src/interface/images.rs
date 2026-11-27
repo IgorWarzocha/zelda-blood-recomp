@@ -4,7 +4,7 @@ use super::Scalar;
 mod generic;
 pub use generic::{GenericImageRejection, SingleSampledImage};
 mod handles;
-pub use handles::{ImageHandleSource, ImageHandleValue};
+pub use handles::{ImageHandleLoad, ImageHandleSource, ImageHandleValue};
 mod runtime;
 mod samplers;
 pub use runtime::{ImageMapGroup, ImageMapSlice, MAX_RUNTIME_SAMPLER_COUNT, RUNTIME_SAMPLED_COUNT};

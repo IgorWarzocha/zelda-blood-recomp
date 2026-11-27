@@ -31,23 +31,23 @@ impl Programs {
                 .retain(|_, entry| entry.source.strong_count() != 0);
             self.inserted = 0;
         }
-        let extents =
-            analysis
-                .global_roots
-                .iter()
-                .map(|root| &root.extent)
-                .chain(
-                    analysis
-                        .indexed_global_roots
-                        .iter()
-                        .map(|root| &root.extent),
-                )
-                .chain(analysis.image_handle_sources.iter().filter_map(
-                    |source| match &source.value {
-                        n::ImageHandleValue::Loaded(root) => Some(&root.extent),
-                        _ => None,
-                    },
-                ));
+        let extents = analysis
+            .global_roots
+            .iter()
+            .map(|root| &root.extent)
+            .chain(
+                analysis
+                    .indexed_global_roots
+                    .iter()
+                    .map(|root| &root.extent),
+            )
+            .chain(
+                analysis
+                    .image_handle_sources
+                    .iter()
+                    .flat_map(|source| source.value.loads())
+                    .map(|load| &load.root.extent),
+            );
         let expressions =
             extents
                 .filter_map(|extent| extent.displacement.as_ref())

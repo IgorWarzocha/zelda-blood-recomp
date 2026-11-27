@@ -1,7 +1,7 @@
 //! Descriptor-use expressions and dependencies belong to the source, not selected TIC values.
 use super::*;
 
-type Origin = (n::ImageHandleValue, u32, Box<[BankWord]>);
+type Origin = (n::ImageHandleValue, Box<[BankWord]>);
 pub(in crate::graphics::guest_shaders) struct Program {
     images: Box<[n::ImageUse]>,
     origins: Box<[Option<Origin>]>,
@@ -14,7 +14,7 @@ impl Program {
             .iter()
             .map(|usage| {
                 uniform_origin(*usage, analysis)
-                    .map(|(value, offset, words)| (value, offset, words.into_boxed_slice()))
+                    .map(|(value, words)| (value, words.into_boxed_slice()))
             })
             .collect();
         Self {
@@ -62,11 +62,10 @@ impl Program {
                 }
                 continue;
             }
-            if let Some((source, word_offset, words)) = origin {
+            if let Some((source, words)) = origin {
                 let pick = Pick {
                     groups,
                     source: source.clone(),
-                    word_offset: *word_offset,
                 };
                 if !plan.picks.contains(&pick) {
                     plan.dependencies.extend(words.iter().copied());
@@ -87,7 +86,7 @@ impl Program {
                 .origins
                 .iter()
                 .flatten()
-                .map(|(_, _, words)| std::mem::size_of_val(words.as_ref()))
+                .map(|(_, words)| std::mem::size_of_val(words.as_ref()))
                 .sum::<usize>()
     }
 }

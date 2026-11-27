@@ -20,7 +20,6 @@ pub(super) struct Plan {
 struct Pick {
     groups: Vec<usize>,
     source: n::ImageHandleValue,
-    word_offset: u32,
 }
 
 impl Plan {
@@ -89,12 +88,11 @@ impl Plan {
 fn uniform_origin(
     usage: n::ImageUse,
     analysis: &n::Analysis,
-) -> Option<(n::ImageHandleValue, u32, Vec<BankWord>)> {
-    let (source, word_offset) = match usage.handle {
-        n::ImageHandle::Constant { bank, byte } => (
-            n::ImageHandleValue::Scalar(n::ScalarExpr::cbuf(bank, byte)?),
-            0,
-        ),
+) -> Option<(n::ImageHandleValue, Vec<BankWord>)> {
+    let source = match usage.handle {
+        n::ImageHandle::Constant { bank, byte } => {
+            n::ImageHandleValue::Scalar(n::ScalarExpr::cbuf(bank, byte)?)
+        }
         n::ImageHandle::Register { .. } => {
             let mut facts = analysis
                 .image_handle_sources
@@ -104,32 +102,38 @@ fn uniform_origin(
             if facts.next().is_some() {
                 return None;
             }
-            (fact.value.clone(), fact.word_offset)
+            fact.value.clone()
         }
     };
     let mut words = Vec::new();
     let mut visit = |bank, byte| words.push((bank, byte));
     let complete = match &source {
         n::ImageHandleValue::Scalar(expr) => expr.queued_words(&mut visit),
-        n::ImageHandleValue::Loaded(root) => {
-            if root.path.depth != 0
-                || root.access != n::ACCESS_READ
-                || !word_offset.is_multiple_of(4)
-                || word_offset.checked_add(4)? > root.extent.bytes
-            {
-                return None;
+        n::ImageHandleValue::Loaded(loads) => {
+            let mut complete = !loads.is_empty();
+            for load in loads.iter() {
+                let root = &load.root;
+                if root.path.depth != 0
+                    || root.access != n::ACCESS_READ
+                    || !load.word_offset.is_multiple_of(4)
+                    || load.word_offset.checked_add(4)? > root.extent.bytes
+                {
+                    return None;
+                }
+                visit(root.bank, root.byte);
+                visit(root.bank, root.byte.checked_add(4)?);
+                complete &= root
+                    .extent
+                    .displacement
+                    .as_ref()?
+                    .terms
+                    .iter()
+                    .all(|term| term.queued_words(&mut visit));
             }
-            visit(root.bank, root.byte);
-            visit(root.bank, root.byte.checked_add(4)?);
-            root.extent
-                .displacement
-                .as_ref()?
-                .terms
-                .iter()
-                .all(|term| term.queued_words(&mut visit))
+            complete
         }
     };
-    complete.then_some((source, word_offset, words))
+    complete.then_some((source, words))
 }
 
 pub(super) struct Selector {
@@ -226,25 +230,25 @@ impl nvn::TextureQualifier for BoundSelector {
 
     fn project(&self, read: &mut dyn FnMut(TextureInput) -> Option<u32>) {
         for pick in &self.selector.plan.picks {
-            let _ = self.word(pick, read);
+            let _ = self.visit(&pick.source, read, |_| Some(()));
         }
     }
 
     fn select(&self, read: &mut dyn FnMut(TextureInput) -> Option<u32>) -> Option<Vec<usize>> {
         let mut selected = self.selector.fixed.clone();
         for pick in &self.selector.plan.picks {
-            let key = self.word(pick, read)? & TIC_MASK;
-            let mut matched = false;
-            for &index in &pick.groups {
-                let group = &self.selector.groups[index];
-                if let Ok(index) = group.keys.binary_search(&key) {
-                    matched = true;
-                    selected.push(group.first + index);
+            self.visit(&pick.source, read, |word| {
+                let key = word & TIC_MASK;
+                let mut matched = false;
+                for &index in &pick.groups {
+                    let group = &self.selector.groups[index];
+                    if let Ok(index) = group.keys.binary_search(&key) {
+                        matched = true;
+                        selected.push(group.first + index);
+                    }
                 }
-            }
-            if !matched {
-                return None;
-            }
+                matched.then_some(())
+            })?;
         }
         selected.sort_unstable();
         selected.dedup();
@@ -253,51 +257,67 @@ impl nvn::TextureQualifier for BoundSelector {
 }
 
 impl BoundSelector {
-    fn word(&self, pick: &Pick, read: &mut dyn FnMut(TextureInput) -> Option<u32>) -> Option<u32> {
-        let mut cbuf = |bank, byte| match self.words.get(&(bank, byte))? {
+    fn visit(
+        &self,
+        source: &n::ImageHandleValue,
+        read: &mut dyn FnMut(TextureInput) -> Option<u32>,
+        mut accept: impl FnMut(u32) -> Option<()>,
+    ) -> Option<()> {
+        let mut cbuf = |bank, byte, read: &mut dyn FnMut(TextureInput) -> Option<u32>| match self
+            .words
+            .get(&(bank, byte))?
+        {
             Input::Constant(value) => Some(*value),
             Input::Queued(address) => read(*address),
         };
-        match &pick.source {
-            n::ImageHandleValue::Scalar(expr) => expr.eval_queued_uniform(&mut cbuf),
-            n::ImageHandleValue::Loaded(root) => {
-                let low = cbuf(root.bank, root.byte)?;
-                let high = cbuf(root.bank, root.byte.checked_add(4)?)?;
-                let pointer = u64::from(low) | (u64::from(high) << 32);
-                let offset = root.extent.displacement.as_ref()?;
-                let displacement = offset.evaluate_with(|term| {
-                    let value = term.eval_queued_uniform(&mut cbuf)?;
-                    Some((value, value))
-                })?;
-                // Validate the entire load against the shader's admitted
-                // directory, even when only one register supplies the handle.
-                let guest = pointer.checked_add_signed(displacement.min)?;
-                let spans = self.spans.get()?;
-                let span = &spans[spans.partition_point(|s| s.guest <= guest).checked_sub(1)?];
-                let delta = guest - span.guest;
-                let bytes = u64::from(root.extent.bytes);
-                if span.access & root.access != root.access
-                    || delta.checked_add(bytes)? > span.bytes
-                {
-                    return None;
+        match source {
+            n::ImageHandleValue::Scalar(expr) => {
+                accept(expr.eval_queued_uniform(&mut |bank, byte| cbuf(bank, byte, read))?)?;
+            }
+            n::ImageHandleValue::Loaded(loads) => {
+                for load in loads.iter() {
+                    let mut cbuf = |bank, byte| cbuf(bank, byte, read);
+                    let root = &load.root;
+                    let low = cbuf(root.bank, root.byte)?;
+                    let high = cbuf(root.bank, root.byte.checked_add(4)?)?;
+                    let pointer = u64::from(low) | (u64::from(high) << 32);
+                    let offset = root.extent.displacement.as_ref()?;
+                    let displacement = offset.evaluate_with(|term| {
+                        let value = term.eval_queued_uniform(&mut cbuf)?;
+                        Some((value, value))
+                    })?;
+                    // Validate the entire load against the shader's admitted
+                    // directory, even when only one register supplies the handle.
+                    let guest = pointer.checked_add_signed(displacement.min)?;
+                    let spans = self.spans.get()?;
+                    let span =
+                        &spans[spans.partition_point(|s| s.guest <= guest).checked_sub(1)?];
+                    let delta = guest - span.guest;
+                    let bytes = u64::from(root.extent.bytes);
+                    if span.access & root.access != root.access
+                        || delta.checked_add(bytes)? > span.bytes
+                    {
+                        return None;
+                    }
+                    guest.checked_add(bytes)?;
+                    let base = span.physical.checked_add(delta)?;
+                    base.checked_add(bytes)?;
+                    if base == 0 || !base.is_multiple_of(4) {
+                        return None;
+                    }
+                    let word = u64::from(load.word_offset);
+                    accept(read(TextureInput {
+                        physical: base.checked_add(word)?,
+                        guest: guest.checked_add(word)?,
+                        origin: TextureInputOrigin::GlobalLoad {
+                            instruction: root.instruction,
+                            width: root.extent.bytes,
+                            word_offset: load.word_offset,
+                        },
+                    })?)?;
                 }
-                guest.checked_add(bytes)?;
-                let base = span.physical.checked_add(delta)?;
-                base.checked_add(bytes)?;
-                if base == 0 || !base.is_multiple_of(4) {
-                    return None;
-                }
-                let word = u64::from(pick.word_offset);
-                read(TextureInput {
-                    physical: base.checked_add(word)?,
-                    guest: guest.checked_add(word)?,
-                    origin: TextureInputOrigin::GlobalLoad {
-                        instruction: root.instruction,
-                        width: root.extent.bytes,
-                        word_offset: pick.word_offset,
-                    },
-                })
             }
         }
+        Some(())
     }
 }
