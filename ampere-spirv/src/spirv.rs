@@ -1,4 +1,6 @@
 use crate::interface::{FmaFeatures, FmaTypes};
+use rspirv::binary::Assemble;
+use rspirv::dr::{ModuleHeader, Operand};
 use std::collections::{HashMap, HashSet};
 
 /// SPIR-V 1.4 module assembled in specification order.
@@ -63,9 +65,7 @@ impl Module {
 
     pub(crate) fn import_glsl(&mut self) -> u32 {
         let id = self.id();
-        let mut operands = vec![id];
-        operands.extend(literal("GLSL.std.450"));
-        put(&mut self.imports, 11, &operands);
+        put_string(&mut self.imports, 11, &[id], "GLSL.std.450", &[]);
         id
     }
 
@@ -86,14 +86,11 @@ impl Module {
     }
 
     pub(crate) fn extension(&mut self, name: &str) {
-        put(&mut self.extensions, 10, &literal(name));
+        put_string(&mut self.extensions, 10, &[], name, &[]);
     }
 
     pub(crate) fn entry(&mut self, model: u32, function: u32, interface: &[u32]) {
-        let mut operands = vec![model, function];
-        operands.extend(literal("main"));
-        operands.extend_from_slice(interface);
-        put(&mut self.entry, 15, &operands);
+        put_string(&mut self.entry, 15, &[model, function], "main", interface);
     }
 
     pub(crate) fn decorate(&mut self, target: u32, decoration: u32, extra: &[u32]) {
@@ -267,9 +264,7 @@ impl Module {
 
     pub(crate) fn access_chain(&mut self, ty: u32, base: u32, indexes: &[u32]) -> u32 {
         let id = self.id();
-        let mut operands = vec![ty, id, base];
-        operands.extend_from_slice(indexes);
-        put(&mut self.code, 65, &operands);
+        put_parts(&mut self.code, 65, &[ty, id, base], indexes);
         id
     }
 
@@ -298,9 +293,7 @@ impl Module {
             return self.with_id(4427, ty, args); // OpFmaKHR, same guest operands/modifiers
         }
         let id = self.id();
-        let mut operands = vec![ty, id, set, operation];
-        operands.extend_from_slice(args);
-        put(&mut self.code, 12, &operands);
+        put_parts(&mut self.code, 12, &[ty, id, set, operation], args);
         if operation == 50 {
             // GLSL Fma needs one consistent precision choice across shaders.
             // NoContraction alone does not guarantee IEEE-fused target results.
@@ -315,9 +308,7 @@ impl Module {
 
     pub(crate) fn with_id(&mut self, opcode: u32, ty: u32, rest: &[u32]) -> u32 {
         let id = self.id();
-        let mut operands = vec![ty, id];
-        operands.extend_from_slice(rest);
-        put(&mut self.code, opcode, &operands);
+        put_parts(&mut self.code, opcode, &[ty, id], rest);
         if matches!(opcode, 129 | 131 | 133 | 136 | 140..=148 | 4427) {
             // Guest floating operations expose each rounding boundary. Keep
             // scalar and vector arithmetic from being fused or reassociated.
@@ -357,12 +348,11 @@ impl Module {
     }
 
     pub(crate) fn switch(&mut self, selector: u32, default: u32, cases: &[(u32, u32)]) {
-        let mut operands = vec![selector, default];
-        for (value, label) in cases {
-            operands.push(*value);
-            operands.push(*label);
+        self.code.push(instruction_word(251, 2 + 2 * cases.len()));
+        self.code.extend([selector, default]);
+        for &(value, label) in cases {
+            self.code.extend([value, label]);
         }
-        put(&mut self.code, 251, &operands);
     }
 
     pub(crate) fn type_bool(&mut self) -> u32 {
@@ -426,18 +416,15 @@ impl Module {
     }
 
     pub(crate) fn execution_mode(&mut self, function: u32, mode: u32, extra: &[u32]) {
-        let mut operands = vec![function, mode];
-        operands.extend_from_slice(extra);
-        put(&mut self.entry, 16, &operands);
+        put_parts(&mut self.entry, 16, &[function, mode], extra);
     }
 
     pub(crate) fn function_end(&mut self) {
         put(&mut self.code, 56, &[]);
     }
 
-    pub(crate) fn finish(self) -> Vec<u8> {
-        let mut words = vec![0x0723_0203, 0x0001_0400, 0, self.next, 0];
-        for section in [
+    pub(crate) fn finish(self) -> Vec<u32> {
+        let sections = [
             self.capabilities,
             self.extensions,
             self.imports,
@@ -445,10 +432,16 @@ impl Module {
             self.annotations,
             self.types,
             self.code,
-        ] {
+        ];
+        let mut words = Vec::with_capacity(5 + sections.iter().map(Vec::len).sum::<usize>());
+        let mut header = ModuleHeader::new(self.next);
+        header.set_version(1, 4);
+        header.generator = 0;
+        header.assemble_into(&mut words);
+        for section in sections {
             words.extend(section);
         }
-        words.into_iter().flat_map(u32::to_le_bytes).collect()
+        words
     }
 
     fn ty(&mut self, opcode: u32, operands: &[u32]) -> u32 {
@@ -457,9 +450,7 @@ impl Module {
             return id;
         }
         let id = self.id();
-        let mut all = vec![id];
-        all.extend_from_slice(operands);
-        put(&mut self.types, opcode, &all);
+        put_parts(&mut self.types, opcode, &[id], operands);
         self.fma_types.declare(opcode, id, operands);
         self.type_ids.insert(key, id);
         id
@@ -474,19 +465,25 @@ impl Module {
     }
 }
 
-fn put(buf: &mut Vec<u32>, opcode: u32, operands: &[u32]) {
-    buf.push(((1 + operands.len()) as u32) << 16 | opcode);
-    buf.extend_from_slice(operands);
+fn instruction_word(opcode: u32, operand_words: usize) -> u32 {
+    ((1 + operand_words) as u32) << 16 | opcode
 }
 
-fn literal(text: &str) -> Vec<u32> {
-    let mut bytes = text.as_bytes().to_vec();
-    bytes.push(0);
-    bytes.resize(bytes.len().div_ceil(4) * 4, 0);
-    bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|chunk| u32::from_le_bytes(*chunk))
-        .collect()
+fn put(buf: &mut Vec<u32>, opcode: u32, operands: &[u32]) {
+    put_parts(buf, opcode, operands, &[]);
+}
+
+fn put_parts(buf: &mut Vec<u32>, opcode: u32, head: &[u32], tail: &[u32]) {
+    buf.push(instruction_word(opcode, head.len() + tail.len()));
+    buf.extend_from_slice(head);
+    buf.extend_from_slice(tail);
+}
+
+fn put_string(buf: &mut Vec<u32>, opcode: u32, head: &[u32], text: &str, tail: &[u32]) {
+    let start = buf.len();
+    buf.push(0);
+    buf.extend_from_slice(head);
+    Operand::from(text).assemble_into(buf);
+    buf.extend_from_slice(tail);
+    buf[start] = instruction_word(opcode, buf.len() - start - 1);
 }

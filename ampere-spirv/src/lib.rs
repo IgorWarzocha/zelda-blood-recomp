@@ -81,16 +81,8 @@ fn compile_using(
             binding: specialization.samplers[0].binding,
         });
     }
-    let (bytes, control_flow) = emit::native_module(&guest, &prepared, specialization)?;
-    let fingerprint = sha256_parts([
-        bytes.as_slice(),
-        &ABI_VERSION.to_le_bytes(),
-        &(guest.stage.native_index() as u32).to_le_bytes(),
-    ]);
-    let spirv: Vec<u32> = bytes
-        .chunks_exact(4)
-        .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
-        .collect();
+    let (spirv, control_flow) = emit::native_module(&guest, &prepared, specialization)?;
+    let fingerprint = artifact_fingerprint(&spirv, guest.stage);
     let reflected = interface_reflect::reflect(&spirv)?;
     let (warps, buffer_int64_atomics) = guest_requirements(&guest.words);
     Ok(Artifact {
@@ -137,6 +129,16 @@ fn compile_using(
         },
         mesh_output: reflected.mesh_output,
     })
+}
+
+fn artifact_fingerprint(spirv: &[u32], stage: Stage) -> [u8; 32] {
+    #[cfg(target_endian = "big")]
+    let spirv = spirv.iter().map(|word| word.to_le()).collect::<Vec<_>>();
+    sha256_parts([
+        bytemuck::cast_slice(spirv.as_ref()),
+        &interface::ABI_VERSION.to_le_bytes(),
+        &(stage.native_index() as u32).to_le_bytes(),
+    ])
 }
 
 fn guest_requirements(words: &[crate::instruction::Word]) -> (bool, bool) {

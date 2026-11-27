@@ -91,7 +91,7 @@ pub(crate) fn native_module(
     guest: &Guest,
     prepared: &crate::source::Prepared,
     specialization: &crate::interface::Specialization,
-) -> Result<(Vec<u8>, crate::interface::ControlFlow), Error> {
+) -> Result<(Vec<u32>, crate::interface::ControlFlow), Error> {
     module_inner(guest, prepared, Some(specialization))
 }
 
@@ -99,7 +99,7 @@ fn module_inner(
     guest: &Guest,
     prepared: &crate::source::Prepared,
     specialization: Option<&crate::interface::Specialization>,
-) -> Result<(Vec<u8>, crate::interface::ControlFlow), Error> {
+) -> Result<(Vec<u32>, crate::interface::ControlFlow), Error> {
     let insts = &prepared.instructions;
     let analysis = &prepared.analysis;
     let mut module = Module::new();
