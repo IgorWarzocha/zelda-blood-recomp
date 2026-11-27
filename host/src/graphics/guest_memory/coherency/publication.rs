@@ -35,6 +35,12 @@ impl StagedRaw {
     pub(in crate::graphics) fn batch(&self) -> u64 {
         self.0.readback.as_ref().unwrap().receipt().value()
     }
+
+    pub(in crate::graphics) fn fits_independent_lane(&self) -> bool {
+        // A wide streaming DMA commit must not monopolise the lane shared
+        // with exact mapped faults. Bound canonical work, not staging bytes.
+        self.0.pages.len() <= 16
+    }
 }
 
 struct PageBytes {

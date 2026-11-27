@@ -32,14 +32,19 @@ impl NativeRawPublication {
         &self,
         space: &SharedSpace,
         work: StagedRaw,
-    ) -> Result<(bool, usize), BootFault> {
+        traced: bool,
+    ) -> Result<(bool, usize, Option<(u64, u64)>), BootFault> {
         // Staging owns its completed byte snapshot. Carry the original
         // guards and writer verdicts into the same canonical commit without
         // borrowing GuestDevice. An issue in progress leaves pending authority.
         let ready = work.0.finish_ready()?;
+        let ready_ns = traced.then(platform::frame_trace::now_ns);
         let mut memory = locked_space(space)?;
-        self.authority
-            .commit_ready::<true>(&self.releases, &mut memory, ready)
+        let space_ns = traced.then(platform::frame_trace::now_ns);
+        let (committed, pages) =
+            self.authority
+                .commit_ready::<true>(&self.releases, &mut memory, ready)?;
+        Ok((committed, pages, ready_ns.zip(space_ns)))
     }
 
     pub(in crate::graphics) fn begin(
