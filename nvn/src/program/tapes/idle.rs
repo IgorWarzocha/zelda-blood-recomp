@@ -1,6 +1,6 @@
 //! Retired executable capacity. In-flight leases never enter this budget.
 use super::{Template, WORK, exact, identity};
-use crate::retirement::pressure::{Charge, TAPE_BYTES, TAPE_OWNERS};
+use crate::retirement::pressure::{Charge, TAPE_BYTES};
 use ash::vk::Handle;
 use std::{
     collections::{BTreeSet, HashMap},
@@ -11,6 +11,7 @@ const MIB: u64 = 1 << 20;
 const BASE: u64 = 256 * MIB;
 const STEP: u64 = 128 * MIB;
 const GROWTH_SAMPLES: u8 = 3;
+const HOST_RESERVE: u64 = 2 << 30;
 
 // A prior physical replay is an admission priority, never a validity proof.
 // Preserve a probationary window for changed and first-seen fixed states.
@@ -27,7 +28,7 @@ pub(super) struct Idle {
     recency: BTreeSet<Recency>,
     limit: u64,
     pub(super) bytes: u64,
-    pub(super) must_reclaim: Option<Arc<Charge>>,
+    reclaiming: Option<(Arc<Charge>, ReclaimBytes)>,
     growth_samples: u8,
     protected_bytes: u64,
     shared: HashMap<usize, (usize, u64)>,
@@ -38,6 +39,21 @@ pub(super) struct Idle {
     expired: u64,
     physical_returns: u64,
     expired_classes: [u64; 5],
+}
+
+#[derive(Default)]
+pub(super) struct ReclaimBytes {
+    private: u64,
+    shared: HashMap<usize, u64>,
+    // Shared charges do not disappear if their last idle member is lent
+    // while a physically retiring cohort still uses them.
+    exclusive: u64,
+}
+
+impl ReclaimBytes {
+    pub(super) fn marginal(&self) -> u64 {
+        self.private + self.exclusive
+    }
 }
 
 impl Default for Idle {
@@ -52,7 +68,7 @@ impl Default for Idle {
             recency: BTreeSet::new(),
             limit: BASE,
             bytes: 0,
-            must_reclaim: None,
+            reclaiming: None,
             growth_samples: 0,
             protected_bytes: 0,
             shared: HashMap::new(),
@@ -79,20 +95,19 @@ impl Idle {
             self.unretained += 1;
             return vec![template];
         }
-        if let Some(pending) = self.must_reclaim.as_ref().filter(|charge| charge.live()) {
-            let added = template.private_bytes()
-                + template
-                    .identity
-                    .charges
-                    .iter()
-                    .filter(|(owner, _)| !self.shared.contains_key(owner))
-                    .map(|(_, bytes)| bytes)
-                    .sum::<u64>();
+        if let Some((_, pending)) = self.reclaiming.as_ref().filter(|(charge, _)| charge.live()) {
+            let mut idle = self.bytes + template.private_bytes();
+            let mut combined = idle + pending.marginal();
+            for &(owner, bytes) in &template.identity.charges {
+                if !self.shared.contains_key(&owner) {
+                    idle += bytes;
+                    combined +=
+                        bytes.saturating_sub(pending.shared.get(&owner).copied().unwrap_or(0));
+                }
+            }
             // A return may use remaining credit, but cannot transfer another
             // eviction burst to its caller while the worker owns this cohort.
-            if self.bytes + added > self.limit.min(TAPE_BYTES - pending.bytes)
-                || self.recency.len() >= TAPE_OWNERS - pending.owners
-            {
+            if idle > self.limit || combined > TAPE_BYTES {
                 self.unretained += 1;
                 return vec![template];
             }
@@ -108,28 +123,38 @@ impl Idle {
         self.trim()
     }
 
-    pub(super) fn refresh(&mut self, sample: Option<[u64; 2]>) -> Vec<Template> {
+    pub(super) fn refresh(&mut self, sample: Option<[u64; 2]>, host: Option<u64>) -> Vec<Template> {
+        self.reclaiming = None;
         let old = self.limit;
+        let host_shortage = host.map_or(0, |available| HOST_RESERVE.saturating_sub(available));
         self.limit = match sample {
             None => {
                 self.growth_samples = 0;
-                BASE
+                if host_shortage != 0 {
+                    self.limit.min(BASE).saturating_sub(host_shortage.max(STEP))
+                } else {
+                    BASE
+                }
             }
             Some([used, budget]) => {
                 // Keep room for new batches and image residency while
                 // granting a bounded part of the measured spare heap.
                 let reserve = (budget / 12).max(768 * MIB);
                 let spare = budget.saturating_sub(used);
-                if spare < reserve {
+                let shortage = reserve.saturating_sub(spare).max(host_shortage);
+                if shortage != 0 {
                     self.growth_samples = 0;
-                    self.limit.saturating_sub((reserve - spare).max(STEP))
+                    self.limit.saturating_sub(shortage.max(STEP))
                 } else {
                     let target = if !self.recency.is_empty() && self.bytes >= self.limit * 7 / 8 {
                         TAPE_BYTES
                     } else {
                         BASE
                     };
-                    if self.limit < target && spare - reserve >= STEP * 2 {
+                    if self.limit < target
+                        && spare - reserve >= STEP * 2
+                        && host.is_some_and(|available| available >= HOST_RESERVE + STEP * 2)
+                    {
                         self.growth_samples += 1;
                         if self.growth_samples == GROWTH_SAMPLES {
                             self.growth_samples = 0;
@@ -150,7 +175,7 @@ impl Idle {
             platform::frame_trace::event(
                 "nvn_tape_retention",
                 format_args!(
-                    "previous={old} capacity={} idle={} protected_private={} entries={} trimmed={} heap_used={used} heap_budget={budget}",
+                    "previous={old} capacity={} idle={} protected_private={} entries={} trimmed={} heap_used={used} heap_budget={budget} host_available={host:?}",
                     self.limit,
                     self.bytes,
                     self.protected_bytes,
@@ -163,19 +188,16 @@ impl Idle {
     }
 
     pub(super) fn evict_for_allocation(&mut self) -> Vec<Template> {
+        self.reclaiming = None;
         self.limit = 0;
         self.growth_samples = 0;
         self.trim()
     }
 
     fn trim(&mut self) -> Vec<Template> {
-        // Logical revocation cannot return physical admission credit.
-        let pending = self.must_reclaim.as_ref().filter(|c| c.live());
-        let cap = self.limit.min(TAPE_BYTES - pending.map_or(0, |c| c.bytes));
-        let count = TAPE_OWNERS - pending.map_or(0, |c| c.owners);
         let mut discarded = Vec::new();
-        while self.bytes > cap || self.recency.len() > count {
-            let protected = self.protected_bytes > cap * 3 / 4;
+        while self.bytes > self.limit {
+            let protected = self.protected_bytes > self.limit * 3 / 4;
             let &(_, _, hash, command) = if protected {
                 self.recency.range(FIRST_PROTECTED..).next().unwrap()
             } else {
@@ -195,6 +217,27 @@ impl Idle {
             discarded.push(tape);
         }
         discarded
+    }
+
+    pub(super) fn reclaim_bytes(&self, discarded: &[Template]) -> ReclaimBytes {
+        let mut charge = ReclaimBytes::default();
+        for template in discarded {
+            charge.private += template.private_bytes();
+            for &(owner, bytes) in &template.identity.charges {
+                if let std::collections::hash_map::Entry::Vacant(entry) = charge.shared.entry(owner)
+                {
+                    entry.insert(bytes);
+                    if !self.shared.contains_key(&owner) {
+                        charge.exclusive += bytes;
+                    }
+                }
+            }
+        }
+        charge
+    }
+
+    pub(super) fn retain_reclaim(&mut self, worker: Arc<Charge>, bytes: ReclaimBytes) {
+        self.reclaiming = Some((worker, bytes));
     }
 
     pub(super) fn remove(&mut self, template: &Template) {
@@ -217,6 +260,11 @@ impl Idle {
             if charge.0 == 0 {
                 self.bytes += bytes;
                 self.fixed_bytes += bytes;
+                if let Some((_, pending)) = &mut self.reclaiming
+                    && let Some(&amount) = pending.shared.get(&owner)
+                {
+                    pending.exclusive -= amount;
+                }
             }
             charge.0 += 1;
         }
@@ -233,6 +281,11 @@ impl Idle {
                 self.bytes -= charge.1;
                 self.fixed_bytes -= charge.1;
                 self.shared.remove(&owner);
+                if let Some((_, pending)) = &mut self.reclaiming
+                    && let Some(&amount) = pending.shared.get(&owner)
+                {
+                    pending.exclusive += amount;
+                }
             }
         }
     }

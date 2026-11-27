@@ -104,10 +104,9 @@ impl Cache {
         if self.reclaim.ticket()?.is_some() {
             return Ok(());
         }
-        let sample = ctx.renderer.device_memory_budget();
-        let before = idle.bytes;
-        let discarded = idle.refresh(sample);
-        self.must_reclaim(idle, discarded, before, "budget")?;
+        let (local, host) = ctx.renderer.runtime_memory_headroom();
+        let discarded = idle.refresh(local, host);
+        self.must_reclaim(idle, discarded, "budget")?;
         Ok(())
     }
 
@@ -122,9 +121,8 @@ impl Cache {
         if idle.bytes == 0 {
             return Ok(None);
         }
-        let before = idle.bytes;
         let discarded = idle.evict_for_allocation();
-        self.must_reclaim(idle, discarded, before, "allocation")
+        self.must_reclaim(idle, discarded, "allocation")
     }
 
     pub(crate) fn wait_reclaim_step(&self, ticket: &mut Ticket) -> Result<bool, Error> {
@@ -135,17 +133,17 @@ impl Cache {
         &self,
         mut idle: std::sync::MutexGuard<'_, Idle>,
         discarded: Vec<Template>,
-        before: u64,
         reason: &'static str,
     ) -> Result<Option<Ticket>, Error> {
         if discarded.is_empty() {
             return Ok(None);
         }
-        let bytes = before - idle.bytes;
+        let charge = idle.reclaim_bytes(&discarded);
+        let bytes = charge.marginal();
         let count = discarded.len();
         match self.reclaim.enqueue(discarded, bytes) {
-            Ok(charge) => {
-                idle.must_reclaim = Some(charge);
+            Ok(worker) => {
+                idle.retain_reclaim(worker, charge);
                 platform::frame_trace::event(
                     "nvn_tape_reclaim_admitted",
                     format_args!("reason={reason} owners={count} estimated_bytes={bytes}"),

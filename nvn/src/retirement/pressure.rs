@@ -11,7 +11,9 @@ use std::{
 };
 
 pub(crate) const TAPE_BYTES: u64 = 768 << 20;
-pub(crate) const TAPE_OWNERS: usize = 8192;
+// Positive opaque driver charge for each retained primary, before its measured
+// private storage and shared fixed resources. Also bounds cohort length.
+pub(crate) const TAPE_PRIMARY_BYTES: u64 = 16 << 10;
 const STEP_OWNERS: usize = 64;
 
 pub(crate) struct Worker {
@@ -35,8 +37,6 @@ struct State {
 }
 
 pub(crate) struct Charge {
-    pub(crate) bytes: u64,
-    pub(crate) owners: usize,
     through: u64,
     done: AtomicBool,
 }
@@ -123,10 +123,8 @@ impl Pressure {
             return Err((Error::Invalid("tape-capacity retirement admission"), owners));
         }
         let count = owners.len();
-        assert!(count != 0 && count <= TAPE_OWNERS && bytes <= TAPE_BYTES);
+        assert!(count != 0 && count as u64 <= bytes / TAPE_PRIMARY_BYTES && bytes <= TAPE_BYTES);
         let charge = Arc::new(Charge {
-            bytes,
-            owners: count,
             through: state.progress + count.div_ceil(STEP_OWNERS) as u64,
             done: false.into(),
         });

@@ -451,7 +451,8 @@ pub(super) fn record(
     let identity = input;
     // The driver does not expose its recorded command buffer allocation.
     // Keep that part an estimate, separate from charged buffer leases.
-    let bytes = 16384 * (1 + u64::from(command.preprocess().is_some()))
+    let bytes = crate::retirement::pressure::TAPE_PRIMARY_BYTES
+        * (1 + u64::from(command.preprocess().is_some()))
         + std::mem::size_of::<Template>() as u64
         + identity.private_bytes()
         + predicate.leased_bytes()
