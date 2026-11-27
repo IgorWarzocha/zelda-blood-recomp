@@ -1,6 +1,7 @@
 //! Original immutable input groups retain their geometry and admission recipe.
 //! Composition borrows those groups instead of rebuilding each physical row.
 use super::PhysicalUse;
+use crate::{commands::LogicalUse, footprint::Footprint};
 use std::sync::{Arc, OnceLock};
 
 mod plan;
@@ -95,18 +96,62 @@ impl Effects {
 impl Group {
     /// A successful loan retains the effects from the original admission walk.
     pub fn admit(
-        &self,
+        self: &Arc<Self>,
         recorder: &mut crate::Recorder<'_>,
     ) -> Result<Option<Effects>, crate::Error> {
         if let [row] = self.rows.as_ref() {
-            recorder.admit_physical(&row.range, true, row.write, false, crate::InputRole::Other)?;
+            let mapped = row.range.guest_mapped();
+            if !mapped || !recorder.footprint.has_group(self) {
+                recorder.admit_physical(
+                    &row.range,
+                    true,
+                    row.write,
+                    false,
+                    crate::InputRole::Other,
+                )?;
+                if mapped {
+                    self.remember(recorder);
+                }
+            }
             return Ok(Some(Effects::of(row)));
         }
-        self.plan
+        let Some(plan) = self
+            .plan
             .get_or_init(|| Plan::new(&self.rows).map(Box::new))
             .as_ref()
-            .map(|plan| plan.admit(recorder).map(|_| plan.scope))
-            .transpose()
+        else {
+            return Ok(None);
+        };
+        if plan.logical.is_empty() {
+            plan.admit(recorder)?;
+        } else if !recorder.footprint.has_group(self) {
+            plan.admit(recorder)?;
+            self.remember(recorder);
+            if let Some(journal) = recorder.detached.as_deref_mut() {
+                journal.uses.push(LogicalUse::Group(self.clone()));
+            } else {
+                self.apply_logical(recorder.footprint);
+            }
+        }
+        Ok(Some(plan.scope))
+    }
+
+    fn remember(self: &Arc<Self>, recorder: &mut crate::Recorder<'_>) {
+        // These groups only read and may write. Prior complete overwrites can
+        // only grow, so later visits cannot contribute new input or writes.
+        let key = recorder.footprint.remember_group(self);
+        if let Some(journal) = recorder.detached.as_deref_mut() {
+            journal.new_inputs.push(key);
+        }
+    }
+
+    pub(crate) fn apply_logical(&self, footprint: &mut Footprint) {
+        let plan = self
+            .plan
+            .get()
+            .and_then(Option::as_deref)
+            .expect("admitted input plan");
+        footprint.use_group(&plan.logical);
     }
 
     pub fn effect_rows(&self) -> impl Iterator<Item = (&crate::allocation::Span, bool)> + Clone {

@@ -17,7 +17,7 @@ pub(crate) struct Plan {
     context: Arc<Context>,
     mappings: Box<[Arc<Mapping>]>,
     uploads: Box<[Arc<crate::program::shader_data::Receipt>]>,
-    logical: Box<[BufferAccess]>,
+    pub(super) logical: Box<[BufferAccess]>,
     pub(super) effects: Box<[Effect]>,
     pub scope: Effects,
 }
@@ -105,23 +105,6 @@ impl Plan {
         }
         for mapping in &self.mappings {
             recorder.admit_mapping(mapping)?;
-        }
-        for access in &self.logical {
-            let end = access.address + access.size;
-            if let Some(journal) = &mut recorder.detached {
-                journal
-                    .uses
-                    .push((access.address, end, access.read, access.write, false, None));
-            } else {
-                recorder.footprint.use_operand(
-                    access.address,
-                    end,
-                    access.read,
-                    access.write,
-                    false,
-                    None,
-                );
-            }
         }
         Ok(())
     }

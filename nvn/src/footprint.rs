@@ -1,6 +1,10 @@
 //! Logical bytes requiring prior contents, and bytes possibly written, at list sealing.
 use crate::hazards::Ranges;
-use std::collections::BTreeMap;
+use crate::physical::InputGroup;
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, Weak},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BufferAccess {
@@ -50,8 +54,36 @@ pub(crate) struct Footprint {
     writes: Ranges,
     overwritten: Ranges,
     trace: InputReads,
+    groups: HashMap<usize, Weak<InputGroup>>,
 }
 impl Footprint {
+    pub(crate) fn has_group(&self, group: &Arc<InputGroup>) -> bool {
+        self.groups.contains_key(&(Arc::as_ptr(group) as usize))
+    }
+
+    pub(crate) fn remember_group(&mut self, group: &Arc<InputGroup>) -> usize {
+        let key = Arc::as_ptr(group) as usize;
+        self.groups.insert(key, Arc::downgrade(group));
+        key
+    }
+
+    pub(crate) fn forget_group(&mut self, key: usize) {
+        self.groups.remove(&key);
+    }
+
+    pub(crate) fn use_group(&mut self, accesses: &[BufferAccess]) {
+        for access in accesses {
+            self.use_operand(
+                access.address,
+                access.address + access.size,
+                access.read,
+                access.write,
+                false,
+                None,
+            );
+        }
+    }
+
     pub(crate) fn use_operand(
         &mut self,
         start: u64,

@@ -9,6 +9,7 @@ mod allocation;
 mod inputs;
 pub use allocation::AllocationWitness;
 pub(crate) use inputs::Effects as InputEffects;
+pub(crate) use inputs::Group as InputGroup;
 pub use inputs::{PhysicalInputs, ShaderInputs};
 #[derive(Clone)]
 enum Origin {
@@ -366,9 +367,14 @@ impl Recorder<'_> {
                 .ok_or(Error::Invalid("affine mapping origin"))?;
             let operand = (read && crate::input_authority_diagnostics()).then(|| (index, role));
             if let Some(journal) = &mut self.detached {
-                journal
-                    .uses
-                    .push((va, va + s.size(), read, write, overwrite, operand));
+                journal.uses.push(crate::commands::LogicalUse::Operand(
+                    va,
+                    va + s.size(),
+                    read,
+                    write,
+                    overwrite,
+                    operand,
+                ));
             } else {
                 self.footprint
                     .use_operand(va, va + s.size(), read, write, overwrite, operand);

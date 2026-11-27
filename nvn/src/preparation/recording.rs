@@ -1,5 +1,7 @@
 use super::Preparation;
-use crate::{Error, Program, Recorder, Recording, map::Maps, program::RecordingMode};
+use crate::{
+    Error, Program, Recorder, Recording, commands::LogicalUse, map::Maps, program::RecordingMode,
+};
 
 impl Preparation {
     /// The queue-wide dependency has no guest addresses or mapping owner.
@@ -106,12 +108,18 @@ impl Preparation {
         });
         match (result.is_ok(), prefix) {
             (true, Some(_)) => {
-                for (start, end, read, write, overwrite, operand) in owned.journal.uses.drain(..) {
-                    owned
-                        .footprint
-                        .use_operand(start, end, read, write, overwrite, operand);
+                for entry in owned.journal.uses.drain(..) {
+                    match entry {
+                        LogicalUse::Operand(start, end, read, write, overwrite, operand) => {
+                            owned
+                                .footprint
+                                .use_operand(start, end, read, write, overwrite, operand);
+                        }
+                        LogicalUse::Group(group) => group.apply_logical(&mut owned.footprint),
+                    }
                 }
                 owned.journal.new_mappings.clear();
+                owned.journal.new_inputs.clear();
                 owned.poisoned = false;
             }
             (false, Some((timestamps, ops, pending, physical, last, uploads))) => {
@@ -125,6 +133,9 @@ impl Preparation {
                 owned.uploads.truncate(uploads);
                 for start in owned.journal.new_mappings.drain(..) {
                     owned.used.remove(&start);
+                }
+                for key in owned.journal.new_inputs.drain(..) {
+                    owned.footprint.forget_group(key);
                 }
                 owned.journal.uses.clear();
                 owned.poisoned = false;

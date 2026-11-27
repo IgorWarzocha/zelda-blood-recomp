@@ -98,14 +98,20 @@ pub struct Recording {
 #[derive(Default)]
 pub(crate) struct DetachedAccesses {
     pub(crate) new_mappings: Vec<u64>,
-    pub(crate) uses: Vec<(
+    pub(crate) new_inputs: Vec<usize>,
+    pub(crate) uses: Vec<LogicalUse>,
+}
+
+pub(crate) enum LogicalUse {
+    Operand(
         u64,
         u64,
         bool,
         bool,
         bool,
         Option<(usize, crate::InputRole)>,
-    )>,
+    ),
+    Group(Arc<crate::physical::InputGroup>),
 }
 impl Recording {
     /// Exact guest mappings consumed before this recording is sealed or
