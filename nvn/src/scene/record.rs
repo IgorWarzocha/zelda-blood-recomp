@@ -107,7 +107,7 @@ impl SceneOp {
                 );
                 note(
                     &mut add,
-                    self.frame.output.storage.surface(),
+                    self.frame.output.sampled.surface(),
                     vk::ImageAspectFlags::COLOR,
                     true,
                 );
@@ -140,12 +140,13 @@ impl SceneOp {
 
     /// Only after physical queue acceptance. Construction/recording is not an
     /// accepted original producer and does not grant a frame lease to present.
-    pub(crate) fn accepted(&self, value: u64) {
+    pub(crate) fn accepted(&self, receipt: &crate::Submission) {
+        let value = receipt.value();
         let claim = self.submitted.swap(value, Ordering::AcqRel);
         debug_assert_eq!(claim, u64::MAX);
         let mut state = self.frame.state.lock().unwrap_or_else(|e| e.into_inner());
         match self.phase {
-            Phase::Capture => state.accepted_capture = Some(value),
+            Phase::Capture => state.accepted_capture = Some(receipt.clone()),
             Phase::Resolve => {
                 state.accepted_resolve = Some(value);
                 if let Some(capture) = &self.diagnostic {
@@ -224,17 +225,32 @@ impl SceneOp {
                         )
                         .map_err(scene_error)?;
                 }
+                // Existing origin submission also publishes the narrow SDK camera
+                // packet. No extra command buffer, queue submit or idle wait.
+                {
+                    let stage = Span {
+                        buffer: frame.camera_packet.clone(),
+                        offset: 0,
+                        len: native_vk::scene::SdkCamera::BYTES as u64,
+                    };
+                    unsafe {
+                        history
+                            .gpu
+                            .copy_sdk_camera(command, frame.slot, stage.buffer.handle);
+                    }
+                    crate::readback::host_visibility(&frame.owner.context, command, &stage);
+                }
                 state.captured = true;
             }
             Phase::Resolve => {
                 let hdr = frame.origin.hdr.surface();
-                let output = &frame.output.storage;
+                let output = frame.output.sampled.surface();
                 let read = sync_image(hdr, vk::ImageAspectFlags::COLOR)
                     .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
                     .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
                     .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
                     .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ);
-                let write = sync_image(output.surface(), vk::ImageAspectFlags::COLOR)
+                let write = sync_image(output, vk::ImageAspectFlags::COLOR)
                     .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
                     .src_access_mask(vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE)
                     .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
@@ -250,8 +266,10 @@ impl SceneOp {
                             command,
                             frame.slot,
                             hdr.0.handle,
-                            (output.surface().0.handle, output.0.handle),
-                            frame.reset,
+                            frame.output.sdk,
+                            state
+                                .camera
+                                .ok_or(Error::Invalid("SDK camera not acquired"))?,
                             self.diagnostic.as_ref().and_then(|capture| {
                                 capture.timing.as_ref().map(|timing| (vk, timing.pool))
                             }),
@@ -280,18 +298,11 @@ impl SceneOp {
                             command,
                             &capture.motion,
                         );
-                        if let Some(passes) = &capture.passes {
-                            history
-                                .gpu
-                                .copy_fsr_pass_diagnostic(command, passes.buffer.handle)
-                                .map_err(scene_error)?;
-                            crate::readback::host_visibility(&frame.owner.context, command, passes);
-                        }
                     }
                     vk.cmd_pipeline_barrier2(
                         command,
                         &vk::DependencyInfo::default().image_memory_barriers(&[sync_image(
-                            output.surface(),
+                            output,
                             vk::ImageAspectFlags::COLOR,
                         )
                         .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)

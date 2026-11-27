@@ -123,7 +123,6 @@ impl GameRenderer {
         std::mem::forget(std::mem::take(&mut self.submissions));
         std::mem::forget(std::mem::take(&mut self.graphics));
         std::mem::forget(std::mem::take(&mut self.programs));
-        std::mem::forget(self.scene.take());
         std::mem::forget(self.lifetime.clone());
     }
 }

@@ -1,4 +1,4 @@
-- Attach FSR via `Upscaler::from_device` on the existing renderer device. `Requirements::query` proves physical support only. Unsafe construction needs the features and extensions actually enabled.
-- Retained owner pins loader, instance and device, not GPU work. Retire recorded FSR consumers before build or drop. Serialize history and mapped constant reuse at renderer completion. No crate-local queue or device waits.
-- Ash 0.38: keep the missing VALVE mixed-dot binding typed in `features.rs`. NV derivative struct aliases KHR exactly. Merge core, 1.2 and 1.3 prerequisites into caller structs. No duplicates.
-- GPU camera → `Frame.temporal`: 16-byte jitter/reset block, no readback. Match ABI and MLSR offsets to `temporal.comp`. Shader constant writes need a COMPUTE/UNIFORM_READ dependency alongside history-image dependencies. Leave private INT8 assets intact.
+- Attach via `SdkUpscaler::from_device` to the existing renderer device; feature queries prove support only. Merge SDK Vulkan prerequisites into the actual logical-device creation chain, with no duplicate extension structs.
+- The official SDK owns model selection, passes, descriptor allocation and history. Do not reintroduce captured shader assets or a legacy provider.
+- Retire all recorded consumers before context destruction, resize or slot reuse. No crate-local queue/device waits.
+- Pass the exact ordered camera packet after its original completion and fault verdict. SDK reset owns extra history clears as well as shader constants. Do not replace CPU inputs with placeholders or infer support from a provider version alone.

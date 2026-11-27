@@ -12,7 +12,7 @@ reconstructs a 1920x1080 image. `TOTK_FSR411_PRESET=balanced` renders at
 when diagnosing rendering. Preset changes require a restart. Active presets
 require a matching regenerated guest library with scene parameters.
 
-FSR requires the supported Radeon features and private FSR 4.1.1 INT8 assets.
+FSR requires supported Radeon features and the official AMD FidelityFX SDK 2.4 Vulkan provider. See [SDK setup and Radeon qualification](fsr/sdk/README.md).
 It processes qualified HDR scene inputs with real depth and estimated motion.
 Movies and UI are not FSR input. Unsupported scene or reconstruction boundaries
 stop with an error. The presets still require real-game visual validation.

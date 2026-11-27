@@ -294,6 +294,9 @@ impl Prefix {
                         Materialize::SlotBusy(receipt) => {
                             Some(Block::Physical(receipt, "scene-slot"))
                         }
+                        Materialize::CameraPending(receipt) => {
+                            Some(Block::Physical(receipt, "scene-camera"))
+                        }
                         Materialize::Native {
                             program,
                             publishes_canvas: false,

@@ -327,7 +327,7 @@ impl Device {
         let trace_active = window_trace.active();
         for (index, p) in lists.iter().enumerate() {
             let encoding = p.0.encoding().unwrap();
-            encoding.accepted(receipt.value);
+            encoding.accepted(&receipt);
             if trace_active {
                 cuts.accepted(window_trace, receipt.value, index);
                 window_trace.accepted(receipt.value, index, &encoding.window_writes);

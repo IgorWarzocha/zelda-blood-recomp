@@ -32,6 +32,7 @@ pub(crate) enum Materialize {
     /// Only the exact prior same-slot consumer can delay FSR resource reuse.
     /// Retry materialization at this marker, never reissue an accepted prefix.
     SlotBusy(Submission),
+    CameraPending(Submission),
     Native {
         program: Program,
         publishes_canvas: bool,
@@ -98,6 +99,13 @@ impl Marker {
                 pipeline,
                 effects,
             } => {
+                if let Some(branch) = &scene.branch {
+                    if let Some(receipt) = branch.frame.camera_pending().map_err(fault)? {
+                        // Park only this guest queue at its existing scene marker.
+                        // Never replay the already accepted origin.
+                        return Ok(Materialize::CameraPending(receipt));
+                    }
+                }
                 let Some(companion) = scene.compose(device, draw, shaders, *effects)? else {
                     return Ok(Materialize::Unrelated);
                 };

@@ -216,6 +216,7 @@ impl Logical {
             );
         }
         let dma_buf_storage = dma_buf::enabled(has);
+        let matrix_enabled = cooperative_matrix || (fsr_enabled && fsr_requirements.facts.fp8);
         let mut extensions = extensions::Enabled {
             dynamic_texture_offsets,
             maintenance10,
@@ -228,7 +229,7 @@ impl Logical {
             null_descriptor,
             attachment_feedback,
             index_type_uint8,
-            cooperative_matrix,
+            cooperative_matrix: matrix_enabled,
             host_import: host_import_alignment.is_some(),
             dma_buf_storage,
             calibrated_timestamps,
@@ -244,7 +245,7 @@ impl Logical {
         }
         .names();
         if fsr_enabled {
-            extensions.extend(fsr::features::EXTENSIONS.map(|name| name.as_ptr()));
+            extensions.extend(fsr_requirements.extensions.iter().map(|name| name.as_ptr()));
         }
         sampler_features.extensions(&mut extensions);
         fma.extensions(&mut extensions);
@@ -273,7 +274,12 @@ impl Logical {
         let mut draw_parameters = policy::v11(&supported11);
         if fsr_enabled {
             fsr_requirements
-                .enable(&mut supported, &mut timeline, &mut rendering)
+                .enable(
+                    &mut supported,
+                    &mut draw_parameters,
+                    &mut timeline,
+                    &mut rendering,
+                )
                 .map_err(|_| Error::Unsupported)?;
         }
         let sampler_anisotropy_floor =
@@ -288,9 +294,7 @@ impl Logical {
             .push_next(&mut rendering)
             .push_next(&mut timeline);
         if fsr_enabled {
-            features = features
-                .push_next(&mut fsr_requirements.mixed)
-                .push_next(&mut fsr_requirements.derivatives);
+            features = fsr_requirements.chain(features);
         }
         features = sampler_features.enable(features);
         features = fma.enable(features);
@@ -338,7 +342,7 @@ impl Logical {
             features = features.push_next(&mut feedback_features);
         }
         let mut matrix_features = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default()
-            .cooperative_matrix(cooperative_matrix);
+            .cooperative_matrix(matrix_enabled);
         let mut rate_features = vk::PhysicalDeviceFragmentShadingRateFeaturesKHR::default()
             .pipeline_fragment_shading_rate(shading_rate.is_some())
             .primitive_fragment_shading_rate(shading_rate.as_ref().is_some_and(|c| c.primitive))
@@ -346,7 +350,7 @@ impl Logical {
         if shading_rate.is_some() {
             features = features.push_next(&mut rate_features);
         }
-        if cooperative_matrix {
+        if matrix_enabled {
             features = features.push_next(&mut matrix_features);
         }
         if adapter.view_2d {
@@ -404,10 +408,6 @@ impl Logical {
         let pipeline_capture = capture_request
             .map(|request| super::pipeline_capture::Capture::new(request, loaded, &device))
             .transpose()?;
-        eprintln!(
-            "vk: host query reset={} (unsupported devices end rendering before GPU query resets)",
-            supported12.host_query_reset != 0
-        );
         let bda = timeline.buffer_device_address != 0 && supported.shader_int64 != 0;
         Ok(Self {
             fsr: fsr_enabled.then_some(fsr_requirements.facts),

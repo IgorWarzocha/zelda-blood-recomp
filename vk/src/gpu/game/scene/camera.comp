@@ -60,7 +60,9 @@ void main() {
     // Invalid camera data is rejected by the normal immutable fault verdict
     // before canonical bytes, guest events or presentation can be published.
     put(p.temporal,jitter.x); put(p.temporal+1,jitter.y);
-    words[p.temporal+2]=reset ? 1 : 0; words[p.temporal+3]=0;
+    words[p.temporal+2]=reset ? 1 : 0;
+    put(p.temporal+3,2.0*atan(1.0/current[8].y));
+    put(p.temporal+4,near_plane); put(p.temporal+5,far_plane);
     words[p.status]=valid ? 1 : 2;
     if (p.report_fault != 0 && !valid) atomicAdd(fault_words[1],1);
 }
