@@ -18,7 +18,38 @@ pub(in crate::graphics) struct NativeRawPage {
     fault: memory::CpuGuardFault,
     writer: WriteReceipt,
     patches: Vec<DirectPatch>,
-    waited: bool,
+    demand: Demand,
+}
+
+enum Demand {
+    Live,
+    Admitted(Vec<fault_release::BlockedRead>),
+    Recorded,
+}
+
+impl PagePublication {
+    /// Keep the exact direct patches and demand admitted by the SDK. Image,
+    /// staged, wider and changed-generation observations keep their owner.
+    pub(in crate::graphics) fn into_native_raw(
+        self,
+        fault: memory::CpuGuardFault,
+    ) -> Result<NativeRawPage, Self> {
+        let exact_scope = matches!(self.scope.as_slice(), [scope]
+            if scope.start == fault.address && scope.end - scope.start == PAGE_SIZE);
+        let exact_direct = matches!(self.pages.as_slice(), [page] if
+            page.address == fault.address && page.generation == fault.generation
+            && page.patches.is_empty() && !page.direct.is_empty());
+        if !exact_scope || !exact_direct || self.readback.is_some() || !self.codecs.is_empty() {
+            return Err(self);
+        }
+        let page = self.pages.into_iter().next().unwrap();
+        Ok(NativeRawPage {
+            fault,
+            writer: page.submission,
+            patches: page.direct,
+            demand: Demand::Admitted(self.blocked_read),
+        })
+    }
 }
 
 impl Resources {
@@ -72,7 +103,7 @@ impl Resources {
             fault: fault_page,
             writer: writer.clone(),
             patches,
-            waited: false,
+            demand: Demand::Live,
         };
         drop(releases);
         drop(state);
@@ -131,9 +162,8 @@ impl NativeRawPublication {
     pub(in crate::graphics) fn begin(
         &self,
         fault_page: memory::CpuGuardFault,
-        allow_write: bool,
     ) -> Result<Option<NativeRawPage>, BootFault> {
-        if (fault_page.write && !allow_write) || fault_page.max_bytes != PAGE_SIZE {
+        if fault_page.max_bytes != PAGE_SIZE {
             return Ok(None);
         }
         let address = fault_page.address;
@@ -166,7 +196,7 @@ impl NativeRawPublication {
             fault: fault_page,
             writer: writer.clone(),
             patches,
-            waited: false,
+            demand: Demand::Live,
         };
         drop(releases);
         drop(state);
@@ -179,28 +209,41 @@ impl NativeRawPublication {
         page: &mut NativeRawPage,
     ) -> Result<Option<nvn::HostObservation>, BootFault> {
         let pending = super::readiness::first_pending(page.receipts())?;
-        if pending.is_some() && !std::mem::replace(&mut page.waited, true) {
-            // Learn only from the real block. A replaced or retired pool
-            // cannot recreate demand from a delayed raw publication.
-            let address = page.fault.address;
-            let scope = address..add(address, PAGE_SIZE)?;
-            let state = self.authority.lock()?;
-            if state.guards.at(address) == Some(&page.fault.generation)
-                && state.versions.at(address) == Some(&page.writer)
-                && !state.pending_publication_overlap(scope.clone())
-            {
-                let ranges = state
-                    .raw
-                    .overlaps(scope)
-                    .filter(|(_, owner)| owner.0.is_live())
-                    .map(|(range, owner)| (owner.0.serial, range))
-                    .collect::<Vec<_>>();
-                for wait in self.demand.remember(address, &ranges, !page.fault.write) {
-                    wait.record();
+        if pending.is_some() {
+            match std::mem::replace(&mut page.demand, Demand::Recorded) {
+                Demand::Admitted(waiters) => {
+                    for wait in waiters {
+                        wait.record();
+                    }
                 }
+                Demand::Live => self.record_live_wait(page)?,
+                Demand::Recorded => {}
             }
         }
         Ok(pending)
+    }
+
+    fn record_live_wait(&self, page: &NativeRawPage) -> Result<(), BootFault> {
+        // Learn only from the real block. A replaced or retired pool
+        // cannot recreate demand from a delayed raw publication.
+        let address = page.fault.address;
+        let scope = address..add(address, PAGE_SIZE)?;
+        let state = self.authority.lock()?;
+        if state.guards.at(address) == Some(&page.fault.generation)
+            && state.versions.at(address) == Some(&page.writer)
+            && !state.pending_publication_overlap(scope.clone())
+        {
+            let ranges = state
+                .raw
+                .overlaps(scope)
+                .filter(|(_, owner)| owner.0.is_live())
+                .map(|(range, owner)| (owner.0.serial, range))
+                .collect::<Vec<_>>();
+            for wait in self.demand.remember(address, &ranges, !page.fault.write) {
+                wait.record();
+            }
+        }
+        Ok(())
     }
 
     pub(in crate::graphics) fn commit(

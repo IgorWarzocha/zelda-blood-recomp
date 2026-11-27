@@ -75,10 +75,7 @@ impl CpuGuardOwner for Publisher {
     const INDEPENDENT_PUBLICATION: bool = true;
 
     fn begin(&self, page: CpuGuardFault) -> Result<Publication, String> {
-        let raw = self
-            .raw
-            .begin(page, page.write && *DETACHED_RAW_READBACK)
-            .map_err(|error| error.to_string())?;
+        let raw = self.raw.begin(page).map_err(|error| error.to_string())?;
         if raw.is_some() {
             trace_fault_site(page);
         }
@@ -348,9 +345,18 @@ fn admit_native_page(
         } = &mut *guest;
         resources.begin_cpu_fault(device, page)?
     };
-    if work.is_some() {
+    let work = if let Some(work) = work {
         trace_fault_site(page);
-    }
+        match work.into_native_raw(page) {
+            Ok(raw) => {
+                trace(page, "admitted-raw", None, false);
+                return Ok(Admission::Raw(raw));
+            }
+            Err(original) => Some(original),
+        }
+    } else {
+        None
+    };
     Ok(Admission::Attached(work, bytes))
 }
 
