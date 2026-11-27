@@ -83,10 +83,12 @@ impl Cache {
         exact_key: Option<Vec<u64>>,
         work: &mut [u64; WORK],
     ) -> Result<Option<Product>, Error> {
-        let hash = plan::key(entries, &sources);
+        let (hash, gates) = plan::key(entries, &sources);
         let mut discarded = Vec::new();
         let mut dynamic_indirect = Vec::new();
-        let (prior, last_use) = {
+        let diagnose = platform::frame_trace::event_enabled("nvn_ordered_batch");
+        let mut reason = None;
+        let (prior, last_use, in_flight) = {
             let mut idle = self
                 .idle
                 .lock()
@@ -99,16 +101,23 @@ impl Cache {
                     let row = &rows[index];
                     // A successful match names every fixed weak owner through
                     // its current live operand. No separate liveness walk.
-                    if (match (&row._engine, engine) {
+                    let difference = if match (&row._engine, engine) {
                         (Some(old), Some(now)) => Arc::ptr_eq(old, now),
                         (None, None) => true,
                         _ => false,
-                    }) && row.identity.matches(entries, &sources)
-                    {
+                    } {
+                        row.identity.difference(entries, &sources, &gates)
+                    } else {
+                        Some(20)
+                    };
+                    if difference.is_none() {
                         return Some(rows.swap_remove(index));
                     }
                     let changed = row.identity.dynamic_draws(entries, &mut dynamic_indirect);
                     let expired = row.identity.expired();
+                    if diagnose && expired == 0 {
+                        reason = reason.max(difference);
+                    }
                     if expired != 0 || changed {
                         discarded.push((rows.swap_remove(index), expired));
                     } else {
@@ -125,51 +134,48 @@ impl Cache {
             }
             if let Some(template) = &selected {
                 idle.remove(template);
+                idle.lend(template);
             }
-            if selected.is_none() {
-                // Carry the already-observed operand variability with the
-                // existing live plan, including while its command is in flight.
-                // No separate policy cache or per-draw reuse threshold.
-                for identity in idle
-                    .active
+            let in_flight = if selected.is_none() {
+                idle.in_flight
                     .get(&hash)
                     .into_iter()
                     .flatten()
                     .filter_map(Weak::upgrade)
-                {
-                    identity.dynamic_draws(entries, &mut dynamic_indirect);
-                }
-            }
-            if selected.is_none() && platform::frame_trace::event_enabled("nvn_ordered_batch") {
-                let reason = idle
-                    .active
-                    .get(&hash)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Weak::upgrade)
-                    .filter_map(|identity| match identity.difference(entries, &sources) {
-                        None => Some(25),
-                        Some(reason) => (identity.expired() == 0).then_some(reason),
-                    })
-                    .max()
-                    .unwrap_or(19);
-                work[reason] += 1;
-            }
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
             if idle.rows.get(&hash).is_some_and(Vec::is_empty) {
                 idle.rows.remove(&hash);
             }
             idle.report(work);
-            (selected, last_use)
+            (selected, last_use, in_flight)
         };
         // Expired fixed operands cannot be revived; release native owners unlocked.
         drop(discarded);
+        for identity in in_flight {
+            // In-flight immutable plans can nominate dynamic draws, not an
+            // executable loan. Inspect them outside the cache ownership cut.
+            identity.dynamic_draws(entries, &mut dynamic_indirect);
+            if diagnose && reason != Some(25) {
+                match identity.difference(entries, &sources, &gates) {
+                    None => reason = Some(25),
+                    Some(value) if identity.expired() == 0 => reason = reason.max(Some(value)),
+                    Some(_) => {}
+                }
+            }
+        }
+        if diagnose && prior.is_none() {
+            work[reason.unwrap_or(19)] += 1;
+        }
         let reused = prior.is_some();
         let mut template = match prior {
             Some(template) => template,
             None => {
                 dynamic_indirect.sort_unstable();
                 dynamic_indirect.dedup();
-                let input = match Identity::new(ctx, entries, sources, &dynamic_indirect) {
+                let input = match Identity::new(ctx, entries, sources, gates, &dynamic_indirect) {
                     Ok(Some(input)) => Arc::new(input),
                     Ok(None) => {
                         work[12] = 1;
@@ -202,15 +208,12 @@ impl Cache {
                     engine.cloned(),
                     draws,
                 )?;
-                template.registry = Arc::downgrade(self);
                 let mut idle = self
                     .idle
                     .lock()
                     .map_err(|_| Error::Invalid("retained tape cache poisoned"))?;
-                idle.active
-                    .entry(hash)
-                    .or_default()
-                    .push(Arc::downgrade(&template.identity));
+                template.registry = Arc::downgrade(self);
+                idle.lend(&template);
                 idle.live += 1;
                 idle.largest = idle.largest.max(template.total_bytes());
                 template

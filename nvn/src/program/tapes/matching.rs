@@ -1,32 +1,26 @@
 //! Reuse the recorded partition and native operands. Changed physical ranges
 //! still prove every deferred-output dependency at its original operation.
 use super::super::{buffers, outputs::Writes, stream::Entry};
-use super::{identity::Identity, plan::Kind};
+use super::{gates::Gates, identity::Identity, plan::Kind};
 use crate::{commands::Op, execute::GeneratedIdentity, hazards::BufferScope, samples::Boundary};
 use ash::vk::Handle;
-use std::{collections::HashSet, sync::Arc};
+use std::sync::Arc;
 
 impl Identity {
-    pub fn matches(&self, entries: &[Entry<'_>], sources: &[u32]) -> bool {
-        self.difference(entries, sources).is_none()
-    }
-
-    pub fn difference(&self, entries: &[Entry<'_>], sources: &[u32]) -> Option<usize> {
+    pub fn difference(
+        &self,
+        entries: &[Entry<'_>],
+        sources: &[u32],
+        gates: &Gates,
+    ) -> Option<usize> {
         if self.sources != sources || self.kinds.len() != entries.len() {
             return Some(20);
         }
-        // A newly aliased condition could otherwise leave an older private
-        // mirror unchanged across a write through another condition.
-        let mut gates = HashSet::with_capacity(self.gates.len());
-        if !self
-            .gates
-            .iter()
-            .all(|&at| gate(entries[at]).is_some_and(|key| gates.insert(key)))
-        {
+        // Same first occurrence and same slot at each consumer prove the
+        // current private results have the recorded alias relationship.
+        if self.gates != gates.first {
             return Some(24);
         }
-        let same_gate =
-            |id: u32, entry: Entry<'_>| gate(entries[self.gates[id as usize]]) == gate(entry);
         let mut pending = Writes::default();
         let mut compares = super::super::compare_batch::Validation::new(&self.compares);
         let mut group: Option<(&Arc<GeneratedIdentity>, BufferScope)> = None;
@@ -65,11 +59,7 @@ impl Identity {
                         return Some(23);
                     }
                     if *counter != launch.samples.as_ref().map_or(0, |owner| owner.identity())
-                        || match (id, entry.gate) {
-                            (Some(id), Some(_)) => !same_gate(*id, *entry),
-                            (None, None) => false,
-                            _ => true,
-                        }
+                        || *id != gates.slot(at)
                     {
                         return Some(22);
                     }
@@ -109,11 +99,7 @@ impl Identity {
                         return Some(23);
                     }
                     if *counter != launch.samples.as_ref().map_or(0, |owner| owner.identity())
-                        || match (id, entry.gate) {
-                            (Some(id), Some(_)) => !same_gate(*id, *entry),
-                            (None, None) => false,
-                            _ => true,
-                        }
+                        || *id != gates.slot(at)
                     {
                         return Some(22);
                     }
@@ -154,7 +140,7 @@ impl Identity {
                     Op::Compare(comparison),
                 ) => {
                     comparison.batchable()
-                        && same_gate(*id, *entry)
+                        && gates.slot(at) == Some(*id)
                         && flush_or_disjoint(&mut pending, *flush, op)
                 }
                 (Kind::Timestamp(position), Op::Timestamp(report)) => {
@@ -244,14 +230,6 @@ impl Identity {
             }
         }
         None
-    }
-}
-
-fn gate(entry: Entry<'_>) -> Option<usize> {
-    match entry.op {
-        Op::Compare(compare) => Some(compare.gate_identity()),
-        Op::Launch(_) => entry.gate.map(|gate| gate as *const _ as usize),
-        _ => None,
     }
 }
 

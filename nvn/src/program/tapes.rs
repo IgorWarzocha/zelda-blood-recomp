@@ -5,6 +5,7 @@ pub(super) mod data;
 mod draws;
 mod exact;
 mod facts;
+mod gates;
 mod identity;
 mod idle;
 mod images;
@@ -273,13 +274,8 @@ impl Drop for Template {
         if let Some(cache) = self.registry.upgrade()
             && let Ok(mut idle) = cache.idle.lock()
         {
-            if let Some(rows) = idle.active.get_mut(&self.hash) {
-                rows.retain(|row| row.as_ptr() != Arc::as_ptr(&self.identity));
-                if rows.is_empty() {
-                    idle.active.remove(&self.hash);
-                }
-                idle.live -= 1;
-            }
+            idle.end_loan(self);
+            idle.live -= 1;
         }
     }
 }

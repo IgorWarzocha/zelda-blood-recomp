@@ -33,6 +33,7 @@ impl Idle {
             self.rows.remove(&hash);
         }
         self.remove(&tape);
+        self.lend(&tape);
         Some(tape)
     }
 }

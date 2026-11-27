@@ -19,6 +19,8 @@ Use the [Fritchii](https://github.com/Frizti/Fritchii/pull/75) and [OoT Direct N
 
   Input diagnostics now keep proved resident compares on their original inline path. Forest accepted and physically covered 10,187 inline comparisons without a standalone host preparation pass. Optional bodies consume the original seed-admitted receipt. Over the first ten displayed intervals, Q1 used 9,277 fewer logical programmes and 133 fewer physical programmes. Physical recording still needs attention.
 
+  Tape candidates share one current gate layout. The cache checks idle candidates once and inspects immutable in-flight nominations outside the idle lock. Check actual gate topology reuse, recorded work and physical completion together.
+
 ## Guest execution
 
 - **Progress on GPU supply:** In a mixed recording, an isolated draw now stays in the surrounding native primary instead of creating a tape and splitting the command chain. Whole tapes and adjacent draw spans still retain their work. Check accepted primaries, preprocess companions, ordered recording service and completed Forest frames together. The renderer also preserves a small completed-buffer working set under advisory local pressure, with full idle reclaim still available on actual allocation failure.

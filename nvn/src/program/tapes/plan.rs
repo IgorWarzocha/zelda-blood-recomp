@@ -1,6 +1,6 @@
 //! Current operand admission identifies only the native structure that can change.
 use super::super::stream::Entry;
-use super::{identity::Identity, images::Images};
+use super::{gates, identity::Identity, images::Images};
 use crate::{
     allocation::Buffer,
     commands::Op,
@@ -11,7 +11,6 @@ use crate::{
 };
 use ash::vk::{AccessFlags2 as A, Handle, PipelineStageFlags2 as P};
 use std::{
-    collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
     sync::{Arc, Weak},
 };
@@ -87,6 +86,7 @@ impl Identity {
         ctx: &Context,
         entries: &[Entry<'_>],
         sources: Vec<u32>,
+        gates: gates::Gates,
         dynamic_indirect: &[usize],
     ) -> Result<Option<Self>, Decline> {
         let mut out = Self {
@@ -103,7 +103,6 @@ impl Identity {
             entry: BufferScope::default(),
             charges: Vec::new(),
         };
-        let mut gates = HashMap::new();
         let mut pending = super::super::outputs::Writes::default();
         for (at, entry) in entries.iter().enumerate() {
             // Fixed tape transfers are Vulkan copies/fills, which ignore a
@@ -139,24 +138,15 @@ impl Identity {
                         return Err(Decline::Storage);
                     }
                     let flush = pending.touches(entry.op);
-                    let (gate, copy_gate) = if let Some(gate) = entry.gate {
+                    let gate = gates.slot(at);
+                    if gate.is_some() {
                         out.entry.scope.join(Scope::new(
                             P::COMPUTE_SHADER,
                             A::SHADER_STORAGE_READ,
                             false,
                         ));
-                        let key = gate as *const _ as usize;
-                        let next = gates.len() as u32;
-                        let mut copy = false;
-                        let index = *gates.entry(key).or_insert_with(|| {
-                            out.gates.push(at);
-                            copy = true;
-                            next
-                        });
-                        (Some(index), copy)
-                    } else {
-                        (None, false)
-                    };
+                    }
+                    let copy_gate = gate.is_some_and(|slot| gates.first[slot as usize] == at);
                     let gate_flush =
                         copy_gate && pending.overlaps(&entry.gate.unwrap().read().span);
                     if flush || gate_flush {
@@ -209,12 +199,7 @@ impl Identity {
                     if flush {
                         pending.clear();
                     }
-                    let key = comparison.gate_identity();
-                    let next = gates.len() as u32;
-                    let index = *gates.entry(key).or_insert_with(|| {
-                        out.gates.push(at);
-                        next
-                    });
+                    let index = gates.slot(at).expect("comparison gate ordinal");
                     Kind::Compare { gate: index, flush }
                 }
                 Op::Timestamp(report) => {
@@ -288,6 +273,7 @@ impl Identity {
         if out.draws.is_empty() && out.native_draws == 0 {
             return Ok(None);
         }
+        out.gates = gates.first;
         out.compares = super::super::compare_batch::Batch::plan(entries);
         super::regions::form(
             &mut out,
@@ -325,10 +311,12 @@ impl Identity {
 
 /// Nominate an existing native plan from original scalar shape. Equality and
 /// current range qualification stay with the selected retained plan.
-pub(super) fn key(entries: &[Entry<'_>], sources: &[u32]) -> u64 {
+pub(super) fn key(entries: &[Entry<'_>], sources: &[u32]) -> (u64, gates::Gates) {
     let mut hash = DefaultHasher::new();
     sources.hash(&mut hash);
-    for entry in entries {
+    let mut gates = gates::Capture::new(entries.len());
+    for (at, entry) in entries.iter().enumerate() {
+        gates.observe(at, *entry);
         std::mem::discriminant(entry.op).hash(&mut hash);
         entry.gate.is_some().hash(&mut hash);
         match entry.op {
@@ -358,5 +346,5 @@ pub(super) fn key(entries: &[Entry<'_>], sources: &[u32]) -> u64 {
             _ => {}
         }
     }
-    hash.finish()
+    (hash.finish(), gates.finish())
 }

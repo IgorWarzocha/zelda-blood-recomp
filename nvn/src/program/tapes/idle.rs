@@ -22,7 +22,8 @@ pub(super) struct Idle {
     pub(super) rows: HashMap<u64, Vec<Template>>,
     pub(super) exact: HashMap<exact::Key, Recency>,
     pub(super) clock: u64,
-    pub(super) active: HashMap<u64, Vec<Weak<identity::Identity>>>,
+    // Only borrowed/recorded templates. Idle identities already have rows.
+    pub(super) in_flight: HashMap<u64, Vec<Weak<identity::Identity>>>,
     pub(super) live: u64,
     pub(super) largest: u64,
     recency: BTreeSet<Recency>,
@@ -62,7 +63,7 @@ impl Default for Idle {
             rows: HashMap::new(),
             exact: HashMap::new(),
             clock: 0,
-            active: HashMap::new(),
+            in_flight: HashMap::new(),
             live: 0,
             largest: 0,
             recency: BTreeSet::new(),
@@ -84,7 +85,24 @@ impl Default for Idle {
 }
 
 impl Idle {
+    pub(super) fn lend(&mut self, template: &Template) {
+        self.in_flight
+            .entry(template.hash)
+            .or_default()
+            .push(Arc::downgrade(&template.identity));
+    }
+
+    pub(super) fn end_loan(&mut self, template: &Template) {
+        if let Some(rows) = self.in_flight.get_mut(&template.hash) {
+            rows.retain(|row| row.as_ptr() != Arc::as_ptr(&template.identity));
+            if rows.is_empty() {
+                self.in_flight.remove(&template.hash);
+            }
+        }
+    }
+
     pub(super) fn give(&mut self, template: Template) -> Vec<Template> {
+        self.end_loan(&template);
         self.physical_returns += u64::from(template.physically_retired);
         let expired = template.identity.expired();
         if expired != 0 {
