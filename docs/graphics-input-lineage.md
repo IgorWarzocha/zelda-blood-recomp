@@ -115,3 +115,12 @@ Neither count is unique storage, native stores, broker trips or transferred
 bytes. The separate, bounded `nvn_input_authority_range` samples attach the
 original role, caller, mapped backing and stamp. Do not attribute every page
 in a pool to a sampled role.
+
+`nvn_input_watch_range` covers admitted CPU holes of at least 1 MiB when
+one async scan covers the whole page envelope. It reports the exact envelope,
+raw pool, original CPU mapping and largest attributed role fragment. Count
+`uses` separately from unique page coverage. Dirty observations, exact staged
+byte counts and the first changed byte range come from the ordinary cut. The
+sample does not prove which guest instruction first wrote the page. Records are
+folded by accepted batch, geometry and sampled reader. The bounded collector
+favours larger ranges and reports omitted occurrences separately.

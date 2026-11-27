@@ -277,8 +277,10 @@ impl Publication {
         Ok(Arc::new(StagePacket {
             witnesses: input.witnesses.clone(),
             pointers: input.pointer_witness.clone(),
-            diagnostic_source: (facts.tagged || crate::graphics::guest_memory::lineage::enabled())
-                .then(|| Arc::new(input.source.identity())),
+            diagnostic_source: (facts.tagged
+                || nvn::input_authority_diagnostics()
+                || crate::graphics::guest_memory::lineage::enabled())
+            .then(|| Arc::new(input.source.identity())),
             null_checks,
             holes,
             artifact: input.artifact.clone(),

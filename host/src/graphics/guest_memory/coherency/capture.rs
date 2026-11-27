@@ -43,6 +43,14 @@ impl Coherence {
         }
         holes.drain(..).try_for_each(|(row, range)| {
             let pool = &reads[row].0;
+            let before = (watch && input_trace::large_watch::wanted(&range)).then(|| {
+                staged
+                    .trace_rows
+                    .large_watch
+                    .get_or_insert_with(Default::default)
+                    .begin(range.clone());
+                (staged.reused_bytes, staged.stamps.len())
+            });
             self.capture_gap(
                 space,
                 pool,
@@ -57,6 +65,26 @@ impl Coherence {
                 && (counts.async_spans != 0 || counts.sync_spans != 0)
             {
                 staged.trace_rows.watch(pool.serial, counts);
+                if let Some((old_reused, old_stamps)) = before
+                    && let Some(measurement) = &mut staged.trace_rows.large_watch
+                    && let Some(plan) = staged.trace_plan
+                {
+                    measurement.finish(
+                        plan,
+                        pool,
+                        counts,
+                        staged.reused_bytes - old_reused,
+                        staged.stamps.len() - old_stamps,
+                        staged
+                            .stamps
+                            .get(old_stamps)
+                            .map(|(_, range, _)| range.clone()),
+                    );
+                }
+            } else if before.is_some()
+                && let Some(measurement) = &mut staged.trace_rows.large_watch
+            {
+                measurement.clear();
             }
             Ok(())
         })
@@ -106,6 +134,9 @@ impl Coherence {
             staged.stamps.push((pool.serial, range, None));
             return Ok(());
         };
+        if let Some(measurement) = &mut staged.trace_rows.large_watch {
+            measurement.mapping(&range, || source.diagnostic_mapping(range.start));
+        }
         let mut capture = |part, old: Option<&Arc<CpuSourceStamp>>| {
             Self::capture_source(source, pool, part, old.map(Arc::as_ref), staged)
         };

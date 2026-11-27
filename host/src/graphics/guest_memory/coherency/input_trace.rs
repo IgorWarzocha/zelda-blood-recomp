@@ -4,6 +4,8 @@ use super::*;
 use nvn::{InputRead, InputRole};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+pub(super) mod large_watch;
+
 const TOTAL: &str = "nvn_input_authority";
 const DETAIL: &str = "nvn_input_authority_range";
 const COVERAGE: &str = "nvn_input_authority_coverage";
@@ -181,6 +183,7 @@ struct Detail {
 #[derive(Default)]
 pub(super) struct Rows {
     pub(super) lineage: lineage::Rows,
+    pub(super) large_watch: Option<Box<large_watch::Rows>>,
     counts: BTreeMap<(InputRole, u32), Counts>,
     details: BTreeMap<(InputRole, usize), Detail>,
     watch: BTreeMap<u64, memory::CpuWatchCounts>,
@@ -194,6 +197,9 @@ impl Rows {
 
     pub(super) fn record(&mut self, plan: &Plan, pool: &Pool, range: Range<u64>, origin: Origin) {
         self.lineage.origin(pool.serial, &range, origin);
+        if let Some(watch) = &mut self.large_watch {
+            watch.source_stamp(origin);
+        }
         self.truncated |= plan.truncated;
         let properties = pool.memory_properties();
         let kind = origin.kind();
@@ -236,6 +242,9 @@ impl Rows {
     }
 
     pub(super) fn identify(&mut self, program: &nvn::Program) {
+        if let Some(watch) = &mut self.large_watch {
+            watch.identify(program);
+        }
         for detail in self.details.values_mut() {
             let caller = detail.range.start.wrapping_add(detail.reader.caller_delta);
             detail.native_map = program.input_mapping_identity(caller);
@@ -253,6 +262,7 @@ struct Counts {
 #[derive(Default)]
 pub(super) struct Accepted {
     lineage: lineage::Accepted,
+    large_watch: Option<Box<large_watch::Accepted>>,
     counts: BTreeMap<(InputRole, u32, bool), Counts>,
     details: BTreeMap<(InputRole, usize, bool), Detail>,
     watch: BTreeMap<(u64, bool), memory::CpuWatchCounts>,
@@ -263,6 +273,11 @@ pub(super) struct Accepted {
 impl Accepted {
     pub(super) fn admit(&mut self, rows: Rows, gpu_gated: bool) {
         self.lineage.admit(rows.lineage, gpu_gated);
+        if let Some(watch) = rows.large_watch {
+            self.large_watch
+                .get_or_insert_with(Default::default)
+                .admit(*watch, gpu_gated);
+        }
         self.operations += 1;
         self.truncated |= rows.truncated;
         for ((role, properties), counts) in rows.counts {
@@ -290,6 +305,9 @@ impl Accepted {
 
     pub(super) fn emit(self, receipt: u64, device: &nvn::Device) {
         self.lineage.emit(receipt, device);
+        if let Some(watch) = self.large_watch {
+            watch.emit(receipt);
+        }
         if self.operations == 0 {
             return;
         }

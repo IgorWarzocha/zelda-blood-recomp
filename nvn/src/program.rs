@@ -282,6 +282,13 @@ impl Program {
         keys
     }
 
+    pub fn diagnostic_sources_at(&self, operation: usize) -> &[[u8; 32]] {
+        match self.0.source.ops.get(operation) {
+            Some(Op::Launch(launch)) => launch.diagnostic_sources(),
+            _ => &[],
+        }
+    }
+
     pub fn predicates_image_writes(&self) -> bool {
         self.0.gate.is_some()
     }
