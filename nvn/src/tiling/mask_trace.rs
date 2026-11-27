@@ -28,7 +28,7 @@ pub(super) fn depth(
     {
         return;
     }
-    static SEEN: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+    static SEEN: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
     let identity = image.identity();
     let sample = {
         let Ok(mut images) = SEEN.lock() else { return };
