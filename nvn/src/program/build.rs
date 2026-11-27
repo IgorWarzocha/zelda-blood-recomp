@@ -171,6 +171,7 @@ impl Compiled {
                 dependency_work: recorded.dependency_work,
                 copy_work: recorded.copy_work,
                 detile_work: recorded.detile_work,
+                depth_route_ids: recorded.depth_route_ids,
                 buffer_work: recorded.buffer_work,
                 has_shaders: recorded.has_shaders || !recorded.scene.is_empty(),
                 scene: recorded.scene,

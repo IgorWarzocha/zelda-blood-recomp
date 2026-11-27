@@ -4,6 +4,7 @@ use super::region::{Chunk, Region, coverage};
 use crate::TextureRegion;
 use std::ops::Range;
 
+#[derive(Clone)]
 pub(super) struct Window {
     pub image: TextureRegion,
     pub origin: [u32; 3],
@@ -54,7 +55,8 @@ impl Window {
                 region.stride,
                 window.origin,
                 [window.row, window.rows, window.image.extent[2]],
-            ).is_ok_and(|runs| covered_bytes(&runs, mask) == selected);
+            )
+            .is_ok_and(|runs| covered_bytes(&runs, mask) == selected);
         Some((window, !full))
     }
 

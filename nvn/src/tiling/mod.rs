@@ -5,9 +5,12 @@ mod islands;
 mod linear;
 mod mask_trace;
 mod packed;
+mod plan;
 mod raw;
 mod record;
 mod region;
+mod repair;
+mod route_trace;
 pub(crate) mod seed;
 mod window;
 mod workspace;
@@ -15,14 +18,15 @@ mod workspace;
 pub use capture::{PackedSeed, PackedSeedReservation};
 pub(crate) use detile_run::DetileRun;
 pub use region::Region;
+pub use repair::DepthRepair;
 pub(crate) use workspace::{Cache, Workspace};
 
 use crate::{
-    Error, PhysicalSlice, Recorder, Surface, TextureRegion, allocation::Span, commands::Op,
+    Error, Recorder, Surface, TextureRegion, allocation::Span, commands::Op,
     texture::block_geometry,
 };
 use ash::vk;
-use region::{intersection, merge};
+use region::merge;
 use std::{ops::Range, sync::Arc};
 
 pub(crate) struct Transfer {
@@ -31,6 +35,7 @@ pub(crate) struct Transfer {
     image: Surface,
     raw: Span,
     raw_runs: Vec<Range<u64>>,
+    route_ids: Box<[u64]>,
     copy_alignment: u64,
     packed_end: u64,
     _mask: Option<Span>,
@@ -56,13 +61,25 @@ enum Target {
     },
 }
 
+/// Identifies the owner of the raw access footprint for this recording.
 #[derive(PartialEq)]
-enum FootprintOwner {
-    Recording,
-    OrderedAliasPlan,
+pub struct AliasFootprint {
+    ordered: bool,
+}
+
+impl AliasFootprint {
+    /// Attach the selected physical reads or writes to this recorder.
+    pub const RECORDING: Self = Self { ordered: false };
+
+    // Only the ordered linker can lend the original plan's footprint.
+    pub(crate) const ORDERED_ALIAS_PLAN: Self = Self { ordered: true };
 }
 
 impl Transfer {
+    pub(crate) fn route_ids(&self) -> &[u64] {
+        &self.route_ids
+    }
+
     pub fn image(&self) -> &Surface {
         &self.image
     }
@@ -100,95 +117,49 @@ impl Transfer {
 }
 
 impl Recorder<'_> {
-    /// Read an image rectangle into the caller's raw texture allocation. A
-    /// mask is allocation-relative, preserves all other bytes, and owns no
-    /// alignment padding. The resource owner must prove current authority.
-    pub fn retile(
+    /// Record the transfer admitted at the original byte-authority cut.
+    pub fn insert_alias(
         &mut self,
-        image: &Surface,
-        raw: &PhysicalSlice,
-        region: &Region,
-        surviving: Option<&[Range<u64>]>,
+        t: &crate::AliasTransfer<'_>,
+        footprint: AliasFootprint,
     ) -> Result<(), Error> {
-        self.tile_transfer(
-            image,
-            raw,
-            region,
-            surviving,
-            true,
-            FootprintOwner::Recording,
-        )
-    }
-
-    /// Upload the authoritative raw bytes, preserving old image lanes when
-    /// the mask cuts through an otherwise whole Vulkan copy block.
-    pub fn detile(
-        &mut self,
-        raw: &PhysicalSlice,
-        image: &Surface,
-        region: &Region,
-        authoritative: Option<&[Range<u64>]>,
-    ) -> Result<(), Error> {
-        self.tile_transfer(
-            image,
-            raw,
-            region,
-            authoritative,
-            false,
-            FootprintOwner::Recording,
-        )
-    }
-
-    pub(crate) fn insert_alias(&mut self, t: &crate::AliasTransfer<'_>) -> Result<(), Error> {
         if let Some(replica) = t.replica {
-            return self.replicate_image(replica);
+            self.ops.push(replica.operation(self.ctx)?);
+            return Ok(());
         }
-        if !t.raw.is_pool_slice() {
+        if footprint == AliasFootprint::ORDERED_ALIAS_PLAN && !t.raw.is_pool_slice() {
             return Err(Error::Invalid("alias transfer needs a retained pool slice"));
         }
-        self.tile_transfer(
-            t.image,
-            t.raw,
-            t.region,
-            Some(t.mask),
-            t.to_raw,
-            FootprintOwner::OrderedAliasPlan,
-        )
-    }
-
-    fn tile_transfer(
-        &mut self,
-        image: &Surface,
-        raw: &PhysicalSlice,
-        region: &Region,
-        authority: Option<&[Range<u64>]>,
-        reverse: bool,
-        footprint: FootprintOwner,
-    ) -> Result<(), Error> {
+        let (image, raw, region) = (t.image, t.raw, t.region);
+        let reverse = t.to_raw;
         if !Arc::ptr_eq(self.ctx, &image.0.ctx) || !Arc::ptr_eq(self.ctx, &raw.span.buffer.ctx) {
             return Err(Error::WrongDevice);
         }
-        if authority.is_some_and(|a| {
-            a.iter().any(Range::is_empty) || a.windows(2).any(|w| w[0].end > w[1].start)
-        }) {
-            return Err(Error::Invalid(
-                "GPU alias authority ranges must be sorted and disjoint",
-            ));
-        }
-        // Intersect against actual texel runs, never the enclosing storage box.
-        let intersection = authority
-            .filter(|a| *a != region.ranges())
-            .map(|a| merge(intersection(region.ranges(), a)));
-        let exact = intersection.as_deref().unwrap_or_else(|| region.ranges());
+        let intersection;
+        let exact = if let Some(repair) = t.repair {
+            if reverse || !repair.matches(region, raw, image, t.mask) {
+                return Err(Error::Invalid("D32 alias repair operands changed"));
+            }
+            repair.exact()
+        } else if t.mask == region.ranges() {
+            region.ranges()
+        } else {
+            if !repair::valid_ranges(t.mask) {
+                return Err(Error::Invalid(
+                    "GPU alias authority ranges must be sorted and disjoint",
+                ));
+            }
+            // Intersect against actual texel runs, never the enclosing storage box.
+            intersection = merge(region::intersection(region.ranges(), t.mask));
+            &intersection
+        };
         if exact.is_empty() {
             return Ok(());
         }
         if reverse && !raw.writable {
             return Err(Error::Invalid("write to immutable GPU data"));
         }
-        let masked = intersection
-            .as_ref()
-            .is_some_and(|r| r.as_slice() != region.ranges());
+        let masked = !std::ptr::eq(exact, region.ranges()) && exact != region.ranges();
         let required = if reverse {
             vk::ImageUsageFlags::TRANSFER_SRC
         } else {
@@ -234,7 +205,7 @@ impl Recorder<'_> {
         // Byte-identical pitched images can be copied directly. There is no
         // reason to dispatch a tiling kernel or seed conversion scratch.
         if let Some(copy) = linear::qualify(image, raw, region, exact, reverse) {
-            if footprint == FootprintOwner::Recording {
+            if footprint == AliasFootprint::RECORDING {
                 for r in exact {
                     self.attach(
                         &raw.slice(r.start, r.end - r.start)?,
@@ -244,6 +215,7 @@ impl Recorder<'_> {
                     )?;
                 }
             }
+            route_trace::linear(image, raw, exact, reverse, copy.regions.len());
             self.ops.push(Op::Regions(copy));
             return Ok(());
         }
@@ -263,56 +235,25 @@ impl Recorder<'_> {
         // Determine actual conversion rectangles before allocating a mask or
         // requiring an old-image read. A partial subresource can still wholly
         // overwrite one or more of its individual conversion rectangles.
-        let trace = masked && platform::frame_trace::event_enabled("nvn_tile_alias_window");
-        let mut previous_bytes = 0u64;
-        let mut issued_bytes = 0u64;
-        let mut seed_bytes_avoided = 0u64;
-        let mut island_rects = 0;
-        let mut island_envelope = 0;
-        let mut island_bytes = 0;
-        let can_split = if reverse {
-            base.is_multiple_of(4) && image.0.astc.is_none()
+        let ordinary;
+        let windows = if let Some(repair) = t.repair {
+            &repair.plan
         } else {
-            info.format == vk::Format::D32_SFLOAT
-        };
-        let texel_islands = !reverse && base.is_multiple_of(4);
-        let mut windows = Vec::with_capacity(region.chunks.len());
-        for chunk in &region.chunks {
-            let Some((window, partial)) = window::Window::select(region, chunk, exact, masked)
-            else {
-                continue;
+            let can_split = if reverse {
+                base.is_multiple_of(4) && image.0.astc.is_none()
+            } else {
+                info.format == vk::Format::D32_SFLOAT
             };
-            if trace {
-                previous_bytes += u64::from(chunk.size);
-            }
-            if partial
-                && can_split
-                && let Some(rects) = islands::windows(region, &window, exact, texel_islands)
-            {
-                island_rects = rects.len();
-                if trace {
-                    island_envelope = u64::from(window.size);
-                    island_bytes = rects.iter().map(|r| u64::from(r.size)).sum();
-                    if !reverse {
-                        seed_bytes_avoided += island_envelope;
-                    }
-                    issued_bytes += island_bytes;
-                }
-                windows.extend(rects.into_iter().map(|r| (r, false)));
-                continue;
-            }
-            if partial && !reverse && info.format == vk::Format::D32_SFLOAT {
-                mask_trace::depth(image, raw, region, &window, exact);
-            }
-            if trace {
-                issued_bytes += u64::from(window.size);
-                if !partial && !reverse && image.0.astc.is_none() {
-                    seed_bytes_avoided += u64::from(window.size);
-                }
-            }
-            windows.push((window, partial));
-        }
-        let any_masked = windows.iter().any(|(_, partial)| *partial);
+            ordinary = plan::Windows::select(
+                region,
+                exact,
+                masked,
+                can_split,
+                !reverse && base.is_multiple_of(4),
+            );
+            &ordinary
+        };
+        let any_masked = windows.masked();
         if !reverse && any_masked && !info.usage.contains(vk::ImageUsageFlags::TRANSFER_SRC) {
             return Err(Error::Invalid(
                 "masked GPU alias requires original image contents",
@@ -331,9 +272,10 @@ impl Recorder<'_> {
             None
         };
         let workspace = self.tiling.get(self.ctx)?;
-        let mut chunks = Vec::with_capacity(windows.len());
+        let mut chunks = Vec::with_capacity(windows.rects.len());
         let mut packed_end = 0;
-        for (c, masked) in windows {
+        for (c, masked) in &windows.rects {
+            let masked = *masked;
             let prepared = c.image.prepare(image)?;
             debug_assert_eq!(prepared.size, u64::from(c.size));
             let [x, y, z] = c.origin;
@@ -365,7 +307,7 @@ impl Recorder<'_> {
                     }
                     None => {
                         let mut copy = prepared.copy;
-                        if island_rects > 1 {
+                        if windows.islands() > 1 {
                             // A single original chunk bounds the sum of
                             // disjoint 32-bit texels; every size aligns the next.
                             copy.buffer_offset = packed_end;
@@ -396,43 +338,12 @@ impl Recorder<'_> {
                 ],
             });
         }
-        if trace {
-            let (
-                depth_overwrite_rects,
-                depth_seed_bytes,
-                retile_island_rects,
-                retile_holes_avoided,
-            ) = if reverse {
-                (0, 0, island_rects, island_envelope - island_bytes)
-            } else {
-                (island_rects, island_envelope, 0, 0)
-            };
-            let raw_pool = buffer
-                .guest_origin
-                .get()
-                .and_then(|owner| owner.pool_serial());
-            platform::frame_trace::event(
-                "nvn_tile_alias_window",
-                format_args!(
-                    "image={:x} image_lease_bytes={} raw_pool={raw_pool:?} raw_base={:#x} backing_offset={} backing_bytes={} format={} reverse={reverse} encoded={} chunks={} previous_bytes={previous_bytes} issued_bytes={issued_bytes} seed_bytes_avoided={seed_bytes_avoided} depth_overwrite_rects={depth_overwrite_rects} depth_seed_bytes={depth_seed_bytes} retile_island_rects={retile_island_rects} retile_holes_avoided={retile_holes_avoided} ranges={}",
-                    image.identity(),
-                    image.allocation_bytes(),
-                    buffer.address,
-                    raw.span.offset,
-                    raw.size(),
-                    info.format.as_raw(),
-                    image.0.astc.is_some(),
-                    chunks.len(),
-                    exact.len(),
-                ),
-            );
-        }
         let addresses = [
             buffer.address + aligned,
             workspace.scratch.address,
             masks.as_ref().map_or(0, |m| m.buffer.address + m.offset),
         ];
-        if footprint == FootprintOwner::Recording {
+        if footprint == AliasFootprint::RECORDING {
             for r in exact {
                 self.attach(
                     &raw.slice(r.start, r.end - r.start)?,
@@ -452,13 +363,15 @@ impl Recorder<'_> {
                 len: end - aligned,
             },
             raw_runs: raw::word_runs(exact, raw.span.offset),
+            route_ids: Box::default(),
             copy_alignment: u64::from(b.bytes) * 4,
             packed_end,
             _mask: masks,
             chunks,
             reverse,
         };
-        if footprint == FootprintOwner::OrderedAliasPlan
+        route_trace::transfer(&mut transfer, raw, region, exact, windows, t.repair);
+        if footprint == AliasFootprint::ORDERED_ALIAS_PLAN
             && !reverse
             && !any_masked
             && image.0.astc.is_none()

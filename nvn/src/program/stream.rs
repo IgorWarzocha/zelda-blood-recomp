@@ -56,6 +56,7 @@ pub(super) struct Recorded {
     pub dependency_work: [u64; 12],
     pub copy_work: [u64; 5],
     pub detile_work: [u64; 2],
+    pub depth_route_ids: Box<[u64]>,
     pub buffer_work: [u64; 4],
     pub writes: Vec<Surface>,
     pub seed_images: Vec<Surface>,

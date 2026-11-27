@@ -145,7 +145,7 @@ impl Cut<'_> {
                         (stale, false)
                     }
                 };
-                work.acquire_image(image, |runs| {
+                work.acquire_image(image, !whole, |runs| {
                     if whole && let Some((prior, replica)) = self.direct_replica(image) {
                         if AUDIT {
                             source_visits[2] += image
@@ -193,7 +193,7 @@ impl Cut<'_> {
         }
         // Both transfer directions see the original operation cut. Publish
         // their replicas before applying the ordinary operation's writes.
-        let work = work.seal();
+        let work = work.seal(self);
         if self.state.measure {
             let (source, stored) = work.measured_ranges();
             self.state.mirror_source_ranges += source;

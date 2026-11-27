@@ -89,6 +89,7 @@ impl Point {
         Ok(Some(Submission {
             timeline: self.timeline.clone(),
             value,
+            trace_accepted_ns: 0,
             verdict: None,
             released_timestamps: None,
             host_points: None,

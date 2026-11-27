@@ -13,7 +13,25 @@ struct Trace {
     ordinal: usize,
     operations: usize,
     fragments: usize,
-    inline: bool,
+    inline: Option<Inline>,
+    terminal: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Inline {
+    FullWindow,
+    NoPool,
+    OrderedState,
+}
+
+impl Inline {
+    fn label(self) -> &'static str {
+        match self {
+            Self::FullWindow => "inline_full_window",
+            Self::NoPool => "inline_no_pool",
+            Self::OrderedState => "inline_ordered_state",
+        }
+    }
 }
 
 pub(super) struct Group {
@@ -80,12 +98,14 @@ fn encode(
         platform::frame_trace::event(
             ENCODING_EVENT,
             format_args!(
-                "cut={} ordinal={} operations={} fragments={} inline_offer={} begin_ns={begin} end_ns={} cpu_ns={} cpu_available={} ok={}",
+                "cut={} ordinal={} operations={} fragments={} inline_offer={} terminal={} route={} begin_ns={begin} end_ns={} cpu_ns={} cpu_available={} ok={}",
                 trace.cut,
                 trace.ordinal,
                 trace.operations,
                 trace.fragments,
-                trace.inline,
+                trace.inline.is_some(),
+                trace.terminal,
+                trace.inline.map_or("offered", Inline::label),
                 begin + ns,
                 cpu.unwrap_or(0),
                 cpu.is_some(),
@@ -105,6 +125,7 @@ enum Output {
         job: Encoding,
         publication: Publication,
         input_bytes: usize,
+        trace_terminal: bool,
     },
 }
 
@@ -128,6 +149,8 @@ pub(super) struct Work {
     pub(super) first_offer_ns: u64,
     pub(super) finish_start_ns: u64,
     pub(super) trace_cut: u64,
+    // Set only after this seal's recording and its ordered publication succeed.
+    pub(super) terminal_recorded: Option<&'static str>,
     pub(super) claimed: usize,
     pub(super) service_ns: u64,
     pub(super) join_ns: u64,
@@ -154,7 +177,8 @@ impl Ordered {
         &mut self,
         group: &Group,
         operations: Option<usize>,
-        inline: bool,
+        inline: Option<Inline>,
+        terminal: bool,
     ) -> Option<Trace> {
         if !platform::frame_trace::event_enabled(ENCODING_EVENT) {
             return None;
@@ -168,6 +192,7 @@ impl Ordered {
             operations: operations.unwrap_or_else(|| group.operations()),
             fragments: 1 + group.tail.len(),
             inline,
+            terminal,
         })
     }
 
@@ -189,29 +214,35 @@ impl Ordered {
             if required {
                 // A full window already has work. Encode its independent tail
                 // here while the older workers run, as on a poolless cut.
-                let program = self.record_inline(device, group, true, publication)?;
+                let program =
+                    self.record_inline(device, group, Inline::FullWindow, publication, true)?;
                 self.lend(program);
                 return Ok(());
             }
-            self.work.full += 1;
+            if platform::frame_trace::configured() {
+                self.work.full += 1;
+            }
             self.next(true)?;
             self.drain_ready()?;
         }
-        self.work.singleton_cache_jobs += usize::from(publication.is_some());
-        let operations = group.operations();
-        self.work.oversize_jobs += usize::from(operations > capacity.group_operations);
-        let input_bytes = if platform::frame_trace::configured() {
-            group.owned_input_bytes() + publication.as_ref().map_or(0, |(_, key)| key.owned_bytes())
+        let traced = platform::frame_trace::configured();
+        let (trace, input_bytes) = if traced {
+            let operations = group.operations();
+            self.work.singleton_cache_jobs += usize::from(publication.is_some());
+            self.work.oversize_jobs += usize::from(operations > capacity.group_operations);
+            let input_bytes = group.owned_input_bytes()
+                + publication.as_ref().map_or(0, |(_, key)| key.owned_bytes());
+            let trace = self.encoding_trace(&group, Some(operations), None, required);
+            (trace, input_bytes)
         } else {
-            0
+            (None, 0)
         };
         let count = 1 + group.tail.len();
-        let trace = self.encoding_trace(&group, Some(operations), false);
         let context = device.context().clone();
         let clock = device.timestamps.as_ref().map(|clock| clock.engine.clone());
         let tapes = device.native_tapes.clone();
         let revision = device.maps.revision();
-        if self.work.submitted == 0 && platform::frame_trace::configured() {
+        if traced && self.work.submitted == 0 {
             self.work.first_offer_ns = platform::frame_trace::now_ns();
         }
         let job = pool.prepare_claimable("ordered_encoding", count, required, move || {
@@ -230,12 +261,16 @@ impl Ordered {
             job,
             publication,
             input_bytes,
+            trace_terminal: traced && required,
         });
         self.outstanding += 1;
-        self.outstanding_input_bytes += input_bytes;
-        self.work.peak_jobs = self.work.peak_jobs.max(self.outstanding);
-        self.work.peak_input_bytes = self.work.peak_input_bytes.max(self.outstanding_input_bytes);
-        self.work.submitted += 1;
+        if traced {
+            self.outstanding_input_bytes += input_bytes;
+            self.work.peak_jobs = self.work.peak_jobs.max(self.outstanding);
+            self.work.peak_input_bytes =
+                self.work.peak_input_bytes.max(self.outstanding_input_bytes);
+            self.work.submitted += 1;
+        }
         Ok(())
     }
 
@@ -249,22 +284,28 @@ impl Ordered {
         &mut self,
         device: &Device,
         group: Group,
-        independent: bool,
+        reason: Inline,
         publication: Publication,
+        terminal: bool,
     ) -> Result<Program, Error> {
-        if !independent {
+        if matches!(reason, Inline::OrderedState) {
             // Scene/window recording still consumes its ordered host state.
             self.drain()?;
         }
-        let trace = self.encoding_trace(&group, None, true);
-        self.work.inline_jobs += 1;
+        let trace = self.encoding_trace(&group, None, Some(reason), terminal);
         let (product, ns) = group.record(device, trace);
-        self.work.service_ns += ns;
+        if platform::frame_trace::configured() {
+            self.work.inline_jobs += 1;
+            self.work.service_ns += ns;
+        }
         // Issue can encode the independent tail while workers finish earlier
         // groups, but an earlier failure still wins.
         self.drain()?;
         let program = product?;
         publish(publication, &program)?;
+        if terminal && platform::frame_trace::configured() {
+            self.work.terminal_recorded = Some(reason.label());
+        }
         Ok(program)
     }
 
@@ -315,14 +356,17 @@ impl Ordered {
                 job,
                 publication,
                 input_bytes,
+                trace_terminal,
             } => {
                 self.outstanding -= 1;
-                self.outstanding_input_bytes -= input_bytes;
-                let begin = (!job.ready() && platform::frame_trace::configured())
-                    .then(platform::frame_trace::now_ns);
+                let traced = platform::frame_trace::configured();
+                let begin = (traced && !job.ready()).then(platform::frame_trace::now_ns);
                 let (result, claimed) = job.finish_claimed();
-                self.work.claimed += usize::from(claimed);
-                self.work.full_claims += usize::from(full && claimed);
+                if traced {
+                    self.outstanding_input_bytes -= input_bytes;
+                    self.work.claimed += usize::from(claimed);
+                    self.work.full_claims += usize::from(full && claimed);
+                }
                 if !claimed && let Some(begin) = begin {
                     let elapsed = platform::frame_trace::now_ns().saturating_sub(begin);
                     self.work.join_ns += elapsed;
@@ -331,14 +375,20 @@ impl Ordered {
                     }
                 }
                 let (program, ns) = result?;
-                self.work.service_ns += ns;
-                if full && claimed {
-                    self.work.full_claim_ns += ns;
+                if traced {
+                    self.work.service_ns += ns;
+                    if full && claimed {
+                        self.work.full_claim_ns += ns;
+                    }
                 }
                 let program = program?;
                 // Recording owns immutable inputs only. Cache mutation and its
                 // possible failure stay at this occurrence's ordered result.
                 publish(publication, &program)?;
+                if trace_terminal {
+                    self.work.terminal_recorded =
+                        Some(if claimed { "issuer_claim" } else { "worker" });
+                }
                 program
             }
         };

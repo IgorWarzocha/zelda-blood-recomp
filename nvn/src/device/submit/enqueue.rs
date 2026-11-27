@@ -1,5 +1,9 @@
 //! Graphics queue acceptance and independent event completion points.
-use super::{event_points::Cuts, waits::{queue, queue_points}, *};
+use super::{
+    event_points::Cuts,
+    waits::{queue, queue_points},
+    *,
+};
 
 impl Device {
     pub(in crate::device) fn enqueue(
@@ -10,7 +14,14 @@ impl Device {
         timestamps: bool,
         diagnostics: Vec<crate::predicate::diagnostic::Item>,
     ) -> Result<Submission, Error> {
-        self.enqueue_with_points(buffers, waits, Cuts::default(), shaders, timestamps, diagnostics)
+        self.enqueue_with_points(
+            buffers,
+            waits,
+            Cuts::default(),
+            shaders,
+            timestamps,
+            diagnostics,
+        )
     }
 
     pub(in crate::device) fn enqueue_with_points(
@@ -24,7 +35,14 @@ impl Device {
     ) -> Result<Submission, Error> {
         let uploads = self.mapped_uploads.encode(self)?;
         let Some(program) = uploads else {
-            return self.enqueue_buffers(buffers, waits, event_cuts, shaders, timestamps, diagnostics);
+            return self.enqueue_buffers(
+                buffers,
+                waits,
+                event_cuts,
+                shaders,
+                timestamps,
+                diagnostics,
+            );
         };
         let commands = program.0.encoding()?.commands();
         let mut prefix: Vec<_> = commands
@@ -38,7 +56,14 @@ impl Device {
             .map(|&(at, wait)| (at + count, wait))
             .collect::<Vec<_>>();
         event_cuts.offset(count);
-        match self.enqueue_buffers(Cow::Owned(prefix), &waits, event_cuts, shaders, timestamps, diagnostics) {
+        match self.enqueue_buffers(
+            Cow::Owned(prefix),
+            &waits,
+            event_cuts,
+            shaders,
+            timestamps,
+            diagnostics,
+        ) {
             Ok(receipt) => {
                 self.mapped_uploads
                     .accepted(receipt.value, count, alongside_body);
@@ -135,20 +160,32 @@ impl Device {
             usize::from(epoch.is_some()),
             buffers.len(),
             merged.last().is_some_and(|(at, _)| {
-                *at + usize::from(epoch.is_some() && (*at != 0 || epoch_before_first_wait)) == buffers.len()
+                *at + usize::from(epoch.is_some() && (*at != 0 || epoch_before_first_wait))
+                    == buffers.len()
             }),
             value,
         );
         let point_signals = points.signals(&self.timeline, value);
         let submitted = if point_signals.is_empty() {
             queue(
-                &self.ctx, &buffers, &merged, epoch_before_first_wait,
-                epoch.is_some(), &signals, value,
+                &self.ctx,
+                &buffers,
+                &merged,
+                epoch_before_first_wait,
+                epoch.is_some(),
+                &signals,
+                value,
             )
         } else {
             queue_points(
-                &self.ctx, &buffers, &merged, epoch_before_first_wait,
-                epoch.is_some(), &point_signals, &signals, value,
+                &self.ctx,
+                &buffers,
+                &merged,
+                epoch_before_first_wait,
+                epoch.is_some(),
+                &point_signals,
+                &signals,
+                value,
             )
         };
         if let Err(error) = submitted {
@@ -165,6 +202,11 @@ impl Device {
             }
             return self.timeline.track(Err(error.into()));
         }
+        let trace_accepted_ns = if self.timeline.trace_id != 0 {
+            platform::frame_trace::now_ns()
+        } else {
+            0
+        };
         self.deferred_graphics_wait = None;
         if let Some(producer) = deferred {
             platform::frame_trace::event(
@@ -180,13 +222,15 @@ impl Device {
         if let Some(slot) = epoch {
             self.timestamps.as_mut().unwrap().accept(value, slot);
         }
-        let event_points = points.accept(&self.timeline, &mut self.faults, value);
+        let event_points =
+            points.accept(&self.timeline, &mut self.faults, value, trace_accepted_ns);
         if let Some(snapshot) = snapshot {
             self.faults.accept(value, snapshot);
         }
         Ok(Submission {
             timeline: self.timeline.clone(),
             value,
+            trace_accepted_ns,
             verdict: self.faults.last.clone(),
             released_timestamps: None,
             event_points,

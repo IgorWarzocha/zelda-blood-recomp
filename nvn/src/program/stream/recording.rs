@@ -26,6 +26,7 @@ pub(super) fn record_prepared<'a>(
     let mut planned = planned.into_iter().peekable();
     let mut copy_work = [0; 5];
     let mut detile_work = [0; 2];
+    let mut depth_route_ids = Vec::new();
     let mut buffer_work = [0; 4];
     let mut published_reads = 0;
     let mut reader_releases = 0;
@@ -57,6 +58,10 @@ pub(super) fn record_prepared<'a>(
             match entry.op {
                 Op::Launch(_) => has_shaders = true,
                 Op::Scene(op) => scene.push(op.clone()),
+                // This visit precedes detile-run grouping and includes every original member.
+                Op::TileTransfer(transfer) if !transfer.route_ids().is_empty() => {
+                    depth_route_ids.extend_from_slice(transfer.route_ids());
+                }
                 Op::Copy { origin, .. } => copy_work[origin.stat_index()] += 1,
                 Op::CopyRegions(_) => {
                     copy_work[crate::commands::CopyOrigin::Helper.stat_index()] += 1
@@ -422,6 +427,7 @@ pub(super) fn record_prepared<'a>(
         dependency_work: dependencies.work,
         copy_work,
         detile_work,
+        depth_route_ids: depth_route_ids.into_boxed_slice(),
         buffer_work,
         writes: writes.collect(),
         seed_images: seed_images.collect(),

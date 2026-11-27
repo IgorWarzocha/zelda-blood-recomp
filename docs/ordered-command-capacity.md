@@ -3,9 +3,11 @@
 The host limits separate the mixed launch window, sealed source size, physical
 fusion groups, outstanding recording jobs, ready issue prefixes and optional
 shader-data publications. They do not express NVN command or control memory
-limits. A full host recording queue consumes the oldest recording result. Ready
-results are consumed in order at any occupancy. The queue issuer flushes at
-the existing dependency cuts even when the batch is small.
+limits. At a full recording window, an ordinary offer consumes the oldest
+result. The issuer records a final independent group inline and then consumes
+the older results in order. Ready results are consumed in order at any
+occupancy. The queue issuer flushes at the existing dependency cuts even
+when the batch is small.
 
 ## Admission and retirement
 
@@ -19,10 +21,41 @@ the existing dependency cuts even when the batch is small.
 ## Diagnostics
 
 Read `nvn_command_window` for capacity waits, occupancy and source seals.
-`nvn_link_recording` distinguishes full-window claims from blocking joins and
-reports group cut reasons. Its byte peak is the estimated concurrent recording
+Each accepted batch reports `terminal_recorded` in `nvn_link_recording`. An
+offered terminal group records either `worker` or `issuer_claim` from its
+original result slot. An inline recording names its reason. `inline_full_window`
+counts the terminal fallback separately from the ordinary `full_window`
+counter. A seal with no pending group reports `no_pending`, including when a
+scene or window already required ordered recording on append.
+
+Individual `nvn_ordered_encoding` rows with an ordinal identify the seal's
+group with `terminal=true`. Use their recording intervals and the original
+planning interval to measure overlap. The accepted batch sums recording
+service across groups. Its byte peak is the estimated concurrent recording
 input allocation owned by outstanding entries. It excludes shared sources
 and resources, and some previously admitted inputs can already be encoded.
+
+For D32 alias transfers, `nvn_tile_alias_window` pairs each native plan's
+`route_id` with every accepted execution of that recording, including reuse.
+The command capacity report sums selected copy bytes and dispatch counts for
+acceptances inside the display window. Its completed subset requires an
+observed `nvn_graphics_transfer_retirement` on the same timeline at or beyond
+the accepted batch before the window ends. An unknown plan stays in
+`missing_plan_details`. Copy byte totals describe the issued regions.
+
+Keep the D32 route IDs and cost report through the next desktop Forest
+qualification. Compare the same recurring backing shapes for retired
+old-image copy-in, copy-out and dispatches alongside alias CPU time and the
+Q1 SET to Q2 EQUAL chain. Once that comparison resolves the route cost,
+remove the IDs from planning, recording and submission, and remove the
+D32-specific reader.
+
+The native queue owner stamps the successful renderer submission once.
+Command-chain, D32 execution and terminal recording rows carry that same
+`accepted_ns` and timeline, even when several rows are emitted after a
+display boundary. Historical rows without both fields retain emission-time
+totals, identified by `legacy_receipt_rows_by_emission`. They cannot qualify
+the accepted-window recording or physical-completion counts.
 
 Read `nvn_recording_credit_budget` and `nvn_recording_queue_capacity` for speculative credit and queue pressure. Join required-producer promotion and admission to ready publication, accepted issue and retirement. Check memory pressure against actual reserved and leased backing. Upload initialisation debt counts neither physical allocation nor traffic. Count completed displays and physical receipts to establish throughput. A trace without observed saturation cannot qualify the pressure path.
 

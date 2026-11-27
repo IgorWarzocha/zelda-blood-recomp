@@ -110,20 +110,8 @@ impl Resources {
         }
         let work = device
             .compile(|r| {
-                for transfer in &bridges {
-                    if let Some(replica) = &transfer.replica {
-                        r.replicate_image(replica)?;
-                        continue;
-                    }
-                    let geometry = &transfer.image.geometry;
-                    let shape = geometry.region.as_ref().unwrap();
-                    let surface = &transfer.image.surface;
-                    let mask = Some(transfer.mask.as_slice());
-                    if transfer.to_raw {
-                        r.retile(surface, &geometry.backing, shape, mask)?;
-                    } else {
-                        r.detile(&geometry.backing, surface, shape, mask)?;
-                    }
+                for bridge in &bridges {
+                    r.insert_alias(&bridge.transfer(), nvn::tiling::AliasFootprint::RECORDING)?;
                 }
                 Ok(())
             })

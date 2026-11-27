@@ -341,14 +341,47 @@ impl Aliases {
 pub(super) struct Bridge {
     pub index: usize,
     pub image: Image,
-    pub mask: Vec<Range<u64>>,
+    pub mask: BridgeMask,
     pub to_raw: bool,
     pub replica: Option<Box<nvn::ImageReplica>>,
 }
 
+pub(super) enum BridgeMask {
+    Exact(Vec<Range<u64>>),
+    Repair(Box<nvn::tiling::DepthRepair>),
+}
+
+impl std::ops::Deref for BridgeMask {
+    type Target = [Range<u64>];
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Exact(runs) => runs,
+            Self::Repair(plan) => plan.required(),
+        }
+    }
+}
+
 impl Bridge {
+    fn transfer(&self) -> nvn::AliasTransfer<'_> {
+        let geometry = &self.image.geometry;
+        nvn::AliasTransfer {
+            before: self.index,
+            image: &self.image.surface,
+            raw: &geometry.backing,
+            region: geometry.region.as_ref().unwrap(),
+            mask: &self.mask,
+            repair: match &self.mask {
+                BridgeMask::Exact(_) => None,
+                BridgeMask::Repair(plan) => Some(plan),
+            },
+            to_raw: self.to_raw,
+            replica: self.replica.as_deref(),
+        }
+    }
+
     fn bytes(&self) -> u64 {
-        let ranges = if self.replica.is_some() {
+        let ranges: &[Range<u64>] = if self.replica.is_some() {
             &self.image.geometry.ranges
         } else {
             &self.mask

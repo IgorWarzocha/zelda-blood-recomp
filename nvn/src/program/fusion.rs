@@ -274,9 +274,14 @@ impl OrderedBatch {
         if let Some(pool) = self.pool.as_deref().filter(|_| independent) {
             self.recording.offer(device, pool, group, cache, tail_cut)?;
         } else {
+            let reason = if independent {
+                recording::Inline::NoPool
+            } else {
+                recording::Inline::OrderedState
+            };
             let program = self
                 .recording
-                .record_inline(device, group, independent, cache)?;
+                .record_inline(device, group, reason, cache, tail_cut)?;
             self.recording.lend(program);
         }
         self.stats.recorded += 1;
