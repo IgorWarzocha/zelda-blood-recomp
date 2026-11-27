@@ -21,6 +21,8 @@ Use the [Fritchii](https://github.com/Frizti/Fritchii/pull/75) and [OoT Direct N
 - [ ] **Host Zstd only if reached work warrants it.** Measure remaining real decode after the continuation cut. Use the [original-call capture contract](zstd-original-call-capture.md) to preserve dictionary, entropy history, checksum, error and consumption semantics. Unsupported inputs must decline before any effect. Reference: [streamed blocks](https://github.com/zortos293/Lichii/commit/4e3142e4f9).
 - [x] **Zstd sequence continuation.** Keep all 13 entries to the original sequence core at `main+0xF02E0` addressable while retaining the live admission, preemption, fault and side-exit rules. Reference: [host Zstd proposal](https://github.com/zortos293/Lichii/pull/869).
 
+Forest reached 9,704 idle native tapes after replacing the count ceiling with the charged-byte limit. Retained work still follows device and host headroom. Verify shared charges under real pending pressure separately. Reference: `adfb8fd5`.
+
 ## Resources and shaders
 
 The [rendering coverage map](rendering-checklist-coverage.md) identifies implemented

@@ -35,6 +35,8 @@ Use the read-only `/home/igorw/Server/Frameworks/zelda-references/echora` checko
 
 ## Reports, events and CPU observations
 
+The Forest tape cache reached 9,664 to 9,704 idle tapes at the 512 MiB charged limit, above the former 8,192-entry ceiling. The capture exercised idle admission and reuse, not pending pressure reclamation. Reference: `adfb8fd5`.
+
 Mixed programmes keep isolated draws in the surrounding recorder. Their original samples and adjacent report/reset operations stay in one ordered query ledger without a separate draw tape. Qualify the resulting physical command chain and precise output in Forest before closing the rendering or observation rows.
 
 Source coverage and the remaining workload checks are mapped in [raw producer observations](raw-producer-observations.md). Exact cuts now include copies, fills, shader buffer writes and final readers. Conditional shape is retained with its source. These rows remain open for original-game qualification.
