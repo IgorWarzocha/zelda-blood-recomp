@@ -303,7 +303,16 @@ impl Device {
             .is_none_or(|at| at.elapsed() >= Duration::from_millis(500))
         {
             self.last_tape_budget = Some(Instant::now());
-            self.native_tapes.refresh(&self.ctx)?;
+            let (local, host) = self.ctx.renderer.runtime_memory_headroom();
+            self.native_tapes.refresh(local, host)?;
+            if let Some(cache) = self
+                .ctx
+                .launch_cache
+                .get()
+                .and_then(std::sync::Weak::upgrade)
+            {
+                cache.refresh_host_budget(host);
+            }
         }
         Ok(())
     }

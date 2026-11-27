@@ -3,13 +3,17 @@
 use super::*;
 use std::{
     collections::{BTreeSet, HashMap},
-    sync::atomic::{AtomicU64, Ordering::Relaxed},
+    sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
 };
 
 const SHARDS: usize = 8;
-const HOST_LIMIT: usize = (64 << 20) / SHARDS;
+const HOST_BASE: usize = 64 << 20;
+const HOST_FLOOR: u64 = 32 << 20;
+const HOST_CEILING: u64 = 128 << 20;
+const HOST_RESERVE: u64 = 4 << 30;
+const HOST_TRIM_PER_SHARD: usize = 64;
 const HEAP_LIMIT: u64 = (256 << 20) / SHARDS as u64;
-const ENTRY_LIMIT: usize = 32768 / SHARDS;
+const EVICTED_HISTORY: usize = 4096;
 // Legacy descriptor sets still own targets. Native heap recipes never enter
 // this ledger. Unique allocations are counted across all fallback shards.
 const BACKING_LIMIT: u64 = 2 << 30;
@@ -20,11 +24,22 @@ static HEAP: AtomicU64 = AtomicU64::new(0);
 static ENTRIES: AtomicU64 = AtomicU64::new(0);
 static BACKING: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Default)]
 pub(crate) struct Cache {
     shards: [Arc<Mutex<Shard>>; SHARDS],
     backing: Arc<Mutex<Backing>>,
     clock: AtomicU64,
+    host_limit: AtomicUsize,
+}
+
+impl Default for Cache {
+    fn default() -> Self {
+        Self {
+            shards: Default::default(),
+            backing: Default::default(),
+            clock: AtomicU64::new(0),
+            host_limit: AtomicUsize::new(HOST_BASE),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -121,7 +136,7 @@ impl Shard {
         retired.push(entry);
         if self.evicted_index.insert(key) {
             self.evicted_keys.push_back(key);
-            if self.evicted_keys.len() > ENTRY_LIMIT {
+            if self.evicted_keys.len() > EVICTED_HISTORY {
                 self.evicted_index
                     .remove(&self.evicted_keys.pop_front().unwrap());
             }
@@ -145,15 +160,38 @@ impl Shard {
 }
 
 impl Cache {
+    /// Charge recipes, not a fixed count of wrappers. Use only a small
+    /// fraction of shared host headroom after the existing emergency reserve.
+    pub(crate) fn refresh_host_budget(&self, headroom: Option<u64>) {
+        let limit = headroom.map_or(HOST_BASE, |free| {
+            (free.saturating_sub(HOST_RESERVE) / 32).clamp(HOST_FLOOR, HOST_CEILING) as usize
+        });
+        self.host_limit.store(limit, Relaxed);
+        let mut retired = Vec::new();
+        for shard in &self.shards {
+            let Ok(mut state) = shard.try_lock() else {
+                continue;
+            };
+            for _ in 0..HOST_TRIM_PER_SHARD {
+                if state.host <= limit / SHARDS {
+                    break;
+                }
+                let &(_, victim) = state.order.first().unwrap();
+                state.evict(victim, &mut retired);
+                stats::evicted("host");
+            }
+        }
+    }
+
+    pub(super) fn host_limit(&self) -> usize {
+        self.host_limit.load(Relaxed)
+    }
+
     pub(super) fn binding(
         &self,
         key: u64,
         site: usize,
-        Admission {
-            action,
-            packet,
-            accesses,
-        }: Admission<'_>,
+        Admission { packet, accesses }: Admission<'_>,
         lend: impl Fn(&Binding) -> bool,
         build: impl FnOnce() -> Result<Arc<Ready>, Error>,
     ) -> Result<Arc<Ready>, Error> {
@@ -222,10 +260,62 @@ impl Cache {
             .bound
             .as_ref()
             .map_or(0, |b| b.retained_heap_bytes());
-        if host > HOST_LIMIT || heap > HEAP_LIMIT {
+        let host_limit = self.host_limit() / SHARDS;
+        if host > host_limit || heap > HEAP_LIMIT {
             stats::decline("oversize");
             return Ok(result);
         }
+        // A pressure shrink is retired in bounded maintenance cohorts, not
+        // by the first required draw arriving at an over-limit shard.
+        if state.host > host_limit {
+            stats::decline("pressure");
+            return Ok(result);
+        }
+        let mut watch = lifetime::Watch::default();
+        for image in result.images.iter() {
+            watch.image_identity(&image.surface);
+        }
+        let retains_backing = result.product.set_backing();
+        for material in packet.materials.iter().flatten() {
+            material.watch_launch_plan(&mut watch, retains_backing);
+            if retains_backing {
+                for surface in material.read_surfaces().chain(material.written_surfaces()) {
+                    watch.image(surface);
+                }
+            }
+        }
+        // Include conservative bucket slack, recency nodes and the revoke
+        // closure, not just the value stored in the shard's hash table.
+        let word = std::mem::size_of::<usize>();
+        let host = host
+            + 2 * std::mem::size_of::<Entry>()
+            + 12 * word
+            + watch.len() * (6 * word + std::mem::size_of::<lifetime::Lease>());
+        if host > host_limit {
+            stats::decline("oversize");
+            return Ok(result);
+        }
+        while state.host + host > host_limit || state.heap + heap > HEAP_LIMIT {
+            let &(_, victim) = state.order.first().unwrap();
+            let reason = if state.host + host > host_limit {
+                "host"
+            } else {
+                "heap"
+            };
+            state.evict(victim, &mut retired);
+            stats::evicted(reason);
+        }
+        let backing = if watch.footprints().next().is_some() {
+            let Some(backing) = self.reclaim_backing(key, &mut state, &watch, &mut retired) else {
+                stats::decline("backing");
+                drop(state);
+                drop(retired);
+                return Ok(result);
+            };
+            Some(backing)
+        } else {
+            None
+        };
         let installed = self.tick();
         let weak = Arc::downgrade(shard);
         let revoke: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
@@ -248,54 +338,6 @@ impl Cache {
                 drop(entry);
             }
         });
-        let mut watch = lifetime::Watch::default();
-        Local::watch_targets(action, &mut watch);
-        for image in result.images.iter() {
-            watch.image_identity(&image.surface);
-        }
-        let retains_backing = result.product.set_backing();
-        for material in packet.materials.iter().flatten() {
-            material.watch_launch_plan(&mut watch, retains_backing);
-            if retains_backing {
-                for surface in material.read_surfaces().chain(material.written_surfaces()) {
-                    watch.image(surface);
-                }
-            }
-        }
-        let host = host
-            + std::mem::size_of::<Entry>()
-            + watch.len()
-                * (std::mem::size_of::<usize>() * 2 + std::mem::size_of::<lifetime::Lease>());
-        if host > HOST_LIMIT {
-            stats::decline("oversize");
-            return Ok(result);
-        }
-        while state.rows.len() >= ENTRY_LIMIT
-            || state.host + host > HOST_LIMIT
-            || state.heap + heap > HEAP_LIMIT
-        {
-            let &(_, victim) = state.order.first().unwrap();
-            let reason = if state.rows.len() >= ENTRY_LIMIT {
-                "entries"
-            } else if state.host + host > HOST_LIMIT {
-                "host"
-            } else {
-                "heap"
-            };
-            state.evict(victim, &mut retired);
-            stats::evicted(reason);
-        }
-        let backing = if watch.footprints().next().is_some() {
-            let Some(backing) = self.reclaim_backing(key, &mut state, &watch, &mut retired) else {
-                stats::decline("backing");
-                drop(state);
-                drop(retired);
-                return Ok(result);
-            };
-            Some(backing)
-        } else {
-            None
-        };
         let Some(links) = watch.register(&revoke) else {
             stats::decline("retired");
             drop(state);

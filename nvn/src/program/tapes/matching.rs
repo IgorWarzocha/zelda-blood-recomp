@@ -84,7 +84,7 @@ impl Identity {
                         pending.clear();
                     }
                     launch
-                        .image_owner()
+                        .image_roles()
                         .is_some_and(|owner| images.matches(owner))
                 }
                 (
@@ -128,7 +128,7 @@ impl Identity {
                         pending.clear();
                     }
                     launch
-                        .image_owner()
+                        .image_roles()
                         .is_some_and(|owner| images.matches(owner))
                 }
                 (

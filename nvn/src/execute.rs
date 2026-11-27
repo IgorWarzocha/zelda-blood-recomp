@@ -191,9 +191,6 @@ impl Launch {
     pub(crate) fn image_uses(&self) -> &[ImageUse] {
         self.resources.images()
     }
-    pub(crate) fn image_owner(&self) -> Option<&Arc<[ImageUse]>> {
-        self.resources.image_owner()
-    }
     pub(crate) fn image_roles(&self) -> Option<&Arc<[ImageRole]>> {
         self.resources.image_roles()
     }

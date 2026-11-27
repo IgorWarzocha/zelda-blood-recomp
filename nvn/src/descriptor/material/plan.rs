@@ -47,10 +47,8 @@ impl DescriptorMaterial {
         watch: &mut crate::execute::plan::lifetime::Watch<'a>,
         retained: bool,
     ) {
-        for d in self.0.descriptors.iter() {
-            if let DescriptorValue::Buffer(slice) = &d.value {
-                watch.buffer(slice, retained);
-            }
+        for buffer in self.buffers().iter() {
+            watch.buffer(&buffer.range, retained);
         }
     }
 

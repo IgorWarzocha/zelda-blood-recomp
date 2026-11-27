@@ -36,7 +36,6 @@ struct State {
 }
 
 struct Admission<'a> {
-    action: &'a Action,
     packet: &'a ShaderPacket,
     accesses: Option<&'a Arc<TextureEffects>>,
 }
@@ -92,7 +91,7 @@ impl LaunchPlan {
         packet: &ShaderPacket,
         action: &Action,
     ) -> Result<Invocation, Error> {
-        stats::request(plan.is_some());
+        stats::request(plan.is_some(), p);
         let binding = if packet
             .materials
             .iter()
@@ -149,11 +148,7 @@ impl LaunchPlan {
         let binding = cache.binding(
             key.finish(),
             plan.map_or(0, Self::identity),
-            Admission {
-                action,
-                packet,
-                accesses,
-            },
+            Admission { packet, accesses },
             |binding| match binding.matches(p, &packet.materials, layouts, action) {
                 Ok(()) => {
                     stats::binding_hit(binding.interface.lends_schema(p));
@@ -205,10 +200,7 @@ impl Invocation {
         &self.accesses
     }
     pub(super) fn images(&self) -> &[ImageUse] {
-        self.binding.as_ref().map_or(&[], |b| &b.images)
-    }
-    pub(super) fn image_owner(&self) -> Option<&Arc<[ImageUse]>> {
-        self.binding.as_ref().map(|b| &b.images)
+        self.binding.as_ref().map_or(&[], |b| b.images.as_slice())
     }
     pub(super) fn image_roles(&self) -> Option<&Arc<[super::ImageRole]>> {
         self.binding.as_ref().map(|b| &b.product.roles)

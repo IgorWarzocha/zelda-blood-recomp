@@ -162,10 +162,7 @@ impl Identity {
                     if flush || gate_flush {
                         pending.clear();
                     }
-                    let images = Images::capture(
-                        launch.image_owner().ok_or(Decline::Arguments)?,
-                        launch.image_roles().ok_or(Decline::Arguments)?,
-                    );
+                    let images = Images::capture(launch.image_roles().ok_or(Decline::Arguments)?);
                     if let Some(fixed) = native {
                         out.native_draws += 1;
                         let kind = Kind::NativeDraw {

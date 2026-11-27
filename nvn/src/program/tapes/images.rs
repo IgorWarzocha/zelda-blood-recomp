@@ -1,31 +1,21 @@
 //! A binding wrapper can expire while its original physical image roles survive.
 //! Idle tapes retain weak image incarnations, never a Surface or byte authority.
-use crate::execute::{ImageRole, ImageUse};
-use std::sync::{Arc, Weak};
+use crate::execute::ImageRole;
+use std::sync::Arc;
 
 pub(super) struct Images {
-    owner: Weak<[ImageUse]>,
     roles: Arc<[ImageRole]>,
 }
 
 impl Images {
-    pub(super) fn capture(owner: &Arc<[ImageUse]>, roles: &Arc<[ImageRole]>) -> Self {
+    pub(super) fn capture(roles: &Arc<[ImageRole]>) -> Self {
         Self {
-            owner: Arc::downgrade(owner),
             roles: roles.clone(),
         }
     }
 
-    pub(super) fn matches(&self, owner: &Arc<[ImageUse]>) -> bool {
-        if std::ptr::eq(self.owner.as_ptr(), Arc::as_ptr(owner)) {
-            return true;
-        }
-        self.roles.len() == owner.len()
-            && self
-                .roles
-                .iter()
-                .zip(owner.iter())
-                .all(|(old, row)| old.matches(row))
+    pub(super) fn matches(&self, roles: &Arc<[ImageRole]>) -> bool {
+        Arc::ptr_eq(&self.roles, roles) || self.roles.as_ref() == roles.as_ref()
     }
 
     pub(super) fn expired(&self) -> bool {

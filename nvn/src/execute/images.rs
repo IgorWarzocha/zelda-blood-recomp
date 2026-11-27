@@ -5,7 +5,7 @@ use crate::{
     output::{AttachmentSlot, AttachmentStores},
 };
 use ash::vk;
-use std::{collections::HashMap, sync::Arc};
+use std::collections::HashMap;
 use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
 
 pub(crate) struct ImageUse {
@@ -19,6 +19,7 @@ pub(crate) struct ImageUse {
 
 /// A physical role is stable across wrapper lifetimes, not across an image
 /// incarnation. Holding it does not keep an image or its bytes alive.
+#[derive(PartialEq)]
 pub(crate) struct ImageRole {
     image: WeakSurface,
     stages: P,
@@ -49,15 +50,6 @@ impl ImageRole {
             attachment_only: self.attachment_only,
             guest_write: self.guest_write,
         })
-    }
-
-    pub(crate) fn matches(&self, row: &ImageUse) -> bool {
-        self.image.matches(&row.surface)
-            && self.stages == row.stages
-            && self.access == row.access
-            && self.shader_read == row.shader_read
-            && self.attachment_only == row.attachment_only
-            && self.guest_write == row.guest_write
     }
 
     pub(crate) fn expired(&self) -> bool {
@@ -137,7 +129,7 @@ pub(super) fn collect(
     pipeline: &Pipeline,
     packet: &ShaderPacket,
     action: &Action,
-) -> (Arc<[ImageUse]>, AttachmentStores) {
+) -> (Vec<ImageUse>, AttachmentStores) {
     let mut uses = Uses::default();
     let mut stores = AttachmentStores::default();
     let shaders = super::buffers::shader_stages(pipeline.0.stages);
@@ -216,5 +208,5 @@ pub(super) fn collect(
             }
         }
     }
-    (uses.rows.into(), stores)
+    (uses.rows, stores)
 }

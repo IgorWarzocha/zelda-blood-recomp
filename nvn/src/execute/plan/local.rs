@@ -44,20 +44,6 @@ impl Local {
             .get_or_init(|| Arc::new(TextureEffects::new(Vec::new())))
             .clone()
     }
-    pub(super) fn watch_targets<'a>(action: &'a Action, watch: &mut lifetime::Watch<'a>) {
-        if let Action::Draw(draw) = action {
-            let views = draw
-                .colors
-                .iter()
-                .flatten()
-                .chain(draw.depth.iter())
-                .chain(draw.stencil.iter())
-                .chain(draw.rate.iter().map(|r| r.source()));
-            for view in views {
-                watch.image_identity(view.surface());
-            }
-        }
-    }
     pub fn key(p: &Pipeline, action: &Action) -> u64 {
         use std::hash::{Hash, Hasher};
         let Action::Draw(draw) = action else { return 0 };

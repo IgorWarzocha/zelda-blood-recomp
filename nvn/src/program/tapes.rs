@@ -22,7 +22,6 @@ use super::{
 };
 use crate::{
     Error,
-    context::Context,
     generated::{TapeActions, changes, storage::Storage},
     retirement::pressure::{Pressure, Ticket},
     timestamp::Engine,
@@ -96,7 +95,7 @@ impl Cache {
         }
     }
 
-    pub(crate) fn refresh(&self, ctx: &Context) -> Result<(), Error> {
+    pub(crate) fn refresh(&self, local: Option<[u64; 2]>, host: Option<u64>) -> Result<(), Error> {
         let mut idle = self
             .idle
             .lock()
@@ -104,7 +103,6 @@ impl Cache {
         if self.reclaim.ticket()?.is_some() {
             return Ok(());
         }
-        let (local, host) = ctx.renderer.runtime_memory_headroom();
         let discarded = idle.refresh(local, host);
         self.must_reclaim(idle, discarded, "budget")?;
         Ok(())

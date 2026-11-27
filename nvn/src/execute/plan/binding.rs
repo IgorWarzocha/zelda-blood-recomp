@@ -20,7 +20,7 @@ pub(in crate::execute) struct Binding {
 
 pub(super) struct Ready {
     pub(super) product: Arc<Binding>,
-    pub(super) images: Arc<[ImageUse]>,
+    pub(super) images: Vec<ImageUse>,
     pub(super) accesses: Arc<TextureEffects>,
 }
 
@@ -103,7 +103,7 @@ impl Binding {
             .roles
             .iter()
             .map(ImageRole::restore)
-            .collect::<Option<Arc<[_]>>>()
+            .collect::<Option<Vec<_>>>()
             .ok_or(Error::Invalid("matched launch image expired"))?;
         let accesses = match accesses {
             Some(accesses) => accesses.clone(),
