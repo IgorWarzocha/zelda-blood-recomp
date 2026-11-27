@@ -363,6 +363,7 @@ fn event(kind: &str, narrow: bool) -> bool {
             | "nvn_cpu_readback"
             | "nvn_fragmented_readback"
             | "nvn_fragmented_readback_mapping"
+            | "nvn_fragmented_direct_loan"
             | "nvn_readback_copy_groups"
             | "nvn_masked_color_clear"
             | "nvn_cpu_direct_raw"
