@@ -23,6 +23,10 @@ pub struct CpuGuardFault {
     pub max_bytes: u64,
 }
 
+impl CpuGuardFault {
+    pub const OBSERVATION_WINDOW_BYTES: u64 = 64 * PAGE_SIZE;
+}
+
 struct View {
     start: u64,
     end: u64,

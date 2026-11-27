@@ -211,6 +211,30 @@ impl Resources {
                     && written.start == address
                 {
                     end = written.end;
+                    let window = memory::CpuGuardFault::OBSERVATION_WINDOW_BYTES;
+                    if end - address > window {
+                        // A stream hint can widen only one physical linear
+                        // DMA source, never fragmented or converted images.
+                        // The original guard and writer already cap the end.
+                        let raw_end = state
+                            .raw
+                            .overlaps(address..end)
+                            .next()
+                            .filter(|(raw, owner)| {
+                                raw.start == address
+                                    && owner.0.has_mapped_raw()
+                                    && !owner.0.direct_publication(false)
+                            })
+                            .map_or(address, |(raw, _)| raw.end / PAGE_SIZE * PAGE_SIZE);
+                        let image_start = state
+                            .images
+                            .range(address..end)
+                            .find(|(_, entries)| !entries.is_empty())
+                            .map_or(end, |(&page, _)| page);
+                        // Preserve the ordinary window when the candidate
+                        // cannot supply even that prefix as one raw source.
+                        end = raw_end.min(image_start).max(address + window);
+                    }
                 }
             }
         }

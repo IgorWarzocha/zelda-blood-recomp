@@ -34,6 +34,8 @@ These are source implementation facts, not desktop acceptance. No game run or FP
 
 ## Conservative boundaries
 
+A native reader that returns at the end of a full fault window can request a larger transfer from its current producer. Only a contiguous mapped raw range best read by DMA qualifies. Keep the same guard generation, accepted writer, complete pages and queued-neighbour boundary. Actual faults trigger the transfer; mapped invalidation alone does not. Record bytes separately from queue trips when checking a sequential consumer.
+
 Scene bodies, opaque imported storage, initialization/seed companions and diagnostic capture retain the original full-tail path when their complete effects cannot be represented. Unmapped and converted bytes retain canonical acquisition/readback. A source-relative nomination grants no byte authority and never certifies completion. Publication still rechecks the original mapping, writer, guard generation and exact covering release under its normal owners.
 
 An early observation does not free or recycle programme, query, image, buffer or generated-command storage. The final physical receipt continues to own all of it. A later suffix fault cannot replace the earlier prefix verdict, and failed queue acceptance publishes no successful point.
