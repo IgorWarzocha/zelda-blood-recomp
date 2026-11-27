@@ -18,7 +18,7 @@ Use the [Fritchii](https://github.com/Frizti/Fritchii/pull/75) and [OoT Direct N
 
 - **Progress on GPU supply:** In a mixed recording, an isolated draw now stays in the surrounding native primary instead of creating a tape and splitting the command chain. Whole tapes and adjacent draw spans still retain their work. Check accepted primaries, preprocess companions, ordered recording service and completed Forest frames together. The renderer also preserves a small completed-buffer working set under advisory local pressure, with full idle reclaim still available on actual allocation failure.
 
-  Forest retired 112 partial D32 imports without reading the old depth image. The packed transfer covered 378 exact rectangles and avoided 191.9 MB of old-depth copy payload. Partial GOBs retain the original preservation path. Reference: `8dcf430f`.
+  Forest retired 532 D32 imports that the whole-GOB path could not handle. They packed 2,134 exact complete-texel rectangles and skipped 578.7 MB of old-depth copy payload. Partial words and masks outside the bounded rectangle plan retain the original preservation path. References: `8dcf430f`, `41ea9d33`.
 
   The reverse transfer retired 190 packed exports and avoided 85.2 MB of image-read payload without dropping raw writes. Reference: `3cfec018`.
 
