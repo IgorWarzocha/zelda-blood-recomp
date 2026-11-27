@@ -56,7 +56,7 @@ impl GraphicsHeapArray {
         if retained && heap.arrays.load(Ordering::Relaxed).saturating_add(estimate) > ARRAY_BYTES {
             return Ok(None);
         }
-        let buffer = device.owner.descriptor_heap_buffer(device.physical, size)?;
+        let buffer = device.owner.descriptor_heap_buffer(&device.heaps, device.physical, size)?;
         let bytes = buffer.allocation_size;
         if retained
             && heap
@@ -211,7 +211,11 @@ impl GraphicsHeapArray {
                     .iter()
                     .flat_map(|(_, cell)| cell.offset.to_ne_bytes()),
             );
-            buffer.upload(u64::from(missing[begin].0) * 4, &words)?;
+            buffer.upload(
+                &self.0.heap.owner.logical.device,
+                u64::from(missing[begin].0) * 4,
+                &words,
+            )?;
             work.write_batches += 1;
             begin = end;
         }

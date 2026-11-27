@@ -91,19 +91,24 @@ impl TextureReadbackTicket {
         let buffer = self.storage.buffer.lock().map_err(|_| Error::Device)?;
         let buffer = buffer.as_ref().ok_or(Error::Missing)?;
         buffer
-            .with_mapped_bytes_range(0, buffer.size, |bytes| {
-                let ranges = self
-                    .ranges
-                    .iter()
-                    .map(|&(offset, size)| {
-                        let start = usize::try_from(offset).map_err(|_| Error::Memory)?;
-                        let len = usize::try_from(size).map_err(|_| Error::Memory)?;
-                        let end = start.checked_add(len).ok_or(Error::Memory)?;
-                        bytes.get(start..end).ok_or(Error::Memory)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(read(&ranges))
-            })
+            .with_mapped_bytes_range(
+                &self.storage.lifetime.logical.device,
+                0,
+                buffer.size,
+                |bytes| {
+                    let ranges = self
+                        .ranges
+                        .iter()
+                        .map(|&(offset, size)| {
+                            let start = usize::try_from(offset).map_err(|_| Error::Memory)?;
+                            let len = usize::try_from(size).map_err(|_| Error::Memory)?;
+                            let end = start.checked_add(len).ok_or(Error::Memory)?;
+                            bytes.get(start..end).ok_or(Error::Memory)
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok(read(&ranges))
+                },
+            )
             .and_then(|mapped| mapped)
             .map_err(|error| {
                 self.storage

@@ -237,7 +237,7 @@ impl GameRenderer {
                 }
                 Resources::create(
                     &device,
-                    &self.logical.allocator,
+                    &self.adapter.memory,
                     direct.is_none().then_some(cap_input),
                     cap_output,
                     resident.is_none().then_some(uploads),

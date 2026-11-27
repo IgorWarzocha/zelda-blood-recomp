@@ -107,15 +107,20 @@ impl GameRenderer {
                 cube,
                 attachment_slices,
             } => {
-                let memory = self
-                    .logical
-                    .allocator
-                    .bind_local_image(*handle)
-                    .map_err(|error| {
-                        let error = crate::gpu::memory::allocation_error(error);
-                        eprintln!("vk.texture_failure operation=allocate-and-bind-image id={id} error={error:?} requirements={requirements:?}");
-                        error
-                    })?;
+                let device = &self.logical.device;
+                let memory = super::super::super::super::memory::allocate(
+                    device, &self.adapter.memory, *requirements, vk::MemoryPropertyFlags::DEVICE_LOCAL
+                ).map_err(|error| {
+                    eprintln!("vk.texture_failure operation=allocate-image-memory id={id} error={error:?} requirements={requirements:?}");
+                    error
+                })?;
+                if let Err(error) = unsafe { device.bind_image_memory(*handle, memory, 0) } {
+                    unsafe { device.free_memory(memory, None) };
+                    eprintln!(
+                        "vk.texture_failure operation=bind-image-memory id={id} error={error:?} requirements={requirements:?}"
+                    );
+                    return Err(Error::Memory);
+                }
                 let image = Texture {
                     handle: *handle,
                     memory,

@@ -1,11 +1,12 @@
-//! All slices of one buffer share its exact lease. A weak owner charges that
-//! lease without retaining it, other leases in its block, or byte authority.
+//! A weak allocation identity can account for cache storage without keeping it
+//! resident or allowing a consumer to access it after its real owners retire.
 use super::*;
+use crate::allocation::Block;
 use std::sync::Weak;
 
 #[derive(Clone)]
 pub struct AllocationWitness {
-    owner: Weak<crate::allocation::Buffer>,
+    owner: Weak<Block>,
     bytes: u64,
 }
 impl AllocationWitness {
@@ -22,8 +23,8 @@ impl AllocationWitness {
 impl PhysicalSlice {
     pub fn allocation_witness(&self) -> AllocationWitness {
         AllocationWitness {
-            owner: Arc::downgrade(&self.span.buffer),
-            bytes: self.span.buffer.memory.bytes,
+            owner: Arc::downgrade(&self.span.buffer.memory.block),
+            bytes: self.span.buffer.memory.block.bytes,
         }
     }
 }

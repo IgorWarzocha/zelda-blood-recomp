@@ -146,7 +146,13 @@ impl BufferReadbackTicket {
             let guards = guards?;
             let buffers: Result<Vec<_>, Error> = guards
                 .iter()
-                .map(|guard| guard.as_ref().ok_or(Error::Missing))
+                .zip(&storages)
+                .map(|(guard, storage)| {
+                    Ok((
+                        guard.as_ref().ok_or(Error::Missing)?,
+                        &storage.lifetime.logical.device,
+                    ))
+                })
                 .collect();
             with_mapped_storages(&buffers?, &[], |mapped| {
                 let groups: Result<Vec<_>, Error> = tickets
@@ -188,14 +194,14 @@ impl BufferReadbackTicket {
 }
 
 fn with_mapped_storages<R>(
-    buffers: &[&Buffer],
+    buffers: &[(&Buffer, &ash::Device)],
     mapped: &[&[u8]],
     read: impl FnOnce(&[&[u8]]) -> Result<R, Error>,
 ) -> Result<R, Error> {
-    let Some((buffer, rest)) = buffers.split_first() else {
+    let Some(((buffer, device), rest)) = buffers.split_first() else {
         return read(mapped);
     };
-    buffer.with_mapped_bytes_range(0, buffer.size, |bytes| {
+    buffer.with_mapped_bytes_range(device, 0, buffer.size, |bytes| {
         let mut next = Vec::with_capacity(mapped.len() + 1);
         next.extend_from_slice(mapped);
         next.push(bytes);

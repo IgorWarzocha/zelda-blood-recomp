@@ -100,8 +100,7 @@ def read_native(capture, source_root, log):
     after = {int(slot): b"".join((capture / row[-1]).read_bytes() for row in pieces)
              for slot, pieces in outputs.items()}
     # The receipt exposes the device address and VkBuffer-local offset.
-    # Current receipts use one ID per buffer lease. A historical block ID can
-    # cover several buffers, so retain the separate BDA-base qualification.
+    # Block ID is allocation lifetime, not the buffer's bind offset.
     bases = {row["slot"]: (row["allocation"], int(row["bda"], 16) -
                            int(row["physical_offset"], 16)) for row in bindings}
     relations = aliases((b["slot"], 0, ("native-buffer", bases[b["slot"]],

@@ -290,7 +290,7 @@ impl GameRenderer {
         let sampler_base = append(&mut data, props.sampler_alignment, &samplers)? as u64;
         let buffer = self.pooled_buffer(Kind::DescriptorHeap, data.len() as u64)?;
         let result = (|| {
-            buffer.upload(0, &data)?;
+            buffer.upload(&self.logical.device, 0, &data)?;
             let address = buffer.device_address(&self.logical.device);
             if address == 0 {
                 return Err(Error::Memory);

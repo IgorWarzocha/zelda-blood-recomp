@@ -5,13 +5,18 @@ mod audit;
 mod guest;
 pub(crate) use guest::GuestOrigin;
 pub use guest::GuestRegistration;
+mod block;
 #[cfg(target_os = "linux")]
 pub(crate) mod dma_buf;
 mod memory;
 mod placement;
+mod pool;
 mod request;
+mod stats;
+pub(crate) use block::Block;
 pub(crate) use memory::{Memory, allocate};
 use memory::{allocate_type, memory_type, system_buffer_type, system_buffer_type_with};
+pub(crate) use pool::Allocator;
 pub(crate) use request::Request;
 
 #[derive(Clone)]
@@ -26,7 +31,7 @@ impl Pool {
     }
 
     pub fn memory_properties(&self) -> vk::MemoryPropertyFlags {
-        self.0.memory.flags
+        self.0.memory.block.flags
     }
 }
 impl Pool {
@@ -186,7 +191,7 @@ impl Buffer {
             };
             let mut host = matches!(placement, Placement::Mapped(_));
             let mut raw_mappable = false;
-            let memory = if placement == Placement::CpuVisibleLocal {
+            let mem = if placement == Placement::CpuVisibleLocal {
                 let coherent =
                     vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
                 let local = memory_type(ctx, r, required | coherent);
@@ -280,8 +285,11 @@ impl Buffer {
             } else {
                 allocate(ctx, request, required, site)?
             };
+            if let Err(e) = unsafe { ctx.vk.bind_buffer_memory(handle, mem.raw, mem.offset) } {
+                return Err(e.into());
+            }
             let raw_host = if raw_mappable {
-                match memory.mapped() {
+                match mem.mapped() {
                     Ok(ptr) => Some(ptr.as_ptr() as usize),
                     Err(error) => {
                         eprintln!(
@@ -293,7 +301,7 @@ impl Buffer {
             } else {
                 None
             };
-            Ok(Some((memory, host, raw_host)))
+            Ok(Some((mem, host, raw_host)))
         };
         match allocate() {
             Ok(Some((memory, host, raw_host))) => Ok(Some(Arc::new(Self {

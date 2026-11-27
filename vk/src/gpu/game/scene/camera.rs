@@ -18,7 +18,7 @@ pub(super) struct Camera {
 impl Camera {
     pub fn new(
         device: ash::Device,
-        allocator: &crate::gpu::memory::DeviceAllocator,
+        memory: &vk::PhysicalDeviceMemoryProperties,
         alignment: u64,
         capture: Option<super::super::graphics::DeviceComputeCapture<'_>>,
     ) -> Result<Self, Error> {
@@ -36,8 +36,8 @@ impl Camera {
         };
         for _ in 0..8 {
             result.buffers.push(Buffer::device_local(
-                allocator,
                 &result.device,
+                memory,
                 result.status + 4,
                 vk::BufferUsageFlags::TRANSFER_SRC
                     | vk::BufferUsageFlags::TRANSFER_DST

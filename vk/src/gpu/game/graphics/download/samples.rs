@@ -86,7 +86,7 @@ impl GameRenderer {
             publish_readback(&self.logical.device, command, staging.buffer, 256);
             self.finish_graphics()?;
             self.wait_last_submission()?;
-            let mut bytes = staging.bytes_range(0, 256)?;
+            let mut bytes = staging.bytes_range(&self.logical.device, 0, 256)?;
             if bgra {
                 for pixel in bytes.chunks_exact_mut(4) {
                     pixel.swap(0, 2);

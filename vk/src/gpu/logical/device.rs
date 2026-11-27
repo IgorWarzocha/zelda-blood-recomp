@@ -77,22 +77,16 @@ pub(in crate::gpu) struct Logical {
     pub(in crate::gpu) attachment_feedback: bool,
     pub(in crate::gpu) pipeline_cache: super::super::pipeline_cache::PipelineCache,
     pub(in crate::gpu) pipeline_capture: Option<super::super::pipeline_capture::Capture>,
-    pub(in crate::gpu) allocator: super::super::memory::DeviceAllocator,
 }
 
 impl Logical {
-    pub(in crate::gpu) fn destroy(&self) -> bool {
-        if !self.allocator.shutdown() {
-            eprintln!("vk: device teardown retained because VMA leases are still live");
-            return false;
-        }
+    pub(in crate::gpu) fn destroy(&self) {
         self.shader_libraries.destroy(&self.device);
         self.pipeline_cache.destroy(&self.device);
         unsafe {
             self.device.destroy_command_pool(self.pool, None);
             self.device.destroy_device(None);
         }
-        true
     }
 }
 
@@ -109,51 +103,21 @@ pub(super) fn create(
     info: &vk::DeviceCreateInfo<'_>,
     drm: bool,
     reporting: Option<(bool, bool)>,
-    budget: bool,
-    buffer_device_address: bool,
-) -> Result<
-    (
-        ash::Device,
-        Option<super::super::device_fault::Monitor>,
-        super::super::memory::DeviceAllocator,
-    ),
-    Error,
-> {
+) -> Result<(ash::Device, Option<super::super::device_fault::Monitor>), Error> {
     let instance = loaded.instance();
     let device =
         unsafe { instance.create_device(adapter.physical, info, None) }.map_err(open_err)?;
-    let monitor = match super::super::device_fault::Monitor::load(
+    match super::super::device_fault::Monitor::load(
         instance,
         &device,
         adapter.physical,
         drm,
         reporting,
     ) {
-        Ok(monitor) => monitor,
+        Ok(monitor) => Ok((device, monitor)),
         Err(error) => {
             unsafe { device.destroy_device(None) };
-            return Err(error);
-        }
-    };
-    match unsafe {
-        super::super::memory::DeviceAllocator::new(
-            instance,
-            &device,
-            adapter.physical,
-            budget,
-            buffer_device_address,
-        )
-    } {
-        Ok(allocator) => {
-            eprintln!(
-                "vk: VMA enabled memory_budget={budget} buffer_device_address={buffer_device_address}"
-            );
-            Ok((device, monitor, allocator))
-        }
-        Err(result) => {
-            eprintln!("vk vma: {result:?}");
-            unsafe { device.destroy_device(None) };
-            Err(Error::Device)
+            Err(error)
         }
     }
 }

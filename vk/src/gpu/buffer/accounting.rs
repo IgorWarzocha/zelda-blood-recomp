@@ -26,14 +26,14 @@ const NAMES: [&str; 8] = [
 ];
 static BYTES: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 static BUFFERS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
-static LEASES: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+static BLOCKS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 static PRIVATE: AtomicU64 = AtomicU64::new(0);
 static PEAK: AtomicU64 = AtomicU64::new(0);
 
 pub(in crate::gpu) struct Allocation {
     role: Role,
     bytes: u64,
-    leases: u64,
+    blocks: u64,
     buffer: bool,
 }
 impl Allocation {
@@ -42,7 +42,7 @@ impl Allocation {
         let mut allocation = Self {
             role,
             bytes: 0,
-            leases: 0,
+            blocks: 0,
             buffer: true,
         };
         allocation.resize(bytes, u64::from(bytes != 0));
@@ -54,17 +54,28 @@ impl Allocation {
         Self {
             role: Role::Sparse,
             bytes: 0,
-            leases: 0,
+            blocks: 0,
             buffer: false,
         }
     }
 
-    pub(in crate::gpu) fn resize(&mut self, bytes: u64, leases: u64) {
+    pub(in crate::gpu) fn mapped_page(role: Role, bytes: u64) -> Self {
+        let mut allocation = Self {
+            role,
+            bytes: 0,
+            blocks: 0,
+            buffer: false,
+        };
+        allocation.resize(bytes, 1);
+        allocation
+    }
+
+    pub(in crate::gpu) fn resize(&mut self, bytes: u64, blocks: u64) {
         let role = self.role as usize;
-        if leases >= self.leases {
-            LEASES[role].fetch_add(leases - self.leases, Ordering::Relaxed);
+        if blocks >= self.blocks {
+            BLOCKS[role].fetch_add(blocks - self.blocks, Ordering::Relaxed);
         } else {
-            LEASES[role].fetch_sub(self.leases - leases, Ordering::Relaxed);
+            BLOCKS[role].fetch_sub(self.blocks - blocks, Ordering::Relaxed);
         }
         if bytes >= self.bytes {
             let added = bytes - self.bytes;
@@ -85,7 +96,7 @@ impl Allocation {
             }
         }
         self.bytes = bytes;
-        self.leases = leases;
+        self.blocks = blocks;
     }
 
     /// Move the physical byte charge to the owner that will free the memory.
@@ -95,11 +106,11 @@ impl Allocation {
         let detached = Self {
             role: self.role,
             bytes: self.bytes,
-            leases: self.leases,
+            blocks: self.blocks,
             buffer: false,
         };
         self.bytes = 0;
-        self.leases = 0;
+        self.blocks = 0;
         detached
     }
 
@@ -137,15 +148,15 @@ pub(in crate::gpu) fn report(reason: &str) {
         .enumerate()
         .map(|(i, name)| {
             format!(
-                "{name}:bytes={},buffers={},memory_leases={}",
+                "{name}:bytes={},buffers={},memory_blocks={}",
                 BYTES[i].load(Ordering::Relaxed),
                 BUFFERS[i].load(Ordering::Relaxed),
-                LEASES[i].load(Ordering::Relaxed)
+                BLOCKS[i].load(Ordering::Relaxed)
             )
         })
         .collect();
     eprintln!(
-        "vk buffer allocation roles: reason={reason} retained_private_bytes={} peak_private_bytes={} {}; includes pooled and deferred leases, not VMA block reservations or images; imported host binding separate",
+        "vk buffer allocation roles: reason={reason} retained_private_bytes={} peak_private_bytes={} {}; process-wide VkBuffer allocations include pool/deferred owners until actual free; imported host binding separate, excludes images and driver allocations",
         PRIVATE.load(Ordering::Relaxed),
         PEAK.load(Ordering::Relaxed),
         roles.join(" ")

@@ -139,7 +139,7 @@ impl ResidentHeap {
             heap.buffers[i] = Some(
                 device
                     .owner
-                    .descriptor_heap_buffer(device.physical, allocation)?,
+                    .descriptor_heap_buffer(&device.heaps, device.physical, allocation)?,
             );
             super::stats::heap_storage(
                 heap.buffers[i].as_ref().unwrap().allocation_size,
@@ -161,10 +161,11 @@ impl ResidentHeap {
                 // This word is outside the implementation-reserved range.
                 let offset = align(reserved[i], 4)?;
                 heap.empty_indices = address + offset;
-                heap.buffers[i]
-                    .as_ref()
-                    .unwrap()
-                    .upload(address - raw + offset, &0u32.to_ne_bytes())?;
+                heap.buffers[i].as_ref().unwrap().upload(
+                    device.device(),
+                    address - raw + offset,
+                    &0u32.to_ne_bytes(),
+                )?;
                 offset.checked_add(4).ok_or(Error::Memory)?
             } else {
                 reserved[i]
@@ -247,7 +248,9 @@ impl ResidentHeap {
         let buffer = self.buffers[i].as_ref().unwrap();
         let at = self.ranges[i].address - buffer.device_address(&self.owner.logical.device)
             + u64::from(offset);
-        if let Err(error) = buffer.upload(at, descriptor.bytes.as_slice()) {
+        if let Err(error) =
+            buffer.upload(&self.owner.logical.device, at, descriptor.bytes.as_slice())
+        {
             arena.free.push(offset);
             return Err(error);
         }

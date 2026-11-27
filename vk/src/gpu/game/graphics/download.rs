@@ -94,7 +94,7 @@ impl GameRenderer {
             self.finish_graphics()?;
             self.note_buffer_ranges([(id, offset, size)])?;
             self.wait_last_submission()?;
-            staging.bytes_range(offset - copy_start, size)
+            staging.bytes_range(&self.logical.device, offset - copy_start, size)
         })();
         // An error can leave the copy recorded but not submitted. Retain by
         // its real recording/submitted owner, not merely by fault status.

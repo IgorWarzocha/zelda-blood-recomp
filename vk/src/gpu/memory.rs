@@ -1,261 +1,170 @@
-//! Device memory through AMD VMA (vk-mem 0.5, VulkanMemoryAllocator 3.3).
-//!
-//! Host maps stay `HOST_COHERENT`.
-//! vk-mem 0.5 cannot attach a per-allocation `VkMemoryAllocateInfo` pNext, so
-//! DMA-BUF and host-pointer imports stay direct `vkAllocateMemory`.
+//! Device memory selection.
 
 use ash::vk;
-use std::sync::{Arc, RwLock};
-use vk_mem::{Alloc, AllocationCreateFlags, AllocationCreateInfo, MemoryUsage};
 
 use crate::error::Error;
 
-struct Inner {
-    allocator: vk_mem::Allocator,
+pub(super) fn allocate(
+    device: &ash::Device,
+    props: &vk::PhysicalDeviceMemoryProperties,
+    requirements: vk::MemoryRequirements,
+    flags: vk::MemoryPropertyFlags,
+) -> Result<vk::DeviceMemory, Error> {
+    allocate_preferred(
+        device,
+        props,
+        requirements,
+        flags,
+        vk::MemoryPropertyFlags::empty(),
+        "image",
+        false,
+    )
 }
 
-pub struct DeviceAllocator {
-    inner: RwLock<Option<Arc<Inner>>>,
-    props: vk::PhysicalDeviceMemoryProperties,
-    coherent_system_bits: u32,
-    budget: bool,
+pub(super) fn allocate_preferred(
+    device: &ash::Device,
+    props: &vk::PhysicalDeviceMemoryProperties,
+    requirements: vk::MemoryRequirements,
+    flags: vk::MemoryPropertyFlags,
+    preferred: vk::MemoryPropertyFlags,
+    resource: &str,
+    device_address: bool,
+) -> Result<vk::DeviceMemory, Error> {
+    allocate_bound(
+        device,
+        props,
+        requirements,
+        flags,
+        preferred,
+        resource,
+        device_address,
+        None,
+    )
 }
 
-pub struct GpuAllocation {
-    inner: Arc<Inner>,
-    allocation: vk_mem::Allocation,
-    pub memory: vk::DeviceMemory,
-    pub offset: u64,
-    pub size: u64,
-    pub memory_type: u32,
-    pub flags: vk::MemoryPropertyFlags,
-    pub mapped: Option<usize>,
+#[allow(clippy::too_many_arguments)]
+pub(super) fn allocate_bound(
+    device: &ash::Device,
+    props: &vk::PhysicalDeviceMemoryProperties,
+    requirements: vk::MemoryRequirements,
+    flags: vk::MemoryPropertyFlags,
+    preferred: vk::MemoryPropertyFlags,
+    resource: &str,
+    device_address: bool,
+    dedicated_buffer: Option<vk::Buffer>,
+) -> Result<vk::DeviceMemory, Error> {
+    allocate_bound_raw(
+        device,
+        props,
+        requirements,
+        flags,
+        preferred,
+        resource,
+        device_address,
+        dedicated_buffer,
+    )
+    .map_err(|_| Error::Memory)
 }
 
-impl GpuAllocation {
-    pub unsafe fn bind_buffer(&self, buffer: vk::Buffer) -> Result<(), vk::Result> {
-        unsafe {
-            self.inner
-                .allocator
-                .bind_buffer_memory(&self.allocation, buffer)
-        }
-    }
-
-    pub unsafe fn bind_image(&self, image: vk::Image) -> Result<(), vk::Result> {
-        unsafe {
-            self.inner
-                .allocator
-                .bind_image_memory(&self.allocation, image)
-        }
-    }
+#[derive(Clone, Copy, Debug)]
+pub(super) enum AllocationFailure {
+    NoMemoryType,
+    Vulkan(vk::Result),
 }
 
-impl Drop for GpuAllocation {
-    fn drop(&mut self) {
-        unsafe { self.inner.allocator.free_memory(&mut self.allocation) };
+#[allow(clippy::too_many_arguments)]
+pub(super) fn allocate_bound_raw(
+    device: &ash::Device,
+    props: &vk::PhysicalDeviceMemoryProperties,
+    requirements: vk::MemoryRequirements,
+    flags: vk::MemoryPropertyFlags,
+    preferred: vk::MemoryPropertyFlags,
+    resource: &str,
+    device_address: bool,
+    dedicated_buffer: Option<vk::Buffer>,
+) -> Result<vk::DeviceMemory, AllocationFailure> {
+    // Fall back only during compatible-type selection, never after allocation fails.
+    let index = memory_type(props, requirements.memory_type_bits, flags | preferred)
+        .or_else(|| memory_type(props, requirements.memory_type_bits, flags))
+        .ok_or(AllocationFailure::NoMemoryType)?;
+    let mut address =
+        vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
+    let mut info = vk::MemoryAllocateInfo::default()
+        .allocation_size(requirements.size)
+        .memory_type_index(index);
+    if device_address {
+        info = info.push_next(&mut address);
     }
-}
-
-impl std::fmt::Debug for GpuAllocation {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.memory.fmt(f)
+    let mut dedicated = vk::MemoryDedicatedAllocateInfo::default()
+        .buffer(dedicated_buffer.unwrap_or(vk::Buffer::null()));
+    if dedicated_buffer.is_some() {
+        info = info.push_next(&mut dedicated);
     }
-}
-
-pub struct Request {
-    pub required: vk::MemoryPropertyFlags,
-    pub preferred: vk::MemoryPropertyFlags,
-    pub memory_type_bits: u32,
-    pub dedicated: bool,
-    pub map: bool,
-}
-
-impl DeviceAllocator {
-    pub(super) unsafe fn new(
-        instance: &ash::Instance,
-        device: &ash::Device,
-        physical: vk::PhysicalDevice,
-        budget: bool,
-        buffer_device_address: bool,
-    ) -> Result<Self, vk::Result> {
-        let mut flags = vk_mem::AllocatorCreateFlags::empty();
-        if budget {
-            flags |= vk_mem::AllocatorCreateFlags::EXT_MEMORY_BUDGET;
-        }
-        if buffer_device_address {
-            flags |= vk_mem::AllocatorCreateFlags::BUFFER_DEVICE_ADDRESS;
-        }
-        let mut info = vk_mem::AllocatorCreateInfo::new(instance, device, physical);
-        info.flags = flags;
-        info.vulkan_api_version = super::instance::API_VERSION;
-        let allocator = unsafe { vk_mem::Allocator::new(info) }?;
-        let props = *unsafe { allocator.get_memory_properties() };
-        Ok(Self {
-            inner: RwLock::new(Some(Arc::new(Inner { allocator }))),
-            props,
-            coherent_system_bits: coherent_system_bits(&props),
-            budget,
-        })
-    }
-
-    fn inner(&self) -> Result<Arc<Inner>, vk::Result> {
-        self.inner
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
-            .ok_or(vk::Result::ERROR_DEVICE_LOST)
-    }
-
-    /// The logical device may be destroyed only after VMA and all its leases.
-    pub(in crate::gpu) fn shutdown(&self) -> bool {
-        let mut slot = self.inner.write().unwrap_or_else(|p| p.into_inner());
-        if slot
-            .as_ref()
-            .is_some_and(|inner| Arc::strong_count(inner) != 1)
-        {
-            return false;
-        }
-        drop(slot.take());
-        true
-    }
-
-    fn place(&self, request: Request) -> AllocationCreateInfo {
-        let mut flags = AllocationCreateFlags::empty();
-        if request.dedicated {
-            flags |= AllocationCreateFlags::DEDICATED_MEMORY;
-        }
-        if self.budget {
-            flags |= AllocationCreateFlags::WITHIN_BUDGET;
-        }
-        if request.map {
-            flags |= AllocationCreateFlags::MAPPED
-                | if request
-                    .required
-                    .contains(vk::MemoryPropertyFlags::HOST_CACHED)
-                    || request
-                        .preferred
-                        .contains(vk::MemoryPropertyFlags::HOST_CACHED)
-                {
-                    AllocationCreateFlags::HOST_ACCESS_RANDOM
+    let memory = unsafe { device.allocate_memory(&info, None) }.map_err(|result| {
+        eprintln!("vk allocate: {result:?}");
+        super::buffer::accounting::report("memory-allocation-error");
+        AllocationFailure::Vulkan(result)
+    })?;
+    // Log actual selected properties, not an inference from aggregate VRAM use.
+    // Once per type/class keeps the audit bounded even for transient uploads.
+    if std::env::var_os("ZELDA_GPU_MEMORY_AUDIT").is_some_and(|value| value == "1") {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static DEVICE_BUFFER: AtomicU32 = AtomicU32::new(0);
+        static DEVICE_IMAGE: AtomicU32 = AtomicU32::new(0);
+        static UPLOAD: AtomicU32 = AtomicU32::new(0);
+        static DOWNLOAD: AtomicU32 = AtomicU32::new(0);
+        let (class, seen) = if flags.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL) {
+            (
+                "device-local",
+                if resource == "buffer" {
+                    &DEVICE_BUFFER
                 } else {
-                    AllocationCreateFlags::HOST_ACCESS_SEQUENTIAL_WRITE
-                };
-        }
-        AllocationCreateInfo {
-            flags,
-            usage: MemoryUsage::Unknown,
-            required_flags: request.required,
-            preferred_flags: request.preferred,
-            memory_type_bits: request.memory_type_bits,
-            ..AllocationCreateInfo::default()
-        }
-    }
-
-    fn finish(&self, inner: Arc<Inner>, allocation: vk_mem::Allocation) -> GpuAllocation {
-        let base = inner.allocator.get_allocation_info(&allocation);
-        let flags = self.props.memory_types[base.memory_type as usize].property_flags;
-        GpuAllocation {
-            inner,
-            allocation,
-            memory: base.device_memory,
-            offset: base.offset,
-            size: base.size,
-            memory_type: base.memory_type,
-            flags,
-            mapped: std::ptr::NonNull::new(base.mapped_data as *mut u8)
-                .map(|pointer| pointer.as_ptr() as usize),
-        }
-    }
-
-    /// Coherent system-memory types, excluding device-local and device-coherent heaps.
-    /// Zero means no such type; callers then leave the mask unrestricted.
-    pub(in crate::gpu) fn coherent_system_bits(&self) -> u32 {
-        self.coherent_system_bits
-    }
-
-    /// # Safety
-    /// `buffer` must be live and belong to this allocator's logical device.
-    pub unsafe fn allocate_buffer(
-        &self,
-        buffer: vk::Buffer,
-        request: Request,
-    ) -> Result<GpuAllocation, vk::Result> {
-        let create = self.place(request);
-        let inner = self.inner()?;
-        let allocation = unsafe { inner.allocator.allocate_memory_for_buffer(buffer, &create) }?;
-        Ok(self.finish(inner, allocation))
-    }
-
-    /// # Safety
-    /// `image` must be live and belong to this allocator's logical device.
-    pub unsafe fn allocate_image(
-        &self,
-        image: vk::Image,
-        request: Request,
-    ) -> Result<GpuAllocation, vk::Result> {
-        let create = self.place(request);
-        let inner = self.inner()?;
-        let allocation = unsafe { inner.allocator.allocate_memory_for_image(image, &create) }?;
-        Ok(self.finish(inner, allocation))
-    }
-
-    pub(in crate::gpu) fn bind_local_image(
-        &self,
-        image: vk::Image,
-    ) -> Result<GpuAllocation, vk::Result> {
-        let lease = unsafe {
-            self.allocate_image(
-                image,
-                Request {
-                    required: vk::MemoryPropertyFlags::DEVICE_LOCAL,
-                    preferred: vk::MemoryPropertyFlags::empty(),
-                    memory_type_bits: 0,
-                    dedicated: false,
-                    map: false,
+                    &DEVICE_IMAGE
                 },
             )
-        }?;
-        unsafe { lease.bind_image(image) }?;
-        Ok(lease)
+        } else if preferred.contains(vk::MemoryPropertyFlags::HOST_CACHED) {
+            ("download", &DOWNLOAD)
+        } else {
+            ("upload", &UPLOAD)
+        };
+        if seen.fetch_or(1u32 << index, Ordering::Relaxed) & (1u32 << index) == 0 {
+            let kind = props.memory_types[index as usize];
+            let heap = props.memory_heaps[kind.heap_index as usize];
+            eprintln!(
+                "vk allocation: resource={resource} class={class} type={index} heap={} flags={:?} heap_flags={:?} heap_size={:#x} allocation_size={:#x}",
+                kind.heap_index, kind.property_flags, heap.flags, heap.size, requirements.size
+            );
+        }
     }
-
-    pub(in crate::gpu) fn allocate_linear(
-        &self,
-        requirements: vk::MemoryRequirements,
-        request: Request,
-    ) -> Result<GpuAllocation, vk::Result> {
-        let create = self.place(request);
-        let inner = self.inner()?;
-        let allocation = unsafe { inner.allocator.allocate_memory(&requirements, &create) }?;
-        Ok(self.finish(inner, allocation))
-    }
-}
-
-fn coherent_system_bits(props: &vk::PhysicalDeviceMemoryProperties) -> u32 {
-    let mut bits = 0u32;
-    for index in 0..props.memory_type_count {
-        let kind = props.memory_types[index as usize];
-        let heap = props.memory_heaps[kind.heap_index as usize];
-        if kind.property_flags.contains(
-            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-        ) && !kind.property_flags.intersects(
-            vk::MemoryPropertyFlags::PROTECTED | vk::MemoryPropertyFlags::DEVICE_COHERENT_AMD,
-        ) && !heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL)
+    if !preferred.is_empty() {
+        let selected = props.memory_types[index as usize].property_flags;
+        let fallback = !selected.contains(preferred);
+        if fallback
+            || preferred.contains(vk::MemoryPropertyFlags::HOST_CACHED)
+            || std::env::var_os("ZELDA_GPU_MEMORY_AUDIT").is_some_and(|value| value == "1")
         {
-            bits |= 1 << index;
+            static READBACK_SELECTION: std::sync::Once = std::sync::Once::new();
+            static READBACK_FALLBACK: std::sync::Once = std::sync::Once::new();
+            let once = if fallback {
+                &READBACK_FALLBACK
+            } else {
+                &READBACK_SELECTION
+            };
+            once.call_once(|| eprintln!(
+                "vk readback memory: type={index} flags={selected:?} required={flags:?} preferred={preferred:?} fallback={fallback}"
+            ));
         }
     }
-    bits
+    Ok(memory)
 }
 
-pub(in crate::gpu) fn allocation_error(result: vk::Result) -> Error {
-    match result {
-        vk::Result::ERROR_FEATURE_NOT_PRESENT => Error::Unsupported,
-        vk::Result::ERROR_DEVICE_LOST => Error::DeviceLost,
-        _ => {
-            eprintln!("vk memory: {result:?}");
-            super::buffer::accounting::report("memory-allocation-error");
-            Error::Memory
-        }
-    }
+fn memory_type(
+    props: &vk::PhysicalDeviceMemoryProperties,
+    bits: u32,
+    flags: vk::MemoryPropertyFlags,
+) -> Option<u32> {
+    (0..props.memory_type_count).find(|&index| {
+        let kind = props.memory_types[index as usize];
+        bits & (1 << index) != 0 && kind.property_flags.contains(flags)
+    })
 }

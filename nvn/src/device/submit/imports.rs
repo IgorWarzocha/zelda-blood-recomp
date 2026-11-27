@@ -26,10 +26,8 @@ pub(super) fn accepted(ctx: &Context, batch: u64, programs: &[Program]) {
             unique_bytes += range.size();
         }
         buffers.insert(buffer.handle);
-        if let Some(raw) = buffer.memory.imported_memory()
-            && allocations.insert(raw)
-        {
-            allocation_bytes += buffer.memory.bytes;
+        if allocations.insert(buffer.memory.raw) {
+            allocation_bytes += buffer.memory.block.bytes;
         }
     }
     if uses != 0 {

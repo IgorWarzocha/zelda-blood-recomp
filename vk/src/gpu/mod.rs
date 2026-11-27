@@ -42,5 +42,4 @@ pub use game::{
     SubmittedCounters, anchor_gpu_operation_profile,
 };
 pub use game::{RecordedScene, SceneCamera, SceneOutput, SceneSettings};
-pub use memory::{DeviceAllocator, GpuAllocation, Request as GpuRequest};
 pub(crate) use session::Session;
