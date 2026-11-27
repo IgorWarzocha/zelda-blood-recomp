@@ -14,10 +14,11 @@ pub(super) struct Wanted {
 
 impl Wanted {
     pub(super) fn select(
-        resources: &Resources,
+        aliases: &residency::Aliases,
+        state: &State,
         plan: &Plan,
         pending: &IssueInputs,
-        aliases: Option<&AliasPrefix>,
+        prefix: &AliasPrefix,
     ) -> Result<Self, &'static str> {
         let mut wanted = Self {
             holes: Vec::new(),
@@ -26,11 +27,6 @@ impl Wanted {
         if plan.writes.is_empty() {
             return Ok(wanted);
         }
-        let state = resources
-            .coherence
-            .authority
-            .lock()
-            .map_err(|_| "authority-lock")?;
         for write in plan.writes.iter() {
             let owner = Backing(write.pool.clone());
             // Live CPU pool imports cannot overlap. A different backing at
@@ -53,8 +49,8 @@ impl Wanted {
                 let raw = pool
                     .cpu_slice(missing.start, missing.end - missing.start)
                     .map_err(|_| "preservation-pool")?;
-                if resources.aliases.gated_preservation_has_image(
-                    aliases,
+                if aliases.gated_preservation_has_image(
+                    Some(prefix),
                     raw.address()..raw.address() + raw.size(),
                 ) {
                     return Err("preservation-image-source");

@@ -38,17 +38,30 @@ impl Authority {
 
     /// Move the exact exclusion already used by ordered input capture.
     /// Caller holds SharedSpace before any native guard can become observable.
-    pub(super) fn begin(
+    pub(super) fn begin_arming(
         &self,
         _memory: &memory::AddressSpace,
         pending: residency::Intervals<()>,
-    ) -> Result<(), BootFault> {
+        scopes: &[Range<u64>],
+        prearmed: &residency::Intervals<()>,
+    ) -> Result<Vec<Range<u64>>, BootFault> {
         let mut state = self.lock()?;
         if state.pending.is_some() {
             return Err(fault("nested NVN CPU authority transaction"));
         }
+        let mut gaps = Vec::new();
+        let has_prearmed = prearmed.any();
+        for scope in scopes {
+            for gap in state.guards.holes(scope) {
+                if has_prearmed {
+                    gaps.extend(prearmed.holes(&gap));
+                } else {
+                    gaps.push(gap);
+                }
+            }
+        }
         state.pending = Some(pending);
-        Ok(())
+        Ok(gaps)
     }
 
     pub(super) fn rollback(

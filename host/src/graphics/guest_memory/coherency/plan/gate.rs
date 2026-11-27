@@ -1,7 +1,7 @@
 //! Conditional admission consumes the original ordered selection, never a
 //! catalogue-wide readiness guess or a second read of its selector words.
-use super::inputs::{IssueInputs, OperationInput};
-use super::preservation::{Protection, Wanted};
+use super::inputs::{InputFailure, IssueInputs, OperationInput};
+use super::preservation::Protection;
 use super::*;
 use residency::{AliasPrefix, Choices, LinkImages};
 
@@ -88,7 +88,7 @@ impl Resources {
             return Err("guarded-image-import");
         }
         let plan = self
-            .plan_issue_input(device, program, &preparation.inputs, projected)
+            .select_issue_plan(device, program, projected)
             .map_err(|_| "cpu-input-capture")?;
         if !plan.images.is_empty() {
             return Err("converted-cpu-write");
@@ -99,41 +99,24 @@ impl Resources {
         if !aliases.preserves_gated_writes(&self.aliases, &plan.aliases) {
             return Err("image-authority");
         }
-        let mut preserve = || {
-            let wanted = Wanted::select(
-                self,
-                &plan,
-                &preparation.inputs,
-                preparation.aliases.as_ref(),
-            )?;
-            let mut memory = wanted
-                .needs_cpu()
-                .then(|| locked_space(space).map_err(|_| "preservation-memory"))
-                .transpose()?;
-            let (protection, extra) = if let Some(memory) = memory.as_deref_mut() {
-                let protection =
-                    wanted.reserve(&self.coherence.authority, memory, &preparation.inputs)?;
-                let extra = wanted
-                    .capture_unread(&mut self.coherence, device, space, memory, &plan)
-                    .map_err(|_| "preservation-capture")?;
-                (Some(protection), extra)
-            } else {
-                (None, None)
-            };
-            Ok((wanted, memory, protection, extra))
-        };
-        let (wanted, memory, protection, extra) = match preserve() {
-            Ok(admitted) => admitted,
-            Err(reason) => {
+        let (mut input, mut capture_loan, preserved) = match self.capture_planned_input(
+            device,
+            space,
+            program,
+            &preparation.inputs,
+            plan.clone(),
+            Some(aliases),
+        ) {
+            Ok((input, loan, Some(preserved))) => (input, loan, preserved),
+            Ok(_) => unreachable!("gated input carries its preservation decision"),
+            Err(InputFailure::Capture(_)) => return Err("cpu-input-capture"),
+            Err(InputFailure::Preservation(reason)) => {
                 if let Some(attempt) = authority_trace::begin() {
                     authority_trace::rejected(self, space, preparation, &plan, program, attempt);
                 }
                 return Err(reason);
             }
         };
-        let (mut input, mut capture_loan) = self
-            .capture_planned_input(device, space, program, &preparation.inputs, plan, memory)
-            .map_err(|_| "cpu-input-capture")?;
         // Current CPU holes are independently valid byte uploads. Their copies
         // precede this exact selection and can survive a cold-body fallback.
         // No body writer/guard authority is admitted by this seed-only step.
@@ -158,9 +141,9 @@ impl Resources {
                 comparison: None,
                 input,
                 chosen,
-                protection,
-                extra,
-                predecessors: wanted.predecessors(),
+                protection: preserved.protection,
+                extra: preserved.extra,
+                predecessors: preserved.predecessors,
             },
         ))
     }

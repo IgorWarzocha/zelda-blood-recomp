@@ -1,0 +1,159 @@
+//! Acquire an operation's live CPU holes and preservation intent together.
+//! No immutable source plan or detached worker owns these authority decisions.
+use super::super::preservation::Wanted;
+use super::*;
+use crate::graphics::guest_memory::residency::AliasPrefix;
+
+pub(in crate::graphics::guest_memory::coherency::plan) enum InputFailure {
+    Capture(BootFault),
+    Preservation(&'static str),
+}
+
+impl From<BootFault> for InputFailure {
+    fn from(error: BootFault) -> Self {
+        Self::Capture(error)
+    }
+}
+
+impl InputFailure {
+    pub(super) fn ordered_fault(self) -> BootFault {
+        match self {
+            Self::Capture(error) => error,
+            Self::Preservation(reason) => fault(reason),
+        }
+    }
+}
+
+pub(in crate::graphics::guest_memory::coherency::plan) struct PreservedInput {
+    pub protection: Option<Protection>,
+    pub extra: Option<(seed::Seed, nvn::Program)>,
+    pub predecessors: usize,
+}
+
+impl Resources {
+    pub(in crate::graphics::guest_memory::coherency::plan) fn capture_planned_input<'a>(
+        &mut self,
+        device: &nvn::Device,
+        space: &'a SharedSpace,
+        program: &nvn::Program,
+        pending: &IssueInputs,
+        plan: Arc<Plan>,
+        gated: Option<&AliasPrefix>,
+    ) -> Result<(OperationInput, WordLoan<'a>, Option<PreservedInput>), InputFailure> {
+        let mut staged = Staging::new(device);
+        staged.trace_plan = input_trace::active().then_some(&plan.buffers.trace);
+        if staged.trace_plan.is_some() {
+            staged
+                .trace_rows
+                .lineage
+                .observe(&plan.buffers.trace.lineage, program);
+        }
+        let reads = &plan.buffers.reads;
+        let needs_loan = !reads.is_empty() || plan.aliases.has_word_selectors();
+        let mut memory = needs_loan.then(|| locked_space(space)).transpose()?;
+        let mut holes = std::mem::take(&mut self.coherence.capture_holes);
+        let admitted = (|| -> Result<_, InputFailure> {
+            // SharedSpace excludes detached publication from changing the
+            // accepted writer view before these exact holes are captured.
+            let wanted = {
+                let state = self.coherence.authority.lock()?;
+                state.check_planes(
+                    reads.iter().map(|(pool, range)| (pool, range)),
+                    &plan.writes,
+                    &plan.images,
+                )?;
+                planes::check(
+                    &pending.raw,
+                    &pending.admitted.images,
+                    None,
+                    reads.iter().map(|(pool, range)| (pool, range)),
+                    &plan.writes,
+                    &plan.images,
+                )?;
+                let wanted = gated
+                    .map(|prefix| Wanted::select(&self.aliases, &state, &plan, pending, prefix))
+                    .transpose()
+                    .map_err(InputFailure::Preservation)?;
+                capture::prepare_holes(&state, reads, pending, &mut staged, &mut holes);
+                wanted
+            };
+            let mut preserved = None;
+            if let Some(wanted) = wanted {
+                let mut receipt = PreservedInput {
+                    protection: None,
+                    extra: None,
+                    predecessors: wanted.predecessors(),
+                };
+                if wanted.needs_cpu() {
+                    if memory.is_none() {
+                        memory = Some(
+                            locked_space(space)
+                                .map_err(|_| InputFailure::Preservation("preservation-memory"))?,
+                        );
+                    }
+                    let current = memory.as_deref_mut().unwrap();
+                    receipt.protection = Some(
+                        wanted
+                            .reserve(&self.coherence.authority, current, pending)
+                            .map_err(InputFailure::Preservation)?,
+                    );
+                    receipt.extra = wanted
+                        .capture_unread(&mut self.coherence, device, space, current, &plan)
+                        .map_err(|_| InputFailure::Preservation("preservation-capture"))?;
+                }
+                preserved = Some(receipt);
+            }
+            if let Some(memory) = memory.as_deref_mut() {
+                let _capture = platform::frame_trace::Span::begin(
+                    "nvn_input_capture",
+                    format_args!("reads={}", reads.len()),
+                );
+                self.coherence.capture_prepared_holes(
+                    memory,
+                    reads,
+                    &mut holes,
+                    &mut staged,
+                    pending,
+                )?;
+            }
+            Ok(preserved)
+        })();
+        holes.clear();
+        self.coherence.capture_holes = holes;
+        let preserved = admitted?;
+        let counts = Some((
+            staged.copied(),
+            staged.reused_bytes,
+            staged.runs.len(),
+            staged.direct_bytes,
+        ));
+        let trace = staged.trace_plan.is_some().then(|| {
+            let mut rows = std::mem::take(&mut staged.trace_rows);
+            rows.identify(program);
+            rows
+        });
+        let seed = self.coherence.seed(device, space, staged)?;
+        let report_demands = if device.can_nominate_report_points()
+            && program.needs_linking()
+            && program.has_observation_writes()
+        {
+            self.coherence
+                .fault_releases
+                .blocked_destinations(&plan.writes)
+        } else {
+            Vec::new()
+        };
+        Ok((
+            OperationInput {
+                original: program.clone(),
+                plan,
+                seed,
+                report_demands,
+                counts,
+                trace,
+            },
+            WordLoan::new(Some(space), memory),
+            preserved,
+        ))
+    }
+}

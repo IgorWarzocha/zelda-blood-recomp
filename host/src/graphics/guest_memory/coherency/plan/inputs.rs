@@ -2,8 +2,9 @@
 use super::preservation::Protection;
 use super::*;
 use crate::graphics::guest_memory::raw_words::SeedRange;
-use std::sync::MutexGuard;
+mod live;
 mod projection;
+pub(super) use live::InputFailure;
 
 #[derive(Default)]
 pub(in crate::graphics) struct IssueInputs {
@@ -267,76 +268,11 @@ impl Resources {
         program: &nvn::Program,
         pending: &IssueInputs,
     ) -> Result<(OperationInput, WordLoan<'a>), BootFault> {
-        let plan = self.plan_issue_input(device, program, pending, None)?;
-        self.capture_planned_input(device, space, program, pending, plan, None)
-    }
-
-    pub(super) fn capture_planned_input<'a>(
-        &mut self,
-        device: &nvn::Device,
-        space: &'a SharedSpace,
-        program: &nvn::Program,
-        pending: &IssueInputs,
-        plan: Arc<Plan>,
-        mut memory: Option<MutexGuard<'a, memory::AddressSpace>>,
-    ) -> Result<(OperationInput, WordLoan<'a>), BootFault> {
-        let mut staged = Staging::new(device);
-        staged.trace_plan = input_trace::active().then_some(&plan.buffers.trace);
-        if staged.trace_plan.is_some() {
-            staged
-                .trace_rows
-                .lineage
-                .observe(&plan.buffers.trace.lineage, program);
-        }
-        let needs_loan = !plan.buffers.reads.is_empty() || plan.aliases.has_word_selectors();
-        if memory.is_none() && needs_loan {
-            memory = Some(locked_space(space)?);
-        }
-        if let Some(memory) = memory.as_deref_mut() {
-            let _capture = platform::frame_trace::Span::begin(
-                "nvn_input_capture",
-                format_args!("reads={}", plan.buffers.reads.len()),
-            );
-            self.coherence.capture_ordered_inputs(
-                memory,
-                &plan.buffers.reads,
-                &mut staged,
-                pending,
-            )?;
-        }
-        let counts = Some((
-            staged.copied(),
-            staged.reused_bytes,
-            staged.runs.len(),
-            staged.direct_bytes,
-        ));
-        let trace = staged.trace_plan.is_some().then(|| {
-            let mut rows = std::mem::take(&mut staged.trace_rows);
-            rows.identify(program);
-            rows
-        });
-        let seed = self.coherence.seed(device, space, staged)?;
-        let report_demands = if device.can_nominate_report_points()
-            && program.needs_linking()
-            && program.has_observation_writes()
-        {
-            self.coherence
-                .fault_releases
-                .blocked_destinations(&plan.writes)
-        } else {
-            Vec::new()
-        };
-        Ok((
-            OperationInput {
-                original: program.clone(),
-                plan,
-                seed,
-                report_demands,
-                counts,
-                trace,
-            },
-            WordLoan::new(Some(space), memory),
-        ))
+        let plan = self.select_issue_plan(device, program, None)?;
+        let (input, loan, _) = self
+            .capture_planned_input(device, space, program, pending, plan, None)
+            .map_err(InputFailure::ordered_fault)?;
+        Ok((input, loan))
     }
 
     /// Inputs and selection were already admitted in original order. Arm CPU
@@ -386,34 +322,30 @@ impl Resources {
             for protection in &protections {
                 protection.validate()?;
             }
-            self.coherence.authority.begin(&memory, pending_writes)?;
+            let gaps = self.coherence.authority.begin_arming(
+                &memory,
+                pending_writes,
+                &guards,
+                &prearmed,
+            )?;
             authority_pending = true;
             let _arming = platform::frame_trace::Span::begin(
                 "nvn_input_guards",
-                format_args!("spans={}", guards.len()),
+                format_args!("scopes={} gaps={}", guards.len(), gaps.len()),
             );
-            for span in &guards {
-                let mut gaps = self.coherence.authority.lock()?.guards.gaps(span.clone());
-                if prearmed.any() {
-                    gaps = gaps
-                        .into_iter()
-                        .flat_map(|gap| prearmed.gaps(gap))
-                        .collect();
-                }
-                for gap in gaps {
-                    let mut lo = gap.start;
-                    while lo < gap.end {
-                        let map = memory.query(GuestAddr::new(lo)).map_err(mem)?;
-                        let end = gap.end.min(add(map.base.get(), map.size)?);
-                        if end <= lo {
-                            return Err(fault("empty CPU guard mapping"));
-                        }
-                        let generation = memory
-                            .arm_gpu_write(GuestAddr::new(lo), end - lo)
-                            .map_err(mem)?;
-                        armed.push((lo..end, generation));
-                        lo = end;
+            for gap in gaps {
+                let mut lo = gap.start;
+                while lo < gap.end {
+                    let map = memory.query(GuestAddr::new(lo)).map_err(mem)?;
+                    let end = gap.end.min(add(map.base.get(), map.size)?);
+                    if end <= lo {
+                        return Err(fault("empty CPU guard mapping"));
                     }
+                    let generation = memory
+                        .arm_gpu_write(GuestAddr::new(lo), end - lo)
+                        .map_err(mem)?;
+                    armed.push((lo..end, generation));
+                    lo = end;
                 }
             }
             Ok(())
