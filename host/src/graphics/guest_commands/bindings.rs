@@ -55,6 +55,18 @@ pub(super) struct Patch {
     pub sampler_pool: Option<DescriptorPool>,
 }
 
+impl Patch {
+    pub(super) fn stage_writes_mask(&self) -> u8 {
+        let mut mask = 0u8;
+        for (stage, written) in self.writes.iter().enumerate() {
+            if written.is_some() {
+                mask |= 1u8 << stage;
+            }
+        }
+        mask
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Stage {
     deferred: Option<Arc<BTreeMap<Slot, u64>>>,

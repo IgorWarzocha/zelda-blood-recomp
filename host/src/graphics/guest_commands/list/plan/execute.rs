@@ -28,7 +28,17 @@ impl ExecutionPlan {
         let mut window = Window::new(retain);
         let shader_lead = runtime.shader_lead();
         let result = async {
-            let mut previewed = 0;
+            let lead_live = shader_lead.live();
+            let mut previewed = if !lead_live
+                && self
+                    .local_analysis_ready
+                    .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                self.steps.len()
+            } else {
+                0
+            };
+            let mut plan_all_ready = !lead_live && previewed == 0;
             for (at, step) in self.steps.iter().enumerate() {
                 if runtime.preempt() {
                     yield_owner().await;
@@ -41,7 +51,21 @@ impl ExecutionPlan {
                 }
                 if at == previewed {
                     let end = (at + source_inputs::LOOKAHEAD_STEPS).min(self.steps.len());
-                    previewed += source_inputs::nominate(&self.steps[at..end], incoming, runtime, &shader_lead);
+                    let (stepped, ready) = source_inputs::nominate(
+                        &self.steps[at..end],
+                        incoming,
+                        runtime,
+                        &shader_lead,
+                    );
+                    previewed += stepped;
+                    plan_all_ready &= ready;
+                    if plan_all_ready
+                        && previewed >= self.steps.len()
+                        && self.self_contained_sources
+                    {
+                        self.local_analysis_ready
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
                 }
                 match step {
                     Step::Draw { draw, site, local } => {

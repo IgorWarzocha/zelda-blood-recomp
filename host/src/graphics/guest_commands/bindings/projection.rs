@@ -34,17 +34,18 @@ impl<'a> BindingProjection<'a> {
     }
 
     fn owner(&self, slot: Slot) -> &'a Stage {
-        self.local
-            .layers()
-            .map(|layer| layer.registers.as_ref())
-            .find(|registers| {
-                registers.patch.writes[self.stage]
+        if self.local.stage_writes() & (1u8 << self.stage) != 0 {
+            for layer in self.local.layers() {
+                let registers = layer.registers.as_ref();
+                if registers.patch.writes[self.stage]
                     .as_ref()
                     .is_some_and(|written| written.contains(slot))
-            })
-            .map_or(&self.incoming.stages[self.stage], |registers| {
-                &registers.stages[self.stage]
-            })
+                {
+                    return &registers.stages[self.stage];
+                }
+            }
+        }
+        &self.incoming.stages[self.stage]
     }
 
     fn visit_table(
@@ -62,15 +63,17 @@ impl<'a> BindingProjection<'a> {
                 .as_ref()
                 .map_or(0, |mask| table.mask(mask.words()))
         };
-        for layer in self.local.layers() {
-            let registers = &layer.registers;
-            let selected = remaining & written(registers);
-            if selected != 0 {
-                visit(selected, &registers.stages[self.stage]);
-                remaining &= !selected;
-            }
-            if remaining == 0 {
-                return;
+        if self.local.stage_writes() & (1u8 << self.stage) != 0 {
+            for layer in self.local.layers() {
+                let registers = &layer.registers;
+                let selected = remaining & written(registers);
+                if selected != 0 {
+                    visit(selected, &registers.stages[self.stage]);
+                    remaining &= !selected;
+                }
+                if remaining == 0 {
+                    return;
+                }
             }
         }
         if sparse {

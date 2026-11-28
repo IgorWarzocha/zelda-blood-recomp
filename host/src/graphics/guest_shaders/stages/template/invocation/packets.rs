@@ -57,6 +57,7 @@ struct Deferred {
 enum Work {
     Waiting(Activation),
     Pending(nvn::PreparedMetadata<Batch>),
+    Ready(Rows),
     Failed(BootFault, Captures),
     Empty,
 }
@@ -76,7 +77,7 @@ impl StagePackets {
         match &self.0 {
             Work::Waiting(_) => false,
             Work::Pending(pending) => pending.ready(),
-            Work::Failed(..) | Work::Empty => true,
+            Work::Ready(_) | Work::Failed(..) | Work::Empty => true,
         }
     }
 
@@ -136,6 +137,7 @@ impl StagePackets {
                 device.include_counters(counters);
                 rows
             }
+            Work::Ready(rows) => rows,
             Work::Failed(error, invocations) => {
                 for invocation in invocations.into_iter().flatten() {
                     if let Some(pending) = invocation.pending() {
@@ -215,13 +217,35 @@ impl State {
         records: &Arc<nvn::RecordingPool>,
         tail_fault: Option<BootFault>,
     ) -> StagePackets {
-        let native = self.stable.native.clone();
-        let worker = device.fork();
         let cold = invocations
             .iter()
             .flatten()
             .filter_map(StageInvocation::pending)
             .any(|pending| !pending.ready());
+        if !cold && tail_fault.is_none() {
+            let mut cached: [Option<Arc<StagePacket>>; 4] = Default::default();
+            let mut all_hit = true;
+            for (slot, invocation) in invocations.iter().enumerate() {
+                if let Some(invocation) = invocation {
+                    if let Some(packet) = invocation.try_cached_packet(device) {
+                        cached[slot] = Some(packet);
+                    } else {
+                        all_hit = false;
+                        break;
+                    }
+                }
+            }
+            if all_hit {
+                let mut cached_iter = cached.into_iter();
+                let rows = invocations.map(|invocation| {
+                    let packet = cached_iter.next().unwrap();
+                    invocation.map(|invocation| (Ok(packet.unwrap()), invocation.0.material, None))
+                });
+                return StagePackets(Work::Ready(rows));
+            }
+        }
+        let native = self.stable.native.clone();
+        let worker = device.fork();
         StagePackets(if cold {
             Work::Waiting(Activation::new(Deferred {
                 records: records.clone(),

@@ -7,6 +7,69 @@ use residency::{AliasPrefix, Choices, LinkImages};
 
 mod authority_trace;
 
+/// Flat, L1-hot coalesced set of physical byte ranges touched in the current chunk.
+#[derive(Default)]
+pub(super) struct TouchedRanges {
+    min: u64,
+    max: u64,
+    ranges: Vec<Range<u64>>,
+}
+
+impl TouchedRanges {
+    pub(super) fn clear(&mut self) {
+        self.min = 0;
+        self.max = 0;
+        self.ranges.clear();
+    }
+
+    #[inline]
+    pub(super) fn any_overlap(&self, range: &Range<u64>) -> bool {
+        if range.is_empty() || self.ranges.is_empty() || range.end <= self.min || range.start >= self.max {
+            return false;
+        }
+        let idx = self.ranges.partition_point(|r| r.end <= range.start);
+        self.ranges.get(idx).is_some_and(|r| r.start < range.end)
+    }
+
+    pub(super) fn insert(&mut self, range: Range<u64>) {
+        if range.is_empty() {
+            return;
+        }
+        if self.ranges.is_empty() {
+            self.min = range.start;
+            self.max = range.end;
+            self.ranges.push(range);
+            return;
+        }
+        if range.start < self.min {
+            self.min = range.start;
+        }
+        if range.end > self.max {
+            self.max = range.end;
+        }
+        let idx = self.ranges.partition_point(|r| r.end < range.start);
+        if let Some(slot) = self.ranges.get_mut(idx)
+            && range.end >= slot.start
+        {
+            if range.start >= slot.start && range.end <= slot.end {
+                return;
+            }
+            slot.start = slot.start.min(range.start);
+            slot.end = slot.end.max(range.end);
+            let mut end = idx + 1;
+            while end < self.ranges.len() && self.ranges[end].start <= self.ranges[idx].end {
+                self.ranges[idx].end = self.ranges[idx].end.max(self.ranges[end].end);
+                end += 1;
+            }
+            if end > idx + 1 {
+                self.ranges.drain(idx + 1..end);
+            }
+        } else {
+            self.ranges.insert(idx, range);
+        }
+    }
+}
+
 /// Owned by one Ready interval under the SDK owner. Its logical count does not
 /// include physical seed copies, so predicate cursors keep original indices.
 #[derive(Default)]
@@ -16,7 +79,7 @@ pub(in crate::graphics) struct IssuePreparation {
     pub(super) workers: Option<Arc<nvn::RecordingPool>>,
     pub(super) observation: memory::CpuWriteObservation,
     pub(super) leading_seeds: Vec<(nvn::PhysicalSlice, nvn::PhysicalSlice)>,
-    pub(super) chunk_touched: residency::Intervals<()>,
+    pub(super) chunk_touched: TouchedRanges,
     pub(super) prepared: usize,
 }
 
@@ -253,7 +316,7 @@ impl Resources {
         }
         let extra = inputs.extra.map(|(seed, program)| {
             for s in &seed.physical {
-                preparation.chunk_touched.set(s.range.clone(), ());
+                preparation.chunk_touched.insert(s.range.clone());
             }
             preparation.aliases.as_mut().unwrap().push_seed(
                 &mut self.aliases,
@@ -295,7 +358,7 @@ impl Resources {
                 .as_ref()
                 .is_none_or(|a| !a.has_waits())
                 && input.seeds().iter().all(|s| {
-                    !preparation.chunk_touched.any_overlap(s.range.clone())
+                    !preparation.chunk_touched.any_overlap(&s.range)
                         && !self.aliases.may_have_image(&s.range)
                         && preparation
                             .aliases
@@ -309,7 +372,7 @@ impl Resources {
                 .aliases
                 .get_or_insert_with(|| self.aliases.prefix(preparation.workers.clone()));
             for s in input.seeds() {
-                preparation.chunk_touched.set(s.range.clone(), ());
+                preparation.chunk_touched.insert(s.range.clone());
             }
             if can_hoist {
                 if let Some(ranges) = input.take_seed_ranges() {
@@ -355,16 +418,16 @@ impl Resources {
             platform::frame_trace::Span::begin("nvn_issue_aliases", format_args!("programs=1"));
         for (pool, range) in &input.plan.buffers.reads {
             if let Some(phys) = pool.cpu_physical_range(range) {
-                preparation.chunk_touched.set(phys, ());
+                preparation.chunk_touched.insert(phys);
             }
         }
         for write in input.plan.buffers.writes.iter() {
             if let Some(phys) = write.pool.cpu_physical_range(&write.range) {
-                preparation.chunk_touched.set(phys, ());
+                preparation.chunk_touched.insert(phys);
             }
         }
         for range in program.predicate_read_ranges() {
-            preparation.chunk_touched.set(range, ());
+            preparation.chunk_touched.insert(range);
         }
         let (points, report_demands, image_trace) = input.alias_input();
         aliases.append(

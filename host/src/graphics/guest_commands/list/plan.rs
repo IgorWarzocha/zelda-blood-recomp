@@ -22,6 +22,8 @@ pub(super) struct ExecutionPlan {
     other_launches: usize,
     sample_operations: usize,
     boundary_calls: usize,
+    self_contained_sources: bool,
+    local_analysis_ready: std::sync::atomic::AtomicBool,
 }
 
 enum Step {

@@ -18,7 +18,7 @@ pub(super) fn nominate(
     incoming: &Context,
     runtime: &mut Realization<'_>,
     lead: &crate::graphics::guest_shaders::ShaderLead,
-) -> usize {
+) -> (usize, bool) {
     if !lead.live() {
         return nominate_inner(steps, incoming, runtime.values, lead, None);
     }
@@ -32,7 +32,9 @@ fn nominate_inner(
     values: &BTreeMap<u64, u64>,
     lead: &crate::graphics::guest_shaders::ShaderLead,
     mut owner: Option<&mut Realize<'_>>,
-) -> usize {
+) -> (usize, bool) {
+    let live = owner.is_some();
+    let mut all_ready = true;
     let mut fragments = Vec::new();
     for (at, step) in steps.iter().enumerate() {
         let (sources, vertex) = match step {
@@ -40,7 +42,8 @@ fn nominate_inner(
                 let operands = LaunchOperands::new(local, incoming, values);
                 let draw_sources = render::DrawSources::new(*draw, &operands);
                 let sources = draw_sources.analysis();
-                if fragments.len() < FRAGMENT_LEADS
+                if live
+                    && fragments.len() < FRAGMENT_LEADS
                     && let Some(fragment) = sources[1]
                     && let Some(owner) = owner.as_deref_mut()
                     && fragment.analysis_result_ready()
@@ -54,12 +57,16 @@ fn nominate_inner(
                         site.preview_fragment(fragment, &operands, launch, owner);
                     }
                 }
-                let vertex = sources[0].map(|_| {
-                    (
-                        operands.graphics().attributes().unwrap_or_default(),
-                        matches!(draw.command, Command::Indirect { .. }),
-                    )
-                });
+                let vertex = if live {
+                    sources[0].map(|_| {
+                        (
+                            operands.graphics().attributes().unwrap_or_default(),
+                            matches!(draw.command, Command::Indirect { .. }),
+                        )
+                    })
+                } else {
+                    None
+                };
                 (sources, vertex)
             }
             Step::Dispatch { local, .. } => (
@@ -69,21 +76,26 @@ fn nominate_inner(
             Step::Call { .. } => {
                 // Child context is not materialized here. Resume the preview
                 // at the caller's next step after the original call returns.
-                return at + 1;
+                return (at + 1, false);
             }
             _ => continue,
         };
         for (stage, source) in sources.into_iter().enumerate() {
             let Some(source) = source else { continue };
-            source.nominate_analysis();
-            match (stage, vertex) {
-                (0, Some((attributes, indirect))) => lead.vertex(source, attributes, indirect),
-                (0, None) => lead.dispatch(source),
-                _ => lead.source(source),
+            if !source.analysis_result_ready() {
+                all_ready = false;
+                source.nominate_analysis();
+            }
+            if live {
+                match (stage, vertex) {
+                    (0, Some((attributes, indirect))) => lead.vertex(source, attributes, indirect),
+                    (0, None) => lead.dispatch(source),
+                    _ => lead.source(source),
+                }
             }
         }
     }
-    steps.len()
+    (steps.len(), all_ready)
 }
 
 pub(super) async fn join(

@@ -86,6 +86,44 @@ impl StageInvocation {
         }))
     }
 
+    fn try_cached_packet(&self, device: &mut Preparation) -> Option<Arc<StagePacket>> {
+        let values = &*self.0;
+        let Selection::Ready((artifact, link, _)) = &values.executable else {
+            return None;
+        };
+        let pointer_witness = values.pointer_witness.as_ref().ok()?;
+        let inputs = resident::PacketInputs {
+            source: &values.template.source,
+            analysis: &values.template.program.analysis,
+            artifact,
+            layout: &link.layout,
+            graphics_request: link.graphics_request,
+            rate_selector: link.rate_selector,
+            runtime_directory: link.runtime_directory,
+            operands: &values.operands,
+            pointer_witness,
+            material: &values.material.selected.material,
+            words: values.words,
+            driver_patch: values.launch.driver_patch(),
+            patch_first_group: matches!(
+                values.launch,
+                Launch::MeshIndirect {
+                    first_in_root: true,
+                    ..
+                }
+            ),
+            witnesses: &values.material.selected.witnesses,
+            bank_plan: Some(values.template.program.banks.packet_plan()),
+        };
+        let packet = values.site.try_cached_packet(&inputs, device)?;
+        values
+            .template
+            .counts
+            .indexed_packets
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(packet)
+    }
+
     fn packet(
         &self,
         cache: &resident::NativeCache,

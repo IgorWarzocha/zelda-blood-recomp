@@ -168,7 +168,6 @@ impl Selections {
                     );
                 }
             }
-            self.trim(scope);
             return Ok(hit);
         }
         let (material, witnesses) = build(&key.words)?;

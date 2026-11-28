@@ -52,6 +52,8 @@ pub(super) struct Replicas {
     /// conservative bounding envelope so disjoint raw writes skip BTreeSet walks.
     classes: [Option<SizeClass>; 64],
     classes_mask: u64,
+    extents: Vec<Range<u64>>,
+    stale_removes: u32,
     min_start: u64,
     max_end: u64,
     admissions: u64,
@@ -66,6 +68,8 @@ impl Default for Replicas {
             ready: HashMap::new(),
             classes: [const { None }; 64],
             classes_mask: 0,
+            extents: Vec::new(),
+            stale_removes: 0,
             min_start: u64::MAX,
             max_end: 0,
             admissions: 0,
@@ -100,14 +104,64 @@ impl Replicas {
             .is_some_and(|r| r.producer != Producer::None)
     }
 
+    #[inline]
+    fn may_overlap_extents(&self, range: &Range<u64>) -> bool {
+        if range.is_empty() || self.classes_mask == 0 || range.end <= self.min_start || range.start >= self.max_end {
+            return false;
+        }
+        let idx = self.extents.partition_point(|ext| ext.end <= range.start);
+        self.extents.get(idx).is_some_and(|ext| ext.start < range.end)
+    }
+
+    fn insert_extent(&mut self, range: Range<u64>) {
+        if range.is_empty() {
+            return;
+        }
+        const MERGE_GAP: u64 = 65536;
+        let idx = self
+            .extents
+            .partition_point(|ext| ext.end.saturating_add(MERGE_GAP) < range.start);
+        if let Some(slot) = self.extents.get_mut(idx)
+            && range.end.saturating_add(MERGE_GAP) >= slot.start
+        {
+            slot.start = slot.start.min(range.start);
+            slot.end = slot.end.max(range.end);
+            let mut end = idx + 1;
+            while end < self.extents.len()
+                && self.extents[end].start <= self.extents[idx].end.saturating_add(MERGE_GAP)
+            {
+                self.extents[idx].end = self.extents[idx].end.max(self.extents[end].end);
+                end += 1;
+            }
+            if end > idx + 1 {
+                self.extents.drain(idx + 1..end);
+            }
+        } else {
+            self.extents.insert(idx, range);
+        }
+    }
+
+    fn refresh_extents(&mut self) {
+        self.extents.clear();
+        self.stale_removes = 0;
+        let mut spans: Vec<Range<u64>> = self.ready.values().map(|r| r.bounds.clone()).collect();
+        spans.sort_unstable_by_key(|r| r.start);
+        const MERGE_GAP: u64 = 65536;
+        for range in spans {
+            if let Some(last) = self.extents.last_mut()
+                && range.start <= last.end.saturating_add(MERGE_GAP)
+            {
+                last.end = last.end.max(range.end);
+            } else {
+                self.extents.push(range);
+            }
+        }
+    }
+
     /// Conservative O(1)-filtered check for whether any live image replica
     /// overlaps `range`, used to prove hoisted CPU seeds cannot race image reads.
     pub(super) fn overlaps(&self, range: &Range<u64>) -> bool {
-        if range.is_empty()
-            || self.classes_mask == 0
-            || range.end <= self.min_start
-            || range.start >= self.max_end
-        {
+        if !self.may_overlap_extents(range) {
             return false;
         }
         let mut mask = self.classes_mask;
@@ -166,6 +220,7 @@ impl Replicas {
         }
         self.min_start = self.min_start.min(span.start);
         self.max_end = self.max_end.max(span.end);
+        self.insert_extent(span.clone());
         self.ready.insert(
             id,
             Ready {
@@ -204,8 +259,7 @@ impl Replicas {
             return;
         };
         let envelope = first.start..ranges.last().unwrap().end;
-        if self.classes_mask == 0 || envelope.end <= self.min_start || envelope.start >= self.max_end
-        {
+        if !self.may_overlap_extents(&envelope) {
             return;
         }
         let mut stale = Vec::new();
@@ -275,8 +329,7 @@ impl Replicas {
             return;
         };
         let envelope = first.start..ranges.last().unwrap().end;
-        if self.classes_mask == 0 || envelope.end <= self.min_start || envelope.start >= self.max_end
-        {
+        if !self.may_overlap_extents(&envelope) {
             return;
         }
         let mut mask = self.classes_mask;
@@ -320,7 +373,14 @@ impl Replicas {
             if self.classes_mask == 0 {
                 self.min_start = u64::MAX;
                 self.max_end = 0;
+                self.extents.clear();
+                self.stale_removes = 0;
+                return;
             }
+        }
+        self.stale_removes = self.stale_removes.saturating_add(1);
+        if self.stale_removes >= 256 {
+            self.refresh_extents();
         }
     }
 }

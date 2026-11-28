@@ -4,26 +4,57 @@ use super::{Ranges, Scope, access::barrier};
 use crate::allocation::Span;
 use ash::vk;
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
 
 #[derive(Default)]
+struct HandleHasher(u64);
+impl Hasher for HandleHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks_exact(8) {
+            let v = u64::from_ne_bytes(chunk.try_into().unwrap());
+            self.0 = (self.0 ^ v).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        }
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = i.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
+    }
+}
+
+#[inline]
+fn get_or_insert<K: PartialEq>(rows: &mut Vec<(K, Ranges)>, key: K) -> &mut Ranges {
+    if let Some(pos) = rows.iter().position(|(k, _)| *k == key) {
+        &mut rows[pos].1
+    } else {
+        rows.push((key, Ranges::default()));
+        &mut rows.last_mut().unwrap().1
+    }
+}
+
+#[derive(Default)]
 struct Buffer {
-    writers: HashMap<Scope, Ranges>,
-    readers: HashMap<Scope, Ranges>,
-    visible: HashMap<P, Ranges>,
+    writers: Vec<(Scope, Ranges)>,
+    readers: Vec<(Scope, Ranges)>,
+    visible: Vec<(P, Ranges)>,
 }
 
 impl Buffer {
     fn discard(&mut self, a: u64, b: u64) {
-        self.writers.retain(|_, ranges| {
+        self.writers.retain_mut(|(_, ranges)| {
             ranges.remove(a, b);
             !ranges.is_empty()
         });
-        self.readers.retain(|_, ranges| {
+        self.readers.retain_mut(|(_, ranges)| {
             ranges.remove(a, b);
             !ranges.is_empty()
         });
-        self.visible.retain(|_, ranges| {
+        self.visible.retain_mut(|(_, ranges)| {
             ranges.remove(a, b);
             !ranges.is_empty()
         });
@@ -31,7 +62,7 @@ impl Buffer {
 }
 
 #[derive(Default)]
-pub(crate) struct Hazards(HashMap<vk::Buffer, Buffer>);
+pub(crate) struct Hazards(HashMap<vk::Buffer, Buffer, BuildHasherDefault<HandleHasher>>);
 
 impl Hazards {
     pub(crate) fn access(
@@ -64,7 +95,11 @@ impl Hazards {
             let (a, b) = (span.offset, span.offset + span.len);
             let mut source = Scope::default();
             let mut conflicts = Ranges::default();
-            let visible = prior.visible.get(&scope.stages);
+            let visible = prior
+                .visible
+                .iter()
+                .find(|(stages, _)| *stages == scope.stages)
+                .map(|(_, ranges)| ranges);
             let visible_read = !scope.write && visible.is_some_and(|ranges| ranges.covers(a, b));
             // A write discards visibility over every affected byte. Complete
             // read coverage can therefore bypass all writer-scope walks.
@@ -108,10 +143,10 @@ impl Hazards {
             // Every returned read barrier publishes all reads at these exact
             // stages. Overlapping rows can borrow that same pending barrier.
             if !scope.write && !visible_read && !prior.writers.is_empty() {
-                prior.visible.entry(scope.stages).or_default().insert(a, b);
+                get_or_insert(&mut prior.visible, scope.stages).insert(a, b);
             }
             if READ_ONLY {
-                prior.readers.entry(scope).or_default().insert(a, b);
+                get_or_insert(&mut prior.readers, scope).insert(a, b);
             }
         });
         if READ_ONLY {
@@ -135,10 +170,7 @@ impl Hazards {
                 } else {
                     &mut prior.readers
                 };
-                ranges
-                    .entry(scope)
-                    .or_default()
-                    .insert(span.offset, span.offset + span.len);
+                get_or_insert(ranges, scope).insert(span.offset, span.offset + span.len);
             }
         });
         barriers
@@ -150,9 +182,9 @@ impl Hazards {
         let prior = self.0.entry(span.buffer.handle).or_default();
         let (a, b) = (span.offset, span.offset + span.len);
         if !prior.writers.is_empty() {
-            prior.visible.entry(scope.stages).or_default().insert(a, b);
+            get_or_insert(&mut prior.visible, scope.stages).insert(a, b);
         }
-        prior.readers.entry(scope).or_default().insert(a, b);
+        get_or_insert(&mut prior.readers, scope).insert(a, b);
     }
 
     pub(crate) fn clear(&mut self) {

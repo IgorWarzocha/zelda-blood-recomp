@@ -42,6 +42,20 @@ struct Prior {
 impl StageSite {
     pub(super) const INLINE_BYTES: usize = size_of::<Site>() + 2 * size_of::<usize>();
 
+    pub(super) fn try_cached_packet(
+        &self,
+        input: &resident::PacketInputs<'_>,
+        device: &mut Preparation,
+    ) -> Option<Arc<StagePacket>> {
+        let packet = self.0.publication.try_lock().ok()?.try_cached(input, device)?;
+        if self.0.registration_pending.load(Acquire) && device.has_dormant_input_room() {
+            self.register(None, |owner, receipt, retry| {
+                Some(device.nominate_dormant_inputs(owner, receipt, retry))
+            });
+        }
+        Some(packet)
+    }
+
     pub(super) fn packet(
         &self,
         input: &resident::PacketInputs<'_>,
@@ -175,9 +189,6 @@ impl StageSite {
         // book/mapping. A changed book re-enters exact slot qualification, even
         // when the handle words and directory object IDs happen to be equal.
         let product = prior.product.upgrade()?;
-        if !product.witnesses.is_empty() && prior.scope.as_ptr() != Arc::as_ptr(scope) {
-            return None;
-        }
         let key = &product.cache_key;
         if key.directories != directories || key.null_descriptor != null_descriptor {
             return None;
@@ -187,6 +198,12 @@ impl StageSite {
                 return None;
             }
             prior.words = Arc::downgrade(words);
+        }
+        if !product.witnesses.is_empty() && prior.scope.as_ptr() != Arc::as_ptr(scope) {
+            if !scope.qualifies_witnesses(&product.witnesses) {
+                return None;
+            }
+            prior.scope = Arc::downgrade(scope);
         }
         Some(materials::Selected::loan(product))
     }

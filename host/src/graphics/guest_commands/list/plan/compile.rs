@@ -16,6 +16,12 @@ impl ExecutionPlan {
         let trace = topology_trace::start();
         let mut compiler = Compiler::default();
         compiler.append(list, None);
+        let self_contained_sources = compiler.steps.iter().all(|step| match step {
+            Step::Draw { local, .. } => local.stage_writes() & 0b11 == 0b11,
+            Step::Dispatch { local, .. } => local.stage_writes() & (1 << 5) != 0,
+            Step::Call { .. } => false,
+            _ => true,
+        });
         let plan = Arc::new(Self {
             steps: compiler.steps.into_boxed_slice(),
             outgoing: Outgoing::new(&list.patch),
@@ -23,6 +29,8 @@ impl ExecutionPlan {
             other_launches: compiler.other_launches,
             sample_operations: compiler.sample_operations,
             boundary_calls: compiler.boundary_calls,
+            self_contained_sources,
+            local_analysis_ready: std::sync::atomic::AtomicBool::new(false),
         });
         if let Some(start) = trace {
             let locals = compiler.locals.len();

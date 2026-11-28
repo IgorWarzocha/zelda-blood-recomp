@@ -18,6 +18,55 @@ pub(in crate::graphics::guest_shaders) struct Publication {
     root: nvn::DataPublication,
     qualifier: qualifier::Qualifier,
     facts: Option<Facts>,
+    cached: Option<CachedPacket>,
+}
+struct CachedPacket {
+    source: std::sync::Weak<n::Source>,
+    banks: std::sync::Weak<Banks>,
+    windows: std::sync::Weak<[roots::Window]>,
+    hints: std::sync::Weak<[Option<u64>]>,
+    material: std::sync::Weak<Material>,
+    words: RootWords,
+    driver_patch: Option<(u64, u64)>,
+    patch_first_group: bool,
+    runtime_directory: bool,
+    partial_descriptors: bool,
+    diagnostic_flags: bool,
+    mapping_revision: u64,
+    packet: Arc<StagePacket>,
+}
+impl CachedPacket {
+    fn matches(&self, input: &PacketInputs<'_>, device: &Device) -> bool {
+        if self.mapping_revision != device.mapping_revision()
+            || device.scene_window_trace_enabled()
+            || self.words != input.words
+            || self.driver_patch != input.driver_patch
+            || self.patch_first_group != input.patch_first_group
+            || self.runtime_directory != input.runtime_directory
+            || self.partial_descriptors != device.caps().partial_descriptors
+            || self.diagnostic_flags
+                != (nvn::input_authority_diagnostics()
+                    || crate::graphics::guest_memory::lineage::enabled())
+            || self.source.as_ptr() != Arc::as_ptr(input.source)
+            || self.banks.as_ptr() != Arc::as_ptr(&input.operands.banks)
+            || !std::ptr::eq(self.windows.as_ptr(), Arc::as_ptr(&input.operands.windows))
+            || !std::ptr::eq(self.hints.as_ptr(), Arc::as_ptr(&input.operands.hints))
+            || self.material.as_ptr() != Arc::as_ptr(input.material)
+            || !Arc::ptr_eq(&self.packet.artifact, input.artifact)
+            || !self.packet.layout.same_owner(input.layout)
+            || self.packet.graphics_request() != input.graphics_request
+            || self.packet.rate_selector != input.rate_selector
+            || !std::ptr::eq(self.packet.descriptor_witnesses().as_ptr(), input.witnesses.as_ptr())
+            || self.packet.descriptor_witnesses().len() != input.witnesses.len()
+        {
+            return false;
+        }
+        match (&self.packet.pointers, input.pointer_witness) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
 }
 struct Facts {
     source: Arc<n::Source>,
@@ -47,12 +96,26 @@ impl Publication {
         self.root.nominate_dormant_inputs(owner, receipt)
     }
 
+    pub(in crate::graphics::guest_shaders) fn try_cached(
+        &self,
+        input: &PacketInputs<'_>,
+        device: &Device,
+    ) -> Option<Arc<StagePacket>> {
+        self.cached
+            .as_ref()
+            .filter(|cached| cached.matches(input, device))
+            .map(|cached| cached.packet.clone())
+    }
+
     pub(in crate::graphics::guest_shaders) fn packet(
         &mut self,
         input: &PacketInputs<'_>,
         cache: &NativeCache,
         device: &mut Device,
     ) -> Result<Arc<StagePacket>, BootFault> {
+        if let Some(packet) = self.try_cached(input, device) {
+            return Ok(packet);
+        }
         let diagnostic = device.scene_window_trace_enabled();
         let same_code = self
             .facts
@@ -280,7 +343,7 @@ impl Publication {
             .or_else(|| native.material.clone());
         holes.sort_unstable_by_key(nvn::MapVacancy::identity);
         holes.dedup_by_key(|hole| hole.identity());
-        Ok(Arc::new(StagePacket {
+        let packet = Arc::new(StagePacket {
             witnesses: input.witnesses.clone(),
             pointers: input.pointer_witness.clone(),
             diagnostic_source: (facts.tagged
@@ -307,6 +370,35 @@ impl Publication {
             scene_origin_reader: facts.origin_reader,
             fade_operand: fade_operand.map(Box::new),
             world_c3: (constants[3].address, constants[3].bytes),
-        }))
+        });
+        if !mutable
+            && !diagnostic
+            && !snapshot
+            && facts.scene.is_none()
+            && !facts.origin_reader
+            && !facts.tagged
+            && !fade_vertex
+            && !fade_fragment
+        {
+            self.cached = Some(CachedPacket {
+                source: Arc::downgrade(input.source),
+                banks: Arc::downgrade(&input.operands.banks),
+                windows: Arc::downgrade(&input.operands.windows),
+                hints: Arc::downgrade(&input.operands.hints),
+                material: Arc::downgrade(input.material),
+                words: input.words,
+                driver_patch: input.driver_patch,
+                patch_first_group: input.patch_first_group,
+                runtime_directory: input.runtime_directory,
+                partial_descriptors: device.caps().partial_descriptors,
+                diagnostic_flags: nvn::input_authority_diagnostics()
+                    || crate::graphics::guest_memory::lineage::enabled(),
+                mapping_revision: device.mapping_revision(),
+                packet: packet.clone(),
+            });
+        } else {
+            self.cached = None;
+        }
+        Ok(packet)
     }
 }

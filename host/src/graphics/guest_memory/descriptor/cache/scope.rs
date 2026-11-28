@@ -38,6 +38,12 @@ impl Scope {
             .all(|proof| proof.current(&self.book, &self.mapping))
     }
 
+    pub(in crate::graphics) fn qualifies_witnesses(&self, witnesses: &[DescriptorWitness]) -> bool {
+        witnesses
+            .iter()
+            .all(|witness| witness.current(&self.book, &self.mapping))
+    }
+
     pub(super) fn admit<T: Send + 'static>(
         &self,
         slot: &Arc<Slot<T>>,
