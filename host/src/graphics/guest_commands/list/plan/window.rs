@@ -1,5 +1,6 @@
 //! Capture in guest order, admit independent stage work, and publish the
 //! ordered prefix before parking on its first unresolved receipt.
+mod conditional;
 mod draw;
 use super::*;
 use crate::graphics::guest_commands::predicate::Condition;
@@ -11,6 +12,7 @@ pub(super) struct Window {
     pub native: Native,
     pub pending: Option<nvn::Recording>,
     pending_gates: Vec<(std::ops::Range<usize>, Condition)>,
+    pending_setters: Vec<(usize, Condition)>,
     pending_has_unconditional: bool,
     retention: Option<Cursor>,
     entries: VecDeque<Entry>,
@@ -163,54 +165,6 @@ impl Window {
         self.pending_has_unconditional = true;
     }
 
-    fn flush_pending_with(&mut self, owner: &Realize<'_>) -> Result<(), BootFault> {
-        self.pending_has_unconditional = false;
-        if let Some(pending) = &mut self.pending {
-            pending.join_predicate_pieces().map_err(fault)?;
-        }
-        if self.pending_gates.is_empty() {
-            return self.native.flush(owner, &mut self.pending);
-        }
-        let gates: Arc<[(std::ops::Range<usize>, Condition)]> =
-            std::mem::take(&mut self.pending_gates).into();
-        let at = self.native.span.programs.len();
-        let input_plan = self.native.flush_conditional(owner, &mut self.pending)?;
-        if self.native.span.programs.len() > at {
-            self.native.requirements.contextual();
-            self.native
-                .point(at, &Point::ConditionalBatch { gates, input_plan });
-        }
-        Ok(())
-    }
-
-    fn flush_pending_ready(
-        &mut self,
-        device: &crate::graphics::native_backend::Preparation,
-    ) -> Result<(), BootFault> {
-        self.pending_has_unconditional = false;
-        if let Some(pending) = &mut self.pending {
-            pending.join_predicate_pieces().map_err(fault)?;
-        }
-        if self.pending_gates.is_empty() {
-            return self.native.flush_ready(device, &mut self.pending);
-        }
-        let gates: Arc<[(std::ops::Range<usize>, Condition)]> =
-            std::mem::take(&mut self.pending_gates).into();
-        let at = self.native.span.programs.len();
-        self.native.flush_ready(device, &mut self.pending)?;
-        if self.native.span.programs.len() > at {
-            self.native.requirements.contextual();
-            self.native.point(
-                at,
-                &Point::ConditionalBatch {
-                    gates,
-                    input_plan: None,
-                },
-            );
-        }
-        Ok(())
-    }
-
     pub(super) fn seal(&mut self, runtime: &mut Realization<'_>) -> Result<(), BootFault> {
         runtime.run(|owner| self.flush_pending_with(owner))
     }
@@ -232,7 +186,7 @@ impl Window {
             .pending
             .as_ref()
             .is_some_and(|recording| recording.native_commands() != 0);
-        if has_work && output.wants_prefix() {
+        if (has_work || !self.pending_setters.is_empty()) && output.wants_prefix() {
             self.flush_pending_ready(runtime.device)?;
             self.publish(output)?;
         }
@@ -281,7 +235,9 @@ impl Window {
                 } else {
                     0
                 };
-                if prefix_ops != 0 {
+                if prefix_ops != 0
+                    || ((suspending || started.is_some()) && !self.pending_setters.is_empty())
+                {
                     self.flush_pending_ready(runtime.device)?;
                 }
                 self.publish(output)?;
@@ -328,11 +284,27 @@ impl Window {
     fn record(&mut self, entry: Entry, owner: &mut Realize<'_>) -> Result<(), BootFault> {
         match entry {
             Entry::SetRenderCondition(test) => {
-                self.flush_pending_with(owner)?;
-                self.native.point(
-                    self.native.span.programs.len(),
-                    &Point::SetRenderCondition(test),
-                );
+                if !owner.device.caps().conditional_rendering
+                    || owner.device.scene_window_trace_enabled()
+                {
+                    self.flush_pending_with(owner)?;
+                    self.native.point(
+                        self.native.span.programs.len(),
+                        &Point::SetRenderCondition(test),
+                    );
+                } else {
+                    let recording = self
+                        .pending
+                        .get_or_insert_with(|| owner.device.begin_recording());
+                    recording.cut_predicate_piece();
+                    self.pending_setters
+                        .push((recording.native_commands(), test));
+                    if self.pending_setters.len()
+                        >= nvn::CommandCapacity::current().source_operations
+                    {
+                        self.flush_pending_with(owner)?;
+                    }
+                }
             }
             Entry::Draw(draw) => {
                 if !self.pending_gates.is_empty() {

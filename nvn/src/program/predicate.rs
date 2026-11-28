@@ -4,7 +4,7 @@ use crate::{
     Device, DrawArgs, LaunchMaterials,
     commands::{CopyOrigin, Op},
 };
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 pub enum PredicatePreparation {
     Ready(PredicateSource),
@@ -36,7 +36,42 @@ impl Program {
     pub fn without_cpu_skips(
         &self,
         device: &Device,
-        skips: &[std::ops::Range<usize>],
+        skips: &[Range<usize>],
+    ) -> Result<Option<Self>, crate::Error> {
+        self.project_predicates(device, 0..self.native_commands(), skips, Vec::new(), false)
+    }
+
+    /// Cold decline: keep the independently recoverable original pieces.
+    pub fn predicate_segment(
+        &self,
+        device: &Device,
+        range: Range<usize>,
+        skips: &[Range<usize>],
+    ) -> Result<Option<Self>, crate::Error> {
+        self.project_predicates(device, range, skips, Vec::new(), skips.is_empty())
+    }
+
+    /// Install ordered comparisons into the original operation sequence,
+    /// with real logical/physical reads and private writes at each setter.
+    pub fn with_predicate_setters(
+        &self,
+        device: &Device,
+        skips: &[Range<usize>],
+        setters: Vec<(usize, crate::PredicateCompare)>,
+    ) -> Result<Option<Self>, crate::Error> {
+        if skips.is_empty() && setters.is_empty() {
+            return Ok(Some(self.clone()));
+        }
+        self.project_predicates(device, 0..self.native_commands(), skips, setters, false)
+    }
+
+    fn project_predicates(
+        &self,
+        device: &Device,
+        range: Range<usize>,
+        skips: &[Range<usize>],
+        setters: Vec<(usize, crate::PredicateCompare)>,
+        retain: bool,
     ) -> Result<Option<Self>, crate::Error> {
         let source = &self.0.source;
         if !Arc::ptr_eq(&self.0.ctx, device.context()) || source.window_extent.is_some() {
@@ -48,13 +83,31 @@ impl Program {
         // Gated pieces are draws and their private setup. Every timestamp
         // report is unconditional and keeps its original slot ordinal.
         recording.timestamp_count = source.timestamp_count;
-        source
-            .predicate_pieces
-            .project(&source.ops, skips, &mut recording)?;
+        let compares = setters.len();
+        let mut setters = setters.into_iter().peekable();
+        source.predicate_pieces.project(
+            &source.ops,
+            range,
+            skips,
+            &mut recording,
+            retain,
+            |at, out| {
+                while let Some((_, compare)) = setters.next_if(|(pos, _)| *pos == at) {
+                    device.record(out, |r| compare.record(r))?;
+                }
+                Ok(())
+            },
+        )?;
+        if setters.next().is_some() {
+            return Err(crate::Error::Invalid(
+                "predicate setter has no original boundary",
+            ));
+        }
+        recording.join_predicate_pieces()?;
         platform::frame_trace::event(
             "nvn_predicate_projection",
             format_args!(
-                "source={} skipped_pieces={} original_ops={} live_ops={}",
+                "source={} setters={compares} skipped_pieces={} original_ops={} live_ops={}",
                 source.identity,
                 skips.len(),
                 source.ops.len(),

@@ -56,3 +56,23 @@ pub(super) fn finish(
     owner.ctx.work.ops.fetch_add(ops, Ordering::Relaxed);
     Ok(program)
 }
+
+pub(super) fn finish_predicate_template(
+    owner: &Shared,
+    mut owned: Recording,
+) -> Result<Program, Error> {
+    let admission_error = match owned.validate(&owner.ctx, &owner.mappings) {
+        Ok(()) => None,
+        Err(e @ Error::StaleMapping) => Some(e),
+        Err(error) => return Err(error),
+    };
+    let ready = admission_error.is_none() && matches!(owned.pipelines_ready(), Ok(true));
+    Compiled::finish(
+        owned,
+        None,
+        None,
+        RecordingMode::Ordered,
+        ready,
+        admission_error,
+    )
+}

@@ -132,6 +132,13 @@ struct GateInputs {
     predecessors: usize,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum GateKind {
+    Whole,
+    Batch,
+    SetterGroup,
+}
+
 // A seed-only acceptance can outlive an optional-body decline; the body must
 // not reenter that boundary after material selection.
 struct SeedAdmitted(OperationInput);
@@ -147,6 +154,16 @@ pub(in crate::graphics) struct BoundGate {
 }
 
 impl GateCandidate {
+    pub(in crate::graphics) fn bind_verdicts(
+        self,
+        verdicts: Vec<(Range<usize>, nvn::PredicateVerdict)>,
+    ) -> Result<BoundGate, nvn::Error> {
+        Ok(BoundGate {
+            body: self.draw.gate_verdicts(verdicts)?,
+            inputs: self.inputs,
+        })
+    }
+
     pub(in crate::graphics) fn bind_verdict(
         self,
         verdict: &nvn::PredicateVerdict,
@@ -172,7 +189,14 @@ impl Resources {
         preparation: &mut IssuePreparation,
         projected: Option<&IssuePlan>,
     ) -> Result<GateCandidate, &'static str> {
-        self.qualify_gpu_gated_inner(device, space, source, preparation, projected, true)
+        self.qualify_gpu_gated_inner(
+            device,
+            space,
+            source,
+            preparation,
+            projected,
+            GateKind::Whole,
+        )
     }
 
     pub(in crate::graphics) fn qualify_gpu_gated_batch(
@@ -183,7 +207,31 @@ impl Resources {
         preparation: &mut IssuePreparation,
         projected: Option<&IssuePlan>,
     ) -> Result<GateCandidate, &'static str> {
-        self.qualify_gpu_gated_inner(device, space, source, preparation, projected, false)
+        self.qualify_gpu_gated_inner(
+            device,
+            space,
+            source,
+            preparation,
+            projected,
+            GateKind::Batch,
+        )
+    }
+
+    pub(in crate::graphics) fn qualify_gpu_setter_group(
+        &mut self,
+        device: &mut nvn::Device,
+        space: &SharedSpace,
+        source: nvn::PredicateSource,
+        preparation: &mut IssuePreparation,
+    ) -> Result<GateCandidate, &'static str> {
+        self.qualify_gpu_gated_inner(
+            device,
+            space,
+            source,
+            preparation,
+            None,
+            GateKind::SetterGroup,
+        )
     }
 
     fn qualify_gpu_gated_inner(
@@ -193,7 +241,7 @@ impl Resources {
         source: nvn::PredicateSource,
         preparation: &mut IssuePreparation,
         projected: Option<&IssuePlan>,
-        preserve_raw: bool,
+        kind: GateKind,
     ) -> Result<GateCandidate, &'static str> {
         let _trace = platform::frame_trace::Span::begin(
             "nvn_issue",
@@ -201,7 +249,7 @@ impl Resources {
         );
         let program = source.program();
         if self.has_pending_image_import(program) {
-            if !preparation.is_empty() {
+            if kind == GateKind::SetterGroup || !preparation.is_empty() {
                 return Err("guarded-image-import");
             }
             preparation.aliases = None;
@@ -227,7 +275,7 @@ impl Resources {
             program,
             &preparation.inputs,
             plan.clone(),
-            Some((aliases, preserve_raw)),
+            Some((aliases, kind == GateKind::Whole)),
             Some(&mut preparation.observation),
         ) {
             Ok((input, loan, Some(preserved))) => (input, loan, preserved),
@@ -240,6 +288,11 @@ impl Resources {
                 return Err(reason);
             }
         };
+        if kind == GateKind::SetterGroup && (input.has_seed() || preserved.extra.is_some()) {
+            // A cold group can decline into multiple original cuts. Do not
+            // publish any suffix seeds or guarded acquisitions on that path.
+            return Err("setter-group-seed");
+        }
         // Current CPU holes are independently valid byte uploads. Their copies
         // precede this exact selection and can survive a cold-body fallback.
         // No body writer/guard authority is admitted by this seed-only step.

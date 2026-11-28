@@ -4,6 +4,7 @@ use super::*;
 use crate::map::SharedSpace;
 use memory::GuestAddr;
 mod writers;
+pub(in crate::graphics) use writers::Writers as PredicateWriters;
 
 pub(in crate::graphics) enum Operand {
     Ready(u64),
@@ -123,6 +124,20 @@ impl PredicatePrefix {
         tail: Option<u64>,
         programs: &[nvn::Program],
     ) -> Option<Ordered> {
+        self.classify_with_body(resources, space, address, tail, programs, None)
+    }
+
+    /// A grouped source may be sampled on the host only if its original
+    /// operations cannot change either operand. Otherwise use the exact cut.
+    pub(in crate::graphics) fn classify_with_body(
+        &mut self,
+        resources: &Resources,
+        space: &SharedSpace,
+        address: u64,
+        tail: Option<u64>,
+        programs: &[nvn::Program],
+        body: Option<&PredicateWriters>,
+    ) -> Option<Ordered> {
         self.attempted += 1;
         // The SDK owner holds mappings fixed. A new tail does not share
         // this prefix's original sampled words or writer evidence.
@@ -144,7 +159,7 @@ impl PredicatePrefix {
                 ..Probe::default()
             }
         };
-        let result = self.classify_probe(resources, space, programs, &mut probe);
+        let result = self.classify_probe(resources, space, programs, body, &mut probe);
         self.recent.push_back(probe);
         result
     }
@@ -154,11 +169,17 @@ impl PredicatePrefix {
         resources: &Resources,
         space: &SharedSpace,
         programs: &[nvn::Program],
+        body: Option<&PredicateWriters>,
         probe: &mut Probe,
     ) -> Option<Ordered> {
         let words = probe.words?;
         self.cpu_backed += 1;
         if probe.unknown_alias {
+            return None;
+        }
+        if body.is_some_and(|body| {
+            body.image_overlap(words) || words.into_iter().any(|word| body.raw_overlap(word))
+        }) {
             return None;
         }
         self.program_visits += self.writers.extend(resources, programs) as u64;

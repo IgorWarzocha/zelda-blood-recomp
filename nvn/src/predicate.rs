@@ -22,6 +22,26 @@ pub enum PredicateOperand {
 #[derive(Clone)]
 pub struct PredicateVerdict(Arc<Gate>);
 
+/// Invocation-local comparison operands and the private result they produce.
+pub struct PredicateCompare(Arc<Comparison>);
+
+impl PredicateCompare {
+    pub fn verdict(&self) -> PredicateVerdict {
+        PredicateVerdict(self.0.gate.clone())
+    }
+
+    pub(crate) fn record(self, r: &mut crate::Recorder<'_>) -> Result<(), Error> {
+        let comparison = self.0;
+        let result = PhysicalSlice::private(comparison.result().clone(), true);
+        r.attach(&result, false, true, false)?;
+        for read in comparison.reads.iter().flatten() {
+            r.attach(read, true, false, false)?;
+        }
+        r.ops.push(Op::Compare(comparison));
+        Ok(())
+    }
+}
+
 impl PredicateVerdict {
     pub fn begin_read(&self, device: &mut Device) -> Result<crate::Readback, Error> {
         device
@@ -102,25 +122,18 @@ impl Device {
         operands: [PredicateOperand; 2],
         not_equal: bool,
     ) -> Result<(Program, PredicateVerdict), Error> {
-        let comparison = self.comparison(operands, not_equal)?;
-        let verdict = PredicateVerdict(comparison.gate.clone());
+        let comparison = self.predicate_compare(operands, not_equal)?;
+        let verdict = comparison.verdict();
         let mut recording = self.begin_recording();
-        self.record(&mut recording, |r| {
-            let result = PhysicalSlice::private(comparison.result().clone(), true);
-            r.attach(&result, false, true, false)?;
-            for read in comparison.reads.iter().flatten() {
-                r.attach(read, true, false, false)?;
-            }
-            r.ops.push(Op::Compare(comparison));
-            Ok(())
-        })?;
+        self.record(&mut recording, |r| comparison.record(r))?;
         Ok((self.finish_linkable(recording)?, verdict))
     }
-    fn comparison(
+
+    pub fn predicate_compare(
         &mut self,
         operands: [PredicateOperand; 2],
         not_equal: bool,
-    ) -> Result<Arc<Comparison>, Error> {
+    ) -> Result<PredicateCompare, Error> {
         let engine = match &self.predicates.engine {
             Some(engine) => engine.clone(),
             None => {
@@ -164,11 +177,11 @@ impl Device {
                 }
             };
         }
-        Ok(Arc::new(Comparison {
+        Ok(PredicateCompare(Arc::new(Comparison {
             gate: Arc::new(gate),
             words,
             reads,
-        }))
+        })))
     }
 }
 

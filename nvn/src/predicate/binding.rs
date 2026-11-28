@@ -13,22 +13,7 @@ impl super::PredicateVerdict {
         draw: super::PredicateDraw,
         ranges: impl IntoIterator<Item = Range<usize>>,
     ) -> Result<crate::Program, crate::Error> {
-        self.check_draw(&draw)?;
-        let mut prior_end = 0;
-        let mut gates = Vec::new();
-        for range in ranges {
-            if range.is_empty()
-                || range.start < prior_end
-                || range.end > draw.original.native_commands()
-            {
-                return Err(crate::Error::Invalid(
-                    "invalid operation-local predicate ranges",
-                ));
-            }
-            prior_end = range.end;
-            gates.push((range, self.0.clone()));
-        }
-        Ok(draw.with_gpu_gates(Gates::Ops(Arc::from(gates))))
+        draw.gate_verdicts(ranges.into_iter().map(|range| (range, self.clone())))
     }
 
     fn check_draw(&self, draw: &super::PredicateDraw) -> Result<(), crate::Error> {
@@ -36,6 +21,35 @@ impl super::PredicateVerdict {
             return Err(crate::Error::WrongDevice);
         }
         Ok(())
+    }
+}
+
+impl super::PredicateDraw {
+    pub fn gate_verdicts(
+        self,
+        verdicts: impl IntoIterator<Item = (Range<usize>, super::PredicateVerdict)>,
+    ) -> Result<crate::Program, crate::Error> {
+        let mut prior_end = 0;
+        let mut gates = Vec::new();
+        for (range, verdict) in verdicts {
+            verdict.check_draw(&self)?;
+            if range.is_empty()
+                || range.start < prior_end
+                || range.end > self.original.native_commands()
+            {
+                return Err(crate::Error::Invalid(
+                    "invalid operation-local predicate ranges",
+                ));
+            }
+            prior_end = range.end;
+            gates.push((range, verdict.0));
+        }
+        let gates = if gates.is_empty() {
+            Gates::None
+        } else {
+            Gates::Ops(gates.into())
+        };
+        Ok(self.with_gpu_gates(gates))
     }
 }
 

@@ -52,6 +52,9 @@ impl Point {
             Self::Event(action) => action.word().backing_serial() == query.serial(),
             Self::Scene(marker) => marker.refers_to(query),
             Self::SetRenderCondition(test) => test.refers_to(query),
+            Self::ConditionalBatch { setters, .. } => {
+                setters.iter().any(|(_, test)| test.refers_to(query))
+            }
             _ => false,
         }
     }

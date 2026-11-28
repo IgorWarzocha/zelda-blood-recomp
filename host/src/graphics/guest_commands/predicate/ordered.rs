@@ -11,18 +11,23 @@ use crate::graphics::{
     guest_memory::{IssuePlan, OrderedPredicate},
 };
 use std::ops::Range;
+mod batch;
+pub(in crate::graphics::guest_commands) use batch::{Batch, BatchCursor};
 
+#[derive(Clone)]
 enum Verdict {
     Host(bool),
     Device(nvn::PredicateVerdict),
 }
 
+#[derive(Clone)]
 pub(in crate::graphics::guest_commands) struct Installed {
     occurrence: u64,
     test: Condition,
     verdict: Verdict,
 }
 
+#[derive(Clone, Copy)]
 pub(in crate::graphics::guest_commands) struct Body<'a> {
     pub program: &'a nvn::Program,
     pub ranges: Option<&'a [Range<usize>]>,
@@ -99,28 +104,41 @@ impl Cursor {
         test: Condition,
         verdict: Verdict,
     ) -> Result<(), BootFault> {
-        let occurrence = queue
-            .condition
+        let installed = Installed::next(queue.condition.as_ref(), test, verdict)?;
+        installed.trace(queue.identity, point);
+        queue.condition = Some(installed);
+        Ok(())
+    }
+}
+
+impl Installed {
+    fn next(previous: Option<&Self>, test: Condition, verdict: Verdict) -> Result<Self, BootFault> {
+        let occurrence = previous
             .as_ref()
             .map_or(0, |owner| owner.occurrence)
             .checked_add(1)
             .ok_or_else(|| fault("predicate occurrence exhausted"))?;
-        platform::frame_trace::event(
-            "nvn_predicate_device",
-            format_args!(
-                "phase=setter queue={} point={point} occurrence={occurrence} device={} test={test:?}",
-                queue.identity,
-                matches!(&verdict, Verdict::Device(_))
-            ),
-        );
-        queue.condition = Some(Installed {
+        Ok(Self {
             occurrence,
             test,
             verdict,
-        });
-        Ok(())
+        })
     }
 
+    fn trace(&self, queue: u32, point: usize) {
+        platform::frame_trace::event(
+            "nvn_predicate_device",
+            format_args!(
+                "phase=setter queue={queue} point={point} occurrence={} device={} test={:?}",
+                self.occurrence,
+                matches!(&self.verdict, Verdict::Device(_)),
+                self.test,
+            ),
+        );
+    }
+}
+
+impl Cursor {
     pub(in crate::graphics::guest_commands) fn decide(
         &mut self,
         test: Condition,
@@ -198,13 +216,7 @@ impl Cursor {
                                 .bind_verdict(&verdict, body.ranges.map(|r| r.iter().cloned()))
                                 .map_err(fault)?;
                             native.push_gate(bound, gpu)?;
-                            platform::frame_trace::event(
-                                "nvn_predicate_device",
-                                format_args!(
-                                    "phase=retained-gate queue={} occurrence={occurrence}",
-                                    queue.identity
-                                ),
-                            );
+                            retained_gate(queue.identity, occurrence);
                             return Ok(Decision::Gated);
                         }
                         Err("guarded-image-import") => {
@@ -267,6 +279,13 @@ impl Cursor {
         );
         Ok(Decision::Host(run))
     }
+}
+
+fn retained_gate(queue: u32, occurrence: u64) {
+    platform::frame_trace::event(
+        "nvn_predicate_device",
+        format_args!("phase=retained-gate queue={queue} occurrence={occurrence}"),
+    );
 }
 
 fn decline(queue: u32, reason: &str) {

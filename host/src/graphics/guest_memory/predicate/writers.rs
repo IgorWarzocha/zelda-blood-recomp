@@ -3,7 +3,7 @@ use super::{CpuWord, Resources, residency::Intervals};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
-pub(super) struct Writers {
+pub(in crate::graphics) struct Writers {
     consumed: usize,
     raw: Intervals<()>,
     images: HashMap<u64, Intervals<()>>,
@@ -13,7 +13,11 @@ pub(super) struct Writers {
 }
 
 impl Writers {
-    pub(super) fn extend(&mut self, resources: &Resources, programs: &[nvn::Program]) -> usize {
+    pub(in crate::graphics) fn extend(
+        &mut self,
+        resources: &Resources,
+        programs: &[nvn::Program],
+    ) -> usize {
         let added = &programs[self.consumed..];
         self.consumed = programs.len();
         let epoch = resources.images.install_epoch();

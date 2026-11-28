@@ -65,7 +65,7 @@ impl Footprint {
 
     /// A piece describes reads before its own complete overwrites. Apply the
     /// surviving predecessor's overwrites before adding its exact inputs.
-    pub(crate) fn append_piece(&mut self, piece: &Self, removed: usize) {
+    pub(crate) fn append_piece(&mut self, piece: &Self, from: usize, to: usize) {
         for range in piece.input.ranges() {
             self.overwritten.gaps(range.start, range.end, |a, b| {
                 self.input.insert(a, b);
@@ -79,7 +79,7 @@ impl Footprint {
                     self.trace.rows.push(InputRead {
                         start,
                         end,
-                        operation: row.operation - removed,
+                        operation: row.operation - from + to,
                         role: row.role,
                     });
                 }

@@ -1,5 +1,5 @@
 //! Original resource receipts before a conditional window unions its inputs.
-//! Only an actual CPU skip builds a new sealed source from these pieces.
+//! Ordered setters, CPU skips and real observation cuts use these same pieces.
 use super::{Op, Recording};
 use crate::{
     Error, Pipeline,
@@ -53,7 +53,7 @@ impl Recording {
         self.cut_predicate_piece();
         let pieces = std::mem::take(&mut self.predicate_pieces);
         for piece in &pieces.0 {
-            piece.append(self, 0)?;
+            piece.append(self, piece.ops.start)?;
         }
         self.predicate_pieces = pieces;
         Ok(())
@@ -61,7 +61,7 @@ impl Recording {
 }
 
 impl Piece {
-    fn append(&self, out: &mut Recording, removed: usize) -> Result<(), Error> {
+    fn append(&self, out: &mut Recording, to: usize) -> Result<(), Error> {
         use std::collections::btree_map::Entry;
         out.revision = out.revision.min(self.revision);
         for mapping in &self.mappings {
@@ -73,10 +73,11 @@ impl Piece {
                 _ => return Err(Error::StaleMapping),
             }
         }
-        out.footprint.append_piece(&self.footprint, removed);
+        out.footprint
+            .append_piece(&self.footprint, self.ops.start, to);
         out.physical
             .extend(self.physical.iter().cloned().map(|mut row| {
-                row.index -= removed;
+                row.index = row.index - self.ops.start + to;
                 row
             }));
         for pipeline in &self.pending {
@@ -108,15 +109,31 @@ impl PredicatePieces {
     pub(crate) fn project(
         &self,
         ops: &[Op],
+        range: Range<usize>,
         mut skip: &[Range<usize>],
         dst: &mut Recording,
+        retain: bool,
+        mut before: impl FnMut(usize, &mut Recording) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        if self.0.last().map_or(0, |piece| piece.ops.end) != ops.len() {
+        if self.0.last().map_or(0, |piece| piece.ops.end) != ops.len()
+            || range.start > range.end
+            || range.end > ops.len()
+        {
             return Err(Error::Invalid(
                 "conditional source has no complete piece receipts",
             ));
         }
-        for piece in &self.0 {
+        let first = self.0.partition_point(|p| p.ops.end <= range.start);
+        for piece in self.0[first..]
+            .iter()
+            .take_while(|p| p.ops.start < range.end)
+        {
+            if piece.ops.start < range.start || piece.ops.end > range.end {
+                return Err(Error::Invalid(
+                    "predicate projection crosses an original piece",
+                ));
+            }
+            before(piece.ops.start, dst)?;
             if let [next, rest @ ..] = skip {
                 if *next == piece.ops {
                     skip = rest;
@@ -126,13 +143,15 @@ impl PredicatePieces {
                     return Err(Error::Invalid("predicate skip is not an original piece"));
                 }
             }
-            let removed = piece.ops.start - dst.ops.len();
-            piece.append(dst, removed)?;
+            piece.append(dst, dst.ops.len())?;
             dst.ops.extend(ops[piece.ops.clone()].iter().cloned());
+            if retain {
+                dst.cut_predicate_piece();
+            }
         }
         if !skip.is_empty() {
             return Err(Error::Invalid("predicate skip has no original piece"));
         }
-        Ok(())
+        before(range.end, dst)
     }
 }

@@ -6,7 +6,7 @@ use super::{
 use crate::graphics::guest_memory::Operand;
 
 mod ordered;
-pub(super) use ordered::{Body, Decision, Installed};
+pub(super) use ordered::{Batch, BatchCursor, Body, Decision, Installed};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Condition {

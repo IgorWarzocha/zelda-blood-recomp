@@ -47,6 +47,7 @@ pub(super) enum Block {
 #[derive(Default)]
 struct Cursor {
     predicate: super::predicate::Cursor,
+    predicates: super::predicate::BatchCursor,
     point: usize,
     program: usize,
     remaining_syncs: usize,
@@ -125,41 +126,30 @@ impl Cursor {
                         }
                     }
                 }
-                Point::ConditionalBatch { gates, input_plan } => {
-                    use super::predicate::{Body, Decision};
-                    let test = gates[0].1;
-                    if gates.iter().any(|(_, other)| *other != test) {
-                        return Err(fault("conditional body crossed its setter boundary"));
-                    }
-                    let ranges: Vec<_> = gates.iter().map(|(range, _)| range.clone()).collect();
-                    let original = &list.programs[self.program];
-                    let body = Body {
-                        program: original,
-                        ranges: Some(&ranges),
+                Point::ConditionalBatch {
+                    gates,
+                    setters,
+                    input_plan,
+                } => {
+                    let batch = super::predicate::Batch {
+                        program: &list.programs[self.program],
+                        gates,
+                        setters,
                         input_plan: input_plan.as_ref(),
                     };
-                    match self
-                        .predicate
-                        .decide(test, Some(body), queue, gpu, native)?
-                    {
-                        Decision::Gated => {
-                            self.program += 1;
-                            None
-                        }
-                        Decision::Retry => continue,
-                        Decision::Blocked(block) => Some(block),
-                        Decision::Host(true) => None,
-                        Decision::Host(false) => {
-                            if let Some(live) = original
-                                .without_cpu_skips(gpu.device, &ranges)
-                                .map_err(fault)?
-                            {
-                                native.push(live);
-                            }
-                            self.program += 1;
-                            None
-                        }
+                    if let Some(advance) = self.predicates.drive(
+                        &mut self.predicate,
+                        self.point,
+                        batch,
+                        queue,
+                        gpu,
+                        native,
+                    )? {
+                        debug_assert!(native.is_empty());
+                        return Ok(advance);
                     }
+                    self.program += 1;
+                    None
                 }
                 Point::Failure(error) => {
                     flush(queue, gpu, native, "failure")?;
@@ -294,7 +284,7 @@ pub(super) struct Gpu<'a> {
 }
 
 impl Gpu<'_> {
-    fn completed_cut(&self, native: &Ready) -> bool {
+    pub(super) fn completed_cut(&self, native: &Ready) -> bool {
         // Successful submission commits alias/guard/receipt authority before the
         // accumulator becomes empty. Never lend an unsubmitted Ready across
         // SDK admission: its grouping proof excludes new fragment observers.

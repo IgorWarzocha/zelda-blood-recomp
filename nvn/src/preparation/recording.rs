@@ -157,6 +157,12 @@ impl Preparation {
         self.finish_mode(owned, RecordingMode::Ordered)
     }
 
+    /// The grouped source is only a template. A stale suffix must not
+    /// prevent the issuer from reaching earlier original setters and cuts.
+    pub fn finish_predicate_template(&self, owned: Recording) -> Result<Program, Error> {
+        super::sealing::finish_predicate_template(&self.0, owned)
+    }
+
     fn finish_mode(&self, owned: Recording, mode: RecordingMode) -> Result<Program, Error> {
         super::sealing::finish(&self.0, owned, mode)
     }

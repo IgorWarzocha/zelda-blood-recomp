@@ -98,6 +98,7 @@ enum Point {
     },
     ConditionalBatch {
         gates: Arc<[(std::ops::Range<usize>, predicate::Condition)]>,
+        setters: Arc<[(usize, predicate::Condition)]>,
         input_plan: Option<super::guest_memory::IssuePlan>,
     },
     Failure(Arc<BootFault>),

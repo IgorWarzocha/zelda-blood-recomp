@@ -125,6 +125,16 @@ impl Native {
         self.finish_prefix(pending, |recording| device.finish_linkable(recording))
     }
 
+    pub(super) fn flush_predicate_template(
+        &mut self,
+        device: &crate::graphics::native_backend::Preparation,
+        pending: &mut Option<nvn::Recording>,
+    ) -> Result<(), BootFault> {
+        self.finish_prefix(pending, |recording| {
+            device.finish_predicate_template(recording)
+        })
+    }
+
     fn finish_prefix(
         &mut self,
         pending: &mut Option<nvn::Recording>,
