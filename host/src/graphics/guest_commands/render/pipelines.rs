@@ -7,8 +7,8 @@ mod startup;
 pub(in crate::graphics::guest_commands) use live::Demand;
 
 use super::{
-    Assembly, Attachments, BootFault, DeviceModes, GraphicsRead, InputLayout, fault, guest_shaders,
-    raster,
+    Assembly, Attachments, BootFault, DeviceModes, GraphicsRead, VertexLayout, fault,
+    guest_shaders, raster,
 };
 use crate::graphics::native_scene::Effects;
 use nvn::{BindingLayout, Device, Pipeline, PipelineCompiler, abi as vk, graphics::GraphicsRecipe};
@@ -341,7 +341,7 @@ impl Cache {
         modes: DeviceModes,
         topology: vk::PrimitiveTopology,
         restart: bool,
-        inputs: &InputLayout,
+        inputs: &VertexLayout,
         attachments: &Attachments,
         assembly: &Assembly,
         scene_enabled: bool,
@@ -356,8 +356,8 @@ impl Cache {
             artifacts.map(|stage| stage.map(Arc::as_ref)),
             assembly.schema.clone(),
             (!device.caps().dynamic_vertex_input && artifacts[0].is_some())
-                .then(|| inputs.fetch.clone()),
-            inputs.colors.clone(),
+                .then(|| inputs.fetch().clone()),
+            attachments.formats.clone(),
             Fixed {
                 rate,
                 ..Fixed::key(
@@ -408,7 +408,7 @@ impl Cache {
                                 root,
                                 &links,
                                 key,
-                                &inputs.fetch,
+                                inputs.fetch(),
                                 graphics,
                             );
                         }

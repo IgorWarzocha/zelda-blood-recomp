@@ -21,7 +21,7 @@ pub(in crate::graphics::guest_commands) struct DrawTemplate {
 #[derive(Default)]
 pub(super) struct State {
     pub(super) pipeline: pipelines::Retained,
-    inputs: Option<Arc<InputLayout>>,
+    inputs: Option<Arc<VertexLayout>>,
     stages: [StageProcedures; 4],
 }
 
@@ -51,12 +51,19 @@ impl DrawTemplate {
         let Some(targets) = operands.graphics().targets() else {
             return;
         };
-        let Ok(formats) = Attachments::shader_formats(targets) else {
-            return;
+        let cold;
+        let interface = if let Some(attachments) = targets.native.get() {
+            owner.render.fragment_interface(attachments)
+        } else {
+            let Ok(formats) = Attachments::shader_formats(targets) else {
+                return;
+            };
+            let mut interface = GraphicsInterface::default();
+            interface.color_formats(formats);
+            cold = Arc::new(interface);
+            &cold
         };
-        let mut interface = GraphicsInterface::default();
-        interface.color_formats(formats);
-        let Ok(procedure) = self.stage(1, source, &Arc::new(interface), owner.shaders) else {
+        let Ok(procedure) = self.stage(1, source, interface, owner.shaders) else {
             return;
         };
         owner.shaders.preview_fragment(
@@ -157,12 +164,12 @@ impl DrawTemplate {
             {
                 let input = input?;
                 let procedure = runtime.run(|owner| {
-                    self.stage(
-                        input.output,
-                        &input.source,
-                        &geometry.inputs.interface,
-                        owner.shaders,
-                    )
+                    let interface = if input.output == 1 {
+                        owner.render.fragment_interface(&geometry.attachments)
+                    } else {
+                        &geometry.inputs.interface
+                    };
+                    self.stage(input.output, &input.source, interface, owner.shaders)
                 })?;
                 let bindings = operands.bindings(input.slot);
                 let mut stage = runtime.run(|owner| {

@@ -13,7 +13,7 @@ use super::{
     attachments::Attachments,
     draw_args::{Command, Draw},
     fault,
-    graphics::GraphicsRead,
+    graphics::{GraphicsRead, Stream},
     raster,
     requirements::Requirements,
     state_objects::COLOR,
@@ -27,13 +27,17 @@ use crate::graphics::{
 };
 use nvn::{BindingLayout, DrawArgs, Recording, ShaderPacket, abi as vk};
 pub(in crate::graphics::guest_commands) use pipelines::Demand;
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, OnceLock},
+};
 
 #[derive(Default)]
 pub(super) struct Cache {
     rates: rate::Rates,
     pipelines: pipelines::Cache,
-    interfaces: HashMap<InterfaceKey, Arc<InputLayout>>,
+    vertex_layouts: HashMap<VertexKey, Arc<VertexLayout>>,
+    fragment_interfaces: HashMap<Arc<[vk::Format]>, Arc<GraphicsInterface>>,
 }
 
 impl Cache {
@@ -44,23 +48,46 @@ impl Cache {
     pub(super) fn demand(&self) -> Demand {
         self.pipelines.demand()
     }
+
+    fn fragment_interface<'a>(&mut self, targets: &'a Attachments) -> &'a Arc<GraphicsInterface> {
+        // One nomination per original targets owner, not per draw or per
+        // vertex/fragment pairing. Distinct target objects share equivalent IO.
+        targets.fragment_interface(|| {
+            self.fragment_interfaces
+                .entry(targets.formats.clone())
+                .or_insert_with(|| {
+                    let mut interface = GraphicsInterface::default();
+                    interface.color_formats(targets.formats.iter().copied());
+                    Arc::new(interface)
+                })
+                .clone()
+        })
+    }
 }
 
-#[derive(Clone, Eq, PartialEq, Hash)]
-struct InterfaceKey {
+#[derive(Clone, Copy, Eq, PartialEq, Hash)]
+struct VertexKey {
     attributes: [u32; 16],
-    streams: [[u32; 2]; 16],
-    formats: Box<[vk::Format]>,
+    streams: [Stream; 16],
 }
 
-struct InputLayout {
-    attributes: [u32; 16],
-    streams: [[u32; 2]; 16],
+struct VertexLayout {
+    key: VertexKey,
     vertices: Vertices,
     interface: Arc<GraphicsInterface>,
-    fetch: Arc<pipelines::Fetch>,
+    fetch: OnceLock<Arc<pipelines::Fetch>>,
     vertex_input: Option<Arc<nvn::VertexInput>>,
-    colors: Arc<[vk::Format]>,
+}
+
+impl VertexLayout {
+    fn fetch(&self) -> &Arc<pipelines::Fetch> {
+        self.fetch.get_or_init(|| {
+            Arc::new(pipelines::Fetch::new(
+                &self.vertices.bindings,
+                &self.vertices.attributes,
+            ))
+        })
+    }
 }
 
 struct Assembly {

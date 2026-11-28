@@ -17,7 +17,7 @@ pub(super) struct Targets {
     pub native: OnceLock<Arc<super::attachments::Attachments>>,
 }
 
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Default, Eq, Hash, PartialEq)]
 pub(super) struct Stream {
     pub stride: u32,
     pub divisor: u32,

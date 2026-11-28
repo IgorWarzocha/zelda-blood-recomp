@@ -1,6 +1,9 @@
 //! Vertex formats and stream layouts use the NVN vertex ABI, which differs
 //! from texture conversion for RGB and scaled integer formats.
-use super::{BootFault, fault, graphics::GraphicsRead};
+use super::{
+    BootFault, fault,
+    graphics::{GraphicsRead, Stream},
+};
 use crate::graphics::guest_shaders::GraphicsInterface;
 use crate::graphics::native_backend::Preparation as Device;
 use nvn::{PhysicalSlice, abi as vk};
@@ -18,14 +21,24 @@ impl Vertices {
         graphics: &dyn GraphicsRead,
         interface: &mut GraphicsInterface,
     ) -> Result<Self, BootFault> {
+        Self::decode(
+            graphics.attributes().unwrap_or_default(),
+            graphics.streams().unwrap_or_default(),
+            interface,
+        )
+    }
+
+    pub(super) fn decode(
+        attributes: [u32; 16],
+        streams: [Stream; 16],
+        interface: &mut GraphicsInterface,
+    ) -> Result<Self, BootFault> {
         let mut out = Self {
             bindings: Vec::new(),
             attributes: Vec::new(),
             divisors: Vec::new(),
         };
         let mut bound = 0u16;
-        let attributes = graphics.attributes().unwrap_or_default();
-        let streams = graphics.streams().unwrap_or_default();
         for (location, packed) in attributes.into_iter().enumerate() {
             let format = packed & 255;
             if format == 0 {

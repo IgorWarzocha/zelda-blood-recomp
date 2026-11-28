@@ -5,28 +5,34 @@ use super::{
     graphics::{GraphicsRead, Targets},
 };
 use crate::graphics::guest_memory::{PreparedTextureView, TextureBinding, TextureUsage};
+use crate::graphics::guest_shaders::GraphicsInterface;
 use crate::graphics::native_backend::Preparation as Device;
 use nvn::{TextureView, abi as vk};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub(super) struct Attachments {
     pub colors: nvn::ColorTargets,
     pub depth: Option<TextureView>,
     pub stencil: Option<TextureView>,
     extent: Option<[u32; 2]>,
-    pub formats: Box<[vk::Format]>,
+    pub formats: Arc<[vk::Format]>,
+    fragment_interface: OnceLock<Arc<GraphicsInterface>>,
     pub depth_format: vk::Format,
     pub stencil_format: vk::Format,
     pub samples: vk::SampleCountFlags,
 }
 
 impl Attachments {
+    pub(super) fn fragment_interface(
+        &self,
+        classify: impl FnOnce() -> Arc<GraphicsInterface>,
+    ) -> &Arc<GraphicsInterface> {
+        self.fragment_interface.get_or_init(classify)
+    }
+
     /// A shader format classification is not a native attachment or a byte
     /// observation. Leave all actual attachment faults at ordered geometry.
     pub(super) fn shader_formats(targets: &Targets) -> Result<Vec<vk::Format>, BootFault> {
-        if let Some(native) = targets.native.get() {
-            return Ok(native.formats.to_vec());
-        }
         let mut bounds = None;
         targets
             .colors
@@ -96,6 +102,7 @@ impl Attachments {
             stencil,
             extent,
             formats: formats.into(),
+            fragment_interface: OnceLock::new(),
             depth_format,
             stencil_format,
             samples: vk::SampleCountFlags::from_raw(samples),
