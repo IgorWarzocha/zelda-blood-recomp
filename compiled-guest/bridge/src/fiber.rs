@@ -1,5 +1,5 @@
 use crate::{
-    abi::{Call, Lease, Recorder, Reply},
+    abi::{Call, Lease, Reply},
     fp,
     frame::{self, Frame},
     gateway::Action,
@@ -233,7 +233,7 @@ struct Start {
     call: *mut Call,
     fused: u32,
     lease: Option<Lease>,
-    recorder: Option<Recorder>,
+    recorder: *const crate::recorder_service::RecorderService,
 }
 
 const _: () = {

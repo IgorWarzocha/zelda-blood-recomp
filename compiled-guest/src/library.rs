@@ -26,7 +26,7 @@ pub struct NativeGuest {
     pub(crate) handle: *mut c_void,
     enter: abi::Enter,
     enter_leased: Option<abi::EnterLeased>,
-    enter_recorded: Option<abi::EnterRecorded>,
+    enter_resolved: Option<abi::EnterResolved>,
     modules: Vec<Module>,
     hashes: Vec<FileHash>,
     patches: Vec<ImagePatch>,
@@ -70,7 +70,7 @@ impl NativeGuest {
         // This optional entry adds a capability argument without extending
         // Call or changing the protocol of an already accepted guest library.
         let leased = unsafe { libc::dlsym(handle, c"cg_enter_leased".as_ptr()) };
-        let recorded = unsafe { libc::dlsym(handle, c"cg_enter_recorded".as_ptr()) };
+        let resolved = unsafe { libc::dlsym(handle, c"cg_enter_resolved".as_ptr()) };
         let describe = unsafe { std::mem::transmute::<*mut c_void, abi::Describe>(describe) };
         let pointer = unsafe { describe() };
         if pointer.is_null() {
@@ -164,8 +164,8 @@ impl NativeGuest {
             enter: unsafe { std::mem::transmute::<*mut c_void, abi::Enter>(enter) },
             enter_leased: (!leased.is_null())
                 .then(|| unsafe { std::mem::transmute::<*mut c_void, abi::EnterLeased>(leased) }),
-            enter_recorded: (!recorded.is_null()).then(|| unsafe {
-                std::mem::transmute::<*mut c_void, abi::EnterRecorded>(recorded)
+            enter_resolved: (!resolved.is_null()).then(|| unsafe {
+                std::mem::transmute::<*mut c_void, abi::EnterResolved>(resolved)
             }),
             modules,
             hashes,
@@ -257,12 +257,12 @@ impl NativeGuest {
             tick_hz: services.map(|s| s.tick_hz),
             pacga: services.map(|s| s.pacga),
         };
-        if let (Some(enter), Some(recorder)) = (self.enter_recorded, host.recorder_service()) {
+        if let (Some(enter), Some(recorder)) = (self.enter_resolved, host.recorder_service()) {
             unsafe {
                 enter(
                     &mut call,
                     host.lease_service().map(|s| s.invoke),
-                    Some(recorder.invoke),
+                    &raw const recorder,
                 )
             };
         } else {

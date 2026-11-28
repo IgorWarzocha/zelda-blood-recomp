@@ -29,7 +29,6 @@ impl Reply {
 
 pub type Callback = unsafe extern "C" fn(*mut c_void, *mut Cpu, u32, u64, u64, *mut Reply);
 pub type Lease = unsafe extern "C" fn(*mut c_void, u32, u64, u64) -> ServiceLease;
-pub type Recorder = unsafe extern "C" fn(*mut c_void, *mut Cpu, u64) -> RecorderReceipt;
 
 #[repr(C)]
 pub struct Call {
@@ -69,14 +68,6 @@ pub struct ServiceLease {
     pub remaining_ns: u64,
 }
 
-#[derive(Default)]
-#[repr(C)]
-pub struct RecorderReceipt {
-    pub remaining_ns: u64,
-    pub result: u32,
-    pub reserved: u32,
-}
-
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
 pub struct Counters {
@@ -109,8 +100,6 @@ const _: () = {
     assert!(offset_of!(Call, ticks) == 328);
     assert!(size_of::<Call>() == 352);
     assert!(size_of::<ServiceLease>() == 16);
-    assert!(size_of::<RecorderReceipt>() == 16);
-    assert!(offset_of!(RecorderReceipt, result) == 8);
     assert!(size_of::<Counters>() == 80);
     assert!(offset_of!(Dispatch, prepare) == 104);
     assert!(size_of::<Dispatch>() == 120);

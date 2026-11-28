@@ -1,30 +1,34 @@
 //! Original sealed callback slots and the receiving callback's current recorder.
 use super::{Owners, SharedDevice, guest_commands};
-use host_cb::{GuestAddr, HostFnAddr, HostRegistry, RegisteredCall};
+use compiled_guest::HostCallSlot;
+use host_cb::{HostRegistry, RegisteredCall};
 use std::sync::Arc;
 
 pub(crate) use guest_commands::RecorderDecline as Decline;
 
 pub(super) struct Operations {
     registry: Arc<HostRegistry>,
-    slots: Box<[Option<Bound>]>,
-}
-
-pub(crate) struct Bound {
-    original: RegisteredCall,
-    operation: guest_commands::ScalarOperation,
+    slots: Box<[HostCallSlot]>,
+    _recorders: Box<[guest_commands::ScalarOperation]>,
 }
 
 impl Operations {
-    fn new(registry: Arc<HostRegistry>) -> Option<Self> {
-        let calls = registry.retained_calls()?;
-        let mut slots = Vec::new();
-        slots.resize_with(calls.len(), || None);
+    fn new(registry: Arc<HostRegistry>) -> Self {
+        let calls = registry
+            .retained_calls()
+            .expect("host entry follows registry seal");
+        let mut slots: Box<[_]> = calls
+            .iter()
+            .map(|slot| HostCallSlot {
+                ordinary: std::ptr::from_ref(slot).expose_provenance() as u64,
+                recorder: 0,
+            })
+            .collect();
+        let (mut recorders, mut indices) = (Vec::new(), Vec::new());
         let mut candidates = 0;
         let mut policy_declines = 0;
         let mut identity_declines = 0;
-        let mut admitted = 0;
-        for original in calls {
+        for (index, original) in calls.iter().enumerate() {
             // register_procs installs each catalogue's original bare name.
             // The bootstrap's separate prefixed name is not its namespace.
             let name = original.name();
@@ -50,21 +54,23 @@ impl Operations {
                 identity_declines += 1;
                 continue;
             }
-            let index = HostFnAddr::try_from_guest(original.address()).ok()?.index() as usize;
-            slots[index] = Some(Bound {
-                original,
-                operation,
-            });
-            admitted += 1;
+            indices.push(index);
+            recorders.push(operation);
+        }
+        let recorders = recorders.into_boxed_slice();
+        for (index, operation) in indices.into_iter().zip(recorders.iter()) {
+            slots[index].recorder = std::ptr::from_ref(operation).expose_provenance() as u64;
         }
         eprintln!(
-            "native.recorder_operations slots={} candidates={candidates} admitted={admitted} policy_declines={policy_declines} identity_declines={identity_declines}",
+            "native.recorder_operations slots={} candidates={candidates} admitted={} policy_declines={policy_declines} identity_declines={identity_declines}",
             slots.len(),
+            recorders.len(),
         );
-        Some(Self {
+        Self {
             registry,
-            slots: slots.into_boxed_slice(),
-        })
+            slots,
+            _recorders: recorders,
+        }
     }
 }
 
@@ -92,20 +98,15 @@ impl Service {
     }
 
     fn operations(owners: &Owners, registry: &Arc<HostRegistry>) -> Option<Arc<Operations>> {
-        if owners.recorder_operations.get().is_none() {
-            let operations = Arc::new(Operations::new(registry.clone())?);
-            let _ = owners.recorder_operations.set(operations);
-        }
-        let operations = owners.recorder_operations.get()?;
+        let operations = owners
+            .recorder_operations
+            .get_or_init(|| Arc::new(Operations::new(registry.clone())));
         Arc::ptr_eq(&operations.registry, registry).then(|| operations.clone())
     }
 
     /// Ordinary SDK completion establishes the exact original book/address
     /// selection. Retired graphs and replaced strong selections drop here.
-    pub(crate) fn refresh(&mut self, registry: &Arc<HostRegistry>, address: u64) {
-        if self.operations.is_none() {
-            self.operations = Self::operations(&self.owners, registry);
-        }
+    pub(crate) fn refresh(&mut self, address: u64) {
         let selected = guest_commands::cached_recorder(&self.owners.recorders, address);
         if let (Some(current), Some(selected)) = (&self.current, &selected)
             && current.address == address
@@ -121,23 +122,34 @@ impl Service {
         // Finalize empties the buffer graph even while this capability survives.
     }
 
-    pub(crate) fn operation(&self, address: u64) -> Option<&Bound> {
-        let index = HostFnAddr::try_from_guest(GuestAddr::new(address))
-            .ok()?
-            .index() as usize;
-        self.operations.as_ref()?.slots.get(index)?.as_ref()
+    pub(crate) fn slots(&self) -> Option<&[HostCallSlot]> {
+        Some(&self.operations.as_ref()?.slots)
     }
 
-    pub(crate) fn record(&self, bound: &Bound, cpu: &mut cpu::Cpu) -> Result<(), Decline> {
+    /// # Safety
+    /// The bridge supplies a typed row from this receiving service's table.
+    pub(crate) unsafe fn record(
+        &self,
+        slot: HostCallSlot,
+        cpu: &mut cpu::Cpu,
+    ) -> Result<(), Decline> {
         let current = self.current.as_ref().ok_or(Decline::NoCurrent)?;
         if current.address != cpu.x[0] {
             return Err(Decline::DifferentCurrent);
         }
-        bound.operation.apply(&current.owner, &cpu.x)?;
+        let operation = unsafe {
+            *std::ptr::with_exposed_provenance::<guest_commands::ScalarOperation>(
+                slot.recorder as usize,
+            )
+        };
+        operation.apply(&current.owner, &cpu.x)?;
         // Match dispatch's original logical call and PC. No SDK call is replayed
         // if the post-write scheduler proof expires after this commit.
-        bound.original.record_call();
-        cpu.pc = bound.original.address().get();
+        let original = unsafe {
+            &*std::ptr::with_exposed_provenance::<RegisteredCall>(slot.ordinary as usize)
+        };
+        original.record_call();
+        cpu.pc = original.address().get();
         Ok(())
     }
 }

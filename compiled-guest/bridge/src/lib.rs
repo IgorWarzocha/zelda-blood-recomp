@@ -24,4 +24,7 @@ mod observation_abi;
 mod patches;
 #[cfg(feature = "fp-lane-census")]
 mod probe;
+#[allow(dead_code)]
+#[path = "../../src/recorder_service.rs"]
+mod recorder_service;
 mod services;

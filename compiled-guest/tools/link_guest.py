@@ -12,7 +12,7 @@ from native_emission import digest, native_products, write_json
 from native_workers import available_workers
 
 PUBLIC = (
-    'cg_describe', 'cg_enter', 'cg_enter_fused', 'cg_enter_leased', 'cg_enter_recorded',
+    'cg_describe', 'cg_enter', 'cg_enter_fused', 'cg_enter_leased', 'cg_enter_resolved',
     'cg_fiber_new', 'cg_fiber_finalize', 'cg_fiber_unref', 'cg_fiber_claim',
     'cg_fiber_release', 'cg_fiber_status', 'cg_fiber_current', 'cg_patch_table',
     'cg_configure_patches',

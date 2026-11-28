@@ -117,35 +117,25 @@ unsafe extern "C" fn prepare_host_call(dispatch: *mut Dispatch) -> u32 {
     stop
 }
 
-pub unsafe fn host_call(cpu: *mut Cpu, address: u64) -> Step<bool> {
+pub unsafe fn host_call(cpu: *mut Cpu, address: u64, slot: Option<usize>) -> Step<bool> {
     let (due, start) = checkpoint_clock()?;
     let frame = current();
     if !due {
-        let receipt = (*frame).recorder.map_or_else(Default::default, |service| {
-            service((*(*frame).call).context, cpu, address)
+        let resolved = slot.and_then(|index| {
+            let service = (*frame).recorder.as_ref()?;
+            (index < service.slot_count).then(|| (service, *service.slots.add(index)))
         });
-        if receipt.result != 0 {
-            if receipt.result > 2 || receipt.reserved != 0 || receipt.remaining_ns > MAX_GRANT {
-                return Err(fault(format_args!("invalid recorder service result")));
-            }
-            (*frame).counters.host_calls += 1;
-            if receipt.result == 2 || receipt.remaining_ns == 0 {
-                // Only the rendezvous remains. Redispatch would repeat the setter.
-                (*frame).counters.actual += 1;
-                (*frame).checkpoint_after_ns = 0;
-                let remaining = callback(cpu, 11, 0, 0)?;
-                if remaining > MAX_GRANT {
-                    return Err(fault(format_args!("invalid cooperative recorder grant")));
+        let mut ordinary = 0;
+        if let Some((service, slot)) = resolved {
+            ordinary = slot.ordinary;
+            if slot.recorder != 0 {
+                let receipt = (service.invoke)((*(*frame).call).context, cpu, slot);
+                if complete_recorder(cpu, frame, start, receipt)? {
+                    return Ok(true);
                 }
-                (*frame).checkpoint_after_ns = start + remaining;
-            } else {
-                (*frame).checkpoint_after_ns = (*frame)
-                    .checkpoint_after_ns
-                    .min(start + receipt.remaining_ns);
             }
-            return Ok(true);
         }
-        callback(cpu, 1, address, 0)?;
+        callback(cpu, 1, address, ordinary)?;
         return Ok(true);
     }
     (*frame).counters.actual += 1;
@@ -165,4 +155,34 @@ pub unsafe fn host_call(cpu: *mut Cpu, address: u64) -> Step<bool> {
     )?;
     // Re-resolve Cpu.pc when the checkpoint redirected execution.
     Ok(dispatch.dispatched != 0)
+}
+
+unsafe fn complete_recorder(
+    cpu: *mut Cpu,
+    frame: *mut crate::frame::Frame,
+    start: u64,
+    receipt: crate::recorder_service::RecorderReceipt,
+) -> Step<bool> {
+    if receipt.result == 0 {
+        return Ok(false);
+    }
+    if receipt.result > 2 || receipt.reserved != 0 || receipt.remaining_ns > MAX_GRANT {
+        return Err(fault(format_args!("invalid recorder service result")));
+    }
+    (*frame).counters.host_calls += 1;
+    if receipt.result == 2 || receipt.remaining_ns == 0 {
+        // Only the rendezvous remains. Redispatch would repeat the setter.
+        (*frame).counters.actual += 1;
+        (*frame).checkpoint_after_ns = 0;
+        let remaining = callback(cpu, 11, 0, 0)?;
+        if remaining > MAX_GRANT {
+            return Err(fault(format_args!("invalid cooperative recorder grant")));
+        }
+        (*frame).checkpoint_after_ns = start + remaining;
+    } else {
+        (*frame).checkpoint_after_ns = (*frame)
+            .checkpoint_after_ns
+            .min(start + receipt.remaining_ns);
+    }
+    Ok(true)
 }

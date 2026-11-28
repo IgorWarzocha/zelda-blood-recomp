@@ -2,7 +2,7 @@
 use cpu::Cpu;
 use std::ffi::c_void;
 
-/// The SDK operation completed exactly once. A late revocation asks C to run
+/// The SDK operation completed exactly once. A late revocation asks the bridge to run
 /// the ordinary post-call rendezvous without dispatching that operation again.
 #[repr(u32)]
 #[derive(Clone, Copy)]
@@ -12,8 +12,8 @@ pub enum RecorderResult {
     Checkpoint = 2,
 }
 
-/// The remaining live horizon is anchored by C before invoking the provider.
-/// C takes the minimum with its existing deadline, so a success cannot renew it.
+/// The bridge anchors the remaining horizon before invoking the provider and
+/// takes the minimum with its existing deadline, so success cannot renew it.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct RecorderReceipt {
@@ -22,9 +22,23 @@ pub struct RecorderReceipt {
     pub reserved: u32,
 }
 
+/// Opaque receiving-host tokens for one sealed synthetic slot. Ordinary
+/// dispatch borrows the same resolved registration on a typed decline.
+#[repr(C)]
 #[derive(Clone, Copy)]
+pub struct HostCallSlot {
+    pub ordinary: u64,
+    pub recorder: u64,
+}
+
+pub(crate) type Record =
+    unsafe extern "C" fn(*mut c_void, *mut Cpu, HostCallSlot) -> RecorderReceipt;
+
+#[repr(C)]
 pub struct RecorderService {
-    pub(crate) invoke: unsafe extern "C" fn(*mut c_void, *mut Cpu, u64) -> RecorderReceipt,
+    pub(crate) slots: *const HostCallSlot,
+    pub(crate) slot_count: usize,
+    pub(crate) invoke: Record,
 }
 
 impl RecorderService {
@@ -47,9 +61,15 @@ impl RecorderService {
     /// owners and report counters only on the ordinary host-FP callback path.
     /// The context is the live Host that supplied this capability. Do not
     /// retain that pointer; a fiber rebind substitutes the receiving Host.
-    pub unsafe fn new(
-        invoke: unsafe extern "C" fn(*mut c_void, *mut Cpu, u64) -> RecorderReceipt,
-    ) -> Self {
-        Self { invoke }
+    /// The table must remain live and immutable throughout every such loan;
+    /// slot N describes the original registration at HOSTFN_BASE + 16 * N.
+    /// The opaque ordinary token is nonzero; zero recorder means ordinary
+    /// only. The receiving host interprets both tokens from this exact table.
+    pub unsafe fn new(slots: &[HostCallSlot], invoke: Record) -> Self {
+        Self {
+            slots: slots.as_ptr(),
+            slot_count: slots.len(),
+            invoke,
+        }
     }
 }

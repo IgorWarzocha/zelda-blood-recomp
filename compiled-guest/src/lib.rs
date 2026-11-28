@@ -27,7 +27,7 @@ pub use library::{FileHash, Module, NativeGuest};
 pub use original_observer::OriginalCallObserver;
 pub use patches::{PatchSet, PatchTable, SceneParameters};
 pub use pauth::pacga;
-pub use recorder_service::{RecorderReceipt, RecorderResult, RecorderService};
+pub use recorder_service::{HostCallSlot, RecorderReceipt, RecorderResult, RecorderService};
 
 /// A returned guest stop is distinct from an unsupported operation or fault.
 #[derive(Debug)]

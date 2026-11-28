@@ -1,7 +1,7 @@
 use crate::{
     checkpoint,
     frame::{Frame, Override, RET_HOST, current},
-    services::{Step, callback, fault, in_host_window},
+    services::{Step, callback, fault, host_slot},
 };
 use cpu::{Cpu, GuestFn};
 use std::cell::Cell;
@@ -75,23 +75,25 @@ unsafe extern "C" fn cg_overridden(pc: u64) -> i32 {
     i32::from(overridden(pc))
 }
 
-unsafe fn host_address(pc: u64) -> bool {
-    (in_host_window(pc) && pc & 15 == 0) || overridden(pc)
-}
-
 // Let each fixed gateway lower its bound/unbound mode without exchanging a
 // Rust result through a second stack frame.
 #[inline(always)]
 pub unsafe fn resolve(c: *mut Cpu, bound: Option<(u64, GuestFn)>) -> Step<Option<GuestFn>> {
     let initial = (*c).pc;
     let preflight = (*current()).fused && initial != RET_HOST;
-    let still_native = if preflight && host_address(initial) {
-        if checkpoint::host_call(c, initial)? {
-            return Ok(None);
+    let still_native = if preflight {
+        let slot = host_slot(initial);
+        if slot.is_some() || overridden(initial) {
+            if checkpoint::host_call(c, initial, slot)? {
+                return Ok(None);
+            }
+            false
+        } else {
+            !checkpoint::checkpoint(c)?
         }
-        false
     } else {
-        !checkpoint::checkpoint(c)? && preflight
+        checkpoint::checkpoint(c)?;
+        false
     };
     let pc = (*c).pc;
     if pc == RET_HOST {
@@ -101,7 +103,7 @@ pub unsafe fn resolve(c: *mut Cpu, bound: Option<(u64, GuestFn)>) -> Step<Option
     }
     // Only reuse a non-host verdict across a checkpoint that never entered
     // the host. A callback can redirect PC or rebind the live override owner.
-    if !(still_native && pc == initial) && host_address(pc) {
+    if !(still_native && pc == initial) && (host_slot(pc).is_some() || overridden(pc)) {
         callback(c, 1, pc, 0)?;
         return Ok(None);
     }

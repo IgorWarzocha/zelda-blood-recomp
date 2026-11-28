@@ -67,6 +67,20 @@ pub trait Host {
         self.callback(Event::HostCall { address }, cpu)
     }
 
+    /// Consume the already resolved ordinary token from this Host's service.
+    ///
+    /// # Safety
+    /// The token must come from the receiving Host's live sealed table and
+    /// name the registration for address.
+    unsafe fn host_call_resolved(
+        &mut self,
+        _address: u64,
+        _cpu: &mut Cpu,
+        _token: u64,
+    ) -> Result<u64, CallbackError> {
+        Err(CallbackError::Fault("host has no resolved dispatch".into()))
+    }
+
     /// A lifted pair store, not a scheduler boundary. False leaves both
     /// ordinary guest stores to C; true means all sixteen bytes were stored.
     fn try_zero_pair(&mut self, _address: u64) -> Result<bool, CallbackError> {
@@ -152,6 +166,9 @@ pub(crate) unsafe extern "C" fn invoke<H: Host>(
             unsafe { (&mut *context.cast::<H>()).cpu_statistics((a as *const CpuCounters).read()) };
         }
         let event = match tag {
+            1 if b != 0 => {
+                return unsafe { (&mut *context.cast::<H>()).host_call_resolved(a, &mut *cpu, b) };
+            }
             1 => Event::HostCall { address: a },
             2 => Event::Svc {
                 imm: a as u32,

@@ -9,7 +9,6 @@ use std::sync::{
 
 /// A sealed registered slot. Direct targets and observer routing are not
 /// inferred from its name; consumers must qualify the actual function too.
-#[derive(Clone)]
 pub struct RegisteredCall {
     pub(super) address: HostFnAddr,
     pub(super) name: &'static str,
@@ -41,12 +40,18 @@ impl RegisteredCall {
     pub fn record_call(&self) {
         self.calls.fetch_add(1, Ordering::Relaxed);
     }
+
+    /// Enter this already resolved registration and account its ordinary call.
+    pub fn invoke(&self, cpu: &mut cpu::Cpu) {
+        self.record_call();
+        (self.function)(cpu);
+    }
 }
 
 impl HostRegistry {
     /// Lend stable registered identities only after registration has sealed.
     /// Construct specialised dispatch tables once from these original owners.
-    pub fn retained_calls(&self) -> Option<Vec<RegisteredCall>> {
+    pub fn retained_calls(&self) -> Option<&[RegisteredCall]> {
         Some(self.sealed.get()?.retained_calls())
     }
 }

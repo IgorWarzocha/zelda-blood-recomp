@@ -7,22 +7,10 @@ use crate::{
     table::{HostCallTable, HostCallTarget},
 };
 use cpu::{Cpu, GuestFn};
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
-};
-
-struct Slot {
-    name: &'static str,
-    function: GuestFn,
-    original: u64,
-    calls: Arc<AtomicU64>,
-    blocking: bool,
-}
 
 pub(super) struct Sealed {
     table: HostCallTable,
-    slots: Box<[Slot]>,
+    slots: Box<[RegisteredCall]>,
 }
 
 impl Sealed {
@@ -32,7 +20,10 @@ impl Sealed {
             slots: inner
                 .slots
                 .iter()
-                .map(|s| Slot {
+                .enumerate()
+                .map(|(index, s)| RegisteredCall {
+                    address: crate::HostFnAddr::from_index(index as u32)
+                        .expect("registered slot index"),
                     name: s.name,
                     function: s.function,
                     original: s.original,
@@ -43,21 +34,8 @@ impl Sealed {
         }
     }
 
-    pub(super) fn retained_calls(&self) -> Vec<RegisteredCall> {
-        self.slots
-            .iter()
-            .enumerate()
-            .filter_map(|(index, slot)| {
-                Some(RegisteredCall {
-                    address: crate::HostFnAddr::from_index(index as u32).ok()?,
-                    name: slot.name,
-                    function: slot.function,
-                    original: slot.original,
-                    blocking: slot.blocking,
-                    calls: slot.calls.clone(),
-                })
-            })
-            .collect()
+    pub(super) fn retained_calls(&self) -> &[RegisteredCall] {
+        &self.slots
     }
 
     pub(super) fn lookup(&self, address: u64) -> Option<HostCallTarget> {
@@ -68,7 +46,7 @@ impl Sealed {
         }
     }
 
-    fn slot(&self, address: u64) -> Option<&Slot> {
+    fn slot(&self, address: u64) -> Option<&RegisteredCall> {
         self.slots.get(slot_index(address)?)
     }
 
@@ -90,21 +68,20 @@ impl Sealed {
     pub(super) fn dispatch(&self, cpu: &mut Cpu) -> Result<(), Error> {
         // Successful binding installs both records, and seal forbids later
         // mutations. A dense slot proves Entry without hashing the same PC.
-        let function = if let Some(slot) = self.slot(cpu.pc) {
-            slot.calls.fetch_add(1, Ordering::Relaxed);
-            slot.function
-        } else {
-            match self
-                .table
-                .lookup(cpu.pc)
-                .ok_or(Error::UnregisteredEntry { pc: cpu.pc })?
-            {
-                HostCallTarget::Entry => return Err(Error::UnregisteredEntry { pc: cpu.pc }),
-                HostCallTarget::ReturnSentinel => {
-                    return Err(Error::ReturnSentinel { x0: cpu.x[0] });
-                }
-                HostCallTarget::Direct(function) => function,
+        if let Some(slot) = self.slot(cpu.pc) {
+            slot.invoke(cpu);
+            return Ok(());
+        }
+        let function = match self
+            .table
+            .lookup(cpu.pc)
+            .ok_or(Error::UnregisteredEntry { pc: cpu.pc })?
+        {
+            HostCallTarget::Entry => return Err(Error::UnregisteredEntry { pc: cpu.pc }),
+            HostCallTarget::ReturnSentinel => {
+                return Err(Error::ReturnSentinel { x0: cpu.x[0] });
             }
+            HostCallTarget::Direct(function) => function,
         };
         function(cpu);
         Ok(())

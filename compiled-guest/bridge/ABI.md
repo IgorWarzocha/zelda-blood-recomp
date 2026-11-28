@@ -6,7 +6,7 @@ Link `libguest_bridge.a` into the guest DSO after the execution and metadata
 objects. Follow it with the native libraries reported by rustc. Keep internal
 symbols local in the DSO version script and reject unresolved symbols.
 
-- Export bridge `cg_enter{,_fused,_leased,_recorded}`, the seven
+- Export bridge `cg_enter{,_fused,_leased,_resolved}`, the seven
   `cg_fiber_*` functions in the existing version script, `cg_patch_table`
   and `cg_configure_patches`. The admission ABI remains version 4.
 - Metadata supplies `cg_describe() -> *const Descriptor` (exported),
@@ -41,6 +41,14 @@ Host callbacks return stop, fault and reserved fibre targets as replies. Rust
 completes their processing and returns an action before assembly follows
 it. A native entry, not a Rust callback, owns each resumable frame. Never
 invoke a switching or jumping gateway through a Rust guest-operation helper.
+
+`cg_enter_resolved` borrows a sealed synthetic host-call table from the
+receiving host. A live-grant slot selects its ordinary registration and optional
+typed recorder operation together. An ordinary call or typed decline passes the
+original registration in tag 1's second argument; direct targets and gaps carry
+zero. A fibre rebind replaces the table with the receiving host's table. Older
+libraries use `cg_enter_leased` or ordinary entry; they cannot opt into this
+protocol or the pre-resolution recorder probe through the current loader.
 
 ## Optional original-call observations
 

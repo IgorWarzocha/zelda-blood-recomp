@@ -120,14 +120,14 @@ cg_enter_leased:
     jmp .Lenter
 .size cg_enter_leased, .-cg_enter_leased
 
-.globl cg_enter_recorded
-.type cg_enter_recorded,@function
-cg_enter_recorded:
+.globl cg_enter_resolved
+.type cg_enter_resolved,@function
+cg_enter_resolved:
     movq %rdx, %rcx
     movq %rsi, %rdx
     movl $1, %esi
     jmp .Lenter
-.size cg_enter_recorded, .-cg_enter_recorded
+.size cg_enter_resolved, .-cg_enter_resolved
 
 .type .Lenter,@function
 .Lenter:

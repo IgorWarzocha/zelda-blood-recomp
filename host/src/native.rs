@@ -66,7 +66,7 @@ struct Callbacks {
     covered_until: Instant,
     lease_services: lease::Pending,
     recorder: crate::graphics::native_backend::recorder_service::Service,
-    recorder_services: recorder::Pending,
+    recorder_services: Option<recorder::Pending>,
 }
 
 impl Callbacks {
@@ -86,7 +86,7 @@ impl Callbacks {
             covered_until: Instant::now(),
             lease_services: lease::Pending::default(),
             recorder,
-            recorder_services: recorder::Pending::default(),
+            recorder_services: platform::frame_trace::configured().then(recorder::Pending::default),
         }
     }
 
@@ -157,7 +157,7 @@ impl Host for Callbacks {
     }
 
     fn recorder_service(&self) -> Option<compiled_guest::RecorderService> {
-        Some(recorder::service())
+        self.recorder.slots().map(recorder::service)
     }
 
     fn integer_services(&self) -> Option<compiled_guest::IntegerServices> {
@@ -175,10 +175,38 @@ impl Host for Callbacks {
         Some(unsafe { compiled_guest::IntegerServices::new(ticks, hz, pacga) })
     }
 
+    #[inline]
     fn callback(&mut self, event: Event, cpu: &mut cpu::Cpu) -> Result<u64, CallbackError> {
+        self.callback_with_slot(event, cpu, None)
+    }
+
+    #[inline]
+    unsafe fn host_call_resolved(
+        &mut self,
+        address: u64,
+        cpu: &mut cpu::Cpu,
+        token: u64,
+    ) -> Result<u64, CallbackError> {
+        // The resolved ABI lends this registration from the live sealed table.
+        let slot = unsafe {
+            &*std::ptr::with_exposed_provenance::<host_cb::RegisteredCall>(token as usize)
+        };
+        self.callback_with_slot(Event::HostCall { address }, cpu, Some(slot))
+    }
+}
+
+impl Callbacks {
+    fn callback_with_slot(
+        &mut self,
+        event: Event,
+        cpu: &mut cpu::Cpu,
+        slot: Option<&host_cb::RegisteredCall>,
+    ) -> Result<u64, CallbackError> {
         self.lease_services.report();
         let owner = std::ptr::from_ref(self) as usize;
-        self.recorder_services.report(owner);
+        if let Some(stats) = &mut self.recorder_services {
+            stats.report(owner);
+        }
         let _cost = statistics::callback(event, std::ptr::from_ref(cpu) as usize);
         let result = (|| {
             if input::GameWindow::attached().close_requested() {
@@ -200,7 +228,7 @@ impl Host for Callbacks {
                 }
             }
             match event {
-                Event::HostCall { address } => self.host_call(cpu, address),
+                Event::HostCall { address } => self.host_call(cpu, address, slot),
                 Event::Svc { imm, pc } => {
                     if matches!(imm, 0x0b | 0x10) {
                         let start = Instant::now();
@@ -310,12 +338,21 @@ impl Host for Callbacks {
 }
 
 impl Callbacks {
-    fn host_call(&mut self, cpu: &mut cpu::Cpu, address: u64) -> Result<u64, BootFault> {
+    fn host_call(
+        &mut self,
+        cpu: &mut cpu::Cpu,
+        address: u64,
+        slot: Option<&host_cb::RegisteredCall>,
+    ) -> Result<u64, BootFault> {
         cpu.pc = address;
-        let blocking = self
-            .registry
-            .blocking_at(host_cb::GuestAddr::new(address))
-            .unwrap_or(false);
+        let blocking = slot.map_or_else(
+            || {
+                self.registry
+                    .blocking_at(host_cb::GuestAddr::new(address))
+                    .unwrap_or(false)
+            },
+            host_cb::RegisteredCall::is_blocking,
+        );
         // Blocking calls release the core themselves. A live grant already
         // yielded, so a non-blocking call does not settle on both sides.
         if !blocking {
@@ -335,8 +372,13 @@ impl Callbacks {
             false
         };
         let recorder_address = cpu.x[0];
-        let called = self.registry.dispatch(cpu).map_err(BootFault::Host);
-        self.recorder.refresh(&self.registry, recorder_address);
+        let called = if let Some(slot) = slot {
+            slot.invoke(cpu);
+            Ok(())
+        } else {
+            self.registry.dispatch(cpu).map_err(BootFault::Host)
+        };
+        self.recorder.refresh(recorder_address);
         let resumed = if away {
             active::with_kernel(|kernel| {
                 kernel

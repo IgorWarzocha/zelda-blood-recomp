@@ -45,10 +45,10 @@ pub type EnterLeased = unsafe extern "C" fn(
     Option<unsafe extern "C" fn(*mut c_void, u32, u64, u64) -> crate::ServiceLease>,
 );
 
-pub type EnterRecorded = unsafe extern "C" fn(
+pub type EnterResolved = unsafe extern "C" fn(
     *mut Call,
     Option<unsafe extern "C" fn(*mut c_void, u32, u64, u64) -> crate::ServiceLease>,
-    Option<unsafe extern "C" fn(*mut c_void, *mut Cpu, u64) -> crate::RecorderReceipt>,
+    *const crate::RecorderService,
 );
 
 const _: () = {

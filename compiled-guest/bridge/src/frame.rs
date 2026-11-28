@@ -1,7 +1,8 @@
 use crate::{
-    abi::{Call, Counters, Lease, Recorder},
+    abi::{Call, Counters, Lease},
     fiber, fp,
     jump::Jump,
+    recorder_service::RecorderService,
 };
 use cpu::{Cpu, RtGuestJump};
 use std::{cell::Cell, ptr};
@@ -30,7 +31,7 @@ pub struct Frame {
     pub override_cache: [Override; 64],
     pub fused: bool,
     pub lease: Option<Lease>,
-    pub recorder: Option<Recorder>,
+    pub recorder: *const RecorderService,
     pub leaf_clock_failed: bool,
     saved_base: *mut Frame,
     saved_pc: u64,
@@ -64,7 +65,7 @@ unsafe extern "C" fn bridge_enter_begin(
     call: *mut Call,
     fused: u32,
     lease: Option<Lease>,
-    recorder: Option<Recorder>,
+    recorder: *const RecorderService,
 ) -> *mut Cpu {
     let c = (*call).cpu;
     let previous = current();

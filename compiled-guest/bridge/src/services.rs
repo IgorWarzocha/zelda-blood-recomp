@@ -150,7 +150,15 @@ pub unsafe fn returned(c: *mut Cpu) -> Step<u64> {
 }
 
 pub fn in_host_window(pc: u64) -> bool {
-    (0x7020000000..0x7020100000).contains(&pc)
+    pc.wrapping_sub(HOST_BASE) < HOST_SIZE
+}
+
+const HOST_BASE: u64 = 0x7020000000;
+const HOST_SIZE: u64 = 0x100000;
+
+pub fn host_slot(pc: u64) -> Option<usize> {
+    let offset = pc.wrapping_sub(HOST_BASE);
+    (offset < HOST_SIZE && offset & 15 == 0).then_some((offset >> 4) as usize)
 }
 
 pub fn reserved_leaf(pc: u64) -> bool {
