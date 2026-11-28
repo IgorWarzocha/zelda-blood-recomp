@@ -8,15 +8,13 @@ use std::{
 };
 mod binding;
 pub(super) use binding::Binding;
-use binding::Ready;
-mod interface;
+use binding::{Interface, Ready};
 pub(crate) mod lifetime;
 mod local;
 pub(crate) mod provenance;
 mod retention;
 pub(crate) use retention::Cache;
 mod stats;
-use interface::Interface;
 pub(crate) use local::Local;
 
 #[derive(Clone, Default)]
