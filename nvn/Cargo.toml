@@ -9,5 +9,6 @@ description = "Zelda native GPU command-list compiler."
 
 [dependencies]
 ash = "0.38"
+slab = "0.4"
 native_vk = { package = "vk", path = "../vk" }
 platform = { path = "../platform" }

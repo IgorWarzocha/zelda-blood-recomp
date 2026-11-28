@@ -9,12 +9,12 @@ pub(crate) struct Links(Arc<Mutex<Live>>);
 #[derive(Default)]
 struct Live {
     retired: bool,
-    plans: HashMap<usize, Weak<dyn Fn() + Send + Sync>>,
+    plans: slab::Slab<Weak<dyn Fn() + Send + Sync>>,
 }
 
 pub(crate) struct Lease {
     owner: Weak<Mutex<Live>>,
-    plan: usize,
+    slot: usize,
 }
 
 impl Drop for Lease {
@@ -23,7 +23,11 @@ impl Drop for Lease {
             return;
         };
         let mut live = owner.lock().unwrap();
-        live.plans.remove(&self.plan);
+        // Only this lease can return its slot. Retirement takes the
+        // entire slab and permanently closes admission on this owner.
+        if !live.retired {
+            live.plans.remove(self.slot);
+        }
     }
 }
 
@@ -33,11 +37,10 @@ impl Links {
         if live.retired {
             return None;
         }
-        let id = Arc::as_ptr(revoke) as *const () as usize;
-        live.plans.insert(id, Arc::downgrade(revoke));
+        let slot = live.plans.insert(Arc::downgrade(revoke));
         Some(Lease {
             owner: Arc::downgrade(&self.0),
-            plan: id,
+            slot,
         })
     }
 
@@ -48,7 +51,7 @@ impl Links {
             std::mem::take(&mut live.plans)
         };
         // Cold admission takes plan -> resource. Never invert those locks.
-        for revoke in plans.into_values().filter_map(|p| p.upgrade()) {
+        for revoke in plans.into_iter().filter_map(|(_, p)| p.upgrade()) {
             revoke();
         }
     }
