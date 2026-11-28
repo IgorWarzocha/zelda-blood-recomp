@@ -40,13 +40,6 @@ impl crate::Kernel {
         ids.sort_unstable_by_key(|id| id.raw());
         for id in ids {
             if self.sync_targets(id, object)? {
-                if platform::frame_trace::selected_guest_active(id.raw()) {
-                    platform::frame_trace::guest_event(
-                        "guest_sync_waker",
-                        id.raw(),
-                        format_args!("seq={} object={object:?}", self.thread(id)?.wait.seq),
-                    );
-                }
                 self.wake(id, u32::MAX)?;
             }
         }

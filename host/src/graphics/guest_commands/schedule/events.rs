@@ -6,26 +6,6 @@ use super::*;
 use crate::graphics::guest_memory::{EventValue, EventWord};
 use std::time::{Duration, Instant};
 
-pub(super) struct Origin {
-    pub reservation: usize,
-    pub fragment: usize,
-    pub point: usize,
-}
-
-pub(super) struct Edge {
-    physical: u64,
-}
-
-impl Edge {
-    pub fn signal_address(&self) -> Option<u64> {
-        Some(self.physical)
-    }
-
-    pub fn accepted(&mut self, _receipt: &nvn::Submission) {}
-
-    pub fn report(&self, _edge: &str, _queue: u32, _batch: Option<u64>, _status: &str) {}
-}
-
 /// Diagnostic state belongs to one original queue and never authorizes work.
 /// Only existing false/unknown condition rechecks consult it; no timer or new
 /// wakeup is installed. Successful progress clears the current condition.
@@ -95,7 +75,6 @@ pub(super) fn advance(
     queue: &mut Queue,
     gpu: &mut Gpu<'_>,
     native: &mut Ready,
-    origin: Origin,
 ) -> Result<Option<Block>, BootFault> {
     match action {
         Action::Signal {
@@ -163,8 +142,7 @@ pub(super) fn advance(
                 // the SDK owner. With no intervening native work, one leading
                 // dependency covers them without an empty physical submission.
                 device_wait(
-                    queue, native, origin, word, *value, *wrap, current, &producer, true, false,
-                    true,
+                    queue, word, *value, *wrap, current, &producer, true, false, true,
                 );
                 queue.event_wait.clear();
                 return Ok(None);
@@ -183,8 +161,7 @@ pub(super) fn advance(
                 // The pending alias overlay proved this word unchanged. Only
                 // commands after this original position acquire the receipt.
                 device_wait(
-                    queue, native, origin, word, *value, *wrap, current, &producer, true, true,
-                    false,
+                    queue, word, *value, *wrap, current, &producer, true, true, false,
                 );
                 queue.event_wait.clear();
                 native.preparation.wait_before_suffix(producer);
@@ -198,8 +175,7 @@ pub(super) fn advance(
                 EventValue::Device(current, producer) => {
                     let ready = matches_wait(current, *value, *wrap);
                     device_wait(
-                        queue, native, origin, word, *value, *wrap, current, &producer, ready,
-                        false, false,
+                        queue, word, *value, *wrap, current, &producer, ready, false, false,
                     );
                     if ready {
                         queue.event_wait.clear();
@@ -288,8 +264,6 @@ pub(super) fn advance(
 
 fn device_wait(
     queue: &Queue,
-    _native: &mut Ready,
-    _origin: Origin,
     word: &EventWord,
     value: u32,
     wrap: bool,

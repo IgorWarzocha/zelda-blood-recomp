@@ -109,7 +109,6 @@ pub(super) struct Entries {
 pub(super) struct Owner {
     pub(super) surface: nvn::WeakSurface,
     life: Weak<dyn Send + Sync>,
-    allocation_bytes: u64,
     desc: TexDesc,
     pub(super) layout: Layout,
     pub(super) storage: u64,
@@ -210,7 +209,6 @@ impl Registry {
             Owner {
                 surface: surface.downgrade(),
                 life,
-                allocation_bytes: surface.allocation_bytes(),
                 desc,
                 layout,
                 storage,

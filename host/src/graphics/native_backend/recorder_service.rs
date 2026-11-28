@@ -144,7 +144,6 @@ impl Service {
         let original = unsafe {
             &*std::ptr::with_exposed_provenance::<RegisteredCall>(slot.ordinary as usize)
         };
-        original.record_call();
         cpu.pc = original.address().get();
         Ok(())
     }

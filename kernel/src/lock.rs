@@ -139,18 +139,6 @@ impl crate::Kernel {
         let seq = self.bump_seq();
         // The condvar membership ends here. The thread stays blocked, now on the mutex.
         self.clear_wait_membership(id)?;
-        if platform::frame_trace::selected_guest_active(id.raw()) {
-            let thread = self.thread(id)?;
-            platform::frame_trace::guest_event(
-                "guest_wait_retarget",
-                id.raw(),
-                format_args!(
-                    "actor={:?} old_seq={} seq={seq} address={addr} object={owner}",
-                    self.acting.map(ThreadId::raw),
-                    thread.wait.seq,
-                ),
-            );
-        }
         {
             let thread = self.thread_mut(id)?;
             thread.sched = SchedState::Lock;

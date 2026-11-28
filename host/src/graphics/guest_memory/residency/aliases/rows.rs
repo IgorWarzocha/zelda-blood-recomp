@@ -5,7 +5,6 @@ use std::mem::{size_of, size_of_val};
 pub(super) struct Effect {
     all: Box<[Access]>,
     writers: Box<[usize]>,
-    range_visits: usize,
     pub(super) ready: Arc<AtomicU64>,
 }
 
@@ -18,11 +17,6 @@ impl Effect {
                 .enumerate()
                 .filter_map(|(i, a)| a.write.then_some(i))
                 .collect(),
-            range_visits: all
-                .iter()
-                .filter(|a| a.read)
-                .map(|a| a.image.geometry.ranges.len())
-                .sum(),
             all: all.into_boxed_slice(),
             ready: Arc::default(),
         }
@@ -73,25 +67,18 @@ pub(super) fn selected<'a>(
             let first = effects.partition_point(|effect| effect.surface() < id);
             let tail = &effects[first..];
             let count = tail.partition_point(|effect| effect.surface() == id);
-            tail[..count].iter().map(|effect| Group {
-                effect,
-                selected: true,
-            })
+            tail[..count].iter().map(|effect| Group { effect })
         }))
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Group<'a> {
     pub(super) effect: &'a Effect,
-    pub(super) selected: bool,
 }
 
 impl<'a> Group<'a> {
     pub fn new(effect: &'a Effect) -> Self {
-        Self {
-            effect,
-            selected: false,
-        }
+        Self { effect }
     }
 
     pub fn all(self) -> std::slice::Iter<'a, Access> {
@@ -111,9 +98,5 @@ impl<'a> Group<'a> {
 
     pub fn len(self) -> usize {
         self.effect.all.len()
-    }
-
-    pub fn range_visits(self) -> usize {
-        self.effect.range_visits
     }
 }

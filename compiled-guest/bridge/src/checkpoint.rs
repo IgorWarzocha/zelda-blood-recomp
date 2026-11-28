@@ -33,10 +33,6 @@ unsafe extern "C" fn cg_native_leaf_admit(pc: u64) -> i32 {
     {
         return 0;
     }
-    #[cfg(feature = "original-call-observer")]
-    if crate::observation::contains(pc) {
-        return 0;
-    }
     if reserved_leaf(pc) || overridden_in(frame, pc) {
         return 0;
     }

@@ -115,10 +115,6 @@ impl History {
         self.bytes
     }
 
-    pub(super) fn retained_len(&self) -> u64 {
-        self.generation.retained_len() as u64
-    }
-
     pub(super) fn fill<'out>(
         &self,
         out: &'out mut [MaybeUninit<u8>],

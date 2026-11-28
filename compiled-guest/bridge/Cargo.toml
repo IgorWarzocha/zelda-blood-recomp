@@ -9,9 +9,6 @@ description = "Rust native guest execution and migratable continuations"
 [lib]
 crate-type = ["staticlib"]
 
-[features]
-original-call-observer = []
-
 [dependencies]
 cpu = { path = "../../cpu" }
 libc = "0.2.191"

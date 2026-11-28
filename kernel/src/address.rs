@@ -138,16 +138,16 @@ impl crate::Kernel {
                     .ids(addr)
                     .next()
                     .expect("one address waiter");
-                self.signal_address_waiter(id, regs, next)?;
+                self.wake(id, 0)?;
             } else if count == 1 {
                 if let Some(id) = self.best_of(self.address_waiters.ids(addr))? {
-                    self.signal_address_waiter(id, regs, next)?;
+                    self.wake(id, 0)?;
                 }
             } else {
                 let candidates = self.ordered_waiters(self.address_waiters.ids(addr), waiting)?;
                 let limit = if count <= 0 { waiting } else { count as usize };
                 for (_, _, id) in candidates.into_iter().take(limit) {
-                    self.signal_address_waiter(id, regs, next)?;
+                    self.wake(id, 0)?;
                 }
             }
         }
@@ -166,37 +166,6 @@ impl crate::Kernel {
             0
         };
         Ok(Exec::Done(SvcHandled::Kernel))
-    }
-
-    fn signal_address_waiter(
-        &mut self,
-        id: ThreadId,
-        regs: &Registers,
-        stored: Option<i32>,
-    ) -> Result<(), KernelError> {
-        let actor = self
-            .acting
-            .filter(|actor| platform::frame_trace::selected_guest_active(actor.raw()));
-        let Some(actor) = actor else {
-            return self.wake(id, 0);
-        };
-        let seq = self.thread(id)?.wait.seq;
-        self.wake(id, 0)?;
-        platform::frame_trace::guest_event(
-            "address_signal_wake",
-            actor.raw(),
-            format_args!(
-                "waiter={} address={} seq={seq} kind={} value={} count={} stored={stored:?} pc={} lr={}",
-                id.raw(),
-                regs.x[0],
-                regs.x[1] as i32,
-                regs.x[2] as i32,
-                regs.x[3] as i32,
-                regs.pc,
-                regs.x[30],
-            ),
-        );
-        Ok(())
     }
 }
 

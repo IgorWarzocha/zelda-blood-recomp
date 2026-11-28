@@ -117,34 +117,4 @@ impl PageStates {
             }
         }
     }
-
-    pub(super) fn run(&self, page: usize) -> (u8, usize) {
-        assert!(page < self.pages);
-        match &self.runs {
-            Runs::Uniform(state) => (*state, self.pages),
-            Runs::Chunks(chunks) => {
-                let c0 = page >> CHUNK_SHIFT;
-                let off = page & (CHUNK_PAGES - 1);
-                let state = match &chunks[c0] {
-                    Chunk::Uniform(s) => *s,
-                    Chunk::Pages(pages) => pages[off],
-                };
-                for (c, chunk) in chunks.iter().enumerate().skip(c0) {
-                    let base = c << CHUNK_SHIFT;
-                    let len = (self.pages - base).min(CHUNK_PAGES);
-                    let start = if c == c0 { off } else { 0 };
-                    match chunk {
-                        Chunk::Uniform(s) if *s == state => continue,
-                        Chunk::Uniform(_) => return (state, base),
-                        Chunk::Pages(pages) => {
-                            if let Some(pos) = pages[start..len].iter().position(|&s| s != state) {
-                                return (state, base + start + pos);
-                            }
-                        }
-                    }
-                }
-                (state, self.pages)
-            }
-        }
-    }
 }

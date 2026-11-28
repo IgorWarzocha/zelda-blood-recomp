@@ -24,7 +24,6 @@ mod synchronous;
 pub(crate) use bytes::{
     load_u8, load_u16, load_u32, load_u64, store_u8, store_u16, store_u32, store_u64,
 };
-pub use cpu_io::{CpuReadIdentity, CpuReadLoan};
 pub(crate) use cpu_watch::ReadGeneration;
 pub use cpu_watch::{
     CpuAsyncWatchSpan, CpuSourceBytes, CpuSourceChanges, CpuSourceLease, CpuSourceStamp,

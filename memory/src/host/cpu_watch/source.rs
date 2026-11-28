@@ -50,11 +50,6 @@ impl CpuSourceStamp {
         (crate::GuestAddr::new(self.addr), self.len)
     }
 
-    /// Capture-time lineage only; these epochs say nothing about later stores.
-    pub fn diagnostic_epochs(&self) -> (u64, u64) {
-        (self.native.clock, self.canonical)
-    }
-
     fn status(
         &self,
         mapping: &Mapping,

@@ -24,7 +24,6 @@ pub use host::{
     CpuGuardWake, CpuSourceBytes, CpuSourceChanges, CpuSourceLease, CpuSourceStamp,
     CpuSourceStatus, CpuWatchCounts, CpuWriteCheckpoint, CpuWriteObservation, CpuWriteStamp,
 };
-pub use host::{CpuReadIdentity, CpuReadLoan};
 pub use space::{AddressSpace, CpuMemoryCopy, CpuReadGeneration, PinnedHostRange};
 
 /// Combined ceiling for optional synchronous native watch registration.

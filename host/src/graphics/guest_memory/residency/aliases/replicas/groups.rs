@@ -13,10 +13,6 @@ impl Replicas {
         self.identity != 0 && group.effect.ready.load(Ordering::Relaxed) == self.identity
     }
 
-    pub(in crate::graphics::guest_memory::residency::aliases) fn group_link_bytes(&self) -> usize {
-        self.membership_slots * std::mem::size_of::<Weak<AtomicU64>>()
-    }
-
     pub(in crate::graphics::guest_memory::residency::aliases) fn admit_group(
         &mut self,
         group: rows::Group<'_>,

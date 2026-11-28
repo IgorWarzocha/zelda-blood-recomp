@@ -136,13 +136,6 @@ impl crate::Kernel {
             thread.after = After::Finish(Finish::empty());
             self.timers.arm(id, crate::timers::Kind::Sleep, Some(until));
             self.refresh_progress(id);
-            if platform::frame_trace::selected_guest_active(id.raw()) {
-                platform::frame_trace::guest_event(
-                    "guest_sleep_admit",
-                    id.raw(),
-                    format_args!("deadline={until} kernel_ns={}", self.now_ns),
-                );
-            }
             return Ok(Exec::Parked);
         }
         if self.should_yield(id)? {
@@ -187,13 +180,6 @@ impl crate::Kernel {
                 }
             });
             if due {
-                if platform::frame_trace::selected_guest_active(id.raw()) {
-                    platform::frame_trace::guest_event(
-                        "guest_sleep_wake",
-                        id.raw(),
-                        format_args!("deadline={deadline} kernel_ns={}", self.now_ns),
-                    );
-                }
                 self.native_wake(id);
             }
             self.refresh_progress(id);

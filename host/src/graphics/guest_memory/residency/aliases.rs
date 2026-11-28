@@ -141,10 +141,6 @@ mod writes {
                 .or_insert_with(|| geometry.clone());
         }
 
-        pub(super) fn len(&self) -> usize {
-            self.0.len()
-        }
-
         pub(super) fn invalidate(&self, releases: &mut Intervals<HostVisible>) {
             for geometry in self.0.values() {
                 if !releases.any() {
@@ -171,10 +167,6 @@ mod writes {
             } else {
                 self.0.push(range);
             }
-        }
-
-        pub(super) fn len(&self) -> usize {
-            self.0.len()
         }
 
         pub(super) fn seal(&mut self) {

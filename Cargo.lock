@@ -690,7 +690,6 @@ dependencies = [
  "platform",
  "player",
  "quick_cache",
- "rangemap",
  "rt-module",
  "shader",
  "smallvec",
@@ -1046,12 +1045,6 @@ name = "radium"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc33ff2d4973d518d823d61aa239014831e521c75da58e3df4840d3f47749d09"
-
-[[package]]
-name = "rangemap"
-version = "1.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f2d43a8c8c74056248124068fde0df374d1ddf9039e747d190f01c36faeaab08"
 
 [[package]]
 name = "regalloc2"

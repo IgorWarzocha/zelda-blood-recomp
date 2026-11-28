@@ -330,7 +330,6 @@ pub(crate) fn before() -> Result<Option<vk::PresentOverlay>, String> {
 }
 
 pub(crate) fn after_native(timings: vk::PresentTimings) -> Result<(), String> {
-    FIRST_DISPLAY.get_or_init(Instant::now);
     player::presented(player::PresentSample {
         now_ns: now_ns(),
         acquire_ns: timings.acquire_ns,
@@ -338,12 +337,6 @@ pub(crate) fn after_native(timings: vk::PresentTimings) -> Result<(), String> {
         vram_usage_budget: timings.vram_usage_budget,
     })
     .map_err(|error| error.to_string())
-}
-
-static FIRST_DISPLAY: OnceLock<Instant> = OnceLock::new();
-
-pub(crate) fn first_displayed_present_time() -> Option<Instant> {
-    FIRST_DISPLAY.get().copied()
 }
 
 fn now_ns() -> u64 {

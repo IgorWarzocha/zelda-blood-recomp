@@ -128,33 +128,6 @@ pub(in crate::graphics) struct ReadOwners {
 }
 
 impl Resources {
-    /// Nominate a canonical guest CPU address for a private hardware
-    /// watchpoint. The same live physical interval must back both addresses.
-    /// No byte read, publication, or new authority is performed.
-    pub(in crate::graphics) fn projection_watch_address(
-        &self,
-        input: &nvn::PhysicalSlice,
-    ) -> Option<u64> {
-        let guest = input.diagnostic_guest_address()?;
-        let logical = self.pools.find(guest, input.size())?;
-        let storage = self
-            .pools
-            .contiguous_storage(logical, guest, input.size())?;
-        if !logical.is_live()
-            || !storage.pool.is_live()
-            || !input.mappings_current()
-            || storage
-                .pool
-                .physical(storage.offset, storage.bytes)
-                .ok()?
-                .address()
-                != input.address()
-        {
-            return None;
-        }
-        storage.pool.cpu()?.checked_add(storage.offset)
-    }
-
     pub(in crate::graphics) fn read_owners(&self) -> Result<ReadOwners, BootFault> {
         let descriptors = self.descriptors.reader();
         let scope = descriptors.scope(&self.pools.descriptor_map.stamp())?;

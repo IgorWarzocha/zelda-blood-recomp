@@ -98,13 +98,13 @@ pub trait Host {
     fn recorder_service(&self) -> Option<crate::RecorderService> {
         None
     }
-    fn cpu_statistics(&mut self, _counters: CpuCounters) {}
 }
 
-/// Delta since the previous negotiated checkpoint on this C execution frame.
+/// ABI4 checkpoint counter payload retained for compatibility with linked guest bridges.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
-pub struct CpuCounters {
+#[allow(dead_code)]
+struct CpuCounters {
     pub requested: u64,
     pub actual: u64,
     pub lookup_hits: u64,
@@ -162,8 +162,6 @@ pub(crate) unsafe extern "C" fn invoke<H: Host>(
             if b != size_of::<CpuCounters>() as u64 || a % align_of::<CpuCounters>() as u64 != 0 {
                 return Err(CallbackError::Fault("invalid CPU statistics ABI".into()));
             }
-            // The trusted native library retains this stack snapshot until we return.
-            unsafe { (&mut *context.cast::<H>()).cpu_statistics((a as *const CpuCounters).read()) };
         }
         let event = match tag {
             1 if b != 0 => {
@@ -239,7 +237,6 @@ unsafe fn invoke_fused_dispatch<H: Host>(
     }
     // The guest bridge keeps this ABI record on its stack until we return.
     let dispatch = unsafe { &mut *(address as *mut Dispatch) };
-    host.cpu_statistics(dispatch.counters);
     let remaining = match host.callback(Event::Checkpoint, cpu) {
         Err(CallbackError::Switch(target)) => {
             // Checkpoints cannot switch. Drop the reservation before unwinding,

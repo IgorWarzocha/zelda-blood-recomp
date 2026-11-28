@@ -121,13 +121,6 @@ enum Kind {
 }
 
 impl Kind {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Compute => "compute",
-            Self::Graphics => "graphics",
-        }
-    }
-
     fn trace(self) -> &'static str {
         match self {
             Self::Compute => "nvn_compute_pso",

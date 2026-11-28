@@ -32,37 +32,11 @@ pub(super) fn original_callback(name: &str) -> Option<cpu::GuestFn> {
         .find_map(|(n, f)| (*n == name).then_some(*f))
 }
 
-// Annotate only the CPU event release callback, before operand/owner admission.
-macro_rules! trace_entry {
-    (nvnEventSignal, $cpu:ident) => {{
-        let guest = crate::active::with_rest(|rest| rest.thread.raw());
-        if platform::frame_trace::selected_guest_active(guest) {
-            platform::frame_trace::guest_event(
-                "nvn_event_signal_entry",
-                guest,
-                format_args!(
-                    "object={} mode={} value={} pc={} lr={} cpu_ns={:?}",
-                    $cpu.x[0],
-                    $cpu.x[1],
-                    $cpu.x[2] as u32,
-                    $cpu.pc,
-                    $cpu.x[30],
-                    platform::frame_trace::thread_cpu_ns(),
-                ),
-            );
-        }
-    }};
-    ($other:ident, $cpu:ident) => {};
-}
-
 macro_rules! procedures {
     ($($name:ident),* $(,)?) => {
             $(extern "C" fn $name(cpu: *mut cpu::Cpu) {
                 const META: native_backend::ProcMeta = native_backend::proc_meta(stringify!($name));
-                run(cpu, |cpu| {
-                    trace_entry!($name, cpu);
-                    native_backend::invoke(&META, cpu)
-                });
+                run(cpu, |cpu| native_backend::invoke(&META, cpu));
             })*
             // Registration and recorder admission must read the same callback identities.
             static PROCEDURES: &[(&str, cpu::GuestFn)] = &[$((stringify!($name), $name)),*];

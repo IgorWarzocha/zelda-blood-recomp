@@ -148,8 +148,6 @@ impl Host for Callbacks {
             .map_err(|error| CallbackError::Fault(error.to_string()))
     }
 
-    fn cpu_statistics(&mut self, _counters: compiled_guest::CpuCounters) {}
-
     fn lease_service(&self) -> Option<compiled_guest::LeaseService> {
         Some(lease::service())
     }

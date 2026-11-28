@@ -16,7 +16,6 @@ pub(in crate::graphics::guest_commands) struct Ready {
     completed_spans: usize,
     gpu_gates: usize,
     producer: Option<nvn::Submission>,
-    event_edges: Vec<super::events::Edge>,
     pub preparation: IssuePreparation,
 }
 
@@ -42,10 +41,6 @@ impl Ready {
 
     pub fn push(&mut self, program: nvn::Program) {
         self.programs.push(program);
-    }
-
-    pub(super) fn mark_event(&mut self, edge: super::events::Edge) {
-        self.event_edges.push(edge);
     }
 
     pub fn wait_after(&mut self, receipt: nvn::Submission) {
@@ -263,7 +258,6 @@ pub(in crate::graphics::guest_commands) fn flush(
         )?
     };
     gpu.accepted_submission = true;
-    trace_event_receipts(queue, &mut batch.event_edges, &receipt, "submitted");
     platform::frame_trace::event(
         "nvn_issue_cut",
         format_args!(
@@ -305,7 +299,6 @@ fn defer_wait(
         .device
         .defer_graphics_wait(&producer, queue.tail.as_ref())
         .map_err(fault)?;
-    trace_event_receipts(queue, &mut batch.event_edges, &receipt, "deferred");
     platform::frame_trace::event(
         "nvn_issue_idle_wait",
         format_args!(
@@ -318,36 +311,6 @@ fn defer_wait(
     );
     queue.tail = Some(receipt);
     finish(queue, gpu, batch)
-}
-
-fn trace_event_receipts(
-    queue: &Queue,
-    edges: &mut Vec<super::events::Edge>,
-    receipt: &nvn::Submission,
-    status: &str,
-) {
-    // Only the last signal of a word can inherit the latest-word table entry.
-    // Keep superseded occurrences in order without lending a later receipt.
-    let mut last = std::collections::BTreeMap::new();
-    for (index, edge) in edges.iter().enumerate() {
-        if let Some(address) = edge.signal_address() {
-            last.insert(address, index);
-        }
-    }
-    for (index, mut edge) in edges.drain(..).enumerate() {
-        let superseded = edge
-            .signal_address()
-            .is_some_and(|address| last[&address] != index);
-        if !superseded {
-            edge.accepted(receipt);
-        }
-        edge.report(
-            "event-receipt",
-            queue.identity,
-            Some(receipt.value()),
-            if superseded { "superseded" } else { status },
-        );
-    }
 }
 
 fn finish(queue: &Queue, gpu: &Gpu<'_>, batch: &mut Ready) -> Result<(), BootFault> {

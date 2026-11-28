@@ -81,9 +81,6 @@ mod retired {
 }
 use retention::{Charge, Retention};
 
-// Legacy row units remain diagnostic only; retention uses allocation bytes.
-const MIN_ROWS: usize = 32;
-
 #[derive(Eq, Hash, PartialEq)]
 pub(super) struct Key {
     pub source: [u8; 32],

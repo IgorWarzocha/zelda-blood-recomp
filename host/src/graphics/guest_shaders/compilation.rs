@@ -65,10 +65,6 @@ pub(super) struct Pending {
 }
 
 impl Pending {
-    pub fn flight_key(&self) -> usize {
-        Arc::as_ptr(&self.flight) as usize
-    }
-
     pub fn executable_key(&self) -> [u8; 32] {
         self.request.identity()
     }

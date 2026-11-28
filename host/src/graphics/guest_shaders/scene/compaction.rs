@@ -63,10 +63,6 @@ impl SceneCompaction {
         })
     }
 
-    pub(crate) fn operands(&self) -> [&PhysicalSlice; 2] {
-        self.classify.slots.each_ref().map(|use_| &use_.range)
-    }
-
     pub(super) fn bind(
         &self,
         stage: Stage,

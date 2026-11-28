@@ -224,7 +224,6 @@ impl Cursor {
     fn drive(
         &mut self,
         span: IssueSpan<'_>,
-        reservation: usize,
         queue: &mut Queue,
         gpu: &mut Gpu<'_>,
         native: &mut Ready,
@@ -390,7 +389,6 @@ impl Cursor {
                     flush(queue, gpu, native, "failure")?;
                     return Err((**error).clone());
                 }
-                Point::SceneWindowDisabled => None,
                 Point::Fence(_) => {
                     assert!(self.remaining_syncs != 0, "unlinked NVN fence");
                     let Some(SyncAction::Fence(receipt)) = syncs.pop_front() else {
@@ -428,14 +426,7 @@ impl Cursor {
                     }
                     None
                 }
-                Point::Event(action) => {
-                    let origin = events::Origin {
-                        reservation,
-                        fragment: ordinal,
-                        point: self.point,
-                    };
-                    events::advance(action, queue, gpu, native, origin)?
-                }
+                Point::Event(action) => events::advance(action, queue, gpu, native)?,
                 Point::Scene(marker) => {
                     flush(queue, gpu, native, "scene-marker")?;
                     let Some(scene) = gpu.scene.as_mut() else {

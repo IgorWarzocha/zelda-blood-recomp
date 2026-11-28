@@ -74,12 +74,11 @@ impl ReservedWork {
                 }
             }
             let span = self.run.front();
-            let reservation = self.reservation.end.trace_key();
             let active = self.active.get_or_insert_with(|| Cursor {
                 remaining_syncs: span.sync_count,
                 ..Cursor::default()
             });
-            let advance = active.drive(span, reservation, queue, gpu, ready)?;
+            let advance = active.drive(span, queue, gpu, ready)?;
             if !matches!(advance, Advance::Complete) {
                 return Ok(advance);
             }

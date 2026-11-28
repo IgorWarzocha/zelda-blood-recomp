@@ -1,6 +1,6 @@
 //! Byte accounting follows private product allocations; shared catalogues own themselves.
 //! Accounting receipts cannot preserve the retired product.
-use super::{Key, MIN_ROWS};
+use super::Key;
 use crate::graphics::guest_shaders::resident::Material;
 use std::{
     collections::HashMap,
@@ -41,7 +41,6 @@ impl Hasher for FastUsizeHash {
 type StorageMap<K, V> = HashMap<K, V, BuildHasherDefault<FastUsizeHash>>;
 
 pub(super) struct Charge {
-    private_rows: usize,
     private_bytes: usize,
     cached_bytes: usize,
     storage: Vec<nvn::AllocationWitness>,
@@ -58,7 +57,6 @@ impl Charge {
         cached_bytes: usize,
     ) -> Self {
         let revision = material.metadata_revision();
-        let private_rows = key.words.len().max(MIN_ROWS);
         let storage = material.storage();
         let private_bytes = material.private_bytes()
             + key.retained_bytes()
@@ -69,7 +67,6 @@ impl Charge {
             + cached_bytes
             + storage.capacity() * size_of::<nvn::AllocationWitness>();
         Self {
-            private_rows,
             private_bytes,
             cached_bytes,
             storage,
@@ -93,17 +90,12 @@ struct StorageUse {
 
 #[derive(Default)]
 pub(super) struct Retention {
-    rows: usize,
     private_bytes: usize,
     storage: StorageMap<usize, StorageUse>,
     storage_bytes: u64,
-    evicted_storage_live_bytes: u64,
 }
 
 impl Retention {
-    pub(super) fn rows(&self) -> usize {
-        self.rows
-    }
     pub(super) fn byte_parts(&self) -> [usize; 2] {
         [self.private_bytes, 0]
     }
@@ -115,14 +107,8 @@ impl Retention {
     pub(super) fn storage_bytes(&self) -> u64 {
         self.storage_bytes
     }
-    pub(super) fn evicted_storage_live_bytes(&self) -> u64 {
-        self.evicted_storage_live_bytes
-    }
     pub(super) fn index_bytes(&self) -> usize {
         2 * self.storage.capacity() * (size_of::<(usize, StorageUse)>() + size_of::<usize>())
-    }
-    pub(super) fn breakdown(&self) -> [usize; 7] {
-        [self.rows, 0, 0, 0, 0, 0, 0]
     }
     pub(super) fn refresh_cached(&mut self, charge: &mut Charge, bytes: usize) {
         self.private_bytes = self.private_bytes - charge.cached_bytes + bytes;
@@ -130,7 +116,6 @@ impl Retention {
         charge.cached_bytes = bytes;
     }
     pub(super) fn retain(&mut self, charge: &Charge) {
-        self.rows += charge.private_rows;
         self.private_bytes += charge.private_bytes;
         for value in &charge.storage {
             let entry = self.storage.entry(value.identity()).or_default();
@@ -142,9 +127,6 @@ impl Retention {
         }
     }
     pub(super) fn release(&mut self, charge: &Charge) {
-        let trace_storage = !charge.storage.is_empty()
-            && platform::frame_trace::event_enabled("nvn_material_retention");
-        self.rows -= charge.private_rows;
         self.private_bytes -= charge.private_bytes;
         for value in &charge.storage {
             let key = value.identity();
@@ -155,9 +137,6 @@ impl Retention {
             entry.references -= 1;
             if entry.references == 0 {
                 self.storage_bytes -= entry.bytes;
-                if trace_storage && value.has_owner() {
-                    self.evicted_storage_live_bytes += entry.bytes;
-                }
                 self.storage.remove(&key);
             }
         }

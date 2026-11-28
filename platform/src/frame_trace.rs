@@ -92,12 +92,6 @@ pub fn active() -> bool {
     trace().is_some_and(|trace| trace.state.load(Ordering::Acquire) == ACTIVE)
 }
 
-/// Retired probe phase stub kept zero-cost until host/nvn callers are removed.
-#[inline]
-pub fn native_probe_generation() -> u64 {
-    0
-}
-
 /// Check the event filter before gathering costly diagnostic details. Sending
 /// still rechecks capture state, so this observation never keeps a capture open.
 pub fn event_enabled(kind: &'static str) -> bool {
@@ -105,18 +99,6 @@ pub fn event_enabled(kind: &'static str) -> bool {
         trace.state.load(Ordering::Acquire) == ACTIVE
             && (trace.whole.is_none() || whole::event(kind))
     })
-}
-
-/// Retired per-guest filter stub kept zero-cost until host/nvn callers are removed.
-#[inline]
-pub fn selected_guest_active(_guest: u64) -> bool {
-    false
-}
-
-/// Retired per-guest filter stub kept zero-cost until host/nvn callers are removed.
-#[inline]
-pub fn selected_guest_capture_active() -> bool {
-    false
 }
 
 #[inline]

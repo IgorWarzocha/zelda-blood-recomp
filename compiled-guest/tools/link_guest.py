@@ -27,8 +27,6 @@ def run(*args):
 
 def select_layout(args, manifest, objects, lowering):
     explicit = args.layout_profile is not None
-    if getattr(args, 'original_call_observer', False):
-        return None, {'mode': 'ordinary', 'reason': 'diagnostic execution product'}
     if not explicit:
         if not LAYOUT_PROFILE.exists() and not LAYOUT_PROFILE.is_symlink():
             return None, {'mode': 'ordinary', 'reason': 'no nominated original profile'}
@@ -71,8 +69,7 @@ def link(args):
     response.write_text(''.join(json.dumps(str(obj), ensure_ascii=False) + '\n'
                                 for obj in [*objects, data, dispatch, args.bridge.resolve()]))
     exports = work / 'exports.map'
-    public = PUBLIC + (('cg_install_observer',) if args.original_call_observer else ())
-    exports.write_text('{ global: ' + '; '.join(public) + '; local: *; };\n')
+    exports.write_text('{ global: ' + '; '.join(PUBLIC) + '; local: *; };\n')
     command = [args.clang, '-fuse-ld=lld', '-shared', '-Wl,-Bsymbolic', '-Wl,-z,defs',
                '-Wl,-z,noexecstack', '-Wl,-z,relro', '-Wl,-z,now', '-Wl,-z,text',
                '-Wl,--gc-sections', '-Wl,--build-id=sha1',
@@ -99,8 +96,6 @@ def link(args):
     common = {
         'schema': 1,
         'backend': 'rust-native',
-        **({'original_call_observer': 1}
-           if getattr(args, 'original_call_observer', False) else {}),
         'execution_revision': args.execution_revision,
         'manifest': manifest_sha,
         'expected': digest(args.expected),
@@ -134,8 +129,6 @@ def main():
                         help='Rust native-guest compiler; requires all declared guest entries')
     recipe.add_argument('--reuse-native-emission', type=lambda s: Path(s).resolve(),
                         help='native-emission.json from matching sources on the same filesystem')
-    parser.add_argument('--original-call-observer', action='store_true',
-                        help='diagnostic only: export the matching observer-enabled bridge')
     parser.add_argument('--layout-profile', type=lambda s: Path(s).resolve(),
                         help='original bounded Rust-native run for same-object profile ordering')
     parser.add_argument('--layout-profile-dso', type=lambda s: Path(s).resolve(),

@@ -68,10 +68,6 @@ impl ReadyRun {
         self.spans.is_empty()
     }
 
-    pub fn span_count(&self) -> usize {
-        self.spans.len()
-    }
-
     fn append(
         &mut self,
         publication: Publication<'_>,

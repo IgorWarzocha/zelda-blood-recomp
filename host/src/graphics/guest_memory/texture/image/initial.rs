@@ -39,12 +39,6 @@ impl Packed {
     }
 }
 
-pub(super) enum SeedResidency {
-    Packed(u64),
-    History(u64),
-    Image(u64),
-}
-
 impl CpuSeed {
     pub(super) fn history(history: History) -> Self {
         Self {
@@ -52,16 +46,6 @@ impl CpuSeed {
             stamp: None,
             state: Mutex::new(SeedState::Packed(Packed::History(Box::new(history)))),
         }
-    }
-
-    pub(super) fn residency(&self) -> Result<SeedResidency, BootFault> {
-        Ok(match &*self.state.lock().map_err(fault)? {
-            SeedState::Packed(Packed::History(history)) => {
-                SeedResidency::History(history.retained_len())
-            }
-            SeedState::Packed(packed) => SeedResidency::Packed(packed.packed_len()),
-            SeedState::Image(surface) => SeedResidency::Image(surface.identity()),
-        })
     }
 
     pub(super) fn realize(

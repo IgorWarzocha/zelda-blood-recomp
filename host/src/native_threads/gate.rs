@@ -65,13 +65,10 @@ impl Workers {
             match ticket.as_ref().map(|ticket| ticket.observe(regs)) {
                 Some(NativeReturnState::Ready(handled)) => {
                     if platform::frame_trace::event_enabled("guest_gate_handoff") {
-                        let cpu_ns = platform::frame_trace::selected_guest_active(thread.raw())
-                            .then(platform::frame_trace::thread_cpu_ns)
-                            .flatten();
                         platform::frame_trace::event(
                             "guest_gate_handoff",
                             format_args!(
-                                "guest={} svc={imm} pc={} entry_lr={entry_lr} entry_x0={entry_x0} polls={polls} core_waits={core_waits} cpu_ns={cpu_ns:?}",
+                                "guest={} svc={imm} pc={} entry_lr={entry_lr} entry_x0={entry_x0} polls={polls} core_waits={core_waits} cpu_ns=None",
                                 thread.raw(),
                                 regs.pc
                             ),
@@ -128,14 +125,11 @@ impl Workers {
             })?;
             match step {
                 SvcStep::Returned(handled) => {
-                    let cpu_ns = platform::frame_trace::selected_guest_active(thread.raw())
-                        .then(platform::frame_trace::thread_cpu_ns)
-                        .flatten();
                     platform::frame_trace::guest_event(
                         "guest_gate_resume",
                         thread.raw(),
                         format_args!(
-                            "svc={imm} pc={} lr={} x0={} entry_x0={entry_x0} polls={polls} core_waits={core_waits} cpu_ns={cpu_ns:?}",
+                            "svc={imm} pc={} lr={} x0={} entry_x0={entry_x0} polls={polls} core_waits={core_waits} cpu_ns=None",
                             regs.pc, regs.x[30], regs.x[0]
                         ),
                     );

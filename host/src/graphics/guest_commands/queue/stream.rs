@@ -165,23 +165,6 @@ pub(super) fn admit<C, W>(
             buffers.len(),
         ),
     );
-    if platform::frame_trace::selected_guest_capture_active() {
-        let mut ids = [0; 16];
-        let total = prepared.lists.len();
-        let n = total.min(ids.len());
-        for (id, list) in ids[..n].iter_mut().zip(&prepared.lists) {
-            *id = list.id;
-        }
-        platform::frame_trace::event(
-            "nvn_submit_list_heads",
-            format_args!(
-                "queue_identity={identity} reservation={} root_count={total} root_ids={:?} complete={}",
-                reservation.end.trace_key(),
-                &ids[..n],
-                n == total,
-            ),
-        );
-    }
     Ok(Admission::Accepted(
         Accepted {
             prepared,
@@ -208,10 +191,6 @@ impl Accepted {
 
     pub(in crate::graphics) fn queue(&self) -> u32 {
         self.identity
-    }
-
-    pub(in crate::graphics) fn reservation_key(&self) -> usize {
-        self.reservation.end.trace_key()
     }
 
     pub(in crate::graphics) async fn issue(

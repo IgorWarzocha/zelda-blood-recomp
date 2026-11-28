@@ -178,9 +178,6 @@ impl Motion {
     pub(super) fn motion(&self) -> &Image {
         &self.motion
     }
-    pub(super) fn flow(&self) -> &Image {
-        &self.evidence
-    }
 
     pub(super) fn capture_depth(
         &mut self,

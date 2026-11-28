@@ -35,48 +35,6 @@ impl State {
     }
 }
 
-#[derive(Default)]
-pub(in crate::graphics::guest_memory) struct TextureResidency {
-    pub surfaces: std::collections::HashSet<u64>,
-    pub packed_seeds: usize,
-    pub packed_cpu_bytes: u64,
-    pub sampled_histories: usize,
-    pub sampled_history_bytes: u64,
-}
-
-impl Textures {
-    pub(in crate::graphics::guest_memory) fn residency(
-        &self,
-    ) -> Result<TextureResidency, BootFault> {
-        let mut census = TextureResidency::default();
-        let mut seeds = std::collections::HashSet::new();
-        for owner in self.objects.values() {
-            let state = owner.image.lock().map_err(fault)?;
-            if let Some(surface) = &state.surface {
-                census.surfaces.insert(surface.identity());
-            }
-            if let Some(seed) = &state.captured
-                && seeds.insert(Arc::as_ptr(seed))
-            {
-                match seed.residency()? {
-                    initial::SeedResidency::Packed(bytes) => {
-                        census.packed_seeds += 1;
-                        census.packed_cpu_bytes += bytes;
-                    }
-                    initial::SeedResidency::History(bytes) => {
-                        census.sampled_histories += 1;
-                        census.sampled_history_bytes += bytes;
-                    }
-                    initial::SeedResidency::Image(id) => {
-                        census.surfaces.insert(id);
-                    }
-                }
-            }
-        }
-        Ok(census)
-    }
-}
-
 fn shape(target: u32) -> Result<(vk::ImageType, vk::ImageViewType), BootFault> {
     Ok(match target {
         0 => (vk::ImageType::TYPE_1D, vk::ImageViewType::TYPE_1D),

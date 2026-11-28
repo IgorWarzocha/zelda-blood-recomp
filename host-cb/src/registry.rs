@@ -62,10 +62,6 @@ impl RegisteredCall {
         self.blocking
     }
 
-    /// Kept as an inline no-op while host callers retire per-slot call counting.
-    #[inline(always)]
-    pub fn record_call(&self) {}
-
     /// Enter this already resolved registration.
     #[inline(always)]
     pub fn invoke(&self, cpu: &mut Cpu) {

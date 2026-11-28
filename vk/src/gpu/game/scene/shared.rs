@@ -15,8 +15,6 @@ use fsr::sdk::{SdkFrame, SdkUpscaler};
 pub use fsr::{Facts as FsrFacts, features, missing};
 
 pub const CAMERA_BYTES: u64 = 21 * 16;
-pub const TEMPORAL_CAPTURE_BYTES: u64 = 24;
-pub const ORIGIN_CAMERA_CAPTURE_BYTES: u64 = TEMPORAL_CAPTURE_BYTES + CAMERA_BYTES;
 pub const SLOTS: usize = 8;
 
 pub struct SceneDevice<'a> {
@@ -221,99 +219,6 @@ impl SceneGpu {
                     .size(SdkCamera::BYTES as u64)],
             )
         };
-    }
-
-    /// Capture the actual GPU jitter/reset and previous-effective minus
-    /// current jitter consumed by the motion path. Both are from camera.comp.
-    ///
-    /// # Safety
-    /// This slot's ordered camera capture must precede this command. The
-    /// private destination must allow TRANSFER_DST and hold the returned byte
-    /// layout (24 temporal bytes, optionally followed by the raw camera).
-    /// Caller owns destination lifetime and host release.
-    pub unsafe fn copy_temporal_diagnostic(
-        &self,
-        device: &ash::Device,
-        command: vk::CommandBuffer,
-        slot: usize,
-        destination: vk::Buffer,
-        raw_camera: bool,
-    ) {
-        let regions = [
-            vk::BufferCopy::default()
-                .src_offset(self.camera.temporal)
-                .size(16),
-            vk::BufferCopy::default()
-                .src_offset(self.camera.constants + 36 * 4)
-                .dst_offset(16)
-                .size(8),
-            vk::BufferCopy::default()
-                .dst_offset(TEMPORAL_CAPTURE_BYTES)
-                .size(CAMERA_BYTES),
-        ];
-        // camera.record already releases its GPU writes to all commands.
-        let regions = &regions[..if raw_camera { 3 } else { 2 }];
-        unsafe { device.cmd_copy_buffer(command, self.camera.buffer(slot), destination, regions) };
-    }
-
-    /// # Safety
-    /// Motion readback must be enabled. The resolve must precede this copy
-    /// on the same queue, before another scene overwrites the shared image.
-    /// Destination has TRANSFER_DST and room for RG16F motion followed by
-    /// the same extent's RGBA16F flow/rejection mask and captured D32 depth.
-    /// Slot is the resolve's original captured depth owner.
-    pub unsafe fn copy_motion_diagnostic(
-        &self,
-        device: &ash::Device,
-        command: vk::CommandBuffer,
-        slot: usize,
-        destination: vk::Buffer,
-    ) {
-        let motion = self.motion.motion();
-        let flow = self.motion.flow();
-        let depth = self.motion.depth(slot);
-        // Motion's publication barrier already includes COPY/TRANSFER_READ.
-        // Its next invocation orders reads before writes in sync::begin.
-        let region = vk::BufferImageCopy::default()
-            .image_subresource(
-                vk::ImageSubresourceLayers::default()
-                    .aspect_mask(vk::ImageAspectFlags::COLOR)
-                    .layer_count(1),
-            )
-            .image_extent(vk::Extent3D {
-                width: motion.width,
-                height: motion.height,
-                depth: 1,
-            });
-        unsafe {
-            device.cmd_copy_image_to_buffer(
-                command,
-                motion.image,
-                vk::ImageLayout::GENERAL,
-                destination,
-                &[region],
-            );
-            device.cmd_copy_image_to_buffer(
-                command,
-                flow.image,
-                vk::ImageLayout::GENERAL,
-                destination,
-                &[region.buffer_offset(u64::from(motion.width) * u64::from(motion.height) * 4)],
-            );
-            device.cmd_copy_image_to_buffer(
-                command,
-                depth.image,
-                vk::ImageLayout::GENERAL,
-                destination,
-                &[region
-                    .buffer_offset(u64::from(motion.width) * u64::from(motion.height) * 12)
-                    .image_subresource(
-                        vk::ImageSubresourceLayers::default()
-                            .aspect_mask(vk::ImageAspectFlags::DEPTH)
-                            .layer_count(1),
-                    )],
-            );
-        }
     }
 
     /// # Safety

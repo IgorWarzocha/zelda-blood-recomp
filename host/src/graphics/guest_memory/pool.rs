@@ -186,12 +186,6 @@ impl Pool {
             .is_some_and(nvn::Pool::has_raw_host_mapping)
     }
 
-    pub(super) fn memory_properties(&self) -> u32 {
-        self.native
-            .as_ref()
-            .map_or(0, |p| p.memory_properties().as_raw())
-    }
-
     pub fn is_virtual(&self) -> bool {
         self.flags & VIRTUAL != 0
     }
