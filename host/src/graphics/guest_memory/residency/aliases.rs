@@ -302,7 +302,7 @@ impl Aliases {
         self.words.retire(range.clone());
         self.replicas.retire(&range);
         self.current.remove(range);
-        self.current.refresh_image_extents();
+        self.current.maybe_refresh_image_extents();
         self.coverage_epoch = planes::CoverageEpoch::default();
     }
 
@@ -322,7 +322,7 @@ impl Aliases {
             self.write_raw_plane(seed.range.clone(), OwnerPlane::CpuSeed);
             self.words.seed(seed);
         }
-        self.current.refresh_image_extents();
+        self.current.maybe_refresh_image_extents();
     }
 
     fn write_raw_plane(&mut self, range: Range<u64>, plane: OwnerPlane) {

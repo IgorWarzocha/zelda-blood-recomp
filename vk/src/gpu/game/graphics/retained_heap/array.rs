@@ -195,6 +195,9 @@ impl GraphicsHeapArray {
         missing: Vec<(u32, Arc<super::resident::Cell>)>,
         work: &mut Work,
     ) -> Result<(), Error> {
+        if missing.is_empty() {
+            return Ok(());
+        }
         // Indexed admission supplies sorted unique rows. Batch only adjacent
         // unpublished words, never an old word or an untouched sparse hole.
         let buffer = self.0.buffer.as_ref().unwrap();

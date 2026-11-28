@@ -77,6 +77,15 @@ impl Planes {
         }
     }
 
+    pub fn maybe_refresh_image_extents(&mut self) {
+        if !self.images.any() {
+            self.image_extents.clear();
+            self.stale_removes = 0;
+        } else if self.stale_removes >= 256 {
+            self.refresh_image_extents();
+        }
+    }
+
     pub fn refresh_image_extents(&mut self) {
         if self.stale_removes == 0 {
             return;
@@ -169,12 +178,7 @@ impl Planes {
             self.set_disjoint(&runs, owner);
             runs.clear();
         }
-        if !self.images.any() {
-            self.image_extents.clear();
-            self.stale_removes = 0;
-        } else if self.stale_removes >= 256 {
-            self.refresh_image_extents();
-        }
+        self.maybe_refresh_image_extents();
     }
 
     /// Preserve the original address order while omitting non-image members.

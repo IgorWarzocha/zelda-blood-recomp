@@ -30,20 +30,6 @@ impl Replicas {
                 .expect("alias replica owner identity exhausted");
         }
         self.group_admissions += 1;
-        if self.group_admissions.is_multiple_of(512) {
-            self.membership_slots = 0;
-            for replica in self.ready.values_mut() {
-                replica.readers.retain(|reader| {
-                    reader
-                        .upgrade()
-                        .is_some_and(|flag| flag.load(Ordering::Relaxed) == self.identity)
-                });
-                if replica.readers.is_empty() {
-                    replica.readers = Vec::new();
-                }
-                self.membership_slots += replica.readers.capacity();
-            }
-        }
         let identity = Arc::as_ptr(&group.effect.ready) as usize;
         for access in group.all().filter(|a| a.read) {
             let image = &access.image;
@@ -57,23 +43,82 @@ impl Replicas {
             // Invalidating one dependency clears the shared flag, but other
             // replicas retain its original link. Their Weak pins its identity
             // even while the flag is false, so that link can be reused safely.
-            let Err(at) = current
+            let at = match current
                 .readers
                 .binary_search_by_key(&identity, |reader| reader.as_ptr() as usize)
-            else {
-                continue;
+            {
+                Ok(_) => continue,
+                Err(at) => at,
             };
-            if current.readers.len() == current.readers.capacity() {
-                let old = current.readers.capacity();
-                let more = old
-                    .max(4)
-                    .min(MEMBERSHIP_LIMIT.saturating_sub(self.membership_slots));
-                if more == 0 {
-                    return false;
+            let at = if current.readers.len() == current.readers.capacity() {
+                if !current.readers.is_empty() {
+                    current.readers.retain(|reader| {
+                        reader
+                            .upgrade()
+                            .is_some_and(|flag| flag.load(Ordering::Relaxed) == self.identity)
+                    });
                 }
-                current.readers.reserve_exact(more);
-                self.membership_slots += current.readers.capacity() - old;
-            }
+                if current.readers.len() < current.readers.capacity() {
+                    match current
+                        .readers
+                        .binary_search_by_key(&identity, |reader| reader.as_ptr() as usize)
+                    {
+                        Ok(_) => continue,
+                        Err(at) => at,
+                    }
+                } else {
+                    let old = current.readers.capacity();
+                    let mut more = old
+                        .max(4)
+                        .min(MEMBERSHIP_LIMIT.saturating_sub(self.membership_slots));
+                    if more == 0 {
+                        // Capacity reached: sweep globally to reclaim stale slots.
+                        self.membership_slots = 0;
+                        for replica in self.ready.values_mut() {
+                            if !replica.readers.is_empty() {
+                                replica.readers.retain(|reader| {
+                                    reader.upgrade().is_some_and(|flag| {
+                                        flag.load(Ordering::Relaxed) == self.identity
+                                    })
+                                });
+                                if replica.readers.is_empty() {
+                                    replica.readers = Vec::new();
+                                }
+                                self.membership_slots += replica.readers.capacity();
+                            }
+                        }
+                        let current = self
+                            .ready
+                            .get_mut(&(Arc::as_ptr(&image.geometry) as usize))
+                            .unwrap();
+                        more = old
+                            .max(4)
+                            .min(MEMBERSHIP_LIMIT.saturating_sub(self.membership_slots));
+                        if more == 0 {
+                            return false;
+                        }
+                        current.readers.reserve_exact(more);
+                        self.membership_slots += current.readers.capacity() - old;
+                        match current
+                            .readers
+                            .binary_search_by_key(&identity, |reader| reader.as_ptr() as usize)
+                        {
+                            Ok(_) => continue,
+                            Err(at) => at,
+                        }
+                    } else {
+                        current.readers.reserve_exact(more);
+                        self.membership_slots += current.readers.capacity() - old;
+                        at
+                    }
+                }
+            } else {
+                at
+            };
+            let current = self
+                .ready
+                .get_mut(&(Arc::as_ptr(&image.geometry) as usize))
+                .unwrap();
             current
                 .readers
                 .insert(at, Arc::downgrade(&group.effect.ready));

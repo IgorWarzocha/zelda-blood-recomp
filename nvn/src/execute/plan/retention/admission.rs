@@ -3,10 +3,11 @@ use super::*;
 
 impl Shard {
     fn candidate(
-        &self,
+        &mut self,
         key: u64,
         admission: &Admission<'_>,
         check: Option<&mut provenance::Check>,
+        retired: &mut Vec<Detached>,
     ) -> Result<&Entry, stats::BindingMiss> {
         let Some(entry) = self.rows.get(&key) else {
             if let Some(check) = check {
@@ -14,11 +15,20 @@ impl Shard {
             }
             return Err(stats::BindingMiss::Empty);
         };
+        if !entry.watch.is_live() {
+            if let Some(check) = check {
+                *check = provenance::Check::Absent;
+            }
+            retired.extend(self.remove(key, "owner_revoked"));
+            stats::revoked();
+            return Err(stats::BindingMiss::Empty);
+        }
         let outcome = admission.matches(&entry.value);
         if let Some(check) = check {
             check.observed(&entry.value, entry.installed, outcome);
         }
-        outcome.map(|()| entry)
+        let _ = entry;
+        outcome.map(|()| self.rows.get(&key).unwrap())
     }
 }
 
@@ -43,6 +53,7 @@ impl Cache {
             ..
         } = admission;
         let shard = &self.shards[(key % SHARDS as u64) as usize];
+        let mut stale = Vec::new();
         let mut state = shard
             .lock()
             .map_err(|_| Error::Invalid("launch working set poisoned"))?;
@@ -50,12 +61,14 @@ impl Cache {
             key,
             &admission,
             visit.as_deref_mut().map(|visit| &mut visit.device),
+            &mut stale,
         ) {
             Ok(entry) => {
                 let hit = entry.value.clone();
                 stats::binding_hit(&hit.interface, pipeline);
                 state.touch(key, self.tick());
                 drop(state);
+                drop(stale);
                 if let Some(visit) = visit.as_deref_mut()
                     && visit.fast.mismatch()
                 {
@@ -72,6 +85,7 @@ impl Cache {
         }
         // Native allocation/descriptor work never holds the hash shard.
         drop(state);
+        drop(stale);
         if let Some(visit) = visit.as_deref_mut() {
             visit.nominate(provenance::Cohort::Build);
             visit.retained = "build_failed";
@@ -88,6 +102,7 @@ impl Cache {
             key,
             &admission,
             visit.as_deref_mut().map(|visit| &mut visit.raced),
+            &mut retired,
         ) {
             let hit = entry.value.clone();
             stats::binding_hit(&hit.interface, pipeline);
@@ -97,6 +112,7 @@ impl Cache {
             state.touch(key, self.tick());
             stats::raced();
             drop(state);
+            drop(retired);
             return hit.lend(visit.map(|visit| &mut visit.loan));
         }
         if let Some(entry) = state.rows.get(&key) {
@@ -153,13 +169,16 @@ impl Cache {
                 }
             }
         }
-        // Include conservative bucket slack, recency nodes and the revoke
-        // closure, not just the value stored in the shard's hash table.
+        // Include conservative bucket slack and recency nodes, not just the
+        // value stored in the shard's hash table.
         let word = std::mem::size_of::<usize>();
-        let host = host
-            + 2 * std::mem::size_of::<Entry>()
-            + 12 * word
-            + watch.len() * (6 * word + std::mem::size_of::<lifetime::Lease>());
+        let needs_backing = watch.footprints().next().is_some();
+        let watch_bytes = if needs_backing {
+            watch.len() * (6 * word + std::mem::size_of::<lifetime::Lease>())
+        } else {
+            watch.len() * std::mem::size_of::<Arc<AtomicBool>>()
+        };
+        let host = host + 2 * std::mem::size_of::<Entry>() + 12 * word + watch_bytes;
         if host > host_limit {
             decline(visit, "oversize");
             return Ok(result);
@@ -173,8 +192,9 @@ impl Cache {
             };
             state.evict(victim, &mut retired, reason);
         }
-        let backing = if watch.footprints().next().is_some() {
-            let Some(backing) = self.reclaim_backing(key, &mut state, &watch, &mut retired) else {
+        let backing = if needs_backing {
+            let Some(backing) = self.reclaim_backing(key, &mut state, &mut watch, &mut retired)
+            else {
                 decline(visit, "backing");
                 drop(state);
                 drop(retired);
@@ -185,32 +205,46 @@ impl Cache {
             None
         };
         let installed = self.tick();
-        let weak = Arc::downgrade(shard);
-        let revoke: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            if let Some(shard) = weak.upgrade() {
-                let entry = {
-                    let mut shard = shard.lock().unwrap();
-                    if shard
-                        .rows
-                        .get(&key)
-                        .is_some_and(|entry| entry.installed == installed)
-                    {
-                        shard.remove(key, "owner_revoked")
-                    } else {
-                        None
+        let watch = if backing.is_some() {
+            let weak = Arc::downgrade(shard);
+            let revoke: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                if let Some(shard) = weak.upgrade() {
+                    let entry = {
+                        let mut shard = shard.lock().unwrap();
+                        if shard
+                            .rows
+                            .get(&key)
+                            .is_some_and(|entry| entry.installed == installed)
+                        {
+                            shard.remove(key, "owner_revoked")
+                        } else {
+                            None
+                        }
+                    };
+                    if entry.is_some() {
+                        stats::revoked();
                     }
-                };
-                if entry.is_some() {
-                    stats::revoked();
+                    drop(entry);
                 }
-                drop(entry);
+            });
+            let Some(links) = watch.register(&revoke) else {
+                decline(visit, "retired");
+                drop(state);
+                drop(retired);
+                return Ok(result);
+            };
+            WatchGuard::Legacy {
+                _links: links,
+                _revoke: revoke,
             }
-        });
-        let Some(links) = watch.register(&revoke) else {
-            decline(visit, "retired");
-            drop(state);
-            drop(retired);
-            return Ok(result);
+        } else {
+            let Some(flags) = watch.register_flags() else {
+                decline(visit, "retired");
+                drop(state);
+                drop(retired);
+                return Ok(result);
+            };
+            WatchGuard::Flags(flags)
         };
         let use_clock = self.tick();
         state.host += host;
@@ -240,9 +274,8 @@ impl Cache {
                 host,
                 heap,
                 has_shared_products,
-                _links: links,
+                watch,
                 _backing: backing,
-                _revoke: revoke,
             },
         );
         drop(state);

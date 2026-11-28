@@ -2,6 +2,8 @@
 use super::*;
 use std::mem::size_of;
 
+const MAX_ENTRIES: usize = 32768;
+
 impl Selections {
     pub(super) fn place(&mut self, key: Arc<Key>) -> u64 {
         let position = self.next_position;
@@ -73,7 +75,10 @@ impl Selections {
         self.retained.retain(&charge);
         self.retained.release(&entry.charge);
         entry.charge = charge;
-        self.trim(scope);
+        self.maintenance_ticks = self.maintenance_ticks.wrapping_add(1);
+        if self.maintenance_ticks.is_multiple_of(64) || self.over_budget() {
+            self.trim(scope);
+        }
     }
 
     pub(super) fn byte_totals(&self) -> [usize; 3] {
@@ -88,7 +93,8 @@ impl Selections {
     }
 
     fn over_budget(&self) -> bool {
-        self.byte_totals().into_iter().sum::<usize>() > retention::METADATA_BYTES
+        self.entries.len() > MAX_ENTRIES
+            || self.byte_totals().into_iter().sum::<usize>() > retention::METADATA_BYTES
             || self.retained.storage_bytes() > retention::STORAGE_BYTES
     }
 

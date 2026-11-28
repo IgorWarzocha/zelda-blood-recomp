@@ -1,10 +1,14 @@
-//! Resource owners revoke cached shapes. Registrations belong to cached
-//! variants, so eviction removes weak index rows as well as retained leases.
+//! Resource owners revoke cached shapes. Native heap entries check one atomic
+//! retired flag lock-free; legacy descriptor sets keep weak callback leases.
 use super::*;
-use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Default)]
-pub(crate) struct Links(Arc<Mutex<Live>>);
+pub(crate) struct Links {
+    retired: Arc<AtomicBool>,
+    has_legacy: AtomicBool,
+    legacy: Arc<Mutex<Live>>,
+}
 
 #[derive(Default)]
 struct Live {
@@ -32,21 +36,35 @@ impl Drop for Lease {
 }
 
 impl Links {
+    #[inline]
+    fn flag(&self) -> &Arc<AtomicBool> {
+        &self.retired
+    }
+
     fn watch(&self, revoke: &Arc<dyn Fn() + Send + Sync>) -> Option<Lease> {
-        let mut live = self.0.lock().unwrap();
+        self.has_legacy.store(true, Ordering::Release);
+        let mut live = self.legacy.lock().unwrap();
+        if self.retired.load(Ordering::Acquire) {
+            live.retired = true;
+            return None;
+        }
         if live.retired {
             return None;
         }
         let slot = live.plans.insert(Arc::downgrade(revoke));
         Some(Lease {
-            owner: Arc::downgrade(&self.0),
+            owner: Arc::downgrade(&self.legacy),
             slot,
         })
     }
 
     pub(crate) fn retire(&self) {
+        self.retired.store(true, Ordering::Release);
+        if !self.has_legacy.load(Ordering::Acquire) {
+            return;
+        }
         let plans = {
-            let mut live = self.0.lock().unwrap();
+            let mut live = self.legacy.lock().unwrap();
             live.retired = true;
             std::mem::take(&mut live.plans)
         };
@@ -60,17 +78,36 @@ impl Links {
 /// One cached product needs one revocation link per original resource owner.
 #[derive(Default)]
 pub(crate) struct Watch<'a> {
-    owners: HashMap<usize, (&'a Links, u64)>,
+    owners: Vec<(usize, &'a Links, u64)>,
+    deduped: bool,
     requests: usize,
 }
 
 impl<'a> Watch<'a> {
     fn add(&mut self, owner: &'a Links, bytes: u64) {
         self.requests += 1;
-        self.owners
-            .entry(Arc::as_ptr(&owner.0) as usize)
-            .and_modify(|(_, old)| *old = (*old).max(bytes))
-            .or_insert((owner, bytes));
+        let id = Arc::as_ptr(&owner.retired) as usize;
+        self.owners.push((id, owner, bytes));
+        self.deduped = false;
+    }
+
+    fn dedup(&mut self) {
+        if self.deduped {
+            return;
+        }
+        self.owners.sort_unstable_by_key(|&(id, _, _)| id);
+        let mut out = 0usize;
+        for i in 0..self.owners.len() {
+            let (id, owner, bytes) = self.owners[i];
+            if out > 0 && self.owners[out - 1].0 == id {
+                self.owners[out - 1].2 = self.owners[out - 1].2.max(bytes);
+            } else {
+                self.owners[out] = (id, owner, bytes);
+                out += 1;
+            }
+        }
+        self.owners.truncate(out);
+        self.deduped = true;
     }
 
     pub(crate) fn buffer(&mut self, slice: &'a crate::PhysicalSlice, retained: bool) {
@@ -89,21 +126,41 @@ impl<'a> Watch<'a> {
         self.add(&image.0.plans, 0)
     }
 
-    pub(super) fn footprints(&self) -> impl Iterator<Item = (usize, u64)> + '_ {
+    pub(super) fn footprints(&mut self) -> impl Iterator<Item = (usize, u64)> + '_ {
+        self.dedup();
         self.owners
             .iter()
-            .filter_map(|(&key, &(_, bytes))| (bytes != 0).then_some((key, bytes)))
+            .filter_map(|&(key, _, bytes)| (bytes != 0).then_some((key, bytes)))
     }
 
-    pub(super) fn len(&self) -> usize {
+    pub(super) fn len(&mut self) -> usize {
+        self.dedup();
         self.owners.len()
     }
 
-    pub(super) fn register(self, revoke: &Arc<dyn Fn() + Send + Sync>) -> Option<Vec<Lease>> {
+    pub(super) fn register_flags(&mut self) -> Option<Box<[Arc<AtomicBool>]>> {
+        self.dedup();
+        stats::watch_owners(self.requests, self.owners.len());
+        let mut flags = Vec::with_capacity(self.owners.len());
+        for &(_, owner, _) in &self.owners {
+            let flag = owner.flag();
+            if flag.load(Ordering::Acquire) {
+                return None;
+            }
+            flags.push(flag.clone());
+        }
+        Some(flags.into_boxed_slice())
+    }
+
+    pub(super) fn register(
+        mut self,
+        revoke: &Arc<dyn Fn() + Send + Sync>,
+    ) -> Option<Vec<Lease>> {
+        self.dedup();
         stats::watch_owners(self.requests, self.owners.len());
         self.owners
-            .values()
-            .map(|(owner, _)| owner.watch(revoke))
+            .iter()
+            .map(|&(_, owner, _)| owner.watch(revoke))
             .collect()
     }
 }

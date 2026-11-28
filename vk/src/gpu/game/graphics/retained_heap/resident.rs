@@ -217,6 +217,7 @@ impl ResidentHeap {
             .map(|b| b.allocation_size)
             .sum()
     }
+    #[inline]
     pub(super) fn cell(
         self: &Arc<Self>,
         descriptor: &HeapDescriptor,

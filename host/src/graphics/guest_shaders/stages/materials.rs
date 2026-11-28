@@ -150,6 +150,7 @@ pub(super) struct Selections {
     history: history::History,
     key_reasons: keys::Reasons,
     attempts: u64,
+    maintenance_ticks: u64,
 }
 
 impl Selections {
@@ -167,8 +168,6 @@ impl Selections {
         let hit = match self.entries.get_mut(&key) {
             Some(entry) => {
                 let hit = entry.material.clone_in_scope(scope);
-                self.retained
-                    .refresh_cached(&mut entry.charge, entry.material.retained_metadata_bytes());
                 if hit.is_none() {
                     if entry.exact {
                         self.retention_totals.slot_revoked += 1;
@@ -273,7 +272,10 @@ impl Selections {
             drop(revoked.material);
             self.retained.release(&revoked.charge);
         }
-        self.trim(scope);
+        self.maintenance_ticks = self.maintenance_ticks.wrapping_add(1);
+        if self.maintenance_ticks.is_multiple_of(64) || self.entries.len() > 32768 {
+            self.trim(scope);
+        }
         Ok(selected)
     }
 

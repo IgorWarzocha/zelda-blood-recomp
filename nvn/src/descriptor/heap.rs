@@ -6,6 +6,7 @@ use crate::BindingLayout;
 use native_vk::graphics::{GraphicsHeapPlan, GraphicsHeapSnapshot, HeapDescriptor};
 use std::{
     collections::BTreeMap,
+    hash::{BuildHasherDefault, Hasher},
     sync::{
         Mutex, OnceLock, Weak,
         atomic::{AtomicU64, Ordering},
@@ -13,14 +14,80 @@ use std::{
 };
 
 #[derive(Default)]
+struct FastHash(u64);
+
+impl Hasher for FastHash {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0 ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.write_u64(u64::from(i));
+    }
+    #[inline]
+    fn write_i32(&mut self, i: i32) {
+        self.write_u64(i as u64);
+    }
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHash>>;
+
+const BUFFER_DESCRIPTOR_LIMIT: usize = 8192;
+
+#[derive(Default)]
 pub(crate) struct HeapPlans {
-    schemas: Mutex<HashMap<Vec<BindingLayout>, Weak<HeapPlan>>>,
+    schemas: Mutex<FastMap<Vec<BindingLayout>, Weak<HeapPlan>>>,
+    buffers: Mutex<FastMap<(vk::DescriptorType, u64, u64), HeapDescriptor>>,
     hits: AtomicU64,
     snapshots: AtomicU64,
     descriptor_rows: AtomicU64,
     capacity_rows: AtomicU64,
     addressed_rows: AtomicU64,
     allocated_bytes: AtomicU64,
+}
+
+impl HeapPlans {
+    pub(super) fn buffer_descriptor(
+        &self,
+        ctx: &Context,
+        kind: vk::DescriptorType,
+        address: u64,
+        size: u64,
+    ) -> Result<HeapDescriptor, Error> {
+        let key = (kind, address, size);
+        if let Some(cached) = self
+            .buffers
+            .lock()
+            .map_err(|_| Error::Invalid("buffer descriptor cache poisoned"))?
+            .get(&key)
+        {
+            return Ok(cached.clone());
+        }
+        let encoded = unsafe { ctx.renderer.encode_heap_buffer(kind, address, size) }.map_err(error)?;
+        let mut cache = self
+            .buffers
+            .lock()
+            .map_err(|_| Error::Invalid("buffer descriptor cache poisoned"))?;
+        if let Some(existing) = cache.get(&key) {
+            return Ok(existing.clone());
+        }
+        if cache.len() >= BUFFER_DESCRIPTOR_LIMIT {
+            cache.clear();
+        }
+        cache.insert(key, encoded.clone());
+        Ok(encoded)
+    }
 }
 
 pub(crate) struct HeapPlan {
@@ -31,13 +98,13 @@ pub(crate) struct HeapPlan {
 }
 
 struct Bindings {
-    live: HashMap<Key, Weak<Bound>>,
+    live: FastMap<Key, Weak<Bound>>,
     prune_at: usize,
 }
 impl Default for Bindings {
     fn default() -> Self {
         Self {
-            live: HashMap::new(),
+            live: FastMap::default(),
             prune_at: 128,
         }
     }
@@ -250,12 +317,10 @@ impl HeapPlan {
                 if !std::ptr::eq(ctx, slice.span.buffer.ctx.as_ref()) {
                     return Err(Error::WrongDevice);
                 }
-                let bytes = unsafe {
-                    ctx.renderer
-                        .encode_heap_buffer(kind, slice.address(), slice.size())
-                }
-                .map_err(error)?;
-                return Ok(Encoded::Owned(Box::new(bytes)));
+                let bytes = ctx
+                    .heap_plans
+                    .buffer_descriptor(ctx, kind, slice.address(), slice.size())?;
+                return Ok(Encoded::Owned(bytes));
             }
             _ => {
                 return Err(Error::Invalid(
@@ -272,7 +337,7 @@ impl HeapPlan {
 
 enum Encoded<'a> {
     Borrowed(&'a HeapDescriptor),
-    Owned(Box<HeapDescriptor>),
+    Owned(HeapDescriptor),
 }
 
 impl HeapPlans {

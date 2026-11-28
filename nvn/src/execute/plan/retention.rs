@@ -7,7 +7,7 @@ pub(super) use history::summary as history_summary;
 use std::{
     collections::{BTreeSet, HashMap},
     hash::{BuildHasherDefault, Hasher},
-    sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering::Relaxed},
+    sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering::Relaxed},
 };
 
 #[derive(Default)]
@@ -86,6 +86,26 @@ struct Shard {
     heap: u64,
 }
 
+enum WatchGuard {
+    Flags(Box<[Arc<AtomicBool>]>),
+    Legacy {
+        _links: Vec<lifetime::Lease>,
+        _revoke: Arc<dyn Fn() + Send + Sync>,
+    },
+}
+
+impl WatchGuard {
+    #[inline]
+    fn is_live(&self) -> bool {
+        match self {
+            Self::Flags(flags) => flags
+                .iter()
+                .all(|flag| !flag.load(std::sync::atomic::Ordering::Acquire)),
+            Self::Legacy { .. } => true,
+        }
+    }
+}
+
 struct Entry {
     value: Arc<Binding>,
     installed: u64,
@@ -94,8 +114,7 @@ struct Entry {
     heap: u64,
     has_shared_products: bool,
     _backing: Option<BackingLease>,
-    _links: Vec<lifetime::Lease>,
-    _revoke: Arc<dyn Fn() + Send + Sync>,
+    watch: WatchGuard,
 }
 
 struct Detached {
@@ -300,7 +319,7 @@ impl Cache {
         &self,
         key: u64,
         local: &mut Shard,
-        watch: &lifetime::Watch<'_>,
+        watch: &mut lifetime::Watch<'_>,
         retired: &mut Vec<Detached>,
     ) -> Option<BackingLease> {
         if watch.footprints().map(|(_, bytes)| bytes).sum::<u64>() > BACKING_LIMIT {
@@ -357,7 +376,7 @@ impl Cache {
         true
     }
 
-    fn acquire_backing(&self, watch: &lifetime::Watch<'_>) -> Option<BackingLease> {
+    fn acquire_backing(&self, watch: &mut lifetime::Watch<'_>) -> Option<BackingLease> {
         let mut backing = self.backing.lock().unwrap();
         let new: u64 = watch
             .footprints()

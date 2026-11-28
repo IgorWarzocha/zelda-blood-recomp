@@ -1,15 +1,23 @@
 //! Disjoint authority intervals. Adjacent equal owners stay one range.
-//! The overlay contains only this queue cut.
+//! The overlay contains only this queue cut, stored inline while small.
 use rangemap::RangeMap;
-use std::{
-    iter::Peekable,
-    ops::{ControlFlow, Range},
-};
+use std::{iter::Peekable, ops::Range};
+mod flat;
+mod iter;
+pub(in crate::graphics::guest_memory) use iter::HoleCursor;
+use iter::{HolesIter, IntoRangesIter, OverlapsIter, RangesIter, RawIter};
+
+const FLAT_LIMIT: usize = 64;
+
+enum Backing<T> {
+    Flat(Vec<(Range<u64>, T)>),
+    Tree(RangeMap<u64, T>),
+}
 
 pub(in crate::graphics::guest_memory) struct Intervals<T> {
-    map: RangeMap<u64, T>,
+    backing: Backing<T>,
     // Conservative bounding envelope of stored intervals ([min, max)).
-    // Empty iff map.is_empty(); always a superset of every stored range.
+    // Empty iff backing has no intervals; always a superset of every stored range.
     min: u64,
     max: u64,
 }
@@ -17,7 +25,7 @@ pub(in crate::graphics::guest_memory) struct Intervals<T> {
 impl<T> Default for Intervals<T> {
     fn default() -> Self {
         Self {
-            map: RangeMap::new(),
+            backing: Backing::Flat(Vec::new()),
             min: u64::MAX,
             max: 0,
         }
@@ -27,12 +35,15 @@ impl<T> Default for Intervals<T> {
 impl<T: Clone + PartialEq> Intervals<T> {
     #[inline]
     pub fn any(&self) -> bool {
-        !self.map.is_empty()
+        match &self.backing {
+            Backing::Flat(v) => !v.is_empty(),
+            Backing::Tree(m) => !m.is_empty(),
+        }
     }
 
     #[inline]
     fn outside(&self, start: u64, end: u64) -> bool {
-        self.map.is_empty() || end <= self.min || start >= self.max
+        !self.any() || end <= self.min || start >= self.max
     }
 
     #[inline]
@@ -47,21 +58,55 @@ impl<T: Clone + PartialEq> Intervals<T> {
 
     #[inline]
     fn note_remove(&mut self) {
-        if self.map.is_empty() {
+        if !self.any() {
+            self.backing = Backing::Flat(Vec::new());
             self.min = u64::MAX;
             self.max = 0;
         }
     }
 
+    #[inline]
+    fn maybe_promote(&mut self) {
+        if let Backing::Flat(v) = &mut self.backing
+            && v.len() > FLAT_LIMIT
+        {
+            let mut map = RangeMap::new();
+            for (r, val) in std::mem::take(v) {
+                map.insert(r, val);
+            }
+            self.backing = Backing::Tree(map);
+        }
+    }
+
+    fn bounds(&self) -> Option<(u64, u64, usize)> {
+        match &self.backing {
+            Backing::Flat(v) => v
+                .first()
+                .map(|(first, _)| (first.start, v.last().unwrap().0.end, v.len())),
+            Backing::Tree(m) => m
+                .first_range_value()
+                .map(|(first, _)| (first.start, m.last_range_value().unwrap().0.end, m.len())),
+        }
+    }
+
     pub fn any_overlap(&self, range: Range<u64>) -> bool {
-        !range.is_empty() && !self.outside(range.start, range.end) && self.map.overlaps(&range)
+        if range.is_empty() || self.outside(range.start, range.end) {
+            return false;
+        }
+        match &self.backing {
+            Backing::Flat(v) => flat::any_overlap(v, &range),
+            Backing::Tree(m) => m.overlaps(&range),
+        }
     }
 
     pub fn at(&self, addr: u64) -> Option<&T> {
-        if self.map.is_empty() || addr < self.min || addr >= self.max {
+        if !self.any() || addr < self.min || addr >= self.max {
             return None;
         }
-        self.map.get(&addr)
+        match &self.backing {
+            Backing::Flat(v) => flat::at(v, addr),
+            Backing::Tree(m) => m.get(&addr),
+        }
     }
 
     pub fn gaps(&self, range: Range<u64>) -> Vec<Range<u64>> {
@@ -75,7 +120,10 @@ impl<T: Clone + PartialEq> Intervals<T> {
     }
 
     pub fn holes<'a>(&'a self, range: &'a Range<u64>) -> impl Iterator<Item = Range<u64>> + 'a {
-        self.map.gaps(range).filter(|hole| !hole.is_empty())
+        match &self.backing {
+            Backing::Flat(v) => HolesIter::Flat(flat::holes(v, range)),
+            Backing::Tree(m) => HolesIter::Tree(m.gaps(range).filter(|hole| !hole.is_empty())),
+        }
     }
 
     pub fn hole_cursor(&self) -> HoleCursor<'_, T> {
@@ -87,24 +135,29 @@ impl<T: Clone + PartialEq> Intervals<T> {
     }
 
     pub fn overlaps(&self, range: Range<u64>) -> impl Iterator<Item = (Range<u64>, &T)> {
-        let query = if self.outside(range.start, range.end) {
-            0..0
-        } else {
-            range.clone()
-        };
-        self.map
-            .overlapping(query)
-            .filter_map(move |(stored, value)| clip(stored, &range).map(|part| (part, value)))
+        if self.outside(range.start, range.end) {
+            return OverlapsIter::Empty;
+        }
+        match &self.backing {
+            Backing::Flat(v) => OverlapsIter::Flat(flat::overlaps(v, range)),
+            Backing::Tree(m) => OverlapsIter::Tree {
+                inner: m.overlapping(range.clone()),
+                query: range,
+            },
+        }
     }
 
     /// Positive coverage of the entire half-open range by one retained owner.
     pub fn covers(&self, range: &Range<u64>, value: &T) -> bool {
-        if self.map.is_empty() || range.start < self.min || range.end > self.max {
+        if !self.any() || range.start < self.min || range.end > self.max {
             return false;
         }
-        self.map
-            .get_key_value(&range.start)
-            .is_some_and(|(stored, old)| stored.end >= range.end && old == value)
+        match &self.backing {
+            Backing::Flat(v) => flat::covers(v, range, value),
+            Backing::Tree(m) => m
+                .get_key_value(&range.start)
+                .is_some_and(|(stored, old)| stored.end >= range.end && old == value),
+        }
     }
 
     pub fn set(&mut self, range: Range<u64>, value: T) {
@@ -112,7 +165,15 @@ impl<T: Clone + PartialEq> Intervals<T> {
             return;
         }
         self.note_insert(range.start, range.end);
-        self.map.insert(range, value);
+        match &mut self.backing {
+            Backing::Flat(v) => {
+                flat::set(v, range, value);
+                self.maybe_promote();
+            }
+            Backing::Tree(m) => {
+                m.insert(range, value);
+            }
+        }
     }
 
     /// Apply one value to sorted, disjoint nonempty runs. A single cursor
@@ -131,7 +192,7 @@ impl<T: Clone + PartialEq> Intervals<T> {
             self.insert_disjoint(ranges.iter().cloned(), value);
             return;
         }
-        let mut original = self.map.overlapping(first.start..end).peekable();
+        let mut original = self.overlaps_raw(first.start..end).peekable();
         let changed: Vec<_> = ranges
             .iter()
             .filter(|range| {
@@ -139,8 +200,6 @@ impl<T: Clone + PartialEq> Intervals<T> {
                     .next_if(|(old, _)| old.end <= range.start)
                     .is_some()
                 {}
-                // RangeMap merges adjacent equal owners, so full coverage
-                // by this owner can only be one stored interval.
                 !original.peek().is_some_and(|(old, owner)| {
                     old.start <= range.start && range.end <= old.end && *owner == &value
                 })
@@ -150,30 +209,51 @@ impl<T: Clone + PartialEq> Intervals<T> {
         self.insert_disjoint(changed.into_iter(), value);
     }
 
+    fn overlaps_raw(&self, query: Range<u64>) -> RawIter<'_, T> {
+        match &self.backing {
+            Backing::Flat(v) => RawIter::Flat(flat::overlapping(v, query).iter()),
+            Backing::Tree(m) => RawIter::Tree(m.overlapping(query)),
+        }
+    }
+
     fn insert_disjoint(&mut self, ranges: impl Iterator<Item = Range<u64>>, value: T) {
         let mut ranges = ranges.peekable();
+        let mut value = Some(value);
         while let Some(mut range) = ranges.next() {
             while let Some(next) = ranges.next_if(|next| next.start == range.end) {
                 range.end = next.end;
             }
             self.note_insert(range.start, range.end);
-            if ranges.peek().is_none() {
-                self.map.insert(range, value);
-                break;
+            let val = if ranges.peek().is_none() {
+                value.take().unwrap()
+            } else {
+                value.as_ref().unwrap().clone()
+            };
+            match &mut self.backing {
+                Backing::Flat(v) => flat::set(v, range, val),
+                Backing::Tree(m) => m.insert(range, val),
             }
-            self.map.insert(range, value.clone());
         }
+        self.maybe_promote();
     }
 
     pub fn remove(&mut self, range: Range<u64>) {
-        if !range.is_empty() && !self.outside(range.start, range.end) {
-            self.map.remove(range);
-            self.note_remove();
+        if range.is_empty() || self.outside(range.start, range.end) {
+            return;
         }
+        match &mut self.backing {
+            Backing::Flat(v) => {
+                flat::remove(v, range);
+                self.maybe_promote();
+            }
+            Backing::Tree(m) => {
+                m.remove(range);
+            }
+        }
+        self.note_remove();
     }
 
     /// Subtract an immutable sorted write footprint from existing observations.
-    /// Visit each stored node once and retain every unwritten hole.
     pub fn remove_disjoint(&mut self, ranges: &[Range<u64>]) {
         let Some(first) = ranges.first() else {
             return;
@@ -198,26 +278,21 @@ impl<T: Clone + PartialEq> Intervals<T> {
         });
     }
 
-    /// Revoke only the existing receipts intersected by this cut. A tiled
-    /// image can contribute thousands of runs while the CPU has observed
-    /// only a handful of spans. Search from those observers and replace each
-    /// touched node once, retaining every exact hole in the write footprint.
     pub fn remove_overlaps<U: Clone + PartialEq>(&mut self, written: &Intervals<U>) {
-        if self.map.is_empty() {
+        if !self.any() {
             return;
         }
-        let Some((first, _)) = written.map.first_range_value() else {
+        let Some((start, end, len)) = written.bounds() else {
             return;
         };
-        if written.map.len() == 1 {
-            self.remove(first.clone());
+        if len == 1 {
+            self.remove(start..end);
             return;
         }
-        let end = written.map.last_range_value().unwrap().0.end;
-        if self.outside(first.start, end) {
+        if self.outside(start, end) {
             return;
         }
-        self.subtract(first.start..end, |stored| {
+        self.subtract(start..end, |stored| {
             written.overlaps(stored).map(|(cut, _)| cut)
         });
     }
@@ -229,15 +304,13 @@ impl<T: Clone + PartialEq> Intervals<T> {
     ) {
         let mut removals = Vec::new();
         let mut survivors = Vec::new();
-        for (stored, value) in self.map.overlapping(envelope) {
+        for (stored, value) in self.overlaps_raw(envelope) {
             let mut cuts = cuts(stored.clone()).peekable();
             let Some(first) = cuts.next() else { continue };
             if cuts.peek().is_none() {
                 removals.push(first);
                 continue;
             }
-            // Multiple cuts in one node: remove once, then restore exact
-            // survivors, without repeatedly splitting a shrinking tail.
             removals.push(stored.clone());
             let mut at = stored.start;
             for cut in std::iter::once(first).chain(cuts) {
@@ -251,20 +324,33 @@ impl<T: Clone + PartialEq> Intervals<T> {
             }
         }
         for range in removals {
-            self.map.remove(range);
+            match &mut self.backing {
+                Backing::Flat(v) => flat::remove(v, range),
+                Backing::Tree(m) => m.remove(range),
+            }
         }
         for (range, value) in survivors {
-            self.map.insert(range, value);
+            match &mut self.backing {
+                Backing::Flat(v) => flat::set(v, range, value),
+                Backing::Tree(m) => m.insert(range, value),
+            }
         }
+        self.maybe_promote();
         self.note_remove();
     }
 
     pub fn into_ranges(self) -> impl Iterator<Item = (Range<u64>, T)> {
-        self.map.into_iter()
+        match self.backing {
+            Backing::Flat(v) => IntoRangesIter::Flat(v.into_iter()),
+            Backing::Tree(m) => IntoRangesIter::Tree(m.into_iter()),
+        }
     }
 
     pub fn ranges(&self) -> impl Iterator<Item = (&Range<u64>, &T)> {
-        self.map.iter()
+        match &self.backing {
+            Backing::Flat(v) => RangesIter::Flat(v.iter()),
+            Backing::Tree(m) => RangesIter::Tree(m.iter()),
+        }
     }
 
     pub fn visible(&self, overlay: &Self, range: Range<u64>, visit: impl FnMut(Range<u64>, &T)) {
@@ -348,60 +434,7 @@ impl<T: Clone + PartialEq> Intervals<T> {
     }
 }
 
-/// One immutable ledger loan. The interval before the remembered covered run
-/// is known empty back to the last seek. Sparse queries beyond either end seek
-/// directly rather than walking unrelated authority between two input rows.
-pub(in crate::graphics::guest_memory) struct HoleCursor<'a, T> {
-    intervals: &'a Intervals<T>,
-    gap_start: u64,
-    covered: Range<u64>,
-}
-
-impl<T: Clone + PartialEq> HoleCursor<'_, T> {
-    pub fn try_visit<B>(
-        &mut self,
-        range: &Range<u64>,
-        mut hole: impl FnMut(Range<u64>) -> ControlFlow<B>,
-    ) -> ControlFlow<B> {
-        let mut at = range.start;
-        if at >= range.end {
-            return ControlFlow::Continue(());
-        }
-        if at >= self.gap_start && at < self.covered.end {
-            if at < self.covered.start {
-                hole(at..range.end.min(self.covered.start))?;
-            }
-            if range.end <= self.covered.end {
-                return ControlFlow::Continue(());
-            }
-            at = self.covered.end;
-        }
-        if self.intervals.outside(at, range.end) {
-            if at < range.end {
-                hole(at..range.end)?;
-            }
-            return ControlFlow::Continue(());
-        }
-        for (covered, _) in self.intervals.map.overlapping(at..u64::MAX) {
-            self.gap_start = at;
-            self.covered = covered.clone();
-            if at < covered.start {
-                hole(at..range.end.min(covered.start))?;
-            }
-            if range.end <= covered.end {
-                return ControlFlow::Continue(());
-            }
-            at = covered.end;
-        }
-        self.gap_start = at;
-        self.covered = u64::MAX..u64::MAX;
-        if at < range.end {
-            hole(at..range.end)?;
-        }
-        ControlFlow::Continue(())
-    }
-}
-
+#[inline]
 fn clip(stored: &Range<u64>, query: &Range<u64>) -> Option<Range<u64>> {
     let range = stored.start.max(query.start)..stored.end.min(query.end);
     (!range.is_empty()).then_some(range)

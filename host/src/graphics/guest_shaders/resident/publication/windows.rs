@@ -1,14 +1,46 @@
 //! Retain the admitted affine directory separately from invocation root words.
 use super::*;
+use std::hash::{BuildHasherDefault, Hasher};
 mod rows;
 mod totals;
+
+#[derive(Default)]
+struct FastHash(u64);
+
+impl Hasher for FastHash {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut chunks = bytes.chunks_exact(8);
+        for chunk in &mut chunks {
+            let v = u64::from_ne_bytes(chunk.try_into().unwrap());
+            self.0 = (self.0 ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        for &b in chunks.remainder() {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0 ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.write_u64(u64::from(i));
+    }
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHash>>;
 
 #[derive(Default)]
 pub(super) struct Windows {
     current: Option<Arc<Resolved>>,
     proof: MappingProof,
     rows: rows::Rows,
-    ranges: HashMap<Range, Admission>,
+    ranges: FastMap<Range, Admission>,
     data: nvn::DataPublication,
     imported: Option<(Arc<[n::MemorySpan]>, PhysicalSlice)>,
 }
@@ -70,7 +102,7 @@ impl Windows {
         self.current = None;
         let proof = MappingProof::capture(device);
         let mut prior = std::mem::take(&mut self.ranges);
-        let mut ranges = HashMap::<Range, Admission>::new();
+        let mut ranges = FastMap::<Range, Admission>::default();
         let mut rows = std::mem::take(&mut self.rows);
         rows.begin();
         // Canonical source windows are already disjoint, and splitting a
@@ -85,22 +117,13 @@ impl Windows {
         });
         let mut uses = Vec::<PhysicalUse>::with_capacity(input.len());
         let mut holes = Vec::new();
-        let mut by_range = HashMap::new();
+        let mut by_range = (!disjoint).then(FastMap::default);
         let mut resolved = Vec::with_capacity(input.len());
         for window in input.iter() {
             let piece_uses = &mut work.piece_uses;
             let mut piece = |range, slice: PhysicalSlice| {
                 let write = window.access & n::ACCESS_WRITE != 0;
-                let physical = if disjoint {
-                    let physical = slice.address();
-                    *piece_uses += 1;
-                    uses.push(PhysicalUse {
-                        range: slice,
-                        write,
-                        read_role: nvn::PhysicalReadRole::Storage,
-                    });
-                    physical
-                } else {
+                let physical = if let Some(by_range) = &mut by_range {
                     let index = *by_range.entry(range).or_insert_with(|| {
                         let index = uses.len();
                         *piece_uses += 1;
@@ -113,6 +136,15 @@ impl Windows {
                     });
                     uses[index].write |= write;
                     uses[index].range.address()
+                } else {
+                    let physical = slice.address();
+                    *piece_uses += 1;
+                    uses.push(PhysicalUse {
+                        range: slice,
+                        write,
+                        read_role: nvn::PhysicalReadRole::Storage,
+                    });
+                    physical
                 };
                 resolved.push(ResolvedWindow {
                     range,
