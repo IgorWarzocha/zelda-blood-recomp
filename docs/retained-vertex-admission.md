@@ -1,13 +1,11 @@
 # Retained vertex admission and native instance divisors
 
 The vertex declaration owns immutable fetch geometry. Draws still own current
-buffers, mappings, indices, counts and first-instance values. This implements
-the native geometry part of the Echora sampler/geometry checklist without
-changing shader positions or guessing visibility.
+buffers, mappings, indices, counts and first-instance values.
 
 ## Native divisor contract
 
-Adapter selection already requires Vulkan 1.4. Device creation queries and
+Adapter selection requires Vulkan 1.4. Device creation queries and
 enables the promoted vertex-attribute-divisor feature alongside dynamic vertex
 input, retaining `maxVertexAttribDivisor` and
 `supportsNonZeroFirstInstance`. The pinned Ash bindings expose the promoted
@@ -44,17 +42,16 @@ owner is created. It retains the logical-device identity so another device
 cannot borrow the admission. The layout key already contains stream stride
 and divisor; a changed declaration selects a new owner.
 
-Generated-command identity now retains that same scalar owner. The usual
+Generated-command identity retains that same scalar owner. The usual
 comparison is pointer equality. A separately wrapped declaration compares its
 exact binding, stride, rate, divisor, location, format and offset. The shared
 budget charges the original allocation once. It retains no Vulkan buffer,
 image, descriptor, device context or guest-byte authority.
 
 `vk::graphics::vertex_format_bytes` is the shared byte-width definition for
-native fetch windows and renderer preflight. It includes core packed formats
-that the former renderer table omitted. Format width never establishes actual
-device support. An unknown extension width keeps the previous conservative
-binding or diagnostic route.
+native fetch windows and renderer preflight, including core packed formats.
+Format width never establishes actual device support. An unknown extension
+width keeps the conservative binding or diagnostic route.
 
 The renderer pipeline retains attributes grouped by binding, their widths and
 the maximum attribute end. An ordinary valid draw checks one aggregate range
@@ -70,13 +67,3 @@ Preflight keeps its structural binding checks and original recorded operation,
 including query and completion effects, but does not subtract one from a zero
 count. GPU-indirect draws do not derive a vertex range from unused CPU count
 fields. Their actual argument bytes remain the ordered device input.
-
-## Validation and remaining acceptance
-
-The changes pass scoped `cargo check -p nvn --locked --offline` and
-`cargo check -p host --locked --offline` builds with Rust 1.100.0 and the
-original shader build scripts. They require no synthetic
-inputs or game execution. Desktop acceptance still needs reached ordinary,
-indexed and indirect draws with their real stream declarations, plus visual
-comparison of the original scene. This source change makes no FPS or foliage
-visibility claim.

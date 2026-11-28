@@ -4,19 +4,14 @@ Ordered admission derives physical buffer dependencies from the original shader 
 
 ## Admitted analysis through publication
 
-`StageTemplate` already owns successful analysis for its exact `Source`.
+`StageTemplate` owns successful analysis for its exact `Source`.
 `PacketInputs` borrows that same owner through materialisation. Publication
 qualifies the source analysis against the selected artifact's native constant
 interface once per retained `Facts` product. Both sparse bank footprints and
-indirect driver-word masks consume that qualification. Packet hits no longer
-probe analysis readiness, fetch another analysis `Arc`, or compare the same
-constant-interface vectors again.
-
-This removes repeated qualification. The exact template's analysis was already
-ready on this path. Current launch patches, diagnostics and scene requirements
-still determine which physical words are needed. Source or artifact changes
-reopen compatibility. Mapping, authority, observation and physical completion
-keep their existing owners.
+indirect driver-word masks borrow that qualification. Current launch patches,
+diagnostics and scene requirements determine which physical words are needed.
+Source or artifact changes reopen compatibility. Mapping, authority,
+observation and physical completion keep their own owners.
 
 ## Shader-owned and draw-owned read footprints
 
@@ -64,7 +59,7 @@ required root. The optional first group mirror in C0 is independently qualified.
 No GPU-authored argument becomes a CPU scalar. Logical driver patch unknowns
 remain unchanged for resource selection. Indexed reads, unavailable/mismatched
 source analysis, scene requirements and configured snapshot capture retain
-the previous conservative path.
+the conservative path.
 
 ## Exact transfer and alias boundaries
 
@@ -95,20 +90,12 @@ than 128 disjoint runs fall back to a conservative synchronisation envelope.
 That envelope grants no byte authority to padding or holes. CPU observation
 still requires the original producer and publication receipts.
 
-## Checklist coverage and remaining qualification
+## Source owners and consumer checks
 
-[PR #339](https://github.com/IgorWarzocha/zelda-rust-recomp/pull/339)
-already supplied the residency and exact-transfer mechanisms below. The admitted
-analysis handoff extends that owner chain without replacing those mechanisms.
-
-| Checklist scope | Existing source owners | Remaining original-workload evidence |
+| Scope | Source owners | Workload check |
 | --- | --- | --- |
 | GPU-written uniforms | `resident/publication/banks.rs` retains mapped bank slices and sparse fixed reads. `nvn/src/execute/buffers.rs` carries the admitted raw dependencies to native execution. | Join each actual writer to its selected uniform consumer, including remaps and CPU access. |
 | GPU-written indices and indirect arguments | `host/src/graphics/guest_commands/render/arguments.rs`, `host/src/graphics/guest_commands/compute.rs` and `nvn/src/draw/vertex_input.rs` retain original argument buffers, exact known windows and mapping owners. Unknown index values keep conservative vertex coverage. | Join original records, accepted GPU work and consumed versions in the desktop capture. |
 | Indirect driver mirrors | `ampere-spirv/src/emit/native/constants.rs` emits native `NumWorkgroups`. Source analysis, resident inputs and native argument recorders retain the necessary mirror masks. | Exercise scalar, vector, indexed, scene and diagnostic consumers with the actual shader payloads. |
 | Exact uploads and image aliases | `nvn/src/publication/bank.rs`, `nvn/src/tiling/linear.rs`, `nvn/src/tiling/window.rs` and `nvn/src/region.rs` retain selected bank words, exact whole blocks and preservation for partial writes. | Qualify partial tile and compressed routes through actual consumer completion. |
 | Overlapping copies and observation | `nvn/src/commands/overlapping.rs` preserves threatened source bytes before ordered writes. `nvn/src/resource_read.rs` groups exact target runs without granting authority to holes. | Verify aliased original ranges, concurrent stores, fault verdicts and release visibility in the desktop capture. |
-
-The cloud host build checks these source paths. It does not establish frame
-rate, transferred traffic, correctness of the displayed scene or completion of
-the checklist's original-game qualification.

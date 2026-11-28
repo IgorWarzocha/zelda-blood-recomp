@@ -17,7 +17,7 @@ Vulkan reference: [synchronization and submission order](https://docs.vulkan.org
 
 ## Host observations
 
-Actual blocked reads nominate complete raw fragments. A lazy Source-owned index retains exact writer coverage and final reader positions for reports, copies, fills and shader buffers. Recording qualifies the current bound operations and alias bridges, then releases the fragments at their latest safe access before the remaining device work. A terminal access can use an existing programme boundary before unrelated later programmes. [Raw producer observations](raw-producer-observations.md) records the coverage and remaining workload qualification.
+Actual blocked reads nominate complete raw fragments. A lazy Source-owned index retains exact writer coverage and final reader positions for reports, copies, fills and shader buffers. Recording qualifies the current bound operations and alias bridges, then releases the fragments at their latest safe access before the remaining device work. A terminal access can use an existing programme boundary before unrelated later programmes. See [raw producer observations](raw-producer-observations.md) for cut selection and fallback.
 
 A raw point uses the qualified [RADV marker](host-producer-points.md) or a Vulkan timeline signal at the producer position in the same queue call. Its prefix fault verdict and byte visibility are independent of physical retirement. Each fragment retains its own release identity and observation. Coalesced alias intervals split at the point's original coverage. An adjacent unreleased byte cannot borrow it. SDK scalars and predicates can use the same exact observations. Unmapped, converted or unproved bytes use canonical publication.
 

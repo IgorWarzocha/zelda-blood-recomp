@@ -8,7 +8,7 @@ existing ownership.
 
 ## Decline before object creation
 
-`nvn/src/allocation/dma_buf.rs` now acquires the process's original exporter
+`nvn/src/allocation/dma_buf.rs` acquires the process's original exporter
 and reserves its initial live credit before `vkCreateBuffer`. A memoized
 exporter failure or full live budget therefore performs no Vulkan object
 creation, requirement query, destruction or payload fill. The exporter itself
@@ -29,25 +29,25 @@ exports the exact extent and seals further writes. The returned `PhysicalSlice`
 retains its Buffer, Memory and allocation Block. Physical allocation destruction
 releases the import credit; logical directory replacement does not.
 
-## Existing directory retention
+## Directory retention
 
-`host/src/graphics/guest_shaders/resident/publication/windows.rs` already keeps
+`host/src/graphics/guest_shaders/resident/publication/windows.rs` keeps
 the imported `PhysicalSlice` alongside the original immutable span directory.
 An unchanged directory on the same physical device borrows that original
 slice. Replacement keeps old versions alive through the ShaderPacket, Launch,
-Program and accepted physical submission that still use them. This pass adds
-no second directory cache and preserves original range offsets and backing.
+Program and accepted physical submission that still use them. Each version
+keeps its original range offsets and backing.
 
 ## The actual enqueue join
 
-The existing opt-in trace now distinguishes declared slice uses from Vulkan
+The opt-in trace distinguishes declared slice uses from Vulkan
 objects. It uses the original device `owner` and timeline `batch` throughout.
 
-| Existing event | Owner and added observations |
+| Event | Owner and observations |
 | --- | --- |
 | `nvn_dma_buf_storage_import` | The allocation owner records the original device, VkBuffer, VkDeviceMemory, BDA, logical bytes, allocation bytes, memory-type intersection and dedicated requirement. |
 | `nvn_dma_buf_storage_accepted` | After successful native enqueue, the accepted Programs lend their actual imported slices. The event records uses, unique slices/bytes, distinct VkBuffers, distinct VkDeviceMemory objects and physical allocation bytes. |
-| `nvn_queue_submit` | The exact `queue_submit2` owner retains its lock/call wall endpoints and adds the actual submit-info, command, wait and signal counts, plus the calling thread's user and kernel CPU deltas. |
+| `nvn_queue_submit` | The `queue_submit2` owner records lock and call wall endpoints, actual submit-info, command, wait and signal counts, and the calling thread's user and kernel CPU deltas. |
 
 `nvn/src/device/submit/imports.rs` performs the existing diagnostic-only resource
 walk behind the event gate. Normal enqueue performs no additional resource
@@ -71,16 +71,6 @@ attribution still needs the same run's callchains and matching driver/kernel
 sources. An import event without an accepted-body join proves allocation, not
 use by that submission.
 
-## Checklist boundary
-
-The source pass removes avoidable creation on declined optional imports and
-completes the existing owner-based diagnostics for the Fritchii imported-object
-row. Packing compatible immutable directories remains conditional on observed
-material object-count cost in the real workload. No such measurement is
-available in this cloud checkout. Object count, driver wall time and kernel CPU
+Consider packing compatible immutable directories only if attribution shows a
+material object-count cost. Object count, driver wall time and kernel CPU
 alone do not establish a causal benefit from packing.
-
-Validation uses a scoped `cargo check -p nvn --locked`, formatting, diff and
-module-size checks. No game, desktop run or synthetic input is used. The user's
-desktop run must establish actual pilot admission, imported directory use,
-kernel attribution and whether a packing change is warranted.

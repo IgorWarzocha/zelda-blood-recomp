@@ -1,14 +1,9 @@
 # Independent exact shader preparation
 
-The shader lead discovery thread previously compiled each cold candidate itself.
-One long optimizer call therefore prevented later independent source or fragment
-requests from reaching any compiler lane. Live demand could join that flight,
-but its promotion capability could only search the separate live queue.
-
 ## Shared producer ownership
 
-Discovery now loads warm products and submits an owned `ExecutableRequest` to
-the existing artifact worker cohort. Original source declarations, device
+Discovery loads warm products and submits cold candidates as owned
+`ExecutableRequest` values to the shared artifact workers. Source declarations, device
 projection, exact specialization and canonical executable identity remain on
 that request. No guest resource or mutable operand enters the queue.
 
@@ -39,9 +34,8 @@ use the original cancellation and child cleanup contract. A partial thread spawn
 retains the usable cohort. Failure before the first lane exists does not cancel
 the shared required owner. A single surviving lane does not start optional lead.
 
-The weak canonical flight index now reclaims expired entries once per 128 new
-producers. A large active frontier no longer triggers a complete map scan on
-every new request. The index retains no strong artifact, source or flight owner.
+The weak canonical flight index reclaims expired entries once per 128 new
+producers. It retains no strong artifact, source or flight owner.
 
 ## Consumer and pipeline boundaries
 
@@ -51,26 +45,15 @@ still qualifies the checked executable against the current device and creates
 the exact live stage layout. Neither a preview nor executable equality lends
 descriptor, mapping, argument or completion authority.
 
-Compute and graphics PSOs already use the shared `DriverWork` cohort described
-in [first needed pipelines](startup-pipeline-demand.md). Their original pending
-pipelines, physical admission requests and ordered issue promotion remain in
-place. This change removes the upstream serialized compiler discovery pass and
-allows those downstream consumers to encounter independently prepared artifacts.
+Compute and graphics PSOs use the shared `DriverWork` cohort described in
+[first-needed pipelines](startup-pipeline-demand.md). This downstream owner
+retains pending pipelines, physical admission and ordered issue promotion.
 
-Native metadata preparation already carries one `PreparedMetadata` result slot
+Native metadata preparation carries one `PreparedMetadata` result slot
 from capture through its late consumer. Its required queue promotion and nested
 inline fallback avoid waiting for children behind the same worker cohort. These
 contracts remain separate from shader executable admission.
 
-## Validation and remaining acceptance
-
-`cargo check -p host --locked` and formatting checks cover the changed source
-with Rust 1.100.0 and the real Vulkan shader and SPIRV Tools build dependencies.
-No game, desktop or synthetic input was run.
-
-This implements another source mechanism for Echora independent preparation and
-Fritchii pipeline preparation and identity. Fresh area measurements must still
-join candidate keys to actual live demand and report useful lead, remaining
-shader waits, driver waits and displayed frame rate. Queue admission and a warm
-candidate count do not prove that a scene used a prepared product. Runtime
-capacity and backpressure acceptance still requires the real workload and device.
+To measure useful lead, join candidate keys to actual demand on cold area entry
+and measure the remaining shader and driver waits. Queue admission and warm
+candidate counts do not prove that a ready prefix advanced.

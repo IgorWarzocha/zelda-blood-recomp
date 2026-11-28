@@ -35,7 +35,7 @@ selected material groups. Current guest registration filtering stays at the
 consumer. Immutable point/body writer indexes use the complete source footprint:
 extra writers can refuse an optional selector loan but cannot grant byte
 authority. The alias plan retains ordinals and writer ranges, while the source
-keeps the original physical leases. Refs #354.
+keeps the original physical leases.
 
 The CPU source observation still occurs in original programme order under
 `SharedSpace`. Native write epochs, exact canonical mutation history, pending
@@ -169,7 +169,7 @@ The shader still loads selectors at their original instructions and checks each 
 `IMAD.WIDE` with an unsigned constant multiplier retains the original pointer,
 the scalar operand and the multiplier. The multiplier lives outside the U32
 scalar expression: multiplying in that expression would discard the product's
-high word. Constant-bank 64-bit addends now enter the same provenance owner as
+high word. Constant-bank 64-bit addends enter the same provenance owner as
 register-pair addends. Source guards and CFG joins still decide whether both
 pointer halves belong to the same producer.
 
@@ -257,10 +257,6 @@ Static invalid groups retain ordered per-row admission and the original first
 fault. Input-authority diagnostics also use the per-row path to preserve roles.
 Mapping replacement, CPU writes, GPU writers, image aliases, fault verdicts and
 physical retirement keep their existing independent boundaries.
-
-This advances Echora's **Retain mapping and effects** and Fritchii's
-**Demand-scoped sampled inputs** under #354. Remaining catalogue work, sparse
-vacancy coverage and completed work still need original-game qualification.
 
 Sources: [input group owner](../nvn/src/physical/inputs.rs),
 [admission plan](../nvn/src/physical/inputs/plan.rs),

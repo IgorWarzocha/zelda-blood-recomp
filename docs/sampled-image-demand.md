@@ -16,8 +16,8 @@ Optional rows with one readable, unguarded CPU-backed mapping can keep
 the pre-write generation at that same ordered cut. Native write faults and
 checked host writes preserve modified pages before mutation. An image still
 uncopied when its slot is selected fills its final mapped upload directly from
-that generation, or uses the RAM route if placement is unavailable. Previously
-installed surfaces and reusable packed products remain eligible. Guarded,
+that generation, or uses the RAM route if placement is unavailable. Existing
+surfaces and reusable packed products remain eligible. Guarded,
 pinned, unwatchable and over-budget sources retain the original acquisition
 path. The alias plane still qualifies current producers, and the native view
 and transfer storage keep their existing physical completion lifetimes.
@@ -33,8 +33,7 @@ each distinct original `AliasGeometry` once. It keeps sorted bounds and prefix
 maximum ends to nominate intersecting geometries, then checks their exact
 texel runs. It never expands or copies every tiled run into another union.
 
-Selector words no longer rescan all image accesses or all body points. The
-normal path builds its index only if a selector actually needs it. Image-plan
+The normal path builds its index only if a selector actually needs it. Image-plan
 replacement drops the old index through the existing mapping and storage
 receipts. An unrelated registry revision can lend the original current plan.
 There is no separate address history or global cache.
