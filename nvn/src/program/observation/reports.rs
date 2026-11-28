@@ -118,9 +118,11 @@ pub(in crate::program) fn entries<'a>(
     let mut cuts = Vec::new();
     for (source, stream) in streams.enumerate() {
         let mut selected = stream.report_cuts.iter().peekable();
-        for (op, original, index) in stream.positioned() {
+        for entry in stream.positioned() {
             let mut destinations = Vec::new();
-            if original {
+            if let Some(index) = entry.original {
+                // A CPU-skipped operation has no release point.
+                while selected.next_if(|cut| cut.after < index).is_some() {}
                 while let Some(cut) = selected.next_if(|cut| cut.after == index) {
                     destinations.push(cut.destination(stream.source));
                 }
@@ -134,12 +136,8 @@ pub(in crate::program) fn entries<'a>(
             }
             entries.push(Entry {
                 source,
-                op,
-                gate: if original {
-                    stream.gate.gate_for(index)
-                } else {
-                    None
-                },
+                op: entry.op,
+                gate: entry.gate,
                 report_cut,
             });
         }

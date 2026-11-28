@@ -83,7 +83,17 @@ impl Cache {
         exact_key: Option<Vec<u64>>,
         work: &mut [u64; WORK],
     ) -> Result<Option<Product>, Error> {
-        let (hash, gates) = plan::key(entries, &sources);
+        let (hash, gates) = match plan::key(entries, &sources) {
+            Ok(Some(key)) => key,
+            Ok(None) => {
+                work[12] = 1;
+                return Ok(None);
+            }
+            Err(reason) => {
+                work[6 + reason as usize] = 1;
+                return Ok(None);
+            }
+        };
         let mut discarded = Vec::new();
         let mut dynamic_indirect = Vec::new();
         let diagnose = platform::frame_trace::event_enabled("nvn_ordered_batch");
@@ -176,11 +186,7 @@ impl Cache {
                 dynamic_indirect.sort_unstable();
                 dynamic_indirect.dedup();
                 let input = match Identity::new(ctx, entries, sources, gates, &dynamic_indirect) {
-                    Ok(Some(input)) => Arc::new(input),
-                    Ok(None) => {
-                        work[12] = 1;
-                        return Ok(None);
-                    }
+                    Ok(input) => Arc::new(input),
                     Err(reason) => {
                         work[6 + reason as usize] = 1;
                         return Ok(None);

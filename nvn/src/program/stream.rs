@@ -13,6 +13,7 @@ use crate::{
     commands::Op,
     context::Context,
     hazards::{BufferScope, Hazards},
+    predicate::{Gate, OpGate},
     surface::Surface,
 };
 use ash::vk;
@@ -29,6 +30,23 @@ pub(super) struct Entry<'a> {
     pub op: &'a Op,
     pub gate: Option<&'a crate::predicate::Gate>,
     pub report_cut: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Positioned<'a> {
+    pub op: &'a Op,
+    pub original: Option<usize>,
+    pub gate: Option<&'a Gate>,
+}
+
+impl<'a> Positioned<'a> {
+    fn unmasked(op: &'a Op) -> Self {
+        Self {
+            op,
+            original: None,
+            gate: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -229,23 +247,42 @@ impl<'a> Stream<'a> {
         self.gate.reads()
     }
 
-    pub fn positioned(self) -> impl Iterator<Item = (&'a Op, bool, usize)> {
+    pub fn positioned(self) -> impl Iterator<Item = Positioned<'a>> {
         // The comparison precedes even the first unconditional body bridge.
         // It observes no body gate or source-relative report selection.
-        let gate = self.gate;
-        gate.whole_prelude()
+        let whole = self.gate.whole_gate();
+        let mut rows = self.gate.operations().iter().peekable();
+        self.gate
+            .whole_prelude()
             .into_iter()
-            .map(|op| (op, false, 0))
+            .map(Positioned::unmasked)
             .chain(
                 ordered::interleaved_positions(self.source, self.bridges, self.launches).flat_map(
                     move |(op, original, index)| {
-                        let skip = original && gate.is_skipped(index);
-                        let prelude = if original && !skip {
-                            gate.op_prelude(index).map(|p| (p, false, index))
+                        let (prelude, main) = if !original {
+                            (None, Some(Positioned::unmasked(op)))
                         } else {
-                            None
+                            // The same ordered cursor provides the skip, prelude
+                            // and draw verdict. Bridges never advance it.
+                            while rows.next_if(|(range, _)| range.end <= index).is_some() {}
+                            let mut main = Positioned {
+                                op,
+                                original: Some(index),
+                                gate: whole,
+                            };
+                            match rows.peek().filter(|(range, _)| range.contains(&index)) {
+                                Some((_, OpGate::Skip)) => (None, None),
+                                Some((range, OpGate::Predicate(binding))) => {
+                                    main.gate = Some(binding.gate());
+                                    let prelude = (range.start == index)
+                                        .then(|| binding.prelude())
+                                        .flatten()
+                                        .map(Positioned::unmasked);
+                                    (prelude, Some(main))
+                                }
+                                None => (None, Some(main)),
+                            }
                         };
-                        let main = (!skip).then_some((op, original, index));
                         prelude.into_iter().chain(main)
                     },
                 ),
@@ -253,6 +290,6 @@ impl<'a> Stream<'a> {
     }
 
     pub fn ops(self) -> impl Iterator<Item = &'a Op> {
-        self.positioned().map(|(op, _, _)| op)
+        self.positioned().map(|entry| entry.op)
     }
 }

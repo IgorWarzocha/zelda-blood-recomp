@@ -227,7 +227,7 @@ impl Device {
                 .last()
                 .is_some_and(|t| t.before >= program.source.ops.len())
             || transfers.windows(2).any(|w| w[0].before > w[1].before)
-            || if program.gate.is_some() {
+            || if program.owns_predicate_selection() {
                 !launches.is_empty()
             } else {
                 !program._launches.is_empty()
@@ -267,7 +267,9 @@ impl Device {
         launches: &[LaunchMaterials],
         report_cuts: Box<[super::observation::ReportSelection]>,
     ) -> Result<Fragment, Error> {
-        let replacements = if program.gate.is_some() {
+        let replacements = if program.owns_predicate_selection() {
+            // An all-Run batch still owns its operation-local material
+            // selections. Condition presence is not the binding witness.
             program._launches.lend_gate()?
         } else {
             let bound = launches

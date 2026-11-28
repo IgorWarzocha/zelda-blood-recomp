@@ -17,11 +17,11 @@ fn visit_accepted(receipt: &Submission, programs: &[Program]) {
             .flat_map(move |(stream, fragment)| {
                 fragment
                     .positioned()
-                    .filter_map(move |(op, original, index)| match op {
-                        Op::Launch(launch) if original => Some(provenance::Occurrence {
+                    .filter_map(move |entry| match entry.op {
+                        Op::Launch(launch) => Some(provenance::Occurrence {
                             launch,
                             source: fragment.source.identity,
-                            op: index,
+                            op: entry.original?,
                             program,
                             stream,
                             gated: fragment.gate.is_some(),

@@ -64,13 +64,8 @@ pub(crate) struct RetiredProgram {
 impl Program {
     pub(crate) fn scene_lineage_operations(&self, mut visit: impl FnMut(u64, usize, &Op, bool)) {
         for stream in self.0.streams() {
-            for (at, (command, original, index)) in stream.positioned().enumerate() {
-                visit(
-                    stream.source.identity,
-                    at,
-                    command,
-                    original && stream.gate.is_predicated(index),
-                );
+            for (at, entry) in stream.positioned().enumerate() {
+                visit(stream.source.identity, at, entry.op, entry.gate.is_some());
             }
         }
     }
@@ -245,7 +240,7 @@ impl Program {
     }
 
     pub fn bound_launch_count(&self) -> usize {
-        if self.0.gate.is_some() {
+        if self.0.owns_predicate_selection() {
             self.0._launches.len()
         } else {
             0
@@ -442,6 +437,10 @@ impl Encoding {
 }
 
 impl Compiled {
+    fn owns_predicate_selection(&self) -> bool {
+        self.gate_original.is_some() || self.gate.is_some()
+    }
+
     pub fn uploads_ready(&self) -> Result<bool, Error> {
         if !self.source.uploads_ready()? {
             return Ok(false);

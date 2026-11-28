@@ -15,7 +15,7 @@ mod binding;
 pub(crate) mod diagnostic;
 pub(crate) mod transfer;
 mod values;
-pub(crate) use binding::{Binding, Gates};
+pub(crate) use binding::{Binding, Gates, OpGate};
 
 pub enum OpPredicate {
     Run,

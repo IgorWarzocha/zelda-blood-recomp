@@ -154,7 +154,7 @@ fn shape_ranges(
     if !body._bridges.is_empty() || !body._launches.is_empty() || !body.tail.is_empty() {
         return Err("draw-linked");
     }
-    if body.gate.is_some() {
+    if body.owns_predicate_selection() {
         return Err("draw-nested-gate");
     }
     ranges_shape(&body.source, ranges)?;
@@ -191,7 +191,7 @@ fn shape(program: &Program, device: &Device) -> Result<(), &'static str> {
     if !body._bridges.is_empty() || !body._launches.is_empty() || !body.tail.is_empty() {
         return Err("draw-linked");
     }
-    if body.gate.is_some() {
+    if body.owns_predicate_selection() {
         return Err("draw-nested-gate");
     }
     // Operation shape belongs to the sealed source, including permanent

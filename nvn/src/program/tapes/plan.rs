@@ -93,7 +93,7 @@ impl Identity {
         sources: Vec<u32>,
         gates: gates::Gates,
         dynamic_indirect: &[usize],
-    ) -> Result<Option<Self>, Decline> {
+    ) -> Result<Self, Decline> {
         let mut out = Self {
             kinds: Vec::new(),
             draws: Vec::new(),
@@ -110,16 +110,8 @@ impl Identity {
         };
         let mut pending = super::super::outputs::Writes::default();
         for (at, entry) in entries.iter().enumerate() {
-            // Fixed tape transfers are Vulkan copies/fills, which ignore a
-            // condition. The ordinary encoder executes these with a shader.
-            if entry.gate.is_some() && crate::predicate::transfer::is_action(entry.op) {
-                return Err(Decline::Operation);
-            }
             let kind = match entry.op {
                 Op::Launch(launch) if launch.draw().is_none() => {
-                    if entry.gate.is_some() || launch.needs_materials() {
-                        return Err(Decline::Operation);
-                    }
                     let flush = pending.touches(entry.op);
                     if flush {
                         pending.clear();
@@ -197,9 +189,7 @@ impl Identity {
                     }
                 }
                 Op::Compare(comparison) => {
-                    if !comparison.batchable() {
-                        return Err(Decline::Diagnostic);
-                    }
+                    debug_assert!(comparison.batchable());
                     let flush = pending.touches(entry.op);
                     if flush {
                         pending.clear();
@@ -229,7 +219,7 @@ impl Identity {
                         u32::from(barrier.global_scope()),
                     ])
                 }
-                Op::CopyImage(copy) if copy.retained_replica() => {
+                Op::CopyImage(copy) => {
                     out.replicas += 1;
                     Kind::ImageReplica {
                         owners: [copy.src.downgrade(), copy.dst.downgrade()],
@@ -290,13 +280,10 @@ impl Identity {
                         flush,
                     }
                 }
-                _ => return Err(Decline::Operation),
+                _ => unreachable!("tape key qualified operation shape"),
             };
             out.entry.join(super::super::buffers::scope(entry.op, None));
             out.kinds.push(kind);
-        }
-        if out.draws.is_empty() && out.native_draws == 0 {
-            return Ok(None);
         }
         out.gates = gates.first;
         out.compares = super::super::compare_batch::Batch::plan(entries);
@@ -323,7 +310,7 @@ impl Identity {
         }
         out.charges.sort_unstable_by_key(|(owner, _)| *owner);
         out.charges.dedup_by_key(|(owner, _)| *owner);
-        Ok(Some(out))
+        Ok(out)
     }
 
     pub fn launch<'a>(&self, entries: &[Entry<'a>], draw: usize) -> &'a Launch {
@@ -336,17 +323,33 @@ impl Identity {
 
 /// Nominate an existing native plan from original scalar shape. Equality and
 /// current range qualification stay with the selected retained plan.
-pub(super) fn key(entries: &[Entry<'_>], sources: &[u32]) -> (u64, gates::Gates) {
+pub(super) fn key(
+    entries: &[Entry<'_>],
+    sources: &[u32],
+) -> Result<Option<(u64, gates::Gates)>, Decline> {
     let mut hash = DefaultHasher::new();
     sources.hash(&mut hash);
     let mut gates = gates::Capture::new(entries.len());
+    let mut has_draw = false;
     for (at, entry) in entries.iter().enumerate() {
+        // Unsupported operations can never have a recorded whole tape.
+        // Stop before searching the cache or building partial native owners.
+        // Vulkan copies/fills ignore the condition; only the ordinary
+        // encoder has a gated transfer action.
+        if entry.gate.is_some() && crate::predicate::transfer::is_action(entry.op) {
+            return Err(Decline::Operation);
+        }
         gates.observe(at, *entry);
         std::mem::discriminant(entry.op).hash(&mut hash);
         entry.gate.is_some().hash(&mut hash);
         match entry.op {
             Op::Launch(launch) => {
-                launch.draw().is_some().hash(&mut hash);
+                let draw = launch.draw().is_some();
+                if !draw && (entry.gate.is_some() || launch.needs_materials()) {
+                    return Err(Decline::Operation);
+                }
+                has_draw |= draw;
+                draw.hash(&mut hash);
                 (Arc::as_ptr(&launch.generated_pipeline().0) as usize).hash(&mut hash);
                 launch
                     .samples
@@ -368,8 +371,15 @@ pub(super) fn key(entries: &[Entry<'_>], sources: &[u32]) -> (u64, gates::Gates)
                 origin.stat_index().hash(&mut hash);
             }
             Op::Fill { dst, .. } => dst.len.hash(&mut hash),
-            _ => {}
+            Op::Compare(comparison) => {
+                if !comparison.batchable() {
+                    return Err(Decline::Diagnostic);
+                }
+            }
+            Op::Barrier(_) => {}
+            Op::CopyImage(copy) if copy.retained_replica() => {}
+            _ => return Err(Decline::Operation),
         }
     }
-    (hash.finish(), gates.finish())
+    Ok(has_draw.then(|| (hash.finish(), gates.finish())))
 }

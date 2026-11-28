@@ -59,60 +59,32 @@ impl Gates {
 
     #[inline]
     pub(crate) fn is_predicated(&self, op_index: usize) -> bool {
-        match self {
-            Self::None => false,
-            Self::Whole(_) => true,
-            Self::Ops(rows) => {
-                let i = rows.partition_point(|(r, _)| r.end <= op_index);
-                rows.get(i).is_some_and(|(r, g)| {
-                    r.contains(&op_index) && matches!(g, OpGate::Predicate(_))
-                })
-            }
-        }
+        self.gate_for(op_index).is_some()
     }
 
     #[inline]
-    pub(crate) fn is_skipped(&self, op_index: usize) -> bool {
-        let Self::Ops(rows) = self else {
-            return false;
-        };
-        let i = rows.partition_point(|(r, _)| r.end <= op_index);
-        rows.get(i)
-            .is_some_and(|(r, g)| r.contains(&op_index) && matches!(g, OpGate::Skip))
-    }
-
-    #[inline]
-    pub(crate) fn gate_for(&self, op_index: usize) -> Option<&Gate> {
+    pub(crate) fn whole_gate(&self) -> Option<&Gate> {
         match self {
-            Self::None => None,
             Self::Whole(binding) => Some(binding.gate()),
-            Self::Ops(rows) => {
-                let i = rows.partition_point(|(r, _)| r.end <= op_index);
-                let (r, g) = rows.get(i)?;
-                if !r.contains(&op_index) {
-                    return None;
-                }
-                match g {
-                    OpGate::Predicate(binding) => Some(binding.gate()),
-                    OpGate::Skip => None,
-                }
-            }
+            Self::None | Self::Ops(_) => None,
         }
     }
 
     #[inline]
-    pub(crate) fn op_prelude(&self, op_index: usize) -> Option<&Op> {
-        let Self::Ops(rows) = self else {
-            return None;
-        };
-        let i = rows.partition_point(|(r, _)| r.start < op_index);
-        let (r, g) = rows.get(i)?;
-        if r.start != op_index {
-            return None;
+    pub(crate) fn operations(&self) -> &[(Range<usize>, OpGate)] {
+        match self {
+            Self::Ops(rows) => rows,
+            Self::None | Self::Whole(_) => &[],
         }
-        match g {
-            OpGate::Predicate(binding) => binding.prelude(),
-            OpGate::Skip => None,
+    }
+
+    #[inline]
+    fn gate_for(&self, op_index: usize) -> Option<&Gate> {
+        let rows = self.operations();
+        let i = rows.partition_point(|(r, _)| r.end <= op_index);
+        match rows.get(i) {
+            Some((r, OpGate::Predicate(binding))) if r.contains(&op_index) => Some(binding.gate()),
+            _ => self.whole_gate(),
         }
     }
 
@@ -125,13 +97,14 @@ impl Gates {
             Self::Ops(rows) => rows,
             _ => &[],
         };
-        whole
-            .into_iter()
-            .flat_map(Binding::reads)
-            .chain(ops.iter().filter_map(|(_, g)| match g {
-                OpGate::Predicate(b) => Some(b),
-                OpGate::Skip => None,
-            }).flat_map(Binding::reads))
+        whole.into_iter().flat_map(Binding::reads).chain(
+            ops.iter()
+                .filter_map(|(_, g)| match g {
+                    OpGate::Predicate(b) => Some(b),
+                    OpGate::Skip => None,
+                })
+                .flat_map(Binding::reads),
+        )
     }
 }
 
@@ -179,7 +152,17 @@ impl crate::Device {
     ) -> Result<(crate::Program, Vec<crate::Program>), crate::Error> {
         let mut op_gates = Vec::with_capacity(entries.len());
         let mut preludes = Vec::new();
+        let mut prior_end = 0;
         for (range, pred) in entries {
+            if range.is_empty()
+                || range.start < prior_end
+                || range.end > draw.original.native_commands()
+            {
+                return Err(crate::Error::Invalid(
+                    "invalid operation-local predicate ranges",
+                ));
+            }
+            prior_end = range.end;
             match pred {
                 super::OpPredicate::Run => {}
                 super::OpPredicate::Skip => op_gates.push((range, OpGate::Skip)),
@@ -218,6 +201,9 @@ impl crate::Device {
                     }
                 }
             }
+        }
+        if op_gates.is_empty() && draw.launches.is_empty() {
+            return Ok((draw.original, preludes));
         }
         let gates = if op_gates.is_empty() {
             Gates::None
