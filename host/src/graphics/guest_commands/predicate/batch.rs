@@ -294,6 +294,7 @@ fn admit_batch(
     };
     let mut entries = Vec::with_capacity(choices.len());
     let mut residents = Vec::new();
+    let mut resident_predicate = gpu.resources.resident_predicates(preparation, &candidate);
     for (_, range, test, choice) in choices {
         let op = match choice {
             Choice::Cpu(true) => nvn::OpPredicate::Run,
@@ -305,9 +306,7 @@ fn admit_batch(
                 inline: true,
             },
             Choice::Device(words, operands) => {
-                let resident = gpu
-                    .resources
-                    .resident_predicate(words, preparation, &candidate);
+                let resident = resident_predicate(words);
                 let inline = resident.is_some();
                 if let Some(proof) = resident {
                     residents.push(proof);
@@ -322,6 +321,7 @@ fn admit_batch(
         };
         entries.push((range, op));
     }
+    drop(resident_predicate);
     let resources = &*gpu.resources;
     let bound = candidate
         .bind_batch(gpu.device, entries, residents, |addr| {

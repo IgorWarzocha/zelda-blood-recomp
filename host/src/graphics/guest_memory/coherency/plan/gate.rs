@@ -6,6 +6,8 @@ use super::*;
 use residency::{AliasPrefix, Choices, LinkImages};
 
 mod authority_trace;
+mod resident;
+pub(in crate::graphics) use resident::ResidentCompare;
 
 /// Flat, L1-hot coalesced set of physical byte ranges touched in the current chunk.
 #[derive(Default)]
@@ -24,7 +26,11 @@ impl TouchedRanges {
 
     #[inline]
     pub(super) fn any_overlap(&self, range: &Range<u64>) -> bool {
-        if range.is_empty() || self.ranges.is_empty() || range.end <= self.min || range.start >= self.max {
+        if range.is_empty()
+            || self.ranges.is_empty()
+            || range.end <= self.min
+            || range.start >= self.max
+        {
             return false;
         }
         let idx = self.ranges.partition_point(|r| r.end <= range.start);
@@ -131,10 +137,6 @@ struct GateInputs {
 // A seed-only acceptance can outlive an optional-body decline; the body must
 // not reenter that boundary after material selection.
 struct SeedAdmitted(OperationInput);
-
-pub(in crate::graphics) struct ResidentCompare {
-    pub(super) traced_reads: Option<(usize, usize)>, // pending, committed words
-}
 
 pub(in crate::graphics) struct GateCandidate {
     draw: nvn::PredicateDraw,
@@ -299,37 +301,6 @@ impl Resources {
         })
     }
 
-    /// Consume both eight-byte operands at the original compare cut. A complete
-    /// raw source needs neither a CPU seed nor an image-to-raw bridge. A
-    /// preservation copy after the compare still requires a physical boundary.
-    pub(in crate::graphics) fn resident_predicate(
-        &self,
-        words: DeviceWords,
-        preparation: &IssuePreparation,
-        candidate: &GateCandidate,
-    ) -> Option<ResidentCompare> {
-        if candidate.inputs.extra.is_some() {
-            return None;
-        }
-        let state = self.coherence.authority.lock().ok()?;
-        let mut traced_reads =
-            platform::frame_trace::event_enabled("nvn_input_bytes").then_some((0, 0));
-        for word in words.reads() {
-            let pending = preparation.inputs.resident_predicate_word(&state, word)?;
-            if self.aliases.gated_preservation_has_image(
-                preparation.aliases.as_ref(),
-                word.physical..word.physical + 8,
-            ) {
-                return None;
-            }
-            if let Some((prefix, accepted)) = &mut traced_reads {
-                *prefix += usize::from(pending);
-                *accepted += usize::from(!pending);
-            }
-        }
-        Some(ResidentCompare { traced_reads })
-    }
-
     pub(in crate::graphics) fn accept_gpu_gated_draw(
         &mut self,
         device: &mut nvn::Device,
@@ -399,10 +370,7 @@ impl Resources {
         mut input: OperationInput,
     ) -> Result<SeedAdmitted, BootFault> {
         if input.has_seed() {
-            let can_hoist = preparation
-                .aliases
-                .as_ref()
-                .is_none_or(|a| !a.has_waits())
+            let can_hoist = preparation.aliases.as_ref().is_none_or(|a| !a.has_waits())
                 && input.seeds().iter().all(|s| {
                     !preparation.chunk_touched.any_overlap(&s.range)
                         && !self.aliases.may_have_image(&s.range)

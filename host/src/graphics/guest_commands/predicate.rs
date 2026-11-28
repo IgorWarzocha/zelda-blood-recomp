@@ -3,8 +3,8 @@ use super::{
     schedule::{Block, Gpu},
 };
 mod batch;
-pub(super) use batch::{BatchCursor, BatchStep};
 use crate::graphics::guest_memory::{BoundGate, DeviceWords, IssuePlan, IssuePreparation, Operand};
+pub(super) use batch::{BatchCursor, BatchStep};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Condition {
@@ -51,7 +51,7 @@ impl Condition {
             )?;
             let resources = &*gpu.resources;
             let lineage = || resources.predicate_lineage(self.address, prefix, tail);
-            let resident = resources.resident_predicate(words, preparation, &candidate);
+            let resident = resources.resident_predicates(preparation, &candidate)(words);
             candidate
                 .bind(
                     gpu.device,
