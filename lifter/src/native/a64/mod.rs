@@ -14,8 +14,6 @@ pub mod ops;
 pub(super) mod ordered;
 pub(super) mod pointer_auth;
 mod register;
-mod transfers;
-mod vector;
 pub(super) mod vector_copy;
 pub(in crate::native) mod vector_int;
 pub(in crate::native) mod vector_memory;
@@ -26,7 +24,7 @@ pub fn lift(pc: u64, w: u32) -> Option<ir::Insn> {
         0b1010 | 0b1011 => branch::branch_sys(pc, w),
         0b0100 | 0b0110 | 0b1100 | 0b1110 => memory::load_store(pc, w),
         0b0101 | 0b1101 => register::dp_reg(w),
-        0b1111 => transfers::fmov(w),
+        0b1111 => vector_copy::fmov(w),
         _ => None,
     }?;
     Some(ir::Insn {

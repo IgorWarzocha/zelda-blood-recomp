@@ -72,7 +72,7 @@ fn single(
 
 pub(super) fn load_store(pc: u64, w: u32) -> Option<Vec<Stmt>> {
     if field(w, 26, 1) == 1 {
-        return super::vector::load_store_simd(pc, w);
+        return super::vector_memory::load_store_simd(pc, w);
     }
     let rt = field(w, 0, 5);
     let rn = field(w, 5, 5);

@@ -417,8 +417,383 @@ impl Emitter<'_, '_> {
             scalar
         }
     }
+
+    fn saturating_lanes(
+        &mut self,
+        ty: Type,
+        a: Value,
+        b: Value,
+        sub: bool,
+        unsigned: bool,
+    ) -> Value {
+        if matches!(ty, I8X16 | I16X8) {
+            return match (sub, unsigned) {
+                (false, false) => self.b.ins().sadd_sat(a, b),
+                (false, true) => self.b.ins().uadd_sat(a, b),
+                (true, false) => self.b.ins().ssub_sat(a, b),
+                (true, true) => self.b.ins().usub_sat(a, b),
+            };
+        }
+        let result = if sub {
+            self.b.ins().isub(a, b)
+        } else {
+            self.b.ins().iadd(a, b)
+        };
+        if unsigned {
+            let carry = if sub {
+                self.lane_mask(IntCC::UnsignedLessThan, a, b)
+            } else {
+                self.lane_mask(IntCC::UnsignedLessThan, result, a)
+            };
+            return if sub {
+                self.b.ins().band_not(result, carry)
+            } else {
+                self.b.ins().bor(result, carry)
+            };
+        }
+        let xor = |e: &mut Self, x, y| e.b.ins().bxor(x, y);
+        let changed = xor(self, a, result);
+        let signs = if sub {
+            xor(self, a, b)
+        } else {
+            xor(self, b, result)
+        };
+        let overflow = self.b.ins().band(changed, signs);
+        let zero = self.integer_constant(ty, 0);
+        let overflow = self.lane_mask(IntCC::SignedLessThan, overflow, zero);
+        let sign = self.b.ins().sshr_imm_u(a, i64::from(ty.lane_bits() - 1));
+        let max = self.integer_constant(ty, i64::MAX >> (64 - ty.lane_bits()));
+        let bound = self.b.ins().bxor(sign, max);
+        self.b.ins().bitselect(overflow, bound, result)
+    }
+
+    fn saturating_shift(
+        &mut self,
+        value: Value,
+        amount: u8,
+        in_unsigned: bool,
+        out_unsigned: bool,
+    ) -> Value {
+        let ty = self.b.func.dfg.value_type(value);
+        let width = ty.lane_bits() as u8;
+        assert!(amount < width);
+        let cast = !in_unsigned && out_unsigned;
+        let value = if cast {
+            let zero = self.integer_constant(ty, 0);
+            self.b.ins().smax(value, zero)
+        } else {
+            value
+        };
+        if amount == 0 {
+            return value;
+        }
+        let upper_bits = if out_unsigned {
+            u64::MAX >> (64 - width)
+        } else {
+            u64::MAX >> (65 - width)
+        };
+        let upper = self.integer_constant(ty, (upper_bits >> amount) as i64);
+        let upper_result = self.integer_constant(ty, upper_bits as i64);
+        let shift = self.b.ins().ishl_imm_u(value, i64::from(amount));
+        let over = self.lane_mask(
+            if out_unsigned {
+                IntCC::UnsignedGreaterThan
+            } else {
+                IntCC::SignedGreaterThan
+            },
+            value,
+            upper,
+        );
+        let result = self.b.ins().bitselect(over, upper_result, shift);
+        if out_unsigned {
+            return result;
+        }
+        let minimum = i64::MIN >> (64 - width);
+        let lower = self.integer_constant(ty, minimum >> amount);
+        let lower_result = self.integer_constant(ty, minimum);
+        let under = self.lane_mask(IntCC::SignedLessThan, value, lower);
+        self.b.ins().bitselect(under, lower_result, result)
+    }
+
+    fn half_subtract(&mut self, a: Value, b: Value, unsigned: bool) -> Value {
+        let ty = self.b.func.dfg.value_type(a);
+        // floor((a-b)/2) = floor(a/2) - floor(b/2) - (!a0 && b0).
+        // Each half lane fits, and final wrap is the architectural low lane.
+        let half = |e: &mut Self, x| {
+            if unsigned {
+                e.b.ins().ushr_imm_u(x, 1)
+            } else {
+                e.b.ins().sshr_imm_u(x, 1)
+            }
+        };
+        let a_half = half(self, a);
+        let b_half = half(self, b);
+        let diff = self.b.ins().isub(a_half, b_half);
+        let borrow = self.b.ins().band_not(b, a);
+        let one = self.integer_constant(ty, 1);
+        let borrow = self.b.ins().band(borrow, one);
+        self.b.ins().isub(diff, borrow)
+    }
+
+    fn saturating_narrow(
+        &mut self,
+        source: Value,
+        size: u8,
+        in_unsigned: bool,
+        out_unsigned: bool,
+    ) -> Value {
+        let ty = self.b.func.dfg.value_type(source);
+        if ty.is_vector() && size < 2 && !in_unsigned {
+            return if out_unsigned {
+                self.b.ins().unarrow(source, source)
+            } else {
+                self.b.ins().snarrow(source, source)
+            };
+        }
+        let bits = 8 << size;
+        if in_unsigned {
+            let max = self.integer_constant(ty, (1 << bits) - 1);
+            return self.b.ins().umin(source, max);
+        }
+        let (min, max) = if out_unsigned {
+            (0, (1 << bits) - 1)
+        } else {
+            (-(1 << (bits - 1)), (1 << (bits - 1)) - 1)
+        };
+        let min = self.integer_constant(ty, min);
+        let max = self.integer_constant(ty, max);
+        let lower = self.b.ins().smax(source, min);
+        self.b.ins().smin(lower, max)
+    }
+
+    fn widen_pairs(&mut self, x: Value, size: u8, unsigned: bool) -> Value {
+        if size < 2 {
+            let (lo, hi) = if unsigned {
+                (self.b.ins().uwiden_low(x), self.b.ins().uwiden_high(x))
+            } else {
+                (self.b.ins().swiden_low(x), self.b.ins().swiden_high(x))
+            };
+            return self.b.ins().iadd_pairwise(lo, hi);
+        }
+        // Pair 32-bit words in their containing 64-bit lane. Extract
+        // low and high numerically; no scalar lane round trips.
+        let wide = self.little_bitcast(I64X2, x);
+        let low = if unsigned {
+            let mask = self.integer_constant(I64X2, 0xffff_ffff);
+            self.b.ins().band(wide, mask)
+        } else {
+            let bits = self.b.ins().ishl_imm_u(wide, 32);
+            self.b.ins().sshr_imm_u(bits, 32)
+        };
+        let high = if unsigned {
+            self.b.ins().ushr_imm_u(wide, 32)
+        } else {
+            self.b.ins().sshr_imm_u(wide, 32)
+        };
+        self.b.ins().iadd(low, high)
+    }
+
+    fn reduce_lanes(
+        &mut self,
+        mut x: Value,
+        mut size: u8,
+        mut count: u8,
+        op: u8,
+        unsigned: bool,
+    ) -> Value {
+        if op == 1 {
+            x = self.widen_pairs(x, size, unsigned);
+            size += 1;
+            count /= 2;
+        }
+        let ty = lane_type(size, true);
+        let bytes = 1usize << size;
+        let mut distance = usize::from(count) / 2;
+        while distance != 0 {
+            let mask = std::array::from_fn(|i| ((i / bytes ^ distance) * bytes + i % bytes) as u8);
+            let other = self.lane_shuffle(x, x, mask, ty);
+            x = if op <= 1 {
+                self.b.ins().iadd(x, other)
+            } else {
+                self.minmax(x, other, op == 2, unsigned)
+            };
+            distance /= 2;
+        }
+        let scalar = self.b.ins().extractlane(x, 0);
+        self.pack_integer(scalar, size, 1)
+    }
+
+    // AdvSIMD shift counts saturate at lane width. CLIF shifts mask counts,
+    // so reduce the amount only after establishing the out-of-range result.
+    fn shift_right(&mut self, x: Value, amount: u8, unsigned: bool, round: bool) -> Value {
+        if amount == 0 {
+            return x;
+        }
+        let ty = self.b.func.dfg.value_type(x);
+        let width = ty.lane_bits() as u8;
+        if round && amount >= width {
+            return if unsigned && amount == width {
+                self.b.ins().ushr_imm_u(x, i64::from(width - 1))
+            } else {
+                self.integer_constant(ty, 0)
+            };
+        }
+        let shift = |e: &mut Self, value, n| {
+            if unsigned {
+                e.b.ins().ushr_imm_u(value, i64::from(n))
+            } else {
+                e.b.ins().sshr_imm_u(value, i64::from(n))
+            }
+        };
+        if !round {
+            return if unsigned && amount >= width {
+                self.integer_constant(ty, 0)
+            } else {
+                shift(self, x, amount.min(width - 1))
+            };
+        }
+        let one = self.integer_constant(ty, 1);
+        // x86-64-v3 has no packed arithmetic byte or qword shift.
+        // Use a single synthesized signed shift for those shapes.
+        if amount > 1 && (unsigned || !matches!(ty, I8X16 | I64X2)) {
+            // After the first shift the quotient has a spare high bit,
+            // so the rounding increment cannot overflow its original lane.
+            let early = shift(self, x, amount - 1);
+            let rounded = self.b.ins().iadd(early, one);
+            return shift(self, rounded, 1);
+        }
+        if unsigned && matches!(ty, I8X16 | I16X8) {
+            let zero = self.integer_constant(ty, 0);
+            return self.b.ins().avg_round(x, zero);
+        }
+        // At one bit the input has no headroom. Splitting out the
+        // round bit also avoids synthesizing a second arithmetic shift.
+        let quotient = shift(self, x, amount);
+        let bit = if amount == 1 {
+            x
+        } else {
+            self.b.ins().ushr_imm_u(x, i64::from(amount - 1))
+        };
+        let bit = self.b.ins().band(bit, one);
+        self.b.ins().iadd(quotient, bit)
+    }
+
+    fn narrow_shift(&mut self, x: Value, amount: u8, round: bool) -> Value {
+        if amount == 0 {
+            return x;
+        }
+        let ty = self.b.func.dfg.value_type(x);
+        // SHRN/RSHRN discard the top half and shift by at most that
+        // half's width. A carry out of the source lane would land outside
+        // the kept half even after shifting, so the bias may wrap.
+        debug_assert!(u16::from(amount) <= ty.lane_bits() as u16 / 2);
+        let biased = if round {
+            let bias = self.integer_constant(ty, 1i64 << (amount - 1));
+            self.b.ins().iadd(x, bias)
+        } else {
+            x
+        };
+        self.b.ins().ushr_imm_u(biased, i64::from(amount))
+    }
+
+    fn shift_insert(&mut self, x: Value, old: Value, amount: u8, left: bool) -> Value {
+        let ty = self.b.func.dfg.value_type(x);
+        let width = ty.lane_bits() as u8;
+        if amount >= width {
+            return old;
+        }
+        let bits = self.integer_constant(ty, -1);
+        let (mask, shifted) = if left {
+            (
+                self.b.ins().ishl_imm_u(bits, i64::from(amount)),
+                self.b.ins().ishl_imm_u(x, i64::from(amount)),
+            )
+        } else {
+            (
+                self.b.ins().ushr_imm_u(bits, i64::from(amount)),
+                self.b.ins().ushr_imm_u(x, i64::from(amount)),
+            )
+        };
+        let keep = self.b.ins().band_not(old, mask);
+        self.b.ins().bor(keep, shifted)
+    }
+
+    fn variable_shift(
+        &mut self,
+        x: Value,
+        counts: Value,
+        lanes: u8,
+        unsigned: bool,
+        round: bool,
+    ) -> Value {
+        if lanes == 1 {
+            return self.shift_lane(x, counts, unsigned, round);
+        }
+        // The v3 backend exposes CLIF equal-count packed shifts only.
+        // Small per-lane shapes can still stay entirely in SSA; wide
+        // byte/halfword variable shapes use the existing helper.
+        let ty = self.b.func.dfg.value_type(x);
+        let mut v = self.integer_constant(ty, 0);
+        for i in 0..lanes {
+            let lane = self.b.ins().extractlane(x, i);
+            let count = self.b.ins().extractlane(counts, i);
+            let value = self.shift_lane(lane, count, unsigned, round);
+            v = self.b.ins().insertlane(v, value, i);
+        }
+        v
+    }
+
+    fn shift_lane(&mut self, x: Value, count: Value, unsigned: bool, round: bool) -> Value {
+        let ty = self.b.func.dfg.value_type(x);
+        let width = i64::from(ty.lane_bits());
+        let count = if ty == I8 {
+            count
+        } else {
+            self.b.ins().ireduce(I8, count)
+        };
+        let count = self.b.ins().sextend(I32, count);
+        let positive = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, count, 0);
+        let zero = self.integer_constant(ty, 0);
+        let valid_left = self
+            .b
+            .ins()
+            .icmp_imm_u(IntCC::UnsignedLessThan, count, width);
+        let shifted = self.b.ins().ishl(x, count);
+        let left = self.b.ins().select(valid_left, shifted, zero);
+
+        let distance = self.b.ins().ineg(count);
+        let last = self.b.ins().iconst(I32, width - 1);
+        let at = self.b.ins().umin(distance, last);
+        let right = if unsigned {
+            let valid = self
+                .b
+                .ins()
+                .icmp_imm_u(IntCC::UnsignedLessThan, distance, width);
+            let shifted = self.b.ins().ushr(x, at);
+            self.b.ins().select(valid, shifted, zero)
+        } else {
+            self.b.ins().sshr(x, at)
+        };
+        let right = if round {
+            let previous = self.b.ins().iadd_imm_s(distance, -1);
+            let bits = self.b.ins().ushr(x, previous);
+            let bit = self.b.ins().band_imm_u(bits, 1);
+            let sum = self.b.ins().iadd(right, bit);
+            let inside = self
+                .b
+                .ins()
+                .icmp_imm_u(IntCC::UnsignedLessThanOrEqual, distance, width);
+            self.b.ins().select(inside, sum, zero)
+        } else {
+            right
+        };
+        self.b.ins().select(positive, left, right)
+    }
 }
 
-pub(super) fn lane_type(size: u8, packed: bool) -> Type {
+fn lane_type(size: u8, packed: bool) -> Type {
     [I8, I16, I32, I64, I8X16, I16X8, I32X4, I64X2][usize::from(size) + 4 * usize::from(packed)]
 }
