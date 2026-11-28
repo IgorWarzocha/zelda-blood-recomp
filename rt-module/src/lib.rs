@@ -25,18 +25,15 @@ mod bytes;
 mod ctor;
 mod dynamic;
 mod error;
-mod hash;
 mod identity;
 mod layout;
 mod nso;
 mod patch;
-mod read;
 mod record;
 mod relocate;
 mod resolve;
 mod sealed;
 mod symbols;
-mod table;
 
 pub use bindings::{HostSymbol, RelocationBindings};
 pub use error::{LoadError, RelocTable};
@@ -87,7 +84,7 @@ pub fn load_patched_symbols(
     let mut images = Vec::with_capacity(layout.len());
     let mut dynamics = Vec::with_capacity(layout.len());
     for entry in layout {
-        let raw = read::exefs(exefs_dir, entry)?;
+        let raw = nso::exefs(exefs_dir, entry)?;
         let image = nso::decode(&raw, entry.name, entry.size)?;
         dynamics.push(dynamic::parse(&image.bytes, entry.name)?);
         images.push(image);
