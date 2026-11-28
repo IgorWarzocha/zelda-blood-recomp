@@ -8,30 +8,23 @@ mod account;
 mod font;
 mod language;
 mod local_clock;
-mod nfp;
-mod nifm;
-mod notify;
 mod oe;
-mod prepo;
-mod snapshot;
+mod stubs;
 mod time;
 
 pub use account::{Account, INVALID as ACCOUNT_INVALID, NICKNAME_BYTES, Uid, UserHandle};
 pub use font::{BFTTF_MAGIC, Fonts, LOAD_STATE_LOADED, bfttf_size};
 pub use language::{desired_language, pack_code, switch_language};
 pub use local_clock::{TIME_MAX, local_calendar};
-pub use nfp::{DEVICE_NOT_FOUND as NFP_DEVICE_NOT_FOUND, Nfp};
-pub use nifm::{Nifm, PROXY_BYTES};
-pub use notify::Notify;
 pub use oe::{
     FocusState, Oe, OperationMode, addon_count, applet_resource_user_id, list_addon,
     previous_program_index,
 };
-pub use prepo::{
-    NETWORK_UNAVAILABLE as PREPO_NETWORK_UNAVAILABLE, command as prepo_command,
-    immediate_transmission as prepo_transmit, save as prepo_save,
+pub use stubs::{
+    DEVICE_NOT_FOUND as NFP_DEVICE_NOT_FOUND, NETWORK_UNAVAILABLE as PREPO_NETWORK_UNAVAILABLE,
+    Nfp, Nifm, Notify, PROXY_BYTES, command as prepo_command, from_parts as snapshot_from_parts,
+    immediate_transmission as prepo_transmit, location_name, save as prepo_save,
 };
-pub use snapshot::{from_parts as snapshot_from_parts, location_name};
 pub use time::{
     CalendarInfo, CalendarTime, ClockSnapshot, SteadyClockTimePoint, SystemClockContext,
     TIME_INVALID, TIME_SOURCE_MISMATCH, Time,

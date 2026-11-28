@@ -7,14 +7,6 @@ publish = false
 license = "GPL-3.0-or-later"
 description = "Host audio renderer, playback, capture, effects, and movie decoders."
 
-[features]
-adpcm-perf = []
-
-[[bin]]
-name = "adpcm-perf"
-path = "src/bin/adpcm-perf.rs"
-required-features = ["adpcm-perf"]
-
 [dependencies]
 biquad = "0.6"
 dasp_ring_buffer = "0.11"

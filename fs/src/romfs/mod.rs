@@ -16,8 +16,6 @@ mod options;
 mod overlay;
 mod path;
 mod prepared;
-mod read_profile;
-mod trace;
 
 pub use error::LoadError;
 pub use options::{IndexExpectation, LoadOptions, Patches};
@@ -56,7 +54,6 @@ pub struct RomFs {
     free_dirs: Vec<u32>,
     xbox_prompts_ready: bool,
     xbox_prompts_active: bool,
-    read_profile: read_profile::Profile,
 }
 
 impl Default for RomFs {
@@ -74,7 +71,6 @@ impl Default for RomFs {
             free_dirs: Vec::new(),
             xbox_prompts_ready: false,
             xbox_prompts_active: false,
-            read_profile: read_profile::Profile::default(),
         }
     }
 }

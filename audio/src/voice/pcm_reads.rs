@@ -1,12 +1,11 @@
 //! Frame-local DMA observation of queued PCM bytes. This deliberately samples
 //! each requested byte once per voice render tick, not at each C interpolation
 //! access. It never retains wave data across ticks or buffer consumption.
-use super::{Walk, pcm_address, step};
+use super::{Walk, pcm, pcm_address, step};
 use crate::{
     Error,
     audren::{ServerVoice, VOICE_CHANNELS},
     guest::GuestMemory,
-    pcm,
 };
 
 struct Region {

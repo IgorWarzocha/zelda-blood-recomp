@@ -1,30 +1,60 @@
-//! One 60 s frame-time period: histogram, slow-frame counts, and the worst frames.
+//! Frame-time period tracking, waits, and overlay mode (folded from the retired `diag` crate).
 
-use super::wait::WAIT_KINDS;
-use crate::{HostNanos, PresentFrame};
-
-/// How many of the worst frames a summary keeps (`FT_WORST` in `runtime/perf.c`).
+pub const WAIT_KINDS: usize = 2;
 pub const WORST_FRAMES: usize = 5;
-
-/// Histogram bin width. `FT_BINS` covers 0.25 ms steps up to 256 ms.
 pub const BIN_NS: u64 = 250_000;
-
-/// Slow-frame histogram bins (`FT_BINS`).
 pub const BINS: usize = 1024;
-
-/// A frame enters the over-25 ms count and the worst list only above this.
 pub const OVER_25_NS: u64 = 25_000_000;
-
-/// A frame counts as over 50 ms only above this.
 pub const OVER_50_NS: u64 = 50_000_000;
-
-/// A frame counts as over 100 ms only above this.
 pub const OVER_100_NS: u64 = 100_000_000;
-
-/// Open period length (`FT_PERIOD_NS`). The crossing frame stays in the closed period.
 pub const PERIOD_NS: u64 = 60_000_000_000;
 
-/// One presented frame's interval and the render thread's waits inside it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct PresentFrame(u64);
+
+impl PresentFrame {
+    pub const fn new(ordinal: u64) -> Self {
+        Self(ordinal)
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct HostNanos(u64);
+
+impl HostNanos {
+    pub const fn new(ns: u64) -> Self {
+        Self(ns)
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[repr(u8)]
+pub enum WaitKind {
+    Pace = 0,
+    Fence = 1,
+}
+
+impl WaitKind {
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum Overlay {
+    Off,
+    Fps,
+    Full,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct FrameWaits {
     pub frame: PresentFrame,
@@ -33,7 +63,6 @@ pub struct FrameWaits {
     pub replay: HostNanos,
 }
 
-/// Published frame-time summary for one period.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct FrameSummary {
     pub frames: u64,
@@ -45,9 +74,8 @@ pub struct FrameSummary {
     pub worst: [Option<FrameWaits>; WORST_FRAMES],
 }
 
-/// One open 60 s period. The first present only starts it.
 #[derive(Clone, Debug)]
-pub struct Period {
+struct Period {
     started: bool,
     frames: u64,
     sum: u64,
@@ -60,7 +88,7 @@ pub struct Period {
 }
 
 impl Period {
-    pub const fn new() -> Self {
+    const fn new() -> Self {
         Self {
             started: false,
             frames: 0,
@@ -74,8 +102,7 @@ impl Period {
         }
     }
 
-    /// The first present has no interval. Returns whether this call only armed the period.
-    pub fn arm(&mut self) -> bool {
+    fn arm(&mut self) -> bool {
         if self.started {
             false
         } else {
@@ -84,8 +111,7 @@ impl Period {
         }
     }
 
-    /// Records one interval. A full period returns its summary and starts the next one.
-    pub fn push(&mut self, frame: FrameWaits) -> Option<FrameSummary> {
+    fn push(&mut self, frame: FrameWaits) -> Option<FrameSummary> {
         let interval = frame.interval.get();
         self.frames = self.frames.saturating_add(1);
         self.sum = self.sum.saturating_add(interval);
@@ -109,7 +135,7 @@ impl Period {
         Some(summary)
     }
 
-    pub fn summary(&self) -> FrameSummary {
+    fn summary(&self) -> FrameSummary {
         let mean = if self.frames == 0 {
             0
         } else {
@@ -138,10 +164,63 @@ impl Period {
     }
 }
 
-/// Upper edge of the bin that covers the start of the slowest 1% of frames.
-///
-/// `cut` is `(frames + 99) / 100`. Bins are walked from the slowest end, matching
-/// `ft_report` in `runtime/perf.c`.
+#[derive(Clone, Debug)]
+pub struct Timing {
+    overlay: Overlay,
+    open_waits: [HostNanos; WAIT_KINDS],
+    period: Period,
+    closed: Option<FrameSummary>,
+}
+
+impl Timing {
+    pub const fn new(overlay: Overlay) -> Self {
+        Self {
+            overlay,
+            open_waits: [HostNanos::new(0); WAIT_KINDS],
+            period: Period::new(),
+            closed: None,
+        }
+    }
+
+    pub const fn overlay(&self) -> Overlay {
+        self.overlay
+    }
+
+    pub fn set_overlay(&mut self, overlay: Overlay) {
+        self.overlay = overlay;
+    }
+
+    pub fn note_present(&mut self, sample: FrameWaits) {
+        if self.period.arm() {
+            self.open_waits = [HostNanos::new(0); WAIT_KINDS];
+            return;
+        }
+        let mut waits = sample.waits;
+        let mut index = 0;
+        while index < WAIT_KINDS {
+            waits[index] = HostNanos::new(
+                waits[index]
+                    .get()
+                    .saturating_add(self.open_waits[index].get()),
+            );
+            index += 1;
+        }
+        self.open_waits = [HostNanos::new(0); WAIT_KINDS];
+        let recorded = FrameWaits { waits, ..sample };
+        if let Some(closed) = self.period.push(recorded) {
+            self.closed = Some(closed);
+        }
+    }
+
+    pub fn summary(&self) -> FrameSummary {
+        self.period.summary()
+    }
+
+    pub const fn closed_summary(&self) -> Option<FrameSummary> {
+        self.closed
+    }
+}
+
 fn one_percent_low(frames: u64, hist: &[u64; BINS]) -> u64 {
     let cut = frames.saturating_add(99) / 100;
     if cut == 0 {
@@ -166,7 +245,6 @@ fn slot_interval(slot: Option<FrameWaits>) -> u64 {
     }
 }
 
-/// Slowest first. An equal interval does not displace an earlier frame.
 fn insert_worst(worst: &mut [Option<FrameWaits>; WORST_FRAMES], n: &mut usize, frame: FrameWaits) {
     let interval = frame.interval.get();
     if *n == WORST_FRAMES && interval <= slot_interval(worst[WORST_FRAMES - 1]) {

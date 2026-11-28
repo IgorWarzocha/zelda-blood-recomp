@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use diag::perf::{FrameSummary, Timing};
+use crate::timing::{FrameSummary, Timing};
 
 use crate::overlay;
 

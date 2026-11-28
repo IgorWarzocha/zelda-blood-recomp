@@ -12,7 +12,6 @@ mod cpu_copy;
 mod cpu_generation;
 mod cpu_source;
 mod cpu_watch;
-mod freeze;
 mod heap;
 mod image;
 mod kernel;
@@ -25,12 +24,9 @@ pub use cpu_copy::CpuMemoryCopy;
 pub use cpu_generation::CpuReadGeneration;
 pub use pinned::PinnedHostRange;
 
-use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
-
 use crate::host::HostMap;
 use crate::{
-    Error, FREEZE_SIZE, GuestAddr, GuestLayout, HOSTFN_BASE, HOSTFN_SIZE, KERNEL_BASE, KERNEL_SIZE,
+    Error, GuestAddr, GuestLayout, HOSTFN_BASE, HOSTFN_SIZE, KERNEL_BASE, KERNEL_SIZE,
     ModuleImage, PAGE_SIZE, Phase, Range,
 };
 
@@ -48,7 +44,6 @@ const SYSTEM_RESOURCE_BUDGET: u64 = 32 << 20;
 const MAX_STACK_MAPS: usize = 4096;
 const WINDOW_ALIGN: u64 = 0x1_0000;
 const HEAP_QUANTUM: u64 = 0x20_0000;
-const HOLD: Duration = Duration::from_millis(5000);
 const KCLASSES: usize = 29;
 const KMIN_SHIFT: u32 = 6;
 const KCOMMIT: u64 = 0x1_0000;
@@ -59,15 +54,7 @@ const ALIAS_PAGE_BOOK: u64 = ALIAS_SIZE / PAGE_SIZE;
 const _: () = {
     assert!(STACK_OFF + STACK_SIZE <= HEAP_OFF);
     assert!(HEAP_OFF + HEAP_CAP <= LOW_SIZE);
-    assert!(HEAP_QUANTUM == FREEZE_SIZE);
 };
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Thaw {
-    Fault,
-    Mem,
-    Map,
-}
 
 struct StackMap {
     dst: u64,
@@ -96,28 +83,6 @@ impl Kernel {
     }
 }
 
-struct Freeze {
-    frozen: HashSet<u64>,
-    thawed: HashMap<u64, Instant>,
-    freezes: u64,
-    fault_thaws: u64,
-    mem_thaws: u64,
-    map_thaws: u64,
-}
-
-impl Freeze {
-    fn new() -> Self {
-        Self {
-            frozen: HashSet::new(),
-            thawed: HashMap::new(),
-            freezes: 0,
-            fault_thaws: 0,
-            mem_thaws: 0,
-            map_thaws: 0,
-        }
-    }
-}
-
 /// Guest address space.
 ///
 /// Owns the fixed map and the memory operations on it.
@@ -136,7 +101,6 @@ pub struct AddressSpace {
     stack_maps: Vec<StackMap>,
     modules: Vec<Module>,
     kernel: Kernel,
-    freeze: Freeze,
     host: HostMap,
 }
 
@@ -180,7 +144,6 @@ impl AddressSpace {
             stack_maps: Vec::new(),
             modules: Vec::new(),
             kernel: Kernel::new(),
-            freeze: Freeze::new(),
             host: HostMap::default(),
         }
     }

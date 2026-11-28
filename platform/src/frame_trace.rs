@@ -22,43 +22,6 @@ const CAP: Duration = Duration::from_secs(2);
 const RECORDS: usize = 262144;
 mod whole;
 
-// Poll off the submit path. A probe phase grants budget, not GPU completion.
-struct ProbePhase {
-    path: Option<PathBuf>,
-    generation: AtomicU64,
-}
-
-impl ProbePhase {
-    fn new() -> Self {
-        let path = std::env::var_os("ZELDA_NVN_PROBE_PHASE_FILE").map(PathBuf::from);
-        let generation = AtomicU64::new(u64::from(path.is_none()));
-        Self { path, generation }
-    }
-
-    fn generation(&self) -> u64 {
-        self.generation.load(Ordering::Relaxed)
-    }
-
-    fn poll(&self, last: &mut Instant) {
-        let Some(path) = &self.path else { return };
-        if last.elapsed() < Duration::from_millis(50) {
-            return;
-        }
-        *last = Instant::now();
-        let Ok(text) = std::fs::read_to_string(path) else {
-            return;
-        };
-        let Ok(value @ 1..=3) = text.trim().parse::<u64>() else {
-            return;
-        };
-        // A repeated or stale marker cannot replenish a spent generation.
-        if value > self.generation() {
-            self.generation.store(value, Ordering::Relaxed);
-            eprintln!("nvn.probe_phase phase={value} monotonic_ns={}", now_ns());
-        }
-    }
-}
-
 struct Control {
     first: Option<Instant>,
     guest_window: u64,
@@ -72,9 +35,6 @@ struct Trace {
     trigger: Option<PathBuf>,
     whole: Option<Duration>,
     whole_on_trigger: bool,
-    focus: whole::Focus,
-    selected_guests: [Option<u64>; 2],
-    probe_phase: ProbePhase,
     state: AtomicU8,
     control: Mutex<Control>,
     sender: OnceLock<mpsc::SyncSender<String>>,
@@ -97,18 +57,9 @@ fn trace() -> Option<&'static Trace> {
             Ok(enabled) => enabled,
             Err(error) => { eprintln!("frame.causal FAILED {error}"); return None; }
         };
-        let selected_guests = match whole::selected_guests(whole) {
-            Ok(guests) => guests,
-            Err(error) => { eprintln!("frame.causal FAILED {error}"); return None; }
-        };
-        let focus = match whole::Focus::new(whole, whole_on_trigger) {
-            Ok(focus) => focus,
-            Err(error) => { eprintln!("frame.causal FAILED {error}"); return None; }
-        };
-        eprintln!("frame.causal armed path={path:?} trigger={trigger:?} whole_seconds={whole:?} whole_on_trigger={whole_on_trigger} texture_lead_seconds={} default_after_first_present_s=10 frames={FRAMES} bounded_collection_cap_s=2; whole mode starts first present unless explicitly on-trigger and filters per-SVC events; private opt-in timing capture, no added waits", focus.lead_seconds());
+        eprintln!("frame.causal armed path={path:?} trigger={trigger:?} whole_seconds={whole:?} whole_on_trigger={whole_on_trigger} default_after_first_present_s=10 frames={FRAMES} bounded_collection_cap_s=2; whole mode starts first present unless explicitly on-trigger and filters per-SVC events; private opt-in timing capture, no added waits");
         Some(Trace {
-            path: path.into(), trigger, whole, whole_on_trigger, focus, selected_guests, state: AtomicU8::new(ARMED),
-            probe_phase: ProbePhase::new(),
+            path: path.into(), trigger, whole, whole_on_trigger, state: AtomicU8::new(ARMED),
             control: Mutex::new(Control { first: None, guest_window: 0, guest_frame: 0, window: 0, last_frame: 0, frames: 0 }),
             sender: OnceLock::new(),
             dropped: AtomicU64::new(0), pending_gpu: AtomicU64::new(0), ids: AtomicU64::new(1), records: AtomicU64::new(0),
@@ -141,10 +92,10 @@ pub fn active() -> bool {
     trace().is_some_and(|trace| trace.state.load(Ordering::Acquire) == ACTIVE)
 }
 
+/// Retired probe phase stub kept zero-cost until host/nvn callers are removed.
+#[inline]
 pub fn native_probe_generation() -> u64 {
-    trace()
-        .filter(|trace| trace.state.load(Ordering::Acquire) == ACTIVE)
-        .map_or(0, |trace| trace.probe_phase.generation())
+    0
 }
 
 /// Check the event filter before gathering costly diagnostic details. Sending
@@ -152,44 +103,30 @@ pub fn native_probe_generation() -> u64 {
 pub fn event_enabled(kind: &'static str) -> bool {
     trace().is_some_and(|trace| {
         trace.state.load(Ordering::Acquire) == ACTIVE
-            && if kind.starts_with("texture_") {
-                trace.whole.is_some() && trace.focus.narrow() && trace.focus.event(kind)
-            } else {
-                trace.whole.is_none() || trace.focus.event(kind)
-            }
+            && (trace.whole.is_none() || whole::event(kind))
     })
 }
 
-/// Opt into the detailed scheduling edges of a selected guest worker.
-pub fn selected_guest_active(guest: u64) -> bool {
-    trace().is_some_and(|t| {
-        t.selected_guests.contains(&Some(guest))
-            && t.state.load(Ordering::Acquire) == ACTIVE
-            && !t.focus.narrow()
-    })
+/// Retired per-guest filter stub kept zero-cost until host/nvn callers are removed.
+#[inline]
+pub fn selected_guest_active(_guest: u64) -> bool {
+    false
 }
 
+/// Retired per-guest filter stub kept zero-cost until host/nvn callers are removed.
+#[inline]
 pub fn selected_guest_capture_active() -> bool {
-    trace().is_some_and(|t| {
-        t.selected_guests[0].is_some()
-            && t.state.load(Ordering::Acquire) == ACTIVE
-            && !t.focus.narrow()
-    })
+    false
 }
 
-pub fn guest_event_enabled(kind: &'static str, guest: u64) -> bool {
-    selected_guest_active(guest) || event_enabled(kind)
+#[inline]
+pub fn guest_event_enabled(kind: &'static str, _guest: u64) -> bool {
+    event_enabled(kind)
 }
 
+#[inline]
 pub fn guest_event(kind: &'static str, guest: u64, detail: Arguments<'_>) {
-    if selected_guest_active(guest) {
-        event(
-            "guest_release_edge",
-            format_args!("edge={kind} guest={guest} {detail}"),
-        );
-    } else {
-        event(kind, format_args!("guest={guest} {detail}"));
-    }
+    event(kind, format_args!("guest={guest} {detail}"));
 }
 
 /// Current native worker CPU time; None is a missing observation, not zero work.
@@ -198,7 +135,7 @@ pub fn thread_cpu_ns() -> Option<u64> {
 }
 
 fn send(trace: &Trace, kind: &str, detail: Arguments<'_>, tail: bool) {
-    if trace.whole.is_some() && !trace.focus.event(kind) {
+    if trace.whole.is_some() && !whole::event(kind) {
         return;
     }
     let state = trace.state.load(Ordering::Acquire);
@@ -259,7 +196,7 @@ impl Span {
         let id = trace()
             .filter(|t| {
                 t.state.load(Ordering::Acquire) == ACTIVE
-                    && (t.whole.is_none() || t.focus.span(kind))
+                    && (t.whole.is_none() || whole::span(kind))
             })
             .map_or(0, |t| t.ids.fetch_add(1, Ordering::Relaxed));
         if id != 0 {
@@ -281,9 +218,6 @@ impl Drop for Span {
 
 pub fn gpu_pending() -> bool {
     let Some(trace) = trace() else { return false };
-    if trace.whole.is_some() && trace.focus.narrow() {
-        return false;
-    }
     let Ok(_control) = trace.control.lock() else {
         return false;
     };
@@ -399,9 +333,8 @@ pub fn guest_presented(
             event(
                 "capture_start",
                 format_args!(
-                    "window={window} boundary_frame={frame} host_frame={host_frame} source={source} displayed={displayed} scope=guest completed_ns={completed_ns} requested_frames={requested_frames} whole_on_trigger={} texture_lead_seconds={} missing_edges=preexisting_jobs_before_capture",
+                    "window={window} boundary_frame={frame} host_frame={host_frame} source={source} displayed={displayed} scope=guest completed_ns={completed_ns} requested_frames={requested_frames} whole_on_trigger={} missing_edges=preexisting_jobs_before_capture",
                     trace.whole_on_trigger,
-                    trace.focus.lead_seconds()
                 ),
             );
         }
@@ -450,7 +383,6 @@ fn writer(trace: &Trace, receiver: mpsc::Receiver<String>, started: Instant) {
     };
     let mut file = BufWriter::new(file);
     let mut drain = None;
-    let mut phase_poll = started;
     let result = (|| -> std::io::Result<()> {
         let cap = trace.whole.unwrap_or(CAP);
         let frame_limit = if trace.whole.is_some() { 0 } else { FRAMES };
@@ -461,18 +393,12 @@ fn writer(trace: &Trace, receiver: mpsc::Receiver<String>, started: Instant) {
         };
         writeln!(
             file,
-            "# frame-causal-v2 scope=guest_present_completion host_display_separate=true cpu_clock=CLOCK_MONOTONIC gpu_ticks=calibrated_DEVICE frames={frame_limit} whole_run={} whole_on_trigger={} texture_lineage={} selected_guest={:?} selected_guest_peer={:?} texture_lead_seconds={} collection_cap_ns={} records_limit={record_limit} tail_min_ns=20000000 gpu_envelopes_include_dependencies_not_busy_time=true span_end_is_scope_exit_not_success=true",
+            "# frame-causal-v2 scope=guest_present_completion host_display_separate=true cpu_clock=CLOCK_MONOTONIC gpu_ticks=calibrated_DEVICE frames={frame_limit} whole_run={} whole_on_trigger={} collection_cap_ns={} records_limit={record_limit} tail_min_ns=20000000 gpu_envelopes_include_dependencies_not_busy_time=true span_end_is_scope_exit_not_success=true",
             trace.whole.is_some(),
             trace.whole_on_trigger,
-            trace.whole.is_some() && whole::texture_lineage(),
-            trace.selected_guests[0],
-            trace.selected_guests[1],
-            trace.focus.lead_seconds(),
             cap.as_nanos()
         )?;
         loop {
-            trace.focus.widen(started, &mut file)?;
-            trace.probe_phase.poll(&mut phase_poll);
             let control = trace.control.lock().unwrap_or_else(|p| p.into_inner());
             if trace.state.load(Ordering::Acquire) == ACTIVE && started.elapsed() >= cap {
                 trace.state.store(DRAINING, Ordering::Release);

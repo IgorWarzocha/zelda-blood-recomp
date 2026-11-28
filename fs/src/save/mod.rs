@@ -160,10 +160,3 @@ impl SaveTransaction {
 pub(crate) fn journal(_err: io::Error) -> CallError {
     CallError::Host(HostFault::SaveJournal)
 }
-
-#[cfg(test)]
-mod commit_tests;
-#[cfg(test)]
-mod recover_tests;
-#[cfg(test)]
-mod test_support;

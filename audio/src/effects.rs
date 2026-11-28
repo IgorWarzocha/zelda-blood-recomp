@@ -11,7 +11,6 @@ use crate::audren::{EffectKind, MIX_BUSES, VOICE_CHANNELS};
 mod compressor;
 mod delay;
 pub(crate) mod lifecycle;
-mod line;
 pub(crate) mod mix;
 mod standard;
 

@@ -10,13 +10,13 @@ use super::model::{Menu, Row};
 pub fn paint(pixels: &mut [u8], menu: &Menu, settings: &Settings, overlay: &str, log_status: &str) {
     let width = menu.width.max(1);
     let height = menu.height.max(1);
+    if !menu.open && overlay.is_empty() {
+        return;
+    }
     if pixels.len() < width as usize * height as usize * 4 {
         return;
     }
     pixels.fill(0);
-    if !menu.open && overlay.is_empty() {
-        return;
-    }
     if menu.open {
         paint_menu(pixels, width, menu, settings, log_status);
     }

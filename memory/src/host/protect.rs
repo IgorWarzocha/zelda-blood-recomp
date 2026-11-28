@@ -2,10 +2,9 @@ use std::ffi::c_void;
 use std::os::raw::c_int;
 
 use super::{
-    Fail, HostState, MADV_DONTNEED, PROT_NONE, PROT_READ, PROT_WRITE, Protect, ST_NONE, ST_READ,
-    ST_RESERVED, ST_RW, madvise, mprotect,
+    Fail, MADV_DONTNEED, PROT_NONE, PROT_READ, PROT_WRITE, Protect, ST_NONE, ST_READ, ST_RESERVED,
+    ST_RW, madvise, mprotect,
 };
-use crate::PAGE_SIZE;
 
 impl super::HostMap {
     pub fn commit(&mut self, addr: u64, len: u64) -> Result<(), Fail> {
@@ -54,25 +53,6 @@ impl super::HostMap {
         self.reprotect(addr, len, prot, state)
     }
 
-    /// The run of pages in the same state starting at `addr`, ending at or before `limit`.
-    pub fn run(&self, addr: u64, limit: u64) -> (HostState, u64) {
-        if addr >= limit {
-            return (HostState::Free, limit);
-        }
-        let Some((index, page)) = self.locate(addr) else {
-            let next = self.maps.partition_point(|mapping| mapping.addr <= addr);
-            let end = self
-                .maps
-                .get(next)
-                .map_or(limit, |mapping| limit.min(mapping.addr));
-            return (HostState::Free, end);
-        };
-        let mapping = &self.maps[index];
-        let (state, next) = mapping.state.run(page);
-        let end = (mapping.addr + next as u64 * PAGE_SIZE).min(limit);
-        (decode(state), end)
-    }
-
     fn reprotect(&mut self, addr: u64, len: u64, prot: c_int, state: u8) -> Result<(), Fail> {
         if len == 0 {
             return Ok(());
@@ -110,14 +90,5 @@ impl super::HostMap {
                 })?;
         }
         Ok(())
-    }
-}
-
-fn decode(state: u8) -> HostState {
-    match state {
-        ST_RESERVED => HostState::Reserved,
-        ST_NONE => HostState::Committed(Protect::None),
-        ST_READ => HostState::Committed(Protect::Read),
-        _ => HostState::Committed(Protect::ReadWrite),
     }
 }

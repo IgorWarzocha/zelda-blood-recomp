@@ -8,4 +8,3 @@ license = "GPL-3.0-or-later"
 description = "Settings, code-patch sets, the frame step, and output and scene resolution."
 
 [dependencies]
-zstd = "0.13"

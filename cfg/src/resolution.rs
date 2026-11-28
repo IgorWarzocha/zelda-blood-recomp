@@ -6,7 +6,6 @@
 //! serve RomFS during [`Resolution::init`].
 
 use crate::error::{Error, Result};
-use crate::heapdef;
 use crate::patches::PatchTable;
 use crate::settings::Settings;
 use crate::text::{parse_f64_full, skip_space};
@@ -51,7 +50,6 @@ pub struct Resolution {
     scene_set: bool,
     oot: bool,
     on: bool,
-    heapdef_ok: bool,
     game_version: i32,
     shown_fov: i32,
     page_scene: [f32; 2],
@@ -95,31 +93,6 @@ impl Resolution {
 
     pub fn oot_supported(patches: &PatchTable) -> Result<bool> {
         Ok(patches.id("oot_native1080")?.is_some())
-    }
-
-    pub fn heap_extra_kib(&self) -> Result<u64> {
-        Ok(extra_kib(
-            self.oot,
-            self.ow,
-            self.oh,
-            self.sw,
-            self.sh,
-            self.scene_set,
-        ))
-    }
-
-    pub fn heap_extra_bytes(&self) -> Result<u64> {
-        Ok(extra_bytes(self.heap_extra_kib()?))
-    }
-
-    pub fn rebuild_heapdef(&self, table: &[u8]) -> Result<Vec<u8>> {
-        heapdef::rebuild(table, self.heap_extra_kib()?)
-    }
-
-    pub fn heapdef_served(&mut self) -> Result<()> {
-        self.heapdef_ok = true;
-        publish(self);
-        Ok(())
     }
 
     /// Scene width and height at patch page +16. Version 143 divides by `width / 1920`.
@@ -211,7 +184,6 @@ impl Resolution {
             scene_set: decision.scene_set,
             oot: decision.oot,
             on: false,
-            heapdef_ok: false,
             game_version,
             shown_fov: 100,
             page_scene: [0.0, 0.0],
@@ -337,27 +309,7 @@ fn bigger(ow: u32, oh: u32, scene_set: bool) -> bool {
     ow != 1920 || oh != 1080 || scene_set
 }
 
-// Grow from the shipped allocator by the excess output and scene pixel ratios,
-// rounded up to a multiple of 1024 KiB.
-fn extra_kib(oot: bool, ow: u32, oh: u32, sw: u32, sh: u32, scene_set: bool) -> u64 {
-    if oot || !bigger(ow, oh, scene_set) {
-        return 0;
-    }
-    let grow = ((f64::from(ow) * f64::from(oh)) / (1920.0 * 1080.0) - 1.0).max(0.0)
-        + ((f64::from(sw) * f64::from(sh)) / (1600.0 * 900.0) - 1.0).max(0.0);
-    if grow <= 0.0 {
-        return 0;
-    }
-    let scaled = (113_664.0 * (1.0 + grow) / 1024.0).ceil() as u64;
-    scaled.wrapping_mul(1024).wrapping_sub(113_664)
-}
-
-// Round the allocation to a 2 MiB boundary.
-fn extra_bytes(kib: u64) -> u64 {
-    ((kib << 10) + 0x1f_ffff) & !0x1f_ffff
-}
-
-// Publish output, scene and aspect only once any required heap growth is served.
+// Publish output, scene and aspect.
 // Version 143 stores the scene divided by output width / 1920.
 fn publish(res: &mut Resolution) {
     if res.on || res.oot || !bigger(res.ow, res.oh, res.scene_set) {
@@ -369,9 +321,6 @@ fn publish(res: &mut Resolution) {
     let Some(scene) = res.patches.id("scene") else {
         return;
     };
-    if extra_kib(false, res.ow, res.oh, res.sw, res.sh, res.scene_set) != 0 && !res.heapdef_ok {
-        return;
-    }
     let v143 = res.game_version >= 143;
     let scale = if v143 {
         f64::from(res.ow) / 1920.0

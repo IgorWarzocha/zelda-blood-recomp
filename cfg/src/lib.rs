@@ -8,12 +8,9 @@
 
 #![forbid(unsafe_code)]
 
-mod byml;
 mod error;
 mod file_io;
-mod frame_rate;
 mod fsr_preset;
-mod heapdef;
 mod ini;
 mod lookup;
 mod menu;
@@ -26,8 +23,7 @@ mod settings;
 mod store;
 mod text;
 
-pub use error::{Error, HeapDefError};
-pub use frame_rate::{FrameLimit, FrameStep, WorldClock};
+pub use error::Error;
 pub use fsr_preset::FsrPreset;
 pub use patches::{ImageWord, PatchId, PatchPage, PatchSet, PatchTable};
 pub use resolution::{Extent, FrameSizes, Resolution, SceneParams};

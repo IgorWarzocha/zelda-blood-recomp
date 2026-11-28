@@ -78,13 +78,6 @@ pub enum Protect {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum HostState {
-    Free,
-    Reserved,
-    Committed(Protect),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Fail {
     pub addr: u64,
     pub size: u64,

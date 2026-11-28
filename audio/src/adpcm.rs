@@ -6,9 +6,6 @@
 use crate::Error;
 use crate::audren::WaveBuffer;
 use crate::guest::GuestMemory;
-mod capture;
-#[cfg(feature = "adpcm-perf")]
-pub(crate) mod perf;
 mod reads;
 pub(crate) use reads::Reads;
 
@@ -29,31 +26,7 @@ pub struct Cursor {
     pub at: u64,
 }
 
-pub fn sample<const CAPTURE: bool>(
-    cursor: &mut Cursor,
-    buffer: &WaveBuffer,
-    buffer_index: usize,
-    memory: &impl Memory,
-    index: u64,
-    extra: u64,
-    reads: &mut Reads,
-) -> Result<f32, Error> {
-    if CAPTURE {
-        let before = *cursor;
-        let result =
-            sample_inner::<true>(cursor, buffer, buffer_index, memory, index, extra, reads);
-        let trace = reads
-            .trace
-            .as_mut()
-            .expect("capture selected for this voice tick");
-        trace.record(before, *buffer, buffer_index, index, extra, *cursor, result);
-        result
-    } else {
-        sample_inner::<false>(cursor, buffer, buffer_index, memory, index, extra, reads)
-    }
-}
-
-fn sample_inner<const CAPTURE: bool>(
+pub fn sample(
     cursor: &mut Cursor,
     buffer: &WaveBuffer,
     buffer_index: usize,
@@ -101,7 +74,7 @@ fn sample_inner<const CAPTURE: bool>(
             );
             return Err(Error::Rejected("ADPCM sample outside wave buffer"));
         }
-        match reads.sample_bytes::<CAPTURE>(memory, buffer, offset, bytes, at % 14 == 0)? {
+        match reads.sample_bytes(memory, buffer, offset, bytes, at % 14 == 0)? {
             reads::SampleBytes::Frame(mut frame) => {
                 frame[0] &= 0x7f;
                 let start = [cursor.h1, cursor.h2];

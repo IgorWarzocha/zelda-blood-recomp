@@ -63,7 +63,6 @@ impl super::AddressSpace {
                 size,
             });
         }
-        self.thaw(dst, size)?;
         self.host
             .move_bytes(dst.get(), src.get(), size)
             .map_err(|_| Error::NotWritable {
@@ -84,7 +83,6 @@ impl super::AddressSpace {
     }
 
     pub fn atomic_store_u32(&mut self, addr: GuestAddr, value: u32) -> Result<(), Error> {
-        self.thaw(addr, 4)?;
         self.host
             .atomic_store_u32(addr.get(), value)
             .map_err(|_| Error::NotWritable {
@@ -94,7 +92,6 @@ impl super::AddressSpace {
     }
 
     pub fn atomic_add_u32(&mut self, addr: GuestAddr, value: u32) -> Result<u32, Error> {
-        self.thaw(addr, 4)?;
         self.host
             .atomic_add_u32(addr.get(), value)
             .map_err(|_| Error::NotWritable {
@@ -109,7 +106,6 @@ impl super::AddressSpace {
         expected: &mut u32,
         value: u32,
     ) -> Result<bool, Error> {
-        self.thaw(addr, 4)?;
         self.host
             .compare_exchange_u32(addr.get(), expected, value)
             .map_err(|_| Error::NotWritable {

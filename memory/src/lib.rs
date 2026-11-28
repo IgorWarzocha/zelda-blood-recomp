@@ -52,16 +52,12 @@ pub const HOSTFN_SIZE: u64 = 0x10_0000;
 /// Commit and query granularity.
 pub const PAGE_SIZE: u64 = 0x1000;
 
-/// `mem_freeze` covers one aligned region of this size (2 MiB).
-pub const FREEZE_SIZE: u64 = 1 << 21;
-
 const _: () = {
     assert!(usize::BITS >= 64);
     assert!(MODULE_WINDOW_BASE.get() < KERNEL_BASE.get());
     assert!(KERNEL_BASE.get() + KERNEL_SIZE == HOSTFN_BASE.get());
     assert!(HOSTFN_BASE.get() + HOSTFN_SIZE <= ADDRESS_LIMIT);
     assert!(PAGE_SIZE == 0x1000);
-    assert!(FREEZE_SIZE == 1 << 21);
 };
 
 /// One loaded module image (`RtLoaded` fields `mem_query` and `SetMemoryPermission` use).
@@ -198,15 +194,6 @@ pub mod info_id {
     pub const TOTAL_NON_SYSTEM_MEMORY_SIZE: u32 = 21;
     pub const USED_NON_SYSTEM_MEMORY_SIZE: u32 = 22;
     pub const ALIAS_REGION_EXTRA_SIZE: u32 = 28;
-}
-
-/// Counts from `mem_freeze_stats` since the previous read.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub struct FreezeStats {
-    pub frozen: u64,
-    pub freezes: u64,
-    pub fault_thaws: u64,
-    pub other_thaws: u64,
 }
 
 /// Whether start-up has reserved the guest map.

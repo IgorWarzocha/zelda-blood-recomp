@@ -17,8 +17,6 @@ pub enum Error {
     SaveFailed,
     /// The requested settings file exists but could not be loaded safely.
     LoadFailed,
-    /// The HeapDef table was not rewritten.
-    HeapDef(HeapDefError),
     /// The loaded instruction at `address` is not the original word.
     ImageConflict {
         address: u64,
@@ -32,28 +30,12 @@ pub enum Error {
     FsrOutput,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum HeapDefError {
-    /// The frame is already the shipped size.
-    Unchanged,
-    /// The zstd frame needs a dictionary.
-    Dictionary,
-    /// The bytes are not a sized zstd frame of at most 64 MiB.
-    Frame,
-    /// The table is not little-endian BYML 2 through 7 with both heap sizes.
-    Layout,
-    /// The rewritten table could not be compressed.
-    Compress,
-}
-
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoMenuRow => f.write_str("setting has no menu row"),
             Self::SaveFailed => f.write_str("totk.ini was not written"),
             Self::LoadFailed => f.write_str("totk.ini could not be loaded"),
-            Self::HeapDef(reason) => write!(f, "HeapDef table was not rewritten ({reason})"),
             Self::ImageConflict { address } => write!(f, "loaded image conflicts at {address:#x}"),
             Self::OutputRes => f.write_str("OoT output resolution is not game or 1920x1080"),
             Self::NoPatchPage => f.write_str("patch sets need a page address"),
@@ -64,17 +46,4 @@ impl fmt::Display for Error {
     }
 }
 
-impl fmt::Display for HeapDefError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Unchanged => "unchanged",
-            Self::Dictionary => "dictionary",
-            Self::Frame => "frame",
-            Self::Layout => "layout",
-            Self::Compress => "compress",
-        })
-    }
-}
-
 impl std::error::Error for Error {}
-impl std::error::Error for HeapDefError {}

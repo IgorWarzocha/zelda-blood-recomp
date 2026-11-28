@@ -1,4 +1,134 @@
-//! Sample ring. The sensor thread writes; guest threads read the newest first.
+//! Six-axis fusion for `nn::hid::SixAxisSensorState`.
+//!
+//! Acceleration is in G as gravity reads (face up, z = −1). Gyro input is
+//! radians per second in the Switch controller frame. Reported gyro and angle
+//! are revolutions.
+
+
+pub use axes::{SwitchAxes, switch_frame_from_sdl};
+pub use ring::MotionFusion;
+pub use state::{MotionState, RING_LEN, STALE_NS};
+
+mod axes {
+// SDL gamepad sensor axes into the Switch controller frame.
+
+use sdl3_sys::sensor::SDL_STANDARD_GRAVITY;
+
+/// Switch-frame acceleration (G, gravity direction) and gyro (radians per second).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SwitchAxes {
+    pub acc_g: [f64; 3],
+    pub gyro_rad_s: [f64; 3],
+}
+
+pub fn switch_frame_from_sdl(acc_m_s2: [f32; 3], gyro_rad_s: [f32; 3]) -> SwitchAxes {
+    let gravity = f64::from(SDL_STANDARD_GRAVITY);
+    SwitchAxes {
+        acc_g: [
+            -f64::from(acc_m_s2[0]) / gravity,
+            f64::from(acc_m_s2[2]) / gravity,
+            -f64::from(acc_m_s2[1]) / gravity,
+        ],
+        gyro_rad_s: [
+            f64::from(gyro_rad_s[0]),
+            -f64::from(gyro_rad_s[2]),
+            f64::from(gyro_rad_s[1]),
+        ],
+    }
+}
+}
+
+mod state {
+// Guest-facing `nn::hid::SixAxisSensorState`. Layout is the C struct, `0x60` bytes.
+
+pub const RING_LEN: usize = 64;
+pub const STALE_NS: u64 = 200_000_000;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct MotionState {
+    pub delta_ns: i64,
+    pub sampling: i64,
+    pub acc: [f32; 3],
+    pub gyro: [f32; 3],
+    pub angle: [f32; 3],
+    pub direction: [f32; 9],
+    pub attributes: u32,
+    pub reserved: u32,
+}
+
+impl MotionState {
+    pub const CONNECTED: u32 = 1;
+}
+
+const _: () = assert!(std::mem::size_of::<MotionState>() == 0x60);
+}
+
+mod integrate {
+// Gyro integration with a gravity correction while the controller is not accelerating.
+//
+// The 0.15 g gate and the 0.5 rate gain are the guest correction. `ahrs` 0.8
+// Mahony and Madgwick correct every non-zero sample through a quaternion and
+// have no accelerometer reset, so they do not replace this step. glam supplies
+// the vectors, the Rodrigues increment and the basis rebuild.
+
+use glam::{DMat3, DVec3};
+
+pub fn align(orientation: &mut DMat3, acc: DVec3) {
+    let length = acc.length();
+    let mut up = DVec3::Z;
+    let mut x = DVec3::X;
+    if length > 0.5 {
+        up = -acc / length;
+    }
+    if up.x.abs() > 0.9 {
+        x = DVec3::Y;
+    }
+    *orientation = orthonormalize(DMat3::from_rows(x, DVec3::ZERO, up));
+}
+
+pub fn integrate(orientation: &mut DMat3, gyro: DVec3, acc: DVec3, dt: f64) {
+    let mut rate = gyro;
+    let length = acc.length();
+    if (length - 1.0).abs() < 0.15 {
+        let measured = acc / length;
+        rate += measured.cross(-row_z(orientation)) * 0.5;
+    }
+    let speed = rate.length();
+    let theta = speed * dt;
+    if theta < 1e-12 {
+        return;
+    }
+    let spin = DMat3::from_axis_angle(rate / speed, theta);
+    *orientation = orthonormalize(*orientation * spin);
+}
+
+fn orthonormalize(orientation: DMat3) -> DMat3 {
+    let up = row_z(&orientation).normalize();
+    let x = row_x(&orientation);
+    let right = (x - up * x.dot(up)).normalize();
+    DMat3::from_rows(right, up.cross(right), up)
+}
+
+fn row_x(orientation: &DMat3) -> DVec3 {
+    DVec3::new(
+        orientation.x_axis.x,
+        orientation.y_axis.x,
+        orientation.z_axis.x,
+    )
+}
+
+fn row_z(orientation: &DMat3) -> DVec3 {
+    DVec3::new(
+        orientation.x_axis.z,
+        orientation.y_axis.z,
+        orientation.z_axis.z,
+    )
+}
+}
+
+mod ring {
+// Sample ring. The sensor thread writes; guest threads read the newest first.
 
 use std::sync::{Mutex, OnceLock};
 
@@ -123,4 +253,5 @@ fn zeroed() -> MotionState {
 
 fn lock(mutex: &Mutex<Inner>) -> std::sync::MutexGuard<'_, Inner> {
     mutex.lock().unwrap_or_else(|err| err.into_inner())
+}
 }

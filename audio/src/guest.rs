@@ -91,8 +91,7 @@ impl GuestMemory {
             .map_err(|_| Error::Rejected("guest memory lock poisoned"))?;
         let addr = GuestAddr::new(address);
         space
-            .thaw(addr, bytes.len() as u64)
-            .and_then(|()| space.write(addr, bytes))
+            .write(addr, bytes)
             .map_err(|_| Error::Rejected("audio guest ring is not writable"))
     }
 

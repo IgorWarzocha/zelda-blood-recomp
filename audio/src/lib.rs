@@ -6,8 +6,6 @@
 #![deny(unsafe_code)]
 
 mod adpcm;
-#[cfg(feature = "adpcm-perf")]
-pub use adpcm::perf::benchmark as benchmark_adpcm_capture;
 pub mod audren;
 mod av1_ffmpeg;
 mod av1_worker;
@@ -15,7 +13,6 @@ mod biquad_filter;
 mod clock;
 pub mod codec;
 mod device;
-mod diagnostics;
 pub mod effects;
 mod guest;
 pub mod host;
@@ -24,7 +21,6 @@ pub mod mixer;
 pub mod movie;
 pub mod opus;
 mod opus_lib;
-mod pcm;
 mod picture;
 mod playback;
 pub mod reverb;

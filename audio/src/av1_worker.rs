@@ -6,7 +6,6 @@ use crate::codec::Packet;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
-use std::time::Instant;
 
 const INPUTS: usize = 4;
 const PICTURES: usize = 3;
@@ -20,9 +19,6 @@ struct State {
     epoch: u64,
     flushed: u64,
     error: Option<Error>,
-    decoded: u64,
-    decode_us: u128,
-    max_decode_us: u128,
     late_eos: bool,
 }
 
@@ -34,10 +30,7 @@ struct Shared {
 pub(crate) struct Engine {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
-    delivered: u64,
-    waited_us: u128,
     late_eos: bool,
-    diagnostics: bool,
 }
 
 impl Engine {
@@ -48,12 +41,11 @@ impl Engine {
             wake: Condvar::new(),
         });
         let worker = shared.clone();
-        let diagnostics = crate::diagnostics::enabled();
         let thread = std::thread::Builder::new()
             .name("av1-decode".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run(&worker, decoder, diagnostics)
+                    run(&worker, decoder)
                 }));
                 let error = match result {
                     Ok(Ok(())) => None,
@@ -74,10 +66,7 @@ impl Engine {
         Ok(Self {
             shared,
             thread: Some(thread),
-            delivered: 0,
-            waited_us: 0,
             late_eos: false,
-            diagnostics,
         })
     }
 
@@ -153,26 +142,7 @@ impl Engine {
             {
                 break;
             }
-            let started = self.diagnostics.then(Instant::now);
             state = self.shared.wake.wait(state).map_err(poisoned)?;
-            if let Some(started) = started {
-                self.waited_us += started.elapsed().as_micros();
-            }
-        }
-        if self.diagnostics && !output.is_empty() {
-            self.delivered += output.len() as u64;
-            if self.delivered.is_power_of_two() {
-                eprintln!(
-                    "codec.av1 delivered={} decoded={} ready={} queued_packets={} consumer_wait_us={} decode_surface_us={} max_decode_surface_us={} surface=completed-NV12",
-                    self.delivered,
-                    state.decoded,
-                    state.output.len(),
-                    state.input.len(),
-                    self.waited_us,
-                    state.decode_us,
-                    state.max_decode_us
-                );
-            }
         }
         let late = state.late_eos && output.is_empty() && state.output.is_empty();
         if late {
@@ -191,7 +161,7 @@ impl Engine {
     }
 }
 
-fn run(shared: &Shared, mut decoder: Decoder, diagnostics: bool) -> Result<(), Error> {
+fn run(shared: &Shared, mut decoder: Decoder) -> Result<(), Error> {
     let mut epoch = 0;
     let mut packets = VecDeque::new();
     let mut runnable = false;
@@ -226,20 +196,13 @@ fn run(shared: &Shared, mut decoder: Decoder, diagnostics: bool) -> Result<(), E
         }
         state.busy = true;
         drop(state);
-        let started = diagnostics.then(Instant::now);
         let output = decoder.next_picture(&mut packets)?;
-        let decode_us = started.map(|started| started.elapsed().as_micros());
         runnable = matches!(&output, Output::Picture(_));
         if !runnable && !packets.is_empty() {
             return Err(Error::Rejected("codec: packet submitted after AV1 end"));
         }
         let mut state = shared.state.lock().map_err(poisoned)?;
         if state.epoch == epoch {
-            if let Some(decode_us) = decode_us {
-                state.decode_us += decode_us;
-                state.max_decode_us = state.max_decode_us.max(decode_us);
-                state.decoded += u64::from(runnable);
-            }
             match output {
                 Output::Picture(picture) => {
                     state.output.push_back(picture);

@@ -10,7 +10,7 @@ impl AddressSpace {
     /// retains that exclusion through the store. Never release a native guard.
     pub fn try_shared_cpu_zero_pair(&mut self, dst: GuestAddr) -> Result<bool, Error> {
         self.ready()?;
-        if dst.get() & 15 != 0 || !self.writable(dst, 16) || self.frozen(dst)? {
+        if dst.get() & 15 != 0 || !self.writable(dst, 16) {
             return Ok(false);
         }
         self.host
@@ -46,7 +46,6 @@ impl AddressSpace {
         {
             return Ok(false);
         }
-        self.thaw(dst, len)?;
         self.host
             .try_shared_cpu_copy(dst.get(), src.get(), size)
             .map_err(|failure| Error::Host {
@@ -107,7 +106,6 @@ impl CpuMemoryCopy {
                     size,
                 });
             }
-            memory.thaw(self.dst, size)?;
             let source = memory
                 .host
                 .pin_cpu(self.src.get(), size, false)

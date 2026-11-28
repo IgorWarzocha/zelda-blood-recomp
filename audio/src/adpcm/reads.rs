@@ -1,5 +1,5 @@
 //! DSP DMA observations and decoded-frame reuse scoped to one voice render tick.
-use super::{Memory, capture::Trace};
+use super::Memory;
 use crate::{Error, audren::WaveBuffer};
 use std::collections::HashMap;
 
@@ -26,75 +26,15 @@ pub(crate) struct Reads {
     // blocks keep their original observations for loops and interpolation.
     current_block: Option<(BlockKey, Vec<u8>)>,
     previous_blocks: HashMap<BlockKey, Vec<u8>>,
-    pub(super) trace: Option<Trace>,
     pub(super) decoded: Option<Decoded>,
-    scalar_observations: Vec<(u64, Vec<u8>)>,
-    #[cfg(feature = "adpcm-perf")]
-    scalar: bool,
 }
 
 impl Reads {
-    pub(crate) fn for_tick(voice: u32, source_rate: u32, output_rate: i32, frames: usize) -> Self {
-        Self {
-            trace: Trace::begin(voice, source_rate, output_rate, frames),
-            ..Self::default()
-        }
-    }
-
-    #[cfg(feature = "adpcm-perf")]
-    pub(super) fn scalar() -> Self {
-        Self {
-            scalar: true,
-            ..Self::default()
-        }
-    }
-
-    pub(crate) fn finish_capture(&mut self) {
-        let Some(trace) = self.trace.take() else {
-            return;
-        };
-        let mut regions: Vec<_> = self
-            .previous_blocks
-            .iter()
-            .chain(self.current_block.iter().map(|(key, bytes)| (key, bytes)))
-            .map(|(&(address, _), bytes)| (address, bytes.clone()))
-            .collect();
-        regions.extend(
-            self.contexts
-                .iter()
-                .map(|(&address, bytes)| (address, bytes.to_vec())),
-        );
-        regions.extend(self.scalar_observations.iter().cloned());
-        if let Some((address, coefficients)) = self.coefficients {
-            regions.push((
-                address,
-                coefficients
-                    .into_iter()
-                    .flat_map(i16::to_le_bytes)
-                    .collect(),
-            ));
-        }
-        regions.sort_by_key(|region| region.0);
-        trace.finish(regions);
-    }
-
-    pub(crate) fn capturing(&self) -> bool {
-        self.trace.is_some()
-    }
-
     pub(super) fn coefficients(
         &mut self,
         memory: &impl Memory,
         address: u64,
     ) -> Result<[i16; 16], Error> {
-        #[cfg(feature = "adpcm-perf")]
-        if self.scalar {
-            let mut bytes = [0; 32];
-            memory.read_into(address, &mut bytes)?;
-            return Ok(std::array::from_fn(|i| {
-                i16::from_le_bytes([bytes[i * 2], bytes[i * 2 + 1]])
-            }));
-        }
         if let Some((at, coefficients)) = self.coefficients {
             if at == address {
                 return Ok(coefficients);
@@ -106,18 +46,10 @@ impl Reads {
             std::array::from_fn(|i| i16::from_le_bytes([bytes[i * 2], bytes[i * 2 + 1]]));
         self.decoded = None;
         self.coefficients = Some((address, coefficients));
-        static REPORTED: std::sync::Once = std::sync::Once::new();
-        REPORTED.call_once(|| eprintln!("audio: ADPCM uses voice-tick coefficient/context and 256-byte compressed-block DMA snapshots; no guest bytes retained across ticks"));
         Ok(coefficients)
     }
 
     pub(super) fn context(&mut self, memory: &impl Memory, address: u64) -> Result<[u8; 6], Error> {
-        #[cfg(feature = "adpcm-perf")]
-        if self.scalar {
-            let mut context = [0; 6];
-            memory.read_into(address, &mut context)?;
-            return Ok(context);
-        }
         if let Some(context) = self.contexts.get(&address) {
             return Ok(*context);
         }
@@ -127,7 +59,7 @@ impl Reads {
         Ok(context)
     }
 
-    pub(super) fn sample_bytes<const CAPTURE: bool>(
+    pub(super) fn sample_bytes(
         &mut self,
         memory: &impl Memory,
         buffer: &WaveBuffer,
@@ -139,12 +71,6 @@ impl Reads {
             .address
             .checked_add(offset)
             .ok_or(Error::Rejected("ADPCM wave address wraps"))?;
-        #[cfg(feature = "adpcm-perf")]
-        if self.scalar {
-            return self
-                .scalar_sample_bytes::<CAPTURE>(memory, address, bytes)
-                .map(SampleBytes::Prefix);
-        }
         let block_offset = offset / BLOCK_BYTES * BLOCK_BYTES;
         let length = buffer
             .size
@@ -162,7 +88,7 @@ impl Reads {
                 Some(snapshot) => snapshot,
                 None => {
                     return self
-                        .scalar_sample_bytes::<CAPTURE>(memory, address, bytes)
+                        .scalar_sample_bytes(memory, address, bytes)
                         .map(SampleBytes::Prefix);
                 }
             },
@@ -205,7 +131,7 @@ impl Reads {
             .map(|(_, bytes)| bytes.as_slice())
     }
 
-    fn scalar_sample_bytes<const CAPTURE: bool>(
+    fn scalar_sample_bytes(
         &mut self,
         memory: &impl Memory,
         address: u64,
@@ -213,10 +139,6 @@ impl Reads {
     ) -> Result<[u8; 2], Error> {
         let mut frame = [0; 8];
         memory.read_into(address, &mut frame[..bytes])?;
-        if CAPTURE {
-            self.scalar_observations
-                .push((address, frame[..bytes].to_vec()));
-        }
         Ok([frame[0], frame[bytes - 1]])
     }
 }

@@ -9,14 +9,12 @@ use super::RomFs;
 use super::manifest::same_identity;
 use super::overlay::{self, find_added};
 use super::path::file_relative;
-use super::trace::Event;
 use crate::disk;
 
 pub(crate) struct OpenRom {
     size: u64,
     base: u64,
     overlay: Option<File>,
-    trace_id: u64,
 }
 
 impl std::fmt::Debug for OpenRom {
@@ -37,20 +35,6 @@ pub(crate) struct Located {
 
 impl RomFs {
     pub fn open(&mut self, path: &str, mode: OpenMode) -> Result<Handle, CallError> {
-        let event = Event::for_path(path);
-        let result = self.open_file(path, mode, event);
-        if let (Some(event), Err(error)) = (event, result) {
-            event.finish(format_args!("op=open path={path:?} status={error:?}"));
-        }
-        result
-    }
-
-    fn open_file(
-        &mut self,
-        path: &str,
-        mode: OpenMode,
-        event: Option<Event>,
-    ) -> Result<Handle, CallError> {
         if !mode.is_read_only() {
             return Err(CallError::Guest(FsResult::UNSUPPORTED_OPEN));
         }
@@ -65,48 +49,21 @@ impl RomFs {
         let overlay = open_overlay(located.overlay)?;
         let slot = alloc_file(&mut self.files, &mut self.free_files)?;
         let handle = Handle::from_raw(Handle::ROMFS_FILE_BASE + slot as u64);
-        let is_overlay = overlay.is_some();
         self.files[slot] = Some(OpenRom {
             size: located.size,
             base: located.base,
             overlay,
-            trace_id: event.map_or(0, |event| event.id),
         });
-        if let Some(event) = event {
-            let backing = if is_overlay { "overlay" } else { "image" };
-            event.finish(format_args!(
-                "op=open status=ok handle={:#x} path={relative:?} backing={backing} base={} size={}",
-                handle.raw(), located.base, located.size,
-            ));
-        }
         Ok(handle)
     }
 
     pub fn read(&self, handle: Handle, offset: i64, buffer: &mut [u8]) -> Result<u64, CallError> {
-        let open = rom_slot(handle).and_then(|slot| self.rom_ref(slot));
-        let event = match open {
-            Ok(file) => Event::for_open(file.trace_id),
-            Err(_) => Event::for_unresolved_handle(),
-        };
-        let window = open.and_then(|open| {
-            let invalid = CallError::Guest(FsResult::INVALID);
-            let start = u64::try_from(offset).map_err(|_| invalid)?;
-            let remaining = open.size.checked_sub(start).ok_or(invalid)?;
-            let want = remaining.min(buffer.len() as u64) as usize;
-            Ok((open, start, want))
-        });
-        let result =
-            window.and_then(|(open, start, want)| self.read_open(open, start, &mut buffer[..want]));
-        if let Some(event) = event {
-            let open_id = open.map_or(0, |file| file.trace_id);
-            let expected = window.ok().map(|(_, _, want)| want);
-            let requested = buffer.len();
-            event.finish(format_args!(
-                "op=read handle={:#x} open_seq={open_id} offset={offset} requested={requested} expected={expected:?} result={result:?}",
-                handle.raw(),
-            ));
-        }
-        result
+        let open = self.rom_ref(rom_slot(handle)?)?;
+        let invalid = CallError::Guest(FsResult::INVALID);
+        let start = u64::try_from(offset).map_err(|_| invalid)?;
+        let remaining = open.size.checked_sub(start).ok_or(invalid)?;
+        let want = remaining.min(buffer.len() as u64) as usize;
+        self.read_open(open, start, &mut buffer[..want])
     }
 
     fn read_open(&self, open: &OpenRom, start: u64, buffer: &mut [u8]) -> Result<u64, CallError> {
@@ -114,10 +71,9 @@ impl RomFs {
         if want == 0 {
             return Ok(0);
         }
-        let started = self.read_profile.started();
-        let result = if let Some(file) = &open.overlay {
+        if let Some(file) = &open.overlay {
             file.read_exact_at(buffer, start)
-                .map_err(|_| CallError::Host(HostFault::Romfs))
+                .map_err(|_| CallError::Host(HostFault::Romfs))?;
         } else {
             let at = open
                 .base
@@ -129,14 +85,8 @@ impl RomFs {
                 .ok_or(CallError::Host(HostFault::Romfs))?;
             image
                 .read_exact_at(buffer, at)
-                .map_err(|_| CallError::Host(HostFault::Romfs))
-        };
-        self.read_profile.read_done(
-            started,
-            if result.is_ok() { want } else { 0 },
-            result.is_err(),
-        );
-        result?;
+                .map_err(|_| CallError::Host(HostFault::Romfs))?;
+        }
         Ok(want as u64)
     }
 
@@ -146,35 +96,14 @@ impl RomFs {
     }
 
     pub fn close(&mut self, handle: Handle) -> Result<(), CallError> {
-        let result = self.close_file(handle);
-        if let Err(error) = result
-            && let Some(event) = Event::for_unresolved_handle()
-        {
-            event.finish(format_args!(
-                "op=close handle={:#x} status={error:?}",
-                handle.raw()
-            ));
-        }
-        result
-    }
-
-    fn close_file(&mut self, handle: Handle) -> Result<(), CallError> {
         let slot = rom_slot(handle)?;
         let Some(place) = self.files.get_mut(slot) else {
             return Err(CallError::Guest(FsResult::INVALID));
         };
         let open = place.take().ok_or(CallError::Guest(FsResult::INVALID))?;
-        let open_id = open.trace_id;
-        let event = Event::for_open(open_id);
         drop(open);
         if slot != 0 {
             self.free_files.push(slot as u32);
-        }
-        if let Some(event) = event {
-            event.finish(format_args!(
-                "op=close handle={:#x} open_seq={open_id} status=ok",
-                handle.raw(),
-            ));
         }
         Ok(())
     }

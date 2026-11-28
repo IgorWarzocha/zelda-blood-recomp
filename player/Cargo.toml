@@ -10,5 +10,4 @@ description = "In-game settings, the performance overlay, and FSR 4.1.1 selectio
 [dependencies]
 audio = { path = "../audio" }
 cfg = { path = "../cfg" }
-diag = { path = "../diag" }
 input = { path = "../input" }

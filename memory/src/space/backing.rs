@@ -1,11 +1,9 @@
-use super::Thaw;
 use super::place::contains;
 use crate::host::Protect;
 use crate::{Error, GuestAddr, PAGE_SIZE};
 
 impl super::AddressSpace {
     pub(super) fn commit(&mut self, addr: u64, len: u64, what: &'static str) -> Result<(), Error> {
-        self.thaw_range(addr, len, Thaw::Map)?;
         if len == 0 {
             return Ok(());
         }
@@ -22,7 +20,6 @@ impl super::AddressSpace {
         len: u64,
         what: &'static str,
     ) -> Result<(), Error> {
-        self.thaw_range(addr, len, Thaw::Map)?;
         if len == 0 {
             return Ok(());
         }
@@ -40,7 +37,6 @@ impl super::AddressSpace {
         protect: Protect,
         what: &'static str,
     ) -> Result<(), Error> {
-        self.thaw_range(addr, len, Thaw::Map)?;
         if len == 0 {
             return Ok(());
         }

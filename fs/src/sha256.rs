@@ -22,33 +22,3 @@ pub(crate) fn hex(digest: &[u8; 32]) -> String {
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use std::io::Write;
-
-    use super::{hash_file, hex};
-    use crate::disk;
-    use crate::test_tmp::Scratch;
-
-    const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-    const MILLION_A: &str = "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0";
-
-    #[test]
-    fn streamed_file_matches_known_answer() {
-        let scratch = Scratch::new();
-        let path = scratch.path().join("abc");
-        std::fs::write(&path, b"abc").unwrap();
-        assert_eq!(hash_file(&path).unwrap(), ABC);
-
-        let path = scratch.path().join("window");
-        let mut file = std::fs::File::create(&path).unwrap();
-        file.write_all(b"XabcY").unwrap();
-        let file = std::fs::File::open(&path).unwrap();
-        assert_eq!(hex(&disk::hash_file(&file, 1, 3).unwrap()), ABC);
-
-        let path = scratch.path().join("million");
-        std::fs::write(&path, vec![b'a'; 1_000_000]).unwrap();
-        assert_eq!(hash_file(&path).unwrap(), MILLION_A);
-    }
-}

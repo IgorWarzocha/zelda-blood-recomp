@@ -1,17 +1,5 @@
 //! Duration-based overview: retain queue/frame edges, not per-SVC telemetry.
-use std::{
-    io::{self, Write},
-    sync::{
-        OnceLock,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Duration, Instant},
-};
-
-pub(super) fn texture_lineage() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("ZELDA_TEXTURE_LINEAGE").as_deref() == Ok("1"))
-}
+use std::time::Duration;
 
 pub(super) fn duration() -> Result<Option<Duration>, String> {
     let Some(value) = std::env::var_os("ZELDA_FRAME_CAUSAL_WHOLE_SECONDS") else {
@@ -46,42 +34,7 @@ pub(super) fn on_trigger(
     Ok(true)
 }
 
-pub(super) fn selected_guests(whole: Option<Duration>) -> Result<[Option<u64>; 2], String> {
-    let Some(value) = std::env::var_os("ZELDA_FRAME_CAUSAL_GUEST") else {
-        return Ok([None; 2]);
-    };
-    if whole.is_none() || texture_lineage() {
-        return Err(
-            "ZELDA_FRAME_CAUSAL_GUEST requires whole capture without texture lineage".into(),
-        );
-    }
-    let invalid = || {
-        format!(
-            "invalid ZELDA_FRAME_CAUSAL_GUEST={value:?}; expected one or two distinct nonzero guest thread IDs"
-        )
-    };
-    let mut guests = [None; 2];
-    for (index, part) in value.to_str().ok_or_else(invalid)?.split(',').enumerate() {
-        let id = part
-            .parse::<u64>()
-            .ok()
-            .filter(|id| *id != 0)
-            .ok_or_else(invalid)?;
-        if index >= guests.len() || guests.contains(&Some(id)) {
-            return Err(invalid());
-        }
-        guests[index] = Some(id);
-    }
-    Ok(guests)
-}
-
-fn span(kind: &str, narrow: bool) -> bool {
-    if narrow {
-        return matches!(
-            kind,
-            "replay_job" | "packet_capture" | "texture_source_visibility"
-        );
-    }
+pub(super) fn span(kind: &str) -> bool {
     matches!(
         kind,
         "replay_job"
@@ -131,51 +84,7 @@ fn span(kind: &str, narrow: bool) -> bool {
     )
 }
 
-fn event(kind: &str, narrow: bool) -> bool {
-    if narrow {
-        return matches!(
-            kind,
-            "span_begin"
-                | "span_end"
-                | "capture_start"
-                | "guest_present_publication"
-                | "guest_present_complete"
-                | "present_enqueue"
-                | "present_publication"
-                | "replay_result"
-                | "canonical_byte_dependency"
-                | "texture_initialize"
-                | "texture_produce"
-                | "texture_use"
-                | "texture_capture"
-                | "texture_feed"
-                | "texture_retire"
-                | "texture_table_reuse"
-                | "texture_depth_mask"
-                | "nvn_texture_lane_producer"
-                | "nvn_texture_lane_consumer"
-                | "nvn_texture_lane_done"
-                | "nvn_texture_lane_decline"
-                | "nvn_texture_acquire_plan"
-                | "nvn_texture_initial_prepared"
-                | "nvn_texture_initial_consumer"
-                | "nvn_texture_consumer_done"
-                | "nvn_astc_direct_seed"
-                | "nvn_astc_direct_decline"
-                | "nvn_image_seed_capture"
-                | "nvn_image_seed_realized"
-                | "nvn_sampled_history_capture"
-                | "nvn_sampled_history_decline"
-                | "nvn_sampled_history_read"
-                | "nvn_sampled_history_retire"
-                | "nvn_sampled_history_usage"
-                | "nvn_alias_image_replica"
-                | "nvn_tile_alias_window"
-                | "nvn_compressed_attachment_region"
-                | "nvn_alias_transfers_accepted"
-                | "nvn_graphics_transfer_retirement"
-        );
-    }
+pub(super) fn event(kind: &str) -> bool {
     matches!(
         kind,
         "span_begin"
@@ -184,7 +93,6 @@ fn event(kind: &str, narrow: bool) -> bool {
             | "guest_present_publication"
             | "guest_present_complete"
             | "guest_gate_handoff"
-            | "guest_release_edge"
             | "nvn_submit_list_heads"
             | "guest_core_lease"
             | "guest_core_service"
@@ -219,7 +127,6 @@ fn event(kind: &str, narrow: bool) -> bool {
             | "video_nv12_delivery"
             | "video_submit_result"
             | "video_acquire_result"
-            | "nvn_video_seed"
             | "native_accept"
             | "nvn_flush_capture"
             | "nvn_mapped_upload_issue"
@@ -401,73 +308,4 @@ fn event(kind: &str, narrow: bool) -> bool {
             | "preparation_requested"
             | "preparation_enqueue"
     )
-}
-
-pub(super) struct Focus {
-    lead: Option<Duration>,
-    narrow: AtomicBool,
-}
-
-impl Focus {
-    pub(super) fn new(whole: Option<Duration>, on_trigger: bool) -> Result<Self, String> {
-        let texture = texture_lineage();
-        let lead = match std::env::var_os("ZELDA_FRAME_CAUSAL_TEXTURE_LEAD_SECONDS") {
-            None => None,
-            Some(value) => {
-                let seconds = value.to_str().and_then(|value| value.parse::<u64>().ok());
-                let duration = seconds
-                    .filter(|&seconds| seconds > 0)
-                    .map(Duration::from_secs);
-                let Some(duration) = duration.filter(|&lead| {
-                    on_trigger && !texture && whole.is_some_and(|whole| lead < whole)
-                }) else {
-                    return Err("texture lead requires whole-on-trigger, no fixed texture lineage, and a shorter positive duration than the whole capture".into());
-                };
-                Some(duration)
-            }
-        };
-        Ok(Self {
-            lead,
-            narrow: AtomicBool::new(texture || lead.is_some()),
-        })
-    }
-
-    pub(super) fn lead_seconds(&self) -> u64 {
-        self.lead.map_or(0, |duration| duration.as_secs())
-    }
-
-    pub(super) fn narrow(&self) -> bool {
-        self.narrow.load(Ordering::Relaxed)
-    }
-
-    pub(super) fn event(&self, kind: &str) -> bool {
-        let narrow = self.narrow();
-        event(kind, narrow)
-            || (narrow
-                && self.lead.is_some()
-                && matches!(
-                    kind,
-                    "nvn_queue_submit"
-                        | "nvn_global_access_plan"
-                        | "nvn_prefix_edge"
-                        | "nvn_source_analysis_flight"
-                ))
-    }
-
-    pub(super) fn span(&self, kind: &str) -> bool {
-        span(kind, self.narrow())
-    }
-
-    pub(super) fn widen(&self, start: Instant, file: &mut impl Write) -> io::Result<()> {
-        if self.narrow() && self.lead.is_some_and(|lead| start.elapsed() >= lead) {
-            let before = super::now_ns();
-            self.narrow.store(false, Ordering::Release);
-            let after = super::now_ns();
-            writeln!(
-                file,
-                "# capture_focus full_open_before_ns={before} full_from_ns={after} missing_edges=preexisting_jobs_before_focus"
-            )?;
-        }
-        Ok(())
-    }
 }

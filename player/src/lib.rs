@@ -12,6 +12,7 @@ mod overlay;
 pub mod preparation;
 mod runtime;
 mod session;
+mod timing;
 
 pub use frame::{Error, MovieState, NativeWork, OverlayFrame, PresentSample};
 pub use install::install;

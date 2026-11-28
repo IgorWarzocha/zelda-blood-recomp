@@ -9,8 +9,6 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cfg::Settings;
-use diag::perf::Timing;
-use diag::{HostNanos, PresentFrame};
 use input::{GameWindow, Sampler};
 
 use crate::frame::{Error, NativeWork, OverlayFrame, PresentSample};
@@ -18,6 +16,7 @@ use crate::log::PerfLog;
 use crate::menu::apply;
 use crate::menu::{Menu, paint};
 use crate::overlay::{self, Metrics, WindowRate};
+use crate::timing::{FrameWaits, HostNanos, Overlay, PresentFrame, Timing, WAIT_KINDS, WaitKind};
 
 pub struct Session {
     settings: Settings,
@@ -44,7 +43,7 @@ impl Session {
         );
         let mode = settings
             .value("TOTK_PERF_OVERLAY")
-            .unwrap_or_else(|_| "full".into());
+            .unwrap_or_else(|_| "off".into());
         Ok(Self {
             settings,
             menu: Menu::new(),
@@ -52,7 +51,7 @@ impl Session {
             rate: WindowRate::default(),
             metrics: Metrics::default(),
             log: PerfLog::new(log_path),
-            pixels: pixels::Pixels::new(1280 * 720 * 4),
+            pixels: pixels::Pixels::new(0),
             held: Held::default(),
             frame: 0,
             last_present_ns: 0,
@@ -69,12 +68,6 @@ impl Session {
             self.menu.width = size.width as u32;
             self.menu.height = size.height as u32;
         }
-        let bytes = (self.menu.width as usize)
-            .checked_mul(self.menu.height as usize)
-            .and_then(|pixels| pixels.checked_mul(4))
-            .filter(|bytes| *bytes <= 256 * 1024 * 1024)
-            .ok_or(Error::Dimensions)?;
-        self.pixels.prepare(bytes);
         let controls = self.controls();
         let was_open = self.menu.open;
         let effects = apply(&mut self.menu, &mut self.settings, &controls);
@@ -108,7 +101,7 @@ impl Session {
         if let Ok(mode) = self.settings.value("TOTK_PERF_OVERLAY") {
             self.timing.set_overlay(overlay::overlay_mode(&mode));
         }
-        if self.timing.overlay() == diag::perf::Overlay::Full {
+        if self.timing.overlay() == Overlay::Full {
             self.metrics.sample_system();
         }
         if self
@@ -135,13 +128,21 @@ impl Session {
             }
             overlay.push_str(notice);
         }
-        paint(
-            self.pixels.paint(),
-            &self.menu,
-            &self.settings,
-            &overlay,
-            self.log.status(),
-        );
+        if self.menu.open || !overlay.is_empty() {
+            let bytes = (self.menu.width as usize)
+                .checked_mul(self.menu.height as usize)
+                .and_then(|pixels| pixels.checked_mul(4))
+                .filter(|bytes| *bytes <= 256 * 1024 * 1024)
+                .ok_or(Error::Dimensions)?;
+            self.pixels.prepare(bytes);
+            paint(
+                self.pixels.paint(),
+                &self.menu,
+                &self.settings,
+                &overlay,
+                self.log.status(),
+            );
+        }
         Ok(())
     }
 
@@ -163,10 +164,10 @@ impl Session {
             eprintln!("player: first guest presentation completed");
         }
         self.rate.push();
-        let mut waits = [HostNanos::new(0); diag::perf::WAIT_KINDS];
-        waits[diag::perf::WaitKind::Pace.index()] =
+        let mut waits = [HostNanos::new(0); WAIT_KINDS];
+        waits[WaitKind::Pace.index()] =
             HostNanos::new(sample.acquire_ns.saturating_add(sample.present_ns));
-        self.timing.note_present(diag::perf::FrameWaits {
+        self.timing.note_present(FrameWaits {
             frame: PresentFrame::new(self.frame),
             interval: HostNanos::new(interval),
             waits,
@@ -206,15 +207,22 @@ impl Session {
         // The independent overlay also paints pipeline preparation, before
         // the host can configure and validate the scene consumer.
         if !self.menu.open
-            && self.timing.overlay() == diag::perf::Overlay::Off
+            && self.timing.overlay() == Overlay::Off
             && self.notice.is_none()
         {
+            return Ok(None);
+        }
+        let expected = (self.menu.width as usize)
+            .checked_mul(self.menu.height as usize)
+            .and_then(|pixels| pixels.checked_mul(4));
+        let rgba = self.pixels.snapshot();
+        if expected != Some(rgba.len()) || rgba.is_empty() {
             return Ok(None);
         }
         Ok(Some(OverlayFrame {
             width: self.menu.width,
             height: self.menu.height,
-            rgba: self.pixels.snapshot(),
+            rgba,
         }))
     }
 

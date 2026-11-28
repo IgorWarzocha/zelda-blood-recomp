@@ -40,6 +40,5 @@ pub use motion::{MotionFusion, MotionState, RING_LEN, STALE_NS, SwitchAxes};
 pub use sample::{Capture, NpadSample, PadRead, Rumble, SampleGate, Sampler, rumble_motor};
 pub use text::{DisabledKeys, PROMPT_LIMIT, TEXT_LIMIT, TextEntry, TextRequest};
 pub use window::{
-    ClientSize, Focus, GameWindow, GraphicsPtr, PixelDensity, Presenter, ProbeClick, WindowEvent,
-    set_tick,
+    ClientSize, Focus, GameWindow, GraphicsPtr, PixelDensity, Presenter, WindowEvent, set_tick,
 };

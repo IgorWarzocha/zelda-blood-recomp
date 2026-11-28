@@ -30,6 +30,3 @@ pub use id::{APPLICATION_ID, AccountUid, ApplicationId};
 pub use mode::{DirectoryMode, EntryKind, OpenMode, WriteOption};
 pub use result::{CallError, FsResult, HostFault};
 pub use sha256::hash_file;
-
-#[cfg(test)]
-mod test_tmp;

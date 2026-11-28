@@ -9,9 +9,40 @@ use crate::Error;
 use crate::adpcm::{self, Cursor};
 use crate::audren::{SampleFormat, ServerVoice, VOICE_CHANNELS};
 use crate::guest::GuestMemory;
-use crate::pcm;
 
 mod pcm_reads;
+
+pub(super) mod pcm {
+    use crate::audren::SampleFormat;
+
+    pub fn width(format: u8) -> usize {
+        match format {
+            value if value == SampleFormat::Pcm8 as u8 => 1,
+            value if value == SampleFormat::Pcm16 as u8 => 2,
+            value if value == SampleFormat::Pcm24 as u8 => 3,
+            value if value == SampleFormat::Pcm32 as u8 || value == SampleFormat::PcmF32 as u8 => 4,
+            _ => 0,
+        }
+    }
+
+    pub fn normalize(format: u8, sample: &[u8]) -> f32 {
+        match format {
+            value if value == SampleFormat::Pcm8 as u8 => sample[0] as i8 as f32 / 128.0,
+            value if value == SampleFormat::Pcm16 as u8 => {
+                i16::from_le_bytes([sample[0], sample[1]]) as f32 / 32768.0
+            }
+            value if value == SampleFormat::Pcm24 as u8 => {
+                let word = sample[0] as u32 | (sample[1] as u32) << 8 | (sample[2] as u32) << 16;
+                ((word << 8) as i32 >> 8) as f32 / 8_388_608.0
+            }
+            value if value == SampleFormat::Pcm32 as u8 => {
+                let value = i32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]]);
+                (value as f64 / 2_147_483_648.0) as f32
+            }
+            _ => f32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]]),
+        }
+    }
+}
 
 pub const MAX_FRAME: usize = 1024;
 
@@ -47,45 +78,24 @@ pub fn render(
     skip_empty(&mut walk, voice);
     let fraction = voice.fraction;
     let reads = pcm_reads::Reads::capture(voice, memory, walk, frames, fraction, advance)?;
-    let mut adpcm_reads = if voice.input.sample_format == SampleFormat::Adpcm as u8 {
-        adpcm::Reads::for_tick(voice.input.id, voice.input.sample_rate, output_rate, frames)
-    } else {
-        adpcm::Reads::default()
-    };
-    let capturing = adpcm_reads.capturing();
-    if capturing {
-        render_tick::<true>(
-            &mut walk,
-            voice,
-            memory,
-            frames,
-            out,
-            reads.as_ref(),
-            &mut adpcm_reads,
-            advance,
-        )?;
-    } else {
-        render_tick::<false>(
-            &mut walk,
-            voice,
-            memory,
-            frames,
-            out,
-            reads.as_ref(),
-            &mut adpcm_reads,
-            advance,
-        )?;
-    }
+    let mut adpcm_reads = adpcm::Reads::default();
+    render_tick(
+        &mut walk,
+        voice,
+        memory,
+        frames,
+        out,
+        reads.as_ref(),
+        &mut adpcm_reads,
+        advance,
+    )?;
     voice.adpcm.history = [walk.cursor.h1, walk.cursor.h2];
     voice.adpcm.buffer = walk.cursor.buffer;
     voice.adpcm.at = walk.cursor.at;
-    if capturing {
-        adpcm_reads.finish_capture();
-    }
     Ok(())
 }
 
-fn render_tick<const CAPTURE: bool>(
+fn render_tick(
     walk: &mut Walk,
     voice: &ServerVoice,
     memory: &GuestMemory,
@@ -99,13 +109,12 @@ fn render_tick<const CAPTURE: bool>(
     let mut fraction = voice.fraction;
     for frame in 0..frames {
         for channel in 0..channels.min(VOICE_CHANNELS) {
-            let first = sample_at::<CAPTURE>(walk, voice, memory, channel, reads, adpcm_reads)?;
+            let first = sample_at(walk, voice, memory, channel, reads, adpcm_reads)?;
             // Decode the current sample before carrying history into another
             // buffer for interpolation. ADPCM's next buffer depends on it.
             let mut next = *walk;
             step(&mut next, voice);
-            let second =
-                sample_at::<CAPTURE>(&mut next, voice, memory, channel, reads, adpcm_reads)?;
+            let second = sample_at(&mut next, voice, memory, channel, reads, adpcm_reads)?;
             // rubato's two-point linear kernel, `y0 + x * (y1 - y0)`, in f64
             // so the cast to the mix buffer matches the previous blend.
             // Phase, loop jumps and the ADPCM lookahead stay on this walk:
@@ -142,7 +151,7 @@ impl Walk {
     }
 }
 
-fn sample_at<const CAPTURE: bool>(
+fn sample_at(
     walk: &mut Walk,
     voice: &ServerVoice,
     memory: &GuestMemory,
@@ -161,7 +170,7 @@ fn sample_at<const CAPTURE: bool>(
         if channels != 1 || voice.input.extra_address == 0 || voice.input.extra_size < 32 {
             return Ok(0.0);
         }
-        return adpcm::sample::<CAPTURE>(
+        return adpcm::sample(
             &mut walk.cursor,
             buffer,
             walk.index,

@@ -1,6 +1,6 @@
 //! Host present-completion HUD and the retained detailed performance log lines.
 
-use diag::perf::{FrameSummary, Overlay, Timing};
+use crate::timing::{FrameSummary, Overlay, Timing, WaitKind};
 mod progress;
 mod system;
 use crate::{NativeWork, PresentSample};
@@ -136,12 +136,12 @@ pub fn worst_lines(summary: &FrameSummary, native: bool) -> Vec<String> {
                 "frametime:   worst frame {}: {:.1} ms, acquire+present {:.1} ms",
                 frame.frame.get(),
                 frame.interval.get() as f64 / 1e6,
-                frame.waits[diag::perf::WaitKind::Pace.index()].get() as f64 / 1e6,
+                frame.waits[WaitKind::Pace.index()].get() as f64 / 1e6,
             );
             if !native {
                 line.push_str(&format!(
                     ", GPU wait {:.1} ms, replay {:.1} ms",
-                    frame.waits[diag::perf::WaitKind::Fence.index()].get() as f64 / 1e6,
+                    frame.waits[WaitKind::Fence.index()].get() as f64 / 1e6,
                     frame.replay.get() as f64 / 1e6
                 ));
             }
