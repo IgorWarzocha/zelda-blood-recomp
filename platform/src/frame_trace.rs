@@ -20,8 +20,44 @@ const CLOSED: u8 = 3;
 const FRAMES: u64 = 8;
 const CAP: Duration = Duration::from_secs(2);
 const RECORDS: usize = 262144;
-mod phase;
 mod whole;
+
+// Poll off the submit path. A probe phase grants budget, not GPU completion.
+struct ProbePhase {
+    path: Option<PathBuf>,
+    generation: AtomicU64,
+}
+
+impl ProbePhase {
+    fn new() -> Self {
+        let path = std::env::var_os("ZELDA_NVN_PROBE_PHASE_FILE").map(PathBuf::from);
+        let generation = AtomicU64::new(u64::from(path.is_none()));
+        Self { path, generation }
+    }
+
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Relaxed)
+    }
+
+    fn poll(&self, last: &mut Instant) {
+        let Some(path) = &self.path else { return };
+        if last.elapsed() < Duration::from_millis(50) {
+            return;
+        }
+        *last = Instant::now();
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let Ok(value @ 1..=3) = text.trim().parse::<u64>() else {
+            return;
+        };
+        // A repeated or stale marker cannot replenish a spent generation.
+        if value > self.generation() {
+            self.generation.store(value, Ordering::Relaxed);
+            eprintln!("nvn.probe_phase phase={value} monotonic_ns={}", now_ns());
+        }
+    }
+}
 
 struct Control {
     first: Option<Instant>,
@@ -38,7 +74,7 @@ struct Trace {
     whole_on_trigger: bool,
     focus: whole::Focus,
     selected_guests: [Option<u64>; 2],
-    probe_phase: phase::Phase,
+    probe_phase: ProbePhase,
     state: AtomicU8,
     control: Mutex<Control>,
     sender: OnceLock<mpsc::SyncSender<String>>,
@@ -72,7 +108,7 @@ fn trace() -> Option<&'static Trace> {
         eprintln!("frame.causal armed path={path:?} trigger={trigger:?} whole_seconds={whole:?} whole_on_trigger={whole_on_trigger} texture_lead_seconds={} default_after_first_present_s=10 frames={FRAMES} bounded_collection_cap_s=2; whole mode starts first present unless explicitly on-trigger and filters per-SVC events; private opt-in timing capture, no added waits", focus.lead_seconds());
         Some(Trace {
             path: path.into(), trigger, whole, whole_on_trigger, focus, selected_guests, state: AtomicU8::new(ARMED),
-            probe_phase: phase::Phase::new(),
+            probe_phase: ProbePhase::new(),
             control: Mutex::new(Control { first: None, guest_window: 0, guest_frame: 0, window: 0, last_frame: 0, frames: 0 }),
             sender: OnceLock::new(),
             dropped: AtomicU64::new(0), pending_gpu: AtomicU64::new(0), ids: AtomicU64::new(1), records: AtomicU64::new(0),
@@ -127,12 +163,18 @@ pub fn event_enabled(kind: &'static str) -> bool {
 /// Opt into the detailed scheduling edges of a selected guest worker.
 pub fn selected_guest_active(guest: u64) -> bool {
     trace().is_some_and(|t| {
-        t.selected_guests.contains(&Some(guest)) && t.state.load(Ordering::Acquire) == ACTIVE && !t.focus.narrow()
+        t.selected_guests.contains(&Some(guest))
+            && t.state.load(Ordering::Acquire) == ACTIVE
+            && !t.focus.narrow()
     })
 }
 
 pub fn selected_guest_capture_active() -> bool {
-    trace().is_some_and(|t| t.selected_guests[0].is_some() && t.state.load(Ordering::Acquire) == ACTIVE && !t.focus.narrow())
+    trace().is_some_and(|t| {
+        t.selected_guests[0].is_some()
+            && t.state.load(Ordering::Acquire) == ACTIVE
+            && !t.focus.narrow()
+    })
 }
 
 pub fn guest_event_enabled(kind: &'static str, guest: u64) -> bool {
@@ -358,7 +400,8 @@ pub fn guest_presented(
                 "capture_start",
                 format_args!(
                     "window={window} boundary_frame={frame} host_frame={host_frame} source={source} displayed={displayed} scope=guest completed_ns={completed_ns} requested_frames={requested_frames} whole_on_trigger={} texture_lead_seconds={} missing_edges=preexisting_jobs_before_capture",
-                    trace.whole_on_trigger, trace.focus.lead_seconds()
+                    trace.whole_on_trigger,
+                    trace.focus.lead_seconds()
                 ),
             );
         }

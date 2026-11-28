@@ -2,7 +2,6 @@
 
 use std::os::fd::RawFd;
 
-use super::status::{FsStatus, from_errno};
 use crate::{Result, os};
 
 /// What changes when a file is replaced or written.
@@ -199,4 +198,66 @@ fn stamp(sec: libc::time_t, nsec: i64) -> u64 {
     (sec as u64)
         .wrapping_mul(1_000_000_000)
         .wrapping_add(nsec as u64)
+}
+
+/// An append-only descriptor. Each write uses one `O_APPEND` syscall.
+#[derive(Debug)]
+pub struct Append {
+    fd: RawFd,
+}
+
+impl Append {
+    /// Creates or truncates `path`.
+    pub fn open(path: &str) -> Result<Self> {
+        let path = os::c_path(path)?;
+        let fd = unsafe {
+            libc::open(
+                path.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_APPEND | libc::O_CLOEXEC,
+                0o644,
+            )
+        };
+        if fd < 0 { os::fail() } else { Ok(Self { fd }) }
+    }
+
+    pub fn write_all(&mut self, data: &[u8]) -> Result<()> {
+        loop {
+            let wrote =
+                unsafe { libc::write(self.fd, data.as_ptr() as *const libc::c_void, data.len()) };
+            if wrote < 0 && os::errno() == libc::EINTR {
+                continue;
+            }
+            return if wrote == data.len() as isize {
+                Ok(())
+            } else {
+                os::fail()
+            };
+        }
+    }
+}
+
+impl Drop for Append {
+    fn drop(&mut self) {
+        unsafe { libc::close(self.fd) };
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FsStatus {
+    Ok,
+    NotFound,
+    Exists,
+    NotEmpty,
+    Busy,
+    Error,
+}
+
+pub(crate) fn from_errno(err: i32) -> FsStatus {
+    match err {
+        libc::ENOENT | libc::ENOTDIR => FsStatus::NotFound,
+        libc::EEXIST => FsStatus::Exists,
+        libc::ENOTEMPTY => FsStatus::NotEmpty,
+        libc::EBUSY | libc::ETXTBSY => FsStatus::Busy,
+        _ => FsStatus::Error,
+    }
 }

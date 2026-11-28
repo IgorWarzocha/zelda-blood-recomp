@@ -115,3 +115,20 @@ pub fn sync_stdio(file: &mut (impl Read + Write + AsRawFd)) -> Result<()> {
     file.flush()?;
     os::posix(unsafe { libc::fsync(file.as_raw_fd()) })
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FsKind {
+    Missing,
+    File,
+    Dir,
+    Link,
+}
+
+pub fn kind(path: &str) -> crate::Result<FsKind> {
+    match os::lstat_at(path) {
+        Ok(info) if os::is_lnk(info.st_mode) => Ok(FsKind::Link),
+        Ok(info) if os::is_dir(info.st_mode) => Ok(FsKind::Dir),
+        Ok(_) => Ok(FsKind::File),
+        Err(_) => Ok(FsKind::Missing),
+    }
+}

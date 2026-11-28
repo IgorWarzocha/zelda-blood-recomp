@@ -1,8 +1,7 @@
 //! Process identity, environment, and replacing this process.
 
-use std::io::Write;
+use std::{ffi::CString, io::Write};
 
-use super::argv::Argv;
 use crate::{Address, Result, os};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -143,4 +142,40 @@ pub(crate) fn stdio_err() -> *mut libc::FILE {
 
 pub(crate) fn environ() -> *mut *mut libc::c_char {
     unsafe { std::ptr::addr_of!(libc::environ).read() }
+}
+
+// Retain the original argument strings through exec or spawn.
+pub(crate) struct Argv {
+    args: Vec<CString>,
+    ptrs: Vec<*mut libc::c_char>,
+}
+
+impl Argv {
+    pub(crate) fn current() -> Self {
+        let bytes = std::fs::read("/proc/self/cmdline").unwrap_or_default();
+        let bytes = &bytes[..bytes.len().min(16383)];
+        let mut args = Vec::new();
+        for part in bytes.split(|byte| *byte == 0) {
+            if part.is_empty() || args.len() == 255 {
+                continue;
+            }
+            if let Ok(text) = CString::new(part) {
+                args.push(text);
+            }
+        }
+        let mut ptrs: Vec<*mut libc::c_char> = args
+            .iter()
+            .map(|arg| arg.as_ptr() as *mut libc::c_char)
+            .collect();
+        ptrs.push(std::ptr::null_mut());
+        Self { args, ptrs }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.args.is_empty()
+    }
+
+    pub(crate) fn ptr(&self) -> *const *mut libc::c_char {
+        self.ptrs.as_ptr()
+    }
 }

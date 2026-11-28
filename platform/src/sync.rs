@@ -1,3 +1,8 @@
+//! Host notification list.
+//!
+//! Exclusive host locks live at their owners as `parking_lot::Mutex`.
+//! One-time host initialisation uses `std::sync::Once`.
+
 use std::sync::{Arc, Mutex, Weak};
 
 type Callback = dyn Fn() + Send + Sync;

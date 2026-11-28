@@ -1,6 +1,9 @@
 //! Host filesystem calls under the game's save data.
 
-use super::status::{FsKind, FsStatus, from_errno, kind};
+use super::{
+    file::{FsStatus, from_errno},
+    query::{FsKind, kind},
+};
 use crate::{Result, os};
 
 pub fn mkdir(path: &str) -> Result<FsStatus> {

@@ -1,6 +1,6 @@
 //! Runs this executable again with one extra environment variable.
 
-use super::{argv::Argv, process};
+use super::process::{self, Argv};
 use crate::{Result, os, time};
 
 /// Stdout and stderr are written into `output`, truncated to its length.

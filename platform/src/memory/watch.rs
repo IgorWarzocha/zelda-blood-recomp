@@ -3,8 +3,7 @@
 
 use std::sync::atomic::{AtomicI32, Ordering};
 
-use super::table;
-use crate::{Address, Result};
+use crate::{Address, PAGE_SIZE, Result};
 
 const WRITTEN: u64 = 1 << 1;
 const PRESENT: u64 = 1 << 3;
@@ -138,7 +137,7 @@ pub fn written_pages(
             let mut page = region.start;
             while page < region.end && pages.len() < max_pages {
                 pages.push(Address::from_raw(page));
-                page += table::PAGE;
+                page += PAGE_SIZE;
             }
         }
         if arg.walk_end <= at {

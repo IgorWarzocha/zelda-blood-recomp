@@ -11,7 +11,6 @@ mod cgroup;
 mod fault;
 mod pressure;
 mod region;
-mod table;
 mod watch;
 
 pub use access::{Aligned, is_readable, read_bytes};

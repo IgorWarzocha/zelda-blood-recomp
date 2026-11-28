@@ -1,8 +1,10 @@
 //! Reservations at fixed addresses. Commit is read-write protection, decommit
 //! drops the pages with `MADV_DONTNEED` and seals them again.
 
-use super::{table, watch};
-use crate::{Address, Result, os};
+use super::watch;
+use crate::{Address, PAGE_SIZE, Result, os};
+use parking_lot::Mutex;
+use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Protect {
@@ -29,14 +31,14 @@ pub struct PageRun {
 
 /// Reserves `[addr, addr + len)` inaccessible, exactly there.
 pub fn reserve(addr: Address, len: u64, watch_writes: bool) -> Result<()> {
-    let _guard = table::lock().lock();
+    let _guard = lock().lock();
     reserve_locked(addr.raw(), len, watch_writes)
 }
 
 fn reserve_locked(addr: u64, len: u64, watch_writes: bool) -> Result<()> {
-    let table = table::ensure();
+    let table = ensure();
     let end = match addr.checked_add(len) {
-        Some(end) if end <= table::LIMIT && !table.is_null() => end,
+        Some(end) if end <= LIMIT && !table.is_null() => end,
         _ => return Err(crate::Error::Unavailable),
     };
     let _ = end;
@@ -63,7 +65,7 @@ fn reserve_locked(addr: u64, len: u64, watch_writes: bool) -> Result<()> {
         unsafe { libc::munmap(mapped, len as usize) };
         return Err(crate::Error::Unavailable);
     }
-    table::set(addr, len, table::RESERVED);
+    set(addr, len, RESERVED);
     if watch_writes {
         unsafe { libc::madvise(mapped, len as usize, libc::MADV_NOHUGEPAGE) };
         watch::arm(addr, len);
@@ -95,7 +97,7 @@ pub fn commit(addr: Address, len: usize) -> Result<()> {
         addr.raw(),
         len,
         libc::PROT_READ | libc::PROT_WRITE,
-        table::NONE + 2,
+        NONE + 2,
     )
 }
 
@@ -107,15 +109,15 @@ pub fn decommit(addr: Address, len: u64) -> Result<()> {
     if unsafe { libc::mprotect(ptr, len as usize, libc::PROT_NONE) } != 0 {
         return os::fail();
     }
-    table::set(addr.raw(), len, table::RESERVED);
+    set(addr.raw(), len, RESERVED);
     Ok(())
 }
 
 pub fn protect(addr: Address, len: u64, protect: Protect) -> Result<()> {
     let (bits, mark) = match protect {
-        Protect::ReadWrite => (libc::PROT_READ | libc::PROT_WRITE, table::NONE + 2),
-        Protect::Read => (libc::PROT_READ, table::NONE + 1),
-        Protect::None => (libc::PROT_NONE, table::NONE),
+        Protect::ReadWrite => (libc::PROT_READ | libc::PROT_WRITE, NONE + 2),
+        Protect::Read => (libc::PROT_READ, NONE + 1),
+        Protect::None => (libc::PROT_NONE, NONE),
     };
     protect_raw(addr.raw(), len as usize, bits, mark)
 }
@@ -124,26 +126,26 @@ fn protect_raw(addr: u64, len: usize, bits: libc::c_int, mark: u8) -> Result<()>
     if unsafe { libc::mprotect(addr as *mut libc::c_void, len, bits) } != 0 {
         return os::fail();
     }
-    table::set(addr, len as u64, mark);
+    set(addr, len as u64, mark);
     Ok(())
 }
 
 pub fn page_state(addr: Address, limit: Address) -> Result<PageRun> {
     let raw = addr.raw();
     let asked = limit.raw();
-    if table::base().is_null() || raw >= table::LIMIT {
+    if base().is_null() || raw >= LIMIT {
         return Ok(PageRun {
             state: PageState::Free,
             end: limit,
         });
     }
-    let lim = asked.min(table::LIMIT);
-    let mut page = raw / table::PAGE;
-    let value = table::byte(page);
-    while (page + 1) * table::PAGE < lim && table::byte(page + 1) == value {
+    let lim = asked.min(LIMIT);
+    let mut page = raw / PAGE_SIZE;
+    let value = byte(page);
+    while (page + 1) * PAGE_SIZE < lim && byte(page + 1) == value {
         page += 1;
     }
-    let end = ((page + 1) * table::PAGE).min(lim);
+    let end = ((page + 1) * PAGE_SIZE).min(lim);
     Ok(PageRun {
         state: decode(value),
         end: Address::from_raw(end),
@@ -152,11 +154,79 @@ pub fn page_state(addr: Address, limit: Address) -> Result<PageRun> {
 
 fn decode(value: u8) -> PageState {
     match value {
-        table::FREE => PageState::Free,
-        table::RESERVED => PageState::Reserved,
-        table::NONE => PageState::Committed(Protect::None),
+        FREE => PageState::Free,
+        RESERVED => PageState::Reserved,
+        NONE => PageState::Committed(Protect::None),
         3 => PageState::Committed(Protect::Read),
         4 => PageState::Committed(Protect::ReadWrite),
         _ => PageState::Free,
     }
+}
+
+// One byte per guest page below the reservation limit. The mapping is
+// MAP_NORESERVE, so only the pages this process touches cost memory.
+static LOCK: Mutex<()> = Mutex::new(());
+
+const LIMIT: u64 = crate::ADDRESS_SPACE_END;
+
+const FREE: u8 = 0;
+const RESERVED: u8 = 1;
+const NONE: u8 = 2;
+
+static PSTATE: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
+
+fn ensure() -> *mut u8 {
+    let existing = PSTATE.load(Ordering::Acquire);
+    if !existing.is_null() {
+        return existing;
+    }
+    let bytes = (LIMIT / PAGE_SIZE) as usize;
+    let mapped = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            bytes,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+            -1,
+            0,
+        )
+    };
+    if mapped == libc::MAP_FAILED {
+        return std::ptr::null_mut();
+    }
+    PSTATE.store(mapped as *mut u8, Ordering::Release);
+    mapped as *mut u8
+}
+
+fn base() -> *mut u8 {
+    PSTATE.load(Ordering::Acquire)
+}
+
+fn set(addr: u64, len: u64, value: u8) {
+    let table = base();
+    if table.is_null() || addr >= LIMIT {
+        return;
+    }
+    let start = addr / PAGE_SIZE;
+    let pages = len.saturating_add(PAGE_SIZE - 1) / PAGE_SIZE;
+    let room = (LIMIT / PAGE_SIZE).saturating_sub(start);
+    let count = pages.min(room);
+    for page in 0..count {
+        // Relaxed: the vm lock covers reserve, and a byte store is the record.
+        unsafe {
+            AtomicU8::from_ptr(table.add((start + page) as usize)).store(value, Ordering::Relaxed)
+        };
+    }
+}
+
+fn byte(page: u64) -> u8 {
+    let table = base();
+    if table.is_null() {
+        return FREE;
+    }
+    unsafe { AtomicU8::from_ptr(table.add(page as usize)).load(Ordering::Relaxed) }
+}
+
+fn lock() -> &'static Mutex<()> {
+    &LOCK
 }

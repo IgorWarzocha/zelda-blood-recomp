@@ -1,8 +1,12 @@
 //! Duration-based overview: retain queue/frame edges, not per-SVC telemetry.
-use std::sync::OnceLock;
-use std::time::Duration;
-mod focus;
-pub(super) use focus::Focus;
+use std::{
+    io::{self, Write},
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
 pub(super) fn texture_lineage() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
@@ -397,4 +401,73 @@ fn event(kind: &str, narrow: bool) -> bool {
             | "preparation_requested"
             | "preparation_enqueue"
     )
+}
+
+pub(super) struct Focus {
+    lead: Option<Duration>,
+    narrow: AtomicBool,
+}
+
+impl Focus {
+    pub(super) fn new(whole: Option<Duration>, on_trigger: bool) -> Result<Self, String> {
+        let texture = texture_lineage();
+        let lead = match std::env::var_os("ZELDA_FRAME_CAUSAL_TEXTURE_LEAD_SECONDS") {
+            None => None,
+            Some(value) => {
+                let seconds = value.to_str().and_then(|value| value.parse::<u64>().ok());
+                let duration = seconds
+                    .filter(|&seconds| seconds > 0)
+                    .map(Duration::from_secs);
+                let Some(duration) = duration.filter(|&lead| {
+                    on_trigger && !texture && whole.is_some_and(|whole| lead < whole)
+                }) else {
+                    return Err("texture lead requires whole-on-trigger, no fixed texture lineage, and a shorter positive duration than the whole capture".into());
+                };
+                Some(duration)
+            }
+        };
+        Ok(Self {
+            lead,
+            narrow: AtomicBool::new(texture || lead.is_some()),
+        })
+    }
+
+    pub(super) fn lead_seconds(&self) -> u64 {
+        self.lead.map_or(0, |duration| duration.as_secs())
+    }
+
+    pub(super) fn narrow(&self) -> bool {
+        self.narrow.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn event(&self, kind: &str) -> bool {
+        let narrow = self.narrow();
+        event(kind, narrow)
+            || (narrow
+                && self.lead.is_some()
+                && matches!(
+                    kind,
+                    "nvn_queue_submit"
+                        | "nvn_global_access_plan"
+                        | "nvn_prefix_edge"
+                        | "nvn_source_analysis_flight"
+                ))
+    }
+
+    pub(super) fn span(&self, kind: &str) -> bool {
+        span(kind, self.narrow())
+    }
+
+    pub(super) fn widen(&self, start: Instant, file: &mut impl Write) -> io::Result<()> {
+        if self.narrow() && self.lead.is_some_and(|lead| start.elapsed() >= lead) {
+            let before = super::now_ns();
+            self.narrow.store(false, Ordering::Release);
+            let after = super::now_ns();
+            writeln!(
+                file,
+                "# capture_focus full_open_before_ns={before} full_from_ns={after} missing_edges=preexisting_jobs_before_focus"
+            )?;
+        }
+        Ok(())
+    }
 }
