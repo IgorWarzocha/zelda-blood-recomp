@@ -10,7 +10,6 @@ mod dependencies;
 mod encode;
 mod fusion;
 mod images;
-mod indexed_geometry;
 mod launch_ops;
 pub(crate) mod launch_provenance;
 mod observation;

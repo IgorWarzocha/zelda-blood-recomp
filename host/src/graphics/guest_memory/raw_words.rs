@@ -304,41 +304,6 @@ impl SeedRange {
 }
 
 impl Words {
-    /// Diagnostic-only loan of already captured bytes. The visible ordered
-    /// producer, not matching addresses, picks each immutable snapshot. Never
-    /// fall back to a guest read, memo mutation or a synthesized GPU value.
-    pub fn diagnostic_immutable_bytes(
-        &self,
-        pending: &Self,
-        start: u64,
-        out: &mut [u8],
-    ) -> Result<u8, &'static str> {
-        let end = start.checked_add(out.len() as u64).ok_or("extent")?;
-        let mut cursor = start;
-        let mut kinds = 0;
-        self.0
-            .try_visible(&pending.0, &(start..end), |span, value| {
-                if span.start != cursor {
-                    return Err("no-producer");
-                }
-                let view = value.as_ref().ok_or("unknown-writer")?;
-                let Source::Bytes { small, upload, .. } = &*view.source else {
-                    return Err("not-cpu-captured");
-                };
-                let offset = span.start.wrapping_add(view.delta);
-                let bytes = &mut out[(span.start - start) as usize..(span.end - start) as usize];
-                if small.read(offset, bytes).is_none()
-                    && !upload.as_ref().is_some_and(|u| u.read(offset, bytes).is_ok())
-                {
-                    return Err("snapshot-unavailable");
-                }
-                kinds |= if pending.0.at(span.start).is_some() { 1 } else { 2 };
-                cursor = span.end;
-                Ok(())
-            })?;
-        (cursor == end).then_some(kinds).ok_or("no-producer")
-    }
-
     pub fn read_checked(
         &self,
         pending: &Self,
