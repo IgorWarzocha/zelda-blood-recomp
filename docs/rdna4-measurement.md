@@ -28,6 +28,10 @@ Be explicit about what two byte series measure. GPU-read access to host-backed p
 
 For each comparison report three things separately: completed displays and frame intervals, active service at equivalent operations, and work/traffic removed or overlapped. Record idle tails and missing edges. A faster GPU event does not make a late next submission arrive sooner. A sustained useful-work increase is welcome, but a rising memory clock with unchanged work per second is not an optimisation.
 
+For recording pressure, use the `command_capacity` collector's `terminal_recording_on_accepted_cuts`. Separate worker completion, issuer claim, full-window inline fallback and cuts with no pending group. Join capacity waits to the required producer and real retirement. Recording service summed across workers is not elapsed time.
+
+For D32 bridge cost, pair `nvn_tile_alias_window` plans with accepted executions by `route_id`. Count copy-in, copy-out and conversion dispatches separately. The completed subset requires a retirement frontier on the same timeline. Use `accepted_ns`, not log emission time, for the display window. Missing plans for reused recordings are incomplete coverage, not zero work. Remove the temporary route IDs and collector detail once the matched routes resolve the cost.
+
 ## Comparing drivers
 
 If comparing drivers, hold the application source, specialization, effective workload and warm state fixed. Rejoin the exact executed PSOs inside each run. Compare waits, native code, scratch, allocated registers, wave size and event time, then measure ordinary throughput separately. Use measured execution times to choose which installed binary to investigate. If instruction scheduling remains implicated after the comparison, [ACO debug controls](https://docs.mesa3d.org/envvars.html) can help isolate scheduling and liveness in a diagnostic build. They are not release settings.

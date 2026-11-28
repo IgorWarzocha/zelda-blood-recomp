@@ -8,9 +8,13 @@ The sealed guest operation owns reusable execution, effects and binding shape. E
 
 Give a pending consumer a continuation keyed to its real producer. Keep CPU work on bounded CPU workers. Use readiness notifications only when another owner can actually make progress. A blocking wait hidden in a future still holds that dependency. Background compilation must not take admission away from the producer the guest is waiting for.
 
+Use [ordinary indirect commands](https://docs.vulkan.org/spec/latest/chapters/drawing.html) for stable resident arguments. Compare device-generated commands on the same eligible operations. On RADV, preprocessing is compute work, not free command transport. Measure changed records, preprocessing, driver work and completed device service. Qualify token types and execution-set stages separately and isolate changing token streams from stable commands.
+
 ## Schedule resources around real consumers
 
 Keep independent conversion, upload and presentation versions alive within the shared budget. Use narrow dependencies on a single queue or on multiple engines under the same proof model. Prefer direct output or a resident replica where format, coverage and alias authority qualify. Stage, prefetch or duplicate when that enables useful overlap. Count the actual copies and service as well as earlier completion.
+
+Each queue owns its timeline. Join a private producer to the first consuming stage with its exact semaphore value. For exclusive resources crossing families, use matching release and acquire barriers at the affected ranges or subresources. Compare ready time, first-consumer start and the critical graphics tail against the same-queue route. Earlier private completion is not a win if it merely displaces the wait or competes for bandwidth and delays the draw.
 
 Use native graphics and compute commands for eligible work. Device generation pays for itself only where it removes real recording or operand transport. Compile for the executing hardware without moving mutable reads, faults or guest participation rules.
 
@@ -18,10 +22,11 @@ Use native graphics and compute commands for eligible work. Device generation pa
 
 Follow work from the late guest producer through its original signal or receipt, ready prefix, queue acceptance, device execution and genuine display. Distinguish supply gaps from occupied queues, active shader service and presentation delay. Report removed work and displayed results separately. Validate the assembled path on the selected native backend without a legacy replay masking it.
 
+For a late present, distinguish source readiness, accepted copy and WSI. Measure shared queue lock time across submit and present calls. A zero acquire timeout does not make `vkQueuePresentKHR` nonblocking. A present fence proves a retirement boundary, not scanout.
+
 ## Design references
 
-- [Command supply](rdna4-command-supply.md) and [multi-engine dependencies](rdna4-multi-engine-design.md)
-- [Image dataflow](rdna4-image-dataflow.md) and [residency, transfer and video engines](rdna4-residency-and-engines.md)
-- [Compiler products](zelda-compiler-pipeline-design.md) and [native shader operations](rdna4-shader-opportunities.md)
-- [Guest scheduling](zelda-gpu-feed-kernel.md) and [memory authority](zelda-gpu-feed-memory.md)
+- [Exact producer, event and CPU visibility boundaries](exact-event-dependencies.md)
+- [Image representation, placement and transfers](rdna4-image-dataflow.md)
+- [Shader and packet preparation owners](../host/src/graphics/guest_shaders/AGENTS.md)
 - [GPU measurement](rdna4-measurement.md) and [original graphics input lineage](graphics-input-lineage.md)

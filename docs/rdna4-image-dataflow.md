@@ -7,9 +7,21 @@
 - **Resident replica.** Copy directly between images when one native version owns the complete requested footprint and the exact coordinate, format, aspect, sample and block geometry matches. Partial overlaps, sparse holes or conversion keep their qualified bridge.
 - **Transfer-compatible guest bytes.** Use native copies for exact linear ranges and pitches whose physical bytes already match. Keep the original conversion for general block-linear transformations.
 - **Complete detile.** Write a private destination image directly when the actual storage view, representation, coverage and enabled format operations allow it. Keep buffer scratch and the exact transfer for masked, unsupported or reverse-alias routes.
-- **Demand.** Keep current representations when no relevant writer changed them. Material compatibility does not imply that every deferred image is used. See [sampled image demand](sampled-image-demand.md) for the original selector and byte cut.
+- **Demand.** Keep current representations when no relevant writer changed them. Material compatibility does not imply that every deferred image is used.
 
-Join each bridge to the original writer, exact physical extent, representation change and first consumer. Vulkan copy names do not identify the actual RADV engine or temporary storage. See [residency and engines](rdna4-residency-and-engines.md).
+Join each bridge to the original writer, exact physical extent, representation change and first consumer.
+
+## Sampled input demand
+
+Ordered selection lends only provable handle values from the current producer, including resident fill or copy bytes when known. An in-operation writer or an unresolved selector retains the original binding and fault path. Writer indexes can rule out a loan, but cannot supply a value, image authority or completion. No readback is introduced to narrow a material.
+
+Required byte rows use ordinary capture. Optional unguarded CPU-backed rows may retain their pre-write generation at the same cut. Native write faults and checked host writes preserve changed pages. A later selection fills from that generation, not current RAM. Guarded, pinned, unwatchable and over-budget rows retain the ordinary path. Qualified inputs and transfers stay live through physical last use.
+
+## Placement and transfer engines
+
+Track the actual backing rather than the Vulkan handle. CPU access to mapped local VRAM traverses the BAR. GPU access to system backing can hit the device cache before crossing PCIe. Host-pointer and DMA-BUF import do not place system pages in VRAM. Account for GPU allocation, live leases and actual traffic separately.
+
+Use SDMA for independent representation-preserving copies. On RADV, graphics-family buffer copies can use CP DMA or compute. A transfer-family image copy can use gang compute or temporary storage when its layout declines SDMA. Inspect `radv_meta_buffer.c`, `radv_meta_copy.c` and `radv_sdma.c` at the installed driver revision. An advertised transfer family is not evidence of use. Join the actual ring event and completion to the original copy.
 
 ## Compression and attachment lifetime
 
@@ -21,7 +33,7 @@ Keep compatible rendering open across operations with no real cut. Derive LOAD a
 
 The [encoded owner](../nvn/src/astc/encoded.rs) retains pitched compressed blocks for guest transfers and aliases. Normal sampling consumes a decoded image where native ASTC is unavailable. Preserve the original encoding separately where observable. A complete decoded region can go directly to the final storage view when format, mip, layer and bounds permit. For sRGB, qualify an exact UNORM storage and sRGB sampling pair so gamma is applied once. Partial blocks, unsupported views and reverse aliases keep their qualified path.
 
-Use the [multi-engine design](rdna4-multi-engine-design.md) to schedule independent conversions. Scratch and final image versions remain leased through their actual last readers. One conversion workspace must not force unrelated producers to wait if they can afford independent versions.
+Use the same [queue ownership rules](zelda-performance-direction.md#schedule-resources-around-real-consumers) for independent conversions. Scratch and final image versions remain leased through their actual last readers. One conversion workspace must not force unrelated producers to wait if they can afford independent versions.
 
 ## Reconstruction and presentation
 
