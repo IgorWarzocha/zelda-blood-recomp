@@ -13,6 +13,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 from run_reports import destination, publish
@@ -25,6 +26,7 @@ import run_gamescope
 import run_host_build
 import run_resources
 from run_input_route import InputRoute, button
+from run_video_capture import VideoCapture
 from run_window_capture import WindowCapture
 from run_owned_process import HostProcess, identity, stop_launch
 from run_visual import VisualGate
@@ -118,6 +120,12 @@ def main():
                         help="default 3 follows rendered Continue, first save and Load; other counts are timed diagnostics")
     inputs.add_argument("--movie-only", dest="input_pulses", action="store_const", const=None,
                         help="disable automatic input for movie-only or externally controlled runs")
+    parser.add_argument("--record-video", nargs="?", const=12.0, type=float, default=None, metavar="SECONDS",
+                        help="capture gameplay MP4 after Forest load (or first present in --movie-only); optional duration default 12s")
+    parser.add_argument("--record-video-delay", type=float, default=5.0, metavar="SECONDS",
+                        help="seconds to wait after scene trigger before recording video (default 5.0)")
+    parser.add_argument("--record-video-fps", type=int, default=15, metavar="FPS",
+                        help="target capture frame rate for --record-video (default 15)")
     parser.add_argument("--interrupt-at", type=int,
                         help="launch under GDB and interrupt at this wall-clock second for all-thread stacks")
     parser.add_argument("--game-root", type=Path, default=ROOT.parent / "zelda_pc/build")
@@ -154,6 +162,12 @@ def main():
         parser.error("--watch-address requires load mode and a positive address")
     if args.interrupt_at is not None and not 0 < args.interrupt_at <= seconds:
         parser.error("--interrupt-at requires 0 < time <= --seconds")
+    if args.record_video is not None and (not math.isfinite(args.record_video) or args.record_video <= 0):
+        parser.error("--record-video duration must be positive")
+    if not math.isfinite(args.record_video_delay) or args.record_video_delay < 0:
+        parser.error("--record-video-delay must be non-negative")
+    if args.record_video_fps <= 0:
+        parser.error("--record-video-fps must be positive")
     debugger = args.mode == "load" or args.interrupt_at is not None
     try:
         profile = select_profile(ROOT, args.profile)
@@ -180,7 +194,8 @@ def main():
     display_tools = ("gamescope", "gamescopectl") if nested_display else ("hyprctl", "grim")
     rendered_route = args.input_pulses == 3
     for tool in (*display_tools, "pgrep", "systemd-run", *(["gdb"] if debugger else []),
-                 *(["tesseract"] if rendered_route else [])):
+                 *(["tesseract"] if rendered_route else []),
+                 *(["ffmpeg"] if args.record_video is not None else [])):
         if not shutil.which(tool):
             parser.error(f"required tool unavailable: {tool}")
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
@@ -315,7 +330,21 @@ def main():
         host = cleanup.enter_context(HostProcess(proc.pid, host_command, out))
         start = time.monotonic()
         pid = None
-        window_capture = WindowCapture(out, backend if nested_display else None)
+        capture_lock = threading.Lock() if args.record_video is not None else None
+        window_capture = WindowCapture(out, backend if nested_display else None, capture_lock=capture_lock)
+        video_capture = (
+            VideoCapture(
+                out,
+                args.record_video,
+                delay_seconds=args.record_video_delay,
+                fps=args.record_video_fps,
+                prefer_gameplay=args.input_pulses is not None,
+                gamescope_backend=backend if nested_display else None,
+                capture_lock=capture_lock,
+            )
+            if args.record_video is not None
+            else None
+        )
         previous_memory = None
         timed_out = False
         interrupted = False
@@ -375,6 +404,8 @@ def main():
                     gate.checkpoint("frame-causal-triggered", elapsed, trigger=str(causal_trigger))
                     causal_trigger = None
                 memory = window_capture.observe(pid, elapsed, gate, stderr, memory_snapshot, route)
+                if video_capture is not None:
+                    video_capture.observe(pid, elapsed, gate, stderr)
                 if memory is not None:
                     resident = resident_vram_kib(memory)
                     if previous_memory is not None and resident is not None:
@@ -421,6 +452,8 @@ def main():
                 route.edge(False, pid, time.monotonic() - start, inputs, gate.present_frame, cleanup=True)
             elif live_input is not None:
                 button(live_input, False)
+            if video_capture is not None:
+                video_capture.stop()
             kill_escalated = stop_launch(proc, launcher, host, out, debugger)
             if kill_escalated:
                 gate.checkpoint("runner-escalated-stop", time.monotonic() - start,
@@ -432,6 +465,8 @@ def main():
         code = (run_gamescope.exit_code(out, proc.returncode)
                 if nested_display else proc.returncode)
         (out / "exit.txt").write_text(str(code) + "\n")
+    if video_capture is not None:
+        video_capture.encode()
     result, exit_code = finish(out, gate, args.mode, code, timed_out,
                                interrupted, budget_stopped, kill_escalated,
                                incomplete_route=(rendered_route and not route.load_observed
@@ -443,6 +478,11 @@ def main():
     publish(out, args.report_to, "exit")
     if window_capture.latest:
         print(f"Last game-window capture: {window_capture.latest} at {window_capture.last_at:.1f}s; scene unverified")
+    if video_capture is not None:
+        if video_capture.encoded:
+            print(f"Gameplay video: {video_capture.video_path} ({video_capture.meta_path})")
+        elif video_capture.error:
+            print(f"Gameplay video failed: {video_capture.error}")
     print(f"{result['outcome']}; game exit {code}; artifacts: {out}")
     return exit_code
 

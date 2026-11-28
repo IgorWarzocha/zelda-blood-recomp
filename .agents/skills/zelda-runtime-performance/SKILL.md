@@ -15,7 +15,7 @@ ADDR=$(hc run --bg -- env radv_cooperative_matrix2_nv=true python3 tools/profile
 Always check after each run:
 1. Untraced steady-state FPS (`game.err` `present.counter` deltas for `t >= 105s`, 10s buckets).
 2. Traced FPS + spans (`report-exit-frame_causal.txt` + `frame-causal.tsv` span totals).
-3. Latest steady-state screenshot (`window-*.webp` via `read_file`) to confirm crisp rendering. (Capture and view one short Forest video via `read_file` once gameplay strengthens significantly.)
+3. Latest steady-state screenshot (`window-*.webp` via `read_file`) to confirm crisp rendering. When diagnosing visual/motion artifacts after Forest load, pass `--record-video 12 --record-video-delay 5` to `tools/run-game.py` and inspect `gameplay.mp4` directly via `read_file`.
 4. `cpu-profile-private/samples.txt` per-role leaf and inclusive breakdown.
 
 ## Current live critical path (update as walls fall)

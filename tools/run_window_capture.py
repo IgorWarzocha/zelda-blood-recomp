@@ -1,4 +1,5 @@
 """Sparse visual checks of the owned game window, with bounded WebP retention."""
+from contextlib import nullcontext
 import json
 import subprocess
 
@@ -9,9 +10,10 @@ import run_gamescope
 
 
 class WindowCapture:
-    def __init__(self, out, gamescope_backend=None):
+    def __init__(self, out, gamescope_backend=None, capture_lock=None):
         self.out = out
         self.gamescope_backend = gamescope_backend
+        self.capture_lock = capture_lock
         self.request = out / "window-capture-now"
         self.last_at = None
         self.latest = None
@@ -52,11 +54,13 @@ class WindowCapture:
         raw = self.out / f"window-{mark}.capture.png"
         capture_source = dict(started=run_window.timestamp())
         try:
-            if self.gamescope_backend:
-                code = run_gamescope.capture(window, raw, stderr)
-            else:
-                code = subprocess.run(["grim", "-T", str(window["stableId"]), str(raw)],
-                                      stdout=subprocess.DEVNULL, stderr=stderr, timeout=4).returncode
+            lock = self.capture_lock if self.capture_lock is not None else nullcontext()
+            with lock:
+                if self.gamescope_backend:
+                    code = run_gamescope.capture(window, raw, stderr)
+                else:
+                    code = subprocess.run(["grim", "-T", str(window["stableId"]), str(raw)],
+                                          stdout=subprocess.DEVNULL, stderr=stderr, timeout=4).returncode
             capture_source.update(finished=run_window.timestamp(), exit_code=code)
             if code == 0:
                 with Image.open(raw) as source:
