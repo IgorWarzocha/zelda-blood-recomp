@@ -14,6 +14,7 @@ pub(in crate::graphics) struct IssuePreparation {
     pub(super) inputs: IssueInputs,
     pub(super) aliases: Option<AliasPrefix>,
     pub(super) workers: Option<Arc<nvn::RecordingPool>>,
+    pub(super) observation: memory::CpuWriteObservation,
     pub(super) prepared: usize,
 }
 
@@ -143,6 +144,7 @@ impl Resources {
             &preparation.inputs,
             plan.clone(),
             Some(aliases),
+            Some(&mut preparation.observation),
         ) {
             Ok((input, loan, Some(preserved))) => (input, loan, preserved),
             Ok(_) => unreachable!("gated input carries its preservation decision"),
@@ -236,8 +238,13 @@ impl Resources {
             ),
         );
         if let Some(comparison) = compare {
-            let (input, loan) =
-                self.capture_issue_input(device, space, &comparison, &preparation.inputs)?;
+            let (input, loan) = self.capture_issue_input(
+                device,
+                space,
+                &comparison,
+                &preparation.inputs,
+                Some(&mut preparation.observation),
+            )?;
             self.append_issue_input(device, loan, preparation, &comparison, input)?;
         }
         let extra = inputs.extra.map(|(seed, program)| {

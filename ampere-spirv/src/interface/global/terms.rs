@@ -36,7 +36,7 @@ impl ScalarTerms {
         self.rows().iter().map(|term| &term.value)
     }
 
-    pub(super) fn scaled(&self) -> impl Iterator<Item = (&ScalarExpr, u32)> {
+    pub fn scaled(&self) -> impl Iterator<Item = (&ScalarExpr, u32)> {
         self.rows().iter().map(|term| (&term.value, term.scale))
     }
 

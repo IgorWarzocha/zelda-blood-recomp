@@ -12,7 +12,7 @@ use std::{
     time::Instant,
 };
 
-const MAX_SCOPES: usize = 32;
+const MAX_SCOPES: usize = 64;
 
 #[derive(Default)]
 pub(super) struct Watched(BTreeMap<u64, Activity>);

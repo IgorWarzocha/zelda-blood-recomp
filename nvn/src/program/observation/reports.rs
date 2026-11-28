@@ -79,6 +79,14 @@ pub(in crate::program) fn nominations(
         return Box::default();
     }
     let source = &program.source;
+    let writers = &source.metadata().publication.raw_writers;
+    if writers.is_empty()
+        || !demands
+            .iter()
+            .any(|demand| writers.overlaps(demand.address(), demand.address() + demand.size()))
+    {
+        return Box::default();
+    }
     let outputs = source
         .metadata()
         .publication

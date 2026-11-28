@@ -7,9 +7,9 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_BUFFERS: usize = 4096;
-// Keep a small completed working set under the advisory local reserve. A
+// Keep a completed working set under the advisory local reserve. A
 // genuine allocation failure or shortage can still reclaim all of it.
-const PRESSURE_KEEP_BYTES: u64 = 8 * 1024 * 1024;
+const PRESSURE_KEEP_BYTES: u64 = 64 * 1024 * 1024;
 
 fn capacity(size: u64) -> u64 {
     // Bucket only cache-sized allocations. Preserve the exact bound range.
@@ -175,13 +175,13 @@ impl DeviceLifetime {
             0
         } else if let Some([used, limit]) = local {
             let spare = limit.saturating_sub(used).saturating_sub(request);
-            if spare > limit / 5 {
+            if spare > (limit / 10).min(1024 * 1024 * 1024) {
                 return false;
             }
             // Never shield the reserve from a large or genuinely tight
             // request. Small misses cannot drain it merely because the
-            // same advisory sample remains below 20% for the entire scene.
-            PRESSURE_KEEP_BYTES.saturating_sub(request).min(spare)
+            // same advisory sample remains below the advisory threshold.
+            PRESSURE_KEEP_BYTES.saturating_sub(request).min(spare / 4)
         } else {
             return false;
         };

@@ -1,19 +1,12 @@
-use crate::host::HostMap;
 use crate::{Error, GuestAddr};
 
 impl super::AddressSpace {
     /// Copy `out.len()` bytes from `addr` (`plat_mem_read`).
     ///
-    /// Refuses pages outside this address space before using `process_vm_readv`.
+    /// Refuses pages outside this address space before reading.
     /// A failed host copy can leave a prefix in `out`, but never faults.
     pub fn read(&self, addr: GuestAddr, out: &mut [u8]) -> Result<(), Error> {
-        if !self.readable(addr, out.len() as u64) {
-            return Err(Error::Unreadable {
-                addr: addr.get(),
-                size: out.len() as u64,
-            });
-        }
-        HostMap::read_cpu(self.host.cpu_guard().as_ref(), addr.get(), out)
+        self.host.read_guest(addr.get(), out)
     }
 
     /// Actual owned, committed pages. This is not QueryMemory classification.

@@ -86,8 +86,16 @@ pub(in crate::program) struct Outputs(BTreeMap<usize, Allocation>);
 impl Outputs {
     pub fn new(source: &Source) -> Self {
         let mut out = Self::default();
+        let writers = &source.metadata().publication.raw_writers;
+        if writers.is_empty() {
+            return out;
+        }
         for (index, op) in source.ops.iter().enumerate() {
             buffers::visit(op, |span, scope| {
+                let start = span.buffer.address + span.offset;
+                if !scope.write && !writers.overlaps(start, start + span.len) {
+                    return;
+                }
                 out.0
                     .entry(Arc::as_ptr(&span.buffer) as usize)
                     .or_insert_with(|| Allocation {

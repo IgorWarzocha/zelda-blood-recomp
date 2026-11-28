@@ -12,9 +12,9 @@ use std::{
 const SHARDS: usize = 8;
 const ALL_SHARDS: u8 = ((1u16 << SHARDS) - 1) as u8;
 const _: () = assert!(SHARDS <= u8::BITS as usize);
-const HOST_BASE: usize = 64 << 20;
+const HOST_BASE: usize = 256 << 20;
 const HOST_FLOOR: u64 = 32 << 20;
-const HOST_CEILING: u64 = 128 << 20;
+const HOST_CEILING: u64 = 512 << 20;
 const HOST_RESERVE: u64 = 4 << 30;
 const HOST_TRIM_PER_CUT: usize = 64;
 const HEAP_LIMIT: u64 = (256 << 20) / SHARDS as u64;
@@ -56,6 +56,7 @@ impl Default for Cache {
 struct Shard {
     order: BTreeSet<(u64, u64)>,
     backing_order: BTreeSet<(u64, u64)>,
+    tables_order: BTreeSet<(u64, u64)>,
     history: Option<Box<history::History>>,
     rows: HashMap<u64, Entry>,
     host: usize,
@@ -68,6 +69,7 @@ struct Entry {
     use_clock: u64,
     host: usize,
     heap: u64,
+    has_shared_products: bool,
     _backing: Option<BackingLease>,
     _links: Vec<lifetime::Lease>,
     _revoke: Arc<dyn Fn() + Send + Sync>,
@@ -133,12 +135,7 @@ impl Shard {
     fn victim(&self, pressure: Pressure) -> Option<(u64, u64)> {
         match pressure {
             Pressure::Backing => self.backing_order.first().copied(),
-            Pressure::Tables => self.order.iter().copied().find(|&(_, key)| {
-                matches!(
-                    self.rows[&key].value.bound.as_deref(),
-                    Some(Bound::Heap(heap)) if heap.snapshot.has_shared_products()
-                )
-            }),
+            Pressure::Tables => self.tables_order.first().copied(),
         }
     }
 
@@ -147,6 +144,9 @@ impl Shard {
         self.order.remove(&(entry.use_clock, key));
         if entry._backing.is_some() {
             self.backing_order.remove(&(entry.use_clock, key));
+        }
+        if entry.has_shared_products {
+            self.tables_order.remove(&(entry.use_clock, key));
         }
         self.host -= entry.host;
         self.heap -= entry.heap;
@@ -176,6 +176,10 @@ impl Shard {
             self.backing_order.remove(&(entry.use_clock, key));
             self.backing_order.insert((clock, key));
         }
+        if entry.has_shared_products {
+            self.tables_order.remove(&(entry.use_clock, key));
+            self.tables_order.insert((clock, key));
+        }
         entry.use_clock = clock;
         self.order.insert((clock, key));
     }
@@ -187,7 +191,7 @@ impl Cache {
     pub(crate) fn refresh_host_budget(&self, sample: Option<platform::memory::MemoryPressure>) {
         let headroom = sample.map(|sample| sample.available_bytes);
         let limit = headroom.map_or(HOST_BASE, |free| {
-            (free.saturating_sub(HOST_RESERVE) / 32).clamp(HOST_FLOOR, HOST_CEILING) as usize
+            (free.saturating_sub(HOST_RESERVE) / 8).clamp(HOST_FLOOR, HOST_CEILING) as usize
         });
         let previous = self.host_limit.swap(limit, Relaxed);
         if previous > limit {

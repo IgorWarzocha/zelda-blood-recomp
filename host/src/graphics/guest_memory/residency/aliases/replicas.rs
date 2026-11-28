@@ -26,25 +26,61 @@ struct Ready {
     readers: Vec<Weak<AtomicU64>>,
 }
 
+struct SizeClass {
+    starts: BTreeSet<(u64, usize)>,
+    min_start: u64,
+    max_end: u64,
+}
+
+impl SizeClass {
+    fn new(start: u64, end: u64, id: usize) -> Self {
+        let mut starts = BTreeSet::new();
+        starts.insert((start, id));
+        Self {
+            starts,
+            min_start: start,
+            max_end: end,
+        }
+    }
+}
+
 /// A replica records where its physical image is current independently of raw authority.
 /// Weak geometry identity cannot be recycled while the entry exists.
-#[derive(Default)]
 pub(super) struct Replicas {
     ready: HashMap<usize, Ready>,
-    /// Index each envelope once. A write searches only starts within one
-    /// maximum envelope length of its range in each populated size class.
-    starts: BTreeMap<u32, BTreeSet<(u64, usize)>>,
+    /// Index each envelope once in a fixed power-of-two size class with a
+    /// conservative bounding envelope so disjoint raw writes skip BTreeSet walks.
+    classes: [Option<SizeClass>; 64],
+    classes_mask: u64,
+    min_start: u64,
+    max_end: u64,
     admissions: u64,
     identity: u64,
     membership_slots: usize,
     group_admissions: usize,
 }
 
+impl Default for Replicas {
+    fn default() -> Self {
+        Self {
+            ready: HashMap::new(),
+            classes: [const { None }; 64],
+            classes_mask: 0,
+            min_start: u64::MAX,
+            max_end: 0,
+            admissions: 0,
+            identity: 0,
+            membership_slots: 0,
+            group_admissions: 0,
+        }
+    }
+}
+
 fn class(r: &Range<u64>) -> u32 {
     (r.end - r.start)
         .saturating_sub(1)
         .checked_ilog2()
-        .map_or(0, |v| v + 1)
+        .map_or(0, |v| (v + 1).min(63))
 }
 
 impl Replicas {
@@ -89,10 +125,17 @@ impl Replicas {
             self.remove(id);
         }
         let span = bounds(image);
-        self.starts
-            .entry(class(&span))
-            .or_default()
-            .insert((span.start, id));
+        let power = class(&span) as usize;
+        if let Some(bucket) = &mut self.classes[power] {
+            bucket.starts.insert((span.start, id));
+            bucket.min_start = bucket.min_start.min(span.start);
+            bucket.max_end = bucket.max_end.max(span.end);
+        } else {
+            self.classes[power] = Some(SizeClass::new(span.start, span.end, id));
+            self.classes_mask |= 1u64 << power;
+        }
+        self.min_start = self.min_start.min(span.start);
+        self.max_end = self.max_end.max(span.end);
         self.ready.insert(
             id,
             Ready {
@@ -131,6 +174,10 @@ impl Replicas {
             return;
         };
         let envelope = first.start..ranges.last().unwrap().end;
+        if self.classes_mask == 0 || envelope.end <= self.min_start || envelope.start >= self.max_end
+        {
+            return;
+        }
         let mut stale = Vec::new();
         let writing = writer.map(|image| {
             (
@@ -138,10 +185,17 @@ impl Replicas {
                 Arc::as_ptr(&image.geometry) as usize,
             )
         });
-        for (&power, starts) in &self.starts {
+        let mut mask = self.classes_mask;
+        while mask != 0 {
+            let power = mask.trailing_zeros();
+            mask &= mask - 1;
+            let bucket = self.classes[power as usize].as_ref().unwrap();
+            if envelope.end <= bucket.min_start || envelope.start >= bucket.max_end {
+                continue;
+            }
             let max = 1u64.checked_shl(power).unwrap_or(u64::MAX);
             let first = envelope.start.saturating_sub(max - 1);
-            for &(_, id) in starts.range((first, 0)..(envelope.end, 0)) {
+            for &(_, id) in bucket.starts.range((first, 0)..(envelope.end, 0)) {
                 let r = self.ready.get_mut(&id).unwrap();
                 if writing == Some((r.surface, id)) || !retire && matches!(r.damage, Damage::Full) {
                     continue;
@@ -191,10 +245,21 @@ impl Replicas {
             return;
         };
         let envelope = first.start..ranges.last().unwrap().end;
-        for (&power, starts) in &self.starts {
+        if self.classes_mask == 0 || envelope.end <= self.min_start || envelope.start >= self.max_end
+        {
+            return;
+        }
+        let mut mask = self.classes_mask;
+        while mask != 0 {
+            let power = mask.trailing_zeros();
+            mask &= mask - 1;
+            let bucket = self.classes[power as usize].as_ref().unwrap();
+            if envelope.end <= bucket.min_start || envelope.start >= bucket.max_end {
+                continue;
+            }
             let max = 1u64.checked_shl(power).unwrap_or(u64::MAX);
             let first = envelope.start.saturating_sub(max - 1);
-            for &(_, id) in starts.range((first, 0)..(envelope.end, 0)) {
+            for &(_, id) in bucket.starts.range((first, 0)..(envelope.end, 0)) {
                 let ready = self.ready.get_mut(&id).unwrap();
                 if (ready.producer == Producer::Exclusive
                     || to_raw && ready.producer == Producer::Shared)
@@ -216,11 +281,16 @@ impl Replicas {
         self.membership_slots -= removed.readers.capacity();
         removed.clear_readers(self.identity);
         let span = removed.bounds;
-        let class = class(&span);
-        let starts = self.starts.get_mut(&class).unwrap();
-        starts.remove(&(span.start, id));
-        if starts.is_empty() {
-            self.starts.remove(&class);
+        let power = class(&span) as usize;
+        let bucket = self.classes[power].as_mut().unwrap();
+        bucket.starts.remove(&(span.start, id));
+        if bucket.starts.is_empty() {
+            self.classes[power] = None;
+            self.classes_mask &= !(1u64 << power);
+            if self.classes_mask == 0 {
+                self.min_start = u64::MAX;
+                self.max_end = 0;
+            }
         }
     }
 }

@@ -33,11 +33,18 @@ impl Coherence {
         holes: &mut Vec<(usize, Range<u64>)>,
         staged: &mut Staging,
         pending: &plan::IssueInputs,
+        shared_observation: Option<&mut CpuWriteObservation>,
     ) -> Result<(), BootFault> {
         if holes.is_empty() {
             return Ok(());
         }
-        let mut observation = space.cpu_write_observation();
+        let mut local_observation = shared_observation
+            .is_none()
+            .then(|| space.cpu_write_observation());
+        let observation = match shared_observation {
+            Some(observation) => observation,
+            None => local_observation.as_mut().unwrap(),
+        };
         let adaptive = first_write::enabled();
         if adaptive {
             self.first_write.maintain(space);
@@ -80,7 +87,7 @@ impl Coherence {
                     key,
                     active.is_some(),
                     writer,
-                    &mut observation,
+                    observation,
                     staged,
                     pending,
                 )?;
@@ -90,7 +97,7 @@ impl Coherence {
                     pool,
                     range.clone(),
                     false,
-                    &mut observation,
+                    observation,
                     staged,
                     Some(pending),
                 )?;

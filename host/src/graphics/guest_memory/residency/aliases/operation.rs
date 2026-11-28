@@ -48,14 +48,8 @@ impl Cut<'_> {
         // This is positive authority for every byte, not absence of a writer.
         // The accepted ledger stays borrowed for the entire cut. Any pending
         // overlap keeps the ordered overlay path, including Image producers.
-        let retained = self.accepted.current.covers(&range, &plane)
-            && self
-                .state
-                .pending
-                .current
-                .overlaps(range.clone())
-                .next()
-                .is_none();
+        let retained = !self.state.pending.current.any_overlap(range.clone())
+            && self.accepted.current.covers(&range, &plane);
         self.state.raw_work_wall_ns[0] += phase.lap();
         self.state.pending.words.invalidate(range.clone());
         self.state.replicas.invalidate(&range, None);

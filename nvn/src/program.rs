@@ -39,7 +39,9 @@ use crate::{
 };
 use ash::vk;
 pub use fusion::{BatchRecording, LinkedBatch, OrderedBatch};
-pub(crate) use observation::{Effects as ObservationEffects, PointSupport};
+pub(crate) use observation::{
+    Effects as ObservationEffects, PointSupport, observation_supported, visit_buffers,
+};
 pub use ordered::{AccessPoint, AliasTransfer, LaunchMaterials, PhysicalAccess};
 pub(crate) use ordered::{Positioned, note};
 pub use predicate::{PredicateMetadata, PredicatePreparation, PredicateSource};
@@ -478,7 +480,7 @@ impl Compiled {
         .chain(self.tail.iter().map(|fragment| fragment.stream()))
     }
 
-    fn ops(&self) -> impl Iterator<Item = &Op> {
+    pub(crate) fn ops(&self) -> impl Iterator<Item = &Op> {
         self.streams().flat_map(Stream::ops)
     }
 }

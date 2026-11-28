@@ -35,9 +35,15 @@ impl Resources {
                 // An empty optional-selection cut has applied no effects.
                 preparation.aliases = None;
                 self.import_guarded_images(device, program.texture_import_candidates())?;
+                preparation.observation = memory::CpuWriteObservation::default();
             }
-            let (input, capture_loan) =
-                self.capture_issue_input(device, space, program, &preparation.inputs)?;
+            let (input, capture_loan) = self.capture_issue_input(
+                device,
+                space,
+                program,
+                &preparation.inputs,
+                Some(&mut preparation.observation),
+            )?;
             self.append_issue_input(device, capture_loan, preparation, program, input)?;
             preparation.prepared += 1;
         }

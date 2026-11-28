@@ -12,7 +12,7 @@ use std::{
 
 // The remainder is reserved for charged, detached tape destruction on the
 // ordinary retirement worker. In-use executable loans are counted separately.
-pub(crate) const TAPE_BYTES: u64 = (768 << 20) - super::RETURN_TAPE_DEBT;
+pub(crate) const TAPE_BYTES: u64 = (1024 << 20) - super::RETURN_TAPE_DEBT;
 // Positive opaque driver charge for each retained primary, before its measured
 // private storage and shared fixed resources. Also bounds cohort length.
 pub(crate) const TAPE_PRIMARY_BYTES: u64 = 16 << 10;

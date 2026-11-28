@@ -64,6 +64,11 @@ pub(super) enum Kind {
         flush: bool,
         origin: usize,
     },
+    DynamicCopy {
+        len: u64,
+        flush: bool,
+        origin: usize,
+    },
     Fill {
         owner: Weak<Buffer>,
         operands: [u64; 4],
@@ -236,17 +241,37 @@ impl Identity {
                     if flush {
                         pending.clear();
                     }
-                    Kind::Copy {
-                        owners: [Arc::downgrade(&src.buffer), Arc::downgrade(&dst.buffer)],
-                        operands: [
-                            src.buffer.handle.as_raw(),
-                            src.offset,
-                            dst.buffer.handle.as_raw(),
-                            dst.offset,
-                            src.len,
-                        ],
-                        flush,
-                        origin: origin.stat_index(),
+                    let src_addr = src.buffer.address + src.offset;
+                    let dst_addr = dst.buffer.address + dst.offset;
+                    if src.len != 0
+                        && src.len == dst.len
+                        && src.len <= 256 * 1024
+                        && (src.len | src_addr | dst_addr).is_multiple_of(4)
+                        && !src.overlaps(dst)
+                    {
+                        out.entry.scope.join(Scope::new(
+                            P::COMPUTE_SHADER,
+                            A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE,
+                            true,
+                        ));
+                        Kind::DynamicCopy {
+                            len: src.len,
+                            flush,
+                            origin: origin.stat_index(),
+                        }
+                    } else {
+                        Kind::Copy {
+                            owners: [Arc::downgrade(&src.buffer), Arc::downgrade(&dst.buffer)],
+                            operands: [
+                                src.buffer.handle.as_raw(),
+                                src.offset,
+                                dst.buffer.handle.as_raw(),
+                                dst.offset,
+                                src.len,
+                            ],
+                            flush,
+                            origin: origin.stat_index(),
+                        }
                     }
                 }
                 Op::Fill { dst, word } => {

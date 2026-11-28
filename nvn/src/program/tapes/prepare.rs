@@ -199,6 +199,12 @@ impl Cache {
                 );
                 work[ROOT_WORK].copy_from_slice(&draws.root_work);
                 work[4..6].copy_from_slice(&draws.publication);
+                let copy_engine = input
+                    .kinds
+                    .iter()
+                    .any(|kind| matches!(kind, plan::Kind::DynamicCopy { .. }))
+                    .then(|| self.copy_engine(ctx))
+                    .transpose()?;
                 let mut template = record::record(
                     ctx,
                     entries,
@@ -207,6 +213,7 @@ impl Cache {
                     timestamps,
                     engine.cloned(),
                     draws,
+                    copy_engine,
                 )?;
                 let mut idle = self
                     .idle

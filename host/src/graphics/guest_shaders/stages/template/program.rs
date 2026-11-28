@@ -20,6 +20,7 @@ pub(super) struct Program {
     hints: Box<[Option<(u8, u32, u32)>]>,
     pub descriptors: [bool; 2],
     pub scene_origin_reader: bool,
+    pub geometry_uses_graphics_launch: bool,
     geometry_banks: u32,
     handle_banks: u32,
     handle_words: Option<Box<[(u8, u32)]>>,
@@ -73,7 +74,7 @@ impl Program {
             u32::MAX
         };
         let handle_words = complete.then(|| coordinates.into_boxed_slice());
-        let hints = analysis
+        let hints: Box<[Option<(u8, u32, u32)>]> = analysis
             .global_hint_keys()
             .iter()
             .map(|key| {
@@ -97,6 +98,17 @@ impl Program {
             .map(|root| root.bank)
             .chain(analysis.indexed_global_roots.iter().map(|root| root.bank))
             .fold(scalar.constant_banks(), |mask, bank| mask | 1 << bank);
+        let geometry_uses_graphics_launch = analysis.program.stage == n::Stage::Compute
+            || (scalar.constant_banks() & 1 != 0)
+            || windows.uses_graphics_launch(&analysis)
+            || hints.iter().any(|hint| {
+                hint.is_some_and(|(bank, lo, _)| {
+                    bank == 0
+                        && [0x644u32, 0x648, 0x8e0, 0x8e4, 0x8e8, 0x8f0]
+                            .iter()
+                            .any(|&at| lo < at + 4 && at < lo.saturating_add(8))
+                })
+            });
         Ok(Self {
             charge: None,
             analysis,
@@ -109,6 +121,7 @@ impl Program {
             hints,
             descriptors,
             scene_origin_reader,
+            geometry_uses_graphics_launch,
             geometry_banks,
             handle_banks,
             handle_words,
@@ -119,8 +132,16 @@ impl Program {
         self.geometry_banks == 0
     }
 
-    pub fn same_geometry_banks(&self, before: &Banks, current: &Banks) -> bool {
+    pub fn same_geometry_banks(
+        &self,
+        before: &Banks,
+        current: &Banks,
+        slot0_unchanged: bool,
+    ) -> bool {
         let mut banks = self.geometry_banks;
+        if slot0_unchanged {
+            banks &= !1;
+        }
         while banks != 0 {
             let slot = banks.trailing_zeros() as usize;
             banks &= banks - 1;

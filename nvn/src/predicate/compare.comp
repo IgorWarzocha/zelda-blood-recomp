@@ -28,6 +28,14 @@ uint compare_words(uint64_t first, uint64_t second, uint mask) {
 
 void main() {
     uint row = gl_GlobalInvocationID.x;
+    // Retained dynamic tape copy: table holds [src_bda, dst_bda] per copy.
+    if ((p.mask & 64u) != 0u) {
+        if (row >= uint(p.second)) return;
+        Table table = Table(p.first);
+        uint64_t offset = uint64_t(row) * 4ul;
+        Verdict(table.words[1] + offset).value = Word32(table.words[0] + offset).value;
+        return;
+    }
     // These actions are dispatched inside the original native condition.
     // Each lane accesses exactly one admitted, aligned 32-bit word.
     if ((p.mask & 48u) != 0u) {

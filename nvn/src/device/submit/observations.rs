@@ -60,39 +60,120 @@ impl Device {
             }
             encodings.push(encoding);
         }
-        let effects = lists
-            .iter()
-            .map(Program::observation_effects)
-            .collect::<Vec<_>>();
+        let audit_enabled = platform::frame_trace::event_enabled(audit::EVENT);
         if encoding_declined {
             decline(raw, "encoding");
-            audit::declined(base_tail, &Placement::new(&encodings, &effects), raw);
+            if audit_enabled {
+                let effects = lists
+                    .iter()
+                    .map(Program::observation_effects)
+                    .collect::<Vec<_>>();
+                audit::declined(base_tail, &Placement::new(&encodings, &effects), raw);
+            }
             return Ok((base_tail, Vec::new()));
         }
-        if effects
-            .iter()
-            .any(|effect| effect.support != PointSupport::Exact)
-        {
-            decline(raw, "effects");
-            return Ok((base_tail, Vec::new()));
+        let plan_begin = audit_enabled.then(platform::frame_trace::now_ns);
+        // Evaluate only intersections with the demanded raw slices instead of
+        // materializing a full Ranges tree for every unrelated buffer in lists.
+        let mut raw_min = u64::MAX;
+        let mut raw_max = 0u64;
+        for slice in raw {
+            let (start, end) = extent(slice);
+            raw_min = raw_min.min(start);
+            raw_max = raw_max.max(end);
         }
-        let plan_begin =
-            platform::frame_trace::event_enabled(audit::EVENT).then(platform::frame_trace::now_ns);
-        let placement = Placement::new(&encodings, &effects);
+        let mut last_touch = vec![None::<usize>; raw.len()];
+        let mut last_writes: Vec<Ranges> = (0..raw.len()).map(|_| Ranges::default()).collect();
+        let mut all_writes = Ranges::default();
+        for (prog_index, program) in lists.iter().enumerate() {
+            if let Some(effect) = program.cached_observation_effects() {
+                if effect.support != PointSupport::Exact {
+                    decline(raw, "effects");
+                    return Ok((base_tail, Vec::new()));
+                }
+                for (i, slice) in raw.iter().enumerate() {
+                    let (start, end) = extent(slice);
+                    if effect.touches.overlaps(start, end) {
+                        last_touch[i] = Some(prog_index);
+                    }
+                }
+                effect
+                    .writes
+                    .intersections(raw_min, raw_max, |start, end| {
+                        all_writes.insert(start, end);
+                    });
+                continue;
+            }
+            for op in program.0.ops() {
+                if !crate::program::observation_supported(op) {
+                    decline(raw, "effects");
+                    return Ok((base_tail, Vec::new()));
+                }
+                crate::program::visit_buffers(op, |span, scope| {
+                    let start = span.buffer.address + span.offset;
+                    let end = start + span.len;
+                    if end <= raw_min || start >= raw_max {
+                        return;
+                    }
+                    if scope.write {
+                        all_writes.insert(start, end);
+                    }
+                    for (i, slice) in raw.iter().enumerate() {
+                        let (lo, hi) = extent(slice);
+                        if start < hi && lo < end {
+                            if last_touch[i] != Some(prog_index) {
+                                last_touch[i] = Some(prog_index);
+                                last_writes[i] = Ranges::default();
+                            }
+                            if scope.write {
+                                last_writes[i].insert(start.max(lo), end.min(hi));
+                            }
+                        }
+                    }
+                });
+            }
+        }
         let mut missing = Ranges::default();
         let candidates = raw
             .iter()
-            .filter_map(|slice| {
-                let (last_touch, command) = placement.locate(slice)?;
-                let command = command?;
+            .enumerate()
+            .filter_map(|(i, slice)| {
+                let last = last_touch[i]?;
+                let encoding = encodings[last];
+                let (start, end) = extent(slice);
+                let command = encoding
+                    .report_cuts
+                    .iter()
+                    .find(|cut| cut.covers(slice) && cut.after_command < encoding.command_count())
+                    .map(|cut| Endpoint {
+                        command: cut.after_command,
+                        needs_coverage: false,
+                    })
+                    .or_else(|| {
+                        (last + 1 < encodings.len()).then(|| {
+                            let covered = lists[last]
+                                .cached_observation_effects()
+                                .map_or_else(
+                                    || last_writes[i].covers(start, end),
+                                    |effect| effect.writes.covers(start, end),
+                                );
+                            Endpoint {
+                                command: encoding.command_count(),
+                                needs_coverage: !covered,
+                            }
+                        })
+                    })?;
                 if command.needs_coverage {
-                    let (start, end) = extent(slice);
                     missing.insert(start, end);
                 }
-                Some((slice, last_touch, command))
+                Some((slice, last, command))
             })
             .collect::<Vec<_>>();
-        placement.subtract_writes(&mut missing);
+        if let Some(bounds) = missing.bounds() {
+            all_writes.intersections(bounds.start, bounds.end, |start, end| {
+                missing.remove(start, end);
+            });
+        }
         // Both ordinals refer to the retained actual physical sequence, after
         // leading counter reductions and before the final host-release companion.
         let mut groups = BTreeMap::<(usize, usize), Vec<PhysicalSlice>>::new();

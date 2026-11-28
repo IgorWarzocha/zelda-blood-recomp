@@ -223,10 +223,12 @@ impl From<Vec<PhysicalUse>> for PhysicalInputs {
         if rows.is_empty() {
             return Self::default();
         }
-        Self(Inputs::One(Arc::new(Group {
-            rows: rows.into_boxed_slice(),
-            plan: OnceLock::new(),
-        })))
+        let rows = rows.into_boxed_slice();
+        let plan = OnceLock::new();
+        if rows.len() > 1 {
+            let _ = plan.set(Plan::new(&rows).map(Box::new));
+        }
+        Self(Inputs::One(Arc::new(Group { rows, plan })))
     }
 }
 

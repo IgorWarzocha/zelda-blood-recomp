@@ -11,6 +11,27 @@ impl super::HostMap {
             return Ok(());
         }
         let len = data.len() as u64;
+        if let Some(end) = addr.checked_add(len)
+            && let Some((index, slot)) = self.locate(addr)
+        {
+            let mapping = &self.maps[index];
+            if end <= mapping.addr + mapping.len {
+                let first_page = addr & !(PAGE_SIZE - 1);
+                let last_page = (end - 1) & !(PAGE_SIZE - 1);
+                let count = ((last_page - first_page) / PAGE_SIZE) as usize + 1;
+                if !mapping.state.allow(slot, count, true) {
+                    return Err(Fail { addr, size: len });
+                }
+                if !mapping.native && !mapping.watch {
+                    return self.store_cpu(addr, data);
+                }
+                if mapping.native && self.guarded(addr, len) {
+                    return Err(Fail { addr, size: len });
+                }
+                self.mark_cpu_dirty(addr, len);
+                return self.store_cpu(addr, data);
+            }
+        }
         if !self.is_writable(addr, len) {
             return Err(Fail { addr, size: len });
         }

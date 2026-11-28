@@ -6,36 +6,76 @@ use std::{
     ops::{ControlFlow, Range},
 };
 
-pub(in crate::graphics::guest_memory) struct Intervals<T>(RangeMap<u64, T>);
+pub(in crate::graphics::guest_memory) struct Intervals<T> {
+    map: RangeMap<u64, T>,
+    // Conservative bounding envelope of stored intervals ([min, max)).
+    // Empty iff map.is_empty(); always a superset of every stored range.
+    min: u64,
+    max: u64,
+}
 
 impl<T> Default for Intervals<T> {
     fn default() -> Self {
-        Self(RangeMap::new())
+        Self {
+            map: RangeMap::new(),
+            min: u64::MAX,
+            max: 0,
+        }
     }
 }
 
 impl<T: Clone + PartialEq> Intervals<T> {
+    #[inline]
     pub fn any(&self) -> bool {
-        !self.0.is_empty()
+        !self.map.is_empty()
+    }
+
+    #[inline]
+    fn outside(&self, start: u64, end: u64) -> bool {
+        self.map.is_empty() || end <= self.min || start >= self.max
+    }
+
+    #[inline]
+    fn note_insert(&mut self, start: u64, end: u64) {
+        if start < self.min {
+            self.min = start;
+        }
+        if end > self.max {
+            self.max = end;
+        }
+    }
+
+    #[inline]
+    fn note_remove(&mut self) {
+        if self.map.is_empty() {
+            self.min = u64::MAX;
+            self.max = 0;
+        }
     }
 
     pub fn any_overlap(&self, range: Range<u64>) -> bool {
-        !range.is_empty() && self.0.overlaps(&range)
+        !range.is_empty() && !self.outside(range.start, range.end) && self.map.overlaps(&range)
     }
 
     pub fn at(&self, addr: u64) -> Option<&T> {
-        self.0.get(&addr)
+        if self.map.is_empty() || addr < self.min || addr >= self.max {
+            return None;
+        }
+        self.map.get(&addr)
     }
 
     pub fn gaps(&self, range: Range<u64>) -> Vec<Range<u64>> {
         if range.is_empty() {
             return Vec::new();
         }
+        if self.outside(range.start, range.end) {
+            return vec![range];
+        }
         self.holes(&range).collect()
     }
 
     pub fn holes<'a>(&'a self, range: &'a Range<u64>) -> impl Iterator<Item = Range<u64>> + 'a {
-        self.0.gaps(range).filter(|hole| !hole.is_empty())
+        self.map.gaps(range).filter(|hole| !hole.is_empty())
     }
 
     pub fn hole_cursor(&self) -> HoleCursor<'_, T> {
@@ -47,14 +87,22 @@ impl<T: Clone + PartialEq> Intervals<T> {
     }
 
     pub fn overlaps(&self, range: Range<u64>) -> impl Iterator<Item = (Range<u64>, &T)> {
-        self.0
-            .overlapping(range.clone())
+        let query = if self.outside(range.start, range.end) {
+            0..0
+        } else {
+            range.clone()
+        };
+        self.map
+            .overlapping(query)
             .filter_map(move |(stored, value)| clip(stored, &range).map(|part| (part, value)))
     }
 
     /// Positive coverage of the entire half-open range by one retained owner.
     pub fn covers(&self, range: &Range<u64>, value: &T) -> bool {
-        self.0
+        if self.map.is_empty() || range.start < self.min || range.end > self.max {
+            return false;
+        }
+        self.map
             .get_key_value(&range.start)
             .is_some_and(|(stored, old)| stored.end >= range.end && old == value)
     }
@@ -63,7 +111,8 @@ impl<T: Clone + PartialEq> Intervals<T> {
         if range.is_empty() || self.covers(&range, &value) {
             return;
         }
-        self.0.insert(range, value);
+        self.note_insert(range.start, range.end);
+        self.map.insert(range, value);
     }
 
     /// Apply one value to sorted, disjoint nonempty runs. A single cursor
@@ -77,14 +126,12 @@ impl<T: Clone + PartialEq> Intervals<T> {
             self.set(first.clone(), value);
             return;
         }
-        if !self.any() {
+        let end = ranges.last().unwrap().end;
+        if self.outside(first.start, end) {
             self.insert_disjoint(ranges.iter().cloned(), value);
             return;
         }
-        let mut original = self
-            .0
-            .overlapping(first.start..ranges.last().unwrap().end)
-            .peekable();
+        let mut original = self.map.overlapping(first.start..end).peekable();
         let changed: Vec<_> = ranges
             .iter()
             .filter(|range| {
@@ -109,17 +156,19 @@ impl<T: Clone + PartialEq> Intervals<T> {
             while let Some(next) = ranges.next_if(|next| next.start == range.end) {
                 range.end = next.end;
             }
+            self.note_insert(range.start, range.end);
             if ranges.peek().is_none() {
-                self.0.insert(range, value);
+                self.map.insert(range, value);
                 break;
             }
-            self.0.insert(range, value.clone());
+            self.map.insert(range, value.clone());
         }
     }
 
     pub fn remove(&mut self, range: Range<u64>) {
-        if !range.is_empty() {
-            self.0.remove(range);
+        if !range.is_empty() && !self.outside(range.start, range.end) {
+            self.map.remove(range);
+            self.note_remove();
         }
     }
 
@@ -133,7 +182,11 @@ impl<T: Clone + PartialEq> Intervals<T> {
             self.remove(first.clone());
             return;
         }
-        self.subtract(first.start..ranges.last().unwrap().end, |stored| {
+        let end = ranges.last().unwrap().end;
+        if self.outside(first.start, end) {
+            return;
+        }
+        self.subtract(first.start..end, |stored| {
             let first_write = ranges.partition_point(|range| range.end <= stored.start);
             ranges[first_write..]
                 .iter()
@@ -150,14 +203,20 @@ impl<T: Clone + PartialEq> Intervals<T> {
     /// only a handful of spans. Search from those observers and replace each
     /// touched node once, retaining every exact hole in the write footprint.
     pub fn remove_overlaps<U: Clone + PartialEq>(&mut self, written: &Intervals<U>) {
-        let Some((first, _)) = written.0.first_range_value() else {
+        if self.map.is_empty() {
+            return;
+        }
+        let Some((first, _)) = written.map.first_range_value() else {
             return;
         };
-        if written.0.len() == 1 {
+        if written.map.len() == 1 {
             self.remove(first.clone());
             return;
         }
-        let end = written.0.last_range_value().unwrap().0.end;
+        let end = written.map.last_range_value().unwrap().0.end;
+        if self.outside(first.start, end) {
+            return;
+        }
         self.subtract(first.start..end, |stored| {
             written.overlaps(stored).map(|(cut, _)| cut)
         });
@@ -170,7 +229,7 @@ impl<T: Clone + PartialEq> Intervals<T> {
     ) {
         let mut removals = Vec::new();
         let mut survivors = Vec::new();
-        for (stored, value) in self.0.overlapping(envelope) {
+        for (stored, value) in self.map.overlapping(envelope) {
             let mut cuts = cuts(stored.clone()).peekable();
             let Some(first) = cuts.next() else { continue };
             if cuts.peek().is_none() {
@@ -192,19 +251,20 @@ impl<T: Clone + PartialEq> Intervals<T> {
             }
         }
         for range in removals {
-            self.0.remove(range);
+            self.map.remove(range);
         }
         for (range, value) in survivors {
-            self.0.insert(range, value);
+            self.map.insert(range, value);
         }
+        self.note_remove();
     }
 
     pub fn into_ranges(self) -> impl Iterator<Item = (Range<u64>, T)> {
-        self.0.into_iter()
+        self.map.into_iter()
     }
 
     pub fn ranges(&self) -> impl Iterator<Item = (&Range<u64>, &T)> {
-        self.0.iter()
+        self.map.iter()
     }
 
     pub fn visible(&self, overlay: &Self, range: Range<u64>, visit: impl FnMut(Range<u64>, &T)) {
@@ -249,6 +309,23 @@ impl<T: Clone + PartialEq> Intervals<T> {
             return Ok(());
         };
         let envelope = first.start..ranges.last().unwrap().end;
+        if overlay.outside(envelope.start, envelope.end) {
+            if self.outside(envelope.start, envelope.end) {
+                return Ok(());
+            }
+            let mut original = self.overlaps(envelope).peekable();
+            for range in ranges {
+                let mut at = range.start;
+                while at < range.end {
+                    let (end, prior) = plane_at(&mut original, at, range.end);
+                    if let Some(owner) = prior {
+                        visit(at..end, owner)?;
+                    }
+                    at = end;
+                }
+            }
+            return Ok(());
+        }
         let mut original = self.overlaps(envelope.clone()).peekable();
         let mut pending = overlay.overlaps(envelope).peekable();
         for range in ranges {
@@ -299,7 +376,13 @@ impl<T: Clone + PartialEq> HoleCursor<'_, T> {
             }
             at = self.covered.end;
         }
-        for (covered, _) in self.intervals.0.overlapping(at..u64::MAX) {
+        if self.intervals.outside(at, range.end) {
+            if at < range.end {
+                hole(at..range.end)?;
+            }
+            return ControlFlow::Continue(());
+        }
+        for (covered, _) in self.intervals.map.overlapping(at..u64::MAX) {
             self.gap_start = at;
             self.covered = covered.clone();
             if at < covered.start {

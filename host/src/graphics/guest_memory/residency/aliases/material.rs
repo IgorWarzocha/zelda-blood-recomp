@@ -166,7 +166,7 @@ impl Entries {
             self.materials.lent += 1;
             return Ok(known.product.clone());
         }
-        if self.materials.installed.is_multiple_of(128) {
+        if self.materials.installed.is_multiple_of(2048) {
             self.materials
                 .entries
                 .retain(|_, known| known.source.strong_count() != 0);
@@ -243,7 +243,7 @@ impl Entries {
         if let Some(old) = self.materials.effects.entries.remove(&key) {
             self.materials.effects.bytes -= old.charge;
         }
-        if self.materials.effects.builds.is_multiple_of(128) {
+        if self.materials.effects.builds.is_multiple_of(2048) {
             self.materials.effects.prune();
         }
         let mut accesses = Vec::new();

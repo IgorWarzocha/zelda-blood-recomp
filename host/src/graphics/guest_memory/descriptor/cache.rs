@@ -326,6 +326,23 @@ impl<T: Send + 'static> Cached<T> {
         }
     }
 
+    pub fn clone_in_scope(&mut self, scope: &Scope) -> Option<T>
+    where
+        T: Clone,
+    {
+        match &mut self.0 {
+            Product::Independent(product) => Some(product.clone()),
+            Product::Tracked(slot) => {
+                let mut state = slot.state.lock().unwrap();
+                if state.product.is_none() || !scope.admit(slot, &mut state) {
+                    return None;
+                }
+                state.product.as_ref().map(|(product, _)| product.clone())
+            }
+            Product::Retired => None,
+        }
+    }
+
     pub fn with_scope<R>(
         &mut self,
         scope: &Scope,

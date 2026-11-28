@@ -50,13 +50,37 @@ pub(super) fn first_pending(
     receipts: impl Iterator<Item = nvn::HostObservation>,
 ) -> Result<Option<nvn::HostObservation>, BootFault> {
     let mut earliest: Option<nvn::HostObservation> = None;
+    let mut verified_done: Option<nvn::HostObservation> = None;
     for receipt in receipts {
-        if !receipt.completed().map_err(fault)?
-            && earliest
+        // Skip observations already dominated by an earlier pending one, or
+        // plain whole-submission receipts covered by a higher completed check
+        // on the same monotonic timeline within this single scan.
+        if earliest
+            .as_ref()
+            .is_some_and(|prior| receipt.same_timeline(prior) && !receipt.precedes(prior))
+        {
+            continue;
+        }
+        if receipt.producer_position().is_none()
+            && verified_done
+                .as_ref()
+                .is_some_and(|done| receipt.same_timeline(done) && receipt.value() <= done.value())
+        {
+            continue;
+        }
+        if !receipt.completed().map_err(fault)? {
+            if earliest
                 .as_ref()
                 .is_none_or(|prior| receipt.same_timeline(prior) && receipt.precedes(prior))
+            {
+                earliest = Some(receipt);
+            }
+        } else if receipt.producer_position().is_none()
+            && verified_done
+                .as_ref()
+                .is_none_or(|done| receipt.same_timeline(done) && receipt.value() > done.value())
         {
-            earliest = Some(receipt);
+            verified_done = Some(receipt);
         }
     }
     Ok(earliest)

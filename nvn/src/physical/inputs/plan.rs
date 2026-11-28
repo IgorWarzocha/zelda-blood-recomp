@@ -27,12 +27,21 @@ pub(crate) struct Plan {
 impl Plan {
     pub(super) fn new(rows: &[PhysicalUse]) -> Option<Self> {
         let context = rows.first()?.range.span.buffer.ctx.clone();
-        let mut mappings = Vec::new();
-        let mut uploads = Vec::new();
-        let mut seen_maps = HashSet::new();
-        let mut seen_uploads = HashSet::new();
+        let mut mappings: Vec<Arc<Mapping>> = Vec::new();
+        let mut uploads: Vec<Arc<crate::program::shader_data::Receipt>> = Vec::new();
+        let use_sets = rows.len() > 16;
+        let mut seen_maps = if use_sets {
+            Some(HashSet::with_capacity(rows.len()))
+        } else {
+            None
+        };
+        let mut seen_uploads = if use_sets {
+            Some(HashSet::with_capacity(rows.len()))
+        } else {
+            None
+        };
         let mut logical = crate::footprint::Footprint::default();
-        let mut effects = Vec::new();
+        let mut effects = Vec::with_capacity(rows.len());
         let mut guest_bounds: Option<Range<u64>> = None;
         let mut guest_writes = false;
         let mut scope = Effects::default();
@@ -43,14 +52,24 @@ impl Plan {
             if !Arc::ptr_eq(&context, &slice.span.buffer.ctx) || input.write && !slice.writable {
                 return None;
             }
-            if let Origin::Prepared(upload) = &slice.origin
-                && seen_uploads.insert(Arc::as_ptr(upload) as usize)
-            {
-                uploads.push(upload.clone());
+            if let Origin::Prepared(upload) = &slice.origin {
+                let fresh = match &mut seen_uploads {
+                    Some(set) => set.insert(Arc::as_ptr(upload) as usize),
+                    None => !uploads.iter().any(|existing| Arc::ptr_eq(existing, upload)),
+                };
+                if fresh {
+                    uploads.push(upload.clone());
+                }
             }
             if let [first, ..] = slice.origin.mappings() {
                 for mapping in slice.origin.mappings() {
-                    if seen_maps.insert(Arc::as_ptr(mapping) as usize) {
+                    let fresh = match &mut seen_maps {
+                        Some(set) => set.insert(Arc::as_ptr(mapping) as usize),
+                        None => !mappings
+                            .iter()
+                            .any(|existing| Arc::ptr_eq(existing, mapping)),
+                    };
+                    if fresh {
                         mappings.push(mapping.clone());
                     }
                 }

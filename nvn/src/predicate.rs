@@ -245,6 +245,14 @@ impl Device {
 }
 
 impl Engine {
+    pub(crate) fn new_copy_engine(ctx: &Arc<Context>) -> Result<Arc<Self>, Error> {
+        Ok(Arc::new(Self::new(ctx, false)?))
+    }
+
+    pub(crate) fn record_copy_table(&self, cmd: vk::CommandBuffer, entry_bda: u64, words: u32) {
+        self.dispatch(cmd, [entry_bda, u64::from(words), 0], 64, words.div_ceil(32));
+    }
+
     fn new(ctx: &Arc<Context>, tracing: bool) -> Result<Self, Error> {
         let range = [vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::COMPUTE)

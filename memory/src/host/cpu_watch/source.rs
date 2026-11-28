@@ -2,7 +2,11 @@
 use super::*;
 use crate::{Error, GuestAddr};
 use std::ops::{Bound, Range};
-use std::{collections::BTreeMap, mem::MaybeUninit, sync::atomic::AtomicBool};
+use std::{
+    collections::BTreeMap,
+    mem::MaybeUninit,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+};
 
 mod first_write;
 pub use first_write::CpuSourceLease;
@@ -10,13 +14,31 @@ pub use first_write::CpuSourceLease;
 /// Not CPU ownership: pair with the consumer's original GPU-content lineage.
 /// Canonical stores invalidate exactly their bytes; native/host stores and ABA
 /// invalidate their whole page. Capture only at a checked producer handoff.
-#[derive(Clone)]
 pub struct CpuSourceStamp {
     native: CpuWriteStamp,
     addr: u64,
     len: u64,
     canonical: u64,
+    // Monotonic high-water marks proven unchanged across this exact whole
+    // stamp range. Never grants future freshness; lets later checks skip
+    // untouched PageEpochs groups and identical checkpoints in O(1).
+    verified_native: AtomicU64,
+    verified_canonical: AtomicU64,
     first_write: Option<Arc<AtomicBool>>,
+}
+
+impl Clone for CpuSourceStamp {
+    fn clone(&self) -> Self {
+        Self {
+            native: self.native.clone(),
+            addr: self.addr,
+            len: self.len,
+            canonical: self.canonical,
+            verified_native: AtomicU64::new(self.verified_native.load(Ordering::Relaxed)),
+            verified_canonical: AtomicU64::new(self.verified_canonical.load(Ordering::Relaxed)),
+            first_write: self.first_write.clone(),
+        }
+    }
 }
 
 impl CpuSourceStamp {
@@ -40,14 +62,22 @@ impl CpuSourceStamp {
         first: usize,
         count: usize,
     ) -> CpuSourceStatus {
+        let native_clock = self.verified_native.load(Ordering::Relaxed);
+        let canonical_clock = self.verified_canonical.load(Ordering::Relaxed);
         let native = mapping
             .source_epochs
-            .unchanged_since(first, count, self.native.clock);
+            .unchanged_since(first, count, native_clock);
         let canonical = mapping
             .canonical_epochs
-            .newer(range, self.canonical)
+            .newer(range.clone(), canonical_clock)
             .next()
             .is_none();
+        if native && canonical && range.start == self.addr && range.end == self.addr + self.len {
+            self.verified_native
+                .fetch_max(mapping.source_epochs.checkpoint(), Ordering::Relaxed);
+            self.verified_canonical
+                .fetch_max(mapping.canonical_epochs.clock, Ordering::Relaxed);
+        }
         match (native, canonical) {
             (true, true) => CpuSourceStatus::Unchanged,
             (false, true) => CpuSourceStatus::NativeWrite,
@@ -127,17 +157,21 @@ impl CpuSourceBytes<'_> {
     fn stamp(self, range: &Range<u64>, first_write: Option<Arc<AtomicBool>>) -> CpuSourceStamp {
         let addr = range.start & !(PAGE_SIZE - 1);
         let end = range.end.next_multiple_of(PAGE_SIZE);
+        let native_clock = self.mapping.source_epochs.checkpoint();
+        let canonical_clock = self.mapping.canonical_epochs.clock;
         let native = ObservedSpan {
             mapping: self.mapping,
             addr,
             len: end - addr,
         }
-        .stamp(self.mapping.source_epochs.checkpoint());
+        .stamp(native_clock);
         CpuSourceStamp {
             native,
             addr: range.start,
             len: range.end - range.start,
-            canonical: self.mapping.canonical_epochs.clock,
+            canonical: canonical_clock,
+            verified_native: AtomicU64::new(native_clock),
+            verified_canonical: AtomicU64::new(canonical_clock),
             first_write,
         }
     }
@@ -158,7 +192,7 @@ impl CpuSourceBytes<'_> {
         let addr = at.get();
         if self
             .pointer(addr, size as u64)
-            .is_some_and(|pointer| HostMap::read_append(pointer, size, out))
+            .is_some_and(|pointer| HostMap::read_append_direct(pointer, size, out))
         {
             Ok(())
         } else {
@@ -176,7 +210,7 @@ impl CpuSourceBytes<'_> {
     ) -> Result<&'out [u8], Error> {
         let (addr, size) = (at.get(), out.len() as u64);
         self.pointer(addr, size)
-            .and_then(|pointer| HostMap::read_uninit(pointer, out))
+            .map(|pointer| HostMap::read_uninit_direct(pointer, out))
             .ok_or(Error::Unreadable { addr, size })
     }
 }
@@ -270,11 +304,15 @@ impl HostMap {
         let Some(span) = self.observed_span(addr, len, observation)? else {
             return Ok(None);
         };
+        let native_clock = span.mapping.source_epochs.checkpoint();
+        let canonical_clock = span.mapping.canonical_epochs.clock;
         Ok(Some(CpuSourceStamp {
-            native: span.stamp(span.mapping.source_epochs.checkpoint()),
+            native: span.stamp(native_clock),
             addr,
             len,
-            canonical: span.mapping.canonical_epochs.clock,
+            canonical: canonical_clock,
+            verified_native: AtomicU64::new(native_clock),
+            verified_canonical: AtomicU64::new(canonical_clock),
             first_write: None,
         }))
     }
@@ -342,16 +380,18 @@ fn changed_ranges(
     original: &CpuSourceStamp,
     range: Range<u64>,
 ) -> Vec<Range<u64>> {
-    if original.native.clock == mapping.source_epochs.checkpoint()
-        && original.canonical == mapping.canonical_epochs.clock
-    {
+    let checkpoint = mapping.source_epochs.checkpoint();
+    let canonical_now = mapping.canonical_epochs.clock;
+    let native_clock = original.verified_native.load(Ordering::Relaxed);
+    let canonical_clock = original.verified_canonical.load(Ordering::Relaxed);
+    if native_clock == checkpoint && canonical_clock == canonical_now {
         return Vec::new();
     }
     let first = ((range.start - mapping.addr) / PAGE_SIZE) as usize;
     let last = ((range.end - 1 - mapping.addr) / PAGE_SIZE) as usize;
     let native = mapping
         .source_epochs
-        .newer_pages(first..last + 1, original.native.clock)
+        .newer_pages(first..last + 1, native_clock)
         .map(|page| {
             let start = mapping.addr + page as u64 * PAGE_SIZE;
             range.start.max(start)..range.end.min(start + PAGE_SIZE)
@@ -360,7 +400,7 @@ fn changed_ranges(
     // after exact byte overlap with this source witness, not its page envelope.
     let mut canonical = mapping
         .canonical_epochs
-        .newer(range.clone(), original.canonical)
+        .newer(range.clone(), canonical_clock)
         .map(|dirty| {
             range.start.max(dirty.start & !(PAGE_SIZE - 1))
                 ..range.end.min(dirty.end.next_multiple_of(PAGE_SIZE))
@@ -381,5 +421,12 @@ fn changed_ranges(
         append(page);
     }
     canonical.for_each(append);
+    if ranges.is_empty() && range.start == original.addr && range.end == original.addr + original.len
+    {
+        original.verified_native.fetch_max(checkpoint, Ordering::Relaxed);
+        original
+            .verified_canonical
+            .fetch_max(canonical_now, Ordering::Relaxed);
+    }
     ranges
 }

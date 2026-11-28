@@ -101,9 +101,7 @@ impl CpuWriteObservation {
     }
 
     pub fn take_watch_counts(&mut self) -> Option<CpuWatchCounts> {
-        self.watch
-            .as_mut()
-            .map(|watch| std::mem::take(&mut watch.counts))
+        self.watch.take().map(|watch| watch.counts)
     }
 
     pub fn record_async_watch_spans(&mut self) {

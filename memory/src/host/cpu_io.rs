@@ -1,10 +1,77 @@
-//! Nonfaulting kernel copies for callers retaining the address-space mutex.
+//! Nonfaulting copies for callers retaining the address-space mutex.
 use super::{Fail, HostMap, IoVec, process_identity, process_vm_readv, process_vm_writev};
+use crate::PAGE_SIZE;
 use std::ffi::c_void;
 use std::mem::MaybeUninit;
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 // Below Linux IOV_MAX, with bounded temporary metadata and retained pages.
 pub(super) const READ_BATCH_LIMIT: usize = 64;
+
+/// Race-free relaxed copy from a verified committed, unguarded canonical or
+/// unwatched guest mapping without constructing a Rust slice over guest RAM.
+#[inline]
+unsafe fn atomic_read_bytes(mut src: u64, mut dst: &mut [u8]) {
+    while !dst.is_empty() && (src & 7) != 0 {
+        dst[0] = unsafe { &*(src as *const AtomicU8) }.load(Ordering::Relaxed);
+        src += 1;
+        dst = &mut dst[1..];
+    }
+    while dst.len() >= 8 {
+        let word = unsafe { &*(src as *const AtomicU64) }.load(Ordering::Relaxed);
+        dst[..8].copy_from_slice(&word.to_ne_bytes());
+        src += 8;
+        dst = &mut dst[8..];
+    }
+    for byte in dst {
+        *byte = unsafe { &*(src as *const AtomicU8) }.load(Ordering::Relaxed);
+        src += 1;
+    }
+}
+
+/// Race-free relaxed copy into uninitialized host memory from a verified
+/// committed, unguarded canonical or unwatched guest mapping.
+#[inline]
+unsafe fn atomic_read_uninit(mut src: u64, dst: &mut [MaybeUninit<u8>]) -> &[u8] {
+    let mut rest = &mut *dst;
+    while !rest.is_empty() && (src & 7) != 0 {
+        rest[0].write(unsafe { &*(src as *const AtomicU8) }.load(Ordering::Relaxed));
+        src += 1;
+        rest = &mut rest[1..];
+    }
+    while rest.len() >= 8 {
+        let word = unsafe { &*(src as *const AtomicU64) }.load(Ordering::Relaxed);
+        rest[..8].write_copy_of_slice(&word.to_ne_bytes());
+        src += 8;
+        rest = &mut rest[8..];
+    }
+    for byte in rest {
+        byte.write(unsafe { &*(src as *const AtomicU8) }.load(Ordering::Relaxed));
+        src += 1;
+    }
+    unsafe { std::slice::from_raw_parts(dst.as_ptr().cast(), dst.len()) }
+}
+
+/// Race-free relaxed store to a verified committed, writable, unguarded
+/// canonical or unwatched guest mapping.
+#[inline]
+unsafe fn atomic_write_bytes(mut dst: u64, mut src: &[u8]) {
+    while !src.is_empty() && (dst & 7) != 0 {
+        unsafe { &*(dst as *const AtomicU8) }.store(src[0], Ordering::Relaxed);
+        dst += 1;
+        src = &src[1..];
+    }
+    while src.len() >= 8 {
+        let word = u64::from_ne_bytes(src[..8].try_into().unwrap());
+        unsafe { &*(dst as *const AtomicU64) }.store(word, Ordering::Relaxed);
+        dst += 8;
+        src = &src[8..];
+    }
+    for &byte in src {
+        unsafe { &*(dst as *const AtomicU8) }.store(byte, Ordering::Relaxed);
+        dst += 1;
+    }
+}
 
 impl HostMap {
     /// Read caller-owned canonical sources without granting CPU admission.
@@ -64,6 +131,104 @@ impl HostMap {
         Ok(())
     }
 
+    /// Verified readable, unguarded guest read under the address-space lock.
+    /// Uses the canonical memfd alias or unwatched direct mapping to avoid
+    /// kernel syscalls and uffd broker waits while preserving exact guards.
+    pub(crate) fn read_guest(&self, addr: u64, out: &mut [u8]) -> Result<(), crate::Error> {
+        if out.is_empty() {
+            return Ok(());
+        }
+        let size = out.len() as u64;
+        let Some(end) = addr.checked_add(size) else {
+            return Err(crate::Error::Unreadable { addr, size });
+        };
+        // Fast path: single mapping covers the entire read (stacks, heaps, NVN structs).
+        if let Some((index, slot)) = self.locate(addr) {
+            let mapping = &self.maps[index];
+            if end <= mapping.addr + mapping.len {
+                let first_page = addr & !(PAGE_SIZE - 1);
+                let last_page = (end - 1) & !(PAGE_SIZE - 1);
+                let count = ((last_page - first_page) / PAGE_SIZE) as usize + 1;
+                if !mapping.state.allow(slot, count, false) {
+                    return Err(crate::Error::Unreadable { addr, size });
+                }
+                if mapping.native {
+                    let guard = self.cpu_guard();
+                    if guard.as_ref().is_some_and(|g| g.overlaps(addr, size)) {
+                        return Err(crate::Error::Host {
+                            what: "CPU read requires GPU page admission",
+                            addr,
+                            size,
+                        });
+                    }
+                    if let Some(view) = &mapping.shared {
+                        unsafe { atomic_read_bytes(view.address(addr - mapping.addr), out) };
+                        return Ok(());
+                    }
+                    return Self::read_cpu(guard.as_ref(), addr, out);
+                }
+                unsafe { atomic_read_bytes(addr, out) };
+                return Ok(());
+            }
+        }
+        if !self.is_readable(addr, size) {
+            return Err(crate::Error::Unreadable { addr, size });
+        }
+        let guard = self.cpu_guard();
+        if guard.as_ref().is_some_and(|g| g.overlaps(addr, size)) {
+            return Err(crate::Error::Host {
+                what: "CPU read requires GPU page admission",
+                addr,
+                size,
+            });
+        }
+        let mut cursor = addr;
+        let mut dst = out;
+        while !dst.is_empty() {
+            let (index, _) = self.locate(cursor).ok_or(crate::Error::Unreadable { addr, size })?;
+            let mapping = &self.maps[index];
+            let seg_len = (mapping.addr + mapping.len - cursor).min(dst.len() as u64);
+            let (part, rest) = dst.split_at_mut(seg_len as usize);
+            if let Some(view) = &mapping.shared {
+                unsafe { atomic_read_bytes(view.address(cursor - mapping.addr), part) };
+            } else if !mapping.native {
+                unsafe { atomic_read_bytes(cursor, part) };
+            } else {
+                Self::read_cpu(guard.as_ref(), cursor, part)?;
+            }
+            cursor += seg_len;
+            dst = rest;
+        }
+        Ok(())
+    }
+
+    /// Direct relaxed read from a caller-verified canonical alias or unwatched mapping.
+    pub(crate) fn read_direct(addr: u64, out: &mut [u8]) {
+        if !out.is_empty() {
+            unsafe { atomic_read_bytes(addr, out) };
+        }
+    }
+
+    /// Direct relaxed read into spare capacity from a caller-verified canonical alias.
+    pub(crate) fn read_uninit_direct(addr: u64, out: &mut [MaybeUninit<u8>]) -> &[u8] {
+        unsafe { atomic_read_uninit(addr, out) }
+    }
+
+    pub(crate) fn read_append_direct(addr: u64, size: usize, out: &mut Vec<u8>) -> bool {
+        if size == 0 {
+            return true;
+        }
+        let Some(end) = out.len().checked_add(size) else {
+            return false;
+        };
+        if out.try_reserve(size).is_err() {
+            return false;
+        }
+        unsafe { atomic_read_uninit(addr, &mut out.spare_capacity_mut()[..size]) };
+        unsafe { out.set_len(end) };
+        true
+    }
+
     /// USER_MODE_ONLY turns an unresolved kernel access into a short copy,
     /// never a broker wait while the caller owns the address-space lock.
     /// Permission/ownership checks and dirty accounting belong to the caller.
@@ -72,6 +237,28 @@ impl HostMap {
             return Ok(());
         }
         let size = data.len() as u64;
+        let end = addr.checked_add(size).ok_or(Fail { addr, size })?;
+        if let Some((index, _)) = self.locate(addr) {
+            let mapping = &self.maps[index];
+            if end <= mapping.addr + mapping.len {
+                if !mapping.native {
+                    unsafe { atomic_write_bytes(addr, data) };
+                    return Ok(());
+                }
+                let guard = self.cpu_guard();
+                if guard
+                    .as_ref()
+                    .is_some_and(|guard| guard.overlaps(addr, size))
+                {
+                    return Err(Fail { addr, size });
+                }
+                self.preserve_cpu_generations(addr, size)?;
+                if let Some(view) = &mapping.shared {
+                    unsafe { atomic_write_bytes(view.address(addr - mapping.addr), data) };
+                    return Ok(());
+                }
+            }
+        }
         let guard = self.cpu_guard();
         if guard
             .as_ref()

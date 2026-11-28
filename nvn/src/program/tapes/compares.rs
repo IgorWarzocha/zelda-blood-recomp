@@ -94,3 +94,85 @@ pub(super) fn helper_before(ctx: &Context, cmd: vk::CommandBuffer, stages: P) {
         A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE,
     );
 }
+
+pub(super) fn prepare_copies(
+    ctx: &Arc<Context>,
+    entries: &[Entry<'_>],
+    input: &Identity,
+) -> Result<Option<(Table, u64)>, Error> {
+    let count = input
+        .kinds
+        .iter()
+        .filter(|kind| matches!(kind, Kind::DynamicCopy { .. }))
+        .count();
+    if count == 0 {
+        return Ok(None);
+    }
+    let mut words = Vec::with_capacity(count * 2);
+    let mut patches = Vec::with_capacity(count);
+    for (at, (entry, kind)) in entries.iter().zip(&input.kinds).enumerate() {
+        if let Kind::DynamicCopy { .. } = kind {
+            let Op::Copy { src, dst, .. } = entry.op else {
+                unreachable!()
+            };
+            patches.push(Patch::Copy {
+                entry: at,
+                word: words.len(),
+            });
+            words.push(src.buffer.address + src.offset);
+            words.push(dst.buffer.address + dst.offset);
+        }
+    }
+    let table = Table::capture(ctx, words, patches, None)?;
+    let address = table.address();
+    Ok(Some((table, address)))
+}
+
+pub(super) fn record_transfer(
+    ctx: &Context,
+    cmd: vk::CommandBuffer,
+    op: &Op,
+    buffer_stages: P,
+    copies: &mut [u64; 5],
+) {
+    data::memory(
+        ctx,
+        cmd,
+        buffer_stages,
+        A::MEMORY_WRITE,
+        P::ALL_TRANSFER,
+        A::TRANSFER_READ | A::TRANSFER_WRITE,
+    );
+    match op {
+        Op::Copy { src, dst, origin } => {
+            let regions = [vk::BufferCopy::default()
+                .src_offset(src.offset)
+                .dst_offset(dst.offset)
+                .size(src.len)];
+            unsafe {
+                ctx.vk
+                    .cmd_copy_buffer(cmd, src.buffer.handle, dst.buffer.handle, &regions);
+            }
+            copies[origin.stat_index()] += 1;
+        }
+        Op::Fill { dst, word } => unsafe {
+            ctx.vk
+                .cmd_fill_buffer(cmd, dst.buffer.handle, dst.offset, dst.len, *word);
+        },
+        _ => unreachable!(),
+    }
+}
+
+pub(super) fn record_copy(
+    ctx: &Context,
+    cmd: vk::CommandBuffer,
+    engine: &Engine,
+    table_addr: u64,
+    slot: &mut usize,
+    len: u64,
+    stages: P,
+) {
+    helper_before(ctx, cmd, stages | P::COMPUTE_SHADER);
+    engine.record_copy_table(cmd, table_addr + (*slot as u64) * 16, (len / 4) as u32);
+    *slot += 1;
+}

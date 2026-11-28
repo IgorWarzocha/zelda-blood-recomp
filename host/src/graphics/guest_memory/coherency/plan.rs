@@ -84,7 +84,7 @@ impl Plans {
         }
         self.inserted = self.inserted.wrapping_add(1);
         let image_epoch = images.install_epoch();
-        if self.inserted % 128 == 0 {
+        if self.inserted % 2048 == 0 {
             self.entries.retain(|_, p| p.lifetime.strong_count() != 0);
         }
         let buffers = if let Some(previous) = self.entries.get(&key) {

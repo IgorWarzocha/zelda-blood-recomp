@@ -8,6 +8,7 @@ pub(in crate::program) enum Patch {
     Report { entry: usize, word: usize },
     Compare { entry: usize, word: usize },
     Gate { entry: usize, word: usize },
+    Copy { entry: usize, word: usize },
 }
 
 pub(in crate::program) struct Table {
@@ -62,6 +63,7 @@ impl Table {
         let mut work = [0; 2];
         for patch in &self.patches {
             let address;
+            let pair;
             let (word, values) = match *patch {
                 Patch::Report { entry, word } => {
                     let (Op::Timestamp(report) | Op::SampleReport(_, report)) = entries[entry].op
@@ -86,6 +88,16 @@ impl Table {
                         .span;
                     address = source.buffer.address + source.offset;
                     (word, std::slice::from_ref(&address))
+                }
+                Patch::Copy { entry, word } => {
+                    let Op::Copy { src, dst, .. } = entries[entry].op else {
+                        return Err(Error::Invalid("retained copy position"));
+                    };
+                    pair = [
+                        src.buffer.address + src.offset,
+                        dst.buffer.address + dst.offset,
+                    ];
+                    (word, pair.as_slice())
                 }
             };
             work[0] += std::mem::size_of_val(values) as u64;

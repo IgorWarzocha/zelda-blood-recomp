@@ -87,8 +87,11 @@ impl HostMap {
         if !self.is_readable(addr, len) {
             return false;
         }
-        self.canonical_address(addr, len)
-            .is_ok_and(|pointer| Self::read(pointer, out))
+        let Ok(pointer) = self.canonical_address(addr, len) else {
+            return false;
+        };
+        Self::read_direct(pointer, out);
+        true
     }
 
     pub(crate) fn canonical_read_append(&self, addr: u64, size: usize, out: &mut Vec<u8>) -> bool {
@@ -100,7 +103,7 @@ impl HostMap {
             return false;
         }
         self.canonical_address(addr, len)
-            .is_ok_and(|pointer| Self::read_append(pointer, size, out))
+            .is_ok_and(|pointer| Self::read_append_direct(pointer, size, out))
     }
 
     pub(crate) fn canonical_write(&mut self, addr: u64, data: &[u8]) -> Result<(), Fail> {

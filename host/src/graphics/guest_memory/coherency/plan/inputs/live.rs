@@ -40,6 +40,7 @@ impl Resources {
         pending: &IssueInputs,
         plan: Arc<Plan>,
         gated: Option<&AliasPrefix>,
+        observation: Option<&mut memory::CpuWriteObservation>,
     ) -> Result<(OperationInput, WordLoan<'a>, Option<PreservedInput>), InputFailure> {
         let mut staged = Staging::new(device);
         staged.trace_plan = input_trace::active().then_some(&plan.buffers.trace);
@@ -116,6 +117,7 @@ impl Resources {
                     &mut holes,
                     &mut staged,
                     pending,
+                    observation,
                 )?;
             }
             Ok(preserved)

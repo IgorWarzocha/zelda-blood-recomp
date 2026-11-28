@@ -200,6 +200,28 @@ impl Identity {
                         && flush_or_disjoint(&mut pending, *flush, op)
                 }
                 (
+                    Kind::DynamicCopy {
+                        len,
+                        flush,
+                        origin,
+                    },
+                    Op::Copy {
+                        src,
+                        dst,
+                        origin: current,
+                    },
+                ) => {
+                    entry.gate.is_none()
+                        && *origin == current.stat_index()
+                        && src.len == *len
+                        && dst.len == *len
+                        && ((src.buffer.address + src.offset)
+                            | (dst.buffer.address + dst.offset))
+                            .is_multiple_of(4)
+                        && !src.overlaps(dst)
+                        && flush_or_disjoint(&mut pending, *flush, op)
+                }
+                (
                     Kind::Fill {
                         owner,
                         operands,

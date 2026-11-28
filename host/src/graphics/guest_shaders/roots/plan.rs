@@ -59,30 +59,66 @@ enum Precision {
     EnclosedRead,
 }
 
+enum TermPlan {
+    Static { bounds: (u32, u32), opaque: bool },
+    Dynamic { fallback: Option<(u32, u32)> },
+}
+
+enum ExtentPlan {
+    Static { extent: n::OffsetRange, opaque: bool },
+    Fail,
+    Dynamic(Box<[TermPlan]>),
+}
+
 fn admit_range(
     root: &n::IndexedGlobalRoot,
     (byte, len): (usize, usize),
+    extent_plan: &ExtentPlan,
     banks: &Banks,
     source: &n::Source,
     launch: Launch,
     bound: &[Window],
-    evaluator: &mut n::ScalarEvaluator,
+    program: &n::ScalarProgram,
+    (groups, local): ([u32; 3], [u32; 3]),
+    evaluator: &mut Option<n::ScalarEvaluator>,
     windows: &mut Vec<Window>,
     enclosed: &mut Vec<Window>,
 ) -> Result<Precision, Failure> {
     let mut word = |bank, byte| banks.word(source, launch, bank, byte);
     let shape = &root.extent;
-    let displacement = shape.displacement.as_ref().ok_or(Failure::Expression)?;
     let read_only = root.access & ACCESS == n::ACCESS_READ;
-    let mut opaque = false;
-    let extent = displacement
-        .evaluate_with(|term| {
-            evaluator.enclosing(term, &mut word).or_else(|| {
-                opaque = true;
-                read_only.then(|| term.static_range().unwrap_or((0, u32::MAX)))
-            })
-        })
-        .ok_or(Failure::Expression)?;
+    let (extent, opaque) = match extent_plan {
+        ExtentPlan::Static { extent, opaque } => (*extent, *opaque),
+        ExtentPlan::Fail => return Err(Failure::Expression),
+        ExtentPlan::Dynamic(terms) => {
+            let displacement = shape.displacement.as_ref().ok_or(Failure::Expression)?;
+            let mut opaque = false;
+            let mut index = 0usize;
+            let evaluator = evaluator.get_or_insert_with(|| program.evaluator(groups, local));
+            let extent = displacement
+                .evaluate_with(|term| {
+                    let plan = &terms[index];
+                    index += 1;
+                    match *plan {
+                        TermPlan::Static {
+                            bounds,
+                            opaque: term_opaque,
+                        } => {
+                            opaque |= term_opaque;
+                            Some(bounds)
+                        }
+                        TermPlan::Dynamic { fallback } => {
+                            evaluator.enclosing(term, &mut word).or_else(|| {
+                                opaque = true;
+                                fallback
+                            })
+                        }
+                    }
+                })
+                .ok_or(Failure::Expression)?;
+            (extent, opaque)
+        }
+    };
     let mut clip = |word: &mut _| {
         enclosure::clip(root, (byte, len), extent, bound, word, enclosed)?;
         Ok(Precision::EnclosedRead)

@@ -68,6 +68,7 @@ struct Template {
 pub(crate) struct Cache {
     idle: Mutex<Idle>,
     reclaim: Arc<Pressure>,
+    copy_engine: Mutex<Option<Arc<crate::predicate::Engine>>>,
 }
 
 pub(super) struct Lease {
@@ -95,7 +96,24 @@ impl Cache {
         Self {
             idle: Default::default(),
             reclaim,
+            copy_engine: Default::default(),
         }
+    }
+
+    pub(super) fn copy_engine(
+        &self,
+        ctx: &Arc<crate::context::Context>,
+    ) -> Result<Arc<crate::predicate::Engine>, Error> {
+        let mut slot = self
+            .copy_engine
+            .lock()
+            .map_err(|_| Error::Invalid("tape copy engine poisoned"))?;
+        if let Some(engine) = slot.as_ref() {
+            return Ok(engine.clone());
+        }
+        let engine = crate::predicate::Engine::new_copy_engine(ctx)?;
+        *slot = Some(engine.clone());
+        Ok(engine)
     }
 
     pub(crate) fn refresh(&self, local: Option<[u64; 2]>, host: Option<u64>) -> Result<(), Error> {

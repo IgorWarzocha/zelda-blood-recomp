@@ -73,11 +73,16 @@ impl BankTrace {
 pub(in crate::graphics::guest_shaders) struct CapturedBanks {
     banks: Option<Arc<Banks>>,
     driver: Option<[u32; 6]>,
+    slot0_data_epoch: u64,
     runs: Vec<Option<TableProof>>,
     guest_uniforms: Option<TableProof>,
 }
 
 impl CapturedBanks {
+    pub fn slot0_data_epoch(&self) -> u64 {
+        self.slot0_data_epoch
+    }
+
     pub fn capture(
         &mut self,
         program: &Program,
@@ -139,17 +144,19 @@ impl CapturedBanks {
                     let (current, rest) = proofs.split_at_mut(bytes.runs.len());
                     proofs = rest;
                     let mut probe = trace.map(|_| BankTrace::default());
-                    let bank = bytes
-                        .capture(
-                            input,
-                            current,
-                            old,
-                            words,
-                            *slot != 0 || self.driver == driver,
-                            &mut sparse,
-                            probe.as_mut(),
-                        )?
-                        .map(Bank::Bytes);
+                    let (bank, data_changed) = bytes.capture(
+                        input,
+                        current,
+                        old,
+                        words,
+                        *slot != 0 || self.driver == driver,
+                        &mut sparse,
+                        probe.as_mut(),
+                    )?;
+                    if *slot == 0 && data_changed {
+                        self.slot0_data_epoch = self.slot0_data_epoch.wrapping_add(1).max(1);
+                    }
+                    let bank = bank.map(Bank::Bytes);
                     let new = bank
                         .as_ref()
                         .is_some_and(|bank| old.is_none_or(|old| !old.same_value(bank)));
@@ -193,7 +200,7 @@ impl Bytes {
         same_launch: bool,
         stats: &mut SparseWrites,
         mut trace: Option<&mut BankTrace>,
-    ) -> Result<Option<Payload>, BootFault> {
+    ) -> Result<(Option<Payload>, bool), BootFault> {
         let sparse = self.sparse && input.sparse_tables();
         // At most eight root tables and four resource tables in a compute
         // driver bank. Each bit qualifies an entire prefix of up to 128 slots.
@@ -210,15 +217,16 @@ impl Bytes {
             trace.changed_mask = changed;
             trace.launch_changed = !same_launch;
         }
-        if previous.is_some() && same_launch && changed == 0 {
-            return Ok(None);
+        let data_changed = previous.is_none() || changed != 0;
+        if !data_changed && same_launch {
+            return Ok((None, false));
         }
         let prior = match previous {
             Some(Bank::Bytes(Payload::Sparse(prior))) if sparse => Some(prior.words()),
             _ => None,
         };
         let mut out = if sparse {
-            Output::Sparse(Vec::new())
+            Output::Sparse(Vec::with_capacity(prior.map_or(64, |p| p.len().max(32))))
         } else {
             Output::Dense(vec![0; self.len])
         };
@@ -257,7 +265,7 @@ impl Bytes {
             stats.dense_bytes += self.len as u64;
             stats.words += words.len() as u64;
         }
-        Ok(Some(out.finish(self.len)?))
+        Ok((Some(out.finish(self.len)?), data_changed))
     }
 }
 

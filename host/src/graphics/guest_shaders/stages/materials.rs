@@ -133,9 +133,7 @@ impl Selections {
         let mut key_missing = false;
         let hit = match self.entries.get_mut(&key) {
             Some(entry) => {
-                let hit = entry
-                    .material
-                    .with_scope(scope, |material| material.clone());
+                let hit = entry.material.clone_in_scope(scope);
                 self.retained
                     .refresh_cached(&mut entry.charge, entry.material.retained_metadata_bytes());
                 if hit.is_none() {

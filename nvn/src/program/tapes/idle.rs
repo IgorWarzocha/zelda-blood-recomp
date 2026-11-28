@@ -8,9 +8,9 @@ use std::{
 };
 
 const MIB: u64 = 1 << 20;
-const BASE: u64 = 256 * MIB;
+const BASE: u64 = 512 * MIB;
 const STEP: u64 = 128 * MIB;
-const GROWTH_SAMPLES: u8 = 3;
+const GROWTH_SAMPLES: u8 = 2;
 const HOST_RESERVE: u64 = 2 << 30;
 
 // A prior physical replay is an admission priority, never a validity proof.
@@ -155,23 +155,28 @@ impl Idle {
                 }
             }
             Some([used, budget]) => {
-                // Keep room for new batches and image residency while
-                // granting a bounded part of the measured spare heap.
-                let reserve = (budget / 12).max(768 * MIB);
+                // Keep room for new batches and image residency without
+                // thrashing hot tapes whenever VRAM sits ~1 GiB below budget.
+                let reserve = 384 * MIB;
                 let spare = budget.saturating_sub(used);
                 let shortage = reserve.saturating_sub(spare).max(host_shortage);
                 if shortage != 0 {
                     self.growth_samples = 0;
-                    self.limit.saturating_sub(shortage.max(STEP))
+                    let reduced = self.limit.saturating_sub(shortage.min(STEP));
+                    if host_shortage == 0 && spare >= 256 * MIB {
+                        reduced.max(384 * MIB)
+                    } else {
+                        reduced
+                    }
                 } else {
-                    let target = if !self.recency.is_empty() && self.bytes >= self.limit * 7 / 8 {
+                    let target = if !self.recency.is_empty() && self.bytes >= self.limit * 3 / 4 {
                         TAPE_BYTES
                     } else {
                         BASE
                     };
                     if self.limit < target
-                        && spare - reserve >= STEP * 2
-                        && host.is_some_and(|available| available >= HOST_RESERVE + STEP * 2)
+                        && spare - reserve >= STEP
+                        && host.is_some_and(|available| available >= HOST_RESERVE + STEP)
                     {
                         self.growth_samples += 1;
                         if self.growth_samples == GROWTH_SAMPLES {

@@ -30,6 +30,7 @@ pub(super) fn record(
     timestamps: Batches,
     engine: Option<Arc<Engine>>,
     draws: super::draws::Draws,
+    copy_engine: Option<Arc<crate::predicate::Engine>>,
 ) -> Result<Template, Error> {
     let command = Command::new(
         ctx,
@@ -70,7 +71,13 @@ pub(super) fn record(
     let mut draw_index = 0;
     let mut published_reads = 0;
     let mut helper_wrote = false;
-    let mut compare_engine = None;
+    let mut compare_engine = copy_engine;
+    let mut copy_table_addr = 0u64;
+    let mut copy_slot = 0usize;
+    if let Some((table, addr)) = super::compares::prepare_copies(ctx, entries, &input)? {
+        copy_table_addr = addr;
+        tables.push(table);
+    }
     let mut precompares = input.compares.iter().peekable();
     let mut emitted = None;
     unsafe {
@@ -341,49 +348,32 @@ pub(super) fn record(
                 }
                 dependencies.queue(*barrier, ctx, cmd, &mut seen, &mut rendering);
             }
-            Kind::Copy { flush, .. } | Kind::Fill { flush, .. } => {
+            Kind::DynamicCopy { len, flush, origin } => {
                 if *flush {
-                    outputs.flush_retained(
-                        ctx,
-                        cmd,
-                        &mut rendering,
-                        &mut buffers,
-                        Cause::Transfer,
-                        None,
-                    )?;
+                    outputs.flush_retained(ctx, cmd, &mut rendering, &mut buffers, Cause::Transfer, None)?;
                 }
                 dependencies.before(op, ctx, cmd, &mut rendering);
                 rendering.end(ctx, cmd, Cut::Command(CommandCut::BufferTransfer));
-                data::memory(
+                super::compares::record_copy(
                     ctx,
                     cmd,
+                    compare_engine.as_ref().expect("dynamic copy engine"),
+                    copy_table_addr,
+                    &mut copy_slot,
+                    *len,
                     buffer_stages,
-                    A::MEMORY_WRITE,
-                    P::ALL_TRANSFER,
-                    A::TRANSFER_READ | A::TRANSFER_WRITE,
                 );
-                match op {
-                    Op::Copy { src, dst, origin } => {
-                        let regions = [vk::BufferCopy::default()
-                            .src_offset(src.offset)
-                            .dst_offset(dst.offset)
-                            .size(src.len)];
-                        unsafe {
-                            ctx.vk.cmd_copy_buffer(
-                                cmd,
-                                src.buffer.handle,
-                                dst.buffer.handle,
-                                &regions,
-                            );
-                        }
-                        copies[origin.stat_index()] += 1;
-                    }
-                    Op::Fill { dst, word } => unsafe {
-                        ctx.vk
-                            .cmd_fill_buffer(cmd, dst.buffer.handle, dst.offset, dst.len, *word);
-                    },
-                    _ => unreachable!(),
+                copies[*origin] += 1;
+                helper_wrote = true;
+                dependencies.record(op);
+            }
+            Kind::Copy { flush, .. } | Kind::Fill { flush, .. } => {
+                if *flush {
+                    outputs.flush_retained(ctx, cmd, &mut rendering, &mut buffers, Cause::Transfer, None)?;
                 }
+                dependencies.before(op, ctx, cmd, &mut rendering);
+                rendering.end(ctx, cmd, Cut::Command(CommandCut::BufferTransfer));
+                super::compares::record_transfer(ctx, cmd, op, buffer_stages, &mut copies);
                 helper_wrote = true;
                 dependencies.record(op);
             }

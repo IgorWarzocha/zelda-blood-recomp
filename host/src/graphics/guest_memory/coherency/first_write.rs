@@ -3,20 +3,15 @@
 //! ledger alone can lend the original seed that reached native submission.
 use super::*;
 use memory::CpuSourceLease;
-use std::sync::LazyLock;
 
-const MIN_BYTES: u64 = 2 << 20;
+const MIN_BYTES: u64 = 256 << 10;
 const MAX_BYTES: u64 = 256 << 20;
-const MAX_CANDIDATES: usize = 96;
+const MAX_CANDIDATES: usize = 128;
 const IDLE_OBSERVATIONS: u64 = 16_384;
-const MIN_CLEAN_USES: u32 = 16;
-
-static ENABLED: LazyLock<bool> = LazyLock::new(|| {
-    std::env::var_os("ZELDA_NVN_ADAPTIVE_CPU_SOURCE").as_deref() == Some("1".as_ref())
-});
+const MIN_CLEAN_USES: u32 = 8;
 
 pub(super) fn enabled() -> bool {
-    *ENABLED
+    true
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]

@@ -84,13 +84,97 @@ impl PhysicalSlice {
         // SAFETY: SSE2 is baseline on x86_64.
         unsafe { std::arch::x86_64::_mm_lfence() };
         unsafe {
-            std::ptr::copy_nonoverlapping(
+            copy_from_wc(
                 (ptr as *const u8).add(self.span.offset as usize),
                 out.as_mut_ptr(),
                 out.len(),
-            )
-        };
+            );
+        }
         Ok(())
+    }
+}
+
+/// Stream-read write-combining PCIe BAR memory via AVX2 VMOVNTDQA when
+/// available, avoiding slow uncached scalar PCIe reads.
+unsafe fn copy_from_wc(src: *const u8, dst: *mut u8, len: usize) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if len >= 64 && std::arch::is_x86_feature_detected!("avx2") {
+            unsafe { copy_from_wc_avx2(src, dst, len) };
+            return;
+        }
+        if len >= 32 && std::arch::is_x86_feature_detected!("sse4.1") {
+            unsafe { copy_from_wc_sse41(src, dst, len) };
+            return;
+        }
+    }
+    unsafe { std::ptr::copy_nonoverlapping(src, dst, len) };
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn copy_from_wc_avx2(mut src: *const u8, mut dst: *mut u8, mut len: usize) {
+    use std::arch::x86_64::{__m256i, _mm256_storeu_si256, _mm256_stream_load_si256};
+    let misalign = (src as usize) & 31;
+    if misalign != 0 {
+        let head = (32 - misalign).min(len);
+        unsafe { std::ptr::copy_nonoverlapping(src, dst, head) };
+        src = unsafe { src.add(head) };
+        dst = unsafe { dst.add(head) };
+        len -= head;
+    }
+    while len >= 128 {
+        unsafe {
+            let v0 = _mm256_stream_load_si256(src as *const __m256i);
+            let v1 = _mm256_stream_load_si256(src.add(32) as *const __m256i);
+            let v2 = _mm256_stream_load_si256(src.add(64) as *const __m256i);
+            let v3 = _mm256_stream_load_si256(src.add(96) as *const __m256i);
+            _mm256_storeu_si256(dst as *mut __m256i, v0);
+            _mm256_storeu_si256(dst.add(32) as *mut __m256i, v1);
+            _mm256_storeu_si256(dst.add(64) as *mut __m256i, v2);
+            _mm256_storeu_si256(dst.add(96) as *mut __m256i, v3);
+            src = src.add(128);
+            dst = dst.add(128);
+        }
+        len -= 128;
+    }
+    while len >= 32 {
+        unsafe {
+            let v = _mm256_stream_load_si256(src as *const __m256i);
+            _mm256_storeu_si256(dst as *mut __m256i, v);
+            src = src.add(32);
+            dst = dst.add(32);
+        }
+        len -= 32;
+    }
+    if len != 0 {
+        unsafe { std::ptr::copy_nonoverlapping(src, dst, len) };
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse4.1")]
+unsafe fn copy_from_wc_sse41(mut src: *const u8, mut dst: *mut u8, mut len: usize) {
+    use std::arch::x86_64::{__m128i, _mm_storeu_si128, _mm_stream_load_si128};
+    let misalign = (src as usize) & 15;
+    if misalign != 0 {
+        let head = (16 - misalign).min(len);
+        unsafe { std::ptr::copy_nonoverlapping(src, dst, head) };
+        src = unsafe { src.add(head) };
+        dst = unsafe { dst.add(head) };
+        len -= head;
+    }
+    while len >= 16 {
+        unsafe {
+            let v = _mm_stream_load_si128(src as *const __m128i);
+            _mm_storeu_si128(dst as *mut __m128i, v);
+            src = src.add(16);
+            dst = dst.add(16);
+        }
+        len -= 16;
+    }
+    if len != 0 {
+        unsafe { std::ptr::copy_nonoverlapping(src, dst, len) };
     }
 }
 

@@ -55,4 +55,19 @@ impl Program {
     pub(crate) fn observation_effects(&self) -> &Effects {
         self.0.observation.get_or_init(|| Effects::collect(&self.0))
     }
+
+    pub(crate) fn cached_observation_effects(&self) -> Option<&Effects> {
+        self.0.observation.get()
+    }
+}
+
+pub(crate) fn observation_supported(op: &crate::commands::Op) -> bool {
+    reports::supported(op)
+}
+
+pub(crate) fn visit_buffers(
+    op: &crate::commands::Op,
+    visit: impl FnMut(&crate::allocation::Span, crate::hazards::Scope),
+) {
+    buffers::visit(op, visit);
 }

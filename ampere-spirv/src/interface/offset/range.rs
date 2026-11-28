@@ -88,24 +88,113 @@ impl ScalarExpr {
 
     /// Geometry-independent bounds for forgetting relations across a CFG edge.
     pub fn static_range(&self) -> Option<(u32, u32)> {
+        if self.nodes <= 4 {
+            return self.static_range_direct();
+        }
+        let mut cache = std::collections::HashMap::new();
+        self.static_range_memo(&mut cache)
+    }
+
+    fn static_range_direct(&self) -> Option<(u32, u32)> {
         match &*self.node() {
             Node::Constant(_) => self.bounded_value(),
             Node::Range(range) => {
                 if let Some(source) = &range.source {
-                    source.static_range()
+                    source.static_range_direct()
                 } else {
                     self.bounded_value()
                 }
             }
-            Node::Binary(op, a, b) => Some(bounds(*op, a.static_range()?, b.static_range()?)),
+            Node::Binary(op, a, b) => Some(bounds(
+                *op,
+                a.static_range_direct()?,
+                b.static_range_direct()?,
+            )),
             Node::Compare { .. } => Some((0, 1)),
-            Node::FirstActive { source, .. } => source.static_range(),
+            Node::FirstActive { source, .. } => source.static_range_direct(),
             Node::Select { yes, no, .. } | Node::Conditional { yes, no, .. } => {
-                let (a, b) = (yes.static_range()?, no.static_range()?);
+                let (a, b) = (yes.static_range_direct()?, no.static_range_direct()?);
                 Some((a.0.min(b.0), a.1.max(b.1)))
             }
             _ => None,
         }
+    }
+
+    fn static_range_memo(
+        &self,
+        cache: &mut std::collections::HashMap<usize, Option<(u32, u32)>>,
+    ) -> Option<(u32, u32)> {
+        let id = self.runtime_identity();
+        if let Some(&cached) = cache.get(&id) {
+            return cached;
+        }
+        let result = match &*self.node() {
+            Node::Constant(_) => self.bounded_value(),
+            Node::Range(range) => {
+                if let Some(source) = &range.source {
+                    source.static_range_memo(cache)
+                } else {
+                    self.bounded_value()
+                }
+            }
+            Node::Binary(op, a, b) => {
+                a.static_range_memo(cache)
+                    .zip(b.static_range_memo(cache))
+                    .map(|(a, b)| bounds(*op, a, b))
+            }
+            Node::Compare { .. } => Some((0, 1)),
+            Node::FirstActive { source, .. } => source.static_range_memo(cache),
+            Node::Select { yes, no, .. } | Node::Conditional { yes, no, .. } => {
+                yes.static_range_memo(cache)
+                    .zip(no.static_range_memo(cache))
+                    .map(|(a, b)| (a.0.min(b.0), a.1.max(b.1)))
+            }
+            _ => None,
+        };
+        cache.insert(id, result);
+        result
+    }
+
+    /// Constant-bank bitmask and whether any workgroup/lane builtin appears.
+    pub fn dependency_shape(&self) -> (u32, bool) {
+        fn visit(
+            expr: &ScalarExpr,
+            seen: &mut std::collections::HashSet<usize>,
+            banks: &mut u32,
+            builtin: &mut bool,
+        ) {
+            if !seen.insert(expr.runtime_identity()) {
+                return;
+            }
+            match &*expr.node() {
+                Node::Constant(_) => {}
+                Node::Cbuf { bank, .. } => *banks |= 1u32 << bank,
+                Node::Builtin(_) => *builtin = true,
+                Node::Range(range) => {
+                    if let Some(source) = &range.source {
+                        visit(source, seen, banks, builtin);
+                    }
+                }
+                Node::Float(_, source) | Node::FirstActive { source, .. } => {
+                    visit(source, seen, banks, builtin);
+                }
+                Node::Binary(_, a, b)
+                | Node::Compare { a, b, .. }
+                | Node::Select { yes: a, no: b, .. } => {
+                    visit(a, seen, banks, builtin);
+                    visit(b, seen, banks, builtin);
+                }
+                Node::Conditional { condition, yes, no } => {
+                    visit(condition, seen, banks, builtin);
+                    visit(yes, seen, banks, builtin);
+                    visit(no, seen, banks, builtin);
+                }
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        let (mut banks, mut builtin) = (0, false);
+        visit(self, &mut seen, &mut banks, &mut builtin);
+        (banks, builtin)
     }
 
     /// Allowed unsigned domain on one branch edge. Only a direct current-value

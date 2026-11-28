@@ -17,6 +17,7 @@ pub(super) struct Inputs {
     captured: CapturedBanks,
     words: Option<program::SelectorWords>,
     geometry_banks: Option<Arc<Banks>>,
+    geometry_slot0_epoch: u64,
     geometry: Option<(Launch, Arc<Geometry>)>,
     windows: Option<Arc<[Window]>>,
 }
@@ -132,13 +133,22 @@ impl Inputs {
             }
             self.proof = Some(owners.retain());
         }
+        let slot0_epoch = self.captured.slot0_data_epoch();
+        let slot0_unchanged = !program.geometry_uses_graphics_launch
+            && slot0_epoch != 0
+            && slot0_epoch == self.geometry_slot0_epoch;
         let same_banks = program.geometry_ignores_banks()
             || self.geometry_banks.as_ref().is_some_and(|prior| {
-                Arc::ptr_eq(prior, &banks) || program.same_geometry_banks(prior, &banks)
+                Arc::ptr_eq(prior, &banks)
+                    || program.same_geometry_banks(prior, &banks, slot0_unchanged)
             });
         let prior = self.geometry.as_ref();
-        let geometry_loan =
-            same_bounds && same_banks && prior.is_some_and(|(old, _)| *old == launch);
+        let same_launch = prior.is_some_and(|(old, _)| {
+            *old == launch
+                || (!program.geometry_uses_graphics_launch
+                    && matches!((old, launch), (Launch::Graphics(_), Launch::Graphics(_))))
+        });
+        let geometry_loan = same_bounds && same_banks && same_launch;
         let geometry = if geometry_loan {
             prior.unwrap().1.clone()
         } else {
@@ -167,6 +177,7 @@ impl Inputs {
             })
         };
         self.geometry_banks = Some(banks.clone());
+        self.geometry_slot0_epoch = slot0_epoch;
         self.geometry = Some((launch, geometry.clone()));
         Ok(Capture {
             banks,

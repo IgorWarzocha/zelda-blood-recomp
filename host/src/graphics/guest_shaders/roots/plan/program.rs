@@ -11,6 +11,74 @@ struct Root {
     index: usize,
     permission: u32,
     span: Result<(usize, usize), Failure>,
+    extent: ExtentPlan,
+}
+
+fn compile_extent(
+    root: &n::IndexedGlobalRoot,
+    immutable_banks: u32,
+    compute: bool,
+) -> ExtentPlan {
+    let Some(displacement) = root.extent.displacement.as_ref() else {
+        return ExtentPlan::Fail;
+    };
+    let read_only = root.access & ACCESS == n::ACCESS_READ;
+    let mut plans = Vec::with_capacity(displacement.terms.len());
+    let mut all_static = true;
+    for (term, _) in displacement.terms.scaled() {
+        let (cbuf_mask, has_builtin) = term.dependency_shape();
+        if cbuf_mask & !immutable_banks != 0 {
+            if !read_only {
+                return ExtentPlan::Fail;
+            }
+            plans.push(TermPlan::Static {
+                bounds: term.static_range().unwrap_or((0, u32::MAX)),
+                opaque: true,
+            });
+        } else if cbuf_mask == 0 && (!compute || !has_builtin) {
+            let enclosing =
+                n::ScalarEvaluator::new([0; 3], [0; 3]).enclosing(term, &mut |_, _| None);
+            if let Some(bounds) = enclosing {
+                plans.push(TermPlan::Static {
+                    bounds,
+                    opaque: false,
+                });
+            } else if read_only {
+                plans.push(TermPlan::Static {
+                    bounds: term.static_range().unwrap_or((0, u32::MAX)),
+                    opaque: true,
+                });
+            } else {
+                return ExtentPlan::Fail;
+            }
+        } else {
+            all_static = false;
+            plans.push(TermPlan::Dynamic {
+                fallback: read_only.then(|| term.static_range().unwrap_or((0, u32::MAX))),
+            });
+        }
+    }
+    if all_static {
+        let mut opaque = false;
+        let mut index = 0usize;
+        match displacement.evaluate_with(|_| {
+            let TermPlan::Static {
+                bounds,
+                opaque: term_opaque,
+            } = plans[index]
+            else {
+                unreachable!()
+            };
+            index += 1;
+            opaque |= term_opaque;
+            Some(bounds)
+        }) {
+            Some(extent) => ExtentPlan::Static { extent, opaque },
+            None => ExtentPlan::Fail,
+        }
+    } else {
+        ExtentPlan::Dynamic(plans.into_boxed_slice())
+    }
 }
 
 pub(in crate::graphics::guest_shaders) struct Program {
@@ -74,6 +142,17 @@ impl Program {
                     .map(|i| Bound::Storage(i, access)),
             )
             .collect();
+        let immutable_banks = banks
+            .iter()
+            .enumerate()
+            .fold(0u32, |mask, (slot, shape)| {
+                if matches!(shape, Shape::Immutable(_)) {
+                    mask | (1u32 << slot)
+                } else {
+                    mask
+                }
+            });
+        let compute = analysis.program.stage == n::Stage::Compute;
         let mut represented = analysis.unresolved_global_access & ACCESS;
         let mut roots: Vec<_> = analysis
             .indexed_global_roots
@@ -97,10 +176,16 @@ impl Program {
                 } else {
                     Err(Failure::Authority)
                 };
+                let extent = if span.is_ok() {
+                    compile_extent(root, immutable_banks, compute)
+                } else {
+                    ExtentPlan::Fail
+                };
                 Some(Root {
                     index,
                     permission,
                     span,
+                    extent,
                 })
             })
             .collect();
@@ -141,6 +226,33 @@ impl Program {
         self.mask
     }
 
+    pub fn uses_graphics_launch(&self, analysis: &n::Analysis) -> bool {
+        if analysis.program.stage == n::Stage::Compute || analysis.global_access & ACCESS == 0 {
+            return false;
+        }
+        const LAUNCH: [usize; 6] = [0x644, 0x648, 0x8e0, 0x8e4, 0x8e8, 0x8f0];
+        let hits = |byte: usize, len: usize| {
+            LAUNCH
+                .iter()
+                .any(|&at| byte < at + 4 && at < byte.saturating_add(len))
+        };
+        for root in &self.roots {
+            let indexed = &analysis.indexed_global_roots[root.index];
+            if indexed.bank == 0
+                && let Ok((byte, len)) = root.span
+                && (byte..=len - 8)
+                    .step_by(indexed.stride as usize)
+                    .any(|at| hits(at, 8))
+            {
+                return true;
+            }
+        }
+        analysis
+            .global_roots
+            .iter()
+            .any(|root| root.bank == 0 && hits(root.byte as usize, 8))
+    }
+
     pub fn capture_bounds(&self, input: &dyn BindingRead) -> Result<Bounds, BootFault> {
         let mut bound = Vec::with_capacity(self.bounds.len());
         for read in &self.bounds {
@@ -177,8 +289,8 @@ impl Program {
             _ => ([0; 3], [0; 3]),
         };
         let mut evaluator = None;
-        let mut windows = Vec::new();
-        let mut enclosed = Vec::new();
+        let mut windows = Vec::with_capacity(bound.len());
+        let mut enclosed = Vec::with_capacity(bound.len());
         let mut counts = Counts {
             covered: self.covered,
             ..Default::default()
@@ -194,11 +306,14 @@ impl Program {
                 admit_range(
                     &analysis.indexed_global_roots[root.index],
                     span,
+                    &root.extent,
                     banks,
                     source,
                     launch,
                     bound,
-                    evaluator.get_or_insert_with(|| program.evaluator(groups, local)),
+                    program,
+                    (groups, local),
+                    &mut evaluator,
                     &mut windows,
                     &mut enclosed,
                 )
@@ -251,6 +366,14 @@ impl Program {
         std::mem::size_of_val(self)
             + std::mem::size_of_val(self.bounds.as_ref())
             + std::mem::size_of_val(self.roots.as_ref())
+            + self
+                .roots
+                .iter()
+                .map(|root| match &root.extent {
+                    ExtentPlan::Dynamic(terms) => std::mem::size_of_val(terms.as_ref()),
+                    _ => 0,
+                })
+                .sum::<usize>()
             + self.candidates.retained_bytes()
     }
 }

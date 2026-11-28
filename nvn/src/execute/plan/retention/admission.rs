@@ -220,9 +220,16 @@ impl Cache {
             HEAP.fetch_add(heap, Relaxed);
             ENTRIES.fetch_add(1, Relaxed);
         }
+        let has_shared_products = matches!(
+            result.product.bound.as_deref(),
+            Some(Bound::Heap(heap)) if heap.snapshot.has_shared_products()
+        );
         state.order.insert((use_clock, key));
         if backing.is_some() {
             state.backing_order.insert((use_clock, key));
+        }
+        if has_shared_products {
+            state.tables_order.insert((use_clock, key));
         }
         state.rows.insert(
             key,
@@ -232,6 +239,7 @@ impl Cache {
                 use_clock,
                 host,
                 heap,
+                has_shared_products,
                 _links: links,
                 _backing: backing,
                 _revoke: revoke,
