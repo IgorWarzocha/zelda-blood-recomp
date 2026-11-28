@@ -36,10 +36,6 @@ pub(in crate::graphics::guest_memory::residency) struct MaterialPlans {
     entries: platform::fast_hash::FastHashMap<usize, MaterialLoan>,
     effects: Effects,
     installed: u64,
-    lent: u64,
-    mapping_lends: u64,
-    requests: u64,
-    composed_rows: u64,
 }
 
 struct Resolved {
@@ -55,13 +51,7 @@ struct Resolved {
 struct Effects {
     entries: platform::fast_hash::FastHashMap<(usize, bool), Resolved>,
     bytes: usize,
-    requests: u64,
-    lends: u64,
-    mapping_lends: u64,
     builds: u64,
-    built_rows: u64,
-    lent_rows: u64,
-    unretained: u64,
 }
 
 impl Effects {
@@ -75,34 +65,6 @@ impl Effects {
             live
         });
         self.bytes -= reclaimed;
-    }
-}
-
-impl MaterialPlans {
-    fn report(&self) {
-        if self.requests % 256 != 0 {
-            return;
-        }
-        let e = &self.effects;
-        platform::frame_trace::event(
-            "nvn_alias_geometry",
-            format_args!(
-                "material_requests={} material_builds={} material_lends={} material_rows_composed={} effect_requests={} effect_builds={} effect_lends={} effect_rows_built={} effect_rows_lent={} effect_live_bytes={} effect_unretained={} material_storage_lends={} effect_storage_lends={}",
-                self.requests,
-                self.installed,
-                self.lent,
-                self.composed_rows,
-                e.requests,
-                e.builds,
-                e.lends,
-                e.built_rows,
-                e.lent_rows,
-                e.bytes,
-                e.unretained,
-                self.mapping_lends,
-                e.mapping_lends,
-            ),
-        );
     }
 }
 
@@ -147,8 +109,6 @@ impl Entries {
         pools: GeometryPools<'_>,
         source: &nvn::DescriptorMaterial,
     ) -> Result<MaterialRows, BootFault> {
-        self.materials.report();
-        self.materials.requests += 1;
         let id = source.identity();
         if let Some(known) = self.materials.entries.get_mut(&id)
             && known
@@ -157,13 +117,8 @@ impl Entries {
             && known.missing_at.is_none_or(|n| n == self.installs)
             && (known.checked_owner == self.installs || known.product.mapping.current())
         {
-            self.materials.mapping_lends += u64::from(
-                known.checked_owner != self.installs
-                    || known.map.is_some_and(|r| r != pools.revision),
-            );
             known.checked_owner = self.installs;
             known.map = known.map.map(|_| pools.revision);
-            self.materials.lent += 1;
             return Ok(known.product.clone());
         }
         if self.materials.installed.is_multiple_of(2048) {
@@ -175,7 +130,6 @@ impl Entries {
         // immutable. Lend its original effect array across those boundaries.
         let mut effects = Vec::new();
         let mut mappings = Vec::new();
-        let mut composed_rows = 0;
         let mut mapped = false;
         let mut missing = false;
         let mut missing_writer = false;
@@ -186,7 +140,6 @@ impl Entries {
             mapped |= product.mapped;
             missing |= product.missing;
             missing_writer |= product.missing_writer;
-            composed_rows += product.effect.len() as u64;
             if product.effect.len() != 0 {
                 effects.push(product.effect);
             }
@@ -198,7 +151,6 @@ impl Entries {
             missing_writer,
         };
         self.materials.installed += 1;
-        self.materials.composed_rows += composed_rows;
         self.materials.entries.insert(
             id,
             MaterialLoan {
@@ -221,7 +173,6 @@ impl Entries {
         // The Weak keeps the original allocation identity unrecyclable without
         // keeping the view or its descriptor eligibility alive.
         let key = (source.identity(), writers_only);
-        self.materials.effects.requests += 1;
         if let Some(known) = self.materials.effects.entries.get_mut(&key)
             && known
                 .map
@@ -229,16 +180,9 @@ impl Entries {
             && known.missing_at.is_none_or(|n| n == self.installs)
             && (known.checked_owner == self.installs || known.product.mapping.current())
         {
-            self.materials.effects.mapping_lends += u64::from(
-                known.checked_owner != self.installs
-                    || known.map.is_some_and(|r| r != pools.revision),
-            );
             known.checked_owner = self.installs;
             known.map = known.map.map(|_| pools.revision);
-            let product = known.product.clone();
-            self.materials.effects.lends += 1;
-            self.materials.effects.lent_rows += product.effect.len() as u64;
-            return Ok(product);
+            return Ok(known.product.clone());
         }
         if let Some(old) = self.materials.effects.entries.remove(&key) {
             self.materials.effects.bytes -= old.charge;
@@ -278,7 +222,6 @@ impl Entries {
         };
         let effects = &mut self.materials.effects;
         effects.builds += 1;
-        effects.built_rows += product.effect.len() as u64;
         if charge <= EFFECT_METADATA_LIMIT.saturating_sub(effects.bytes) {
             effects.bytes += charge;
             effects.entries.insert(
@@ -292,9 +235,6 @@ impl Entries {
                     charge,
                 },
             );
-        } else {
-            // Metadata pressure cannot refuse a current admitted operation.
-            effects.unretained += 1;
         }
         Ok(product)
     }

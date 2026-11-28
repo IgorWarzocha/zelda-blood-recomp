@@ -6,7 +6,6 @@ pub(crate) use stores::{AttachmentSlot, AttachmentStores};
 pub(crate) struct Output {
     roles: Arc<Roles>,
     pub(crate) primitive_restart: bool,
-    pub(crate) trace: Option<Box<Trace>>,
 }
 
 /// Immutable attachment writers, independent of shader and raster executable identity.
@@ -21,17 +20,6 @@ impl Roles {
     pub(crate) fn bytes(&self) -> usize {
         std::mem::size_of::<Self>() + std::mem::size_of_val(self.colors.as_ref())
     }
-}
-
-pub(crate) struct Trace {
-    pub colors: Box<[crate::graphics::ColorState]>,
-    pub topology: vk::PrimitiveTopology,
-    pub discard: bool,
-    pub cull: vk::CullModeFlags,
-    pub depth_test: bool,
-    pub sample_mask: u32,
-    pub logic_op: Option<vk::LogicOp>,
-    pub blend_constants: [f32; 4],
 }
 
 impl Output {
@@ -59,18 +47,6 @@ impl Output {
                 stencil: active
                     && r.depth.stencil
                     && (stencil(r.depth.front) || stencil(r.depth.back)),
-            }),
-            trace: crate::program::window_trace::enabled().then(|| {
-                Box::new(Trace {
-                    colors: r.colors.into(),
-                    topology: r.topology,
-                    discard: r.raster.discard,
-                    cull: r.raster.cull,
-                    depth_test: r.depth.test,
-                    sample_mask: r.sample_mask,
-                    logic_op: r.logic_op,
-                    blend_constants: r.blend_constants,
-                })
             }),
         }
     }

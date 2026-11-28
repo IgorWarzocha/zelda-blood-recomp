@@ -12,46 +12,11 @@ pub(crate) struct BufferAccess {
     pub write: bool,
 }
 
-/// Origin of a read, before the canonical byte union erases operand roles.
-#[derive(Clone, Copy, Debug, Ord, PartialOrd, PartialEq, Eq)]
-pub enum InputRole {
-    Other,
-    Vertex,
-    Index,
-    Indirect,
-    Uniform,
-    GraphicsStorage,
-    GraphicsStorageWrite,
-    ComputeStorage,
-    ComputeStorageWrite,
-    DescriptorBuffer,
-}
-
-pub fn input_authority_diagnostics() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("ZELDA_NVN_INPUT_AUTHORITY").as_deref() == Ok("1"))
-}
-
-#[derive(Clone, Copy)]
-pub struct InputRead {
-    pub start: u64,
-    pub end: u64,
-    pub operation: usize,
-    pub role: InputRole,
-}
-
-#[derive(Default)]
-pub(crate) struct InputReads {
-    pub(crate) rows: Vec<InputRead>,
-    pub(crate) truncated: bool,
-}
-
 #[derive(Default)]
 pub(crate) struct Footprint {
     input: Ranges,
     writes: Ranges,
     overwritten: Ranges,
-    trace: InputReads,
     groups: FastHashMap<usize, Weak<InputGroup>>,
 }
 impl Footprint {
@@ -63,27 +28,12 @@ impl Footprint {
 
     /// A piece describes reads before its own complete overwrites. Apply the
     /// surviving predecessor's overwrites before adding its exact inputs.
-    pub(crate) fn append_piece(&mut self, piece: &Self, removed: usize) {
+    pub(crate) fn append_piece(&mut self, piece: &Self) {
         for range in piece.input.ranges() {
             self.overwritten.gaps(range.start, range.end, |a, b| {
                 self.input.insert(a, b);
             });
         }
-        for row in &piece.trace.rows {
-            self.overwritten.gaps(row.start, row.end, |start, end| {
-                if self.trace.rows.len() == 4096 {
-                    self.trace.truncated = true;
-                } else {
-                    self.trace.rows.push(InputRead {
-                        start,
-                        end,
-                        operation: row.operation - removed,
-                        role: row.role,
-                    });
-                }
-            });
-        }
-        self.trace.truncated |= piece.trace.truncated;
         for range in piece.writes.ranges() {
             self.writes.insert(range.start, range.end);
         }
@@ -114,7 +64,6 @@ impl Footprint {
                 access.read,
                 access.write,
                 false,
-                None,
             );
         }
     }
@@ -126,7 +75,6 @@ impl Footprint {
         read: bool,
         write: bool,
         full_overwrite: bool,
-        operand: Option<(usize, InputRole)>,
     ) {
         if start == end {
             return;
@@ -134,18 +82,6 @@ impl Footprint {
         if read {
             self.overwritten.gaps(start, end, |l, r| {
                 self.input.insert(l, r);
-                if let Some((operation, role)) = operand {
-                    if self.trace.rows.len() < 4096 {
-                        self.trace.rows.push(InputRead {
-                            start: l,
-                            end: r,
-                            operation,
-                            role,
-                        });
-                    } else {
-                        self.trace.truncated = true;
-                    }
-                }
             });
         }
         if write {
@@ -159,10 +95,7 @@ impl Footprint {
         Self::accesses(self.input, self.writes).collect()
     }
 
-    pub(crate) fn seal(
-        self,
-        mappings: &[Arc<crate::map::Mapping>],
-    ) -> (crate::CpuInputs, InputReads, usize) {
+    pub(crate) fn seal(self, mappings: &[Arc<crate::map::Mapping>]) -> (crate::CpuInputs, usize) {
         let mut writers = 0;
         let cpu = crate::CpuInputs::project(
             Self::accesses(self.input, self.writes).inspect(|range| {
@@ -170,7 +103,7 @@ impl Footprint {
             }),
             mappings,
         );
-        (cpu, self.trace, writers)
+        (cpu, writers)
     }
 
     fn accesses(input: Ranges, writes: Ranges) -> impl Iterator<Item = BufferAccess> {

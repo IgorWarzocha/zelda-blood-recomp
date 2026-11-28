@@ -41,23 +41,19 @@ impl StageInvocation {
     pub(in crate::graphics) async fn admit_ordered_images(
         &mut self,
         device: &Preparation,
-        queue: u32,
-        reservation: usize,
+        _queue: u32,
+        _reservation: usize,
     ) {
-        if self.0.pointer_witness.is_ok() {
-            let mut timing =
-                CaptureTiming::at(queue, reservation, self.0.template.source.identity());
-            if let Err(error) = self
+        if self.0.pointer_witness.is_ok()
+            && let Err(error) = self
                 .0
                 .material
                 .selected
                 .material
                 .admit_inputs_ordered(device)
                 .await
-            {
-                self.0.pointer_witness = Err(error);
-            }
-            timing.mark("image-inputs");
+        {
+            self.0.pointer_witness = Err(error);
         }
     }
 

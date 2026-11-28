@@ -5,7 +5,6 @@ use super::preservation::Protection;
 use super::*;
 use residency::{AliasPrefix, Choices, LinkImages};
 
-mod authority_trace;
 mod resident;
 pub(in crate::graphics) use resident::ResidentCompare;
 
@@ -263,12 +262,7 @@ impl Resources {
             Ok((input, loan, Some(preserved))) => (input, loan, preserved),
             Ok(_) => unreachable!("gated input carries its preservation decision"),
             Err(InputFailure::Capture(_)) => return Err("cpu-input-capture"),
-            Err(InputFailure::Preservation(reason)) => {
-                if let Some(attempt) = authority_trace::begin() {
-                    authority_trace::rejected(self, space, preparation, &plan, program, attempt);
-                }
-                return Err(reason);
-            }
+            Err(InputFailure::Preservation(reason)) => return Err(reason),
         };
         // Current CPU holes are independently valid byte uploads. Their copies
         // precede this exact selection and can survive a cold-body fallback.
@@ -443,7 +437,7 @@ impl Resources {
         for range in program.predicate_read_ranges() {
             preparation.chunk_touched.insert(range);
         }
-        let (points, report_demands, image_trace) = input.alias_input();
+        let (points, report_demands) = input.alias_input();
         aliases.append(
             &mut self.aliases,
             device,
@@ -453,11 +447,8 @@ impl Resources {
             &mut loan,
             chosen,
             report_demands,
-            image_trace,
         )?;
-        preparation
-            .inputs
-            .admit_body(input, program.predicates_image_writes());
+        preparation.inputs.admit_body(input);
         Ok(())
     }
 }

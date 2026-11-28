@@ -16,7 +16,6 @@ mod native_draw;
 pub(crate) use native_draw::NativeDrawIdentity;
 pub(crate) mod plan;
 pub use plan::LaunchPlan;
-mod window_trace;
 pub(crate) use images::{ImageRole, ImageUse};
 #[derive(Clone)]
 enum Action {
@@ -109,10 +108,10 @@ impl Launch {
         }
         packet.qualifiers.clear();
         let plan = self.plan.as_ref().and_then(plan::WeakPlan::upgrade);
-        let (resources, sampled) =
-            self.resources
-                .rebind(plan.as_ref(), &self.pipeline, &packet, &self.action)?;
-        let launch = Arc::new(Self {
+        let resources = self
+            .resources
+            .rebind(plan.as_ref(), &self.pipeline, &packet, &self.action)?;
+        Ok(Arc::new(Self {
             resources,
             plan: self.plan.clone(),
             generated: Default::default(),
@@ -125,11 +124,7 @@ impl Launch {
             buffer_writes: self.buffer_writes,
             buffer_scope: self.buffer_scope,
             buffer_operands: self.buffer_operands.clone(),
-        });
-        if let Some(sample) = sampled {
-            plan::provenance::mark_launch(&launch, sample);
-        }
-        Ok(launch)
+        }))
     }
     pub(crate) fn local_accesses(&self) -> Option<crate::TextureEffectRows<'_>> {
         self.resources.accesses(self.draw())
@@ -279,7 +274,7 @@ impl Recorder<'_> {
             }
             _ => {}
         }
-        let (resources, sampled) = LaunchPlan::prepare(plan, p, &packet, &action)?;
+        let resources = LaunchPlan::prepare(plan, p, &packet, &action)?;
         let launch = Arc::new(Launch {
             resources,
             plan: plan.map(LaunchPlan::downgrade),
@@ -294,9 +289,6 @@ impl Recorder<'_> {
             buffer_scope,
             buffer_operands: (!operands.is_empty()).then(|| operands.into()),
         });
-        if let Some(sample) = sampled {
-            plan::provenance::mark_launch(&launch, sample);
-        }
         self.ops.push(Op::Launch(launch));
         if !p.installed()
             && !self

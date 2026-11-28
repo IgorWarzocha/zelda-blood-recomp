@@ -1,6 +1,6 @@
 use crate::{
     Error, Pool, Preparation, Program, Recorder, Recording, Submission, context::Context,
-    fault::Faults, map::Maps, program::window_trace, retirement::Debt, timeline::Timeline,
+    fault::Faults, map::Maps, retirement::Debt, timeline::Timeline,
 };
 use ash::vk;
 use std::{
@@ -15,7 +15,6 @@ mod host_timestamps;
 mod mapped_uploads;
 mod raw_host_release;
 pub(crate) use raw_host_release::trace as trace_raw_host_release;
-mod raw_observer_probe;
 mod submit;
 mod texture_lane;
 pub(crate) mod texture_producer;
@@ -36,14 +35,9 @@ pub struct Device {
     host_points: crate::host_observation::Points,
     pub(crate) predicates: crate::predicate::Admission,
     pub(crate) events: Option<Arc<crate::event::Engine>>,
-    probe: crate::program::probe::Probe,
-    raw_observer_probe: raw_observer_probe::Probe,
     host_timestamps: host_timestamps::Demand,
     host_raw_program: Option<Program>,
     host_raw_cut: Option<Submission>,
-    pub(crate) window_trace: window_trace::Trace,
-    pub(crate) world_trace: Option<Box<crate::program::world_trace::Trace>>,
-    pub(crate) postprocess_lineage: Option<crate::scene::PostprocessLineage>,
     submitted: u64,
     deferred_graphics_wait: Option<u64>,
     mapped_uploads: mapped_uploads::MappedUploads,
@@ -58,6 +52,9 @@ impl Device {
     }
     pub fn caps(&self) -> &crate::GpuCaps {
         self.preparation.caps()
+    }
+    pub fn local_memory_budget(&self) -> Option<[u64; 2]> {
+        self.context().renderer.device_memory_budget()
     }
     pub(crate) fn observed_completion(&self) -> u64 {
         self.timeline.observed()
@@ -98,14 +95,9 @@ impl Device {
             host_points: crate::host_observation::Points::new(&ctx),
             predicates: Default::default(),
             events: None,
-            probe: Default::default(),
-            raw_observer_probe: Default::default(),
             host_timestamps: Default::default(),
             host_raw_program: None,
             host_raw_cut: None,
-            window_trace: Default::default(),
-            world_trace: None,
-            postprocess_lineage: None,
             readbacks: Default::default(),
             ctx,
             timeline,
@@ -113,19 +105,10 @@ impl Device {
             submitted: 0,
             deferred_graphics_wait: None,
             mapped_uploads: Default::default(),
-            pending: Default::default(),
+            pending: VecDeque::new(),
             texture_consumers: Default::default(),
             new_images: Vec::new(),
         })
-    }
-    /// Capture GPU program endpoints only during the host's diagnostic window.
-    pub fn profile_programs(&mut self, generation: fn() -> u64) {
-        self.probe.arm(generation);
-    }
-    /// Capture original writers to this observed release's storage in the
-    /// selected causal trace. Returns its allocation identity for trace joins.
-    pub fn watch_raw_host_observer(&mut self, slice: &crate::PhysicalSlice) -> usize {
-        self.raw_observer_probe.watch(slice)
     }
 
     /// An actual SDK timestamp read selected this original mapped storage.
@@ -344,7 +327,6 @@ impl Device {
                 .release("image-initial", count, value, Debt::new(count, 0), initials);
         }
         self.timeline.track(self.preparation.0.seeds.retire())?;
-        self.probe.retire(value);
         if let Some(clock) = &mut self.timestamps {
             clock.retire(value);
         }

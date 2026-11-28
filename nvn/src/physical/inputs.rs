@@ -105,13 +105,7 @@ impl Group {
         if let [row] = self.rows.as_ref() {
             let mapped = row.range.guest_mapped();
             if !mapped || !recorder.footprint.has_group(self) {
-                recorder.admit_physical(
-                    &row.range,
-                    true,
-                    row.write,
-                    false,
-                    crate::InputRole::Other,
-                )?;
+                recorder.admit_physical(&row.range, true, row.write, false)?;
                 if mapped {
                     self.remember(recorder);
                 }

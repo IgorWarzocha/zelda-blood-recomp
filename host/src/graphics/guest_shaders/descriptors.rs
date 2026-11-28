@@ -13,7 +13,6 @@ pub(super) use directory_map::Directories;
 use directory_map::DirectoryMap;
 use rows::Rows;
 pub(super) use rows::{CatalogueRows, PackedRows, RowPage, SamplerRows};
-pub(super) use sampler_uses::stats::totals as sampler_use_totals;
 
 const TIC_MASK: u32 = (1 << 20) - 1;
 

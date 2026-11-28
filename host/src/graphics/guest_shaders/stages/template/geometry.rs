@@ -4,7 +4,7 @@ use super::*;
 use crate::graphics::guest_shaders::{
     banks::{
         BufferOwners, BufferProof,
-        program::{CaptureTrace, CapturedBanks, SparseWrites},
+        program::{CapturedBanks, SparseWrites},
     },
     roots::AccessBounds,
 };
@@ -74,12 +74,8 @@ impl Inputs {
                 ..Default::default()
             };
         }
-        let (banks, changed, sparse) = self.captured.capture(
-            &program.banks,
-            input,
-            launch,
-            CaptureTrace::sample(source, origin),
-        )?;
+        let _ = origin;
+        let (banks, changed, sparse) = self.captured.capture(&program.banks, input, launch)?;
         let words = match &mut self.words {
             Some(previous)
                 if program.same_handle_inputs(source, changed, previous, &banks, launch) =>

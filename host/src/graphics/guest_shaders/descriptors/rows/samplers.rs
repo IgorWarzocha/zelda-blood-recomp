@@ -1,6 +1,5 @@
 //! Original captured sampler rows retain their decoded numeric variants.
 //! Capability obligations do not replace raw state or current slot admission.
-use super::super::sampler_uses::stats::{self, Count};
 use super::*;
 use nvn::abi as vk;
 use std::sync::OnceLock;
@@ -32,16 +31,11 @@ impl SamplerEntry {
             let views = nvn::SamplerViewRequirements::new(options, info.border_color);
             // Only success is retained. A failed selected row keeps its original
             // validation position and cannot qualify another captured sampler.
-            if cell
-                .set(Decoded {
-                    info,
-                    options,
-                    views,
-                })
-                .is_ok()
-            {
-                stats::add(Count::DecodedVariants, 1);
-            }
+            let _ = cell.set(Decoded {
+                info,
+                options,
+                views,
+            });
         }
         Ok(cell.get().unwrap())
     }
@@ -118,9 +112,7 @@ impl SamplerRows {
         for entry in self.entries.values() {
             uses = uses.union(entry.native(integer)?.views);
         }
-        if cell.set(uses).is_ok() {
-            stats::add(Count::Unions, 1);
-        }
+        let _ = cell.set(uses);
         Ok(*cell.get().unwrap())
     }
 

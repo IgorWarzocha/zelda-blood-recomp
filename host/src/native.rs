@@ -11,13 +11,11 @@ use compiled_guest::{CallbackError, Event, Host, RunError};
 use crate::{active, fault::BootFault};
 mod lease;
 mod recorder;
-pub(crate) mod statistics;
 
 /// `compiled-guest` rejects a larger checkpoint grant than this.
 pub(crate) const GRANT_NS: u64 = 250_000;
 
 pub(crate) fn call(cpu: &mut cpu::Cpu, entry: u64, args: &[u64]) -> Result<u64, BootFault> {
-    statistics::guest_entry();
     if args.len() > 8 {
         return Err(BootFault::Arguments);
     }
@@ -64,9 +62,7 @@ struct Callbacks {
     workers: std::sync::Arc<crate::native_threads::Workers>,
     registry: std::sync::Arc<host_cb::HostRegistry>,
     covered_until: Instant,
-    lease_services: lease::Pending,
     recorder: crate::graphics::native_backend::recorder_service::Service,
-    recorder_services: Option<recorder::Pending>,
 }
 
 impl Callbacks {
@@ -84,9 +80,7 @@ impl Callbacks {
             workers,
             registry,
             covered_until: Instant::now(),
-            lease_services: lease::Pending::default(),
             recorder,
-            recorder_services: platform::frame_trace::configured().then(recorder::Pending::default),
         }
     }
 
@@ -148,9 +142,7 @@ impl Host for Callbacks {
             .map_err(|error| CallbackError::Fault(error.to_string()))
     }
 
-    fn cpu_statistics(&mut self, counters: compiled_guest::CpuCounters) {
-        statistics::record(counters);
-    }
+    fn cpu_statistics(&mut self, _counters: compiled_guest::CpuCounters) {}
 
     fn lease_service(&self) -> Option<compiled_guest::LeaseService> {
         Some(lease::service())
@@ -202,12 +194,6 @@ impl Callbacks {
         cpu: &mut cpu::Cpu,
         slot: Option<&host_cb::RegisteredCall>,
     ) -> Result<u64, CallbackError> {
-        self.lease_services.report();
-        let owner = std::ptr::from_ref(self) as usize;
-        if let Some(stats) = &mut self.recorder_services {
-            stats.report(owner);
-        }
-        let _cost = statistics::callback(event, std::ptr::from_ref(cpu) as usize);
         let result = (|| {
             if input::GameWindow::attached().close_requested() {
                 return Err(BootFault::Stopped {

@@ -175,7 +175,6 @@ impl State {
         for patch in patches {
             visible.ranges.remove(patch.range());
         }
-        let lineage = visible.lineage.clone();
         drop(visible);
         if !guard
             .release(address, PAGE_SIZE, generation)
@@ -184,10 +183,7 @@ impl State {
             return Err(fault(("NVN CPU guard changed before publication", address)));
         }
         let page = address..address + PAGE_SIZE;
-        self.forget_published(page.clone());
-        if let Some(trace) = lineage {
-            trace.cpu_publish(&page);
-        }
+        self.forget_published(page);
         Ok(true)
     }
 }

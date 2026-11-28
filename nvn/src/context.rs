@@ -1,11 +1,9 @@
 use crate::GpuCaps;
 use ash::vk;
 use std::sync::Arc;
-mod preflight;
 mod tape_reclaim;
 pub(crate) mod work;
 pub(crate) struct Context {
-    headroom: Option<preflight::Guard>,
     pub work: Arc<work::WorkProgress>,
     // Drop idle native recording pages before the retained Vulkan device.
     pub programs: crate::program::storage::Storage,
@@ -38,7 +36,6 @@ impl Context {
         let instance = lease.instance().clone();
         let vk = lease.device().clone();
         Arc::new(Self {
-            headroom: preflight::Guard::enabled(),
             work: Default::default(),
             programs: Default::default(),
             color_pipelines: Default::default(),

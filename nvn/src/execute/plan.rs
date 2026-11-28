@@ -11,10 +11,8 @@ pub(super) use binding::Binding;
 use binding::{Interface, Ready};
 pub(crate) mod lifetime;
 mod local;
-pub(crate) mod provenance;
 mod retention;
 pub(crate) use retention::Cache;
-mod stats;
 pub(crate) use local::Local;
 
 #[derive(Clone, Default)]
@@ -55,7 +53,7 @@ impl Admission<'_> {
             .unwrap_or_else(|| self.site.local(self.pipeline, self.action))
     }
 
-    fn matches(&self, binding: &Binding) -> Result<(), stats::BindingMiss> {
+    fn matches(&self, binding: &Binding) -> bool {
         binding.matches(
             self.pipeline,
             &self.packet.materials,
@@ -64,8 +62,6 @@ impl Admission<'_> {
         )
     }
 }
-
-type BindingLoan = (Arc<Ready>, Option<provenance::Sample>);
 
 pub(super) struct Invocation {
     local: Arc<Local>,
@@ -113,23 +109,21 @@ impl LaunchPlan {
         p: &Pipeline,
         packet: &ShaderPacket,
         action: &Action,
-    ) -> Result<(Invocation, Option<provenance::Sample>), Error> {
-        stats::request(plan.is_some(), p);
-        let (local, binding, sample) = if packet
+    ) -> Result<Invocation, Error> {
+        let (local, binding) = if packet
             .materials
             .iter()
             .flatten()
             .any(|m| m.ordered_count() != 0)
         {
-            stats::deferred();
             let local =
                 plan.map_or_else(|| Local::capture(p, action), |site| site.local(p, action));
-            (local, None, None)
+            (local, None)
         } else {
-            let (binding, sample) = Self::bind(plan, p, packet, action, None)?;
-            (binding.product.local.clone(), Some(binding), sample)
+            let binding = Self::bind(plan, p, packet, action, None)?;
+            (binding.product.local.clone(), Some(binding))
         };
-        Ok((Invocation { local, binding }, sample))
+        Ok(Invocation { local, binding })
     }
 
     fn local(&self, p: &Pipeline, action: &Action) -> Arc<Local> {
@@ -138,12 +132,10 @@ impl LaunchPlan {
         }
         let prior = self.0.lock().unwrap().local.upgrade();
         if let Some(prior) = prior.filter(|prior| prior.matches(p, action)) {
-            stats::local_effect(true);
             return prior;
         }
         let recipe = Local::capture(p, action);
         self.0.lock().unwrap().local = Arc::downgrade(&recipe);
-        stats::local_effect(false);
         recipe
     }
 
@@ -153,14 +145,13 @@ impl LaunchPlan {
         packet: &ShaderPacket,
         action: &Action,
         local: Option<&Arc<Local>>,
-    ) -> Result<BindingLoan, Error> {
+    ) -> Result<Arc<Ready>, Error> {
         let Some((plan, cache)) = plan.and_then(|site| Some((site, device_cache(p)?))) else {
             return Binding::build(p, packet, action, || {
                 local.cloned().unwrap_or_else(|| {
                     plan.map_or_else(|| Local::capture(p, action), |site| site.local(p, action))
                 })
-            })
-            .map(|binding| (binding, None));
+            });
         };
         let admission = Admission {
             site: plan,
@@ -169,27 +160,10 @@ impl LaunchPlan {
             action,
             local,
         };
-        if provenance::enabled() {
-            return plan.bind_traced(&cache, admission);
-        }
-        plan.bind_cached(&cache, admission, None)
-            .map(|binding| (binding, None))
+        plan.bind_cached(&cache, admission)
     }
 
-    #[cold]
-    fn bind_traced(&self, cache: &Cache, admission: Admission<'_>) -> Result<BindingLoan, Error> {
-        let mut visit = provenance::Visit::begin(self, admission.local.is_some());
-        let result = self.bind_cached(cache, admission, visit.as_mut());
-        let sample = visit.and_then(|visit| visit.finish(&result));
-        result.map(|binding| (binding, sample))
-    }
-
-    fn bind_cached(
-        &self,
-        cache: &Cache,
-        admission: Admission<'_>,
-        mut visit: Option<&mut provenance::Visit<'_>>,
-    ) -> Result<Arc<Ready>, Error> {
+    fn bind_cached(&self, cache: &Cache, admission: Admission<'_>) -> Result<Arc<Ready>, Error> {
         let Admission {
             pipeline: p,
             packet,
@@ -203,7 +177,6 @@ impl LaunchPlan {
             let mut site = self.0.lock().unwrap();
             let mut out: [Option<Arc<Ready>>; 4] = Default::default();
             let mut count = 0;
-            let mut had_expired = false;
             site.bindings.retain(|weak| {
                 if let Some(binding) = weak.upgrade() {
                     if count < out.len() {
@@ -212,31 +185,13 @@ impl LaunchPlan {
                     }
                     true
                 } else {
-                    had_expired = true;
                     false
                 }
             });
-            if count == 0
-                && let Some(visit) = visit.as_deref_mut()
-            {
-                visit.fast = if had_expired {
-                    provenance::Check::ExpiredWrapper
-                } else {
-                    provenance::Check::Absent
-                };
-            }
             out
         };
         for binding in candidates.into_iter().flatten() {
-            let outcome = admission.matches(&binding.product);
-            if let Some(visit) = visit.as_deref_mut() {
-                visit.fast.observed(&binding.product, 0, outcome);
-            }
-            if outcome.is_ok() {
-                if let Some(visit) = visit {
-                    visit.loan = "live_wrapper";
-                }
-                stats::binding_hit(&binding.product.interface, p);
+            if admission.matches(&binding.product) {
                 return Ok(binding);
             }
         }
@@ -273,7 +228,7 @@ impl LaunchPlan {
         for material in packet.materials.iter().flatten() {
             material.launch_key().hash(&mut key);
         }
-        let binding = cache.binding(key.finish(), admission, visit)?;
+        let binding = cache.binding(key.finish(), admission)?;
         let mut site = self.0.lock().unwrap();
         let weak = Arc::downgrade(&binding);
         site.bindings
@@ -298,17 +253,14 @@ impl Invocation {
         p: &Pipeline,
         packet: &ShaderPacket,
         action: &Action,
-    ) -> Result<(Self, Option<provenance::Sample>), Error> {
+    ) -> Result<Self, Error> {
         // Ordered resolution changes only read-only sampled rows. Attachment
         // effects remain with their original binding owner.
-        let (binding, sample) = LaunchPlan::bind(plan, p, packet, action, Some(&self.local))?;
-        Ok((
-            Self {
-                local: self.local.clone(),
-                binding: Some(binding),
-            },
-            sample,
-        ))
+        let binding = LaunchPlan::bind(plan, p, packet, action, Some(&self.local))?;
+        Ok(Self {
+            local: self.local.clone(),
+            binding: Some(binding),
+        })
     }
     pub(super) fn accesses<'a>(&'a self, draw: Option<&'a Draw>) -> Option<TextureEffectRows<'a>> {
         let draw = draw?;

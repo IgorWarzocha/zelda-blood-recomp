@@ -1,8 +1,5 @@
 //! Original queue positions and their externally observable logical ends.
-use super::super::{
-    prefix_trace,
-    queue::{Published, ReadyRun, Reservation},
-};
+use super::super::queue::{Published, ReadyRun, Reservation};
 use super::*;
 use crate::graphics::{guest_memory::PoolUse, native_window::PresentJob};
 
@@ -51,16 +48,7 @@ impl ReservedWork {
         loop {
             if self.run.is_empty() {
                 match self.reservation.take_ready(&mut self.run)? {
-                    Published::Ready => {
-                        if prefix_trace::issue(queue.identity) {
-                            prefix_trace::event(format_args!(
-                                "edge=ready-run queue_identity={} reservation={} spans={}",
-                                queue.identity,
-                                self.reservation.end.trace_key(),
-                                self.run.span_count(),
-                            ));
-                        }
-                    }
+                    Published::Ready => {}
                     Published::Closed => {
                         ready.reservation_end(&self.reservation.end, queue, gpu)?;
                         return Ok(Advance::Complete);
@@ -74,7 +62,6 @@ impl ReservedWork {
                     }
                     Published::Failed(error) => {
                         flush(queue, gpu, ready, "realization-failure")?;
-                        gpu.resources.report_live_images();
                         return Err(error);
                     }
                     Published::Waiting => {
@@ -88,17 +75,9 @@ impl ReservedWork {
             }
             let span = self.run.front();
             let reservation = self.reservation.end.trace_key();
-            let active = self.active.get_or_insert_with(|| {
-                if prefix_trace::issue(queue.identity) {
-                    prefix_trace::event(format_args!(
-                        "edge=fifo queue_identity={} reservation={} fragment={}",
-                        queue.identity, reservation, span.ordinal,
-                    ));
-                }
-                Cursor {
-                    remaining_syncs: span.sync_count,
-                    ..Cursor::default()
-                }
+            let active = self.active.get_or_insert_with(|| Cursor {
+                remaining_syncs: span.sync_count,
+                ..Cursor::default()
             });
             let advance = active.drive(span, reservation, queue, gpu, ready)?;
             if !matches!(advance, Advance::Complete) {

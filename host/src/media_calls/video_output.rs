@@ -1,11 +1,8 @@
 //! A retained decoded picture, independent of decoder registry ownership.
 
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use super::video::{fault, store};
-use super::video_audit::{self, Phase};
-use super::video_progress::{Pictures, Region};
 use crate::fault::BootFault;
 
 mod receipt;
@@ -14,10 +11,8 @@ use receipt::Receipt;
 pub(super) struct Output {
     pub decoder: u64,
     pub movie_source: u64,
-    pub index: usize,
     pub slot: audio::codec::Slot,
-    pub pictures: Arc<Mutex<Pictures>>,
-    pub audit: Option<video_audit::Shared>,
+    pub delivery: Arc<Mutex<()>>,
 }
 
 impl Output {
@@ -25,10 +20,8 @@ impl Output {
         let Self {
             decoder,
             movie_source,
-            index,
             slot,
-            pictures,
-            audit,
+            delivery,
         } = self;
         let decoder = *decoder;
         let width = slot.width as usize;
@@ -69,11 +62,9 @@ impl Output {
         }
         // Serialise deliveries only after physical visibility waits. The
         // original stores still check guards and never replay a partial copy.
-        let mut pictures = pictures
+        let _delivery = delivery
             .lock()
-            .map_err(|_| fault("video picture progress lock poisoned"))?;
-        let sample = video_audit::begin(audit, Phase::CopyNv12, decoder)?;
-        let timing = sample.map(|_| Instant::now());
+            .map_err(|_| fault("video picture delivery lock poisoned"))?;
         let mut luma = (0usize, 0usize);
         let mut chroma = (0usize, 0usize);
         let copied = (|| {
@@ -94,57 +85,20 @@ impl Output {
             }
             Ok(())
         })();
-        // Stop before private-file IO, progress classification or audit waits.
-        let elapsed = timing.map(|started| started.elapsed());
         drop(receipt);
-        if let (Some(audit), Some(sample), Some(elapsed)) = (audit, sample, elapsed) {
-            video_audit::lock(audit)?.copied(sample, elapsed, decoder, *index, slot, a, &copied)?;
-        }
         copied?;
         let delivered_cols = luma.0.min((chroma.0 / 2 * 2).saturating_sub(x % 2));
         let delivered_rows = luma.1.min((chroma.1 * 2).saturating_sub(y % 2));
-        let mut nonblank = false;
         if delivered_cols > 0 && delivered_rows > 0 {
             let sequence = slot.sequence;
             let pts = slot.pts_ns;
-            // Match the phase-1 GPU probe. Describe actual row writes, not
-            // caller capacities or a contiguous range that includes padding.
-            if super::video_trace::active() {
-                super::video_trace::remember(a, luma, chroma);
-                platform::frame_trace::event(
-                    "video_delivered",
-                    format_args!(
-                        "decoder={decoder} sequence={sequence} pts_ns={pts} width={delivered_cols} height={delivered_rows} phase=1 movie_source={movie_source} pool={:#x} slot={index} crop_x={x} crop_y={y} y_addr={:#x} y_pitch={} y_row_bytes={} y_rows={} uv_addr={:#x} uv_pitch={} uv_row_bytes={} uv_rows={}",
-                        slot.pool, a[6], a[7], luma.0, luma.1, a[9], a[10], chroma.0, chroma.1,
-                    ),
-                );
-            } else {
-                platform::frame_trace::event(
-                    "video_delivered",
-                    format_args!(
-                        "decoder={decoder} sequence={sequence} pts_ns={pts} width={delivered_cols} height={delivered_rows}"
-                    ),
-                );
-            }
+            platform::frame_trace::event(
+                "video_delivered",
+                format_args!(
+                    "decoder={decoder} sequence={sequence} pts_ns={pts} width={delivered_cols} height={delivered_rows}"
+                ),
+            );
             player::movie_picture(*movie_source, u64::from(slot.sequence), slot.pts_ns);
-            if let Some(audit) = audit {
-                let capture_pending = video_audit::lock(audit)?.wants_frame();
-                nonblank = pictures.delivered(
-                    decoder,
-                    slot,
-                    Region {
-                        x,
-                        y,
-                        cols: delivered_cols,
-                        rows: delivered_rows,
-                    },
-                    [a[6], a[9]],
-                    capture_pending,
-                )?;
-            }
-        }
-        if let Some(audit) = audit {
-            video_audit::lock(audit)?.observe(decoder, slot, a, nonblank)?;
         }
         Ok(0)
     }

@@ -51,7 +51,7 @@ impl Publisher for Stream {
             span,
             &mut self.syncs,
             fragment,
-            super::super::prefix_trace::issue(self.identity),
+            false,
         )?;
         self.fragments = fragment;
         self.native_programs += programs;

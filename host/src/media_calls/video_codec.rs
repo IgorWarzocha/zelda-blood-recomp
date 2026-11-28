@@ -1,8 +1,6 @@
 use audio::codec::{Kind, NOT_READY, Packet, Registry};
-use std::time::Instant;
 
 use super::video::{Movie, arg, blocking, fault, read, result, run, state, write};
-use super::video_audit::{self, CodecObservation, Phase};
 use super::video_events::{event_for, signal, wake_ready};
 
 pub(super) extern "C" fn video_initialize(cpu: *mut cpu::Cpu) {
@@ -23,7 +21,7 @@ pub(super) extern "C" fn video_finalize(cpu: *mut cpu::Cpu) {
                     movie.transition(player::MovieState::Closed);
                 }
                 state.movies.clear();
-                state.pictures.clear();
+                state.deliveries.clear();
                 state.waiters.clear();
                 state.initialized = false;
                 Ok(0)
@@ -53,7 +51,7 @@ pub(super) extern "C" fn initialize_av1(cpu: *mut cpu::Cpu) {
                     movie.transition(player::MovieState::Closed);
                 }
                 state.movies.insert(key, Movie::new());
-                state.pictures.remove(&key);
+                state.deliveries.remove(&key);
                 let token = state.decoders.get(key).map_err(fault)?.fence(0);
                 state
                     .waiters
@@ -81,7 +79,7 @@ pub(super) extern "C" fn finalize(cpu: *mut cpu::Cpu) {
                 state.decoders.finalize(key).map_err(fault)?;
                 state.movie_mut(key)?.transition(player::MovieState::Closed);
                 state.movies.remove(&key);
-                state.pictures.remove(&key);
+                state.deliveries.remove(&key);
                 Ok(0)
             })
         })
@@ -193,29 +191,23 @@ pub(super) extern "C" fn submit(cpu: *mut cpu::Cpu) {
         } else {
             Vec::new()
         };
-        let audit = state(|state| Ok(state.audit.clone()))?;
-        let sample = video_audit::begin(&audit, Phase::Submit, key)?;
         let attempt = |packet: Packet, allow_wait: bool| {
             state(|state| {
                 let decoder = state.decoders.get_mut(key).map_err(fault)?;
                 if !allow_wait && !decoder.can_submit_without_wait() {
                     return Ok(Err(packet));
                 }
-                // Packet guest-memory read and state/scheduler waits are outside this interval.
-                let timing = sample.map(|_| Instant::now());
                 let trace = platform::frame_trace::Span::begin(
                     "video_decode_submit",
                     format_args!("decoder={key} bytes={size} pts_ns={pts}"),
                 );
                 let submitted = decoder.submit(packet);
                 drop(trace);
-                let observation =
-                    timing.map(|started| (started.elapsed(), CodecObservation::new(decoder, None)));
                 let sequence = decoder.sequence();
                 if submitted.is_ok() && (size != 0 || end) {
                     state.movie_mut(key)?.submitted(end);
                 }
-                Ok(Ok((submitted, sequence, wake_ready(state), observation)))
+                Ok(Ok((submitted, sequence, wake_ready(state))))
             })
         };
         let packet = Packet {
@@ -223,24 +215,12 @@ pub(super) extern "C" fn submit(cpu: *mut cpu::Cpu) {
             end_of_stream: end,
             data,
         };
-        let (submitted, sequence, wakes, observation) = match attempt(packet, false)? {
+        let (submitted, sequence, wakes) = match attempt(packet, false)? {
             Ok(ready) => ready,
             Err(packet) => blocking(cpu, || {
                 attempt(packet, true)?.map_err(|_| fault("codec: blocking submit did not run"))
             })?,
         };
-        if let (Some(audit), Some(sample), Some((elapsed, observation))) =
-            (&audit, sample, observation)
-        {
-            video_audit::lock(audit)?.codec(
-                Phase::Submit,
-                sample,
-                elapsed,
-                &observation,
-                Some((size, pts, end)),
-                &submitted,
-            )?;
-        }
         platform::frame_trace::event(
             "video_submit_result",
             format_args!("decoder={key} sequence={sequence} result={submitted:?}"),
@@ -263,12 +243,9 @@ pub(super) extern "C" fn acquire(cpu: *mut cpu::Cpu) {
             format_args!("decoder={}", cpu.x[2]),
         );
         let (out, fence, key) = (cpu.x[0], cpu.x[1], cpu.x[2]);
-        let audit = state(|state| Ok(state.audit.clone()))?;
-        let sample = video_audit::begin(&audit, Phase::Acquire, key)?;
         let attempt = |allow_wait: bool| {
             state(|state| {
                 let decoder = state.decoders.get_mut(key).map_err(fault)?;
-                let timing = sample.map(|_| Instant::now());
                 let trace = platform::frame_trace::Span::begin(
                     "video_decoder_acquire",
                     format_args!("decoder={key}"),
@@ -282,41 +259,19 @@ pub(super) extern "C" fn acquire(cpu: *mut cpu::Cpu) {
                     acquired
                 };
                 drop(trace);
-                let observation = timing.map(|started| {
-                    (
-                        started.elapsed(),
-                        CodecObservation::new(decoder, acquired.as_ref().ok().copied()),
-                    )
-                });
                 let acquired = acquired.map(|index| (index, decoder.fence(index)));
                 if let Ok((_, token)) = acquired {
                     state.waiters.remove(&token);
                 }
-                Ok(Some((acquired, wake_ready(state), observation)))
+                Ok(Some((acquired, wake_ready(state))))
             })
         };
-        let (acquired, wakes, observation) = match attempt(false)? {
+        let (acquired, wakes) = match attempt(false)? {
             Some(ready) => ready,
             None => blocking(cpu, || {
                 attempt(true)?.ok_or_else(|| fault("codec: blocking acquire did not run"))
             })?,
         };
-        if let (Some(audit), Some(sample), Some((elapsed, observation))) =
-            (&audit, sample, observation)
-        {
-            let result = acquired
-                .as_ref()
-                .map(|(index, _)| *index)
-                .map_err(Clone::clone);
-            video_audit::lock(audit)?.codec(
-                Phase::Acquire,
-                sample,
-                elapsed,
-                &observation,
-                None,
-                &result,
-            )?;
-        }
         platform::frame_trace::event(
             "video_acquire_result",
             format_args!("decoder={key} result={acquired:?}"),

@@ -2,8 +2,6 @@
 //! Only an opaque handle admits the full sampler/view Cartesian eligibility set.
 use super::*;
 use nvn::{SamplerViewRequirements as Requirements, abi as vk};
-pub(super) mod stats;
-use stats::Count;
 
 pub(super) struct Qualification {
     device: nvn::SamplerViewDevice,
@@ -52,14 +50,11 @@ impl ViewClass {
     }
 
     fn collect<'a>(rows: impl ExactSizeIterator<Item = &'a (CheckedView, u32)>) -> Arc<[Self]> {
-        stats::add(Count::ViewProducts, 1);
-        stats::add(Count::ViewRows, rows.len());
         let mut classes = rows
             .filter_map(|(view, _)| Self::from_view(view))
             .collect::<Vec<_>>();
         classes.sort_unstable_by_key(|c| (c.format.as_raw(), c.aspects.as_raw(), c.swizzled));
         classes.dedup();
-        stats::add(Count::ViewClasses, classes.len());
         classes.into()
     }
 
@@ -69,7 +64,6 @@ impl ViewClass {
         stages: vk::ShaderStageFlags,
         device: &nvn::Preparation,
     ) -> Result<(), BootFault> {
-        stats::add(Count::ViewChecks, 1);
         device
             .sampler_view_supported(
                 requirements,
@@ -114,7 +108,6 @@ impl Group<CheckedView> {
             .and_then(|cell| cell.get())
             .is_some_and(|prior| prior.covers(&proof))
         {
-            stats::add(Count::CatalogueLoans, 1);
             return Ok(());
         }
         for &class in self.sampler_views().iter() {
@@ -174,7 +167,6 @@ impl Descriptors<CheckedView> {
         if !rows.uses_required() && !analysis.images.iter().any(|usage| usage.comparison) {
             return Ok(());
         }
-        stats::add(Count::Captures, 1);
         self.sampler_uses.stages = super::super::graphics::stage_flags(analysis.program.stage);
         // Preserve the original usage/group order for parameter validation.
         // The view metadata is already captured and its projection cannot fault.
@@ -204,7 +196,6 @@ impl Descriptors<CheckedView> {
                     if let Some((view, _)) = group.elements.get(&(word & TIC_MASK))
                         && let Some(class) = ViewClass::from_view(view)
                     {
-                        stats::add(Count::KnownPairs, 1);
                         self.sampler_uses.direct(class, requirements);
                     }
                 } else {
@@ -212,7 +203,6 @@ impl Descriptors<CheckedView> {
                     if requirements.is_empty() {
                         continue;
                     }
-                    stats::add(Count::OpaqueUses, 1);
                     group.sampler_views();
                     self.sampler_uses.wide(index, requirements);
                 }
@@ -230,7 +220,6 @@ impl Descriptors<CheckedView> {
         }
         let owner = device.sampler_view_device();
         if self.sampler_uses.qualified.get() == Some(&owner) {
-            stats::add(Count::QualificationLoans, 1);
             return Ok(());
         }
         for &(group, requirements) in &self.sampler_uses.wide {

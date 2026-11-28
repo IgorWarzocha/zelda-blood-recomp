@@ -6,10 +6,7 @@ use crate::{Error, Preparation, Surface};
 use ash::vk;
 use std::{
     collections::HashMap,
-    sync::{
-        Arc, Mutex, Weak,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, Mutex, Weak},
 };
 
 #[derive(Default)]
@@ -36,11 +33,7 @@ impl Views {
         }
         // Current wrappers and retained physical handles keep their own cells.
         // Prune expired nominations so this cannot become image-view history.
-        let before = cells.len();
         cells.retain(|_, cell| cell.strong_count() != 0);
-        COUNTS
-            .pruned
-            .fetch_add((before - cells.len()) as u64, Ordering::Relaxed);
         if cells.len() < cells.capacity() / 4 {
             cells.shrink_to_fit();
         }
@@ -51,18 +44,6 @@ impl Views {
 }
 
 pub(super) fn prepare(
-    preparation: &Preparation,
-    surface: &Surface,
-    info: TextureViewInfo,
-) -> Result<TextureView, Error> {
-    COUNTS.requests.fetch_add(1, Ordering::Relaxed);
-    let result = prepare_owned(preparation, surface, info);
-    if result.is_err() {
-        COUNTS.failures.fetch_add(1, Ordering::Relaxed);
-    }
-    result
-}
-fn prepare_owned(
     preparation: &Preparation,
     surface: &Surface,
     info: TextureViewInfo,
@@ -78,16 +59,13 @@ fn prepare_owned(
         .lock()
         .map_err(|_| Error::Invalid("image view publication poisoned"))?;
     if let Some(view) = current.view.upgrade() {
-        COUNTS.lends.fetch_add(1, Ordering::Relaxed);
         return Ok(TextureView(view));
     }
     let physical = if let Some(physical) = current.physical.upgrade() {
-        COUNTS.lends.fetch_add(1, Ordering::Relaxed);
         RetainedView(physical)
     } else {
         let physical = create(surface, info, cell.clone())?;
         current.physical = Arc::downgrade(&physical.0);
-        COUNTS.builds.fetch_add(1, Ordering::Relaxed);
         physical
     };
     let view = TextureView(Arc::new(View {
@@ -170,29 +148,4 @@ fn create(
     let heap = crate::descriptor::image_heap_descriptors(&image.ctx, &create, info.usage)?;
     let handle = unsafe { image.ctx.vk.create_image_view(&create, None) }?;
     Ok(RetainedView::new(surface, handle, info, heap, publication))
-}
-
-struct Counts {
-    requests: AtomicU64,
-    builds: AtomicU64,
-    lends: AtomicU64,
-    failures: AtomicU64,
-    pruned: AtomicU64,
-}
-static COUNTS: Counts = Counts {
-    requests: AtomicU64::new(0),
-    builds: AtomicU64::new(0),
-    lends: AtomicU64::new(0),
-    failures: AtomicU64::new(0),
-    pruned: AtomicU64::new(0),
-};
-pub(super) fn totals() -> [u64; 5] {
-    [
-        &COUNTS.requests,
-        &COUNTS.builds,
-        &COUNTS.lends,
-        &COUNTS.failures,
-        &COUNTS.pruned,
-    ]
-    .map(|count| count.load(Ordering::Relaxed))
 }

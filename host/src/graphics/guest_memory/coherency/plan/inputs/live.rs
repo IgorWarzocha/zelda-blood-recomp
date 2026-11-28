@@ -43,13 +43,6 @@ impl Resources {
         observation: Option<&mut memory::CpuWriteObservation>,
     ) -> Result<(OperationInput, WordLoan<'a>, Option<PreservedInput>), InputFailure> {
         let mut staged = Staging::new(device);
-        staged.trace_plan = input_trace::active().then_some(&plan.buffers.trace);
-        if staged.trace_plan.is_some() {
-            staged
-                .trace_rows
-                .lineage
-                .observe(&plan.buffers.trace.lineage, program);
-        }
         let reads = &plan.buffers.reads;
         let needs_loan = !reads.is_empty() || plan.aliases.has_word_selectors();
         let mut memory = needs_loan.then(|| locked_space(space)).transpose()?;
@@ -83,7 +76,7 @@ impl Resources {
                     })
                     .transpose()
                     .map_err(InputFailure::Preservation)?;
-                pending.prepare_holes(&state, reads, &mut staged, &mut holes);
+                pending.prepare_holes(&state, reads, &mut holes);
                 wanted
             };
             let mut preserved = None;
@@ -140,11 +133,6 @@ impl Resources {
             first_write_bytes: staged.first_write_bytes,
             first_write_pages: staged.first_write_pages,
         });
-        let trace = staged.trace_plan.is_some().then(|| {
-            let mut rows = std::mem::take(&mut staged.trace_rows);
-            rows.identify(program);
-            rows
-        });
         let seed = self.coherence.seed(device, space, staged)?;
         let report_demands = if device.can_nominate_report_points()
             && program.needs_linking()
@@ -163,7 +151,6 @@ impl Resources {
                 seed,
                 report_demands,
                 counts,
-                trace,
             },
             WordLoan::new(Some(space), memory),
             preserved,
@@ -178,37 +165,18 @@ impl IssueInputs {
         &self,
         state: &State,
         reads: &[(Arc<Pool>, Range<u64>)],
-        staged: &mut Staging,
         holes: &mut Vec<(usize, Range<u64>)>,
     ) {
-        use input_trace::Origin;
         let mut committed = state.raw.hole_cursor();
         let mut pending = self.writers.hole_cursor();
-        let trace = staged.trace_plan.is_some();
-        for (row, (pool, range)) in reads.iter().enumerate() {
-            let mut accepted = range.start;
+        for (row, (_, range)) in reads.iter().enumerate() {
             let _ = committed.try_visit::<Infallible>(range, |gap| {
-                if trace {
-                    staged.trace(pool, accepted..gap.start, || Origin::AcceptedRawGpu);
-                    accepted = gap.end;
-                }
-                let mut blocked = gap.start;
                 pending.try_visit(&gap, |hole| {
-                    if trace {
-                        staged.trace(pool, blocked..hole.start, || Origin::PendingGpu);
-                        blocked = hole.end;
-                    }
                     holes.push((row, hole));
                     ControlFlow::Continue(())
                 })?;
-                if trace {
-                    staged.trace(pool, blocked..gap.end, || Origin::PendingGpu);
-                }
                 ControlFlow::Continue(())
             });
-            if trace {
-                staged.trace(pool, accepted..range.end, || Origin::AcceptedRawGpu);
-            }
         }
     }
 }

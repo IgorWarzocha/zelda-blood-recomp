@@ -5,7 +5,6 @@ use crate::{
     commands::{CopyOrigin, Op},
 };
 use std::sync::Arc;
-mod diagnostic;
 
 pub enum PredicatePreparation {
     Ready(PredicateSource),

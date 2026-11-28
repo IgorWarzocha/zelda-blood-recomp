@@ -50,7 +50,6 @@ impl Dispatch {
         recording: &mut Recording,
         requirements: &mut Requirements,
         scene_enabled: bool,
-        probe: Option<&super::argument_probe::Compute>,
     ) -> Result<Option<Arc<Marker>>, BootFault> {
         requirements.bind(prepared.descriptor_witnesses())?;
         requirements.holes(&prepared.holes);
@@ -60,12 +59,6 @@ impl Dispatch {
         let indirect = match self {
             Self::Indirect(address) => Some(device.binding(address, 12).map_err(fault)?),
             _ => None,
-        };
-        let heads = probe.map(|probe| probe.heads(device)).unwrap_or_default();
-        let subgroup = if prepared.subgroup32 {
-            32
-        } else {
-            device.caps().subgroup_size
         };
         device
             .record(recording, |recorder| {
@@ -92,48 +85,7 @@ impl Dispatch {
                                 recorder.copy_physical(&source, &target, bytes)?;
                             }
                         }
-                        if let Some(probe) = probe.filter(|_| nvn::argument_probe_active()) {
-                            recorder.probe_arguments(
-                                probe.label(
-                                    "dispatch-indirect",
-                                    self,
-                                    &prepared.artifact.fingerprint,
-                                ),
-                                arguments,
-                                None,
-                                false,
-                            )?;
-                        }
-                        let capture = probe.and_then(|probe| {
-                            probe.start_snapshot(
-                                recorder,
-                                &prepared,
-                                &packet,
-                                arguments,
-                                prepared.indirect_driver.as_ref(),
-                                subgroup,
-                                pipeline.identity(),
-                            )
-                        });
                         recorder.dispatch_indirect_planned(plan, &pipeline, &packet, arguments)?;
-                        if let Some(capture) = capture {
-                            capture.finish(recorder);
-                        }
-                    }
-                }
-                if let Some(probe) = probe {
-                    for (slot, guest, header) in &heads {
-                        let label = probe.label(
-                            "post-dispatch-ssbo-head",
-                            self,
-                            &prepared.artifact.fingerprint,
-                        );
-                        recorder.probe_arguments(
-                            format!("{label} slot={slot} guest_address={guest:x}"),
-                            header,
-                            None,
-                            false,
-                        )?;
                     }
                 }
                 Ok(())

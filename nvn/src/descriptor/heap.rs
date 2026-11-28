@@ -8,10 +8,7 @@ use native_vk::graphics::{
 use std::{
     collections::BTreeMap,
     hash::{BuildHasherDefault, Hasher},
-    sync::{
-        Mutex, OnceLock, Weak,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Mutex, OnceLock, Weak},
 };
 
 #[derive(Default)]
@@ -50,12 +47,6 @@ const BUFFER_DESCRIPTOR_LIMIT: usize = 8192;
 pub(crate) struct HeapPlans {
     schemas: Mutex<FastMap<Vec<BindingLayout>, Weak<HeapPlan>>>,
     buffers: Mutex<FastMap<(vk::DescriptorType, u64, u64), HeapDescriptor>>,
-    hits: AtomicU64,
-    snapshots: AtomicU64,
-    descriptor_rows: AtomicU64,
-    capacity_rows: AtomicU64,
-    addressed_rows: AtomicU64,
-    allocated_bytes: AtomicU64,
 }
 
 impl HeapPlans {
@@ -229,7 +220,6 @@ impl HeapPlan {
                 .lock()
                 .map_err(|_| Error::Invalid("heap material cache poisoned"))?;
             if let Some(bound) = cache.live.get(&key).and_then(Weak::upgrade) {
-                ctx.heap_plans.hits.fetch_add(1, Ordering::Relaxed);
                 return Ok(bound);
             }
         }
@@ -240,7 +230,6 @@ impl HeapPlan {
         let snapshot = if let Some(snapshot) = self.compose(ctx, schema, rows.clone(), &live)? {
             snapshot
         } else {
-            super::material::products::fallback();
             self.snapshot(ctx, schema, rows, &live)?
         };
         // The native snapshot keeps the immutable heap/table storage. The
@@ -297,14 +286,9 @@ impl HeapPlan {
             };
             products.push(product);
         }
-        let result = ctx
-            .renderer
+        ctx.renderer
             .graphics_heap_composed_snapshot(&self.vk, &products)
-            .map_err(error)?;
-        if result.is_some() {
-            super::material::products::composed();
-        }
-        Ok(result)
+            .map_err(error)
     }
 
     fn encode<'a>(
@@ -367,24 +351,6 @@ enum Encoded<'a> {
     Owned(HeapDescriptor),
 }
 
-impl HeapPlans {
-    fn note_snapshot(&self, rows: usize, capacity: u64, addressed: u64, bytes: u64) {
-        let rows = self
-            .descriptor_rows
-            .fetch_add(rows as u64, Ordering::Relaxed)
-            + rows as u64;
-        let capacity = self.capacity_rows.fetch_add(capacity, Ordering::Relaxed) + capacity;
-        let addressed = self.addressed_rows.fetch_add(addressed, Ordering::Relaxed) + addressed;
-        let bytes = self.allocated_bytes.fetch_add(bytes, Ordering::Relaxed) + bytes;
-        let snapshots = self.snapshots.fetch_add(1, Ordering::Relaxed) + 1;
-        if snapshots.is_power_of_two() {
-            let hits = self.hits.load(Ordering::Relaxed);
-            eprintln!(
-                "nvn.graphics_heap snapshots={snapshots} reused={hits} written_rows={rows} capacity_rows={capacity} addressed_rows={addressed} snapshot_bytes={bytes}"
-            );
-        }
-    }
-}
 impl Encoded<'_> {
     fn get(&self) -> &HeapDescriptor {
         match self {

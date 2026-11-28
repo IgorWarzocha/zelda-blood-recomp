@@ -1,7 +1,7 @@
 //! Admit original shader inputs; retain only exact dynamic operand slices.
 use super::ShaderPacket;
 use crate::{
-    Draw, DrawArgs, Error, InputRole, PhysicalReadRole, PhysicalSlice, Pipeline, Recorder,
+    Draw, DrawArgs, Error, PhysicalSlice, Pipeline, Recorder,
     hazards::{BufferScope, Scope, Use, UseRef},
 };
 use ash::vk;
@@ -52,27 +52,16 @@ pub(super) fn admit(
     recorder: &mut Recorder<'_>,
     packet: &ShaderPacket,
     pipeline: &Pipeline,
-    graphics: bool,
+    _graphics: bool,
 ) -> Result<(P, bool, BufferScope), Error> {
-    let trace_roles = crate::input_authority_diagnostics();
     let mut effects = crate::physical::InputEffects::default();
     for group in groups(packet) {
-        if !trace_roles && let Some(scope) = group.admit(recorder)? {
+        if let Some(scope) = group.admit(recorder)? {
             effects.join(scope);
             continue;
         }
         for input in &group.rows {
-            recorder.admit_physical(
-                &input.range,
-                true,
-                input.write,
-                false,
-                if trace_roles {
-                    role(input.read_role, pipeline, graphics, input.write)
-                } else {
-                    InputRole::Other
-                },
-            )?;
+            recorder.admit_physical(&input.range, true, input.write, false)?;
             effects.join(crate::physical::InputEffects::of(input));
         }
     }
@@ -106,9 +95,8 @@ fn add(
     recorder: &mut Recorder<'_>,
     range: &PhysicalSlice,
     scope: Scope,
-    role: InputRole,
 ) -> Result<(), Error> {
-    recorder.admit_physical(range, true, scope.write, false, role)?;
+    recorder.admit_physical(range, true, scope.write, false)?;
     // Private, non-writable leases already carry their preparation receipt.
     // They have no GPU writer, including across retained replays.
     if range.span.len != 0 && !(range.is_private_data() && !range.writable && !scope.write) {
@@ -128,9 +116,8 @@ pub(super) fn draw(
     draw: &Draw,
     dynamic_vertex_input: bool,
 ) -> Result<(), Error> {
-    let narrow = draw.diagnostics.is_none();
     for (binding, vertex) in draw.vertices.iter() {
-        let window = if narrow && dynamic_vertex_input {
+        let window = if dynamic_vertex_input {
             draw.vertex_input
                 .as_ref()
                 .and_then(|input| input.fetch_window(*binding, &draw.args))
@@ -144,22 +131,16 @@ pub(super) fn draw(
             recorder,
             window.as_ref().unwrap_or(vertex),
             Scope::new(P::VERTEX_ATTRIBUTE_INPUT, A::VERTEX_ATTRIBUTE_READ, false),
-            InputRole::Vertex,
         )?;
     }
     if let Some((index, ty)) = &draw.index {
-        let window = if narrow {
-            index_window(index, *ty, &draw.args)
-        } else {
-            None
-        };
+        let window = index_window(index, *ty, &draw.args);
         add(
             rows,
             total,
             recorder,
             window.as_ref().unwrap_or(index),
             Scope::new(P::INDEX_INPUT, A::INDEX_READ, false),
-            InputRole::Index,
         )?;
     }
     match &draw.args {
@@ -168,7 +149,7 @@ pub(super) fn draw(
             indexed,
             count,
             stride,
-        } if narrow && *count != 0 => {
+        } if *count != 0 => {
             let size = if *indexed { 20u64 } else { 16 };
             if *count == 1 || u64::from(*stride) == size {
                 indirect(
@@ -192,7 +173,7 @@ pub(super) fn draw(
                 indirect(rows, total, recorder, &source.slice(0, end)?)?;
             }
         }
-        DrawArgs::MeshIndirect { source } if narrow && source.size() >= 12 => {
+        DrawArgs::MeshIndirect { source } if source.size() >= 12 => {
             indirect(rows, total, recorder, &source.slice(0, 12)?)?;
         }
         DrawArgs::Indirect { source, .. } | DrawArgs::MeshIndirect { source } => {
@@ -215,7 +196,6 @@ pub(super) fn indirect(
         recorder,
         source,
         Scope::new(P::DRAW_INDIRECT, A::INDIRECT_COMMAND_READ, false),
-        InputRole::Indirect,
     )
 }
 
@@ -254,26 +234,4 @@ fn index_window(
     index
         .slice(u64::from(*first) * width, u64::from(*count) * width)
         .ok()
-}
-
-fn role(owner: PhysicalReadRole, pipeline: &Pipeline, graphics: bool, write: bool) -> InputRole {
-    let owner = match owner {
-        PhysicalReadRole::DescriptorBuffer(binding) => {
-            match pipeline.0.bindings.get(&binding).map(|b| b.kind) {
-                Some(vk::DescriptorType::UNIFORM_BUFFER) => PhysicalReadRole::Uniform,
-                Some(vk::DescriptorType::STORAGE_BUFFER) => PhysicalReadRole::Storage,
-                _ => owner,
-            }
-        }
-        _ => owner,
-    };
-    match (owner, graphics, write) {
-        (PhysicalReadRole::Storage, true, false) => InputRole::GraphicsStorage,
-        (PhysicalReadRole::Storage, true, true) => InputRole::GraphicsStorageWrite,
-        (PhysicalReadRole::Storage, false, false) => InputRole::ComputeStorage,
-        (PhysicalReadRole::Storage, false, true) => InputRole::ComputeStorageWrite,
-        (PhysicalReadRole::Uniform, _, _) => InputRole::Uniform,
-        (PhysicalReadRole::DescriptorBuffer(_), _, _) => InputRole::DescriptorBuffer,
-        (PhysicalReadRole::Private, _, _) => InputRole::Other,
-    }
 }

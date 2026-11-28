@@ -345,7 +345,7 @@ impl Recorder<'_> {
         write: bool,
         overwrite: bool,
     ) -> Result<(), Error> {
-        self.admit_physical_at(s, index, read, write, overwrite, crate::InputRole::Other)?;
+        self.admit_physical(s, read, write, overwrite)?;
         if !s.private_data {
             crate::program::note(self.physical, index, &s.span, read, write, overwrite);
         }
@@ -360,19 +360,6 @@ impl Recorder<'_> {
         read: bool,
         write: bool,
         overwrite: bool,
-        role: crate::InputRole,
-    ) -> Result<(), Error> {
-        self.admit_physical_at(s, self.ops.len(), read, write, overwrite, role)
-    }
-
-    fn admit_physical_at(
-        &mut self,
-        s: &PhysicalSlice,
-        index: usize,
-        read: bool,
-        write: bool,
-        overwrite: bool,
-        role: crate::InputRole,
     ) -> Result<(), Error> {
         if !Arc::ptr_eq(self.ctx, &s.span.buffer.ctx) {
             return Err(Error::WrongDevice);
@@ -390,7 +377,6 @@ impl Recorder<'_> {
             let va = first
                 .guest_at(s.span.offset)
                 .ok_or(Error::Invalid("affine mapping origin"))?;
-            let operand = (read && crate::input_authority_diagnostics()).then(|| (index, role));
             if let Some(journal) = &mut self.detached {
                 journal.uses.push(crate::commands::LogicalUse::Operand(
                     va,
@@ -398,11 +384,10 @@ impl Recorder<'_> {
                     read,
                     write,
                     overwrite,
-                    operand,
                 ));
             } else {
                 self.footprint
-                    .use_operand(va, va + s.size(), read, write, overwrite, operand);
+                    .use_operand(va, va + s.size(), read, write, overwrite);
             }
         }
         Ok(())

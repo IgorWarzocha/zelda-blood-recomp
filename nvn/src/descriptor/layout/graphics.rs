@@ -2,15 +2,13 @@
 //! Live packets own resources; neither a source nomination nor a schema does.
 use super::*;
 use platform::fast_hash::FastHashMap;
-use std::mem::{size_of, size_of_val};
+use std::{
+    mem::{size_of, size_of_val},
+    sync::atomic::{AtomicU64, Ordering::Relaxed},
+};
 
 const TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 static BYTES: AtomicU64 = AtomicU64::new(0);
-static BUILDS: AtomicU64 = AtomicU64::new(0);
-static LENDS: AtomicU64 = AtomicU64::new(0);
-static EVICTED: AtomicU64 = AtomicU64::new(0);
-static PRUNED: AtomicU64 = AtomicU64::new(0);
-static REFUSED: AtomicU64 = AtomicU64::new(0);
 
 // These are exactly the capabilities consumed by graphics_schema/bucket_arrays.
 // The result owns no physical device object; HeapPlan qualifies the real device.
@@ -87,19 +85,14 @@ impl DescriptorLayout {
             stages: stages.map(|stage| stage.map_or(0, Self::identity)),
             caps: caps.into(),
         };
-        // Cumulative receipts include work before the armed capture starts.
-        let trace = platform::frame_trace::configured();
         let mut combinations = anchor.0.graphics.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(found) = combinations.entries.get_mut(&key) {
             // The key's Weak owners retain allocation identity, and every
             // supplied current layout is strong. Equal keys are exact owners.
             found.referenced = true;
-            if trace {
-                LENDS.fetch_add(1, Relaxed);
-            }
             return (found.layouts.clone(), found.schema.clone());
         }
-        combinations.prune(trace);
+        combinations.prune();
         // The aggregate is retained by its anchor stage. Never nominate it
         // through the stage index: an equal single-stage layout would point
         // back to the anchor and make its retained combinations cyclic.
@@ -112,16 +105,13 @@ impl DescriptorLayout {
                 .into(),
         );
         let schema = BindingLayout::graphics_schema(&layouts, caps);
-        if trace {
-            BUILDS.fetch_add(1, Relaxed);
-        }
         let bytes = layouts.metadata_bytes()
             + size_of_val(schema.as_ref())
             + 2 * size_of::<usize>()
             + 4 * size_of::<(Key, Entry)>()
             + 2 * size_of::<Key>()
             + 4 * (size_of::<Layout>() + 2 * size_of::<usize>());
-        if combinations.reserve(bytes, trace) {
+        if combinations.reserve(bytes) {
             combinations.entries.insert(
                 key,
                 Entry {
@@ -133,24 +123,16 @@ impl DescriptorLayout {
                 },
             );
             combinations.order.push_back(key);
-        } else if trace {
-            REFUSED.fetch_add(1, Relaxed);
         }
         (layouts, schema)
     }
 }
 impl Combinations {
-    fn prune(&mut self, trace: bool) {
+    fn prune(&mut self) {
         if self.entries.len() < self.next_cleanup.max(16) {
             return;
         }
-        self.entries.retain(|_, entry| {
-            let live = entry.live();
-            if !live && trace {
-                PRUNED.fetch_add(1, Relaxed);
-            }
-            live
-        });
+        self.entries.retain(|_, entry| entry.live());
         self.order.retain(|key| self.entries.contains_key(key));
         self.compact();
         self.next_cleanup = self.entries.len().saturating_mul(2).max(16);
@@ -165,7 +147,7 @@ impl Combinations {
             self.order.shrink_to_fit();
         }
     }
-    fn reserve(&mut self, bytes: usize, trace: bool) -> bool {
+    fn reserve(&mut self, bytes: usize) -> bool {
         let bytes = bytes as u64;
         if bytes > TOTAL_BYTES {
             return false;
@@ -180,13 +162,13 @@ impl Combinations {
             })
             .is_err()
         {
-            if !self.evict(trace) {
+            if !self.evict() {
                 return false;
             }
         }
         true
     }
-    fn evict(&mut self, trace: bool) -> bool {
+    fn evict(&mut self) -> bool {
         while let Some(key) = self.order.pop_front() {
             let entry = self.entries.get_mut(&key).unwrap();
             if std::mem::take(&mut entry.referenced) && entry.live() {
@@ -195,24 +177,8 @@ impl Combinations {
             }
             let _old = self.entries.remove(&key).unwrap();
             self.compact();
-            if trace {
-                EVICTED.fetch_add(1, Relaxed);
-            }
             return true;
         }
         false
     }
-}
-pub(super) fn totals() -> impl std::fmt::Display {
-    struct Totals([u64; 6]);
-    impl std::fmt::Display for Totals {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            let [builds, lends, evicted, pruned, refused, bytes] = self.0;
-            write!(
-                f,
-                "graphics_layout_builds={builds} graphics_layout_lends={lends} graphics_layout_evictions={evicted} graphics_layout_expired={pruned} graphics_layout_refusals={refused} graphics_layout_retained_bytes={bytes}"
-            )
-        }
-    }
-    Totals([&BUILDS, &LENDS, &EVICTED, &PRUNED, &REFUSED, &BYTES].map(|v| v.load(Relaxed)))
 }

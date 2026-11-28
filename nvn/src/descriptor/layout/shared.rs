@@ -22,12 +22,6 @@ struct Index {
     order: VecDeque<Arc<[BindingLayout]>>,
     bytes: usize,
     next_cleanup: usize,
-    requests: u64,
-    lends: u64,
-    recreated: u64,
-    pruned: u64,
-    evicted: u64,
-    refused: u64,
 }
 
 pub(super) fn layout(rows: Arc<[BindingLayout]>) -> DescriptorLayout {
@@ -40,12 +34,10 @@ pub(super) fn layout(rows: Arc<[BindingLayout]>) -> DescriptorLayout {
 
 impl Index {
     fn get(&mut self, rows: Arc<[BindingLayout]>) -> DescriptorLayout {
-        self.requests += 1;
         if let Some((key, entry)) = self.entries.get_key_value(rows.as_ref()) {
             let key = key.clone();
             if let Some(owner) = entry.owner.upgrade() {
                 self.entries.get_mut(key.as_ref()).unwrap().referenced = true;
-                self.lends += 1;
                 return DescriptorLayout(owner);
             }
             // Keep the original scalar key and its position. An expired weak
@@ -54,7 +46,6 @@ impl Index {
             let entry = self.entries.get_mut(key.as_ref()).unwrap();
             entry.owner = Arc::downgrade(&layout.0);
             entry.referenced = true;
-            self.recreated += 1;
             return layout;
         }
         self.prune();
@@ -66,7 +57,6 @@ impl Index {
             + 2 * size_of::<Arc<[BindingLayout]>>();
         let layout = DescriptorLayout::new(rows.clone());
         if bytes > INDEX_BYTES {
-            self.refused += 1;
             return layout;
         }
         while self.bytes + bytes > INDEX_BYTES {
@@ -94,7 +84,6 @@ impl Index {
                 true
             } else {
                 self.bytes -= entry.bytes;
-                self.pruned += 1;
                 false
             }
         });
@@ -113,7 +102,6 @@ impl Index {
             }
             let old = self.entries.remove(&key).unwrap();
             self.bytes -= old.bytes;
-            self.evicted += 1;
             self.compact();
             return;
         }
@@ -127,40 +115,4 @@ impl Index {
             self.order.shrink_to_fit();
         }
     }
-}
-
-pub(super) fn totals() -> impl std::fmt::Display {
-    struct Totals([u64; 8]);
-    impl std::fmt::Display for Totals {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            let [
-                requests,
-                lends,
-                recreated,
-                pruned,
-                evicted,
-                refused,
-                entries,
-                bytes,
-            ] = self.0;
-            write!(
-                f,
-                "typed_layout_shared_requests={requests} typed_layout_shared_lends={lends} typed_layout_shared_recreated={recreated} typed_layout_shared_pruned={pruned} typed_layout_shared_evicted={evicted} typed_layout_shared_refused={refused} typed_layout_index_entries={entries} typed_layout_index_bytes={bytes}"
-            )
-        }
-    }
-    let values = INDEX.get().map_or([0; 8], |index| {
-        let index = index.lock().unwrap_or_else(|p| p.into_inner());
-        [
-            index.requests,
-            index.lends,
-            index.recreated,
-            index.pruned,
-            index.evicted,
-            index.refused,
-            index.entries.len() as u64,
-            index.bytes as u64,
-        ]
-    });
-    Totals(values)
 }

@@ -136,20 +136,18 @@ pub(super) extern "C" fn read_nv12(cpu: *mut cpu::Cpu) {
                 // of an already published picture retained by this read.
                 .find(|(_, _, slot)| slot.pool == a[0] && !slot.nv12.is_empty())
                 .map(|(decoder, index, slot)| (decoder, index, slot.clone()));
-            let Some((decoder, index, slot)) = slot else {
+            let Some((decoder, _index, slot)) = slot else {
                 return Ok(None);
             };
-            // Resetting a decoder drops only the registry's progress owner.
+            // Resetting a decoder drops only the registry's delivery lock.
             // In-flight copies keep the exact old picture and incarnation.
-            let pictures = state.pictures.entry(decoder).or_default().clone();
+            let delivery = state.deliveries.entry(decoder).or_default().clone();
             let movie_source = state.movie_mut(decoder)?.source();
             Ok(Some(Output {
                 decoder,
                 movie_source,
-                index,
                 slot,
-                pictures,
-                audit: state.audit.clone(),
+                delivery,
             }))
         })?;
         match output {

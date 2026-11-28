@@ -5,18 +5,8 @@ use crate::{BufferAccess, CpuPool, Device, map::Mapping};
 use std::{
     collections::HashMap,
     ops::Range,
-    sync::{Arc, OnceLock, Weak},
+    sync::{Arc, Weak},
 };
-
-#[derive(Clone, Copy)]
-pub struct CpuAccess {
-    pub pool: usize,
-    pub caller: u64,
-    pub address: u64,
-    pub size: u64,
-    pub read: bool,
-    pub write: bool,
-}
 
 pub struct CpuRange {
     pub pool: usize,
@@ -28,8 +18,6 @@ pub struct CpuInputs {
     owners: Vec<CpuPool>,
     reads: Vec<CpuRange>,
     writes: Vec<CpuRange>,
-    lineage: Vec<CpuAccess>,
-    fragments: usize,
 }
 
 impl CpuInputs {
@@ -45,14 +33,6 @@ impl CpuInputs {
         &self.writes
     }
 
-    pub fn lineage(&self) -> &[CpuAccess] {
-        &self.lineage
-    }
-
-    pub fn fragments(&self) -> usize {
-        self.fragments
-    }
-
     pub(crate) fn project(
         accesses: impl Iterator<Item = BufferAccess>,
         mut mappings: &[Arc<Mapping>],
@@ -65,9 +45,6 @@ impl CpuInputs {
         // Unregistered pools can acquire a CPU origin before this sealing cut.
         let mut active = None;
         let mut last_owner = None;
-        static LINEAGE: OnceLock<bool> = OnceLock::new();
-        let lineage = crate::input_authority_diagnostics()
-            || *LINEAGE.get_or_init(|| std::env::var_os("ZELDA_NVN_INPUT_LINEAGE").is_some());
         for access in accesses {
             let end = access.address + access.size;
             while let [map, remaining @ ..] = mappings {
@@ -104,22 +81,11 @@ impl CpuInputs {
                 active = Some((pool, base, serial));
                 let address = base + (caller - map.start);
                 let size = stop - caller;
-                product.fragments += 1;
                 if access.read {
                     reads.push(pool, address..address + size, serial);
                 }
                 if access.write {
                     writes.push(pool, address..address + size, 0);
-                }
-                if lineage {
-                    product.note(CpuAccess {
-                        pool,
-                        caller,
-                        address,
-                        size,
-                        read: access.read,
-                        write: access.write,
-                    });
                 }
                 if stop == end {
                     break;
@@ -131,19 +97,6 @@ impl CpuInputs {
         product.reads = reads.finish(|span| product.owners[span.pool].serial());
         product.writes = writes.finish(|_| 0);
         product
-    }
-
-    fn note(&mut self, access: CpuAccess) {
-        if let Some(previous) = self.lineage.last_mut()
-            && previous.pool == access.pool
-            && previous.caller + previous.size == access.caller
-            && previous.address + previous.size == access.address
-            && (previous.read, previous.write) == (access.read, access.write)
-        {
-            previous.size += access.size;
-        } else {
-            self.lineage.push(access);
-        }
     }
 }
 

@@ -71,7 +71,6 @@ impl Facts {
                 .collect(),
             has_shaders: true,
             scene: Vec::new(),
-            window_writes: Default::default(),
             published_reads: self.published_reads,
             reader_releases: self.writes.len() as u64,
         }

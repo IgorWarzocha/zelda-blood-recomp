@@ -84,9 +84,6 @@ impl Cursor {
             {
                 return Ok(advance);
             }
-            if let (Point::Scene(marker), Some(scene)) = (point, gpu.scene.as_mut()) {
-                marker.nominate_lineage(scene, gpu.device, gpu.resources);
-            }
             retiring.publish(self.point, queue, gpu, native)?;
             let pending = match point {
                 Point::Conditional {
@@ -198,10 +195,6 @@ impl Cursor {
                     };
                     match decision {
                         Ok(run) => {
-                            gpu.device.scene_window_gate(run, format_args!(
-                                    "fragment={} point={} reference={} program_count={programs} {test:?}",
-                                    ordinal, self.point, scene_window_reference
-                                ));
                             if !run {
                                 self.program += programs;
                                 self.point += points;
@@ -240,16 +233,7 @@ impl Cursor {
                     flush(queue, gpu, native, "failure")?;
                     return Err((**error).clone());
                 }
-                Point::SceneWindowDisabled => {
-                    gpu.device.scene_window_gate(
-                        false,
-                        format_args!(
-                            "fragment={} point={} reference=true static_render_disable=true",
-                            ordinal, self.point,
-                        ),
-                    );
-                    None
-                }
+                Point::SceneWindowDisabled => None,
                 Point::Fence(_) => {
                     assert!(self.remaining_syncs != 0, "unlinked NVN fence");
                     let Some(SyncAction::Fence(receipt)) = syncs.pop_front() else {

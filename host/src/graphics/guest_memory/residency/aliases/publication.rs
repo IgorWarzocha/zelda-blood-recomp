@@ -3,29 +3,13 @@ use super::*;
 impl Resources {
     /// An actual CPU consumer selects its visibility work. Raw acquisition and
     /// the host release are ordered together, with no speculative writer suffix.
-    #[track_caller]
     pub(in crate::graphics) fn prepare_host_read(
         &mut self,
         device: &mut nvn::Device,
         spans: &[nvn::PhysicalSlice],
     ) -> Result<nvn::Submission, BootFault> {
-        let caller = std::panic::Location::caller();
         let (receipt, lent) = self.with_texel_read(device, spans, None, |device, prefix| {
-            let (receipt, lent) = device.release_host_raw_after(prefix, spans).map_err(fault)?;
-            if let [span] = spans
-                && span.size() == 16
-                && platform::frame_trace::selected_guest_capture_active()
-            {
-                let allocation = device.watch_raw_host_observer(span);
-                platform::frame_trace::event(
-                    "nvn_raw_observer_probe",
-                    format_args!(
-                        "release={} allocation={allocation} physical={} bytes=16 alias_programs={} lent={lent} caller={caller}",
-                        receipt.value(), span.address(), prefix.len(),
-                    ),
-                );
-            }
-            Ok((receipt, lent))
+            device.release_host_raw_after(prefix, spans).map_err(fault)
         })?;
         self.aliases.record_observed_host_raw(spans, &receipt);
         let event = if lent {
@@ -94,13 +78,12 @@ impl Resources {
         };
         let mut cut = Cut::new(&self.aliases, &mut state);
         let mut bridges = Vec::new();
-        cut.operation::<false>(
+        cut.operation(
             operation::Raw::Texels(raw),
             &mut Vec::new(),
             std::iter::once(rows::Group::new(&images)),
             false,
             None,
-            &mut [0; 4],
         )?
         .append(0, &mut bridges)?;
         if bridges.is_empty() {

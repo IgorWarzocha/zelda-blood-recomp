@@ -75,15 +75,10 @@ impl PresentJob {
             return Ok(None);
         }
         let source = self.binding.present_source()?;
-        let pixels = if let Some(scene) = scene.as_mut() {
+        if let Some(scene) = scene.as_mut() {
             scene.before_present()?;
-            scene.take_pixels().map(|(join, mut samples)| {
-                device.finish_scene_window_trace(&source, &mut samples);
-                (join, samples)
-            })
-        } else {
-            None
-        };
+        }
+        let _ = resources;
         let copy = state.display.present(
             device,
             renderer,
@@ -91,15 +86,10 @@ impl PresentJob {
             self.window,
             self.crop,
             self.interval,
-            pixels,
             self.credit.take(),
         )?;
-        if device.postprocess_lineage().is_some() {
-            device.finish_postprocess_lineage(&source, copy.value());
-            resources.set_postprocess_lineage(None);
-        }
         if let Some(scene) = scene {
-            scene.after_present(device);
+            scene.after_present();
         }
         Ok(Some(copy))
     }

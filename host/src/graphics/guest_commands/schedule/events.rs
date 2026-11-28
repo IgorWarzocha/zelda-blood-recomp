@@ -2,7 +2,6 @@
 //! can satisfy a GPU wait through its real retained receipt; CPU observers and
 //! unproved/external conditions keep canonical publication and the original wait.
 use super::super::events::{Action, matches_wait};
-use super::super::prefix_trace;
 use super::*;
 use crate::graphics::guest_memory::{EventValue, EventWord};
 use std::time::{Duration, Instant};
@@ -14,70 +13,17 @@ pub(super) struct Origin {
 }
 
 pub(super) struct Edge {
-    origin: Origin,
-    word: u64,
-    backing: u64,
     physical: u64,
-    value: u32,
-    operation: &'static str,
-    producer: Option<u64>,
-    observed: Option<u32>,
-    wrap: Option<bool>,
 }
 
 impl Edge {
     pub fn signal_address(&self) -> Option<u64> {
-        (self.operation != "wait").then_some(self.physical)
+        Some(self.physical)
     }
 
-    pub fn accepted(&mut self, receipt: &nvn::Submission) {
-        if let Some(address) = self.signal_address() {
-            self.producer = receipt.event_receipt(address).map(nvn::Submission::value);
-        }
-    }
+    pub fn accepted(&mut self, _receipt: &nvn::Submission) {}
 
-    pub fn report(&self, edge: &str, queue: u32, batch: Option<u64>, status: &str) {
-        let Origin {
-            reservation,
-            fragment,
-            point,
-        } = self.origin;
-        prefix_trace::event(format_args!(
-            "edge={edge} queue_identity={queue} reservation={reservation} fragment={fragment} point={point} operation={} word={} backing={} value={} producer={:?} batch={batch:?} status={status} physical={} observed={:?} wrap={:?}",
-            self.operation,
-            self.word,
-            self.backing,
-            self.value,
-            self.producer,
-            self.physical,
-            self.observed,
-            self.wrap,
-        ));
-    }
-}
-
-impl Origin {
-    fn edge(
-        self,
-        word: &EventWord,
-        value: u32,
-        operation: &'static str,
-        producer: Option<u64>,
-        observed: Option<u32>,
-        wrap: Option<bool>,
-    ) -> Edge {
-        Edge {
-            origin: self,
-            word: word.address(),
-            backing: word.backing_serial(),
-            physical: word.physical_address(),
-            value,
-            operation,
-            producer,
-            observed,
-            wrap,
-        }
-    }
+    pub fn report(&self, _edge: &str, _queue: u32, _batch: Option<u64>, _status: &str) {}
 }
 
 /// Diagnostic state belongs to one original queue and never authorizes work.
@@ -188,16 +134,6 @@ pub(super) fn advance(
             } else {
                 None
             };
-            if prefix_trace::issue(queue.identity) {
-                native.mark_event(origin.edge(
-                    word,
-                    *value,
-                    if *add { "add" } else { "set" },
-                    None,
-                    result,
-                    None,
-                ));
-            }
             if nominated && (!*add || gpu.event_demands.needs_signal(queue.identity, word, result))
             {
                 // Unknown ADD is a potential release, not a decision. Submit
@@ -319,23 +255,6 @@ pub(super) fn advance(
                     ),
                 );
             }
-            if prefix_trace::issue(queue.identity) {
-                let status = match observed {
-                    Some((_, true)) => "canonical-ready",
-                    Some((_, false)) => "canonical-blocked",
-                    None => "canonical-publication",
-                };
-                origin
-                    .edge(
-                        word,
-                        *value,
-                        "wait",
-                        None,
-                        observed.map(|(v, _)| v),
-                        Some(*wrap),
-                    )
-                    .report("event-check", queue.identity, None, status);
-            }
             match observed {
                 Some((_, true)) => {
                     queue.event_wait.clear();
@@ -369,8 +288,8 @@ pub(super) fn advance(
 
 fn device_wait(
     queue: &Queue,
-    native: &mut Ready,
-    origin: Origin,
+    _native: &mut Ready,
+    _origin: Origin,
     word: &EventWord,
     value: u32,
     wrap: bool,
@@ -389,23 +308,4 @@ fn device_wait(
             producer.value(),
         ),
     );
-    if prefix_trace::issue(queue.identity) {
-        let edge = origin.edge(
-            word,
-            value,
-            "wait",
-            Some(producer.value()),
-            Some(current),
-            Some(wrap),
-        );
-        edge.report(
-            "event-check",
-            queue.identity,
-            None,
-            if ready { "ready" } else { "blocked" },
-        );
-        if ready {
-            native.mark_event(edge);
-        }
-    }
 }

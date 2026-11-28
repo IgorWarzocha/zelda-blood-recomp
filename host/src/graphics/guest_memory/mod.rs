@@ -3,7 +3,6 @@ mod abi;
 pub(super) use abi::invoke as invoke_abi;
 mod coherency;
 mod descriptor;
-pub(in crate::graphics) mod lineage;
 mod pointers;
 mod pool;
 mod predicate;

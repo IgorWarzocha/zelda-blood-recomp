@@ -38,7 +38,6 @@ impl PacketInputs<'_> {
     /// The logical driver patch still excludes GPU-produced values from CPU selectors.
     pub(super) fn driver_copy_words(
         &self,
-        diagnostic: bool,
         scene: Result<Option<n::ScenePostprocessStage>, ()>,
         analysis: Option<&n::Analysis>,
     ) -> u8 {
@@ -52,10 +51,6 @@ impl PacketInputs<'_> {
                     Ok(Some(_)) | Err(_) => return 0b111,
                     Ok(None) => {}
                 }
-                // A capture trigger can appear after packet publication.
-                if self.dispatch_snapshot_configured() {
-                    return 0b111;
-                }
                 0b111
             }
             (0x8e0, 12) => 0b111,
@@ -63,9 +58,6 @@ impl PacketInputs<'_> {
             (0x644, 4) => return u8::from(self.artifact.interface.first_instance_constant),
             _ => return u8::MAX,
         };
-        if diagnostic {
-            return full;
-        }
         // The original stage template already owns source analysis. Publication
         // lends it only after source/artifact interface compatibility, without
         // a readiness probe, decode lookup or repeated interface comparison.
@@ -76,14 +68,6 @@ impl PacketInputs<'_> {
                 analysis.mesh_group_reads
             };
             words & full
-        })
-    }
-
-    pub(super) fn dispatch_snapshot_configured(&self) -> bool {
-        static CONFIGURED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *CONFIGURED.get_or_init(|| {
-            std::env::var_os("ZELDA_NVN_PASS12_TRIGGER").is_some()
-                || std::env::var_os("ZELDA_NVN_PASS13_TRIGGER").is_some()
         })
     }
 

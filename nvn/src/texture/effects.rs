@@ -6,24 +6,7 @@ use crate::{
 };
 use std::{
     mem::{size_of, size_of_val},
-    sync::{
-        Weak,
-        atomic::{AtomicU64, Ordering},
-    },
-};
-
-#[derive(Default)]
-struct Counts {
-    builds: AtomicU64,
-    lends: AtomicU64,
-    built_rows: AtomicU64,
-    lent_rows: AtomicU64,
-}
-static COUNTS: Counts = Counts {
-    builds: AtomicU64::new(0),
-    lends: AtomicU64::new(0),
-    built_rows: AtomicU64::new(0),
-    lent_rows: AtomicU64::new(0),
+    sync::Weak,
 };
 
 /// Immutable geometry and access flags. Resource authority remains with the
@@ -63,33 +46,16 @@ impl TextureEffects {
             + size_of_val(self.rows.as_ref())
             + size_of_val(self.writers.as_ref())
     }
-    pub(crate) fn totals() -> [u64; 4] {
-        [
-            &COUNTS.builds,
-            &COUNTS.lends,
-            &COUNTS.built_rows,
-            &COUNTS.lent_rows,
-        ]
-        .map(|n| n.load(Ordering::Relaxed))
-    }
 }
 impl TextureView {
     pub(crate) fn descriptor_effects(&self, write: bool) -> Arc<TextureEffects> {
-        let mut built = false;
-        let effects = self.0.effects[usize::from(write)].get_or_init(|| {
-            built = true;
-            let mut rows = ImageFootprint::default();
-            rows.view(self, None, u32::MAX, self.info().aspects, write, false);
-            Arc::new(TextureEffects::new(rows.finish()))
-        });
-        let (calls, rows) = if built {
-            (&COUNTS.builds, &COUNTS.built_rows)
-        } else {
-            (&COUNTS.lends, &COUNTS.lent_rows)
-        };
-        calls.fetch_add(1, Ordering::Relaxed);
-        rows.fetch_add(effects.rows.len() as u64, Ordering::Relaxed);
-        effects.clone()
+        self.0.effects[usize::from(write)]
+            .get_or_init(|| {
+                let mut rows = ImageFootprint::default();
+                rows.view(self, None, u32::MAX, self.info().aspects, write, false);
+                Arc::new(TextureEffects::new(rows.finish()))
+            })
+            .clone()
     }
 
     // This only asks whether two full-view profiles can contain identical

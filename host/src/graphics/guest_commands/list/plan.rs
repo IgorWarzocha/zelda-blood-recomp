@@ -5,7 +5,6 @@ mod execute;
 mod operands;
 mod outgoing;
 mod source_inputs;
-mod topology_trace;
 mod window;
 use super::*;
 pub(in crate::graphics::guest_commands) use operands::{

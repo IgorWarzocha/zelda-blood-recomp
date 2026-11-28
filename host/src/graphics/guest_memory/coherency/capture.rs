@@ -1,7 +1,6 @@
 //! Capture only the CPU-owned holes. A single write-watch harvest covers a
 //! contiguous source; a changed witness reopens precisely its changed pages.
 use super::*;
-use input_trace::Origin;
 use staging::CaptureSource;
 
 impl Coherence {
@@ -49,7 +48,6 @@ impl Coherence {
         if adaptive {
             self.first_write.maintain(space);
         }
-        let watch = staged.trace_plan.is_some() && input_trace::watch_enabled();
         holes.drain(..).try_for_each(|(row, range)| {
             let pool = &reads[row].0;
             let eligible = adaptive && first_write::Key::eligible(pool, &range);
@@ -64,21 +62,11 @@ impl Coherence {
                 (active.is_some() || !writer).then_some((key, writer))
             });
             let learn = eligible && selection.is_none();
-            if watch || learn {
+            if learn {
                 observation.record_watch_counts();
-            }
-            let prior = staged.reused_bytes;
-            let old_stamps = staged.stamps.len();
-            let before = (watch && input_trace::large_watch::wanted(&range)).then(|| {
-                staged
-                    .trace_rows
-                    .large_watch
-                    .get_or_insert_with(Default::default)
-                    .begin(range.clone());
-            });
-            if learn || before.is_some() {
                 observation.record_async_watch_spans();
             }
+            let old_stamps = staged.stamps.len();
             if let Some((key, writer)) = selection {
                 self.capture_first_write(
                     space,
@@ -102,46 +90,20 @@ impl Coherence {
                     Some(pending),
                 )?;
             }
-            let scans = if learn || before.is_some() {
-                observation.take_async_watch_spans()
-            } else {
-                Default::default()
-            };
-            let counts = observation.take_watch_counts();
-            if learn && let Some(counts) = counts.as_ref() {
-                self.first_write.observe(
-                    pool.serial,
-                    &range,
-                    &staged.stamps,
-                    old_stamps,
-                    writes,
-                    &scans,
-                    counts.async_pages,
-                    counts.async_ns,
-                );
-            }
-            if watch
-                && let Some(counts) = counts
-                && (counts.async_spans != 0 || counts.sync_spans != 0)
-            {
-                staged.trace_rows.watch(pool.serial, counts);
-                if before.is_some()
-                    && let Some(measurement) = &mut staged.trace_rows.large_watch
-                    && let Some(plan) = staged.trace_plan
-                {
-                    measurement.finish(
-                        plan,
-                        pool,
-                        counts,
-                        scans,
-                        staged.reused_bytes - prior,
-                        &staged.stamps[old_stamps..],
+            if learn {
+                let scans = observation.take_async_watch_spans();
+                if let Some(counts) = observation.take_watch_counts() {
+                    self.first_write.observe(
+                        pool.serial,
+                        &range,
+                        &staged.stamps,
+                        old_stamps,
+                        writes,
+                        &scans,
+                        counts.async_pages,
+                        counts.async_ns,
                     );
                 }
-            } else if before.is_some()
-                && let Some(measurement) = &mut staged.trace_rows.large_watch
-            {
-                measurement.clear();
             }
             Ok(())
         })
@@ -175,13 +137,12 @@ impl Coherence {
                 && let Some(stamp) =
                     self.sources
                         .exact_seed(pending.sources(), pool.serial, &watched)
-                && let Some(source) = space.reuse_cpu_source_first_write(&watched, stamp)
+                && space.reuse_cpu_source_first_write(&watched, stamp).is_some()
             {
                 let bytes = watched.end - watched.start;
                 staged.reused_bytes += bytes;
                 staged.first_write_bytes += bytes;
                 staged.first_write_pages += key.pages();
-                trace_reuse(staged, pool, source, watched.clone(), Some(stamp));
                 self.first_write.lent(key);
                 true
             } else {
@@ -268,13 +229,9 @@ impl Coherence {
                 );
             }
             staged.capture(CaptureSource::Canonical(space), pool, range.clone(), None)?;
-            staged.trace(pool, range.clone(), || Origin::CanonicalCopy);
             staged.stamps.push((pool.serial, range, None));
             return Ok(());
         };
-        if let Some(measurement) = &mut staged.trace_rows.large_watch {
-            measurement.mapping(&range, || source.diagnostic_mapping(range.start));
-        }
         let mut capture = |part, old: Option<&Arc<CpuSourceStamp>>| {
             Self::capture_source(source, pool, part, old.map(Arc::as_ref), staged)
         };
@@ -300,7 +257,6 @@ impl Coherence {
         match source.changes(range.clone(), old) {
             memory::CpuSourceChanges::Unchanged => {
                 staged.reused_bytes += bytes;
-                trace_reuse(staged, pool, source, range, old);
             }
             memory::CpuSourceChanges::Whole(stamp) => {
                 let stamp = Arc::new(stamp);
@@ -310,16 +266,11 @@ impl Coherence {
                     range.clone(),
                     Some(&stamp),
                 )?;
-                staged.trace(pool, range.clone(), || Origin::Copied {
-                    mapping: source.diagnostic_mapping(range.start),
-                    stamp: stamp.diagnostic_epochs(),
-                });
                 staged.stamps.push((pool.serial, range, Some(stamp)));
             }
             memory::CpuSourceChanges::Partial { stamp, ranges } => {
                 let stamp = Arc::new(stamp);
                 let mut reused = bytes;
-                let mut cursor = range.start;
                 for run in ranges {
                     reused -= run.end - run.start;
                     staged.capture(
@@ -328,36 +279,13 @@ impl Coherence {
                         run.clone(),
                         Some(&stamp),
                     )?;
-                    trace_reuse(staged, pool, source, cursor..run.start, old);
-                    staged.trace(pool, run.clone(), || Origin::Copied {
-                        mapping: source.diagnostic_mapping(run.start),
-                        stamp: stamp.diagnostic_epochs(),
-                    });
-                    cursor = run.end;
                     staged.stamps.push((pool.serial, run, Some(stamp.clone())));
                 }
-                trace_reuse(staged, pool, source, cursor..range.end, old);
                 staged.reused_bytes += reused;
             }
         }
         Ok(())
     }
-}
-
-fn trace_reuse(
-    staged: &mut Staging,
-    pool: &Pool,
-    source: memory::CpuSourceBytes<'_>,
-    range: Range<u64>,
-    old: Option<&CpuSourceStamp>,
-) {
-    let at = range.start;
-    staged.trace(pool, range, || Origin::StampReuse {
-        mapping: source.diagnostic_mapping(at),
-        stamp: old
-            .expect("source reuse always retains the original stamp")
-            .diagnostic_epochs(),
-    });
 }
 
 fn split(range: &Range<u64>) -> Option<u64> {

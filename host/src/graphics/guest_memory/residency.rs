@@ -17,7 +17,6 @@ use std::{
 };
 mod alias_geometry;
 mod aliases;
-mod census;
 mod initial;
 mod intervals;
 mod mapping;

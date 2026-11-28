@@ -3,20 +3,17 @@ pub(crate) mod capture;
 mod detile_run;
 mod islands;
 mod linear;
-mod mask_trace;
 mod packed;
 mod raw;
 mod record;
 mod region;
 mod repair;
-mod route_trace;
 pub(crate) mod seed;
 mod window;
 mod workspace;
 
 pub use capture::{PackedSeed, PackedSeedReservation};
-pub(crate) use detile_run::DetileRun;
-pub(crate) use detile_run::{WORK_NAMES as DETILE_WORK_NAMES, Work as DetileWork};
+pub(crate) use detile_run::{DetileRun, Work as DetileWork};
 pub use region::Region;
 pub use repair::DepthRepair;
 pub(crate) use workspace::{Cache, Workspace};
@@ -215,7 +212,6 @@ impl Recorder<'_> {
                     )?;
                 }
             }
-            route_trace::linear(image, raw, exact, reverse, copy.regions.len());
             self.ops.push(Op::Regions(copy));
             return Ok(());
         }
@@ -370,7 +366,6 @@ impl Recorder<'_> {
             chunks,
             reverse,
         };
-        route_trace::transfer(&mut transfer, raw, region, exact, windows, t.repair);
         if footprint == AliasFootprint::ORDERED_ALIAS_PLAN
             && !reverse
             && !any_masked

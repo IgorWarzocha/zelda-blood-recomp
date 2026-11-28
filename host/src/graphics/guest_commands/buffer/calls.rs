@@ -67,12 +67,6 @@ pub(super) fn local(
         buffer.seal_chunk()?;
         buffer.settle_scalars();
         let id = lifecycle::finish(buffer, counts, book, call, address)?;
-        crate::native_threads::guest_call(
-            call.cpu,
-            call.cpu.pc,
-            "nvn_recorder_seal",
-            format_args!("buffer={address} list={id}"),
-        );
         call.cpu.x[0] = id;
     }
     Ok(true)

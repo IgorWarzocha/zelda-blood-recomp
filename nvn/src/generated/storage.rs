@@ -97,7 +97,6 @@ impl Storage {
             .size(requirements.size)
             .sharing_mode(vk::SharingMode::EXCLUSIVE)
             .push_next(&mut flags);
-        ctx.preflight_buffer_create(&info)?;
         // The tape grouped nonzero requirements by type mask and kept the
         // largest alignment. VMA intersects that mask with the actual buffer.
         let (handle, lease) = unsafe {

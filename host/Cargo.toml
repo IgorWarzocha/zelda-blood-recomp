@@ -26,6 +26,5 @@ platform = { path = "../platform" }
 player = { path = "../player" }
 quick_cache = { version = "0.7", default-features = false }
 rt-module = { path = "../rt-module" }
-rangemap = "1.9"
 shader = { path = "../shader" }
 smallvec = "1"

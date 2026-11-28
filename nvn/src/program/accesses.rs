@@ -6,25 +6,13 @@ use std::{
     sync::Arc,
 };
 
-mod diagnostics;
-
 /// The recording's original rows stay available to retirement during sealing
 /// and to operation views after metadata publication.
 pub(super) struct Rows(Vec<Positioned>);
 
 impl Rows {
     pub(super) fn new(rows: Vec<Positioned>) -> Self {
-        let owner = Self(rows);
-        diagnostics::created(owner.retained_bytes());
-        owner
-    }
-
-    fn retained_bytes(&self) -> usize {
-        self.0.capacity() * size_of::<Positioned>() + size_of::<Self>() + 2 * size_of::<usize>()
-    }
-
-    pub(super) fn sealed(&self, views: usize) {
-        diagnostics::sealed(self.0.len(), views);
+        Self(rows)
     }
 }
 
@@ -33,12 +21,6 @@ impl Deref for Rows {
 
     fn deref(&self) -> &Self::Target {
         &self.0
-    }
-}
-
-impl Drop for Rows {
-    fn drop(&mut self) {
-        diagnostics::retired(self.retained_bytes());
     }
 }
 

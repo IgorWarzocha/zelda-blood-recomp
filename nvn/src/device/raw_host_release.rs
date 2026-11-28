@@ -67,30 +67,21 @@ impl Device {
             self.mapped_uploads.is_empty()
                 && self.new_images.is_empty()
                 && self.deferred_graphics_wait.is_none()
-                && self.postprocess_lineage.is_none()
         })
     }
 
     pub(crate) fn raw_host_release<'a>(
         &mut self,
-        spans: impl Iterator<Item = &'a Span>,
+        _spans: impl Iterator<Item = &'a Span>,
     ) -> Result<(Program, bool), Error> {
-        let lineage = self.postprocess_lineage.is_some();
-        if !lineage && let Some(program) = &self.host_raw_program {
+        if let Some(program) = &self.host_raw_program {
             return Ok((program.clone(), false));
         }
-        let ranges = if lineage {
-            spans.cloned().collect()
-        } else {
-            Box::default()
-        };
         let program = self.compile(|r| {
-            r.ops.push(Op::HostRaw(ranges));
+            r.ops.push(Op::HostRaw(Box::default()));
             Ok(())
         })?;
-        if !lineage {
-            self.host_raw_program = Some(program.clone());
-        }
+        self.host_raw_program = Some(program.clone());
         Ok((program, true))
     }
 }

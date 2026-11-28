@@ -52,13 +52,7 @@ impl PreparedTextureView {
             return Ok(view.clone());
         }
         let view = self.binding.view_prepared(device, self.usage, &self.info)?;
-        Ok(self
-            .realized
-            .get_or_init(|| {
-                diagnostics::realized(&self.binding, self.usage, &self.info, &view);
-                view
-            })
-            .clone())
+        Ok(self.realized.get_or_init(|| view).clone())
     }
 
     pub(in crate::graphics) fn detached_admitted(&self) -> Result<bool, BootFault> {

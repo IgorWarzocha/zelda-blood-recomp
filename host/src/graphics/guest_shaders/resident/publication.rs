@@ -31,22 +31,17 @@ struct CachedPacket {
     patch_first_group: bool,
     runtime_directory: bool,
     partial_descriptors: bool,
-    diagnostic_flags: bool,
     mapping_revision: u64,
     packet: Arc<StagePacket>,
 }
 impl CachedPacket {
     fn matches(&self, input: &PacketInputs<'_>, device: &Device) -> bool {
         if self.mapping_revision != device.mapping_revision()
-            || device.scene_window_trace_enabled()
             || self.words != input.words
             || self.driver_patch != input.driver_patch
             || self.patch_first_group != input.patch_first_group
             || self.runtime_directory != input.runtime_directory
             || self.partial_descriptors != device.caps().partial_descriptors
-            || self.diagnostic_flags
-                != (nvn::input_authority_diagnostics()
-                    || crate::graphics::guest_memory::lineage::enabled())
             || self.source.as_ptr() != Arc::as_ptr(input.source)
             || self.banks.as_ptr() != Arc::as_ptr(&input.operands.banks)
             || !std::ptr::eq(self.windows.as_ptr(), Arc::as_ptr(&input.operands.windows))
@@ -116,15 +111,13 @@ impl Publication {
         if let Some(packet) = self.try_cached(input, device) {
             return Ok(packet);
         }
-        let diagnostic = device.scene_window_trace_enabled();
         let same_code = self
             .facts
             .as_ref()
-            .is_some_and(|facts| facts.same_code(input, diagnostic));
+            .is_some_and(|facts| facts.same_code(input, false));
         // Source/artifact compatibility is immutable. Reuse the original
         // template's admitted analysis for both bank footprints and indirect
-        // mirrors. Current launch and diagnostic
-        // requirements still decide which physical words are needed.
+        // mirrors. Current launch requirements still decide which physical words are needed.
         let compatible_reads = if same_code {
             self.facts.as_ref().unwrap().read_ranges.is_some()
         } else {
@@ -136,7 +129,6 @@ impl Publication {
             input.source.scene_postprocess_stage()
         };
         let driver_copy_words = input.driver_copy_words(
-            diagnostic,
             scene.as_ref().map(|scene| *scene).map_err(|_| ()),
             compatible_reads.then_some(input.analysis.as_ref()),
         );
@@ -151,7 +143,7 @@ impl Publication {
                 // A C1 extent proves no identity across different sources.
                 self.banks = std::array::from_fn(|_| banks::Binding::default());
             } else {
-                // Source/artifact/diagnostic facts own the fixed-read proof.
+                // Source/artifact facts own the fixed-read proof.
                 // Revoke its bank projections once at this actual mutation.
                 self.banks
                     .iter_mut()
@@ -162,7 +154,7 @@ impl Publication {
             self.facts = Some(Facts {
                 source: input.source.clone(),
                 artifact: input.artifact.clone(),
-                diagnostic,
+                diagnostic: false,
                 scene: scene.map_err(fault)?,
                 origin_reader: input.artifact.stage == n::Stage::Fragment
                     && input.source.original_identity().map_err(fault)? == scene::ORIGIN_SOURCE,
@@ -174,18 +166,12 @@ impl Publication {
             });
         }
         let facts = self.facts.as_ref().unwrap();
-        let snapshot =
-            input.artifact.stage == n::Stage::Compute && input.dispatch_snapshot_configured();
-        let diagnostic_source = diagnostic.then(|| input.source.identity());
-        let fade_vertex = diagnostic_source == Some(nvn::scene::FADE_VERTEX);
-        let fade_fragment = diagnostic_source == Some(nvn::scene::FADE_FRAGMENT);
         let mut groups: [nvn::PhysicalInputs; n::CBUF_COUNT + 4] = Default::default();
         let mut bank_uses = 0;
         let mut holes = Vec::new();
         let mut constants = [n::ConstantBank::default(); n::CBUF_COUNT];
         let mut scene_driver_use = None;
         let mut indirect_driver = None;
-        let mut fade_operand = None;
         let mut active = input
             .bank_plan
             .map_or((1 << n::CBUF_COUNT) - 1, |plan| plan.slots);
@@ -197,9 +183,9 @@ impl Publication {
                 input,
                 cache,
                 device,
-                facts.scene.is_some() || fade_vertex || (fade_fragment && slot == 7),
+                facts.scene.is_some(),
                 facts.prefixes[slot],
-                if facts.diagnostic || facts.tagged || facts.origin_reader || snapshot {
+                if facts.tagged || facts.origin_reader {
                     None
                 } else {
                     facts
@@ -207,7 +193,7 @@ impl Publication {
                         .as_ref()
                         .and_then(|analysis| analysis.constant_read_ranges[slot].as_ref())
                 },
-                if facts.diagnostic || facts.tagged || snapshot {
+                if facts.tagged {
                     None
                 } else {
                     facts.read_ranges.as_ref().map(|a| a.compute_group_reads)
@@ -215,24 +201,8 @@ impl Publication {
                 physical_driver_patch,
             )?;
             constants[slot] = bank.constant;
-            if let Some(usage) = bank.uses.iter().next() {
-                if slot == 0 && facts.scene.is_some() {
-                    scene_driver_use = Some(bank_uses);
-                }
-                if fade_fragment
-                    && slot == 7
-                    && let Bank::Guest(range) = input.operands.banks.banks[slot]
-                {
-                    fade_operand =
-                        usage
-                            .range
-                            .slice(0, 44)
-                            .ok()
-                            .map(|data| nvn::scene::FadeOperand {
-                                guest: range.address,
-                                data,
-                            });
-                }
+            if bank.uses.iter().next().is_some() && slot == 0 && facts.scene.is_some() {
+                scene_driver_use = Some(bank_uses);
             }
             bank_uses += bank.uses.len();
             groups[slot] = bank.uses;
@@ -270,8 +240,6 @@ impl Publication {
             && !mutable
             && facts.scene.is_none()
             && !facts.origin_reader
-            && !fade_vertex
-            && !fade_fragment
             && !facts.tagged
         {
             self.root.publish_root(device, root_words).map_err(fault)?
@@ -283,15 +251,6 @@ impl Publication {
                 None,
             )
         };
-        if fade_vertex {
-            fade_operand = fade::vertex(
-                input,
-                windows.spans.get().unwrap(),
-                groups[..n::CBUF_COUNT + 3]
-                    .iter()
-                    .flat_map(nvn::PhysicalInputs::iter),
-            );
-        }
         if facts.tagged {
             let ranges: Vec<_> = windows
                 .spans
@@ -346,10 +305,7 @@ impl Publication {
         let packet = Arc::new(StagePacket {
             witnesses: input.witnesses.clone(),
             pointers: input.pointer_witness.clone(),
-            diagnostic_source: (facts.tagged
-                || nvn::input_authority_diagnostics()
-                || crate::graphics::guest_memory::lineage::enabled())
-            .then(|| Arc::new(input.source.identity())),
+            diagnostic_source: facts.tagged.then(|| Arc::new(input.source.identity())),
             null_checks,
             holes,
             artifact: input.artifact.clone(),
@@ -368,18 +324,8 @@ impl Publication {
                 .pins_subgroup32(facts.stage, input.artifact.local_size),
             scene,
             scene_origin_reader: facts.origin_reader,
-            fade_operand: fade_operand.map(Box::new),
-            world_c3: (constants[3].address, constants[3].bytes),
         });
-        if !mutable
-            && !diagnostic
-            && !snapshot
-            && facts.scene.is_none()
-            && !facts.origin_reader
-            && !facts.tagged
-            && !fade_vertex
-            && !fade_fragment
-        {
+        if !mutable && facts.scene.is_none() && !facts.origin_reader && !facts.tagged {
             self.cached = Some(CachedPacket {
                 source: Arc::downgrade(input.source),
                 banks: Arc::downgrade(&input.operands.banks),
@@ -391,8 +337,6 @@ impl Publication {
                 patch_first_group: input.patch_first_group,
                 runtime_directory: input.runtime_directory,
                 partial_descriptors: device.caps().partial_descriptors,
-                diagnostic_flags: nvn::input_authority_diagnostics()
-                    || crate::graphics::guest_memory::lineage::enabled(),
                 mapping_revision: device.mapping_revision(),
                 packet: packet.clone(),
             });

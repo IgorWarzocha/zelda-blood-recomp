@@ -13,7 +13,6 @@ pub(in crate::graphics::guest_memory) struct HostReleases(Arc<Mutex<ReleaseState
 #[derive(Default)]
 pub(in crate::graphics::guest_memory) struct ReleaseState {
     pub(in crate::graphics::guest_memory) ranges: Intervals<HostVisible>,
-    pub(in crate::graphics::guest_memory) lineage: Option<nvn::scene::PostprocessLineage>,
 }
 
 impl ReleaseState {

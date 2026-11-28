@@ -25,10 +25,8 @@ pub(super) struct CapturedInputs {
 struct AdmittedInputs {
     images: ImageWrites,
     sources: sources::Sources,
-    seeds: Vec<seed::Seed>,
     operations: usize,
     counts: InputCounts,
-    trace: input_trace::Accepted,
     protections: Vec<Protection>,
     preservation: PreservationCounts,
     compares: CompareCounts,
@@ -67,7 +65,6 @@ pub(in crate::graphics) struct OperationInput {
     seed: Option<seed::Seed>,
     report_demands: Vec<nvn::PhysicalSlice>,
     counts: Option<InputCounts>,
-    trace: Option<input_trace::Rows>,
 }
 
 impl OperationInput {
@@ -75,24 +72,10 @@ impl OperationInput {
         &self.plan.aliases
     }
 
-    pub(super) fn alias_input(
-        &mut self,
-    ) -> (
-        &[residency::AliasPoint],
-        Vec<nvn::PhysicalSlice>,
-        Option<&mut crate::graphics::guest_memory::lineage::MaterialImages>,
-    ) {
-        let trace = if crate::graphics::guest_memory::texture::diagnostics::enabled() {
-            self.trace
-                .as_mut()
-                .map(|trace| &mut trace.lineage.materials)
-        } else {
-            None
-        };
+    pub(super) fn alias_input(&mut self) -> (&[residency::AliasPoint], Vec<nvn::PhysicalSlice>) {
         (
             &self.plan.aliases,
             std::mem::take(&mut self.report_demands),
-            trace,
         )
     }
 
@@ -161,7 +144,6 @@ impl IssueInputs {
         self.admitted
             .sources
             .stage(std::mem::take(&mut seed.stamps));
-        self.admitted.seeds.push(seed);
     }
 
     pub(super) fn admit_preservation(
@@ -251,11 +233,8 @@ impl IssueInputs {
             .find_map(|guard| guard.generation(page))
     }
 
-    pub(super) fn admit_body(&mut self, mut input: OperationInput, gpu_gated: bool) {
+    pub(super) fn admit_body(&mut self, input: OperationInput) {
         debug_assert!(input.counts.is_none() && input.seed.is_none());
-        if let Some(trace) = input.trace.take() {
-            self.admitted.trace.admit(trace, gpu_gated);
-        }
         for write in input.plan.writes.iter() {
             self.writers
                 .raw
@@ -321,7 +300,6 @@ impl Resources {
             admitted:
                 AdmittedInputs {
                     images,
-                    seeds,
                     sources,
                     operations,
                     counts:
@@ -339,7 +317,6 @@ impl Resources {
                             pending: compare_pending_words,
                             committed: compare_committed_words,
                         },
-                    trace,
                     protections,
                     preservation,
                 },
@@ -416,9 +393,6 @@ impl Resources {
             protection.accept(&mut armed);
         }
         self.aliases.commit(aliases, &receipt, &releases);
-        for seed in seeds {
-            seed.trace_video(&receipt);
-        }
         self.coherence.sources.commit(sources);
         self.coherence
             .authority
@@ -445,9 +419,6 @@ impl Resources {
                     receipt.value(),
                 ),
             );
-        }
-        if nvn::input_authority_diagnostics() {
-            trace.emit(receipt.value(), device);
         }
         Ok(receipt)
     }

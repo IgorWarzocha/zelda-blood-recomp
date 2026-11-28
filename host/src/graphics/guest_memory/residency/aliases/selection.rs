@@ -1,7 +1,7 @@
 //! Resolve a stage's reachable image reads at this operation's byte cut.
 //! Keep guest loads and ordinals unchanged while linking the reachable views.
 use super::*;
-use crate::graphics::guest_memory::raw_words::{WordLoan, WordMiss};
+use crate::graphics::guest_memory::raw_words::WordLoan;
 use std::collections::HashSet;
 use std::sync::OnceLock;
 mod materials;
@@ -89,8 +89,7 @@ impl AliasPoint {
     pub(super) fn selected(
         &self,
         blocked: impl Fn(u64) -> bool,
-        mut read: impl FnMut(nvn::TextureInput, &[u8; 32], &mut Stats) -> Option<u32>,
-        stats: &mut Stats,
+        mut read: impl FnMut(nvn::TextureInput) -> Option<u32>,
     ) -> Option<Vec<Option<Vec<usize>>>> {
         if !self.selection {
             return None;
@@ -103,22 +102,13 @@ impl AliasPoint {
                         // A second invocation of this command could write the selector
                         // before the first invocation reads it. A pre-op value is not a
                         // proof in that case, even if the raw producer is known.
-                        let allowed = qualifier.select(&mut |input| {
+                        qualifier.select(&mut |input| {
                             if blocked(input.physical) {
-                                stats.writer_conflicts += 1;
                                 None
                             } else {
-                                let word = read(input, qualifier.source(), stats);
-                                stats.unavailable += usize::from(word.is_none());
-                                word
+                                read(input)
                             }
-                        });
-                        stats.fallbacks += usize::from(allowed.is_none());
-                        if allowed.is_some() {
-                            stats.groups += 1;
-                            stats.candidates += group.material.descriptor_count();
-                        }
-                        allowed
+                        })
                     })
                 })
                 .collect(),
@@ -154,61 +144,11 @@ impl AliasPoint {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Stats {
-    pub groups: usize,
-    pub candidates: usize,
-    pub selected: usize,
-    pub fallbacks: usize,
-    pub writer_conflicts: usize,
-    pub unavailable: usize,
-    memo_words: usize,
-    small_seed_words: usize,
-    projected_words: usize,
-    first_miss: Option<Box<FirstMiss>>,
-    ordered: usize,
-    deferred: usize,
-    omitted: usize,
-    omitted_deferred: usize,
-    full_materials: usize,
-    reused_materials: usize,
-    resolved_materials: usize,
-}
-
-struct FirstMiss {
-    op: usize,
-    input: nvn::TextureInput,
-    source: [u8; 32],
-    plane: &'static str,
-    pending: bool,
-    proof: WordMiss,
-}
-
-impl std::fmt::Display for FirstMiss {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "op={} physical={:#x} guest={:#x} origin={:?} plane={} plane_pending={} source=",
-            self.op,
-            self.input.physical,
-            self.input.guest,
-            self.input.origin,
-            self.plane,
-            self.pending
-        )?;
-        for byte in self.source {
-            write!(f, "{byte:02x}")?;
-        }
-        write!(f, " {}", self.proof)
-    }
-}
-
 impl Cut<'_> {
     pub(super) fn project_words<'p>(
         &self,
         points: impl Iterator<Item = &'p AliasPoint>,
         loan: &mut WordLoan<'_>,
-        audit: bool,
     ) {
         if !loan.start_projection() {
             return;
@@ -235,7 +175,7 @@ impl Cut<'_> {
                     .map(|(word, _)| word)
             });
         }
-        loan.finish_projection(audit);
+        loan.finish_projection();
     }
 
     pub(super) fn select(
@@ -243,10 +183,8 @@ impl Cut<'_> {
         point: &AliasPoint,
         physical: &nvn::PhysicalAccesses,
         loan: &mut WordLoan<'_>,
-        stats: &mut Stats,
-        audit: bool,
     ) -> Option<Vec<Option<Vec<usize>>>> {
-        self.select_blocked(point, loan, stats, audit, |at| {
+        self.select_blocked(point, loan, |at| {
             point
                 .raw_writers
                 .get_or_init(|| RawWriters::new(physical.potential_writers()))
@@ -259,89 +197,14 @@ impl Cut<'_> {
         &self,
         point: &AliasPoint,
         loan: &mut WordLoan<'_>,
-        stats: &mut Stats,
-        audit: bool,
         blocked: impl Fn(u64) -> bool,
     ) -> Option<Vec<Option<Vec<usize>>>> {
-        point.selected(
-            blocked,
-            |input, source, stats| {
-                let at = input.physical;
-                let proof =
-                    match self
-                        .accepted
-                        .words
-                        .read_checked(&self.state.pending.words, loan, at)
-                    {
-                        Ok((word, proof)) => {
-                            stats.memo_words += usize::from(proof.memo);
-                            stats.small_seed_words += usize::from(proof.small_seed);
-                            stats.projected_words += usize::from(proof.projected);
-                            return Some(word);
-                        }
-                        Err(proof) => proof,
-                    };
-                if audit && stats.first_miss.is_none() {
-                    let pending = self.state.pending.current.at(at);
-                    let owner = match pending.or_else(|| self.accepted.current.at(at)) {
-                        None => "unowned",
-                        Some(OwnerPlane::Raw) => "raw",
-                        Some(OwnerPlane::CpuSeed) => "cpu_seed",
-                        Some(OwnerPlane::Image(_)) => "image",
-                        Some(OwnerPlane::Mirrored(_)) => "mirror",
-                    };
-                    stats.first_miss = Some(Box::new(FirstMiss {
-                        op: point.index,
-                        input,
-                        source: *source,
-                        plane: owner,
-                        pending: pending.is_some(),
-                        proof,
-                    }));
-                }
-                None
-            },
-            stats,
-        )
-    }
-}
-
-impl Stats {
-    pub fn emit_materials(&self) {
-        if self.ordered != 0 {
-            platform::frame_trace::event(
-                "nvn_ordered_material",
-                format_args!(
-                    "ordered_slots={} deferred_slots={} omitted_slots={} omitted_deferred_slots={} full_materials={} resolved_materials={} reused_materials={}",
-                    self.ordered,
-                    self.deferred,
-                    self.omitted,
-                    self.omitted_deferred,
-                    self.full_materials,
-                    self.resolved_materials,
-                    self.reused_materials,
-                ),
-            );
-        }
-    }
-
-    pub fn report(&self, program: usize) {
-        if self.groups + self.fallbacks != 0 {
-            eprintln!(
-                "nvn.alias_selection program={program} qualified={} candidates={} selected={} fallbacks={} writable_dependencies={} unavailable_words={} memo_words={} small_seed_words={} projected_words={}",
-                self.groups,
-                self.candidates,
-                self.selected,
-                self.fallbacks,
-                self.writer_conflicts,
-                self.unavailable,
-                self.memo_words,
-                self.small_seed_words,
-                self.projected_words
-            );
-            if let Some(miss) = &self.first_miss {
-                eprintln!("nvn.raw_word_miss program={program} {miss}");
-            }
-        }
+        point.selected(blocked, |input| {
+            self.accepted
+                .words
+                .read_checked(&self.state.pending.words, loan, input.physical)
+                .ok()
+                .map(|(word, _)| word)
+        })
     }
 }

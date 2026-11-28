@@ -1,12 +1,12 @@
 //! The sealed command encoder is shared by ordinary and sampled commands.
-use super::{Source, images::Images, ordered, outputs, rendering::Cuts, tapes, window_trace};
+use super::{Source, images::Images, ordered, outputs, rendering::Cuts, tapes};
 use crate::{
     Error, commands::Op, context::Context, hazards::Hazards, predicate::Gate, surface::Surface,
 };
 use std::sync::Arc;
 pub(super) mod commands;
 mod recording;
-pub(super) use recording::{record, record_owned};
+pub(super) use recording::record_owned;
 mod tiling;
 
 #[derive(Clone, Copy)]
@@ -65,7 +65,6 @@ pub(super) struct Recorded {
     pub seed_images: Vec<Surface>,
     pub has_shaders: bool,
     pub scene: Vec<Arc<crate::scene::SceneOp>>,
-    pub window_writes: window_trace::Writes,
     pub published_reads: u64,
     pub reader_releases: u64,
 }

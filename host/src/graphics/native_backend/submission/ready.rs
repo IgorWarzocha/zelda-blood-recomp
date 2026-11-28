@@ -2,7 +2,6 @@
 //! A batch's producer wakes the exact runnable head (or the inbox wakes us
 //! for a newly accepted head). No polling timeout or whole-window join.
 use super::*;
-use guest_commands::prefix_trace as trace;
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
     future::Future,
@@ -16,7 +15,6 @@ type Task<'a> = Pin<Box<dyn Future<Output = Result<bool, BootFault>> + 'a>>;
 struct Ready {
     wake: Arc<Wake>,
     runnable: AtomicBool,
-    reservation: Option<usize>,
 }
 
 impl TaskWake for Ready {
@@ -26,9 +24,6 @@ impl TaskWake for Ready {
 
     fn wake_by_ref(self: &Arc<Self>) {
         if !self.runnable.swap(true, Ordering::AcqRel) {
-            if let Some(reservation) = self.reservation {
-                trace::event(format_args!("edge=runnable reservation={reservation}"));
-            }
             self.wake.notify();
         }
     }
@@ -48,12 +43,9 @@ impl<'a> Head<'a> {
         device: SharedDevice,
         wake: &Arc<Wake>,
     ) -> Self {
-        let reservation =
-            trace::tracks(job.accepted.queue()).then(|| job.accepted.reservation_key());
         let ready = Arc::new(Ready {
             wake: wake.clone(),
             runnable: AtomicBool::new(true),
-            reservation,
         });
         let waker = Waker::from(ready.clone());
         let cancellation = job.accepted.cancellation();
@@ -85,26 +77,9 @@ impl<'a> Head<'a> {
 
     fn poll(&mut self) -> Poll<Result<bool, BootFault>> {
         if self.ready.runnable.swap(false, Ordering::AcqRel) {
-            let reservation = self.ready.reservation.filter(|_| trace::active());
-            if let Some(reservation) = reservation {
-                trace::event(format_args!("edge=poll-start reservation={reservation}"));
-            }
-            let result = self
-                .task
+            self.task
                 .as_mut()
-                .poll(&mut Context::from_waker(&self.waker));
-            if let Some(reservation) = reservation {
-                let status = match &result {
-                    Poll::Pending => "pending",
-                    Poll::Ready(Ok(true)) => "complete",
-                    Poll::Ready(_) => "failed",
-                };
-                trace::event(format_args!(
-                    "edge=poll-end reservation={reservation} status={status} runnable={}",
-                    self.ready.runnable.load(Ordering::Acquire),
-                ));
-            }
-            result
+                .poll(&mut Context::from_waker(&self.waker))
         } else {
             Poll::Pending
         }
@@ -133,19 +108,7 @@ pub(super) fn drive(
                 Ok(Message::Prepare(job)) => {
                     let identity = job.accepted.queue();
                     if !failed.contains(&identity) {
-                        let queue = queues.entry(identity).or_default();
-                        if trace::tracks(identity) && trace::active() {
-                            let predecessor = queue
-                                .successors
-                                .back()
-                                .map(|job| job.accepted.reservation_key())
-                                .or_else(|| queue.head.as_ref()?.ready.reservation);
-                            trace::event(format_args!(
-                                "edge=realization-inbox queue_identity={identity} reservation={} predecessor={predecessor:?}",
-                                job.accepted.reservation_key(),
-                            ));
-                        }
-                        queue.successors.push_back(job);
+                        queues.entry(identity).or_default().successors.push_back(job);
                     }
                 }
                 Ok(Message::Cancel) => return cancel(actor, queues),
@@ -166,7 +129,6 @@ pub(super) fn drive(
 
         let mut advanced = false;
         let mut empty = Vec::new();
-        let mut park_reservation = None;
         for (&identity, queue) in &mut queues {
             if actor.frozen() {
                 break;
@@ -187,8 +149,6 @@ pub(super) fn drive(
                         failed.insert(identity);
                         queue.successors.clear();
                     }
-                } else if head.ready.reservation.is_some() && trace::active() {
-                    park_reservation = head.ready.reservation;
                 }
             }
             if queue.head.is_none() && queue.successors.is_empty() {
@@ -199,15 +159,7 @@ pub(super) fn drive(
             queues.remove(&identity);
         }
         if !advanced {
-            if let Some(reservation) = park_reservation {
-                let start_ns = platform::frame_trace::now_ns();
-                let registered = wake.wait_registered(observed, None);
-                trace::event(format_args!(
-                    "edge=park-return reservation={reservation} start_ns={start_ns} registered={registered}"
-                ));
-            } else {
-                wake.wait(observed, None);
-            }
+            wake.wait(observed, None);
         }
     }
 }

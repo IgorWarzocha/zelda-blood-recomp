@@ -14,15 +14,11 @@ type RawCopies = BTreeMap<usize, (Image, Runs)>;
 #[derive(Default)]
 struct Runs {
     ranges: Vec<Range<u64>>,
-    seen: usize,
     unordered: bool,
 }
 
 impl Runs {
-    fn push(&mut self, part: Range<u64>, measure: bool) {
-        if measure {
-            self.seen += 1;
-        }
+    fn push(&mut self, part: Range<u64>) {
         if let Some(last) = self.ranges.last_mut() {
             if part.start < last.start {
                 self.unordered = true;
@@ -46,7 +42,6 @@ pub(super) struct Copies {
     to_raw: RawCopies,
     targets: BTreeMap<usize, Target>,
     has_direct: bool,
-    measure: bool,
 }
 
 enum Target {
@@ -57,16 +52,15 @@ enum Target {
 pub(super) struct SourceRuns<'a> {
     to_raw: &'a mut RawCopies,
     to_image: Runs,
-    measure: bool,
 }
 
 impl SourceRuns<'_> {
     pub(super) fn raw(&mut self, image: &Image, range: Range<u64>) {
-        raw_group(self.to_raw, image).push(range, self.measure);
+        raw_group(self.to_raw, image).push(range);
     }
 
     pub(super) fn image(&mut self, range: Range<u64>) {
-        self.to_image.push(range, self.measure);
+        self.to_image.push(range);
     }
 }
 
@@ -83,8 +77,6 @@ pub(super) struct SealedCopies {
     to_raw: RawCopies,
     to_image: Vec<Import>,
     direct: Vec<Direct>,
-    source_ranges: usize,
-    stored_ranges: usize,
 }
 
 struct Import {
@@ -94,15 +86,8 @@ struct Import {
 }
 
 impl Copies {
-    pub fn new(measure: bool) -> Self {
-        Self {
-            measure,
-            ..Self::default()
-        }
-    }
-
     pub fn raw(&mut self, image: &Image, range: Range<u64>) {
-        raw_group(&mut self.to_raw, image).push(range, self.measure);
+        raw_group(&mut self.to_raw, image).push(range);
     }
 
     /// Stream one destination from the original pre-operation planes, then
@@ -117,7 +102,6 @@ impl Copies {
         let mut source = SourceRuns {
             to_raw: &mut self.to_raw,
             to_image: Runs::default(),
-            measure: self.measure,
         };
         let target = if let Some((src, copy)) = qualify(&mut source) {
             self.has_direct = true;
@@ -146,8 +130,6 @@ impl Copies {
             .then(|| DirectConflicts::collect(&self.targets));
         let mut direct = Vec::new();
         let mut to_image = Vec::new();
-        let mut source_ranges = 0;
-        let mut stored_ranges = 0;
         for target in self.targets.into_values() {
             let (image, mut runs, partial) = match target {
                 Target::Raw(image, runs, partial) => (image, runs, partial),
@@ -160,16 +142,12 @@ impl Copies {
                     let raw = raw_group(&mut self.to_raw, &entry.src);
                     let mut runs = Runs::default();
                     for part in ranges {
-                        raw.push(part.clone(), self.measure);
-                        runs.push(part.clone(), self.measure);
+                        raw.push(part.clone());
+                        runs.push(part.clone());
                     }
                     (entry.dst, runs, false)
                 }
             };
-            if self.measure {
-                source_ranges += runs.seen;
-                stored_ranges += runs.ranges.len();
-            }
             runs.seal();
             let repair = if partial {
                 cut.depth_repair(&image, &runs.ranges)
@@ -183,18 +161,12 @@ impl Copies {
             });
         }
         for (_, runs) in self.to_raw.values_mut() {
-            if self.measure {
-                source_ranges += runs.seen;
-                stored_ranges += runs.ranges.len();
-            }
             runs.seal();
         }
         SealedCopies {
             to_raw: self.to_raw,
             to_image,
             direct,
-            source_ranges,
-            stored_ranges,
         }
     }
 }
@@ -241,10 +213,6 @@ impl DirectConflicts {
 }
 
 impl SealedCopies {
-    pub fn measured_ranges(&self) -> (usize, usize) {
-        (self.source_ranges, self.stored_ranges)
-    }
-
     pub fn groups(&self) -> impl Iterator<Item = (&Image, &[Range<u64>], bool)> {
         self.to_raw
             .values()
@@ -367,12 +335,11 @@ impl Cut<'_> {
                             {
                                 available.push(
                                     r.start.max(part.start) - base..r.end.min(part.end) - base,
-                                    false,
                                 );
                             }
                         }
                         OwnerPlane::Raw | OwnerPlane::CpuSeed | OwnerPlane::Mirrored(_) => {
-                            available.push(part.start - base..part.end - base, false);
+                            available.push(part.start - base..part.end - base);
                         }
                     },
                 );

@@ -1,6 +1,7 @@
 //! Index only the original blocked fragments. Touches nominate command
 //! positions; the separate byte union proves complete writer coverage.
-use super::{PhysicalSlice, Ranges, extent};
+use super::{PhysicalSlice, extent};
+use crate::hazards::Ranges;
 
 struct Row {
     start: u64,

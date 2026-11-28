@@ -24,11 +24,6 @@ pub(super) struct Sources {
     entries: HashMap<Key, Entry>,
     clock: VecDeque<Key>,
     bytes: usize,
-    requests: u64,
-    hits: u64,
-    validated: u64,
-    evictions: u64,
-    oversized: u64,
 }
 
 impl Sources {
@@ -38,30 +33,20 @@ impl Sources {
             entries: HashMap::with_capacity(MAX_SOURCES),
             clock: VecDeque::with_capacity(MAX_SOURCES),
             bytes: 0,
-            requests: 0,
-            hits: 0,
-            validated: 0,
-            evictions: 0,
-            oversized: 0,
         }
     }
 
     pub(super) fn load(&mut self, request: &GraphicsRequest) -> Result<Source, String> {
-        self.requests += 1;
         let key = request.source_identity();
         let source = if let Some(entry) = self.entries.get_mut(&key) {
             entry.referenced = true;
-            self.hits += 1;
             entry.source.fork_inputs()
         } else {
             // Authenticate the native link, original source file, declared
             // extents and complete paired-task identity before retaining it.
             let source = request.load_source(&self.root)?;
-            self.validated += 1;
             let bytes = input_bytes(&source);
-            if bytes > MAX_INPUT_BYTES {
-                self.oversized += 1;
-            } else {
+            if bytes <= MAX_INPUT_BYTES {
                 self.make_room(bytes);
                 self.entries.insert(
                     key,
@@ -76,9 +61,6 @@ impl Sources {
             }
             source
         };
-        if self.requests.is_power_of_two() {
-            self.report();
-        }
         Ok(source)
     }
 
@@ -90,28 +72,8 @@ impl Sources {
                 self.clock.push_back(key);
             } else {
                 self.bytes -= self.entries.remove(&key).unwrap().bytes;
-                self.evictions += 1;
             }
         }
-    }
-
-    fn report(&self) {
-        eprintln!(
-            "native.startup source_inputs requests={} hits={} validated={} evictions={} oversized={} retained={} input_bytes={}; checked native identities, private analyses",
-            self.requests,
-            self.hits,
-            self.validated,
-            self.evictions,
-            self.oversized,
-            self.entries.len(),
-            self.bytes,
-        );
-    }
-}
-
-impl Drop for Sources {
-    fn drop(&mut self) {
-        self.report();
     }
 }
 

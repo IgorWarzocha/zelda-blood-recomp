@@ -1,7 +1,6 @@
 //! Assemble one native graphics launch from retained stage and target products.
 mod arguments;
 mod assembly;
-mod fade;
 mod geometry;
 use geometry::{Geometry, OriginOperands};
 mod template;
@@ -185,38 +184,7 @@ impl Cache {
         drop(retained_pipeline);
         let (viewport, scissor) = raster::viewport_and_scissor(graphics, extent, modes.upper_left)?;
         let vertices = inputs.vertices.resolve(graphics, device)?;
-        let diagnostics = (super::super::native_scene::world_input_enabled()
-            || device.scene_window_trace_enabled()
-                && attachments
-                    .colors
-                    .iter()
-                    .flatten()
-                    .any(|view| device.scene_window_trace_candidate(view.surface())))
-        .then(|| {
-            let sources = sources.map(|source| source.map_or([0; 32], |s| s.identity()));
-            Arc::new(nvn::scene::DrawDiagnostics {
-                sources,
-                world_c3: std::array::from_fn(|i| {
-                    assembly.stages[i].as_ref().map_or((0, 0), |s| s.world_c3)
-                }),
-                fragment_c7: assembly.stages[1]
-                    .as_ref()
-                    .and_then(|s| s.fade_operand.as_deref().cloned()),
-                vertex_palette: assembly.stages[0]
-                    .as_ref()
-                    .and_then(|s| s.fade_operand.as_deref().cloned()),
-                vertex_fetch: (sources == [nvn::scene::FADE_VERTEX, nvn::scene::FADE_FRAGMENT])
-                    .then(|| {
-                        fade::fetch(
-                            &inputs.vertices,
-                            graphics,
-                            &vertices,
-                            next.command,
-                            index.as_ref(),
-                        )
-                    }),
-            })
-        });
+        let _ = (sources, next);
         let draw = nvn::Draw {
             rate,
             colors: attachments.colors.clone(),
@@ -231,7 +199,6 @@ impl Cache {
             binding_layouts: assembly.layouts.clone(),
             vertex_input: inputs.vertex_input.clone(),
             args,
-            diagnostics,
         };
         let origin = if scene_enabled
             && assembly.stages[1]
@@ -255,19 +222,6 @@ impl Cache {
             )?
         } else {
             None
-        };
-        let origin = if origin.is_none()
-            && scene_enabled
-            && modes.negative_one_to_one
-            && super::super::native_scene::world_input_enabled()
-        {
-            super::super::native_scene::depth_probe::Candidate::qualify(&draw, &assembly.stages)
-                .map(|candidate| {
-                    requirements.mappings(candidate.bank.mapping_witnesses());
-                    Marker::WorldDepth(candidate)
-                })
-        } else {
-            origin
         };
         // Once installed, the executable cannot regress. An unresolved
         // draw (including any operand patch commands) owns a separate
@@ -296,17 +250,6 @@ impl Cache {
                     &draw.args,
                     &assembly.stages,
                     mesh_words.as_ref(),
-                )?;
-                super::argument_probe::mesh(
-                    record,
-                    &draw,
-                    mesh_words.as_ref(),
-                    sources
-                        .iter()
-                        .zip([assembly.stages[3].as_ref(), assembly.stages[1].as_ref()])
-                        .filter_map(|(source, stage)| {
-                            Some((source.as_ref()?.identity(), stage?.artifact.fingerprint))
-                        }),
                 )?;
                 record.guest_draw_planned(
                     &template.native,

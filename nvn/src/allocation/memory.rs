@@ -1,5 +1,4 @@
 //! A resource owns one VMA lease. DMA-BUF imports stay direct Vulkan allocations.
-use super::audit;
 use crate::{Error, context::Context};
 use ash::vk;
 use std::{ptr::NonNull, sync::Arc};
@@ -10,7 +9,6 @@ pub(crate) struct Memory {
     pub(super) flags: vk::MemoryPropertyFlags,
     mapped: Option<usize>,
     backing: Backing,
-    _charge: Option<audit::Charge>,
     // Keep device dispatch alive through the backing's final release.
     _device: Arc<dyn Send + Sync>,
 }
@@ -67,15 +65,13 @@ impl Memory {
     pub(crate) fn from_gpu(
         ctx: &Context,
         gpu: native_vk::GpuAllocation,
-        site: &'static std::panic::Location<'static>,
+        _site: &'static std::panic::Location<'static>,
     ) -> Self {
-        let heap = ctx.heaps.memory_types[gpu.memory_type as usize].heap_index;
         Self {
             bytes: gpu.size,
             host_cached: gpu.flags.contains(vk::MemoryPropertyFlags::HOST_CACHED),
             flags: gpu.flags,
             mapped: gpu.mapped,
-            _charge: audit::Charge::new(heap, site, gpu.size),
             backing: Backing::Vma { _lease: gpu },
             _device: ctx.renderer.allocation_owner(),
         }
@@ -87,7 +83,7 @@ impl Memory {
         raw: vk::DeviceMemory,
         bytes: u64,
         index: u32,
-        site: &'static std::panic::Location<'static>,
+        _site: &'static std::panic::Location<'static>,
         credit: Option<super::dma_buf::Credit>,
     ) -> Self {
         let kind = ctx.heaps.memory_types[index as usize];
@@ -98,7 +94,6 @@ impl Memory {
                 .contains(vk::MemoryPropertyFlags::HOST_CACHED),
             flags: kind.property_flags,
             mapped: None,
-            _charge: audit::Charge::new(kind.heap_index, site, bytes),
             backing: Backing::Imported {
                 device: ctx.vk.clone(),
                 raw,
@@ -115,9 +110,6 @@ pub(crate) fn allocate(
     required: vk::MemoryPropertyFlags,
     site: &'static std::panic::Location<'static>,
 ) -> Result<Memory, Error> {
-    if required.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL) {
-        ctx.preflight_memory(request.requirements.size)?;
-    }
     let map = required
         .contains(vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT);
     bind(
@@ -141,12 +133,6 @@ pub(super) fn allocate_type(
     site: &'static std::panic::Location<'static>,
 ) -> Result<Memory, Error> {
     let kind = ctx.heaps.memory_types[index as usize];
-    if ctx.heaps.memory_heaps[kind.heap_index as usize]
-        .flags
-        .contains(vk::MemoryHeapFlags::DEVICE_LOCAL)
-    {
-        ctx.preflight_memory(request.requirements.size)?;
-    }
     let map = kind
         .property_flags
         .contains(vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT);

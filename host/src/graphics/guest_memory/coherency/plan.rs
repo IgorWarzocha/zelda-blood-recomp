@@ -43,12 +43,6 @@ struct Plan {
 pub(super) struct Plans {
     entries: HashMap<u64, Arc<Plan>>,
     inserted: u64,
-    requests: u64,
-    lends: u64,
-    cpu_ranges: u64,
-    buffer_lends: u64,
-    mapping_lends: u64,
-    mapping_fragments: u64,
 }
 
 impl Plans {
@@ -72,16 +66,11 @@ impl Plans {
         inputs: &nvn::CpuInputs,
     ) -> Result<Arc<Plan>, BootFault> {
         let (key, lifetime) = program.source_lifetime_key();
-        self.requests += 1;
         let revision = pools.descriptor_map_revision();
         if let Some(plan) = self.entries.get(&key)
-            && let Some(changed) = plan.requalify(revision, images.install_epoch())
+            && plan.requalify(revision, images.install_epoch()).is_some()
         {
-            self.mapping_lends += u64::from(changed);
-            self.lends += 1;
-            let plan = plan.clone();
-            self.report();
-            return Ok(plan);
+            return Ok(plan.clone());
         }
         self.inserted = self.inserted.wrapping_add(1);
         let image_epoch = images.install_epoch();
@@ -89,12 +78,9 @@ impl Plans {
             self.entries.retain(|_, p| p.lifetime.strong_count() != 0);
         }
         let buffers = if let Some(previous) = self.entries.get(&key) {
-            self.buffer_lends += 1;
             previous.buffers.clone()
         } else {
-            self.cpu_ranges += (inputs.reads().len() + inputs.writes().len()) as u64;
-            self.mapping_fragments += inputs.fragments() as u64;
-            Arc::new(buffers::Buffers::new(pools, program, inputs, revision)?)
+            Arc::new(buffers::Buffers::new(pools, inputs)?)
         };
         let plan = {
             let mut entries = images.entries()?;
@@ -108,26 +94,7 @@ impl Plans {
             )?
         };
         self.entries.insert(key, plan.clone());
-        self.report();
         Ok(plan)
-    }
-
-    fn report(&self) {
-        if self.requests.is_multiple_of(256) {
-            platform::frame_trace::event(
-                "nvn_input_plan",
-                format_args!(
-                    "requests={} lends={} builds={} cpu_ranges={} original_mapping_fragments={} retained_buffers={} unchanged_image_storage={}",
-                    self.requests,
-                    self.lends,
-                    self.inserted,
-                    self.cpu_ranges,
-                    self.mapping_fragments,
-                    self.buffer_lends,
-                    self.mapping_lends,
-                ),
-            );
-        }
     }
 }
 

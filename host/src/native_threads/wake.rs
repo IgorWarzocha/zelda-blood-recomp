@@ -141,11 +141,6 @@ impl Wake {
         // still includes condvar reacquisition and OS scheduling delay.
         let eligible = self.generation.load(Ordering::Acquire) == observed
             && timeout.is_none_or(|timeout| !timeout.is_zero());
-        let park = if eligible {
-            crate::native::statistics::park_enter()
-        } else {
-            None
-        };
         let registered = eligible.then(|| Registered::new(&self.waiters));
         let state = if let Some(timeout) = timeout {
             self.ready
@@ -161,7 +156,6 @@ impl Wake {
         // registration until that point; unwinding also removes it lock-free.
         drop(registered);
         drop(state);
-        crate::native::statistics::park_exit(park);
         eligible
     }
 }

@@ -1,6 +1,6 @@
 //! Qualified scene operations are emitted once for one live epoch. The core
 //! retains them inline with ordinary native queue programs.
-use super::{Frame, SceneFrame, diagnostic::ResolveCapture, scene_error};
+use super::{Frame, SceneFrame, scene_error};
 use crate::{Error, Recorder, Surface, TextureRegion, allocation::Span, commands::Op};
 use ash::vk;
 use native_vk::scene::DepthCamera;
@@ -18,7 +18,6 @@ enum Phase {
 pub(crate) struct SceneOp {
     frame: Arc<Frame>,
     phase: Phase,
-    diagnostic: Option<Arc<ResolveCapture>>,
     submitted: AtomicU64,
 }
 
@@ -37,44 +36,20 @@ impl Recorder<'_> {
     /// Place immediately before the qualified full-canvas companion composite;
     /// all original in-place HDR effects precede this exact read.
     pub fn reconstruct_scene(&mut self, frame: &SceneFrame) -> Result<(), Error> {
-        self.reconstruct_scene_observed(frame, None)
-    }
-
-    pub(super) fn reconstruct_scene_observed(
-        &mut self,
-        frame: &SceneFrame,
-        diagnostic: Option<Arc<ResolveCapture>>,
-    ) -> Result<(), Error> {
         if !Arc::ptr_eq(self.ctx, &frame.0.owner.context) {
             return Err(Error::WrongDevice);
         }
-        let mut op = SceneOp::new(&frame.0, Phase::Resolve);
-        op.diagnostic = diagnostic;
-        self.ops.push(Op::Scene(Arc::new(op)));
+        self.ops
+            .push(Op::Scene(Arc::new(SceneOp::new(&frame.0, Phase::Resolve))));
         Ok(())
     }
 }
 
 impl SceneOp {
-    /// The armed lineage consumes the actual accepted native capture, not the
-    /// earlier SDK marker that prepared it.
-    pub(crate) fn camera_origin(
-        &self,
-        epoch: u64,
-    ) -> Option<(&crate::PhysicalSlice, usize, Option<usize>, bool)> {
-        (matches!(self.phase, Phase::Capture) && self.frame.epoch == epoch).then_some((
-            &self.frame.origin.camera,
-            self.frame.slot,
-            self.frame.previous,
-            self.frame.reset,
-        ))
-    }
-
     fn new(frame: &Arc<Frame>, phase: Phase) -> Self {
         Self {
             frame: frame.clone(),
             phase,
-            diagnostic: None,
             submitted: AtomicU64::new(0),
         }
     }
@@ -161,12 +136,7 @@ impl SceneOp {
         let mut state = self.frame.state.lock().unwrap_or_else(|e| e.into_inner());
         match self.phase {
             Phase::Capture => state.accepted_capture = Some(receipt.clone()),
-            Phase::Resolve => {
-                state.accepted_resolve = Some(value);
-                if let Some(capture) = &self.diagnostic {
-                    capture.submitted.store(value, Ordering::Release);
-                }
-            }
+            Phase::Resolve => state.accepted_resolve = Some(value),
         }
     }
 
@@ -284,35 +254,9 @@ impl SceneOp {
                             state
                                 .camera
                                 .ok_or(Error::Invalid("SDK camera not acquired"))?,
-                            self.diagnostic.as_ref().and_then(|capture| {
-                                capture.timing.as_ref().map(|timing| (vk, timing.pool))
-                            }),
+                            None,
                         )
                         .map_err(scene_error)?;
-                    if let Some(capture) = &self.diagnostic {
-                        let stage = &capture.temporal;
-                        // This fresh private destination is retained by the
-                        // SceneOp and cannot alias a guest buffer.
-                        history.gpu.copy_temporal_diagnostic(
-                            vk,
-                            command,
-                            frame.slot,
-                            stage.buffer.handle,
-                            stage.len == native_vk::scene::ORIGIN_CAMERA_CAPTURE_BYTES,
-                        );
-                        crate::readback::host_visibility(&frame.owner.context, command, stage);
-                        history.gpu.copy_motion_diagnostic(
-                            vk,
-                            command,
-                            frame.slot,
-                            capture.motion.buffer.handle,
-                        );
-                        crate::readback::host_visibility(
-                            &frame.owner.context,
-                            command,
-                            &capture.motion,
-                        );
-                    }
                     vk.cmd_pipeline_barrier2(
                         command,
                         &vk::DependencyInfo::default().image_memory_barriers(&[sync_image(

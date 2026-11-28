@@ -17,34 +17,9 @@ mod source_recipe;
 use source_recipe::SourceRecipe;
 
 const ROSTER: &str = "observed-shader-roster.tsv";
-const WARM_TRACE: &str = "ZELDA_TRACE_SHADER_LEAD_WARM";
 const LIMIT: usize = 4096;
 const MAX_BYTES: usize = LIMIT * 140;
 const QUEUE: usize = 96;
-
-#[derive(Default)]
-struct WarmTrace {
-    keys: FastHashSet<[u8; 32]>,
-    capped: bool,
-}
-
-impl WarmTrace {
-    fn hit(&mut self, origin: &str, key: [u8; 32]) {
-        if self.capped || self.keys.contains(&key) {
-            return;
-        }
-        if self.keys.len() == LIMIT {
-            self.capped = true;
-            eprintln!("native.shader_lead warm trace capped keys={LIMIT}");
-            return;
-        }
-        self.keys.insert(key);
-        eprintln!(
-            "native.shader_lead ready origin={origin} key={} cache=hit",
-            startup::hex(key)
-        );
-    }
-}
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Recipe {
@@ -296,9 +271,6 @@ impl Worker {
             let mut observed = [0usize; 5];
             let mut exact = [0usize; 5];
             let mut fragments = [0usize; 5];
-            let mut warm = std::env::var_os(WARM_TRACE)
-                .filter(|value| value == "1")
-                .map(|_| WarmTrace::default());
             while let Ok(hint) = rx.recv() {
                 if stop.stopped() {
                     break;
@@ -306,7 +278,7 @@ impl Worker {
                 let (source, recipe) = match hint {
                     Hint::Source(source, recipe) => (source, recipe),
                     Hint::Fragment(request) => {
-                        fragments[prepare_request(&mut compiler, &flights, &predictions, *request, "fragment", warm.as_mut())] += 1;
+                        fragments[prepare_request(&mut compiler, &flights, &predictions, *request, "fragment")] += 1;
                         continue;
                     }
                 };
@@ -321,14 +293,14 @@ impl Worker {
                     };
                     let spec = recipe.exact(&source, constant_alignment);
                     drop(decode);
-                    exact[prepare(caps, &mut compiler, &flights, &predictions, &source, spec, "source", warm.as_mut())] += 1;
+                    exact[prepare(caps, &mut compiler, &flights, &predictions, &source, spec, "source")] += 1;
                 } else if let Some(recipes) = index.get(&source.identity()) {
                     for recipe in recipes {
                         if stop.stopped() {
                             break;
                         }
                         let spec = recipe.exact(&root, &source).ok();
-                        observed[prepare(caps, &mut compiler, &flights, &predictions, &source, spec, "observed", None)] += 1;
+                        observed[prepare(caps, &mut compiler, &flights, &predictions, &source, spec, "observed")] += 1;
                     }
                 }
             }
@@ -380,7 +352,6 @@ fn prepare(
     source: &Arc<n::Source>,
     spec: Option<n::Specialization>,
     origin: &'static str,
-    warm: Option<&mut WarmTrace>,
 ) -> usize {
     let Some(spec) = spec.and_then(|spec| caps.specialize(source, spec).ok()) else {
         return 4;
@@ -388,7 +359,7 @@ fn prepare(
     let Ok(request) = n::ExecutableRequest::new(Arc::clone(source), spec) else {
         return 4;
     };
-    prepare_request(compiler, flights, predictions, request, origin, warm)
+    prepare_request(compiler, flights, predictions, request, origin)
 }
 
 fn prepare_request(
@@ -397,15 +368,11 @@ fn prepare_request(
     predictions: &artifact_flights::Predictions,
     request: n::ExecutableRequest,
     origin: &'static str,
-    warm: Option<&mut WarmTrace>,
 ) -> usize {
     if compiler
         .load_executable(&request)
         .is_ok_and(|hit| hit.is_some())
     {
-        if let Some(warm) = warm {
-            warm.hit(origin, request.identity());
-        }
         return 0;
     }
     // Keep discovering independent exact requests while the shared compiler

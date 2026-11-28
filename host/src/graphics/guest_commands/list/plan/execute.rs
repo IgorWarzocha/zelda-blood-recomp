@@ -71,26 +71,18 @@ impl ExecutionPlan {
                     Step::Draw { draw, site, local } => {
                         let operands = LaunchOperands::new(local, incoming, runtime.values);
                         let sources = render::DrawSources::new(*draw, &operands);
-                        let reference = runtime.device.scene_window_trace_enabled()
-                            && reference_window(
-                                if draw.topology.is_some() { sources.original(0) } else { operands.source(0) },
-                                sources.original(1),
-                            );
                         let boundary = scene_boundary(sources.original(1), runtime.scene_enabled);
-                        if reference || !matches!(boundary, Ok(false)) {
+                        if !matches!(boundary, Ok(false)) {
                             window.advance(runtime, output, true).await?;
                         }
                         let boundary = boundary?;
-                        if reference && operands.graphics().render_disabled() {
-                            window.native.point(window.native.span.programs.len(), &Point::SceneWindowDisabled);
-                        }
                         let condition = sources.condition;
                         source_inputs::join(sources.analysis(), &mut window, runtime, output).await?;
-                        if let Err(error) = window.capture_draw(site, sources, &operands, condition, reference, runtime).await {
+                        if let Err(error) = window.capture_draw(site, sources, &operands, condition, false, runtime).await {
                             window.advance(runtime, output, true).await?;
                             return Err(error);
                         }
-                        if reference || boundary {
+                        if boundary {
                             window.advance(runtime, output, true).await?;
                         }
                     }
@@ -192,16 +184,6 @@ fn scene_boundary(
     } else {
         Ok(false)
     }
-}
-
-fn reference_window(
-    vertex: Option<&Arc<shader::native::Source>>,
-    fragment: Option<&Arc<shader::native::Source>>,
-) -> bool {
-    [vertex, fragment]
-        .into_iter()
-        .zip(nvn::scene::FINAL_BLIT)
-        .all(|(source, key)| source.is_some_and(|source| source.identity() == key))
 }
 
 // A projected clear keeps its original conditional failure and completion boundary.

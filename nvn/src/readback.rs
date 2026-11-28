@@ -1,19 +1,6 @@
 mod arena;
-mod arguments;
-mod dispatch;
-pub(crate) use arguments::Arguments;
-pub use arguments::{argument_probe_active, argument_probe_enabled};
-pub(crate) use dispatch::DispatchSnapshot;
-pub use dispatch::{DispatchCapture, DispatchTarget, dispatch_capture_active};
-pub(crate) mod color;
-mod fade;
-mod pixels;
 pub(crate) use arena::Arena;
 pub(crate) use arena::Slice;
-pub(crate) use fade::FadeRead;
-pub use fade::{FadeValues, OperandWords, VertexInputs};
-pub(crate) use pixels::PixelRead;
-pub use pixels::{ImageSamples, PixelSummary};
 
 use crate::{
     Error, PhysicalSlice, Submission,
@@ -205,8 +192,6 @@ impl PublishedReadback {
 pub(crate) enum Release {
     Leased(Slice),
     Diagnostic(Span),
-    Arguments(Arc<Arguments>),
-    Dispatch(Arc<DispatchSnapshot>),
 }
 
 impl Release {
@@ -214,8 +199,6 @@ impl Release {
         match self {
             Self::Leased(slice) => slice.span(),
             Self::Diagnostic(span) => span,
-            Self::Arguments(args) => &args.span,
-            Self::Dispatch(snapshot) => &snapshot.span,
         }
     }
 }

@@ -49,7 +49,7 @@ pub use descriptor::{
     SampledArray, SampledArrayOwner, SampledBinding, SampledGroup, SampledImage, SampledPage,
     SampledRow, SampledRows, Sampler, SamplerArray, SamplerGroup, SamplerOptions,
     SamplerViewDevice, SamplerViewRequirements, ShaderPacket, TextureInput, TextureInputOrigin,
-    TextureQualifier, binding_product_totals,
+    TextureQualifier,
 };
 pub use texture_copy::ImageReplica;
 mod pipeline;
@@ -87,11 +87,7 @@ mod resource_use;
 pub use resource_use::{ImageStorage, ResourceMatch, ResourceQuery};
 pub mod scene;
 pub(crate) use footprint::BufferAccess;
-pub use footprint::{InputRead, InputRole, input_authority_diagnostics};
-pub use readback::{
-    DispatchCapture, DispatchTarget, PublishedReadback, Readback, argument_probe_active,
-    argument_probe_enabled, dispatch_capture_active,
-};
+pub use readback::{PublishedReadback, Readback};
 pub use resource_read::ReadResource;
 mod surface;
 mod texture;
@@ -107,9 +103,9 @@ pub use allocation::{CpuPool, GuestRegistration, Pool};
 pub use commands::{Recorder, Recording};
 pub use device::Device;
 pub use program::{
-    AccessPoint, AliasTransfer, BatchRecording, CpuAccess, CpuInputs, CpuRange, LaunchMaterials,
-    LinkedBatch, OrderedBatch, PhysicalAccess, PhysicalAccesses, PredicateMetadata,
-    PredicatePreparation, PredicateSource, PreparedMetadata, Program, RawProducer, RecordingPool,
+    AccessPoint, AliasTransfer, BatchRecording, CpuInputs, CpuRange, LaunchMaterials, LinkedBatch,
+    OrderedBatch, PhysicalAccess, PhysicalAccesses, PredicateMetadata, PredicatePreparation,
+    PredicateSource, PreparedMetadata, Program, RawProducer, RecordingPool,
 };
 pub use timeline::Submission;
 pub use upload_arena::{UploadMiss, UploadWitness};

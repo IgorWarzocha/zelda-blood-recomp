@@ -1,7 +1,6 @@
 //! A recorded draw site retains its source program; each execution supplies operands.
 use super::*;
 use crate::graphics::{
-    guest_commands::prefix_trace::CaptureTiming,
     guest_memory::{DescriptorPool, ReadResources},
     native_backend::Preparation,
 };
@@ -70,9 +69,7 @@ impl State {
         records: &nvn::RecordingPool,
     ) -> Result<StageInvocation, BootFault> {
         let source = &template.source;
-        let mut timing = CaptureTiming::new(source.identity());
         self.recipes.requested(&self.compilation, &self.stable)?;
-        timing.mark("demand");
         let program = &template.program;
         let geometry::Capture {
             banks,
@@ -84,7 +81,6 @@ impl State {
         } = input
             .site
             .capture_geometry(source, program, input.bindings, input.launch)?;
-        timing.mark("roots");
         let directory = Pools::new(resources, input.textures, input.samplers, records);
         let scope = resources.descriptor_scope();
         let selected = if let Some(selected) = input.site.lend(
@@ -111,13 +107,6 @@ impl State {
             input.site.remember(&selected, scope, &words);
             selected
         };
-        super::super::input_lineage::capture(
-            source,
-            input.bindings,
-            program.windows.owner_mask(),
-            &selected.material,
-        );
-        timing.mark("material");
         let constant_policy = program.banks.policy.project(input.launch, device.caps());
         let executable = template.executable(
             &selected.material,
@@ -125,7 +114,6 @@ impl State {
             constant_policy,
             device.caps(),
         )?;
-        timing.mark("executable");
         let pointer_witness = roots::indexed::append(
             &geometry.tables,
             &banks,
@@ -136,7 +124,6 @@ impl State {
             &geometry.windows,
             device.trace_fault_source(&source.identity()),
         );
-        timing.mark("pointer-witness");
         use std::sync::atomic::Ordering::Relaxed;
         template
             .counts

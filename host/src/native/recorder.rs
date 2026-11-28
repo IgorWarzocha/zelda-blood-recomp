@@ -3,9 +3,6 @@ use crate::active;
 use compiled_guest::{HostCallSlot, RecorderReceipt, RecorderResult, RecorderService};
 use std::time::{Duration, Instant};
 
-mod declines;
-use declines::Declines;
-
 fn remaining(callbacks: &super::Callbacks, at: Instant) -> u64 {
     let host = callbacks
         .covered_until
@@ -37,29 +34,14 @@ pub(super) fn service(slots: &[HostCallSlot]) -> RecorderService {
         // lends its live published Cpu and refreshes the Host pointer on rebind.
         let callbacks = unsafe { &mut *context.cast::<super::Callbacks>() };
         let cpu = unsafe { &mut *cpu };
-        if let Some(stats) = &mut callbacks.recorder_services {
-            stats.attempts = stats.attempts.saturating_add(1);
-        }
         if remaining(callbacks, Instant::now()) == 0 {
-            if let Some(stats) = &mut callbacks.recorder_services {
-                stats.lease = stats.lease.saturating_add(1);
-            }
             return RecorderReceipt::default();
         }
-        if let Err(decline) = unsafe { callbacks.recorder.record(slot, cpu) } {
-            if let Some(stats) = &mut callbacks.recorder_services {
-                stats.declines.note(decline);
-            }
+        if unsafe { callbacks.recorder.record(slot, cpu) }.is_err() {
             return RecorderReceipt::default();
         }
         let at = Instant::now();
         let remaining_ns = remaining(callbacks, at);
-        if let Some(stats) = &mut callbacks.recorder_services {
-            stats.completed = stats.completed.saturating_add(1);
-            stats.post_checkpoint = stats
-                .post_checkpoint
-                .saturating_add(u64::from(remaining_ns == 0));
-        }
         let result = if remaining_ns == 0 {
             RecorderResult::Checkpoint
         } else {
@@ -83,43 +65,4 @@ pub(super) fn service(slots: &[HostCallSlot]) -> RecorderService {
     // revocation returns the completed status and never replays the operation.
     // Callbacks retains the immutable row and payload owners throughout enter.
     unsafe { RecorderService::new(slots, invoke) }
-}
-
-/// These are receiving-Host counters, not atomics. Emit only in the ordinary
-/// callback after host FP restore. Attempts count only resolved typed entries
-/// with a live bridge grant; due calls still take ordinary dispatch.
-#[derive(Default)]
-pub(super) struct Pending {
-    attempts: u64,
-    completed: u64,
-    post_checkpoint: u64,
-    lease: u64,
-    declines: Declines,
-    reported: u64,
-}
-
-impl Pending {
-    pub(super) fn report(&mut self, owner: usize) {
-        if self.attempts == self.reported
-            || (self.reported != 0 && self.attempts.saturating_sub(self.reported) < 1024)
-            || !platform::frame_trace::event_enabled("guest_recorder_services")
-        {
-            return;
-        }
-        let thread = active::with_rest(|rest| rest.thread);
-        platform::frame_trace::event(
-            "guest_recorder_services",
-            format_args!(
-                "guest={} owner={owner} typed_attempts={} completed={} post_checkpoint={} lease_declines={} {} since_previous={}",
-                thread.raw(),
-                self.attempts,
-                self.completed,
-                self.post_checkpoint,
-                self.lease,
-                self.declines,
-                self.attempts.saturating_sub(self.reported),
-            ),
-        );
-        self.reported = self.attempts;
-    }
 }

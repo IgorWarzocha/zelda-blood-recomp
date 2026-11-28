@@ -1,38 +1,12 @@
 //! One captured draw's stages may finish independently of later captures.
 mod activation;
 use super::*;
-use crate::graphics::guest_commands::prefix_trace;
 use crate::graphics::native_backend::PreparationCounts;
 use activation::{Activation, Next};
 use std::task::{Context, Poll};
 
-async fn wait_receipt(
-    target: Option<(usize, usize)>,
-    kind: &'static str,
-    executable: Option<[u8; 32]>,
-    mut poll: impl FnMut(&mut Context<'_>) -> Poll<()>,
-) {
-    let mut suspended = false;
-    std::future::poll_fn(|cx| {
-        let status = poll(cx);
-        if let Some((reservation, receipt)) = target
-            && status.is_pending() != suspended
-        {
-            let edge = if status.is_pending() {
-                "stage-pending"
-            } else {
-                "stage-ready"
-            };
-            let key = executable.map(super::super::super::super::startup::hex);
-            let key = key.as_deref().unwrap_or("-");
-            prefix_trace::event(format_args!(
-                "edge={edge} reservation={reservation} kind={kind} receipt={receipt} key={key}"
-            ));
-        }
-        suspended |= status.is_pending();
-        status
-    })
-    .await;
+async fn wait_receipt(mut poll: impl FnMut(&mut Context<'_>) -> Poll<()>) {
+    std::future::poll_fn(|cx| poll(cx)).await;
 }
 
 type Completed = (
@@ -100,19 +74,13 @@ impl StagePackets {
     pub(in crate::graphics) async fn wait_ready(
         &mut self,
         records: &nvn::RecordingPool,
-        reservation: Option<usize>,
+        _reservation: Option<usize>,
     ) {
         while let Work::Waiting(activation) = &self.0 {
             match activation.next() {
                 Next::Admitted(work) => self.0 = work,
                 Next::Flight(pending) => {
-                    wait_receipt(
-                        reservation.map(|r| (r, pending.flight_key())),
-                        "compiler-flight",
-                        reservation.map(|_| pending.executable_key()),
-                        |cx| pending.poll(cx),
-                    )
-                    .await;
+                    wait_receipt(|cx| pending.poll(cx)).await;
                     // The head can see the published result before the compiler
                     // thread has delivered its wake. Both advance the same owner.
                     activation.advance();
@@ -120,13 +88,7 @@ impl StagePackets {
             }
         }
         if let Work::Pending(batch) = &mut self.0 {
-            wait_receipt(
-                reservation.map(|r| (r, batch.serial())),
-                "metadata",
-                None,
-                |cx| batch.poll_ready(records, cx),
-            )
-            .await;
+            wait_receipt(|cx| batch.poll_ready(records, cx)).await;
         }
     }
 

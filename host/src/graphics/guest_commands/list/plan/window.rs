@@ -375,7 +375,6 @@ impl Window {
                 dispatch,
                 packets,
                 plan,
-                argument_probe,
             }) => {
                 if !self.pending_gates.is_empty() {
                     self.flush_pending_with(owner)?;
@@ -398,7 +397,6 @@ impl Window {
                     recording,
                     &mut self.native.requirements,
                     owner.scene_enabled,
-                    argument_probe.as_ref(),
                 )?;
                 self.pending_has_unconditional = true;
                 if let Some(marker) = marker {

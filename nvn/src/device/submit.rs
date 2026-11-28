@@ -48,7 +48,6 @@ impl Device {
         let mut scene = false;
         let mut exclusive = std::collections::HashSet::new();
         let mut completed = None;
-        self.ctx.preflight_memory(0)?;
         for p in lists {
             if !Arc::ptr_eq(&p.0.ctx, &self.ctx) {
                 return Err(Error::WrongDevice);
@@ -126,19 +125,17 @@ impl Device {
         } else {
             (None, false)
         };
-        let mut cuts = self.window_trace.prepare_cuts(self, lists);
         waits.remap(|index| {
             if index == 0 {
-                cuts.before(0)
+                0
             } else {
-                cuts.before(index) + usize::from(init.is_some())
+                index + usize::from(init.is_some())
             }
         });
-        let ordered = cuts.interleave(lists);
         let samples = self.samples.prepare(
             self,
             init.iter()
-                .chain(ordered.iter())
+                .chain(lists.iter())
                 .chain(host_visibility.iter()),
             waits.positions(),
         )?;
@@ -158,12 +155,6 @@ impl Device {
                 .iter()
                 .filter(|point| point.needs_timeline())
                 .count();
-        let probe = if self.probe.generation.is_some() {
-            self.probe.begin(&self.ctx, &samples.programs, tail)?
-        } else {
-            None
-        };
-        let probe_prefix = |index| if probe.is_some() { index } else { 0 };
         let mut buffers = Vec::with_capacity(samples.programs.len());
         let mut seed_groups = Vec::new();
         let mut event_cuts = Cuts::default();
@@ -171,7 +162,7 @@ impl Device {
             let mut position = waits.positions();
             let mut next_point = host_points.iter().peekable();
             for (index, program) in samples.programs.iter().enumerate() {
-                let before = buffers.len() + probe_prefix(index);
+                let before = buffers.len();
                 position(index, before);
                 let encoding = program.0.encoding()?;
                 if !encoding.seed_images.is_empty() {
@@ -183,7 +174,7 @@ impl Device {
                     if command_index + 1 == encoding.command_count()
                         && let Some(address) = program.event_signal_address()
                     {
-                        event_cuts.record_event(address, buffers.len() + probe_prefix(index + 1));
+                        event_cuts.record_event(address, buffers.len());
                     }
                     if let Some(point) = next_point.next_if(|point| {
                         point.after == index + 1 && point.after_command == command_index + 1
@@ -201,15 +192,10 @@ impl Device {
                 return Err(Error::Invalid("producer point lost its original position"));
             }
             let end = samples.programs.len();
-            position(end, buffers.len() + probe_prefix(end));
+            position(end, buffers.len());
         }
-        let before_probe = buffers.len();
         let host_point_commands = host_points.len();
-        let program_commands = before_probe - host_point_commands;
-        if let Some(sample) = &probe {
-            sample.interleave(&mut buffers);
-        }
-        let probe_commands = buffers.len() - before_probe;
+        let program_commands = buffers.len() - host_point_commands;
         if scene {
             for program in lists {
                 program.0.encoding()?.claim_scene()?;
@@ -217,7 +203,7 @@ impl Device {
         }
         let programs = samples.programs.len();
         let mut diagnostics = Vec::new();
-        if self.preparation.0.fault.tracing() || crate::argument_probe_enabled() {
+        if self.preparation.0.fault.tracing() {
             for program in &samples.programs {
                 program.submission_diagnostics(&mut diagnostics);
             }
@@ -237,14 +223,10 @@ impl Device {
         ) {
             Ok(receipt) => receipt,
             Err(error) => {
-                self.probe.discard_lineage();
                 if matches!(error, Error::Vulkan(vk::Result::ERROR_DEVICE_LOST)) {
                     self.host_points.retain(u64::MAX, host_points);
                     self.pending
                         .extend(samples.programs.into_iter().map(|p| (u64::MAX, p)));
-                    if let Some(sample) = probe {
-                        self.probe.retain(u64::MAX, sample);
-                    }
                 }
                 return Err(error);
             }
@@ -291,12 +273,11 @@ impl Device {
                 ),
             );
         }
-        self.raw_observer_probe.accepted(receipt.value(), lists);
         imports::accepted(&self.ctx, receipt.value(), &samples.programs);
         platform::frame_trace::event(
             "nvn_command_chain_submit",
             format_args!(
-                "batch={} original_programs={} issued_programs={programs} program_commands={program_commands} generated_commands={} probe_commands={probe_commands} host_point_commands={host_point_commands} timeline={} accepted_ns={}",
+                "batch={} original_programs={} issued_programs={programs} program_commands={program_commands} generated_commands={} probe_commands=0 host_point_commands={host_point_commands} timeline={} accepted_ns={}",
                 receipt.value,
                 lists.len(),
                 exclusive.len(),
@@ -304,37 +285,15 @@ impl Device {
                 receipt.trace_accepted_ns,
             ),
         );
-        if let Some(sample) = probe {
-            self.probe.retain(receipt.value, sample);
-        }
         self.new_images.clear();
-        if let Some(trace) = &mut self.world_trace {
-            trace.accepted(receipt.value, &samples.programs);
-        }
-        if let Some(trace) = &self.postprocess_lineage {
-            trace.accepted(receipt.value, &samples.programs);
-        }
-        crate::program::launch_provenance::accepted(&receipt, &samples.programs);
-        if crate::program::vertex_issue::enabled()
-            && platform::frame_trace::event_enabled(crate::program::vertex_issue::EVENT)
-        {
-            crate::program::vertex_issue::accepted(receipt.value, &samples.programs);
-        }
         self.pending.extend(
             self.samples
                 .accept(samples)
                 .into_iter()
                 .map(|p| (receipt.value, p)),
         );
-        let window_trace = &mut self.window_trace;
-        let trace_active = window_trace.active();
-        for (index, p) in lists.iter().enumerate() {
-            let encoding = p.0.encoding().unwrap();
-            encoding.accepted(&receipt);
-            if trace_active {
-                cuts.accepted(window_trace, receipt.value, index);
-                window_trace.accepted(receipt.value, index, &encoding.window_writes);
-            }
+        for p in lists {
+            p.0.encoding().unwrap().accepted(&receipt);
         }
         self.ctx
             .work

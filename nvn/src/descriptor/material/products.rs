@@ -9,19 +9,9 @@ use crate::{
 use native_vk::graphics::GraphicsHeapBindingProduct;
 use std::{
     mem::{size_of, size_of_val},
-    sync::{
-        Weak,
-        atomic::{AtomicU64, Ordering::Relaxed},
-    },
+    sync::Weak,
 };
 
-static BUILDS: AtomicU64 = AtomicU64::new(0);
-static REPLACED_IN_CAPTURE: AtomicU64 = AtomicU64::new(0);
-static LENDS: AtomicU64 = AtomicU64::new(0);
-static REQUALIFIED: AtomicU64 = AtomicU64::new(0);
-static COMPOSED: AtomicU64 = AtomicU64::new(0);
-static FALLBACKS: AtomicU64 = AtomicU64::new(0);
-static REFUSALS: AtomicU64 = AtomicU64::new(0);
 struct Entry {
     context: Weak<Context>,
     bindings: Box<[BindingLayout]>,
@@ -71,10 +61,8 @@ impl DescriptorMaterial {
                     .all(|binding| live.bindings.get(&binding.binding) == Some(binding))
             {
                 if !same {
-                    REQUALIFIED.fetch_add(1, Relaxed);
                     prior.live = Arc::downgrade(live);
                 }
-                LENDS.fetch_add(1, Relaxed);
                 return Ok(Some(prior.entry.native.clone()));
             }
         }
@@ -94,10 +82,6 @@ impl DescriptorMaterial {
         let Some(native) = plan.product(ctx, schema, self, live, &bindings)? else {
             return Ok(None);
         };
-        BUILDS.fetch_add(1, Relaxed);
-        if current.is_some() && platform::frame_trace::event_enabled("nvn_descriptor_residency") {
-            REPLACED_IN_CAPTURE.fetch_add(1, Relaxed);
-        }
         let bytes = size_of::<Entry>() + 2 * size_of::<usize>() + size_of_val(bindings.as_ref());
         // Retain one current product, not a history of changing operands.
         // Existing composed snapshots own their successful product independently.
@@ -111,50 +95,7 @@ impl DescriptorMaterial {
                     native: native.clone(),
                 }),
             });
-        } else {
-            REFUSALS.fetch_add(1, Relaxed);
         }
         Ok(Some(native))
     }
-}
-pub(in crate::descriptor) fn composed() {
-    COMPOSED.fetch_add(1, Relaxed);
-}
-pub(in crate::descriptor) fn fallback() {
-    FALLBACKS.fetch_add(1, Relaxed);
-}
-pub fn binding_product_totals() -> impl std::fmt::Display {
-    struct Totals([u64; 9]);
-    impl std::fmt::Display for Totals {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            let layouts = crate::descriptor::layout::totals();
-            let [
-                builds,
-                replaced,
-                lends,
-                requalified,
-                composed,
-                fallback,
-                refused,
-                host,
-                heap,
-            ] = self.0;
-            write!(
-                f,
-                "native_binding_product_builds={builds} native_binding_product_replaced_in_capture={replaced} native_binding_product_lends={lends} native_binding_product_layout_checks={requalified} native_binding_product_compositions={composed} native_binding_product_fallbacks={fallback} native_binding_product_refusals={refused} native_binding_product_retained_host_bytes={host} native_binding_product_retained_private_bytes={heap} {layouts}"
-            )
-        }
-    }
-    let [host, heap] = GraphicsHeapBindingProduct::retained_bytes();
-    Totals([
-        BUILDS.load(Relaxed),
-        REPLACED_IN_CAPTURE.load(Relaxed),
-        LENDS.load(Relaxed),
-        REQUALIFIED.load(Relaxed),
-        COMPOSED.load(Relaxed),
-        FALLBACKS.load(Relaxed),
-        REFUSALS.load(Relaxed),
-        host,
-        heap,
-    ])
 }

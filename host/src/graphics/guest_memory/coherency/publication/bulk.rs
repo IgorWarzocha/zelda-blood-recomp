@@ -79,11 +79,7 @@ impl State {
                     .remove(raw.address()..raw.address() + raw.size());
             }
         }
-        let lineage = releases.lineage.clone();
         drop(releases);
-        if let Some(trace) = lineage {
-            trace.cpu_publish(&span);
-        }
         self.forget_published(span);
         Ok(())
     }

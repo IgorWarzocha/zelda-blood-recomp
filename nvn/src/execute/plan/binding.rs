@@ -2,7 +2,6 @@
 //! Only active borrowers keep the physical image owners.
 use super::{
     Action, Bound, DescriptorMaterial, Error, ImageUse, Local, Pipeline, ShaderPacket, images,
-    stats,
 };
 use crate::{
     descriptor::{HeapPlan, WeakMaterial},
@@ -16,9 +15,6 @@ pub(super) enum Interface {
     Heap {
         schema: Arc<HeapPlan>,
         stages: vk::ShaderStageFlags,
-        // Diagnostic only: a different address proves a cross-pipeline lend.
-        // Address reuse can undercount this field, never grant eligibility.
-        origin: usize,
     },
     Set(Pipeline),
 }
@@ -35,7 +31,6 @@ impl Interface {
             Some(schema) => Self::Heap {
                 schema: schema.clone(),
                 stages: p.0.stages,
-                origin: p.identity(),
             },
             None => Self::Set(p.clone()),
         }
@@ -43,7 +38,7 @@ impl Interface {
 
     pub fn matches(&self, p: &Pipeline) -> bool {
         match self {
-            Self::Heap { schema, stages, .. } => {
+            Self::Heap { schema, stages } => {
                 // HeapPlans publishes a schema only within its creating Context,
                 // keyed on every BindingLayout field. This is also the original
                 // native mapping and push-data layout used by the snapshot.
@@ -55,10 +50,6 @@ impl Interface {
             }
             Self::Set(prior) => Arc::ptr_eq(&prior.0, &p.0),
         }
-    }
-
-    pub fn lends_schema(&self, p: &Pipeline) -> bool {
-        matches!(self, Self::Heap { origin, .. } if *origin != p.identity())
     }
 }
 
@@ -109,15 +100,9 @@ impl Binding {
         }))
     }
 
-    pub(super) fn lend(
-        self: &Arc<Self>,
-        loan: Option<&mut &'static str>,
-    ) -> Result<Arc<Ready>, Error> {
+    pub(super) fn lend(self: &Arc<Self>) -> Result<Arc<Ready>, Error> {
         let mut current = self.live.lock().unwrap();
         if let Some(ready) = current.upgrade() {
-            if let Some(loan) = loan {
-                *loan = "live_wrapper";
-            }
             return Ok(ready);
         }
         // Only a matched current Action and material tuple enter here. They
@@ -134,10 +119,6 @@ impl Binding {
             images,
         });
         *current = Arc::downgrade(&ready);
-        if let Some(loan) = loan {
-            *loan = "restored_wrapper";
-        }
-        stats::wrapper_restore();
         Ok(ready)
     }
 
@@ -147,30 +128,19 @@ impl Binding {
         materials: &[Option<DescriptorMaterial>; 8],
         layouts: Option<&crate::DescriptorLayout>,
         action: &Action,
-    ) -> Result<(), stats::BindingMiss> {
-        use stats::BindingMiss as M;
-        if !self.interface.matches(p) {
-            return Err(M::Schema);
-        }
-        if !self.local.matches(p, action) {
-            return Err(M::Targets);
-        }
-        if self.layouts.as_ref() != layouts {
-            return Err(M::Layout);
-        }
-        if !self
-            .materials
-            .iter()
-            .zip(materials)
-            .all(|(old, current)| match (old, current) {
-                (Some(old), Some(current)) => old.matches(current),
-                (None, None) => true,
-                _ => false,
-            })
-        {
-            return Err(M::Rows);
-        }
-        Ok(())
+    ) -> bool {
+        self.interface.matches(p)
+            && self.local.matches(p, action)
+            && self.layouts.as_ref() == layouts
+            && self
+                .materials
+                .iter()
+                .zip(materials)
+                .all(|(old, current)| match (old, current) {
+                    (Some(old), Some(current)) => old.matches(current),
+                    (None, None) => true,
+                    _ => false,
+                })
     }
 
     pub(super) fn expired_material(&self) -> bool {

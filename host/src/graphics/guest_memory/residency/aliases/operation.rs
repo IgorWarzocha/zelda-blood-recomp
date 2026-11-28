@@ -48,51 +48,38 @@ impl Cut<'_> {
         if range.is_empty() {
             return;
         }
-        let mut phase = Phase::begin(self.state.measure);
         // This is positive authority for every byte, not absence of a writer.
         // The accepted ledger stays borrowed for the entire cut. Any pending
         // overlap keeps the ordered overlay path, including Image producers.
         let retained = !self.state.pending.current.any_overlap(range.clone())
             && self.accepted.current.covers(&range, &plane);
-        self.state.raw_work_wall_ns[0] += phase.lap();
         if invalidate_words {
             self.state.pending.words.invalidate(range.clone());
         }
         self.state.replicas.invalidate(&range, None);
-        self.state.raw_work_wall_ns[1] += phase.lap();
         if retained {
             // Equal ownership does not establish equal content. Keep the write
             // to revoke exact CPU visibility at submission.
             self.state.pending.raw_writes.record(range);
-            self.state.raw_plane_reuses += 1;
         } else {
             self.state.pending.current.set(range, plane);
-            self.state.raw_plane_updates += 1;
         }
-        self.state.raw_work_wall_ns[if retained { 2 } else { 3 }] += phase.lap();
     }
 
-    pub(super) fn operation<'a, const AUDIT: bool>(
+    pub(super) fn operation<'a>(
         &mut self,
         raw: Raw<'_>,
         raw_writes: &mut Vec<Range<u64>>,
         images: impl Iterator<Item = rows::Group<'a>> + Clone,
         predicate: bool,
         writers: Option<&replicas::WriterProof>,
-        source_visits: &mut [u64; 4],
     ) -> Result<SealedCopies, BootFault> {
-        let mut work = Copies::new(self.state.measure);
+        let mut work = Copies::default();
         raw_writes.clear();
-        let mut bridge_groups_skipped = 0;
-        let measure = self.state.measure;
         raw.visit(
             |bounds| {
-                let possible = self.accepted.current.may_have_image(&bounds)
-                    || self.state.pending.current.may_have_image(&bounds);
-                if measure && !possible {
-                    bridge_groups_skipped += 1;
-                }
-                possible
+                self.accepted.current.may_have_image(&bounds)
+                    || self.state.pending.current.may_have_image(&bounds)
             },
             |bytes, bridge| {
                 let span = bytes.address..bytes.address + bytes.size;
@@ -113,13 +100,9 @@ impl Cut<'_> {
                 }
             },
         );
-        self.state.raw_bridge_groups_skipped += bridge_groups_skipped;
         // The raw walk only nominates bridges into local scratch. Check the
         // first writer fault before any fallible acquisition or plane updates.
-        if writers.is_some() {
-            self.state.writer_proof_hits += 1;
-        } else {
-            self.state.writer_checks += 1;
+        if writers.is_none() {
             replicas::check_writers(
                 raw_writes.iter().cloned(),
                 images.clone().flat_map(rows::Group::writes),
@@ -127,54 +110,19 @@ impl Cut<'_> {
         }
         for group in images.clone() {
             if self.state.replicas.group_ready(group) {
-                self.state.saved_probes += group.range_visits();
-                self.state.read_group_hits += 1;
-                self.state.read_group_rows += group.len();
                 continue;
             }
             for access in group.all().filter(|a| a.read || predicate && a.write) {
                 let image = &access.image;
                 let (needed, whole) = match self.state.replicas.demand(image) {
-                    replicas::Demand::Ready => {
-                        self.state.saved_probes += image.geometry.ranges.len();
-                        continue;
-                    }
-                    replicas::Demand::First => {
-                        if self.state.measure {
-                            self.state.first_image_reads += 1;
-                        }
+                    replicas::Demand::Ready => continue,
+                    replicas::Demand::First | replicas::Demand::Full => {
                         (image.geometry.ranges.as_slice(), true)
                     }
-                    replicas::Demand::Full => {
-                        if self.state.measure {
-                            self.state.full_image_repairs += 1;
-                        }
-                        (image.geometry.ranges.as_slice(), true)
-                    }
-                    replicas::Demand::Partial(stale) => {
-                        if self.state.measure {
-                            let bytes = |runs: &[Range<u64>]| {
-                                runs.iter().map(|r| r.end - r.start).sum::<u64>()
-                            };
-                            let changed = bytes(stale);
-                            self.state.partial_image_repairs += 1;
-                            self.state.partial_stale_bytes += changed;
-                            self.state.partial_current_bytes +=
-                                bytes(&image.geometry.ranges) - changed;
-                        }
-                        (stale, false)
-                    }
+                    replicas::Demand::Partial(stale) => (stale, false),
                 };
                 work.acquire_image(image, !whole, |runs| {
                     if whole && let Some((prior, replica)) = self.direct_replica(image) {
-                        if AUDIT {
-                            source_visits[2] += image
-                                .geometry
-                                .ranges
-                                .iter()
-                                .map(|r| r.end - r.start)
-                                .sum::<u64>();
-                        }
                         return Some((prior.clone(), replica));
                     }
                     self.accepted.current.visible_ranges(
@@ -195,15 +143,6 @@ impl Cut<'_> {
                                 }
                                 _ => {}
                             }
-                            if AUDIT {
-                                let index = match source {
-                                    OwnerPlane::CpuSeed => 0,
-                                    OwnerPlane::Raw => 1,
-                                    OwnerPlane::Image(_) => 2,
-                                    OwnerPlane::Mirrored(_) => 3,
-                                };
-                                source_visits[index] += part.end - part.start;
-                            }
                             runs.image(part);
                         },
                     );
@@ -214,27 +153,15 @@ impl Cut<'_> {
         // Both transfer directions see the original operation cut. Publish
         // their replicas before applying the ordinary operation's writes.
         let work = work.seal(self);
-        if self.state.measure {
-            let (source, stored) = work.measured_ranges();
-            self.state.mirror_source_ranges += source;
-            self.state.mirror_stored_ranges += stored;
-        }
         for (image, spans, to_raw) in work.groups() {
             if to_raw {
                 self.state.pending.words.invalidate_disjoint(spans);
             }
             self.state.replicas.represented_elsewhere(spans, to_raw);
-            if self.state.measure {
-                self.state.mirror_ranges += spans.len();
-            }
             if !to_raw {
                 // Reading current raw bytes into an image does not replace
                 // their authority. The image is admitted below after all copy
                 // directions are planned. Actual writes still revoke replicas.
-                if self.state.measure {
-                    self.state.image_replica_copies += 1;
-                    self.state.image_replica_ranges += spans.len();
-                }
                 continue;
             }
             let mirror = OwnerPlane::Mirrored(image.surface.downgrade());
@@ -248,11 +175,7 @@ impl Cut<'_> {
                 self.state.replicas.admit(&access.image);
             }
             if group.read_only() {
-                if self.state.replicas.admit_group(group) {
-                    self.state.read_groups_built += 1;
-                } else {
-                    self.state.read_group_declines += 1;
-                }
+                self.state.replicas.admit_group(group);
             }
         }
         for range in raw_writes {
@@ -266,15 +189,11 @@ impl Cut<'_> {
                 // The same canonical producer can keep its byte ledger even
                 // after another image took a read copy. begin_write revoked
                 // any such copies at their actual intersection.
-                self.state.producer_hits += 1;
-                self.state.producer_ranges_saved += access.image.geometry.ranges.len();
                 self.state
                     .pending
                     .image_writes
                     .record(&access.image.geometry);
             } else {
-                self.state.producer_misses += 1;
-                self.state.producer_ranges_written += access.image.geometry.ranges.len();
                 let ranges = &access.image.geometry.ranges;
                 self.state
                     .pending
@@ -322,22 +241,5 @@ impl Cut<'_> {
             }
         }
         Some((src, copy))
-    }
-}
-
-/// Aggregate only the real Raw service phases; no per-write trace records.
-/// Clocks are off when frame tracing is disabled; values are wall durations.
-struct Phase(Option<u64>);
-
-impl Phase {
-    fn begin(measure: bool) -> Self {
-        Self(measure.then(platform::frame_trace::now_ns))
-    }
-
-    fn lap(&mut self) -> u64 {
-        let Some(previous) = self.0 else { return 0 };
-        let now = platform::frame_trace::now_ns();
-        self.0 = Some(now);
-        now.saturating_sub(previous)
     }
 }

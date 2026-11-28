@@ -2,16 +2,7 @@
 //! Only overlapping distinct views need an exact union of their region keys.
 use super::*;
 use crate::TextureEffects;
-use std::{
-    mem::size_of_val,
-    sync::atomic::{AtomicU64, Ordering},
-};
-
-static MATERIALS: AtomicU64 = AtomicU64::new(0);
-static SEGMENTS: AtomicU64 = AtomicU64::new(0);
-static MERGES: AtomicU64 = AtomicU64::new(0);
-static MERGE_INPUT_ROWS: AtomicU64 = AtomicU64::new(0);
-static MERGE_OUTPUT_ROWS: AtomicU64 = AtomicU64::new(0);
+use std::mem::size_of_val;
 
 struct Segment {
     effects: Arc<TextureEffects>,
@@ -72,18 +63,13 @@ impl Builder {
             let views = std::iter::once(group.first).chain(group.more);
             if merge {
                 let mut union = ImageFootprint::default();
-                let mut input = 0;
                 for (view, write) in views {
                     let effects = view.descriptor_effects(write);
-                    input += effects.rows().len();
                     for a in effects.rows() {
                         union.add(&a.surface, a.region, a.read, a.write, a.overwrite);
                     }
                 }
                 let effects = Arc::new(TextureEffects::new(union.finish()));
-                MERGES.fetch_add(1, Ordering::Relaxed);
-                MERGE_INPUT_ROWS.fetch_add(input as u64, Ordering::Relaxed);
-                MERGE_OUTPUT_ROWS.fetch_add(effects.rows().len() as u64, Ordering::Relaxed);
                 segments.push(Segment {
                     effects,
                     shared: false,
@@ -95,8 +81,6 @@ impl Builder {
                 }));
             }
         }
-        MATERIALS.fetch_add(1, Ordering::Relaxed);
-        SEGMENTS.fetch_add(segments.len() as u64, Ordering::Relaxed);
         Effects {
             rows: segments.iter().map(|s| s.effects.rows().len()).sum(),
             writers: segments.iter().map(|s| s.effects.writes()).sum(),
@@ -226,19 +210,5 @@ impl DescriptorMaterial {
     }
     pub fn shared_texture_effects(&self) -> impl Iterator<Item = &Arc<TextureEffects>> {
         self.0.textures.shared()
-    }
-    pub fn texture_effect_totals() -> [u64; 9] {
-        let [builds, lends, built_rows, lent_rows] = TextureEffects::totals();
-        [
-            builds,
-            lends,
-            built_rows,
-            lent_rows,
-            MATERIALS.load(Ordering::Relaxed),
-            SEGMENTS.load(Ordering::Relaxed),
-            MERGES.load(Ordering::Relaxed),
-            MERGE_INPUT_ROWS.load(Ordering::Relaxed),
-            MERGE_OUTPUT_ROWS.load(Ordering::Relaxed),
-        ]
     }
 }

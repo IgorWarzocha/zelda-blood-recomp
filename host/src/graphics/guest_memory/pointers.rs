@@ -10,33 +10,6 @@ use std::{
     },
 };
 
-static CHOICES: AtomicU64 = AtomicU64::new(0);
-static LENT_CHOICES: AtomicU64 = AtomicU64::new(0);
-static DIRECTORY_RECHECKS: AtomicU64 = AtomicU64::new(0);
-static DIRECTORY_REJECTS: AtomicU64 = AtomicU64::new(0);
-
-pub(super) fn diagnostics() -> impl std::fmt::Display {
-    struct Counts([u64; 4]);
-    impl std::fmt::Display for Counts {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            let [choices, lent, rechecks, rejects] = self.0;
-            write!(
-                f,
-                " pointer_choices={choices} pointer_choice_lends={lent} pointer_directory_rechecks={rechecks} pointer_directory_rejects={rejects}"
-            )
-        }
-    }
-    Counts(
-        [
-            &CHOICES,
-            &LENT_CHOICES,
-            &DIRECTORY_RECHECKS,
-            &DIRECTORY_REJECTS,
-        ]
-        .map(|n| n.load(Ordering::Relaxed)),
-    )
-}
-
 type LiveBuffer = (std::sync::Weak<pool::Pool>, std::sync::Weak<()>, u64);
 struct Nomination {
     value: u64,
@@ -168,13 +141,11 @@ impl PointerWitness {
         // Both older and newer snapshots can differ at exactly the queried
         // points. Never consult a live mutable directory during capture or
         // promote a choice against anything but the consumer's admitted book.
-        DIRECTORY_RECHECKS.fetch_add(1, Ordering::Relaxed);
         if !self.queries.iter().all(|(&ptr, (serial, choice))| {
             r.pools
                 .find(ptr, 1)
                 .is_some_and(|pool| pool.serial == *serial && buffers.matches(pool, ptr, choice))
         }) {
-            DIRECTORY_REJECTS.fetch_add(1, Ordering::Relaxed);
             return false;
         }
         self.checked_generation.store(generation, Ordering::Relaxed);
@@ -224,11 +195,9 @@ impl ReadOwners {
         witness: &mut PointerWitness,
     ) -> Option<(u64, u64)> {
         if let Some((_, choice)) = witness.queries.get(&ptr) {
-            LENT_CHOICES.fetch_add(1, Ordering::Relaxed);
             return choice.as_ref().map(pool::BufferChoice::bounds);
         }
         let pool = self.pointer_pool(ptr, 1, witness)?;
-        CHOICES.fetch_add(1, Ordering::Relaxed);
         let choice = buffers.choice(pool, ptr);
         let bounds = choice.as_ref().map(pool::BufferChoice::bounds);
         witness.queries.insert(ptr, (pool.serial, choice));

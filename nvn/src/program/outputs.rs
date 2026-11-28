@@ -9,7 +9,7 @@ pub(super) mod cohort;
 pub(super) mod copies;
 mod cut;
 pub(super) use batch::{Compare, ReportBatch};
-pub(super) use cut::{Cause, FUSED_COMPARE, WORK, Work, Writes};
+pub(super) use cut::{Cause, FUSED_COMPARE, Work, Writes};
 
 pub(super) type ReportWork = [u64; 11];
 pub(super) const COHORT_WORK: std::ops::Range<usize> = 7..10;

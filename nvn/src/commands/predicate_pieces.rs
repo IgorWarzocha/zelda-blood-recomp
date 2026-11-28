@@ -73,7 +73,7 @@ impl Piece {
                 _ => return Err(Error::StaleMapping),
             }
         }
-        out.footprint.append_piece(&self.footprint, removed);
+        out.footprint.append_piece(&self.footprint);
         out.physical
             .extend(self.physical.iter().cloned().map(|mut row| {
                 row.index -= removed;

@@ -51,7 +51,7 @@ impl TextureBinding {
             .shared
             .lock()
             .map_err(fault)?
-            .lend_device(self.storage_key(mapping), virtual_pool))
+            .lend_device(self.storage_key(mapping)))
     }
 
     fn storage_key(&self, mapping: u64) -> Key {
@@ -95,12 +95,6 @@ pub(super) struct Cache {
     entries: HashMap<Key, Entry>,
     external: u64,
     installs: u64,
-    hits: u64,
-    bytes: u64,
-    loan_requests: u64,
-    loan_hits: u64,
-    virtual_requests: u64,
-    virtual_hits: u64,
     pub(super) sampled_history: Arc<super::image::HistoryBudget>,
 }
 
@@ -170,41 +164,14 @@ impl Cache {
                 surface
             }
         };
-        self.hits += 1;
-        self.bytes += surface.allocation_bytes();
-        if self.hits.is_power_of_two() {
-            eprintln!(
-                "nvn.image_share uses={} allocation_bytes_avoided={}",
-                self.hits, self.bytes
-            );
-        }
         Some(Shared::Surface(surface))
     }
 
-    fn lend_device(&mut self, key: Key, virtual_pool: bool) -> Option<nvn::Surface> {
-        let surface = match self.reuse(key, None) {
+    fn lend_device(&mut self, key: Key) -> Option<nvn::Surface> {
+        match self.reuse(key, None) {
             Some(Shared::Surface(surface)) => Some(surface),
             _ => None,
-        };
-        self.loan_requests += 1;
-        self.loan_hits += u64::from(surface.is_some());
-        self.virtual_requests += u64::from(virtual_pool);
-        self.virtual_hits += u64::from(virtual_pool && surface.is_some());
-        if self.loan_requests.is_power_of_two() || self.loan_requests % 64 == 0 {
-            platform::frame_trace::event(
-                "nvn_shared_image_loan",
-                format_args!(
-                    "requests={} hits={} physical_requests={} physical_hits={} virtual_requests={} virtual_hits={}",
-                    self.loan_requests,
-                    self.loan_hits,
-                    self.loan_requests - self.virtual_requests,
-                    self.loan_hits - self.virtual_hits,
-                    self.virtual_requests,
-                    self.virtual_hits,
-                ),
-            );
         }
-        surface
     }
 
     pub fn enroll_cpu(&mut self, key: Key, seed: &Arc<image::CpuSeed>) {

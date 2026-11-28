@@ -10,41 +10,12 @@ use crate::{
         encode::record_op,
         images::Images,
         outputs,
-        probe::Marks,
         rendering::{Command, Cut, Rendering},
         timestamps::Batches,
-        window_trace,
     },
 };
 use ash::vk;
 use std::sync::Arc;
-
-pub(in crate::program) fn record<'a>(
-    ctx: &Context,
-    streams: impl Iterator<Item = Stream<'a>> + Clone,
-    cmd: vk::CommandBuffer,
-    timestamps: &Batches,
-    marks: Option<Marks>,
-    query_slots: Option<&[crate::samples::query::Query]>,
-    allow_generated: bool,
-) -> Result<Recorded, Error> {
-    if allow_generated {
-        return Err(Error::Invalid(
-            "borrowed command cannot contain generated regions",
-        ));
-    }
-    let prepared = Prepared::new(streams.clone(), false);
-    let mut chain = Chain::new(ctx, Some(cmd), vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
-    record_prepared(
-        ctx,
-        streams,
-        &mut chain,
-        timestamps,
-        marks,
-        query_slots,
-        prepared,
-    )
-}
 
 pub(in crate::program) fn record_owned<'a>(
     ctx: &Arc<Context>,
@@ -65,7 +36,7 @@ pub(in crate::program) fn record_owned<'a>(
         vk::CommandBufferUsageFlags::empty()
     };
     let mut chain = Chain::new(ctx, None, flags);
-    let recorded = record_prepared(ctx, streams, &mut chain, timestamps, None, None, prepared)?;
+    let recorded = record_prepared(ctx, streams, &mut chain, timestamps, prepared)?;
     Ok((chain.finish(), recorded))
 }
 
@@ -76,11 +47,9 @@ enum Boundary {
 
 fn record_prepared<'a>(
     ctx: &Context,
-    streams: impl Iterator<Item = Stream<'a>> + Clone,
+    _streams: impl Iterator<Item = Stream<'a>> + Clone,
     chain: &mut Chain<'_>,
     timestamps: &Batches,
-    marks: Option<Marks>,
-    query_slots: Option<&[crate::samples::query::Query]>,
     prepared: Prepared<'a>,
 ) -> Result<Recorded, Error> {
     let Prepared {
@@ -94,21 +63,11 @@ fn record_prepared<'a>(
     let mut planned = planned.into_iter().peekable();
     let mut copy_work = [0; 5];
     let mut detile_work = crate::tiling::DetileWork::default();
-    let mut depth_route_ids = Vec::new();
     let mut buffer_work = [0; 4];
     let mut published_reads = 0;
     let mut reader_releases = 0;
     let mut has_shaders = false;
     let mut scene = Vec::new();
-    let mut window_writes = window_trace::Writes::default();
-    for stream in streams {
-        if let Some(extent) = stream.source.window_extent {
-            for (seq, op) in stream.ops().enumerate() {
-                window_writes.record(extent, seq, op);
-            }
-        }
-    }
-    let mut mark_index = 0;
     let mut at = 0;
     let mut retained = native.iter().peekable();
     let mut buffers = BufferScope::default();
@@ -126,10 +85,6 @@ fn record_prepared<'a>(
             match entry.op {
                 Op::Launch(_) => has_shaders = true,
                 Op::Scene(op) => scene.push(op.clone()),
-                // This visit precedes detile-run grouping and includes every original member.
-                Op::TileTransfer(transfer) if !transfer.route_ids().is_empty() => {
-                    depth_route_ids.extend_from_slice(transfer.route_ids());
-                }
                 Op::Copy { origin, .. } => copy_work[origin.stat_index()] += 1,
                 Op::CopyRegions(_) => {
                     copy_work[crate::commands::CopyOrigin::Helper.stat_index()] += 1
@@ -148,19 +103,15 @@ fn record_prepared<'a>(
         }
         None
     });
-    let mut samples = crate::samples::Recording::new(query_owners, query_slots)?;
+    let mut samples = crate::samples::Recording::new(query_owners, None)?;
     let mut leases = Vec::with_capacity(native.len());
     let mut native = native.into_iter().peekable();
     let mut outputs = outputs::Pending::default();
     let mut dependencies = dependencies::Pending::default();
     let mut seen = Hazards::default();
     let mut images = Images::default();
-    let mut rendering = Rendering::ordinary(marks.is_none());
-    let batches = if marks.is_none() {
-        compare_batch::Batch::plan(&entries)
-    } else {
-        Vec::new()
-    };
+    let mut rendering = Rendering::ordinary(true);
+    let batches = compare_batch::Batch::plan(&entries);
     let mut batches = batches.iter().peekable();
     let mut emitted = None;
     let mut report_cuts = Vec::new();
@@ -176,9 +127,6 @@ fn record_prepared<'a>(
     loop {
         let boundary = chain.segment(|cmd| {
             if first_segment {
-                if let Some(marks) = marks {
-                    marks.begin(ctx, cmd);
-                }
                 if let Some(barrier) = &entry_barrier {
                     unsafe {
                         ctx.vk.cmd_pipeline_barrier2(
@@ -292,25 +240,12 @@ fn record_prepared<'a>(
                             None,
                         )?;
                     }
-                    if let Some(marks) = marks {
-                        marks.after_outputs(ctx, cmd, mark_index);
-                        marks.ready(ctx, cmd, mark_index);
-                    }
                     dependencies.queue(*barrier, ctx, cmd, &mut seen, &mut rendering);
                 } else if semantic {
-                    if let Some(marks) = marks {
-                        marks.after_outputs(ctx, cmd, mark_index);
-                        marks.ready(ctx, cmd, mark_index);
-                    }
                     outputs.queue(cmd, op, timestamps, &mut samples, None)?;
                 } else {
                     if let Some(cause) = outputs.before(op, entry.gate) {
-                        // The row reads the exact original operands after the
-                        // report shader's intra-dispatch buffer dependency.
-                        // Scoped guest order and diagnostic endpoints still
-                        // require the original separate compare position.
                         let compare = (matches!(cause, outputs::Cause::Compare)
-                            && marks.is_none()
                             && !entry.report_cut
                             && !dependencies.has_order())
                         .then_some(op);
@@ -327,14 +262,8 @@ fn record_prepared<'a>(
                             continue;
                         }
                     }
-                    if let Some(marks) = marks {
-                        marks.after_outputs(ctx, cmd, mark_index);
-                    }
                     dependencies.before(op, ctx, cmd, &mut rendering);
-                    // Per-operation endpoint samples deliberately cut the run.
-                    // Ordinary physical program stamps preserve the grouped path.
-                    if marks.is_none()
-                        && !entry.report_cut
+                    if !entry.report_cut
                         && let Some(run) = tiling::select(op, &mut ops, &outputs)
                     {
                         rendering.end(ctx, cmd, Cut::Command(Command::ImageTransfer));
@@ -344,9 +273,6 @@ fn record_prepared<'a>(
                         continue;
                     }
                     if matches!(op, Op::SampleReduce(_)) {
-                        if let Some(marks) = marks {
-                            marks.ready(ctx, cmd, mark_index);
-                        }
                         outputs.queue(cmd, op, None, &mut samples, None)?;
                         // Issued slots must be copied before a following native
                         // command resets them, even without a counter reader.
@@ -371,11 +297,7 @@ fn record_prepared<'a>(
                             &mut buffer_work,
                             &mut samples,
                             entry.gate,
-                            || {
-                                if let Some(marks) = marks {
-                                    marks.ready(ctx, cmd, mark_index);
-                                }
-                            },
+                            || {},
                         )?;
                     }
                     dependencies.record(op);
@@ -402,10 +324,6 @@ fn record_prepared<'a>(
                     rendering.end(ctx, cmd, Cut::Command(Command::Observation));
                     return Ok(Some(Boundary::Report(cut)));
                 }
-                if let Some(marks) = marks {
-                    marks.end(ctx, cmd, mark_index);
-                    mark_index += 1;
-                }
             }
             outputs.flush(
                 ctx,
@@ -431,9 +349,6 @@ fn record_prepared<'a>(
                 }
             }
             reader_releases += releases.len() as u64;
-            if let Some(marks) = marks {
-                marks.finish(ctx, cmd);
-            }
             Ok(None)
         })?;
         match boundary {
@@ -493,13 +408,12 @@ fn record_prepared<'a>(
         dependency_work: dependencies.work,
         copy_work,
         detile_work,
-        depth_route_ids: depth_route_ids.into_boxed_slice(),
+        depth_route_ids: Box::default(),
         buffer_work,
         writes: writes.collect(),
         seed_images: seed_images.collect(),
         has_shaders,
         scene,
-        window_writes,
         published_reads,
         reader_releases,
     })

@@ -2,8 +2,6 @@
 //! leases. Exact resource owners can remove just their cached variants.
 use super::*;
 mod admission;
-mod history;
-pub(super) use history::summary as history_summary;
 use std::{
     collections::{BTreeSet, HashMap},
     hash::{BuildHasherDefault, Hasher},
@@ -46,11 +44,6 @@ const HEAP_LIMIT: u64 = (256 << 20) / SHARDS as u64;
 const BACKING_LIMIT: u64 = 2 << 30;
 const BACKING_RECLAIM_ENTRIES: usize = 32;
 
-static HOST: AtomicU64 = AtomicU64::new(0);
-static HEAP: AtomicU64 = AtomicU64::new(0);
-static ENTRIES: AtomicU64 = AtomicU64::new(0);
-static BACKING: AtomicU64 = AtomicU64::new(0);
-
 pub(crate) struct Cache {
     shards: [Arc<Mutex<Shard>>; SHARDS],
     backing: Arc<Mutex<Backing>>,
@@ -80,7 +73,6 @@ struct Shard {
     order: BTreeSet<(u64, u64)>,
     backing_order: BTreeSet<(u64, u64)>,
     tables_order: BTreeSet<(u64, u64)>,
-    history: Option<Box<history::History>>,
     rows: FastMap<u64, Entry>,
     host: usize,
     heap: u64,
@@ -117,17 +109,6 @@ struct Entry {
     watch: WatchGuard,
 }
 
-struct Detached {
-    entry: Entry,
-    reason: &'static str,
-}
-
-impl Drop for Detached {
-    fn drop(&mut self) {
-        provenance::removed(&self.entry.value, self.entry.installed, self.reason);
-    }
-}
-
 #[derive(Default)]
 struct Backing {
     bytes: u64,
@@ -155,20 +136,7 @@ impl Drop for BackingLease {
                 let bytes = *bytes;
                 owner.entries.remove(key);
                 owner.bytes -= bytes;
-                if stats::configured() {
-                    BACKING.fetch_sub(bytes, Relaxed);
-                }
             }
-        }
-    }
-}
-
-impl Drop for Entry {
-    fn drop(&mut self) {
-        if stats::configured() {
-            HOST.fetch_sub(self.host as u64, Relaxed);
-            HEAP.fetch_sub(self.heap, Relaxed);
-            ENTRIES.fetch_sub(1, Relaxed);
         }
     }
 }
@@ -181,7 +149,7 @@ impl Shard {
         }
     }
 
-    fn remove(&mut self, key: u64, reason: &'static str) -> Option<Detached> {
+    fn remove(&mut self, key: u64) -> Option<Entry> {
         let entry = self.rows.remove(&key)?;
         self.order.remove(&(entry.use_clock, key));
         if entry._backing.is_some() {
@@ -192,19 +160,13 @@ impl Shard {
         }
         self.host -= entry.host;
         self.heap -= entry.heap;
-        Some(Detached { entry, reason })
+        Some(entry)
     }
 
-    fn evict(&mut self, key: u64, retired: &mut Vec<Detached>, reason: &'static str) {
-        let mut detached = self.remove(key, reason).unwrap();
-        if history::enabled() {
-            self.history
-                .get_or_insert_with(Default::default)
-                .evicted(key, &detached.entry);
-        }
-        drop(detached.entry._backing.take());
-        retired.push(detached);
-        stats::evicted(reason);
+    fn evict(&mut self, key: u64, retired: &mut Vec<Entry>) {
+        let mut entry = self.remove(key).unwrap();
+        drop(entry._backing.take());
+        retired.push(entry);
     }
     fn touch(&mut self, key: u64, clock: u64) {
         // Cohorts at this granularity have no useful recency ordering amongst
@@ -278,7 +240,7 @@ impl Cache {
                     break;
                 }
                 let &(_, victim) = state.order.first().unwrap();
-                state.evict(victim, &mut retired, "host");
+                state.evict(victim, &mut retired);
             }
             let after = state.host;
             if after <= limit {
@@ -320,7 +282,7 @@ impl Cache {
         key: u64,
         local: &mut Shard,
         watch: &mut lifetime::Watch<'_>,
-        retired: &mut Vec<Detached>,
+        retired: &mut Vec<Entry>,
     ) -> Option<BackingLease> {
         if watch.footprints().map(|(_, bytes)| bytes).sum::<u64>() > BACKING_LIMIT {
             return None;
@@ -340,7 +302,7 @@ impl Cache {
         &self,
         key: u64,
         local: &mut Shard,
-        retired: &mut Vec<Detached>,
+        retired: &mut Vec<Entry>,
         pressure: Pressure,
     ) -> bool {
         let local_victim = local.victim(pressure);
@@ -362,14 +324,10 @@ impl Cache {
                 peer = Some((other, victim));
             }
         }
-        let reason = match pressure {
-            Pressure::Backing => "backing",
-            Pressure::Tables => "product",
-        };
         if let Some((mut owner, victim)) = peer {
-            owner.evict(victim, retired, reason);
+            owner.evict(victim, retired);
         } else if let Some((_, victim)) = local_victim {
-            local.evict(victim, retired, reason);
+            local.evict(victim, retired);
         } else {
             return false;
         }
@@ -391,21 +349,9 @@ impl Cache {
             backing.entries.entry(key).or_insert((bytes, 0)).1 += 1;
         }
         backing.bytes += new;
-        if stats::configured() {
-            BACKING.fetch_add(new, Relaxed);
-        }
         Some(BackingLease {
             owner: self.backing.clone(),
             keys,
         })
     }
-}
-
-pub(super) fn totals() -> (u64, u64, u64, u64) {
-    (
-        ENTRIES.load(Relaxed),
-        HOST.load(Relaxed),
-        HEAP.load(Relaxed),
-        BACKING.load(Relaxed),
-    )
 }

@@ -33,7 +33,7 @@ impl PlanProjection {
             return None;
         }
         let pools = self.pools.geometry();
-        let buffers = buffers::Buffers::new(pools.index, program, inputs, pools.revision).ok()?;
+        let buffers = buffers::Buffers::new(pools.index, inputs).ok()?;
         let mut entries = self.images.try_entries()?;
         let epoch = self.images.install_epoch();
         let plan = Plan::build(

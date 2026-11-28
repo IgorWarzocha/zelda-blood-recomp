@@ -4,8 +4,6 @@ use std::ptr::NonNull;
 
 pub(crate) enum Item {
     Predicate(Arc<Snapshot>),
-    Arguments(Arc<crate::readback::Arguments>),
-    Dispatch(Arc<crate::readback::DispatchSnapshot>),
 }
 
 impl Item {
@@ -16,8 +14,6 @@ impl Item {
                 offset: 0,
                 len: BYTES,
             },
-            Self::Arguments(s) => s.span.clone(),
-            Self::Dispatch(s) => s.span.clone(),
         }
     }
 }
@@ -44,9 +40,6 @@ impl Readback {
         for snapshot in snapshots {
             if let Some((_, count, _)) = sources.iter_mut().find(|(s, _, _)| match (s, &snapshot) {
                 (Item::Predicate(a), Item::Predicate(b)) => Arc::ptr_eq(a, b),
-                (Item::Arguments(a), Item::Arguments(b)) => Arc::ptr_eq(a, b),
-                (Item::Dispatch(a), Item::Dispatch(b)) => Arc::ptr_eq(a, b),
-                _ => false,
             }) {
                 *count += 1;
             } else {
@@ -145,20 +138,12 @@ impl Readback {
         self.command
     }
 
-    pub(crate) fn report(&self, producer: u64, clean: bool) {
+    pub(crate) fn report(&self, producer: u64, _clean: bool) {
         for (source, occurrences, offset) in &self.sources {
             let at = unsafe { self.mapped.as_ptr().add(*offset as usize) };
-            if let Item::Dispatch(snapshot) = source {
-                let bytes = unsafe { std::slice::from_raw_parts(at, snapshot.span.len as usize) };
-                snapshot.report(producer, *occurrences, clean, bytes);
-                continue;
-            }
             let words = unsafe { at.cast::<[u32; 6]>().read_volatile() }.map(u32::from_le);
             match source {
                 Item::Predicate(s) => s.report(producer, *occurrences, words),
-                Item::Arguments(s) if clean => s.report(producer, *occurrences, words),
-                Item::Arguments(_) => (),
-                Item::Dispatch(_) => unreachable!(),
             }
         }
     }

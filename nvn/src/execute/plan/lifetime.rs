@@ -140,7 +140,6 @@ impl<'a> Watch<'a> {
 
     pub(super) fn register_flags(&mut self) -> Option<Box<[Arc<AtomicBool>]>> {
         self.dedup();
-        stats::watch_owners(self.requests, self.owners.len());
         let mut flags = Vec::with_capacity(self.owners.len());
         for &(_, owner, _) in &self.owners {
             let flag = owner.flag();
@@ -157,7 +156,6 @@ impl<'a> Watch<'a> {
         revoke: &Arc<dyn Fn() + Send + Sync>,
     ) -> Option<Vec<Lease>> {
         self.dedup();
-        stats::watch_owners(self.requests, self.owners.len());
         self.owners
             .iter()
             .map(|&(_, owner, _)| owner.watch(revoke))

@@ -23,18 +23,10 @@ impl HeapPlan {
             materials,
             live,
             &live.rows,
-            |extents, rows, arrays, complete, (written, capacity, addressed)| {
-                let snapshot = ctx
-                    .renderer
+            |extents, rows, arrays, complete| {
+                ctx.renderer
                     .graphics_heap_snapshot(&self.vk, extents, rows, arrays, complete)
-                    .map_err(error)?;
-                ctx.heap_plans.note_snapshot(
-                    written,
-                    capacity,
-                    addressed,
-                    snapshot.allocation_bytes(),
-                );
-                Ok(snapshot)
+                    .map_err(error)
             },
         )
     }
@@ -53,7 +45,7 @@ impl HeapPlan {
             std::iter::once(material),
             live,
             bindings,
-            |extents, rows, arrays, complete, _| {
+            |extents, rows, arrays, complete| {
                 ctx.renderer
                     .graphics_heap_binding_product(&self.vk, extents, rows, arrays, complete)
                     .map_err(error)
@@ -73,7 +65,6 @@ impl HeapPlan {
             &[(u32, u32, &HeapDescriptor)],
             &[(u32, native_vk::graphics::GraphicsHeapArray)],
             &[(u32, &GraphicsHeapBindingArray)],
-            (usize, u64, u64),
         ) -> Result<T, Error>,
     ) -> Result<T, Error> {
         // The original DescriptorLayout already established schema/kind/count
@@ -213,17 +204,7 @@ impl HeapPlan {
                 }
             }
         }
-        finish(
-            &extents,
-            &rows,
-            &arrays,
-            &complete,
-            (
-                occupied.values().map(|row| row.0 as usize).sum(),
-                bindings.iter().map(|row| u64::from(row.count)).sum(),
-                extents.iter().map(|r| u64::from(r.1)).sum(),
-            ),
-        )
+        finish(&extents, &rows, &arrays, &complete)
     }
 }
 fn occupy(

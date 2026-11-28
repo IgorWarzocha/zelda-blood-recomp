@@ -13,7 +13,6 @@ struct Compiler {
 
 impl ExecutionPlan {
     pub(in crate::graphics::guest_commands::list) fn compile(list: &List) -> Arc<Self> {
-        let trace = topology_trace::start();
         let mut compiler = Compiler::default();
         compiler.append(list, None);
         let self_contained_sources = compiler.steps.iter().all(|step| match step {
@@ -22,7 +21,7 @@ impl ExecutionPlan {
             Step::Call { .. } => false,
             _ => true,
         });
-        let plan = Arc::new(Self {
+        Arc::new(Self {
             steps: compiler.steps.into_boxed_slice(),
             outgoing: Outgoing::new(&list.patch),
             draws: compiler.draws,
@@ -31,14 +30,7 @@ impl ExecutionPlan {
             boundary_calls: compiler.boundary_calls,
             self_contained_sources,
             local_analysis_ready: std::sync::atomic::AtomicBool::new(false),
-        });
-        if let Some(start) = trace {
-            let locals = compiler.locals.len();
-            // Include destruction of the compilation scratch, not the later diagnostic walk.
-            drop(compiler.locals);
-            topology_trace::finished(start, list, &plan, locals);
-        }
-        plan
+        })
     }
 }
 

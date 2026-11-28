@@ -2,9 +2,6 @@
 use super::*;
 use std::collections::BTreeMap;
 
-mod diagnostics;
-mod history;
-mod keys;
 mod retention;
 mod retired;
 use retention::{Charge, Retention};
@@ -33,7 +30,6 @@ struct Entry {
     material: DescriptorCached<Selected>,
     charge: Charge,
     referenced: bool,
-    exact: bool,
     position: u64,
 }
 
@@ -139,16 +135,10 @@ pub(super) struct Selections {
     hits: u64,
     builds: u64,
     built_rows: u64,
-    textured_hits: u64,
-    textured_builds: u64,
     slot_receipts: u64,
     directory_receipts: u64,
     exact_hits: u64,
     directory_hits: u64,
-    retention_totals: diagnostics::RetentionTotals,
-    history: history::History,
-    key_reasons: keys::Reasons,
-    attempts: u64,
     maintenance_ticks: u64,
 }
 
@@ -161,43 +151,16 @@ impl Selections {
             &[Option<u32>],
         ) -> Result<(resident::Material, Vec<DescriptorWitness>), BootFault>,
     ) -> Result<Selected, BootFault> {
-        self.attempts += 1;
-        self.key_reasons.request(&key);
-        let mut key_missing = false;
-        let hit = match self.entries.get_mut(&key) {
-            Some(entry) => {
-                let hit = entry.material.clone_in_scope(scope);
-                if hit.is_none() {
-                    if entry.exact {
-                        self.retention_totals.slot_revoked += 1;
-                    } else {
-                        self.retention_totals.directory_revoked += 1;
-                    }
-                }
-                hit.map(|hit| (entry, hit))
-            }
-            None => {
-                key_missing = true;
-                self.retention_totals.key_misses += 1;
-                self.history.missing(&key, self.attempts);
-                None
-            }
-        };
+        let hit = self
+            .entries
+            .get_mut(&key)
+            .and_then(|entry| entry.material.clone_in_scope(scope).map(|hit| (entry, hit)));
         if let Some((entry, hit)) = hit {
             entry.referenced = true;
             self.hits += 1;
             if !hit.witnesses.is_empty() {
                 self.exact_hits += u64::from(hit.exact);
                 self.directory_hits += u64::from(!hit.exact);
-            }
-            if !key.words.is_empty() {
-                self.textured_hits += 1;
-                if self.textured_hits.is_power_of_two() {
-                    eprintln!(
-                        "nvn: textured material selections reused={} built={}",
-                        self.textured_hits, self.textured_builds
-                    );
-                }
             }
             return Ok(hit);
         }
@@ -217,7 +180,6 @@ impl Selections {
             Some((key, entry)) => (key.clone(), Some(entry.position)),
             None => (Arc::new(key), None),
         };
-        self.key_reasons.built(&key, key_missing);
         let material = Arc::new(material);
         let descriptors = &material.descriptors;
         let rows = descriptors
@@ -231,7 +193,6 @@ impl Selections {
                 .map_or(0, |(_, rows)| rows.entries.len());
         self.builds += 1;
         self.built_rows += rows as u64;
-        self.textured_builds += u64::from(!key.words.is_empty());
         let selected = Selected {
             product: Arc::new(Product {
                 cache_key: key.clone(),
@@ -254,14 +215,12 @@ impl Selections {
         selected.charged(charge.revision);
         if charge.oversized() {
             // An oversized material still executes, without cache ownership.
-            self.retention_totals.oversized += 1;
             return Ok(selected);
         }
         let entry = Entry {
             material: cached,
             charge,
             referenced: true,
-            exact,
             position: position.unwrap_or_else(|| self.place(key.clone())),
         };
         self.retained.retain(&entry.charge);
@@ -280,20 +239,6 @@ impl Selections {
 
     pub fn maintain_retention(&mut self) {
         self.release_retired();
-    }
-
-    pub fn retention_totals(&self) -> diagnostics::Snapshot<'_> {
-        diagnostics::Snapshot {
-            totals: &self.retention_totals,
-            entries: self.entries.len(),
-            rows: self.retained.rows(),
-            breakdown: self.retained.breakdown(),
-            bytes: self.byte_totals(),
-            storage_bytes: self.retained.storage_bytes(),
-            evicted_storage_live_bytes: self.retained.evicted_storage_live_bytes(),
-            history: &self.history,
-            key_reasons: &self.key_reasons,
-        }
     }
 
     pub fn totals(&self) -> (u64, u64, u64) {
@@ -337,15 +282,7 @@ impl Selections {
             }
             let entry = entry.remove();
             self.order.remove(&entry.position);
-            let [private, shared] = self.retained.byte_parts();
-            let storage = self.retained.storage_bytes();
             self.retained.release(&entry.charge);
-            self.retention_totals.released_products += 1;
-            let [after_private, after_shared] = self.retained.byte_parts();
-            self.retention_totals.released_metadata_bytes +=
-                (private + shared - after_private - after_shared) as u64;
-            self.retention_totals.released_storage_bytes +=
-                storage.saturating_sub(self.retained.storage_bytes());
         }
     }
 
@@ -435,8 +372,6 @@ impl Selections {
                 let entry = self.entries.remove(&key).unwrap();
                 drop(entry.material);
                 self.retained.release(&entry.charge);
-                self.history.evicted(key, self.attempts);
-                self.retention_totals.evictions += 1;
             }
         }
     }

@@ -1,10 +1,9 @@
 //! Physical grouping of already linked fragments within one issue cut.
-use super::{LaunchOps, Product, Source, stream::Stream};
+use super::{LaunchOps, Source, stream::Stream};
 use crate::{CommandCapacity, Device, Error, Program, RecordingPool, Submission, commands::Op};
 use std::sync::Arc;
 
 mod recording;
-mod report;
 
 pub(super) struct Fragment {
     pub source: Arc<Source>,
@@ -60,45 +59,6 @@ pub struct OrderedBatch {
     cut: Option<u64>,
     waits: Vec<(usize, Submission)>,
     failed: bool,
-    stats: Stats,
-}
-
-#[derive(Default)]
-struct Stats {
-    linked: usize,
-    reused: usize,
-    recorded: usize,
-    fused: usize,
-    source_linkable: usize,
-    source_preencoded: usize,
-    timestamp_sources: usize,
-    scene_sources: usize,
-    window_sources: usize,
-    oversize_sources: usize,
-    fragment_capacity_cuts: usize,
-    operation_capacity_cuts: usize,
-    max_group_operations: usize,
-    linked_preencoded: usize,
-    grouped_recordings: usize,
-    max_group_members: usize,
-    fused_timestamp_sources: usize,
-    record_wall_ns: u64,
-    recording: recording::Work,
-}
-
-impl Stats {
-    fn source(&mut self, program: &Program) {
-        if platform::frame_trace::configured() {
-            let source = &program.0.source;
-            self.source_linkable += usize::from(program.needs_linking());
-            self.source_preencoded += usize::from(matches!(program.0.product, Product::Ready(_)));
-            self.timestamp_sources += usize::from(source.timestamp_count != 0);
-            self.scene_sources += usize::from(source.metadata().has_scene);
-            self.window_sources += usize::from(source.window_extent.is_some());
-            self.oversize_sources +=
-                usize::from(source.ops.len() > CommandCapacity::current().group_operations);
-        }
-    }
 }
 
 impl OrderedBatch {
@@ -115,7 +75,6 @@ impl OrderedBatch {
             cut: None,
             waits: Vec::new(),
             failed: false,
-            stats: Stats::default(),
         })
     }
 
@@ -194,24 +153,19 @@ impl OrderedBatch {
         report_demands: &[crate::PhysicalSlice],
     ) -> Result<bool, Error> {
         self.check_cut(device)?;
-        self.stats.source(original);
         if transfers.is_empty() && !original.needs_linking() {
             self.flush(device, false)?;
             self.logical += 1;
             self.recording.lend(original.clone());
             return Ok(false);
         }
-        let preencoded = matches!(original.0.product, Product::Ready(_));
         let linked = device.link_ordered(original, transfers, launches, report_demands)?;
         self.cut.get_or_insert_with(|| device.maps.revision());
-        self.stats.linked += 1;
-        self.stats.linked_preencoded += usize::from(preencoded);
         match linked {
             Linked::Cached(program) => {
                 self.flush(device, false)?;
                 self.logical += 1;
                 self.recording.lend(program);
-                self.stats.reused += 1;
                 Ok(true)
             }
             Linked::New(fragment, key) => {
@@ -221,10 +175,6 @@ impl OrderedBatch {
                 let fragments_full = self.pending.len() == capacity.group_fragments;
                 let operations_full = self.pending_ops + count > capacity.group_operations;
                 if standalone || fragments_full || operations_full {
-                    if !standalone {
-                        self.stats.fragment_capacity_cuts += usize::from(fragments_full);
-                        self.stats.operation_capacity_cuts += usize::from(operations_full);
-                    }
                     self.flush(device, false)?;
                 }
                 if self.pending.is_empty() {
@@ -245,22 +195,10 @@ impl OrderedBatch {
         if self.pending.is_empty() {
             return Ok(());
         }
-        let members = self.pending.len();
-        self.stats.max_group_members = self.stats.max_group_members.max(members);
-        self.stats.max_group_operations = self.stats.max_group_operations.max(self.pending_ops);
-        if members > 1 {
-            self.stats.grouped_recordings += 1;
-            self.stats.fused_timestamp_sources += self
-                .pending
-                .iter()
-                .filter(|fragment| fragment.source.timestamp_count != 0)
-                .count();
-        }
         let first = self.pending.remove(0);
         let tail = if self.pending.is_empty() {
             Box::default()
         } else {
-            self.stats.fused += self.pending.len() + 1;
             self.pending.drain(..).collect()
         };
         let fused = !tail.is_empty();
@@ -280,7 +218,6 @@ impl OrderedBatch {
                 .record_inline(device, group, reason, cache, tail_cut)?;
             self.recording.lend(program);
         }
-        self.stats.recorded += 1;
         self.pending_ops = 0;
         Ok(())
     }
@@ -304,15 +241,10 @@ pub struct BatchRecording(OrderedBatch);
 impl BatchRecording {
     pub fn finish(self) -> Result<LinkedBatch, Error> {
         let mut batch = self.0;
-        batch.recording.begin_finish();
         batch.recording.drain()?;
-        batch.stats.record_wall_ns = batch.recording.work.service_ns;
-        batch.stats.recording = batch.recording.work;
         Ok(LinkedBatch {
             programs: batch.recording.programs,
             waits: batch.waits,
-            logical: batch.logical,
-            stats: batch.stats,
         })
     }
 }
@@ -321,8 +253,6 @@ impl BatchRecording {
 pub struct LinkedBatch {
     programs: Vec<Program>,
     waits: Vec<(usize, Submission)>,
-    logical: usize,
-    stats: Stats,
 }
 
 impl LinkedBatch {
@@ -356,7 +286,7 @@ impl LinkedBatch {
         blocked: usize,
         leading_seed: Option<Program>,
     ) -> Result<Submission, Error> {
-        let receipt = if let Some(seed) = leading_seed {
+        if let Some(seed) = leading_seed {
             let mut programs = Vec::with_capacity(self.programs.len() + 1);
             programs.push(seed);
             programs.extend_from_slice(&self.programs);
@@ -365,12 +295,10 @@ impl LinkedBatch {
                 .iter()
                 .map(|(index, sub)| (*index + 1, sub.clone()))
                 .collect();
-            device.submit_after_releasing(&programs, producer, &waits, raw, blocked)?
+            device.submit_after_releasing(&programs, producer, &waits, raw, blocked)
         } else {
-            device.submit_after_releasing(&self.programs, producer, &self.waits, raw, blocked)?
-        };
-        self.accepted(&receipt);
-        Ok(receipt)
+            device.submit_after_releasing(&self.programs, producer, &self.waits, raw, blocked)
+        }
     }
 
     pub fn submit_seeded(
@@ -381,15 +309,13 @@ impl LinkedBatch {
         if !self.waits.is_empty() {
             return Err(Error::Invalid("seeded submission has ordered waits"));
         }
-        let receipt = if let Some(seed) = seed {
+        if let Some(seed) = seed {
             let mut seeded = Vec::with_capacity(self.programs.len() + 1);
             seeded.push(seed);
             seeded.extend_from_slice(&self.programs);
-            device.submit(&seeded)?
+            device.submit(&seeded)
         } else {
-            device.submit(&self.programs)?
-        };
-        self.accepted(&receipt);
-        Ok(receipt)
+            device.submit(&self.programs)
+        }
     }
 }

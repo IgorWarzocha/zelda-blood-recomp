@@ -50,8 +50,6 @@ pub struct Draw {
     pub vertex_input: Option<Arc<VertexInput>>,
     pub index: Option<(PhysicalSlice, vk::IndexType)>,
     pub args: DrawArgs,
-    /// Exact sources and operand owners for the optional window receipt only.
-    pub diagnostics: Option<Arc<crate::scene::DrawDiagnostics>>,
 }
 impl Draw {
     pub(crate) fn inputs(&self) -> impl Iterator<Item = &PhysicalSlice> {

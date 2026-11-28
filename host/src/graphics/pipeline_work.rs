@@ -9,7 +9,7 @@ use platform::memory::DriverKind;
 use shader::native as n;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, Ordering},
 };
 
 #[derive(Clone, Default)]
@@ -21,8 +21,6 @@ struct Owner {
     pool: Mutex<Option<admission::Pool>>,
     stopped: AtomicBool,
     demand: Demand,
-    restored: [AtomicUsize; 2],
-    queued: [AtomicUsize; 2],
 }
 
 impl DriverWork {
@@ -75,12 +73,7 @@ impl DriverWork {
             format_args!("phase=cache_probe pso={pso} supported={cache_control} result={probe:?}",),
         );
         match probe {
-            Ok(true) => {
-                let count = self.0.restored[kind as usize].fetch_add(1, Ordering::Relaxed) + 1;
-                if count.is_power_of_two() {
-                    eprintln!("nvn: live {} cache-only installs={count}", kind.name());
-                }
-            }
+            Ok(true) => {}
             Err(error) => job.reject(error),
             Ok(false) => {
                 let mut pool = self.0.pool.lock().map_err(fault)?;
@@ -101,10 +94,6 @@ impl DriverWork {
                 pool.as_ref().unwrap().enqueue(job)?;
                 if let Some(recipe) = observed_graphics {
                     eprintln!("native.live_graphics_pso recipe={recipe} pso={pso}");
-                }
-                let count = self.0.queued[kind as usize].fetch_add(1, Ordering::Relaxed) + 1;
-                if count.is_power_of_two() {
-                    eprintln!("nvn: live {} cold requests queued={count}", kind.name());
                 }
             }
         }

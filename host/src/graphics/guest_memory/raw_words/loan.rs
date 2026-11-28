@@ -33,10 +33,9 @@ impl<'a> WordLoan<'a> {
         self.projecting
     }
 
-    pub fn finish_projection(&mut self, audit: bool) {
+    pub fn finish_projection(&mut self) {
         self.projecting = false;
         self.finish_operation();
-        self.projection.report(audit);
     }
 
     pub fn projection_exhausted(&self) -> bool {
@@ -54,11 +53,7 @@ impl<'a> WordLoan<'a> {
         self.projecting
     }
 
-    pub(super) fn completed_read(&mut self) {
-        if self.projecting {
-            self.projection.completed_read();
-        }
-    }
+    pub(super) fn completed_read(&mut self) {}
 
     pub fn finish_operation(&mut self) {
         self.guard = None;
@@ -110,8 +105,6 @@ type Key = (usize, u64, u8);
 struct Projection {
     values: HashMap<Key, (Weak<Source>, [u8; 4])>,
     reads: usize,
-    completed: usize,
-    bytes: usize,
 }
 
 impl Projection {
@@ -139,12 +132,7 @@ impl Projection {
             self.values.entry(Self::key(source, offset, value.len()))
         {
             slot.insert((Arc::downgrade(source), bytes));
-            self.bytes += value.len();
         }
-    }
-
-    fn completed_read(&mut self) {
-        self.completed += 1;
     }
 
     fn admit_read(&mut self) -> bool {
@@ -157,29 +145,5 @@ impl Projection {
 
     fn exhausted(&self) -> bool {
         self.reads >= READ_LIMIT || self.values.len() >= VALUE_LIMIT
-    }
-
-    fn report(&self, audit: bool) {
-        if self.values.is_empty() && self.reads == 0 {
-            return;
-        }
-        let (attempts, completed, fragments, bytes, exhausted) = (
-            self.reads,
-            self.completed,
-            self.values.len(),
-            self.bytes,
-            self.exhausted(),
-        );
-        if audit {
-            eprintln!(
-                "nvn.word_projection cpu_attempts={attempts} cpu_completed={completed} fragments={fragments} bytes={bytes} exhausted={exhausted}"
-            );
-        }
-        platform::frame_trace::event(
-            "nvn_word_projection",
-            format_args!(
-                "cpu_attempts={attempts} cpu_completed={completed} fragments={fragments} bytes={bytes} exhausted={exhausted}"
-            ),
-        );
     }
 }

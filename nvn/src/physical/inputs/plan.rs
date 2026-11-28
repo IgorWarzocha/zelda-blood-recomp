@@ -75,7 +75,7 @@ impl Plan {
                 }
                 let start = first.guest_at(slice.span.offset)?;
                 let end = start.checked_add(slice.size())?;
-                logical.use_operand(start, end, true, input.write, false, None);
+                logical.use_operand(start, end, true, input.write, false);
             }
             let current = Effects::of(input);
             scope.join(current);

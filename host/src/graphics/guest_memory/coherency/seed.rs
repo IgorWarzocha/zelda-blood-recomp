@@ -14,20 +14,7 @@ pub(super) struct Seed {
 
 impl Seed {
     pub(super) fn admit_mapped(&self, device: &mut nvn::Device) -> Result<bool, BootFault> {
-        // The opt-in video trace needs a separate receipt at this exact cut.
-        if crate::media_calls::video_trace::active() {
-            return Ok(false);
-        }
         device.admit_mapped_uploads(&self.ranges).map_err(fault)
-    }
-
-    pub(super) fn trace_video(&self, receipt: &nvn::Submission) {
-        crate::media_calls::video_trace::seeds(
-            receipt.value(),
-            self.physical
-                .iter()
-                .map(|s| (s.start, s.range.start, s.range.end - s.range.start)),
-        );
     }
 
     pub(super) fn take_ranges(&mut self) -> Vec<(nvn::PhysicalSlice, nvn::PhysicalSlice)> {

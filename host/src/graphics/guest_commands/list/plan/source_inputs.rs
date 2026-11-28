@@ -123,24 +123,7 @@ pub(super) async fn join(
         if source.analysis_result_ready() {
             continue;
         }
-        let trace = super::super::super::prefix_trace::issue(runtime.queue);
-        if trace {
-            super::super::super::prefix_trace::event(format_args!(
-                "edge=source-pending queue_identity={} reservation={} source={:02x?}",
-                runtime.queue,
-                runtime.reservation,
-                source.identity()
-            ));
-        }
         source.wait_analysis().await;
-        if trace {
-            super::super::super::prefix_trace::event(format_args!(
-                "edge=source-ready queue_identity={} reservation={} source={:02x?}",
-                runtime.queue,
-                runtime.reservation,
-                source.identity()
-            ));
-        }
     }
     Ok(())
 }

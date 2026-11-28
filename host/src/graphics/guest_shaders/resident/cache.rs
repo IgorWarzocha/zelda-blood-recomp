@@ -18,7 +18,6 @@ pub(in crate::graphics::guest_shaders) struct StableCache {
 pub(in crate::graphics::guest_shaders) struct NativeCache {
     pub directories: Mutex<super::super::descriptors::Directories>,
     pub native_rows: NativeRows,
-    pub(super) constant_reads: constants::Counters,
     constants: Mutex<VecDeque<([u8; 32], PhysicalSlice)>>,
 }
 

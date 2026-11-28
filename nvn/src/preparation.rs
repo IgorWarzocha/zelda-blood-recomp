@@ -104,15 +104,6 @@ impl Preparation {
     pub(crate) fn window_extent(&self) -> Option<[u32; 2]> {
         self.0.window_extent()
     }
-
-    pub fn scene_window_trace_enabled(&self) -> bool {
-        self.window_extent().is_some()
-    }
-
-    pub fn scene_window_trace_candidate(&self, surface: &crate::Surface) -> bool {
-        self.window_extent()
-            .is_some_and(|extent| crate::program::window_trace::candidate(surface, extent))
-    }
 }
 
 impl Shared {

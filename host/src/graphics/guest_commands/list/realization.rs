@@ -1,6 +1,6 @@
 //! One queue incarnation owns the live operands. Only a runnable action
 //! borrows the shared caches; its continuation never carries that loan.
-use super::super::{prefix_trace, queue::PreparationActor};
+use super::super::queue::PreparationActor;
 use super::*;
 use crate::graphics::native_backend::Preparation;
 
@@ -34,28 +34,26 @@ impl Realization<'_> {
     }
 
     pub(super) fn wait_reservation(&self) -> Option<usize> {
-        prefix_trace::issue(self.queue).then_some(self.reservation)
+        None
     }
 
     pub(in crate::graphics::guest_commands) fn run<T>(
         &mut self,
         run: impl FnOnce(&mut Realize<'_>) -> T,
     ) -> T {
-        prefix_trace::realizing(self.queue, self.reservation, || {
-            let mut caches = self.actor.caches.borrow_mut();
-            let Caches { render, shaders } = &mut *caches;
-            run(&mut Realize {
-                queue: self.queue,
-                samples: self.samples,
-                values: self.values,
-                device: self.device,
-                resources: self.resources,
-                shaders,
-                render,
-                recording_pool: self.recording_pool,
-                modes: self.modes,
-                scene_enabled: self.scene_enabled,
-            })
+        let mut caches = self.actor.caches.borrow_mut();
+        let Caches { render, shaders } = &mut *caches;
+        run(&mut Realize {
+            queue: self.queue,
+            samples: self.samples,
+            values: self.values,
+            device: self.device,
+            resources: self.resources,
+            shaders,
+            render,
+            recording_pool: self.recording_pool,
+            modes: self.modes,
+            scene_enabled: self.scene_enabled,
         })
     }
 }

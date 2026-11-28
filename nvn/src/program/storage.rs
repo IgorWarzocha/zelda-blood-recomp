@@ -165,9 +165,7 @@ impl Context {
             }
             return Ok(Slot { page, buffer });
         }
-        // A recycled command slot consumes no new pool capacity. Check the
-        // optional desktop guard only when allocating another driver pool.
-        self.preflight_memory(0)?;
+        // A recycled command slot consumes no new pool capacity.
         let pool = unsafe {
             self.vk.create_command_pool(
                 &vk::CommandPoolCreateInfo::default()

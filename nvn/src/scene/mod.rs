@@ -1,12 +1,7 @@
 //! Temporal reconstruction in the graphics queue, upstream of the actual
 //! original composite. A frame lease is never a reusable guest program.
-mod depth_probe;
-pub(crate) mod diagnostic;
-mod fade;
 mod input;
-mod lineage;
 mod record;
-mod timing;
 
 use crate::{
     Device, Error, PhysicalSlice, Preparation, Submission, TextureInfo, TextureView,
@@ -18,21 +13,10 @@ use ash::vk;
 use native_vk::scene::{SLOTS, SceneDevice, SceneGpu, SdkCamera, SdkImage};
 use std::sync::{Arc, Mutex};
 
-pub use crate::readback::color::CapturedColor;
-pub use crate::{
-    program::window_trace::cuts::FadeReport,
-    readback::{FadeValues, ImageSamples, OperandWords, PixelSummary, VertexInputs},
-    renderer::{PresentPixelReport, ScenePixelSamples},
-};
-pub use depth_probe::{WORLD_DEPTH_C3_BYTES, WorldDepthRead};
-pub use diagnostic::{CapturedFsr, CapturedTemporal, FsrCapture};
-pub use fade::{DrawDiagnostics, FADE_FRAGMENT, FADE_VERTEX, FINAL_BLIT, FadeFetch, FadeOperand};
 pub use input::{SceneHdr, SceneOrigin, whole_2d_extent};
-pub use lineage::{PostprocessLineage, PostprocessRange};
 pub use native_vk::SceneSettings;
 pub use native_vk::scene::CAMERA_BYTES;
 pub(crate) use record::SceneOp;
-pub use timing::FsrTiming;
 
 pub const FRAME_SLOTS: usize = SLOTS;
 
@@ -133,7 +117,6 @@ impl Scene {
                 "FSR scene must be smaller than its output canvas",
             ));
         }
-        device.enable_scene_window_trace([settings.output_width, settings.output_height]);
         let context = device.context().clone();
         let enabled = context
             .caps

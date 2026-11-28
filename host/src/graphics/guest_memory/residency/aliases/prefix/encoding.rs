@@ -6,8 +6,6 @@ use std::collections::VecDeque;
 pub(super) struct Encoding {
     workers: Option<Arc<nvn::RecordingPool>>,
     linked: Option<Result<nvn::OrderedBatch, nvn::Error>>,
-    audit_programs: Vec<nvn::Program>,
-    audit_steps: Vec<Step>,
     seeds: VecDeque<(usize, nvn::Program)>,
     waits: VecDeque<(usize, nvn::Submission)>,
     pub(super) logical: usize,
@@ -32,37 +30,19 @@ impl Encoding {
         self.waits.push_back((self.logical, producer));
     }
 
-    pub(super) fn seed(&mut self, program: nvn::Program, audit: bool) {
+    pub(super) fn seed(&mut self, program: nvn::Program) {
         let at = self.logical;
         self.logical += 1;
-        if audit {
-            self.audit_programs.push(program);
-            self.audit_steps.push(Step::default());
-        } else {
-            // Source capture may still own SharedSpace. A physical group join
-            // must not run under that loan.
-            self.seeds.push_back((at, program));
-        }
+        // Source capture may still own SharedSpace. A physical group join
+        // must not run under that loan.
+        self.seeds.push_back((at, program));
     }
 
-    pub(super) fn append(
-        &mut self,
-        device: &mut nvn::Device,
-        program: &nvn::Program,
-        step: Step,
-        audit: bool,
-    ) {
+    pub(super) fn append(&mut self, device: &mut nvn::Device, program: &nvn::Program, step: Step) {
         let at = self.logical;
         self.logical += 1;
-        if audit {
-            // Diagnostic preflight needs the full sequence and can stop an
-            // oversized group before driver encoding. Normal issue omits it.
-            self.audit_programs.push(program.clone());
-            self.audit_steps.push(step);
-        } else {
-            self.link_seeds(device);
-            self.link(device, at, program, step);
-        }
+        self.link_seeds(device);
+        self.link(device, at, program, step);
     }
 
     fn link_seeds(&mut self, device: &mut nvn::Device) {
@@ -139,24 +119,8 @@ impl Encoding {
     pub(super) fn seal(
         &mut self,
         device: &mut nvn::Device,
-        audit: Option<preflight::Audit>,
     ) -> Result<nvn::BatchRecording, BootFault> {
         self.link_seeds(device);
-        if let Some(mut audit) = audit {
-            let programs = std::mem::take(&mut self.audit_programs);
-            for (at, step) in std::mem::take(&mut self.audit_steps)
-                .into_iter()
-                .enumerate()
-            {
-                if !step.bridges.is_empty() || programs[at].needs_linking() {
-                    audit.inspect(at, &programs, step.points, &step.bridges)?;
-                }
-                self.link(device, at, &programs[at], step);
-                if let Some(Err(error)) = &self.linked {
-                    return Err(fault(error.clone()));
-                }
-            }
-        }
         let mut linked = self
             .linked
             .take()

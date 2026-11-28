@@ -1,23 +1,20 @@
 mod accesses;
 mod cpu_projection;
 pub use accesses::PhysicalAccesses;
-pub use cpu_projection::{CpuAccess, CpuInputs, CpuRange};
+pub use cpu_projection::{CpuInputs, CpuRange};
 mod buffers;
 mod compare_batch;
-pub(crate) use buffers::visit as visit_scene_buffer_uses;
 mod build;
 mod dependencies;
 mod encode;
 mod encodings;
 mod fusion;
 mod images;
-pub(crate) mod launch_provenance;
 mod observation;
 mod ordered;
 mod outputs;
 mod predicate;
 mod preparation;
-pub(crate) mod probe;
 mod raw;
 mod rendering;
 pub(crate) mod shader_data;
@@ -26,9 +23,6 @@ pub(crate) mod storage;
 mod stream;
 pub(crate) mod tapes;
 mod timestamps;
-pub(crate) mod vertex_issue;
-pub(crate) mod window_trace;
-pub(crate) mod world_trace;
 use crate::surface::Surface;
 use crate::{
     Error,
@@ -38,9 +32,7 @@ use crate::{
 };
 use ash::vk;
 pub use fusion::{BatchRecording, LinkedBatch, OrderedBatch};
-pub(crate) use observation::{
-    Effects as ObservationEffects, PointSupport, observation_supported, visit_buffers,
-};
+pub(crate) use observation::{PointSupport, observation_supported, visit_buffers};
 pub use ordered::{AccessPoint, AliasTransfer, LaunchMaterials, PhysicalAccess};
 pub(crate) use ordered::{Positioned, note};
 pub use predicate::{PredicateMetadata, PredicatePreparation, PredicateSource};
@@ -51,7 +43,7 @@ use std::{
     ops::Deref,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
 };
 use stream::Stream;
@@ -64,14 +56,6 @@ pub(crate) struct RetiredProgram {
 }
 
 impl Program {
-    pub(crate) fn scene_lineage_operations(&self, mut visit: impl FnMut(u64, usize, &Op, bool)) {
-        for stream in self.0.streams() {
-            for (at, entry) in stream.positioned().enumerate() {
-                visit(stream.source.identity, at, entry.op, entry.gate.is_some());
-            }
-        }
-    }
-
     /// Called only after the accepted physical receipt has completed. Shared
     /// logical Programs keep their executable; an exclusive owner cannot escape
     /// the opaque retired wrapper and may return its private tape immediately.
@@ -213,22 +197,6 @@ impl Program {
     pub fn buffer_writer_count(&self) -> usize {
         self.0.source.metadata().buffer_writers
     }
-
-    pub fn input_read_provenance(&self) -> (u64, &[crate::InputRead], bool) {
-        let source = &self.0.source;
-        let input = &source.metadata().input_reads;
-        (source.identity, &input.rows, input.truncated)
-    }
-
-    /// Original sealed mapping owner at this sampled caller VA, not a relookup.
-    pub fn input_mapping_identity(&self, caller: u64) -> Option<usize> {
-        let rows = &self.0.source.mappings;
-        let first = rows
-            .partition_point(|row| row.start <= caller)
-            .checked_sub(1)?;
-        let row = &rows[first];
-        row.contains(caller).then(|| Arc::as_ptr(row) as usize)
-    }
     pub fn native_commands(&self) -> usize {
         self.0.source.ops.len()
     }
@@ -257,18 +225,12 @@ impl Program {
     }
 
     pub(crate) fn submission_diagnostics(&self, out: &mut Vec<crate::predicate::diagnostic::Item>) {
-        use crate::{predicate::diagnostic::Item, readback::Release};
+        use crate::predicate::diagnostic::Item;
         for op in self.0.ops() {
             if let Op::Compare(comparison) = op
                 && let Some(snapshot) = &comparison.diagnostic
             {
                 out.push(Item::Predicate(snapshot.clone()));
-            }
-            if let Op::HostRead(Release::Arguments(snapshot)) = op {
-                out.push(Item::Arguments(snapshot.clone()));
-            }
-            if let Op::HostRead(Release::Dispatch(snapshot)) = op {
-                out.push(Item::Dispatch(snapshot.clone()));
             }
         }
     }
@@ -383,23 +345,9 @@ enum Product {
 pub(crate) struct Encoding {
     pub(crate) samples: Arc<crate::samples::Effects>,
     _tapes: Vec<tapes::Lease>,
-    pub(crate) tape_work: [u64; tapes::WORK],
-    pub(crate) generated_work: [u64; 10],
-    pub(crate) generated_refusals: [u64; 9],
-    pub(crate) native_work: [u64; 10],
     last_generated_use: AtomicU64,
-    pub(crate) rendering_work: [u64; rendering::WORK],
-    pub(crate) rendering_cuts: rendering::Cuts,
-    draw_commands_removed: [u64; 6],
-    pub(crate) query_work: outputs::Work,
-    pub(crate) report_work: [u64; 11],
     _reports: Vec<outputs::ReportBatch>,
     pub(crate) report_cuts: Vec<observation::ReportCut>,
-    pub(crate) dependency_work: [u64; 12],
-    pub(crate) copy_work: [u64; 5],
-    pub(crate) detile_work: crate::tiling::DetileWork,
-    depth_route_ids: Box<[u64]>,
-    pub(crate) buffer_work: [u64; 4],
     pub has_shaders: bool,
     scene: Vec<Arc<crate::scene::SceneOp>>,
     timestamps: timestamps::Batches,
@@ -408,9 +356,6 @@ pub(crate) struct Encoding {
     generated_commands: Vec<vk::CommandBuffer>,
     writes: Vec<Surface>,
     pub(crate) seed_images: Vec<Surface>,
-    pub(crate) window_writes: window_trace::Writes,
-    pub(crate) image_publication: [u64; 2],
-    linked_used: AtomicBool,
 }
 impl Drop for Compiled {
     fn drop(&mut self) {
@@ -436,10 +381,6 @@ impl Encoding {
         self.generated_commands.iter().copied()
     }
 
-    fn first_linked_use(&self) -> bool {
-        !self.linked_used.swap(true, Ordering::Relaxed)
-    }
-
     pub fn has_timestamps(&self) -> bool {
         !self.timestamps.is_empty()
     }
@@ -462,19 +403,6 @@ impl Encoding {
 
     pub fn accepted(&self, receipt: &crate::Submission) {
         let value = receipt.value();
-        if !self.depth_route_ids.is_empty()
-            && platform::frame_trace::event_enabled("nvn_tile_alias_window")
-        {
-            for id in &self.depth_route_ids {
-                platform::frame_trace::event(
-                    "nvn_tile_alias_window",
-                    format_args!(
-                        "stage=accepted route_id={id} timeline={} batch={value} accepted_ns={}",
-                        receipt.timeline.trace_id, receipt.trace_accepted_ns
-                    ),
-                );
-            }
-        }
         if !self.generated_commands.is_empty() {
             self.last_generated_use.store(value, Ordering::Release);
         }

@@ -51,10 +51,6 @@ impl TextureView {
     pub(crate) fn retained(&self) -> RetainedView {
         self.0.physical.clone()
     }
-    /// Cumulative native-view requests, builds, loans, failures and pruned nominations.
-    pub fn retention_totals() -> [u64; 5] {
-        views::totals()
-    }
     pub fn same_view(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }

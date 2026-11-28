@@ -6,7 +6,7 @@ use std::{
     mem::{size_of, size_of_val},
     sync::{
         Weak,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
 };
 
@@ -196,7 +196,6 @@ impl DescriptorMaterial {
 const LOCAL_BYTES: usize = 16 * 1024 * 1024;
 const TOTAL_BYTES: usize = 256 * 1024 * 1024;
 static RETAINED_BYTES: AtomicUsize = AtomicUsize::new(0);
-static RETENTIONS: AtomicU64 = AtomicU64::new(0);
 
 struct Retained {
     _material: Arc<Material>,
@@ -324,14 +323,6 @@ impl Selections {
         if !entry.queued {
             entry.queued = true;
             self.order.push_back(retained_key);
-        }
-        let count = RETENTIONS.fetch_add(1, Ordering::Relaxed) + 1;
-        if count.is_power_of_two() {
-            eprintln!(
-                "nvn: retained exact linked materials admissions={count} live_charge_bytes={} local_charge_bytes={}; logical owner and selected ordinals unchanged",
-                RETAINED_BYTES.load(Ordering::Relaxed),
-                self.bytes,
-            );
         }
     }
 

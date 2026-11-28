@@ -1,42 +1,25 @@
 //! Snapshots share ordered pages; only a changed page copies its values.
-use std::{
-    collections::BTreeMap,
-    fmt,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 const MAX: usize = 128;
 const MIN: usize = MAX / 4;
 
-pub(super) struct Pages<V, const KIND: usize> {
-    pages: Vec<(u64, Arc<Page<V, KIND>>)>,
+pub(super) struct Pages<V> {
+    pages: Vec<(u64, Arc<Page<V>>)>,
     len: usize,
 }
 
-struct Page<V, const KIND: usize>(BTreeMap<u64, V>);
+#[derive(Clone)]
+struct Page<V>(BTreeMap<u64, V>);
 
-impl<V: Clone, const KIND: usize> Clone for Page<V, KIND> {
-    fn clone(&self) -> Self {
-        let counts = &COUNTS[KIND];
-        counts.page_copies.fetch_add(1, Ordering::Relaxed);
-        counts
-            .copied_rows
-            .fetch_add(self.0.len() as u64, Ordering::Relaxed);
-        Self(self.0.clone())
-    }
-}
-
-impl<V, const KIND: usize> std::ops::Deref for Page<V, KIND> {
+impl<V> std::ops::Deref for Page<V> {
     type Target = BTreeMap<u64, V>;
     fn deref(&self) -> &Self::Target {
         &self.0
     }
 }
 
-impl<V, const KIND: usize> Default for Pages<V, KIND> {
+impl<V> Default for Pages<V> {
     fn default() -> Self {
         Self {
             pages: Vec::new(),
@@ -45,13 +28,8 @@ impl<V, const KIND: usize> Default for Pages<V, KIND> {
     }
 }
 
-impl<V, const KIND: usize> Clone for Pages<V, KIND> {
+impl<V> Clone for Pages<V> {
     fn clone(&self) -> Self {
-        let counts = &COUNTS[KIND];
-        counts.index_copies.fetch_add(1, Ordering::Relaxed);
-        counts
-            .index_pages
-            .fetch_add(self.pages.len() as u64, Ordering::Relaxed);
         Self {
             pages: self.pages.clone(),
             len: self.len,
@@ -59,12 +37,9 @@ impl<V, const KIND: usize> Clone for Pages<V, KIND> {
     }
 }
 
-impl<V, const KIND: usize> Pages<V, KIND> {
+impl<V> Pages<V> {
     pub(super) fn len(&self) -> usize {
         self.len
-    }
-    pub(super) fn page_count(&self) -> usize {
-        self.pages.len()
     }
 
     // Anchors are partition lower bounds; deleting a first row leaves its
@@ -100,8 +75,8 @@ impl<V, const KIND: usize> Pages<V, KIND> {
     }
 }
 
-impl<V: Clone, const KIND: usize> Pages<V, KIND> {
-    fn writable(page: &mut Arc<Page<V, KIND>>) -> &mut BTreeMap<u64, V> {
+impl<V: Clone> Pages<V> {
+    fn writable(page: &mut Arc<Page<V>>) -> &mut BTreeMap<u64, V> {
         &mut Arc::make_mut(page).0
     }
 
@@ -134,7 +109,6 @@ impl<V: Clone, const KIND: usize> Pages<V, KIND> {
                 .expect("nonempty buffer page");
             let right = page.split_off(&split);
             self.pages.insert(index + 1, (split, Arc::new(Page(right))));
-            COUNTS[KIND].splits.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -171,51 +145,7 @@ impl<V: Clone, const KIND: usize> Pages<V, KIND> {
             let right = self.pages.remove(index.max(neighbour)).1;
             let mut right = Arc::unwrap_or_clone(right).0;
             Self::writable(&mut self.pages[left].1).append(&mut right);
-            COUNTS[KIND].merges.fetch_add(1, Ordering::Relaxed);
             index = left;
         }
-    }
-}
-
-#[derive(Default)]
-struct Counts {
-    index_copies: AtomicU64,
-    index_pages: AtomicU64,
-    page_copies: AtomicU64,
-    copied_rows: AtomicU64,
-    splits: AtomicU64,
-    merges: AtomicU64,
-}
-
-static COUNTS: [Counts; 3] = [const {
-    Counts {
-        index_copies: AtomicU64::new(0),
-        index_pages: AtomicU64::new(0),
-        page_copies: AtomicU64::new(0),
-        copied_rows: AtomicU64::new(0),
-        splits: AtomicU64::new(0),
-        merges: AtomicU64::new(0),
-    }
-}; 3];
-
-pub(super) struct Diagnostics;
-pub(super) fn diagnostics() -> Diagnostics {
-    Diagnostics
-}
-impl fmt::Display for Diagnostics {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (name, counts) in ["entry", "address", "overlap"].into_iter().zip(&COUNTS) {
-            write!(
-                f,
-                " {name}_index_copies={} {name}_index_pages={} {name}_page_copies={} {name}_copied_rows={} {name}_splits={} {name}_merges={}",
-                counts.index_copies.load(Ordering::Relaxed),
-                counts.index_pages.load(Ordering::Relaxed),
-                counts.page_copies.load(Ordering::Relaxed),
-                counts.copied_rows.load(Ordering::Relaxed),
-                counts.splits.load(Ordering::Relaxed),
-                counts.merges.load(Ordering::Relaxed)
-            )?;
-        }
-        Ok(())
     }
 }

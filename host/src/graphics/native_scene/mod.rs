@@ -2,21 +2,14 @@
 //! launches are not candidates; no present-time scan selects a color source.
 mod buffers;
 mod composite;
-pub(in crate::graphics) mod depth_probe;
-mod lineage;
 mod marker;
 mod origin;
-mod pixels;
 mod postprocess;
-mod quality;
 
 use super::{BootFault, fault};
 use nvn::{
     Device, Draw, Pipeline, Recording, ShaderPacket, Submission, Surface, TextureView,
-    scene::{
-        FRAME_SLOTS, FsrCapture, ImageSamples, Scene, SceneAdmission, SceneFrame, SceneOrigin,
-        ScenePixelSamples, SceneSettings,
-    },
+    scene::{FRAME_SLOTS, Scene, SceneAdmission, SceneFrame, SceneOrigin, SceneSettings},
 };
 use shader::native::ScenePostprocessStage as Stage;
 
@@ -24,20 +17,12 @@ pub(super) use super::guest_memory::SceneImageKey as ImageKey;
 pub(crate) use buffers::Dispatch;
 pub(crate) use composite::Effects;
 pub(crate) use marker::{Marker, Materialize};
-pub(super) use pixels::Join as PixelJoin;
 pub(crate) use postprocess::Compute;
-pub(in crate::graphics) use quality::world_input_enabled;
 
 pub(crate) struct State {
     native: Scene,
     epoch: u64,
-    accepted: u64,
     branch: Option<Branch>,
-    lineage_trigger: Option<std::path::PathBuf>,
-    pixel_capture: bool,
-    quality_capture: Option<std::path::PathBuf>,
-    world: quality::World,
-    pixels: Option<pixels::Capture>,
     lineages: [postprocess::Lineage; FRAME_SLOTS],
     composites: [composite::Cache; FRAME_SLOTS],
 }
@@ -78,21 +63,10 @@ impl Composite {
         device: &Device,
         recording: &mut Recording,
         pipeline: &Pipeline,
-        sample_hdr: Option<&ImageSamples>,
-        capture: Option<&FsrCapture>,
     ) -> Result<(), BootFault> {
         device
             .record(recording, |recorder| {
-                if let Some(capture) = capture {
-                    capture.reconstruct(recorder)?;
-                } else {
-                    recorder.reconstruct_scene(&self.frame)?;
-                }
-                // The qualified resolve has already made the exact original
-                // HDR representation current. Nothing here writes that HDR.
-                if let Some(sample) = sample_hdr {
-                    recorder.record_image_samples(sample)?;
-                }
+                recorder.reconstruct_scene(&self.frame)?;
                 recorder.draw(pipeline, &self.shaders, &self.draw)
             })
             .map_err(fault)
@@ -105,20 +79,10 @@ impl State {
         settings: &SceneSettings,
         input: [u32; 2],
     ) -> Result<Self, BootFault> {
-        let quality_capture =
-            quality::configure(input, [settings.output_width, settings.output_height]);
-        let world = quality::World::new(quality_capture.as_deref());
         Ok(Self {
-            native: Scene::new(device, settings, input, quality_capture.is_some())
-                .map_err(fault)?,
+            native: Scene::new(device, settings, input, false).map_err(fault)?,
             epoch: 0,
-            accepted: 0,
             branch: None,
-            lineage_trigger: lineage::trigger(),
-            pixel_capture: std::env::var_os("ZELDA_NVN_SCENE_PIXELS").is_some_and(|v| v == "1"),
-            quality_capture,
-            world,
-            pixels: None,
             lineages: std::array::from_fn(|_| Default::default()),
             composites: std::array::from_fn(|_| Default::default()),
         })
@@ -126,11 +90,7 @@ impl State {
 
     /// Called at the exact original reader's ordered position, before its
     /// draw. Repeated origin-reader use cannot capture another frame mid-epoch.
-    fn begin_origin(
-        &mut self,
-        device: &mut Device,
-        facts: &SceneOrigin,
-    ) -> Result<Capture, BootFault> {
+    fn begin_origin(&mut self, facts: &SceneOrigin) -> Result<Capture, BootFault> {
         if self.branch.is_some() {
             return Ok(Capture::Unrelated);
         }
@@ -141,12 +101,6 @@ impl State {
         {
             SceneAdmission::Retire(receipt) => Ok(Capture::SlotBusy(receipt)),
             SceneAdmission::Frame(frame) => {
-                self.world.join_depth(facts);
-                device.mark_scene_world_origin(
-                    self.epoch,
-                    facts.hdr_surface(),
-                    facts.depth_surface(),
-                );
                 self.lineages[frame.slot()].reset();
                 self.branch = Some(Branch {
                     frame: frame.clone(),
@@ -210,63 +164,6 @@ impl State {
         Ok(())
     }
 
-    fn sample_hdr(
-        &mut self,
-        device: &mut Device,
-        composite: &Composite,
-    ) -> (Option<ImageSamples>, Option<FsrCapture>) {
-        let hdr = composite.frame.original_hdr();
-        let world = device.finish_scene_world_trace(self.epoch, hdr);
-        let quality = if world.is_some() {
-            self.world.directory(self.epoch)
-        } else {
-            quality::take_armed(&mut self.quality_capture)
-        };
-        let Some(mut pixels) = pixels::Capture::begin(
-            self.pixel_capture,
-            self.epoch,
-            self.accepted.saturating_add(1),
-            hdr,
-            quality,
-        ) else {
-            return (None, None);
-        };
-        pixels.join.world = world;
-        if pixels.join.world.is_some() {
-            pixels.join.depth_source = self.world.depth.take();
-        }
-        let capture = if pixels.join.quality.is_some() && pixels.join.hdr_writer.is_some() {
-            match FsrCapture::new(device, &composite.frame, pixels.join.world.is_some()) {
-                Ok(capture) => {
-                    pixels.samples.fsr(&capture);
-                    eprintln!("FSR capture selected scene epoch={}", self.epoch);
-                    Some(capture)
-                }
-                Err(error) => {
-                    eprintln!("FSR capture epoch={} unavailable: {error}", self.epoch);
-                    None
-                }
-            }
-        } else {
-            None
-        };
-        let sample = pixels.hdr(device, hdr);
-        self.pixels = Some(pixels);
-        (sample, capture)
-    }
-
-    fn sample_canvas(
-        &mut self,
-        device: &Device,
-        recording: &mut Recording,
-        canvas: &Surface,
-    ) -> Result<(), BootFault> {
-        if let Some(pixels) = &mut self.pixels {
-            pixels.canvas(device, recording, canvas)?;
-        }
-        Ok(())
-    }
-
     /// The compute planner consumes the retained composite and advances only
     /// at an actual qualified recorded branch operation.
     pub(crate) fn compute(
@@ -327,7 +224,7 @@ impl State {
     /// frees the temporal slot for reuse only after that consumer completes.
     pub(crate) fn accepted(
         &mut self,
-        device: &mut Device,
+        _device: &mut Device,
         receipt: Submission,
     ) -> Result<(), BootFault> {
         let branch = self
@@ -344,47 +241,10 @@ impl State {
                 "FSR canvas not written by its exact accepted companion",
             ));
         }
-        let producer = receipt.value();
         branch.frame.finish(receipt).map_err(fault)?;
-        if let Some(pixels) = &mut self.pixels {
-            // This receipt is after the source copy. A stable accepted writer
-            // brackets it; a refresh or intervening write makes it ambiguous.
-            if branch.frame.original_hdr().last_write_value() != pixels.join.hdr_writer {
-                pixels.join.hdr_writer = None;
-            }
-            pixels.join.canvas_writer = Some(producer);
-            if pixels.join.grid {
-                device.begin_scene_window_trace(self.epoch, canvas, producer);
-            }
-            eprintln!(
-                "nvn.scene_pixels canvas_accepted epoch={} scene={} hdr_id={:#x} hdr_writer={:?} canvas_id={:#x} canvas_writer={producer}; guest present pending",
-                pixels.join.epoch,
-                pixels.join.scene,
-                pixels.join.hdr_id,
-                pixels.join.hdr_writer,
-                canvas.identity(),
-            );
-        }
-        self.accepted = self.accepted.saturating_add(1);
-        if self.accepted.is_power_of_two() {
-            eprintln!(
-                "nvn: FSR ordered scene accepted={} epoch={} hdr={:#x} canvas={:#x} input={:?} output={:?} producer={producer}; not a displayed frame",
-                self.accepted,
-                self.epoch,
-                branch.frame.hdr_identity(),
-                canvas.identity(),
-                branch.frame.input_extent(),
-                branch.frame.output_extent(),
-            );
-        }
         branch.phase = Phase::Accepted {
             _canvas: canvas.clone(),
         };
-        if self.accepted == 8 && std::env::var_os("ZELDA_NVN_PREFLIGHT_EIGHT_SCENES").is_some() {
-            return Err(fault(
-                "diagnostic stop after eighth accepted FSR canvas; display unverified",
-            ));
-        }
         Ok(())
     }
 
@@ -404,15 +264,10 @@ impl State {
         Ok(())
     }
 
-    pub(super) fn take_pixels(&mut self) -> Option<(PixelJoin, ScenePixelSamples)> {
-        self.pixels.take().map(|p| (p.join, p.samples))
-    }
-
     /// Advance after the guest's retained present handoff, not a HUD redraw.
     /// The host presentation owner reports eventual WSI acceptance separately.
-    pub(crate) fn after_present(&mut self, device: &mut Device) {
+    pub(crate) fn after_present(&mut self) {
         self.epoch += 1;
         self.branch = None;
-        self.world.next_epoch(device, self.epoch);
     }
 }

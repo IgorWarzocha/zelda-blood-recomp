@@ -3,14 +3,11 @@
 mod npad;
 mod opus;
 mod video;
-mod video_audit;
 mod video_codec;
 mod video_events;
 mod video_output;
 mod video_pool;
-mod video_progress;
 mod video_table;
-pub(crate) mod video_trace;
 
 pub(crate) use video_table::OVERRIDES as VIDEO_OVERRIDES;
 

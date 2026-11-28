@@ -7,7 +7,6 @@ use crate::graphics::guest_memory::{
 };
 use crate::graphics::guest_shaders::banks::Bank;
 mod plan;
-mod wide_trace;
 pub(in crate::graphics::guest_shaders) use plan::{Program, Tables};
 type Extent = Option<(i64, i64)>; // inclusive start and exclusive end
 type Consumers = Vec<(Arc<[i32]>, u32, Extent)>;
@@ -71,7 +70,6 @@ pub(in crate::graphics::guest_shaders) fn append(
         return Ok(Expansion::default());
     }
     let tag = trace.then(|| super::super::startup::hex(source.identity()));
-    let wide = wide_trace::active();
     let mut witness = resources.pointer_witness()?;
     let mut reads = Captures::default();
     let mut extra = BTreeSet::new();
@@ -178,17 +176,6 @@ pub(in crate::graphics::guest_shaders) fn append(
                 };
                 if let Some(window) = window(ptr, (base, size), opaque, *access, *extent) {
                     extra.insert(window);
-                    if wide && !hops.is_empty() && window.1 >= wide_trace::MIN_BYTES {
-                        wide_trace::nominate(
-                            source.identity(),
-                            launch,
-                            (bank, index as u32, stride, hops),
-                            (first, ptr, base, size),
-                            window,
-                            *extent,
-                            opaque,
-                        );
-                    }
                 }
             }
         }

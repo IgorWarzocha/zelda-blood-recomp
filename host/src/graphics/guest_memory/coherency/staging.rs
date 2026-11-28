@@ -53,8 +53,6 @@ pub(super) struct Staging<'a> {
     pub(super) first_write_pages: u64,
     pub(super) runs: Vec<Run>,
     pub(super) stamps: sources::Updates,
-    pub(super) trace_plan: Option<&'a input_trace::Plan>,
-    pub(super) trace_rows: input_trace::Rows,
 }
 
 pub(super) struct Run {
@@ -74,26 +72,11 @@ impl<'a> Staging<'a> {
             first_write_pages: 0,
             runs: Vec::new(),
             stamps: Vec::new(),
-            trace_plan: None,
-            trace_rows: input_trace::Rows::default(),
         }
     }
 
     pub(super) fn copied(&self) -> u64 {
         self.runs.iter().map(|run| run.payload.len()).sum()
-    }
-
-    pub(super) fn trace(
-        &mut self,
-        pool: &Pool,
-        range: Range<u64>,
-        origin: impl FnOnce() -> input_trace::Origin,
-    ) {
-        if let Some(plan) = self.trace_plan
-            && !range.is_empty()
-        {
-            self.trace_rows.record(plan, pool, range, origin());
-        }
     }
 
     pub(super) fn promote_seed(
@@ -115,7 +98,6 @@ impl<'a> Staging<'a> {
         }
         let mut lease = None;
         let mut proof = None;
-        let mut diagnostic = None;
         let started = std::time::Instant::now();
         let _attempt = platform::frame_trace::Span::begin(
             "nvn_source_promotion",
@@ -132,19 +114,6 @@ impl<'a> Staging<'a> {
                 };
                 lease = stamp.watch_lease();
                 let bytes = source.capture(at, out).map_err(|error| Some(mem(error)))?;
-                self.trace_rows.lineage.payload(
-                    pool.serial,
-                    range.start,
-                    bytes,
-                    crate::graphics::guest_memory::lineage::enabled()
-                        .then(|| stamp.diagnostic_epochs()),
-                );
-                if self.trace_plan.is_some() {
-                    diagnostic = Some((
-                        source.diagnostic_mapping(range.start),
-                        stamp.diagnostic_epochs(),
-                    ));
-                }
                 proof = Some(Arc::new(stamp));
                 Ok(bytes)
             },
@@ -165,12 +134,6 @@ impl<'a> Staging<'a> {
             }
         };
         let stamp = proof.expect("native promotion completed the original seed capture");
-        if let Some((mapping, stamp)) = diagnostic {
-            self.trace(pool, range.clone(), || input_trace::Origin::Copied {
-                mapping,
-                stamp,
-            });
-        }
         let upload_allocation_bytes = src.allocation_witness().bytes();
         let capture_ns = started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         self.retain_upload(pool, range.clone(), src, Some(&stamp));
@@ -202,18 +165,11 @@ impl<'a> Staging<'a> {
         proof: Option<&Arc<CpuSourceStamp>>,
     ) -> Result<(), BootFault> {
         let size = length(range.end - range.start)?;
-        let stamp = crate::graphics::guest_memory::lineage::enabled()
-            .then(|| proof.map(|proof| proof.diagnostic_epochs()))
-            .flatten();
         let at = GuestAddr::new(range.start);
         if size >= 64 * 1024 {
-            let src = self.device.capture_upload(size, fault, |out| {
-                let bytes = source.capture(at, out)?;
-                self.trace_rows
-                    .lineage
-                    .payload(pool.serial, range.start, bytes, stamp);
-                Ok(bytes)
-            })?;
+            let src = self
+                .device
+                .capture_upload(size, fault, |out| source.capture(at, out))?;
             self.retain_upload(pool, range, src, proof);
             return Ok(());
         }
@@ -227,12 +183,6 @@ impl<'a> Staging<'a> {
             && *start + bytes.len() as u64 == range.start
         {
             source.append(at, size, bytes)?;
-            self.trace_rows.lineage.payload(
-                pool.serial,
-                range.start,
-                &bytes[bytes.len() - size..],
-                stamp,
-            );
             if let Some(stamp) = proof {
                 if let Some((previous, original)) = proofs.last_mut()
                     && previous.end == range.start
@@ -247,9 +197,6 @@ impl<'a> Staging<'a> {
         }
         let mut bytes = Vec::new();
         source.append(at, size, &mut bytes)?;
-        self.trace_rows
-            .lineage
-            .payload(pool.serial, range.start, &bytes, stamp);
         self.runs.push(Run {
             pool: pool.clone(),
             start: range.start,

@@ -115,10 +115,10 @@ impl Preparation {
             (true, Some(_)) => {
                 for entry in owned.journal.uses.drain(..) {
                     match entry {
-                        LogicalUse::Operand(start, end, read, write, overwrite, operand) => {
+                        LogicalUse::Operand(start, end, read, write, overwrite) => {
                             owned
                                 .footprint
-                                .use_operand(start, end, read, write, overwrite, operand);
+                                .use_operand(start, end, read, write, overwrite);
                         }
                         LogicalUse::Group(group) => group.apply_logical(&mut owned.footprint),
                     }

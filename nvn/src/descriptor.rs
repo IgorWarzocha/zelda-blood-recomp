@@ -12,7 +12,6 @@ pub(crate) mod sampler;
 pub(crate) use heap::{HeapPlan, HeapPlans, image_heap_descriptors};
 pub use material::DescriptorMaterial;
 pub(crate) use material::WeakMaterial;
-pub use material::products::binding_product_totals;
 pub use material::{
     MaterialBinding, SampledArray, SampledArrayOwner, SampledBinding, SampledGroup, SampledImage,
     SampledPage, SampledRow, SampledRows, SamplerArray, SamplerGroup,

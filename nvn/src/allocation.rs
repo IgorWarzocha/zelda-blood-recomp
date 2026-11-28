@@ -1,7 +1,6 @@
 use super::{Error, context::Context};
 use ash::vk;
 use std::sync::Arc;
-mod audit;
 mod guest;
 pub(crate) use guest::GuestOrigin;
 pub use guest::{CpuPool, GuestRegistration};

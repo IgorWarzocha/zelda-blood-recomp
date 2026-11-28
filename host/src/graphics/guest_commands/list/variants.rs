@@ -18,11 +18,7 @@ impl List {
         runtime: &mut Realization<'_>,
         output: &mut Output<'_>,
     ) -> Result<(Arc<Native>, Context), BootFault> {
-        let Some(inputs) = self
-            .inputs
-            .as_ref()
-            .filter(|_| !nvn::argument_probe_active() && !nvn::dispatch_capture_active())
-        else {
+        let Some(inputs) = self.inputs.as_ref() else {
             return self
                 .plan
                 .get_or_init(|| plan::ExecutionPlan::compile(self))
@@ -70,7 +66,7 @@ impl List {
         native: &Arc<Native>,
         outgoing: &Context,
     ) -> Result<(), BootFault> {
-        if native.unstable || nvn::argument_probe_enabled() {
+        if native.unstable {
             return Ok(());
         }
         let mut variants = self

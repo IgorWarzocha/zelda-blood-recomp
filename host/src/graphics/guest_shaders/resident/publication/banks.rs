@@ -238,10 +238,6 @@ impl Binding {
                         slice.size()
                     };
                     reads.push(uniform_read(slice, 0, bytes)?);
-                    read_bytes = bytes;
-                }
-                if matches!(bank, Bank::Guest(_)) {
-                    cache.constant_reads.record(slice.size(), read_bytes);
                 }
                 mapped.reads = reads.into();
                 mapped.read_plan = Some(key);

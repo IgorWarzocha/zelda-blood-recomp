@@ -15,7 +15,6 @@ use std::collections::VecDeque;
 mod constants;
 mod inputs;
 pub(super) use inputs::{Operands, PacketInputs};
-mod fade;
 mod mappings;
 mod material;
 mod qualification;
@@ -49,8 +48,6 @@ pub(crate) struct StagePacket {
     pub holes: Vec<nvn::MapVacancy>,
     pub(super) scene: Option<Box<scene::Original>>,
     pub(super) scene_origin_reader: bool,
-    pub(crate) fade_operand: Option<Box<nvn::scene::FadeOperand>>,
-    pub(crate) world_c3: (u64, u32),
 }
 
 impl StagePacket {

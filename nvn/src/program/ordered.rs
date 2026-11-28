@@ -212,13 +212,6 @@ impl Device {
             debug_assert!(recording.used.is_empty() && recording.physical.is_empty());
             parts.push((group[0].before, recording.ops));
         }
-        if transfers.len() >= 128 && std::env::var_os("ZELDA_NVN_PREFLIGHT_ALIASES").is_some() {
-            let recorded: usize = parts.iter().map(|(_, ops)| ops.len()).sum();
-            eprintln!(
-                "nvn.alias_recording regions={} transfer_groups={recorded}",
-                transfers.len()
-            );
-        }
         Ok(Fragment {
             source: program.source.clone(),
             bridges: parts,
@@ -287,7 +280,6 @@ pub(super) fn collect(
     let mut late_launches = Vec::new();
     let mut has_scene = false;
     let mut cursor = 0;
-    let mut operation_views = 0;
     for (index, op) in ops.iter().enumerate() {
         has_scene |= matches!(op, Op::Scene(_));
         if matches!(op, Op::Timestamp(_)) {
@@ -330,7 +322,6 @@ pub(super) fn collect(
                 .raw_writers
                 .insert(access.address, access.address + access.size);
         }
-        operation_views += usize::from(begin != cursor);
         let point = AccessPoint {
             index,
             physical,
@@ -376,7 +367,6 @@ pub(super) fn collect(
         points.push(point);
     }
     debug_assert_eq!(cursor, raw.len(), "footprint has no consuming operation");
-    raw.sealed(operation_views);
     publication.writes = writes.finish();
     (points, publication, late_launches, has_scene)
 }

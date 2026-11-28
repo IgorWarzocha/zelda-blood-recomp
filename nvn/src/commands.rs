@@ -107,14 +107,7 @@ pub(crate) struct DetachedAccesses {
 }
 
 pub(crate) enum LogicalUse {
-    Operand(
-        u64,
-        u64,
-        bool,
-        bool,
-        bool,
-        Option<(usize, crate::InputRole)>,
-    ),
+    Operand(u64, u64, bool, bool, bool),
     Group(Arc<crate::physical::InputGroup>),
 }
 impl Recording {
@@ -199,9 +192,7 @@ impl Recorder<'_> {
             .maps
             .ok_or(Error::Invalid("guest address needs live NVN map"))?;
         let spans = maps.resolve(va, n, self.used)?;
-        let operand = self.trace_operand(read, crate::InputRole::Other);
-        self.footprint
-            .use_operand(va, va + n, read, write, overwrite, operand);
+        self.footprint.use_operand(va, va + n, read, write, overwrite);
         Ok(spans)
     }
 
@@ -269,9 +260,8 @@ impl Recorder<'_> {
             .maps
             .ok_or(Error::Invalid("guest address needs live NVN map"))?;
         let spans = maps.resolve(base, size, self.used)?;
-        let operand = self.trace_operand(!overwrite, crate::InputRole::Other);
         self.footprint
-            .use_operand(base, base + size, !overwrite, overwrite, overwrite, operand);
+            .use_operand(base, base + size, !overwrite, overwrite, overwrite);
         let direct = spans.len() == 1 && spans[0].offset % 4 == 0;
         let linear = if direct {
             spans[0].clone()
@@ -308,13 +298,6 @@ impl Recorder<'_> {
         let src = self.resolve_access(source, target.len, true, false, false)?;
         self.copy_spans(&src, std::slice::from_ref(&target), CopyOrigin::Helper);
         Ok(())
-    }
-    pub(crate) fn trace_operand(
-        &self,
-        read: bool,
-        role: crate::InputRole,
-    ) -> Option<(usize, crate::InputRole)> {
-        (read && crate::input_authority_diagnostics()).then(|| (self.ops.len(), role))
     }
     fn copy_spans(&mut self, src: &[Span], dst: &[Span], origin: CopyOrigin) {
         let (mut i, mut j, mut a, mut b) = (0, 0, 0, 0);

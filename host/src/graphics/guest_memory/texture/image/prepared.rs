@@ -9,17 +9,6 @@ pub(in crate::graphics) struct PreparedTextureView {
 }
 
 impl PreparedTextureView {
-    pub(in crate::graphics) fn trace_selected(&self, source: &[u8; 32], binding: u32) {
-        diagnostics::selected(
-            &self.binding,
-            self.usage,
-            &self.info,
-            self.realized.get(),
-            source,
-            binding,
-        );
-    }
-
     pub(in crate::graphics) fn info(&self) -> &nvn::TextureViewInfo {
         &self.info
     }
@@ -73,13 +62,7 @@ impl PreparedTextureView {
         // The texture incarnation never replaces an installed view. A receipt
         // doesn't authorize selection: the descriptor generation still does.
         let view = self.binding.realize_view(device, self.usage, &self.info)?;
-        Ok(self
-            .realized
-            .get_or_init(|| {
-                diagnostics::realized(&self.binding, self.usage, &self.info, &view);
-                view
-            })
-            .clone())
+        Ok(self.realized.get_or_init(|| view).clone())
     }
 }
 

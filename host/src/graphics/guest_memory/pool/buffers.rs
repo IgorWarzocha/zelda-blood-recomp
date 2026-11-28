@@ -6,8 +6,6 @@ use std::sync::Weak;
 mod pages;
 use pages::Pages;
 
-static SNAPSHOT_COPIES: AtomicU64 = AtomicU64::new(0);
-
 #[derive(Clone)]
 pub(super) struct Buffer {
     pub(super) incarnation: Arc<()>,
@@ -21,7 +19,7 @@ pub(super) struct Buffer {
 #[derive(Clone)]
 enum Objects {
     One(u64),
-    Many(Arc<Pages<(), 2>>),
+    Many(Arc<Pages<()>>),
 }
 
 impl Objects {
@@ -77,32 +75,12 @@ impl Objects {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(in crate::graphics) struct Directory {
-    entries: Pages<Buffer, 0>,
-    starts: Pages<Objects, 1>,
+    entries: Pages<Buffer>,
+    starts: Pages<Objects>,
     history: Arc<()>,
     generation: u64,
-}
-
-impl Clone for Directory {
-    fn clone(&self) -> Self {
-        let copies = SNAPSHOT_COPIES.fetch_add(1, Ordering::Relaxed) + 1;
-        if copies.is_power_of_two() {
-            eprintln!(
-                "nvn: admitted buffer directory copies={copies} shared_entries={} entry_pages={} address_pages={}; physical ownership unchanged",
-                self.entries.len(),
-                self.entries.page_count(),
-                self.starts.page_count(),
-            );
-        }
-        Self {
-            entries: self.entries.clone(),
-            starts: self.starts.clone(),
-            history: self.history.clone(),
-            generation: self.generation,
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -254,11 +232,7 @@ impl Shared {
         if !directory.entries.contains_key(&object) {
             return Ok(());
         }
-        if Directory::write(directory)?.remove(object).is_some() {
-            if *TRACE_OWNERS {
-                eprintln!("nvn.buffer_owner retire object={object:x}");
-            }
-        }
+        Directory::write(directory)?.remove(object);
         Ok(())
     }
 
@@ -272,17 +246,10 @@ impl Shared {
         buffer: Buffer,
     ) -> Result<(), BootFault> {
         Self::remove_from(directory, object)?;
-        let base = buffer.pool.address + buffer.offset;
         buffer
             .pool
             .largest_buffer
             .fetch_max(buffer.size, Ordering::Relaxed);
-        if *TRACE_OWNERS {
-            eprintln!(
-                "nvn.buffer_owner install object={object:x} pool={} address={base:x} bytes={:x}",
-                buffer.pool.serial, buffer.size,
-            );
-        }
         Directory::write(directory)?.insert(object, buffer);
         Ok(())
     }
@@ -290,20 +257,6 @@ impl Shared {
 
 impl Resources {
     pub(in crate::graphics) fn buffer_snapshot(&self) -> Result<Arc<Directory>, BootFault> {
-        let directory = self.pools.buffers.lock()?.clone();
-        platform::frame_trace::event(
-            "nvn_buffer_directory_snapshot",
-            format_args!(
-                "generation={} wrappers={} entry_pages={} address_pages={} directory_copies={}{}{}",
-                directory.generation(),
-                directory.len(),
-                directory.entries.page_count(),
-                directory.starts.page_count(),
-                SNAPSHOT_COPIES.load(Ordering::Relaxed),
-                pages::diagnostics(),
-                super::super::pointers::diagnostics(),
-            ),
-        );
-        Ok(directory)
+        Ok(self.pools.buffers.lock()?.clone())
     }
 }

@@ -2,7 +2,7 @@
 //! physical provenance names them, including surviving copies.
 use std::sync::{
     Arc,
-    atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
+    atomic::{AtomicUsize, Ordering::Relaxed},
 };
 
 const CLASS_MAX: usize = 4 * 1024;
@@ -14,8 +14,6 @@ pub(in crate::graphics::guest_memory) struct SmallSeeds(Arc<Budget>);
 #[derive(Default)]
 struct Budget {
     live: AtomicUsize,
-    peak: AtomicUsize,
-    refused: AtomicU64,
 }
 
 #[derive(Clone)]
@@ -45,23 +43,8 @@ impl SmallSeeds {
         let room = self.0.live.try_update(Relaxed, Relaxed, |live| {
             (live + bytes <= LIVE_LIMIT).then_some(live + bytes)
         });
-        let Ok(previous) = room else {
-            let refused = self.0.refused.fetch_add(1, Relaxed) + 1;
-            if refused.is_power_of_two() {
-                eprintln!(
-                    "nvn.small_seed_budget refusals={refused} live={} limit={LIVE_LIMIT}",
-                    self.0.live.load(Relaxed)
-                );
-            }
+        if room.is_err() {
             return SmallSeed::BudgetFull;
-        };
-        let held = previous + bytes;
-        let peak = self.0.peak.fetch_max(held, Relaxed);
-        if held >= 1 << 20 && held.next_power_of_two() > peak.next_power_of_two() {
-            platform::frame_trace::event(
-                "nvn_small_seed_live",
-                format_args!("live={held} limit={LIVE_LIMIT}"),
-            );
         }
         SmallSeed::Kept(Arc::new(Payload {
             data,

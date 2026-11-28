@@ -11,8 +11,6 @@ pub(in crate::graphics) use fault_cut::FaultCutLoan;
 mod fault_release;
 mod first_write;
 mod image_seed;
-mod input_trace;
-mod lineage;
 mod operand;
 pub(super) use operand::PreviewWord;
 pub(in crate::graphics) use operand::Sample;
@@ -183,8 +181,7 @@ impl Coherence {
         if let Some(seed) = self.seed(device, &space, staged)? {
             aliases.revoke_cpu_seeds(&seed.physical);
             if !seed.admit_mapped(device)? {
-                let receipt = device.submit(&[seed.record(device)?]).map_err(fault)?;
-                seed.trace_video(&receipt);
+                let _ = device.submit(&[seed.record(device)?]).map_err(fault)?;
             }
             // The seed now belongs to the device's ordered graphics prefix.
             // Later CPU decisions can use the captured payload. A native raw

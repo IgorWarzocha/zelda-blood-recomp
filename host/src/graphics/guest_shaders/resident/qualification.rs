@@ -265,7 +265,7 @@ impl BoundSelector {
         read: &mut dyn FnMut(TextureInput) -> Option<u32>,
         mut accept: impl FnMut(u32) -> Option<()>,
     ) -> Option<()> {
-        let mut cbuf = |bank, byte, read: &mut dyn FnMut(TextureInput) -> Option<u32>| match self
+        let cbuf = |bank, byte, read: &mut dyn FnMut(TextureInput) -> Option<u32>| match self
             .words
             .get(&(bank, byte))?
         {

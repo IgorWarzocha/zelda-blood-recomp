@@ -18,7 +18,6 @@ pub(super) struct Metadata {
     pub points: Vec<AccessPoint>,
     pub buffer_writers: usize,
     pub cpu: crate::CpuInputs,
-    pub input_reads: crate::footprint::InputReads,
     pub late_launches: Vec<usize>,
     pub has_scene: bool,
 }
@@ -86,13 +85,12 @@ impl Source {
     pub fn seal(&self, footprint: Footprint) {
         let raw = self.raw.lock().unwrap().as_ref().unwrap().clone();
         let (points, publication, late_launches, has_scene) = ordered::collect(&self.ops, &raw);
-        let (cpu, input_reads, buffer_writers) = footprint.seal(&self.mappings);
+        let (cpu, buffer_writers) = footprint.seal(&self.mappings);
         let metadata = Metadata {
             cpu,
             publication,
             points,
             buffer_writers,
-            input_reads,
             late_launches,
             has_scene,
         };

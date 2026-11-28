@@ -5,17 +5,10 @@ use super::heap::HeapPlan;
 use crate::{BindingLayout, Error};
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::{
-        Arc, Mutex, Weak,
-        atomic::{AtomicU64, Ordering::Relaxed},
-    },
+    sync::{Arc, Mutex, Weak},
 };
 
 const QUALIFICATIONS: usize = 4;
-static BUILDS: AtomicU64 = AtomicU64::new(0);
-static QUALIFIED: AtomicU64 = AtomicU64::new(0);
-static LENDS: AtomicU64 = AtomicU64::new(0);
-static ROWS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone)]
 pub struct DescriptorLayout(Arc<Layout>);
@@ -61,7 +54,6 @@ impl DescriptorLayout {
                 .upgrade()
                 .is_some_and(|old| Arc::ptr_eq(&old, plan))
         }) {
-            LENDS.fetch_add(1, Relaxed);
             return Ok(found.clone());
         }
         let mut bindings = BTreeMap::new();
@@ -82,8 +74,6 @@ impl DescriptorLayout {
         if bindings.len() != schema.len() {
             return Err(Error::Invalid("heap live layout omitted schema binding"));
         }
-        QUALIFIED.fetch_add(1, Relaxed);
-        ROWS.fetch_add(bindings.len() as u64, Relaxed);
         let qualified = Arc::new(Qualified {
             schema: Arc::downgrade(plan),
             rows: bindings.values().copied().collect(),
@@ -130,7 +120,6 @@ impl From<Arc<[BindingLayout]>> for DescriptorLayout {
 }
 impl DescriptorLayout {
     fn new(rows: Arc<[BindingLayout]>) -> Self {
-        BUILDS.fetch_add(1, Relaxed);
         Self(Arc::new(Layout {
             launch_key: Default::default(),
             rows,
@@ -171,20 +160,4 @@ impl std::hash::Hash for DescriptorLayout {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         std::hash::Hash::hash(self.as_ref(), state);
     }
-}
-
-pub(super) fn totals() -> impl std::fmt::Display {
-    struct Totals([u64; 4]);
-    impl std::fmt::Display for Totals {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            let [builds, qualified, lends, rows] = self.0;
-            write!(
-                f,
-                "typed_layout_builds={builds} typed_layout_qualifications={qualified} typed_layout_lends={lends} typed_layout_qualified_rows={rows} {} {}",
-                shared::totals(),
-                graphics::totals()
-            )
-        }
-    }
-    Totals([&BUILDS, &QUALIFIED, &LENDS, &ROWS].map(|v| v.load(Relaxed)))
 }

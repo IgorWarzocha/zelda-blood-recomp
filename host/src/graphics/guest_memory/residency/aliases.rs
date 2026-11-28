@@ -10,7 +10,6 @@ mod points;
 use planes::Planes;
 pub(in crate::graphics::guest_memory) use points::AliasPoints;
 mod observation;
-mod preflight;
 mod publication;
 pub(in crate::graphics::guest_memory) use observation::{HostReleases, HostVisible};
 mod rows;
@@ -356,7 +355,6 @@ impl Aliases {
                 &mut loan,
                 None,
                 Vec::new(),
-                None,
             )?;
             loan.finish_operation();
         }
