@@ -1,6 +1,13 @@
-//! Marker word layout: kind in the top nibble, number in the low 28 bits.
+//! Device-loss breadcrumb codes from `runtime/vk_crumbs.c`.
+//!
+//! A marker word stores the kind in the top 4 bits and the number in the low 28.
+//! After a device loss, word 0 is the newest point the GPU reached and word 1 is
+//! the newest point it had finished. The host-coherent buffer stays with the device
+//! owner. This module records those two words. It does not submit marker commands.
 
 use std::fmt;
+
+use crate::Error;
 
 /// `VK_CRUMB_*` in `runtime/vk.h`. Zero is the empty marker `describe` calls "nothing".
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -110,5 +117,90 @@ impl fmt::Display for CrumbCode {
         } else {
             write!(f, "{} {}", self.kind.phrase(), self.number)
         }
+    }
+}
+
+/// Reached marker and finished marker after a device loss.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct CrumbPair {
+    pub reached: CrumbCode,
+    pub finished: CrumbCode,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum CrumbPhase {
+    Unarmed,
+    Armed,
+}
+
+/// Breadcrumb words.
+///
+/// [`Self::mark`] is the top-of-pipe write (word 0, reached). [`Self::finish`] is
+/// the bottom-of-pipe write (word 1, finished). A lost device is the state where
+/// those two codes differ. Unarmed calls do not change the words.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct Breadcrumbs {
+    phase: CrumbPhase,
+    reached: CrumbCode,
+    finished: CrumbCode,
+}
+
+impl Breadcrumbs {
+    pub const fn unarmed() -> Self {
+        Self {
+            phase: CrumbPhase::Unarmed,
+            reached: CrumbCode::empty(),
+            finished: CrumbCode::empty(),
+        }
+    }
+
+    pub const fn phase(self) -> CrumbPhase {
+        self.phase
+    }
+
+    /// Starts a marker buffer. A second call leaves the recorded words alone.
+    pub fn arm(&mut self) {
+        if self.phase == CrumbPhase::Armed {
+            return;
+        }
+        self.phase = CrumbPhase::Armed;
+        self.reached = CrumbCode::empty();
+        self.finished = CrumbCode::empty();
+    }
+
+    pub fn release(&mut self) {
+        *self = Self::unarmed();
+    }
+
+    /// Top-of-pipe write of `code` into the reached word.
+    pub fn mark(&mut self, code: CrumbCode) -> Result<(), Error> {
+        self.write(true, code)
+    }
+
+    /// Bottom-of-pipe write of `code` into the finished word.
+    pub fn finish(&mut self, code: CrumbCode) -> Result<(), Error> {
+        self.write(false, code)
+    }
+
+    pub const fn pair(self) -> Result<CrumbPair, Error> {
+        if !matches!(self.phase, CrumbPhase::Armed) {
+            return Err(Error::Unarmed);
+        }
+        Ok(CrumbPair {
+            reached: self.reached,
+            finished: self.finished,
+        })
+    }
+
+    fn write(&mut self, reached: bool, code: CrumbCode) -> Result<(), Error> {
+        if self.phase != CrumbPhase::Armed {
+            return Err(Error::Unarmed);
+        }
+        if reached {
+            self.reached = code;
+        } else {
+            self.finished = code;
+        }
+        Ok(())
     }
 }
