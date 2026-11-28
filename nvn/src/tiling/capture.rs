@@ -1,7 +1,5 @@
 //! Packed CPU snapshots usable directly by the texture producer. A
 //! catalogue may retain unused snapshots much longer than a queue job.
-mod extent;
-
 use super::seed::Geometry;
 use crate::{
     Error, Preparation, TextureInfo,
@@ -10,6 +8,7 @@ use crate::{
     guest_layout::{self, Conversion, Layout, TexDesc},
 };
 use std::{
+    collections::BTreeMap,
     mem::MaybeUninit,
     ops::Range,
     ptr::NonNull,
@@ -134,7 +133,7 @@ struct State {
 struct Page {
     buffer: Arc<Buffer>,
     ptr: NonNull<u8>,
-    free: Mutex<extent::Free>,
+    free: Mutex<Free>,
     used: AtomicU64,
 }
 
@@ -158,7 +157,7 @@ pub(crate) struct Packed {
 impl Bank {
     fn reserve(&self, ctx: &Arc<Context>, bytes: usize) -> Result<Slot, &'static str> {
         let aligned = (bytes as u64)
-            .checked_next_multiple_of(extent::ALIGNMENT)
+            .checked_next_multiple_of(SLOT_ALIGNMENT)
             .ok_or("size")?;
         if aligned == 0 {
             return Err("size");
@@ -309,7 +308,7 @@ impl Page {
         Ok(Some(Arc::new(Self {
             buffer,
             ptr,
-            free: Mutex::new(extent::Free::new(capacity)),
+            free: Mutex::new(Free::new(capacity)),
             used: AtomicU64::new(0),
         })))
     }
@@ -416,5 +415,51 @@ impl Packed {
 
     pub fn span(&self) -> &Span {
         &self.span
+    }
+}
+
+// Exact immutable capture slots in a shared mapped page.
+const SLOT_ALIGNMENT: u64 = 256;
+
+struct Free(BTreeMap<u64, u64>);
+
+impl Free {
+    fn new(bytes: u64) -> Self {
+        Self([(0, bytes)].into())
+    }
+
+    fn take(&mut self, bytes: u64) -> Option<Range<u64>> {
+        let (&at, &size) = self
+            .0
+            .iter()
+            .filter(|&(_, &size)| size >= bytes)
+            .min_by_key(|&(_, &size)| size)?;
+        self.0.remove(&at);
+        if size > bytes {
+            self.0.insert(at + bytes, size - bytes);
+        }
+        Some(at..at + bytes)
+    }
+
+    fn give(&mut self, mut range: Range<u64>) {
+        if let Some((&before, &size)) = self.0.range(..range.start).next_back() {
+            debug_assert!(before + size <= range.start);
+            if before + size == range.start {
+                self.0.remove(&before);
+                range.start = before;
+            }
+        }
+        if let Some((&after, &size)) = self.0.range(range.start..).next() {
+            debug_assert!(range.end <= after);
+            if range.end == after {
+                self.0.remove(&after);
+                range.end += size;
+            }
+        }
+        assert!(
+            self.0
+                .insert(range.start, range.end - range.start)
+                .is_none()
+        );
     }
 }

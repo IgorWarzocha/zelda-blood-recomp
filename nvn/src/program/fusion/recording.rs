@@ -117,7 +117,7 @@ fn encode(
 }
 
 type Encoding = PreparedMetadata<(Result<Program, Error>, u64)>;
-type Publication = Option<(Program, super::super::ordered::Key)>;
+type Publication = Option<(Program, super::super::encodings::Key)>;
 
 enum Output {
     Ready(Program),

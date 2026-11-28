@@ -15,8 +15,7 @@ mod data;
 mod mappings;
 pub use mappings::BindingCoverage;
 mod recording;
-mod sealing;
-pub use sealing::Sealing;
+pub use recording::Sealing;
 
 /// Cloneable preparation capability. Every clone uses the same arenas and
 /// helper caches. Only `Device` changes mappings or accepts guest queue work.

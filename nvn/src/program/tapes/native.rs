@@ -2,7 +2,7 @@
 //! physical tape. The driver reads fresh argument bytes at execution.
 use super::{
     data::{self, Table},
-    plan::Kind,
+    identity::Kind,
 };
 use crate::program::{
     dependencies,

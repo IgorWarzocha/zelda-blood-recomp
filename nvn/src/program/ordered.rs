@@ -1,16 +1,16 @@
-use super::fusion::{Fragment, Linked};
-mod retention;
+use super::{
+    encodings::Encodings,
+    fusion::{Fragment, Linked},
+};
 use crate::{
     DescriptorMaterial, Device, Error, MaterialBinding, PhysicalAccesses, PhysicalSlice, Program,
     Surface, TextureAccess, TextureEffectRows, TextureEffects, allocation::Span, commands::Op,
     image_footprint::ImageFootprint, tiling,
 };
 use platform::fast_hash::FastHashSet;
-use retention::Retention;
 use std::{
-    collections::VecDeque,
     ops::Range,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, OnceLock},
 };
 
 /// Exact mapped bytes consumed by a native operation. Their actual device
@@ -112,101 +112,6 @@ pub struct AliasTransfer<'a> {
 pub struct LaunchMaterials {
     pub at: usize,
     pub bindings: Vec<MaterialBinding>,
-}
-
-/// A logical program retains its recent exact physical selections after GPU
-/// retirement. In-flight submissions keep independent owners across eviction.
-#[derive(Default)]
-pub(super) struct Encodings(Mutex<VecDeque<Selection>>);
-
-#[derive(PartialEq, Eq)]
-pub(super) struct Key {
-    materials: Vec<usize>,
-    report_cuts: Box<[super::observation::ReportSelection]>,
-}
-
-impl Key {
-    pub(super) fn owned_bytes(&self) -> usize {
-        self.materials.capacity() * size_of::<usize>() + size_of_val(&*self.report_cuts)
-    }
-}
-
-struct Selection {
-    key: Key,
-    program: Program,
-    retention: Retention,
-}
-
-impl Encodings {
-    fn key(
-        launches: &[LaunchMaterials],
-        report_cuts: Box<[super::observation::ReportSelection]>,
-    ) -> Key {
-        let materials = launches
-            .iter()
-            .flat_map(|launch| {
-                launch
-                    .bindings
-                    .iter()
-                    .map(|b| b.material().identity())
-                    .chain(std::iter::once(0))
-            })
-            .collect();
-        Key {
-            materials,
-            report_cuts,
-        }
-    }
-
-    fn lookup(&self, key: &Key) -> Result<Option<Program>, Error> {
-        let mut variants = self
-            .0
-            .lock()
-            .map_err(|_| Error::Invalid("ordered encoding cache poisoned"))?;
-        let Some(index) = variants.iter().position(|selected| &selected.key == key) else {
-            return Ok(None);
-        };
-        let selected = variants.remove(index).unwrap();
-        let program = selected.program.clone();
-        variants.push_back(selected);
-        Ok(Some(program))
-    }
-
-    pub(super) fn insert(&self, key: Key, program: &Program) -> Result<(), Error> {
-        const RECENT_SELECTIONS: usize = 8;
-        let retired = {
-            let mut variants = self
-                .0
-                .lock()
-                .map_err(|_| Error::Invalid("ordered encoding cache poisoned"))?;
-            let prior =
-                if let Some(index) = variants.iter().position(|selected| selected.key == key) {
-                    variants.remove(index)
-                } else if variants.len() == RECENT_SELECTIONS {
-                    variants.pop_front()
-                } else {
-                    None
-                };
-            let (retention, retired) = if let Some(prior) = prior {
-                // Every variant has the same logical source command count.
-                (prior.retention, Some(prior.program))
-            } else if let Some(retention) = Retention::take(program) {
-                (retention, None)
-            } else {
-                return Ok(());
-            };
-            variants.push_back(Selection {
-                key,
-                program: program.clone(),
-                retention,
-            });
-            retired
-        };
-        // Releasing a retired physical recording can reset its command slot.
-        // Do that outside the logical selection cache's lock.
-        drop(retired);
-        Ok(())
-    }
 }
 
 impl Device {

@@ -1,13 +1,16 @@
 //! Full descriptor-view geometry belongs to its original immutable view.
 //! Material flags choose a retained profile; no descriptor eligibility lives here.
 use super::*;
-use crate::{TextureAccess, image_footprint::ImageFootprint};
+use crate::{
+    Draw, TextureAccess, TextureAccessRef, execute::plan::Local, image_footprint::ImageFootprint,
+};
 use std::{
     mem::{size_of, size_of_val},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Weak,
+        atomic::{AtomicU64, Ordering},
+    },
 };
-mod rows;
-pub use rows::TextureEffectRows;
 
 #[derive(Default)]
 struct Counts {
@@ -100,5 +103,55 @@ impl TextureView {
             && b.levels.start < a.levels.end
             && (self.surface().0.info.kind == vk::ImageType::TYPE_3D
                 || a.layers.start < b.layers.end && b.layers.start < a.layers.end)
+    }
+}
+
+/// Lend immutable effect geometry independently of an invocation's surfaces.
+#[derive(Clone, Copy)]
+pub struct TextureEffectRows<'a>(Owner<'a>);
+
+#[derive(Clone, Copy)]
+enum Owner<'a> {
+    Owned(&'a Arc<TextureEffects>),
+    Attachment(&'a Arc<Local>, &'a Draw),
+}
+
+impl<'a> From<&'a Arc<TextureEffects>> for TextureEffectRows<'a> {
+    fn from(effects: &'a Arc<TextureEffects>) -> Self {
+        Self(Owner::Owned(effects))
+    }
+}
+
+impl<'a> TextureEffectRows<'a> {
+    pub(crate) fn attachment(recipe: &'a Arc<Local>, draw: &'a Draw) -> Self {
+        Self(Owner::Attachment(recipe, draw))
+    }
+
+    /// Guards the original geometry incarnation, not the physical views or
+    /// this invocation. Live image/mapping authority still belongs to issue.
+    pub fn identity(self) -> usize {
+        match self.0 {
+            Owner::Owned(effects) => Arc::as_ptr(effects) as usize,
+            Owner::Attachment(recipe, _) => Arc::as_ptr(recipe) as usize,
+        }
+    }
+
+    pub fn downgrade(self) -> Weak<dyn Send + Sync> {
+        match self.0 {
+            Owner::Owned(effects) => Arc::downgrade(effects) as Weak<dyn Send + Sync>,
+            Owner::Attachment(recipe, _) => Arc::downgrade(recipe) as Weak<dyn Send + Sync>,
+        }
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = TextureAccessRef<'a>> {
+        let (owned, attachment) = match self.0 {
+            Owner::Owned(effects) => (effects.accesses(), None),
+            Owner::Attachment(recipe, draw) => (&[][..], Some((recipe, draw))),
+        };
+        owned.iter().map(TextureAccessRef::from).chain(
+            attachment
+                .into_iter()
+                .flat_map(|(recipe, draw)| recipe.effects(draw)),
+        )
     }
 }

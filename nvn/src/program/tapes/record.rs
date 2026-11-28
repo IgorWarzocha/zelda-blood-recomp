@@ -12,8 +12,7 @@ use super::{
     command::Command,
     data::{self, Patch, Table},
     facts::Facts,
-    identity::Identity,
-    plan::Kind,
+    identity::{Identity, Kind},
 };
 use crate::{
     Error, commands::Op, context::Context, execute::DrawScope, generated::storage::Storage,

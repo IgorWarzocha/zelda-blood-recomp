@@ -5,7 +5,6 @@ mod islands;
 mod linear;
 mod mask_trace;
 mod packed;
-mod plan;
 mod raw;
 mod record;
 mod region;
@@ -245,7 +244,7 @@ impl Recorder<'_> {
             } else {
                 info.format == vk::Format::D32_SFLOAT
             };
-            ordinary = plan::Windows::select(
+            ordinary = window::Windows::select(
                 region,
                 exact,
                 masked,

@@ -1,6 +1,10 @@
 //! One ordered D32 acquisition. Extra reads need a positive raw-plane proof
 //! at the same cut, and may remove only the old-image preservation work.
-use super::{Region, islands, plan::Windows, region::coverage, window::Window};
+use super::{
+    Region, islands,
+    region::coverage,
+    window::{Window, Windows},
+};
 use crate::{PhysicalSlice, Surface, TextureRegion, allocation::Span};
 use ash::vk;
 use std::{borrow::Cow, ops::Range, sync::Arc};

@@ -1,6 +1,6 @@
 //! Admit each exact action shape once to the private whole-tape arena.
 use super::super::stream::Entry;
-use super::{identity::Identity, plan::Kind};
+use super::identity::{Identity, Kind};
 use crate::{Error, context::Context, generated::TapeActions};
 use std::sync::Arc;
 

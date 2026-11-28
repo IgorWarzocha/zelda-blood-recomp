@@ -1,7 +1,7 @@
 //! Reuse the recorded partition and native operands. Changed physical ranges
 //! still prove every deferred-output dependency at its original operation.
 use super::super::{buffers, outputs::Writes, stream::Entry};
-use super::{gates::Gates, identity::Identity, plan::Kind};
+use super::{gates::Gates, identity::{Identity, Kind}};
 use crate::{commands::Op, execute::GeneratedIdentity, hazards::BufferScope, samples::Boundary};
 use ash::vk::Handle;
 use std::sync::Arc;

@@ -1,6 +1,9 @@
 //! Retired executable capacity. In-flight leases never enter this budget.
-use super::{Template, WORK, exact, identity};
-use crate::retirement::pressure::{Charge, TAPE_BYTES};
+use super::{Stream, Template, WORK, identity};
+use crate::{
+    retirement::pressure::{Charge, TAPE_BYTES},
+    timestamp::Engine,
+};
 use ash::vk::Handle;
 use std::{
     collections::{BTreeSet, HashMap},
@@ -18,9 +21,25 @@ const HOST_RESERVE: u64 = 2 << 30;
 pub(super) type Recency = (bool, u64, u64, u64);
 const FIRST_PROTECTED: Recency = (true, 0, 0, 0);
 
+// Equal sealed source occurrences with no live replacements lend the
+// already-recorded tape and operands. The idle index retains no Source.
+pub(super) type SourceKey = Arc<[u64]>;
+
+pub(super) fn exact_key<'a>(streams: impl Iterator<Item = Stream<'a>>) -> Option<Vec<u64>> {
+    streams
+        .map(|stream| {
+            (stream.bridges.is_empty()
+                && stream.launches.is_empty()
+                && stream.gate.is_none()
+                && stream.report_cuts.is_empty())
+            .then_some(stream.source.identity)
+        })
+        .collect()
+}
+
 pub(super) struct Idle {
     pub(super) rows: HashMap<u64, Vec<Template>>,
-    pub(super) exact: HashMap<exact::Key, Recency>,
+    pub(super) exact: HashMap<SourceKey, Recency>,
     pub(super) clock: u64,
     // Only borrowed/recorded templates. Idle identities already have rows.
     pub(super) in_flight: HashMap<u64, Vec<Weak<identity::Identity>>>,
@@ -85,6 +104,25 @@ impl Default for Idle {
 }
 
 impl Idle {
+    pub(super) fn take_exact(&mut self, key: &[u64], engine: &Arc<Engine>) -> Option<Template> {
+        let (_, _, hash, command) = *self.exact.get(key)?;
+        let rows = self.rows.get_mut(&hash)?;
+        let at = rows.iter().position(|row| {
+            row.command.buffer().as_raw() == command
+                && row
+                    ._engine
+                    .as_ref()
+                    .is_some_and(|old| Arc::ptr_eq(old, engine))
+        })?;
+        let tape = rows.swap_remove(at);
+        if rows.is_empty() {
+            self.rows.remove(&hash);
+        }
+        self.remove(&tape);
+        self.lend(&tape);
+        Some(tape)
+    }
+
     pub(super) fn lend(&mut self, template: &Template) {
         self.in_flight
             .entry(template.hash)

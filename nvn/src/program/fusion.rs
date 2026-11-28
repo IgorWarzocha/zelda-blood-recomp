@@ -44,7 +44,7 @@ impl Fragment {
 
 pub(super) enum Linked {
     Cached(Program),
-    New(Fragment, Option<super::ordered::Key>),
+    New(Fragment, Option<super::encodings::Key>),
 }
 
 /// Build in logical order, preserving any existing physical encodings.
@@ -55,7 +55,7 @@ pub struct OrderedBatch {
     recording: recording::Ordered,
     logical: usize,
     pending: Vec<Fragment>,
-    first_cache: Option<(Program, super::ordered::Key)>,
+    first_cache: Option<(Program, super::encodings::Key)>,
     pending_ops: usize,
     cut: Option<u64>,
     waits: Vec<(usize, Submission)>,

@@ -3,8 +3,7 @@
 use super::super::{compare_batch::Batch, stream::Entry};
 use super::{
     data::{self, Patch, Table},
-    identity::Identity,
-    plan::Kind,
+    identity::{Identity, Kind},
 };
 use crate::{
     Error,

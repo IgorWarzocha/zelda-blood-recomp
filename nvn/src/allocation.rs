@@ -9,10 +9,8 @@ pub use guest::{CpuPool, GuestRegistration};
 pub(crate) mod dma_buf;
 mod memory;
 mod placement;
-mod request;
-pub(crate) use memory::{Memory, allocate};
+pub(crate) use memory::{Memory, Request, allocate};
 use memory::{allocate_type, memory_type, system_buffer_type, system_buffer_type_with};
-pub(crate) use request::Request;
 
 #[derive(Clone)]
 pub struct Pool(pub(crate) Arc<Buffer>);

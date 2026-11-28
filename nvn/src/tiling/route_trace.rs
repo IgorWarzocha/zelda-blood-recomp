@@ -1,5 +1,5 @@
 //! Logical transfer selection. Later batch receipts own acceptance and retirement.
-use super::{DepthRepair, Region, Transfer, mask_trace, plan::Windows};
+use super::{DepthRepair, Region, Transfer, mask_trace, window::Windows};
 use crate::{PhysicalSlice, Surface};
 use ash::vk;
 use platform::frame_trace;

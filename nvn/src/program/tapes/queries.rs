@@ -1,6 +1,6 @@
 //! Query and image-acquire groups follow guest compatibility, independently
 //! of how each original draw is encoded into native commands.
-use super::{plan::Kind, regions::feedback};
+use super::identity::{Kind, feedback};
 use crate::program::{images::Images, rendering::Rendering, stream::Entry};
 use crate::{Error, commands::Op, context::Context, execute::Launch, samples::Recording};
 use ash::vk;

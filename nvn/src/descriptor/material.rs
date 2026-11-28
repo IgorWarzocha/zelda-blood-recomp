@@ -13,7 +13,6 @@ mod charge;
 mod effects;
 mod heap;
 mod inputs;
-mod linked;
 mod plan;
 pub(super) mod products;
 mod resolve;
@@ -124,7 +123,7 @@ struct Ordered {
     count: usize,
     deferred: usize,
     mandatory_surfaces: Arc<[Surface]>,
-    resolved: Mutex<linked::Selections>,
+    resolved: Mutex<resolve::Selections>,
 }
 
 impl DescriptorMaterial {

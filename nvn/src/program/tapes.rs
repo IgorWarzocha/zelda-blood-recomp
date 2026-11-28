@@ -3,19 +3,15 @@ mod command;
 mod compares;
 pub(super) mod data;
 mod draws;
-mod exact;
 mod facts;
 mod gates;
 mod identity;
 mod idle;
-mod images;
 mod matching;
 mod native;
-mod plan;
 mod prepare;
 mod queries;
 mod record;
-mod regions;
 mod returns;
 use super::{
     outputs::COHORT_WORK,
@@ -49,7 +45,7 @@ struct Template {
     identity: Arc<identity::Identity>,
     registry: Weak<Cache>,
     facts: facts::Facts,
-    exact: Option<exact::Key>,
+    exact: Option<idle::SourceKey>,
     timestamps: Batches,
     actions: Option<TapeActions>,
     tables: Vec<Table>,

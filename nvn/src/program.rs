@@ -8,15 +8,14 @@ pub(crate) use buffers::visit as visit_scene_buffer_uses;
 mod build;
 mod dependencies;
 mod encode;
+mod encodings;
 mod fusion;
 mod images;
-mod launch_ops;
 pub(crate) mod launch_provenance;
 mod observation;
 mod ordered;
 mod outputs;
 mod predicate;
-use launch_ops::LaunchOps;
 mod preparation;
 pub(crate) mod probe;
 mod raw;
@@ -48,9 +47,12 @@ pub use predicate::{PredicateMetadata, PredicatePreparation, PredicateSource};
 pub use preparation::{PreparedMetadata, RecordingPool};
 pub use raw::RawProducer;
 use source::Source;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+use std::{
+    ops::Deref,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
 };
 use stream::Stream;
 
@@ -308,6 +310,54 @@ pub(crate) enum RecordingMode {
     Ordered,
 }
 
+/// A pre-bound gate and its physical recordings keep the same native ops.
+enum LaunchOps {
+    Ordered(Vec<Op>),
+    Gate(Arc<[Op]>),
+}
+
+impl Default for LaunchOps {
+    fn default() -> Self {
+        Self::Ordered(Vec::new())
+    }
+}
+
+impl LaunchOps {
+    fn gate(ops: Vec<Op>) -> Self {
+        if ops.is_empty() {
+            Self::default()
+        } else {
+            Self::Gate(ops.into())
+        }
+    }
+
+    fn lend_gate(&self) -> Result<Self, Error> {
+        match self {
+            Self::Gate(ops) => Ok(Self::Gate(ops.clone())),
+            Self::Ordered(ops) if ops.is_empty() => Ok(Self::default()),
+            _ => Err(Error::Invalid("conditional launch owner")),
+        }
+    }
+
+    fn owned_bytes(&self) -> usize {
+        match self {
+            Self::Ordered(ops) => ops.capacity() * std::mem::size_of::<Op>(),
+            Self::Gate(_) => 0,
+        }
+    }
+}
+
+impl Deref for LaunchOps {
+    type Target = [Op];
+
+    fn deref(&self) -> &[Op] {
+        match self {
+            Self::Ordered(ops) => ops,
+            Self::Gate(ops) => ops,
+        }
+    }
+}
+
 pub(crate) struct Compiled {
     source: Arc<Source>,
     _bridges: Vec<(usize, Vec<Op>)>,
@@ -326,7 +376,7 @@ pub(crate) struct Compiled {
 enum Product {
     Ready(Encoding),
     // A gated invocation cannot reuse a source-only material selection.
-    Linking(Option<Box<ordered::Encodings>>),
+    Linking(Option<Box<encodings::Encodings>>),
     Recording(preparation::Completion),
 }
 

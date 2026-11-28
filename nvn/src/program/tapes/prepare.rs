@@ -24,7 +24,7 @@ impl Cache {
         clock: Option<&Arc<Engine>>,
         work: &mut [u64; WORK],
     ) -> Result<Preparation<'a>, Error> {
-        let exact_key = clock.and_then(|_| exact::key(streams.clone()));
+        let exact_key = clock.and_then(|_| idle::exact_key(streams.clone()));
         if let (Some(engine), Some(key)) = (clock, exact_key.as_deref())
             && let Some(template) = self.exact(key, engine, work)?
         {
@@ -42,11 +42,11 @@ impl Cache {
             .clone()
             .any(|stream| stream.source.window_extent.is_some())
         {
-            work[6 + plan::Decline::Window as usize] = 1;
+            work[6 + identity::Decline::Window as usize] = 1;
             return Ok(Preparation::Ordinary(prepared));
         }
         if !prepared.report_cuts.is_empty() {
-            work[6 + plan::Decline::Operation as usize] = 1;
+            work[6 + identity::Decline::Operation as usize] = 1;
             return Ok(Preparation::Ordinary(prepared));
         }
         let sources = streams
@@ -83,7 +83,7 @@ impl Cache {
         exact_key: Option<Vec<u64>>,
         work: &mut [u64; WORK],
     ) -> Result<Option<Product>, Error> {
-        let (hash, gates) = match plan::key(entries, &sources) {
+        let (hash, gates) = match identity::key(entries, &sources) {
             Ok(Some(key)) => key,
             Ok(None) => {
                 work[12] = 1;
@@ -208,7 +208,7 @@ impl Cache {
                 let copy_engine = input
                     .kinds
                     .iter()
-                    .any(|kind| matches!(kind, plan::Kind::DynamicCopy { .. }))
+                    .any(|kind| matches!(kind, identity::Kind::DynamicCopy { .. }))
                     .then(|| self.copy_engine(ctx))
                     .transpose()?;
                 let mut template = record::record(

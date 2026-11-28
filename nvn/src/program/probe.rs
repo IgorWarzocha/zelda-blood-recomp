@@ -5,7 +5,6 @@ use crate::{Error, Program, commands::Op, context::Context};
 use ash::vk;
 use std::{collections::VecDeque, sync::Arc, time::Instant};
 mod detail;
-mod launches;
 mod planes;
 mod stamps;
 use detail::Detail;
@@ -64,7 +63,7 @@ impl Probe {
             self.planes.gap();
             self.remaining = MAX_MARKS;
             self.draw_detail_at = MAX_MARKS;
-            self.launches_remaining = launches::LIMIT;
+            self.launches_remaining = MAX_LAUNCHES;
             // The route controller uses generation 1 for verified Options.
             self.detailed_remaining = if self.query_detail {
                 MAX_DETAILED
@@ -148,11 +147,11 @@ impl Probe {
             Vec::new()
         };
         let remaining = self.launches_remaining;
-        let launches = launches::capture(lists, &mut self.launches_remaining);
+        let launches = capture_launches(lists, &mut self.launches_remaining);
         if remaining != 0 && self.launches_remaining == 0 {
             eprintln!(
                 "nvn.gpu_launch_limit phase={generation} limit={}",
-                launches::LIMIT
+                MAX_LAUNCHES
             );
         }
         Ok(Some(Sample::new(
@@ -480,4 +479,28 @@ pub(super) fn kind(op: &Op) -> &'static str {
         Op::Compare(_) => "compare",
         Op::EventSignal(_) => "event_signal",
     }
+}
+
+// Bounded metadata joins for the exact native programs receiving GPU stamps.
+const MAX_LAUNCHES: usize = 8192;
+
+fn capture_launches(lists: &[Program], remaining: &mut usize) -> Vec<String> {
+    let mut rows = Vec::new();
+    for (slot, program) in lists.iter().enumerate() {
+        for (op, command) in program.0.ops().enumerate() {
+            let Op::Launch(launch) = command else {
+                continue;
+            };
+            if *remaining == 0 {
+                return rows;
+            }
+            *remaining -= 1;
+            rows.push(format!(
+                "slot={slot} op={op} kind={} {}",
+                launch.kind(),
+                launch.diagnostic()
+            ));
+        }
+    }
+    rows
 }
