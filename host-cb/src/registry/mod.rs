@@ -5,12 +5,11 @@
 
 mod bind;
 mod bridge;
-mod dispatch;
 mod report;
-mod retained;
-pub use retained::RegisteredCall;
 mod sealed;
 mod tables;
+
+pub use sealed::RegisteredCall;
 
 use std::fmt;
 use std::sync::atomic::AtomicU64;
