@@ -391,7 +391,7 @@ fn label(p: &Compiled) -> String {
                     .zip(encoding.copy_work),
             )
             .chain(
-                ["detile_runs", "detile_grouped"]
+                crate::tiling::DETILE_WORK_NAMES
                     .into_iter()
                     .zip(encoding.detile_work),
             )

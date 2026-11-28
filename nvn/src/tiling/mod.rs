@@ -17,6 +17,7 @@ mod workspace;
 
 pub use capture::{PackedSeed, PackedSeedReservation};
 pub(crate) use detile_run::DetileRun;
+pub(crate) use detile_run::{WORK_NAMES as DETILE_WORK_NAMES, Work as DetileWork};
 pub use region::Region;
 pub use repair::DepthRepair;
 pub(crate) use workspace::{Cache, Workspace};

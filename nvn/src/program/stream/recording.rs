@@ -25,7 +25,7 @@ pub(super) fn record_prepared<'a>(
     } = prepared;
     let mut planned = planned.into_iter().peekable();
     let mut copy_work = [0; 5];
-    let mut detile_work = [0; 2];
+    let mut detile_work = crate::tiling::DetileWork::default();
     let mut depth_route_ids = Vec::new();
     let mut buffer_work = [0; 4];
     let mut published_reads = 0;
@@ -270,10 +270,8 @@ pub(super) fn record_prepared<'a>(
                         && let Some(run) = tiling::select(op, &mut ops, &outputs)
                     {
                         rendering.end(ctx, cmd, Cut::Command(Command::ImageTransfer));
-                        detile_work[0] += 1;
-                        detile_work[1] += run.len() as u64;
                         entry_index += run.len() - 1;
-                        tiling::record(run, cmd, &mut seen, &mut images);
+                        tiling::record(run, cmd, &mut seen, &mut images, &mut detile_work);
                         dependencies.record(op);
                         continue;
                     }

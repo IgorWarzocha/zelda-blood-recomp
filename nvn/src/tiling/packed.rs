@@ -41,6 +41,9 @@ impl Transfer {
     }
 
     pub(super) fn record_packed(&self, cmd: vk::CommandBuffer) {
+        if !self.reverse {
+            return super::detile_run::record_packed(self, cmd);
+        }
         let copies: Vec<_> = self
             .chunks
             .iter()
@@ -49,54 +52,7 @@ impl Transfer {
                 Target::Encoded { .. } => unreachable!(),
             })
             .collect();
-        if self.reverse {
-            return self.record_export(cmd, &copies);
-        }
-        let image = &self.image.0;
-        let d = &image.ctx.vk;
-        let scratch = &self.workspace.scratch;
-        let sync = |src, reads, dst, writes| {
-            let barrier = [vk::MemoryBarrier2::default()
-                .src_stage_mask(src)
-                .src_access_mask(reads)
-                .dst_stage_mask(dst)
-                .dst_access_mask(writes)];
-            unsafe {
-                d.cmd_pipeline_barrier2(
-                    cmd,
-                    &vk::DependencyInfo::default().memory_barriers(&barrier),
-                );
-            }
-        };
-        let general = A::MEMORY_READ | A::MEMORY_WRITE;
-        sync(
-            P::ALL_COMMANDS,
-            general,
-            P::COMPUTE_SHADER | P::COPY,
-            A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE | A::TRANSFER_WRITE,
-        );
-        self.dispatch_packed(cmd, &copies);
-        sync(
-            P::COMPUTE_SHADER,
-            A::SHADER_STORAGE_WRITE,
-            P::COPY,
-            A::TRANSFER_READ,
-        );
-        unsafe {
-            d.cmd_copy_buffer_to_image(
-                cmd,
-                scratch.handle,
-                image.handle,
-                vk::ImageLayout::GENERAL,
-                &copies,
-            );
-        }
-        sync(
-            P::COMPUTE_SHADER | P::COPY,
-            A::SHADER_STORAGE_READ | A::TRANSFER_READ | A::TRANSFER_WRITE,
-            P::ALL_COMMANDS,
-            general,
-        );
+        self.record_export(cmd, &copies);
     }
 
     fn dispatch_packed(&self, cmd: vk::CommandBuffer, copies: &[vk::BufferImageCopy]) {

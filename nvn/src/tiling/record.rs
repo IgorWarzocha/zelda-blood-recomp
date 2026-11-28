@@ -32,7 +32,13 @@ impl Transfer {
     }
 
     pub(super) fn image_barrier(&self) -> vk::ImageMemoryBarrier2<'static> {
-        let region = self.chunks[0].region;
+        self.image_barrier_for(self.chunks[0].region)
+    }
+
+    pub(super) fn image_barrier_for(
+        &self,
+        region: crate::TextureRegion,
+    ) -> vk::ImageMemoryBarrier2<'static> {
         vk::ImageMemoryBarrier2::default()
             .image(self.image.0.handle)
             .subresource_range(

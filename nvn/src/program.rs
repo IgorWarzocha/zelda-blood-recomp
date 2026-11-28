@@ -346,7 +346,7 @@ pub(crate) struct Encoding {
     pub(crate) report_cuts: Vec<observation::ReportCut>,
     pub(crate) dependency_work: [u64; 12],
     pub(crate) copy_work: [u64; 5],
-    pub(crate) detile_work: [u64; 2],
+    pub(crate) detile_work: crate::tiling::DetileWork,
     depth_route_ids: Box<[u64]>,
     pub(crate) buffer_work: [u64; 4],
     pub has_shaders: bool,

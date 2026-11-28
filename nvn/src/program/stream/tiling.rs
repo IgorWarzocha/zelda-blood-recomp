@@ -1,6 +1,9 @@
 //! Pack a consecutive run without crossing a pending report consumer.
 use super::{Hazards, Images, Op, outputs};
-use crate::{hazards::Scope, tiling::DetileRun};
+use crate::{
+    hazards::Scope,
+    tiling::{DetileRun, DetileWork},
+};
 use ash::vk;
 use std::iter::Peekable;
 
@@ -35,18 +38,21 @@ pub(super) fn record(
     cmd: vk::CommandBuffer,
     seen: &mut Hazards,
     images: &mut Images,
+    work: &mut DetileWork,
 ) {
     // The grouped acquire publishes precisely these raw ranges at COMPUTE.
     // Each is read-only, so overlapping raw inputs cannot depend on each other.
-    run.record(cmd);
+    run.record(cmd, work);
     let scope = Scope::new(
         vk::PipelineStageFlags2::COMPUTE_SHADER,
         vk::AccessFlags2::SHADER_STORAGE_READ,
         false,
     );
-    for transfer in run.transfers() {
+    for (transfer, reads_raw) in run.transfers() {
         debug_assert!(transfer.to_image());
-        transfer.visit_raw(|span| seen.acquired_read(span, scope));
+        if reads_raw {
+            transfer.visit_raw(|span| seen.acquired_read(span, scope));
+        }
         images.write(transfer.image());
     }
 }
