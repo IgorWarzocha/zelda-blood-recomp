@@ -1,2 +1,0 @@
-- Collector filename sets delivery scope. Export collect(out: Path, phase: str). Consume exact retained run artifacts. No live probes, waits, services or process control. Remove incident-only parsers after resolution.
-- Preserve source provenance across chunks. Join installed binary/shader identity and original completed display interval. Don't equate admissions, physical envelopes, GPU execution, displayed progress and visual acceptance. Missing instrumentation isn't zero work.

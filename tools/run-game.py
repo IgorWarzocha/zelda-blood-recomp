@@ -30,8 +30,6 @@ from run_video_capture import VideoCapture
 from run_window_capture import WindowCapture
 from run_owned_process import HostProcess, identity, stop_launch
 from run_visual import Observation, VisualGate
-from diagnostics._amdgpu import Sampler as GpuTelemetry
-from run_gpu_dpm import Comparison as GpuDpmComparison
 from run_retention import prune
 from observed_shader_selection import update_roster
 
@@ -77,23 +75,18 @@ def main():
                         help="profile on a private 1080p75 Gamescope Vulkan display, without physical scanout")
     display.add_argument("--visible-gamescope", action="store_true",
                          help="use a 1080p75 Gamescope window on Hyprland workspace 5")
-    parser.add_argument("--cpu-limit", type=int, default=75, metavar="PERCENT",
-                        help="aggregate workload CPU budget on each machine (1-75 percent; default: 75)")
+    parser.add_argument("--cpu-limit", type=int, default=100, metavar="PERCENT",
+                        help="aggregate workload CPU budget (1-100 percent; default: 100, uncapped for gameplay)")
     parser.add_argument("--host-bda-ledger", action="store_true",
                         help="retain a bounded host buffer-address ledger for GPU fault diagnosis")
     parser.add_argument("--gpu-memory-audit", action="store_true",
                         help="record allocation roles and memory-type selection for residency diagnosis; not timing acceptance")
     parser.add_argument("--expected-compiler-id", help="verify the release executable's effective native compiler identity before launch")
-    parser.add_argument("--gpu-telemetry-pci", help="read-only AMD telemetry for this PCI device over the first guest-present 60-second window")
-    parser.add_argument("--gpu-telemetry-after", type=float, default=0,
-                        help="delay the 60-second telemetry window after first guest present")
     operation_profile = parser.add_mutually_exclusive_group()
     operation_profile.add_argument("--gpu-operation-profile", action="store_true",
                                    help="capture legacy per-operation GPU timings; diagnostic, not timing acceptance")
     operation_profile.add_argument("--gpu-operation-causal-profile", action="store_true",
                                    help="capture up to 4096 draw/dispatch intervals while the bounded causal trace is active; diagnostic, not timing acceptance")
-    parser.add_argument("--gpu-dpm-compare", action="store_true",
-                        help="explicitly activate one auto/profile_peak stock DPM comparison; requires AMD telemetry, restores original auto on exit")
     parser.add_argument("--native-code", type=Path,
                         help="override the installed Rust-native guest library for diagnostics")
     parser.add_argument("--native-product", type=Path,
@@ -140,10 +133,6 @@ def main():
         host_executable = args.host_executable.resolve()
         if not host_executable.is_file() or not os.access(host_executable, os.X_OK):
             parser.error(f"host executable unavailable: {host_executable}")
-    if not 0 <= args.gpu_telemetry_after < 3600:
-        parser.error("--gpu-telemetry-after must be finite and between 0 and 3600 seconds")
-    if args.gpu_dpm_compare and not args.gpu_telemetry_pci:
-        parser.error("--gpu-dpm-compare requires --gpu-telemetry-pci")
     seconds = args.seconds if args.seconds is not None else run_capture.DEFAULT_SECONDS
     if seconds < 1:
         parser.error("--seconds must be positive")
@@ -201,18 +190,19 @@ def main():
     out = ROOT / "build/diagnostics" / (stamp + "-" + args.mode)
     out.mkdir(parents=True)
     run_resources.register_evidence(out)
-    prune(out.parent)
+    prune(out.parent, active=out)
     print(f"Run artifacts: {out}", flush=True)
     gate = VisualGate(out, menu_route=rendered_route)
     observation = Observation(args.observe_after_visual_failure_seconds)
     gate.checkpoint("runner-started", 0)
     try:
-        env = environment(os.environ, args.gpu_telemetry_after,
+        env = environment(os.environ,
                           gpu_memory_audit=args.gpu_memory_audit,
                           gpu_operation_profile=args.gpu_operation_profile or args.gpu_operation_causal_profile,
                           gpu_operation_causal_profile=args.gpu_operation_causal_profile)
     except ValueError as error:
         parser.error(str(error))
+    env.setdefault("radv_cooperative_matrix2_nv", "true")
     slice_capture = prepare_slice_capture(native_identity, env, out)
     if debugger:
         env["ZELDA_GUEST_ORDINARY_RX"] = "1"
@@ -244,7 +234,7 @@ def main():
         env["DKB_LIVE_INPUT"] = str(live_input)
     observed_input = Path(env["DKB_LIVE_INPUT"]) if env.get("DKB_LIVE_INPUT") else None
     if args.build:
-        jobs = max(1, int(manifest["cpu_budget"]["cpu_equivalents"]))
+        jobs = max(1, int(manifest["cpu_budget"]["available_cpus"] * min(args.cpu_limit, 75) / 100))
         build_start = time.monotonic()
         gate.checkpoint("build-started", 0)
         build_code = run_host_build.build(out, env, jobs)
@@ -319,8 +309,6 @@ def main():
          (out / stderr_name).open("x") as stderr, (out / "input.log").open("x") as inputs:
         gate.checkpoint("shader-placement-local", 0, startup="desktop", live_cold="desktop")
         print("Shader compilation: desktop startup and live cold misses; server preparation is offline only", flush=True)
-        gpu_telemetry = GpuTelemetry(out, args.gpu_telemetry_pci, args.gpu_telemetry_after) if args.gpu_telemetry_pci else None
-        gpu_dpm = cleanup.enter_context(GpuDpmComparison(gpu_telemetry)) if args.gpu_dpm_compare else None
         launch_ns = time.monotonic_ns() if slice_capture else None
         proc = subprocess.Popen(scoped, env=env, stdout=stdout,
                                 stderr=subprocess.STDOUT if debugger else stderr,
@@ -359,10 +347,6 @@ def main():
                 elapsed = time.monotonic() - start
                 pid = host.find()
                 gate.observe_log(elapsed)
-                if gpu_telemetry:
-                    gpu_telemetry.observe(elapsed, gate.present_at)
-                if gpu_dpm:
-                    gpu_dpm.observe()
                 ready_at = gate.ready_at
                 if route is not None:
                     budget = (args.preparation_seconds if route.finished_at is None
@@ -445,8 +429,6 @@ def main():
                         publish(out, [args.checkpoint_to], "checkpoint")
                 time.sleep(0.4)
         finally:
-            if gpu_telemetry:
-                gpu_telemetry.finish()
             if route is not None and route.held:
                 route.edge(False, pid, time.monotonic() - start, inputs, gate.present_frame, cleanup=True)
             elif live_input is not None:
@@ -470,6 +452,7 @@ def main():
                                interrupted, budget_stopped, kill_escalated,
                                incomplete_route=(rendered_route and not route.load_observed
                                                  and args.interrupt_at is None))
+    prune(out.parent, active=out)
     try:
         update_roster(out, profile)
     except (OSError, ValueError, KeyError) as error:

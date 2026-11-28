@@ -29,4 +29,4 @@ For a late present, distinguish source readiness, accepted copy and WSI. Measure
 - [Exact producer, event and CPU visibility boundaries](exact-event-dependencies.md)
 - [Image representation, placement and transfers](rdna4-image-dataflow.md)
 - [Shader and packet preparation owners](../host/src/graphics/guest_shaders/AGENTS.md)
-- [GPU measurement](rdna4-measurement.md) and [original graphics input lineage](graphics-input-lineage.md)
+- [GPU measurement](rdna4-measurement.md)

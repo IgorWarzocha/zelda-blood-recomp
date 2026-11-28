@@ -1,8 +1,0 @@
-   Compiling platform v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/platform)
-   Compiling shader v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/shader)
-   Compiling kernel v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/kernel)
-   Compiling vk v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/vk)
-   Compiling nvn v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/nvn)
-   Compiling ipc v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/ipc)
-   Compiling host v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/host)
-    Finished `release` profile [optimized + debuginfo] target(s) in 58.56s

@@ -7,6 +7,7 @@ import math
 import os
 from pathlib import Path
 import subprocess
+import sys
 import threading
 import time
 
@@ -14,6 +15,40 @@ from profile_recording import Pressure, Recording, decoder_configuration, export
 
 
 LOAD_EDGE_SLACK_SECONDS = 2
+
+
+def default_perf_decoder():
+    candidate = Path.home() / ".local/bin/perf-zelda-unwind"
+    if candidate.is_file() and os.access(candidate, os.X_OK):
+        return str(candidate)
+    return "perf"
+
+
+def forest_launch_command(extra, *, causal=True):
+    extra = list(extra or [])
+    if extra[:1] == ["--"]:
+        extra = extra[1:]
+    if extra and (Path(extra[0]).name in ("python", "python3", "env", "run-game.py")
+                  or extra[0] == sys.executable):
+        return extra
+    command = [sys.executable, str(Path(__file__).with_name("run-game.py")),
+               "performance", "--build", "--private-display", "--seconds", "125"]
+    if causal:
+        command.append("--frame-causal-manual")
+    if "--seconds" in extra or any(arg.startswith("--seconds=") for arg in extra):
+        idx = command.index("--seconds")
+        del command[idx:idx + 2]
+    if "--visible-gamescope" in extra and "--private-display" in command:
+        command.remove("--private-display")
+    if ("--host-executable" in extra or any(arg.startswith("--host-executable=") for arg in extra)) and "--build" in command:
+        command.remove("--build")
+    if "--no-build" in extra:
+        if "--build" in command:
+            command.remove("--build")
+        extra = [arg for arg in extra if arg != "--no-build"]
+    if "--frame-causal-manual" in extra and "--frame-causal-manual" in command:
+        command.remove("--frame-causal-manual")
+    return command + extra
 
 
 def load_edge(run, pid):
@@ -103,21 +138,19 @@ def main():
     parser.add_argument("--cpu-only", action="store_true",
                         help="with --whole-run: omit scheduler events; retain CPU stacks, pressure and frame timeline")
     parser.add_argument("--perf-unprivileged", action="store_true",
-                        help="sample this user's host with cpu-clock:u without sudo; excludes scheduler/futex events")
+                        help="sample this user's host with cpu-clock:u without sudo (default)")
+    parser.add_argument("--privileged", action="store_true",
+                        help="use sudo perf record (required for --wait-evidence, --perf-include-kernel, or --whole-run scheduler events)")
     parser.add_argument("--perf-include-kernel", action="store_true",
-                        help="sample user and kernel CPU with the existing PID-scoped sudo recorder; excludes --perf-unprivileged")
+                        help="sample user and kernel CPU with the existing PID-scoped sudo recorder; requires --privileged")
     parser.add_argument("--perf-switch-events", action="store_true",
                         help="retain PID-scoped host context switches beside CPU samples (no system scheduler tracepoints)")
-    parser.add_argument("--perf-decoder", default="perf", metavar="BINARY",
-                        help="offline perf script binary; recording still uses system perf")
+    parser.add_argument("--perf-decoder", default=default_perf_decoder(), metavar="BINARY",
+                        help="offline perf script binary (default: ~/.local/bin/perf-zelda-unwind if installed, else perf)")
     parser.add_argument("--perf-unwind-style", choices=("libdw", "libunwind"),
                         help="require this compiled-in decoder backend (default: prefer libunwind)")
     parser.add_argument("--perf-stack-bytes", type=int, metavar="BYTES",
                         help="CPU DWARF stack bytes: 4096..65528, multiple of 8 (default: 4096, or 16384 with --wait-evidence)")
-    parser.add_argument("--record-window", action="store_true",
-                        help="record the game window during a whole-run capture")
-    parser.add_argument("--record-seconds", type=float, default=61,
-                        help="stop window recording this many seconds after first present (default: 61)")
     parser.add_argument("--after-present", type=float,
                         help="seconds after first guest present before capture (default: 10)")
     parser.add_argument("--after-load", type=float, metavar="SECONDS",
@@ -128,9 +161,31 @@ def main():
                         help="with --after-load and --sample-seconds: sample CPU without causal instrumentation; omit runner causal flags")
     parser.add_argument("--guest-ips-only", action="store_true",
                         help="sample direct IPs with no stacks; qualify only the admitted Rust guest ELF")
+    parser.add_argument("--forest", action="store_true",
+                        help="shortcut: --after-load 60 --sample-seconds 10 launching run-game.py performance --build --private-display --seconds 125 --frame-causal-manual; pass extra runner flags after -- or --launch")
     parser.add_argument("--launch", nargs=argparse.REMAINDER,
-                        help="exact unprivileged run-game command; needs --frame-causal-manual unless --no-causal-trigger")
-    args = parser.parse_args()
+                        help="exact unprivileged run-game command (or extra run-game flags with --forest); needs --frame-causal-manual unless --no-causal-trigger")
+    raw_argv = sys.argv[1:]
+    forest_extra = None
+    if "--forest" in raw_argv and "--" in raw_argv and "--launch" not in raw_argv:
+        split = raw_argv.index("--")
+        forest_extra = raw_argv[split + 1:]
+        raw_argv = raw_argv[:split]
+    args = parser.parse_args(raw_argv)
+    if args.perf_unprivileged and args.privileged:
+        parser.error("cannot combine --perf-unprivileged and --privileged")
+    args.perf_unprivileged = not args.privileged
+    if args.forest:
+        if args.run or args.pid:
+            parser.error("--forest launches run-game.py and cannot be combined with run/pid")
+        if args.after_load is None:
+            args.after_load = 60.0
+        if args.sample_seconds is None:
+            args.sample_seconds = 10.0
+        args.launch = forest_launch_command(
+            forest_extra if forest_extra is not None else args.launch,
+            causal=not args.no_causal_trigger,
+        )
     if args.after_present is not None and (
             not math.isfinite(args.after_present) or args.after_present < 0):
         parser.error("--after-present must be nonnegative")
@@ -154,13 +209,11 @@ def main():
     if args.cpu_only and not args.whole_run:
         parser.error("--cpu-only requires --whole-run")
     if args.perf_include_kernel and args.perf_unprivileged:
-        parser.error("--perf-include-kernel requires the privileged recorder; omit --perf-unprivileged")
+        parser.error("--perf-include-kernel requires --privileged")
     if args.perf_unprivileged and (args.wait_evidence or (args.whole_run and not args.cpu_only)):
-        parser.error("--perf-unprivileged supports CPU sampling only; omit --wait-evidence and use --cpu-only with --whole-run")
+        parser.error("unprivileged sampling supports CPU only; pass --privileged for --wait-evidence or scheduler events, or --cpu-only with --whole-run")
     if args.perf_stack_bytes is not None and (not 4096 <= args.perf_stack_bytes <= 65528 or args.perf_stack_bytes % 8):
         parser.error("--perf-stack-bytes must be 4096..65528 and a multiple of 8")
-    if args.record_window and (not args.whole_run or args.record_seconds <= 0):
-        parser.error("--record-window requires --whole-run and positive --record-seconds")
     try:
         decoder = decoder_configuration(args.perf_decoder, args.perf_unwind_style)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -287,7 +340,6 @@ def main():
                             privileged=not args.perf_unprivileged)
                   for name, arguments in configurations]
     pressure = Pressure(args.pid, output / "cpu-pressure.jsonl") if args.wait_evidence or args.whole_run else None
-    video = None
     runner_returncode = None
     try:
         if not load_mode:
@@ -297,10 +349,6 @@ def main():
             pressure.start()
             for recording in reversed(recordings):
                 recording.control("enable")
-            if args.record_window:
-                from profile_video import Video
-                video = Video(run, args.pid)
-                video.start()
         deadline, ready_at = time.monotonic() + float(manifest["preparation_seconds"]), None
         if load_mode:
             deadline += float(manifest["input_delay"]) + 30
@@ -369,10 +417,6 @@ def main():
         save()
         if args.whole_run:
             while proc_root.exists() and not (run / "result.json").exists():
-                if video and time.monotonic() >= ready_at - args.after_present + args.record_seconds:
-                    evidence["window_recording"] = video.close()
-                    video = None
-                    save()
                 if any(r.process is not None and r.process.poll() is not None for r in recordings):
                     evidence["profiler_ended_before_result"] = True
                     break
@@ -410,39 +454,35 @@ def main():
         raise
     finally:
         try:
-            if video:
-                evidence["window_recording"] = video.close()
+            if pressure:
+                pressure.close()
         finally:
             try:
-                if pressure:
-                    pressure.close()
+                for recording in recordings:
+                    recording.close()
             finally:
-                try:
-                    for recording in recordings:
-                        recording.close()
-                finally:
+                save()
+                if runner is not None:
+                    evidence["export_status"] = "waiting for owned runner completion"
                     save()
-                    if runner is not None:
-                        evidence["export_status"] = "waiting for owned runner completion"
-                        save()
-                        runner_returncode = runner.wait()
-                        evidence.update(runner_returncode=runner_returncode,
-                                        runner_wait_complete_ns=time.monotonic_ns())
-                    if runner is None and proc_root.exists():
-                        # Direct attachment does not own the game's remaining
-                        # lifetime. Keep exact raw inputs for a later offline export.
-                        evidence.update(export_status="pending; direct-attach target still live",
-                                        pending_exports=[str(r.data) for r in recordings
-                                                         if r.data.exists()])
-                        save()
-                    else:
-                        evidence.update(export_status="exporting after target closure",
-                                        export_begin_ns=time.monotonic_ns())
-                        save()
-                        export_recordings(recordings, decoder)
-                        evidence.update(export_status="export attempted; inspect per-recording results",
-                                        export_end_ns=time.monotonic_ns())
-                        save()
+                    runner_returncode = runner.wait()
+                    evidence.update(runner_returncode=runner_returncode,
+                                    runner_wait_complete_ns=time.monotonic_ns())
+                if runner is None and proc_root.exists():
+                    # Direct attachment does not own the game's remaining
+                    # lifetime. Keep exact raw inputs for a later offline export.
+                    evidence.update(export_status="pending; direct-attach target still live",
+                                    pending_exports=[str(r.data) for r in recordings
+                                                     if r.data.exists()])
+                    save()
+                else:
+                    evidence.update(export_status="exporting after target closure",
+                                    export_begin_ns=time.monotonic_ns())
+                    save()
+                    export_recordings(recordings, decoder)
+                    evidence.update(export_status="export attempted; inspect per-recording results",
+                                    export_end_ns=time.monotonic_ns())
+                    save()
     print(metadata, flush=True)
     if runner is not None:
         raise SystemExit(runner_returncode)

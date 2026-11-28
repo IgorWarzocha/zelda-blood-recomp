@@ -16,17 +16,25 @@ def child_slice(kind, token):
     return f"zelda_cpu-{kind}{token}.slice"
 
 
-def configure_parent():
+def configure_parent(percent=75):
     # Call from an owned child scope: systemd must have instantiated its parent.
     # The stable parent is shared; callers clean up only their UUID children.
-    quota = len(os.sched_getaffinity(0)) * 75
-    subprocess.run(["systemctl", "--user", "set-property", "--runtime", COMMON,
-                    f"CPUQuota={quota}%", PERIOD_PROPERTY], check=True, stdout=subprocess.DEVNULL)
+    uncapped = percent is None or percent >= 100
+    if uncapped:
+        subprocess.run(["systemctl", "--user", "set-property", "--runtime", COMMON,
+                        "CPUQuota="], check=True, stdout=subprocess.DEVNULL)
+    else:
+        quota = len(os.sched_getaffinity(0)) * percent
+        subprocess.run(["systemctl", "--user", "set-property", "--runtime", COMMON,
+                        f"CPUQuota={quota}%", PERIOD_PROPERTY], check=True, stdout=subprocess.DEVNULL)
     group = subprocess.check_output(["systemctl", "--user", "show", "--value", "-p", "ControlGroup", COMMON], text=True).strip()
     if not group.startswith("/") or ".." in group.split("/"):
         raise RuntimeError("shared CPU envelope has no active cgroup")
     limit, period = (Path("/sys/fs/cgroup") / group.lstrip("/") / "cpu.max").read_text().split()
-    if (limit == "max" or int(period) != PERIOD_USEC
+    if uncapped:
+        if limit != "max":
+            raise RuntimeError(f"shared CPU envelope could not be uncapped: {limit} {period}")
+    elif (limit == "max" or int(period) != PERIOD_USEC
             or int(limit) * 100 > quota * int(period)):
-        raise RuntimeError("shared aggregate 75% CPU ceiling was not applied")
+        raise RuntimeError("shared aggregate CPU ceiling was not applied")
     return COMMON

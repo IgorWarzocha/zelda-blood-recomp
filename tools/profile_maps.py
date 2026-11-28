@@ -195,18 +195,75 @@ def capture(pid, output, only_path=None):
     return dict(path=str(path), status=record["status"], before_ns=record["before_ns"], after_ns=record["after_ns"])
 
 
+ELF_CACHE_KEEP = 3
+
+
+def _prune_elf_cache(cache_dir, keep_name):
+    entries = []
+    for path in cache_dir.iterdir():
+        if not path.is_file() or path.name.startswith(".") or path.name == keep_name:
+            continue
+        try:
+            entries.append((path.stat().st_mtime_ns, path))
+        except OSError:
+            continue
+    entries.sort(reverse=True)
+    for _, old in entries[max(0, ELF_CACHE_KEEP - 1):]:
+        try:
+            old.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def snapshot_host(proc, output, expected_sha256):
-    """Keep the live ELF owner before a later build replaces its path."""
-    snapshot = Path(output) / "host-elf-private"
+    """Keep the live ELF owner in a bounded shared cache without per-run copies."""
+    output = Path(output)
+    snapshot = output / "host-elf-private"
+    diagnostics_root = output.resolve().parents[1] if output.name == "cpu-profile-private" else output.resolve().parent
+    cache_dir = diagnostics_root / ".elf-cache"
     receipt = dict(path=str(snapshot), expected_sha256=expected_sha256,
                    before_ns=time.monotonic_ns())
     try:
-        receipt["loaded_path"] = str((proc / "exe").resolve(strict=True))
-        subprocess.run(["cp", "--reflink=auto", "--", str(proc / "exe"), str(snapshot)],
-                       check=True, timeout=30, capture_output=True)
-        with snapshot.open("rb") as source:
-            receipt["sha256"] = hashlib.file_digest(source, "sha256").hexdigest()
-        receipt["status"] = ("matched" if receipt["sha256"] == expected_sha256
+        exe = proc / "exe"
+        receipt["loaded_path"] = str(exe.resolve(strict=True))
+        with exe.open("rb") as source:
+            live_sha = hashlib.file_digest(source, "sha256").hexdigest()
+        cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        cached = cache_dir / live_sha
+        sha = None
+        if cached.is_file():
+            with cached.open("rb") as source:
+                existing_sha = hashlib.file_digest(source, "sha256").hexdigest()
+            if existing_sha == live_sha:
+                sha = existing_sha
+                os.utime(cached, None)
+            else:
+                cached.unlink(missing_ok=True)
+        if sha is None:
+            staging = cache_dir / f".staging-{os.getpid()}-{time.monotonic_ns()}"
+            try:
+                subprocess.run(["cp", "--reflink=auto", "--", str(exe), str(staging)],
+                               check=True, timeout=30, capture_output=True)
+                with staging.open("rb") as source:
+                    sha = hashlib.file_digest(source, "sha256").hexdigest()
+                cached = cache_dir / sha
+                os.chmod(staging, 0o700)
+                staging.replace(cached)
+                os.utime(cached, None)
+            finally:
+                staging.unlink(missing_ok=True)
+        _prune_elf_cache(cache_dir, cached.name)
+        snapshot.unlink(missing_ok=True)
+        try:
+            os.link(cached, snapshot)
+            link_kind = "hardlink"
+        except OSError:
+            os.symlink(cached, snapshot)
+            link_kind = "symlink"
+        receipt["cache_path"] = str(cached)
+        receipt["link_kind"] = link_kind
+        receipt["sha256"] = sha
+        receipt["status"] = ("matched" if sha == live_sha == expected_sha256
                              else "identity-mismatch; not an accepted decoder source")
     except (OSError, subprocess.SubprocessError) as error:
         receipt.update(status="unavailable", error=str(error))

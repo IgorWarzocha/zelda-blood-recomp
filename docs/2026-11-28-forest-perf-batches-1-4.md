@@ -2,8 +2,8 @@
 
 - **Date:** 2026-11-28
 - **Target:** Kokiri Forest steady-state FPS (`present.counter` untraced FPS and `frame-causal.tsv` traced spans) on Igor's desktop (`gfx1201` / AMD RDNA 4, Mesa/RADV)
-- **Baseline:** `4.82 FPS` untraced (`3.878 FPS` traced) at [`build/diagnostics/20261128T190612.181656Z-performance`](file:///home/igorw/Documents/zelda-rust/build/diagnostics/20261128T190612.181656Z-performance)
-- **Latest Verified:** `5.989 FPS` untraced (`5.143 FPS` traced) at [`build/diagnostics/20261128T201015.980702Z-performance`](file:///home/igorw/Documents/zelda-rust/build/diagnostics/20261128T201015.980702Z-performance) (`+24.3%` over `4.82 FPS` baseline, `+23.4%` over `4.852 FPS` Batch 1 baseline; `+32.6%` traced FPS)
+- **Baseline:** `4.82 FPS` untraced (`3.878 FPS` traced) at `20261128T190612.181656Z-performance`
+- **Latest Verified:** `5.989 FPS` untraced (`5.143 FPS` traced) at `20261128T201015.980702Z-performance` (`+24.3%` over `4.82 FPS` baseline, `+23.4%` over `4.852 FPS` Batch 1 baseline; `+32.6%` traced FPS)
 
 ---
 

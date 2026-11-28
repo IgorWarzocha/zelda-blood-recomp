@@ -32,6 +32,7 @@ def control(*arguments):
 
 
 def settings(percent):
+    percent = 100 if percent is None else percent
     cpus = len(os.sched_getaffinity(0))
     info = {line.split(':', 1)[0]: int(line.split()[1]) * 1024
             for line in Path('/proc/meminfo').read_text().splitlines()
@@ -52,29 +53,38 @@ def settings(percent):
 
 def enter(percent, entrypoint=None):
     """Re-exec once inside an owned slice; return its status only in the caller."""
-    if not 1 <= percent <= 75:
-        raise ValueError("CPU limit must be between 1 and 75 percent")
+    percent = 100 if percent is None else percent
+    if not 1 <= percent <= 100:
+        raise ValueError("CPU limit must be between 1 and 100 percent")
     if SLICE_ENV not in os.environ:
         return run_scoped(percent, entrypoint)
     budget = settings(percent)
-    cpu_envelope.configure_parent()
+    uncapped = percent >= 100
+    cpu_envelope.configure_parent(percent)
     name = budget["slice"]
     # The outer scope has already caused systemd to create this private slice.
     # Set its quota before any source hashing, build or server setup starts.
+    cpu_props = ("CPUQuota=",) if uncapped else (
+        f"CPUQuota={percent * budget['available_cpus']:g}%",
+        cpu_envelope.PERIOD_PROPERTY,
+    )
     control("set-property", "--runtime", name,
-            f"CPUQuota={percent * budget['available_cpus']:g}%",
-            cpu_envelope.PERIOD_PROPERTY,
+            *cpu_props,
             f"MemoryHigh={budget['memory_high_bytes']}",
             f"MemoryMax={budget['memory_max_bytes']}",
             f"MemorySwapMax={budget['memory_swap_max_bytes']}")
     group = control("show", name, "--property=ControlGroup", "--value")
     directory = Path("/sys/fs/cgroup") / group.lstrip("/")
     quota, period = (directory / "cpu.max").read_text().split()
-    # systemd lengthens tiny quotas to keep the kernel's minimum 1ms budget.
-    period_clamped = percent * budget["available_cpus"] * cpu_envelope.PERIOD_USEC < 100_000
-    if (quota == "max" or (not period_clamped and int(period) != cpu_envelope.PERIOD_USEC)
-            or abs(int(quota) / int(period) - budget["cpu_equivalents"]) > 1 / int(period)):
-        raise RuntimeError("run-owned CPU quota was not applied to the kernel cgroup")
+    if uncapped:
+        if quota != "max":
+            raise RuntimeError(f"run-owned CPU quota could not be uncapped: {quota} {period}")
+    else:
+        # systemd lengthens tiny quotas to keep the kernel's minimum 1ms budget.
+        period_clamped = percent * budget["available_cpus"] * cpu_envelope.PERIOD_USEC < 100_000
+        if (quota == "max" or (not period_clamped and int(period) != cpu_envelope.PERIOD_USEC)
+                or abs(int(quota) / int(period) - budget["cpu_equivalents"]) > 1 / int(period)):
+            raise RuntimeError("run-owned CPU quota was not applied to the kernel cgroup")
     for filename, key in (("memory.high", "memory_high_bytes"),
                           ("memory.max", "memory_max_bytes"),
                           ("memory.swap.max", "memory_swap_max_bytes")):
@@ -82,9 +92,12 @@ def enter(percent, entrypoint=None):
         expected = budget[key]
         if actual == 'max' or int(actual) != expected:
             raise RuntimeError(f"run-owned {filename} was not applied: {actual}")
-    print(f"CPU budget: {percent:g}% of {budget['available_cpus']} available CPUs "
-          f"({budget['cpu_equivalents']:g} CPU equivalents), 10ms quota period, shared across the entire run",
-          flush=True)
+    if uncapped:
+        print(f"CPU budget: uncapped (100% of {budget['available_cpus']} available CPUs)", flush=True)
+    else:
+        print(f"CPU budget: {percent:g}% of {budget['available_cpus']} available CPUs "
+              f"({budget['cpu_equivalents']:g} CPU equivalents), 10ms quota period, shared across the entire run",
+              flush=True)
     print(f"Memory budget: high={budget['memory_high_bytes']} "
           f"max={budget['memory_max_bytes']} swap_max={budget['memory_swap_max_bytes']} bytes; "
           "run-local containment, not a compilation success guarantee", flush=True)

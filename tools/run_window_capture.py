@@ -99,3 +99,4 @@ class WindowCapture:
         for previous in expired - {None, self.latest, self.manual}:
             if previous.name not in evidence:
                 previous.unlink(missing_ok=True)
+                previous.with_suffix(".json").unlink(missing_ok=True)

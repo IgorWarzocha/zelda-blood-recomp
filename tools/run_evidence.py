@@ -156,7 +156,6 @@ def verification(out):
     if path.exists():
         events = [json.loads(line) for line in path.read_text().splitlines()]
     stages = {event["stage"]: event for event in events}
-    dpm = read_json(out / "gpu-dpm-comparison.json")
     evidence = dict(revision=manifest.get("revision"),
                     native_code=manifest.get("native_code"),
                     executable=manifest.get("executable"),
@@ -168,7 +167,6 @@ def verification(out):
                     load_transition=stages.get("load-transition-observed"),
                     post_input_visual=stages.get("post-input-visual-return"),
                     gameplay="unverified", forest="unverified",
-                    dpm_restore=dpm.get("restored", "pending/unknown") if dpm else "not-run",
                     acceptance="unverified", artifacts=str(out))
     (out / "verification.json").write_text(json.dumps(evidence, indent=2))
     lines = [f"Verification: {out}", f"Revision: {evidence['revision']}",
@@ -178,7 +176,6 @@ def verification(out):
              f"nonblank window: {'observed' if evidence['nonblank_window'] else 'not observed'}",
              f"Post-input visual return: {evidence['post_input_visual']['image'] if evidence['post_input_visual'] else 'not observed'}",
              f"Rendered Load transition: {'observed' if evidence['load_transition'] else 'not observed'}",
-             "Gameplay / forest / 60 FPS acceptance: UNVERIFIED",
-             f"DPM restoration: {evidence['dpm_restore']}"]
+             "Gameplay / forest / 60 FPS acceptance: UNVERIFIED"]
     (out / "verification.txt").write_text("\n".join(lines) + "\n")
     return evidence

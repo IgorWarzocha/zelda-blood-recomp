@@ -62,9 +62,12 @@ def report(out, role, phase):
 
 
 def publish(out, destinations, phase):
-    """Archive once; at most one delivery per explicitly requested recipient."""
+    """Write frame_causal report only when a causal trace exists or delivery is requested."""
     verification(out)
-    selected = scopes() if phase in ("build", "exit") else sorted({r for r, _ in destinations})
+    requested = {role for role, _ in destinations}
+    if phase == "exit" and (out / "frame-causal.tsv").is_file() and "frame_causal" in scopes():
+        requested.add("frame_causal")
+    selected = sorted(requested)
     reports = {}
     for role in selected:
         reports[role] = report(out, role, phase)
