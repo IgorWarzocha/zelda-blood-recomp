@@ -1,7 +1,6 @@
 //! Host local calendar, bounded to the C runtime's 1970..3000 window.
 
-use super::calendar::days_from_civil;
-use super::clock_layout::{CalendarInfo, CalendarTime};
+use super::time::{CalendarInfo, CalendarTime, days_from_civil};
 
 /// Windows CRT localtime range used by both hosts (`PLAT_TIME_MAX`).
 pub const TIME_MAX: i64 = 32_535_215_999;

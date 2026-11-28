@@ -1,7 +1,7 @@
 //! Clock snapshots and the zone name `ov_system.c` reports.
 
-use super::clock_layout::{ClockSnapshot, SteadyClockTimePoint, SystemClockContext};
 use super::local_clock::LocalCivil;
+use super::time::{ClockSnapshot, SteadyClockTimePoint, SystemClockContext};
 
 pub fn location_name(west_seconds: i64) -> [u8; 0x24] {
     let mut out = [0u8; 0x24];

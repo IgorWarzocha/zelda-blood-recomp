@@ -5,8 +5,6 @@
 //! function are not replies and are not implemented here.
 
 mod account;
-mod calendar;
-mod clock_layout;
 mod font;
 mod language;
 mod local_clock;
@@ -19,9 +17,6 @@ mod snapshot;
 mod time;
 
 pub use account::{Account, INVALID as ACCOUNT_INVALID, NICKNAME_BYTES, Uid, UserHandle};
-pub use clock_layout::{
-    CalendarInfo, CalendarTime, ClockSnapshot, SteadyClockTimePoint, SystemClockContext,
-};
 pub use font::{BFTTF_MAGIC, Fonts, LOAD_STATE_LOADED, bfttf_size};
 pub use language::{desired_language, pack_code, switch_language};
 pub use local_clock::{TIME_MAX, local_calendar};
@@ -37,6 +32,9 @@ pub use prepo::{
     immediate_transmission as prepo_transmit, save as prepo_save,
 };
 pub use snapshot::{from_parts as snapshot_from_parts, location_name};
-pub use time::{TIME_INVALID, TIME_SOURCE_MISMATCH, Time};
+pub use time::{
+    CalendarInfo, CalendarTime, ClockSnapshot, SteadyClockTimePoint, SystemClockContext,
+    TIME_INVALID, TIME_SOURCE_MISMATCH, Time,
+};
 
 pub const SOURCES: &[&str] = &["runtime/ov_system.c"];

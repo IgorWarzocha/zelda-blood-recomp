@@ -3,7 +3,6 @@
 //! Bounded HIPC/TIPC/CMIF framing and Kernel-backed sessions. Services must be
 //! explicitly registered: unsupported ports and commands never fabricate success.
 
-mod control;
 mod decode;
 mod deferred;
 mod dispatch;

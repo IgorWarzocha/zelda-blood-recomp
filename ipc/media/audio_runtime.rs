@@ -2,7 +2,6 @@
 
 mod device;
 mod renderer;
-mod renderer_update;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
