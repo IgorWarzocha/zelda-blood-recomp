@@ -124,7 +124,6 @@ impl ExecutionPlan {
                         window.native.requirements.mappings(program.mapping_witnesses());
                         window.native.span.programs.push(program.clone());
                     }
-                    Step::Point(Point::SetRenderCondition(test)) => window.condition(*test),
                     Step::Point(point) => {
                         if matches!(point, Point::Engine(engine) if window.native.engine == Some(*engine)) {
                             continue;

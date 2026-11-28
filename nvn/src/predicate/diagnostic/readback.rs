@@ -1,13 +1,9 @@
 //! Each accepted producer owns a distinct diagnostic copy until completion.
-use crate::{
-    Error,
-    allocation::Buffer,
-    hazards::access::{Scope, barrier},
-};
-use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
-use std::{ptr::NonNull, sync::Arc};
+use super::*;
+use std::ptr::NonNull;
 
 pub(crate) enum Item {
+    Predicate(Arc<Snapshot>),
     Arguments(Arc<crate::readback::Arguments>),
     Dispatch(Arc<crate::readback::DispatchSnapshot>),
 }
@@ -15,6 +11,11 @@ pub(crate) enum Item {
 impl Item {
     fn span(&self) -> crate::allocation::Span {
         match self {
+            Self::Predicate(s) => crate::allocation::Span {
+                buffer: s.buffer.clone(),
+                offset: 0,
+                len: BYTES,
+            },
             Self::Arguments(s) => s.span.clone(),
             Self::Dispatch(s) => s.span.clone(),
         }
@@ -42,6 +43,7 @@ impl Readback {
         let mut size = 0;
         for snapshot in snapshots {
             if let Some((_, count, _)) = sources.iter_mut().find(|(s, _, _)| match (s, &snapshot) {
+                (Item::Predicate(a), Item::Predicate(b)) => Arc::ptr_eq(a, b),
                 (Item::Arguments(a), Item::Arguments(b)) => Arc::ptr_eq(a, b),
                 (Item::Dispatch(a), Item::Dispatch(b)) => Arc::ptr_eq(a, b),
                 _ => false,
@@ -153,6 +155,7 @@ impl Readback {
             }
             let words = unsafe { at.cast::<[u32; 6]>().read_volatile() }.map(u32::from_le);
             match source {
+                Item::Predicate(s) => s.report(producer, *occurrences, words),
                 Item::Arguments(s) if clean => s.report(producer, *occurrences, words),
                 Item::Arguments(_) => (),
                 Item::Dispatch(_) => unreachable!(),

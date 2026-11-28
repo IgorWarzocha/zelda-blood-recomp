@@ -4,49 +4,40 @@ use crate::{
     allocation::Span,
     commands::Op,
     context::Context,
-    hazards::{Scope, Use},
+    hazards::{Scope, Use, access::barrier},
 };
 use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 mod binding;
 pub(crate) mod diagnostic;
 pub(crate) mod transfer;
 mod values;
 pub(crate) use binding::{Binding, Gates};
 
+pub enum OpPredicate {
+    Run,
+    Device {
+        operands: [PredicateOperand; 2],
+        not_equal: bool,
+        guest_address: u64,
+        inline: bool,
+    },
+}
+
+#[derive(Debug, Default)]
+pub struct PredicateLineage {
+    pub tail: Option<u64>,
+    pub cpu: [u64; 2],
+    pub pools: [u64; 2],
+    pub pending: [Option<(usize, u64)>; 2],
+}
+
 pub enum PredicateOperand {
     Immediate(u64),
     Device(PhysicalSlice),
-}
-/// The private Boolean installed by one ordered render-enable setter.
-#[derive(Clone)]
-pub struct PredicateVerdict(Arc<Gate>);
-
-/// Invocation-local comparison operands and the private result they produce.
-pub struct PredicateCompare(Arc<Comparison>);
-
-impl PredicateCompare {
-    pub fn verdict(&self) -> PredicateVerdict {
-        PredicateVerdict(self.0.gate.clone())
-    }
-
-    pub(crate) fn record(self, r: &mut crate::Recorder<'_>) -> Result<(), Error> {
-        let comparison = self.0;
-        let result = PhysicalSlice::private(comparison.result().clone(), true);
-        r.attach(&result, false, true, false)?;
-        for read in comparison.reads.iter().flatten() {
-            r.attach(read, true, false, false)?;
-        }
-        r.ops.push(Op::Compare(comparison));
-        Ok(())
-    }
-}
-
-impl PredicateVerdict {
-    pub fn begin_read(&self, device: &mut Device) -> Result<crate::Readback, Error> {
-        device
-            .begin_read_physical_ranges(&[PhysicalSlice::private(self.0.read.span.clone(), false)])
-    }
 }
 pub struct PredicateDraw {
     pub(crate) original: Program,
@@ -67,6 +58,8 @@ pub(crate) struct Engine {
     pipeline: vk::Pipeline,
     layout: vk::PipelineLayout,
     api: ash::ext::conditional_rendering::Device,
+    tracing: bool,
+    trace_count: AtomicUsize,
 }
 
 pub(crate) struct Gate {
@@ -107,37 +100,76 @@ impl Gate {
 }
 
 pub(crate) struct Comparison {
-    gate: Arc<Gate>,
+    gate: ResultOwner,
     // Original admitted native operands: mask, first, second, result address.
     // Original slices retain mapping incarnations and private upload owners.
     words: [u64; 4],
     reads: [Option<PhysicalSlice>; 2],
+    pub(crate) diagnostic: Option<Arc<diagnostic::Snapshot>>,
+}
+
+enum ResultOwner {
+    // The producer and every consumer lend this same immutable comparison.
+    // A separate gate owner is needed only when they are separate programs.
+    Inline(Gate),
+    Split(Arc<Gate>),
 }
 
 impl Device {
-    /// Record the original setter's reads and one private result as ordinary
-    /// ordered work. Later draws borrow the result, not the guest operands.
-    pub fn record_predicate(
+    /// Inline only when the ordered caller has admitted the original reads
+    /// without a representation bridge or intervening preservation copy.
+    /// Otherwise keep the comparison programme at its original position.
+    pub fn predicate_program(
         &mut self,
+        draw: PredicateDraw,
         operands: [PredicateOperand; 2],
         not_equal: bool,
-    ) -> Result<(Program, PredicateVerdict), Error> {
-        let comparison = self.predicate_compare(operands, not_equal)?;
-        let verdict = comparison.verdict();
+        guest_address: u64,
+        inline: bool,
+        lineage: impl FnOnce() -> PredicateLineage,
+    ) -> Result<(Program, Option<Program>), Error> {
+        let comparison =
+            self.draw_comparison(&draw, operands, not_equal, guest_address, lineage, inline)?;
+        if inline {
+            return Ok((draw.with_gpu_gate(Binding::inline(comparison)), None));
+        }
         let mut recording = self.begin_recording();
-        self.record(&mut recording, |r| comparison.record(r))?;
-        Ok((self.finish_linkable(recording)?, verdict))
+        self.record(&mut recording, |r| {
+            let result = PhysicalSlice::private(comparison.result().clone(), true);
+            r.attach(&result, false, true, false)?;
+            for read in comparison.reads.iter().flatten() {
+                r.attach(read, true, false, false)?;
+            }
+            r.ops.push(Op::Compare(comparison.clone()));
+            Ok(())
+        })?;
+        let prelude = self.finish_linkable(recording)?;
+        let ResultOwner::Split(gate) = &comparison.gate else {
+            unreachable!("standalone compare must retain an independent gate")
+        };
+        let gated = draw.with_gpu_gate(Binding::Separate(gate.clone()));
+        Ok((gated, Some(prelude)))
     }
 
-    pub fn predicate_compare(
+    fn draw_comparison(
         &mut self,
+        draw: &PredicateDraw,
         operands: [PredicateOperand; 2],
         not_equal: bool,
-    ) -> Result<PredicateCompare, Error> {
+        guest_address: u64,
+        lineage: impl FnOnce() -> PredicateLineage,
+        inline: bool,
+    ) -> Result<Arc<Comparison>, Error> {
+        if !Arc::ptr_eq(self.context(), &draw.original.0.ctx) {
+            return Err(Error::WrongDevice);
+        }
         let engine = match &self.predicates.engine {
             Some(engine) => engine.clone(),
             None => {
-                let engine = Arc::new(Engine::new(self.context())?);
+                let engine = Arc::new(Engine::new(
+                    self.context(),
+                    self.preparation.0.fault.tracing(),
+                )?);
                 self.predicates.engine = Some(engine.clone());
                 engine
             }
@@ -154,6 +186,35 @@ impl Device {
                 ),
             },
         };
+        let diagnostic = if engine.tracing {
+            let sources = draw.original.diagnostic_sources();
+            if !sources.is_empty() {
+                let ordinal = engine.trace_count.fetch_add(1, Ordering::Relaxed);
+                if ordinal < diagnostic::MAX_SNAPSHOTS {
+                    Some(Arc::new(diagnostic::Snapshot::new(
+                        self.context(),
+                        sources,
+                        draw.original.lifetime_key().0,
+                        guest_address,
+                        not_equal,
+                        &operands,
+                        lineage(),
+                    )?))
+                } else {
+                    if ordinal == diagnostic::MAX_SNAPSHOTS {
+                        eprintln!(
+                            "nvn.predicate_snapshot capacity exhausted after {} selected bodies",
+                            diagnostic::MAX_SNAPSHOTS
+                        );
+                    }
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let address = gate.read.span.buffer.address + gate.read.span.offset;
         let mut words = [u64::from(not_equal) << 2, 0, 0, address];
         let mut reads = [None, None];
@@ -167,6 +228,9 @@ impl Device {
                     if !Arc::ptr_eq(self.context(), &slice.span.buffer.ctx) {
                         return Err(Error::WrongDevice);
                     }
+                    if inline && !slice.guest_mapped() {
+                        return Err(Error::Invalid("inline predicate requires mapped operands"));
+                    }
                     if !slice.mappings_current() {
                         return Err(Error::StaleMapping);
                     }
@@ -177,29 +241,29 @@ impl Device {
                 }
             };
         }
-        Ok(PredicateCompare(Arc::new(Comparison {
-            gate: Arc::new(gate),
+        Ok(Arc::new(Comparison {
+            gate: if inline {
+                ResultOwner::Inline(gate)
+            } else {
+                ResultOwner::Split(Arc::new(gate))
+            },
             words,
             reads,
-        })))
+            diagnostic,
+        }))
     }
 }
 
 impl Engine {
     pub(crate) fn new_copy_engine(ctx: &Arc<Context>) -> Result<Arc<Self>, Error> {
-        Ok(Arc::new(Self::new(ctx)?))
+        Ok(Arc::new(Self::new(ctx, false)?))
     }
 
     pub(crate) fn record_copy_table(&self, cmd: vk::CommandBuffer, entry_bda: u64, words: u32) {
-        self.dispatch(
-            cmd,
-            [entry_bda, u64::from(words), 0],
-            64,
-            words.div_ceil(32),
-        );
+        self.dispatch(cmd, [entry_bda, u64::from(words), 0], 64, words.div_ceil(32));
     }
 
-    fn new(ctx: &Arc<Context>) -> Result<Self, Error> {
+    fn new(ctx: &Arc<Context>, tracing: bool) -> Result<Self, Error> {
         let range = [vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::COMPUTE)
             .size(28)];
@@ -215,6 +279,8 @@ impl Engine {
             layout,
             pipeline: vk::Pipeline::null(),
             api: ash::ext::conditional_rendering::Device::new(&ctx.instance, &ctx.vk),
+            tracing,
+            trace_count: AtomicUsize::new(0),
         };
         let spirv = include_bytes!("predicate/compare.comp.spv")
             .chunks_exact(4)
@@ -297,6 +363,10 @@ impl Comparison {
         &self.gate().engine
     }
 
+    pub(crate) fn batchable(&self) -> bool {
+        self.diagnostic.is_none()
+    }
+
     pub(crate) fn operands(&self) -> &[u64; 4] {
         &self.words
     }
@@ -315,19 +385,54 @@ impl Comparison {
     }
 
     pub(crate) fn gate(&self) -> &Gate {
-        &self.gate
+        match &self.gate {
+            ResultOwner::Inline(gate) => gate,
+            ResultOwner::Split(gate) => gate,
+        }
     }
     pub(crate) fn result_scope(&self) -> Scope {
-        Scope::new(P::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE, true)
+        let mut scope = Scope::new(P::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE, true);
+        if self.diagnostic.is_some() {
+            scope.stages |= P::COPY;
+            scope.access |= A::TRANSFER_READ;
+        }
+        scope
     }
     pub(crate) fn read_scope(&self) -> Scope {
-        Scope::new(P::COMPUTE_SHADER, A::SHADER_STORAGE_READ, false)
+        let mut scope = Scope::new(P::COMPUTE_SHADER, A::SHADER_STORAGE_READ, false);
+        if self.diagnostic.is_some() {
+            scope.stages |= P::COPY;
+            scope.access |= A::TRANSFER_READ;
+        }
+        scope
     }
     pub fn record(&self, cmd: vk::CommandBuffer) {
-        // Exact buffer hazards acquire the operands and publish the private Boolean.
+        let engine = self.engine();
+        let vk = &engine.ctx.vk;
+        let result = self.result();
         let [mask, first, second, dst] = self.words;
-        self.engine()
-            .dispatch(cmd, [first, second, dst], mask as u32, 1);
+        if let Some(snapshot) = &self.diagnostic {
+            snapshot.inputs(cmd, self);
+        }
+        // Normal range hazards own result production, conditional consumption
+        // and genuine replay. Distinct words introduce no scratch reuse edge.
+        engine.dispatch(cmd, [first, second, dst], mask as u32, 1);
+        if let Some(snapshot) = &self.diagnostic {
+            let dependency = [barrier(
+                result.buffer.handle,
+                result.offset,
+                result.offset + 4,
+                Scope::new(P::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE, true),
+                Scope::new(P::COPY, A::TRANSFER_READ, false),
+            )];
+            unsafe {
+                vk.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().buffer_memory_barriers(&dependency),
+                );
+            }
+            snapshot.result(cmd, result);
+        }
     }
 }
 

@@ -25,7 +25,6 @@ pub(super) struct Queue {
     control_bytes: u64,
     context: Arc<Mutex<Context>>,
     pub(super) engine: u8,
-    pub(super) condition: Option<super::predicate::Installed>,
     pub(super) work: VecDeque<Work>,
     pub(super) event_wait: schedule::DelayedWait,
 }
@@ -186,7 +185,6 @@ pub(super) fn invoke(
                     control_bytes: 0,
                     context: Arc::default(),
                     engine: 0,
-                    condition: None,
                     work: VecDeque::new(),
                     event_wait: schedule::DelayedWait::default(),
                 },

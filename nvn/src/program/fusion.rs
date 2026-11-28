@@ -26,7 +26,9 @@ impl Fragment {
     }
 
     fn op_count(&self) -> usize {
-        self.source.ops.len() + self.bridges.iter().map(|(_, ops)| ops.len()).sum::<usize>()
+        self.source.ops.len()
+            + self.gate.prelude_count()
+            + self.bridges.iter().map(|(_, ops)| ops.len()).sum::<usize>()
     }
 
     fn owned_encoding_input_bytes(&self) -> usize {

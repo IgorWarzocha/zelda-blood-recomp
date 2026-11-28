@@ -6,6 +6,8 @@ use super::*;
 use residency::{AliasPrefix, Choices, LinkImages};
 
 mod authority_trace;
+mod resident;
+pub(in crate::graphics) use resident::ResidentCompare;
 
 /// Flat, L1-hot coalesced set of physical byte ranges touched in the current chunk.
 #[derive(Default)]
@@ -132,13 +134,6 @@ struct GateInputs {
     predecessors: usize,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum GateKind {
-    Whole,
-    Batch,
-    SetterGroup,
-}
-
 // A seed-only acceptance can outlive an optional-body decline; the body must
 // not reenter that boundary after material selection.
 struct SeedAdmitted(OperationInput);
@@ -150,31 +145,49 @@ pub(in crate::graphics) struct GateCandidate {
 
 pub(in crate::graphics) struct BoundGate {
     body: nvn::Program,
+    compares: Vec<nvn::Program>,
+    residents: Vec<ResidentCompare>,
     inputs: GateInputs,
 }
 
 impl GateCandidate {
-    pub(in crate::graphics) fn bind_verdicts(
+    pub(in crate::graphics) fn bind(
         self,
-        verdicts: Vec<(Range<usize>, nvn::PredicateVerdict)>,
+        device: &mut nvn::Device,
+        operands: [nvn::PredicateOperand; 2],
+        not_equal: bool,
+        address: u64,
+        resident: Option<ResidentCompare>,
+        lineage: impl FnOnce() -> nvn::PredicateLineage,
     ) -> Result<BoundGate, nvn::Error> {
+        let (body, compare) = device.predicate_program(
+            self.draw,
+            operands,
+            not_equal,
+            address,
+            resident.is_some(),
+            lineage,
+        )?;
         Ok(BoundGate {
-            body: self.draw.gate_verdicts(verdicts)?,
+            body,
+            compares: compare.into_iter().collect(),
+            residents: resident.into_iter().collect(),
             inputs: self.inputs,
         })
     }
 
-    pub(in crate::graphics) fn bind_verdict(
+    pub(in crate::graphics) fn bind_batch(
         self,
-        verdict: &nvn::PredicateVerdict,
-        ranges: Option<impl IntoIterator<Item = Range<usize>>>,
+        device: &mut nvn::Device,
+        entries: Vec<(Range<usize>, nvn::OpPredicate)>,
+        residents: Vec<ResidentCompare>,
+        lineage: impl FnMut(u64) -> nvn::PredicateLineage,
     ) -> Result<BoundGate, nvn::Error> {
-        let body = match ranges {
-            Some(ranges) => verdict.gate_ranges(self.draw, ranges)?,
-            None => verdict.gate(self.draw)?,
-        };
+        let (body, compares) = device.predicate_program_batch(self.draw, entries, lineage)?;
         Ok(BoundGate {
             body,
+            compares,
+            residents,
             inputs: self.inputs,
         })
     }
@@ -189,14 +202,7 @@ impl Resources {
         preparation: &mut IssuePreparation,
         projected: Option<&IssuePlan>,
     ) -> Result<GateCandidate, &'static str> {
-        self.qualify_gpu_gated_inner(
-            device,
-            space,
-            source,
-            preparation,
-            projected,
-            GateKind::Whole,
-        )
+        self.qualify_gpu_gated_inner(device, space, source, preparation, projected, true)
     }
 
     pub(in crate::graphics) fn qualify_gpu_gated_batch(
@@ -207,31 +213,7 @@ impl Resources {
         preparation: &mut IssuePreparation,
         projected: Option<&IssuePlan>,
     ) -> Result<GateCandidate, &'static str> {
-        self.qualify_gpu_gated_inner(
-            device,
-            space,
-            source,
-            preparation,
-            projected,
-            GateKind::Batch,
-        )
-    }
-
-    pub(in crate::graphics) fn qualify_gpu_setter_group(
-        &mut self,
-        device: &mut nvn::Device,
-        space: &SharedSpace,
-        source: nvn::PredicateSource,
-        preparation: &mut IssuePreparation,
-    ) -> Result<GateCandidate, &'static str> {
-        self.qualify_gpu_gated_inner(
-            device,
-            space,
-            source,
-            preparation,
-            None,
-            GateKind::SetterGroup,
-        )
+        self.qualify_gpu_gated_inner(device, space, source, preparation, projected, false)
     }
 
     fn qualify_gpu_gated_inner(
@@ -241,7 +223,7 @@ impl Resources {
         source: nvn::PredicateSource,
         preparation: &mut IssuePreparation,
         projected: Option<&IssuePlan>,
-        kind: GateKind,
+        preserve_raw: bool,
     ) -> Result<GateCandidate, &'static str> {
         let _trace = platform::frame_trace::Span::begin(
             "nvn_issue",
@@ -249,7 +231,7 @@ impl Resources {
         );
         let program = source.program();
         if self.has_pending_image_import(program) {
-            if kind == GateKind::SetterGroup || !preparation.is_empty() {
+            if !preparation.is_empty() {
                 return Err("guarded-image-import");
             }
             preparation.aliases = None;
@@ -275,7 +257,7 @@ impl Resources {
             program,
             &preparation.inputs,
             plan.clone(),
-            Some((aliases, kind == GateKind::Whole)),
+            Some((aliases, preserve_raw)),
             Some(&mut preparation.observation),
         ) {
             Ok((input, loan, Some(preserved))) => (input, loan, preserved),
@@ -288,11 +270,6 @@ impl Resources {
                 return Err(reason);
             }
         };
-        if kind == GateKind::SetterGroup && (input.has_seed() || preserved.extra.is_some()) {
-            // A cold group can decline into multiple original cuts. Do not
-            // publish any suffix seeds or guarded acquisitions on that path.
-            return Err("setter-group-seed");
-        }
         // Current CPU holes are independently valid byte uploads. Their copies
         // precede this exact selection and can survive a cold-body fallback.
         // No body writer/guard authority is admitted by this seed-only step.
@@ -331,9 +308,29 @@ impl Resources {
         preparation: &mut IssuePreparation,
         bound: BoundGate,
     ) -> Result<nvn::Program, BootFault> {
-        let BoundGate { body, inputs } = bound;
-        let _trace =
-            platform::frame_trace::Span::begin("nvn_issue", format_args!("conditional_accept=1"));
+        let BoundGate {
+            body,
+            compares,
+            residents,
+            inputs,
+        } = bound;
+        let _trace = platform::frame_trace::Span::begin(
+            "nvn_issue",
+            format_args!(
+                "conditional_accept=1 compare_inline={}",
+                u8::from(compares.is_empty()),
+            ),
+        );
+        for comparison in compares {
+            let (input, loan) = self.capture_issue_input(
+                device,
+                space,
+                &comparison,
+                &preparation.inputs,
+                Some(&mut preparation.observation),
+            )?;
+            self.append_issue_input(device, loan, preparation, &comparison, input)?;
+        }
         let extra = inputs.extra.map(|(seed, program)| {
             for s in &seed.physical {
                 preparation.chunk_touched.insert(s.range.clone());
@@ -356,6 +353,9 @@ impl Resources {
             inputs.input,
             Some(inputs.chosen),
         )?;
+        for proof in residents {
+            preparation.inputs.admit_inline_compare(proof);
+        }
         preparation
             .inputs
             .admit_preservation(inputs.protection, extra, inputs.predecessors);
@@ -439,6 +439,9 @@ impl Resources {
             if let Some(phys) = write.pool.cpu_physical_range(&write.range) {
                 preparation.chunk_touched.insert(phys);
             }
+        }
+        for range in program.predicate_read_ranges() {
+            preparation.chunk_touched.insert(range);
         }
         let (points, report_demands, image_trace) = input.alias_input();
         aliases.append(

@@ -4,10 +4,10 @@ use super::*;
 use crate::map::SharedSpace;
 use memory::GuestAddr;
 mod writers;
-pub(in crate::graphics) use writers::Writers as PredicateWriters;
 
 pub(in crate::graphics) enum Operand {
     Ready(u64),
+    Sampled { value: u64, retained: bool },
     Publish(u64),
     Wait(nvn::HostObservation),
     Device(nvn::Readback),
@@ -17,7 +17,7 @@ pub(in crate::graphics) enum Operand {
 // device word; only an actual CPU predicate consumer records its publication.
 enum CpuOperand {
     Ready(u64),
-    Sampled(u64),
+    Sampled { value: u64, retained: bool },
     Publish(u64),
     Wait(nvn::HostObservation),
     Device(nvn::PhysicalSlice),
@@ -46,6 +46,13 @@ enum Word {
 pub(in crate::graphics) struct DeviceWords([Word; 2]);
 
 impl DeviceWords {
+    pub(super) fn reads(self) -> impl Iterator<Item = CpuWord> {
+        self.0.into_iter().filter_map(|word| match word {
+            Word::Raw(word) => Some(word),
+            Word::Immediate(_) => None,
+        })
+    }
+
     pub(in crate::graphics) fn bind(
         self,
         device: &nvn::Device,
@@ -124,20 +131,6 @@ impl PredicatePrefix {
         tail: Option<u64>,
         programs: &[nvn::Program],
     ) -> Option<Ordered> {
-        self.classify_with_body(resources, space, address, tail, programs, None)
-    }
-
-    /// A grouped source may be sampled on the host only if its original
-    /// operations cannot change either operand. Otherwise use the exact cut.
-    pub(in crate::graphics) fn classify_with_body(
-        &mut self,
-        resources: &Resources,
-        space: &SharedSpace,
-        address: u64,
-        tail: Option<u64>,
-        programs: &[nvn::Program],
-        body: Option<&PredicateWriters>,
-    ) -> Option<Ordered> {
         self.attempted += 1;
         // The SDK owner holds mappings fixed. A new tail does not share
         // this prefix's original sampled words or writer evidence.
@@ -159,7 +152,7 @@ impl PredicatePrefix {
                 ..Probe::default()
             }
         };
-        let result = self.classify_probe(resources, space, programs, body, &mut probe);
+        let result = self.classify_probe(resources, space, programs, &mut probe);
         self.recent.push_back(probe);
         result
     }
@@ -169,17 +162,11 @@ impl PredicatePrefix {
         resources: &Resources,
         space: &SharedSpace,
         programs: &[nvn::Program],
-        body: Option<&PredicateWriters>,
         probe: &mut Probe,
     ) -> Option<Ordered> {
         let words = probe.words?;
         self.cpu_backed += 1;
         if probe.unknown_alias {
-            return None;
-        }
-        if body.is_some_and(|body| {
-            body.image_overlap(words) || words.into_iter().any(|word| body.raw_overlap(word))
-        }) {
             return None;
         }
         self.program_visits += self.writers.extend(resources, programs) as u64;
@@ -239,6 +226,37 @@ impl PredicatePrefix {
 }
 
 impl Resources {
+    /// Diagnostic source selection calls this under the same SDK-owner loan as
+    /// classification and binding. It observes identities, never current bytes.
+    pub(in crate::graphics) fn predicate_lineage(
+        &self,
+        address: u64,
+        prefix: &[nvn::Program],
+        tail: Option<u64>,
+    ) -> nvn::PredicateLineage {
+        let Some(words) = self.cpu_pair(address) else {
+            return nvn::PredicateLineage {
+                tail,
+                ..Default::default()
+            };
+        };
+        nvn::PredicateLineage {
+            tail,
+            cpu: words.map(|word| word.at),
+            pools: words.map(|word| word.serial),
+            // A predicated writer is still a declared pending writer. Its own
+            // condition decides whether it changes bytes on the native queue.
+            pending: words.map(|word| {
+                prefix
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(_, program)| program.writes_raw(word.physical, word.physical + 8))
+                    .map(|(index, program)| (index, program.lifetime_key().0))
+            }),
+        }
+    }
+
     fn cpu_pair(&self, address: u64) -> Option<[CpuWord; 2]> {
         let word = |va: u64| {
             let limit = va.checked_add(8)?;
@@ -287,9 +305,12 @@ impl Resources {
         if let Some(value) = self.canonical_cpu_word(mem, at)? {
             return Ok(CpuOperand::Ready(value));
         }
-        let (sample, _) = self.sample_raw_observed(mem, at)?;
+        let (sample, retained) = self.sample_raw_observed(mem, at)?;
         Ok(match sample {
-            Sample::Value(value) => CpuOperand::Sampled(u64::from_le_bytes(value)),
+            Sample::Value(value) => CpuOperand::Sampled {
+                value: u64::from_le_bytes(value),
+                retained,
+            },
             Sample::Wait(receipt) => CpuOperand::Wait(receipt),
             Sample::Unavailable => CpuOperand::Publish(at),
             Sample::Device(slice) => CpuOperand::Device(slice),
@@ -318,7 +339,7 @@ impl Resources {
             };
             return Ok(match observed {
                 CpuOperand::Ready(value) => Operand::Ready(value),
-                CpuOperand::Sampled(value) => Operand::Ready(value),
+                CpuOperand::Sampled { value, retained } => Operand::Sampled { value, retained },
                 CpuOperand::Publish(address) => Operand::Publish(address),
                 CpuOperand::Wait(receipt) => Operand::Wait(receipt),
                 CpuOperand::Device(span) => {

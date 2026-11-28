@@ -82,7 +82,8 @@ pub(super) enum Decline {
     Operation,
     Arguments,
     Storage,
-    Window = 5, // Keep the capture counter ordinal after retiring diagnostic comparisons.
+    Diagnostic,
+    Window,
 }
 
 impl Identity {
@@ -187,7 +188,8 @@ impl Identity {
                         images,
                     }
                 }
-                Op::Compare(_) => {
+                Op::Compare(comparison) => {
+                    debug_assert!(comparison.batchable());
                     let flush = pending.touches(entry.op);
                     if flush {
                         pending.clear();
@@ -369,7 +371,11 @@ pub(super) fn key(
                 origin.stat_index().hash(&mut hash);
             }
             Op::Fill { dst, .. } => dst.len.hash(&mut hash),
-            Op::Compare(_) => {}
+            Op::Compare(comparison) => {
+                if !comparison.batchable() {
+                    return Err(Decline::Diagnostic);
+                }
+            }
             Op::Barrier(_) => {}
             Op::CopyImage(copy) if copy.retained_replica() => {}
             _ => return Err(Decline::Operation),

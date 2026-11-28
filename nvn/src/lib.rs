@@ -56,7 +56,7 @@ mod pipeline;
 mod predicate;
 mod preparation;
 mod publication;
-pub use predicate::{PredicateCompare, PredicateDraw, PredicateOperand, PredicateVerdict};
+pub use predicate::{OpPredicate, PredicateDraw, PredicateLineage, PredicateOperand};
 pub use preparation::{BindingCoverage, Preparation, Sealing};
 pub use publication::{DataPublication, DormantInputs, DormantReceipt, ImmutableRoot, SparseData};
 mod upload_arena;

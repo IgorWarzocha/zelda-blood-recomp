@@ -92,6 +92,11 @@ impl Program {
                 .iter()
                 .cloned()
                 .map(crate::MapWitness)
+                .chain(
+                    stream
+                        .predicate_reads()
+                        .flat_map(crate::PhysicalSlice::mapping_witnesses),
+                )
         })
     }
 
@@ -139,9 +144,12 @@ impl Program {
     }
 
     pub fn refers_to(&self, query: &impl crate::ResourceQuery) -> bool {
-        self.0
-            .streams()
-            .any(|stream| stream.source.refers_to(query))
+        self.0.streams().any(|stream| {
+            stream.source.refers_to(query)
+                || stream
+                    .predicate_reads()
+                    .any(|slice| slice.referred_by(query))
+        })
     }
 
     /// Explain an already rejected lifetime query from current source owners.
@@ -150,7 +158,19 @@ impl Program {
         query: &impl crate::ResourceQuery,
     ) -> Option<crate::ResourceMatch> {
         self.0.streams().enumerate().find_map(|(source, stream)| {
-            let matched = stream.source.resource_match(query);
+            let matched = stream.source.resource_match(query).or_else(|| {
+                stream
+                    .predicate_reads()
+                    .any(|slice| slice.referred_by(query))
+                    .then(|| {
+                        crate::ResourceMatch::at(
+                            "predicate_operand",
+                            None,
+                            None,
+                            &stream.source.ops,
+                        )
+                    })
+            });
             matched.map(|mut matched| {
                 matched.source = source;
                 matched
@@ -227,9 +247,21 @@ impl Program {
         }
     }
 
+    pub fn predicate_read_ranges(&self) -> impl Iterator<Item = std::ops::Range<u64>> + '_ {
+        self.0
+            .gate
+            .reads()
+            .map(|slice| slice.address()..slice.address() + slice.size())
+    }
+
     pub(crate) fn submission_diagnostics(&self, out: &mut Vec<crate::predicate::diagnostic::Item>) {
         use crate::{predicate::diagnostic::Item, readback::Release};
         for op in self.0.ops() {
+            if let Op::Compare(comparison) = op
+                && let Some(snapshot) = &comparison.diagnostic
+            {
+                out.push(Item::Predicate(snapshot.clone()));
+            }
             if let Op::HostRead(Release::Arguments(snapshot)) = op {
                 out.push(Item::Arguments(snapshot.clone()));
             }
@@ -434,10 +466,12 @@ impl Compiled {
     pub fn validate(&self, maps: &Maps) -> Result<(), Error> {
         let revision = maps.revision();
         if self.checked.load(Ordering::Relaxed) != revision {
-            if self
-                .streams()
-                .any(|stream| stream.source.mappings.iter().any(|m| !maps.current(m)))
-            {
+            if self.streams().any(|stream| {
+                stream.source.mappings.iter().any(|m| !maps.current(m))
+                    || stream
+                        .predicate_reads()
+                        .any(|slice| !slice.mappings_current())
+            }) {
                 return Err(Error::StaleMapping);
             }
             self.checked.store(revision, Ordering::Relaxed);

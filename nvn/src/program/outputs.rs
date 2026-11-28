@@ -124,10 +124,12 @@ impl Pending {
     ) -> Result<bool, Error> {
         let compare = if let Some(op @ Op::Compare(comparison)) = compare {
             let span = comparison.result();
-            Some(Comparison::Ordinary(
-                op,
-                comparison.table_words(span.buffer.address + span.offset),
-            ))
+            comparison.batchable().then(|| {
+                Comparison::Ordinary(
+                    op,
+                    comparison.table_words(span.buffer.address + span.offset),
+                )
+            })
         } else {
             None
         };

@@ -51,9 +51,9 @@ impl Point {
         match self {
             Self::Event(action) => action.word().backing_serial() == query.serial(),
             Self::Scene(marker) => marker.refers_to(query),
-            Self::SetRenderCondition(test) => test.refers_to(query),
-            Self::ConditionalBatch { setters, .. } => {
-                setters.iter().any(|(_, test)| test.refers_to(query))
+            Self::Conditional { test, .. } => test.refers_to(query),
+            Self::ConditionalBatch { gates, .. } => {
+                gates.iter().any(|(_, test)| test.refers_to(query))
             }
             _ => false,
         }
@@ -102,7 +102,7 @@ fn failure_context(list: Commands<'_>, query: &PoolUse<'_>) -> String {
         }
         return match operation {
             Point::Event(_) => format!("point={index} kind=event"),
-            Point::SetRenderCondition(_) => {
+            Point::Conditional { .. } | Point::ConditionalBatch { .. } => {
                 format!("point={index} kind=predicate")
             }
             Point::Scene(marker) => {
