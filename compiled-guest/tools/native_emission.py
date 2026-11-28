@@ -27,7 +27,7 @@ def write_json(path, data):
 
 def source_identity():
     paths = [SOURCE_ROOT / path for path in ('Cargo.toml', 'Cargo.lock')]
-    for crate in ('cpu', 'guest-fn', 'layout', 'lifter'):
+    for crate in ('cpu', 'lifter'):
         base = SOURCE_ROOT / crate
         paths.append(base / 'Cargo.toml')
         paths.extend(path for path in (base / 'src').rglob('*') if path.is_file())
@@ -71,9 +71,6 @@ async def emit_fresh(args, modules, emitted, descriptors):
             command = [args.native_compiler, 'emit', args.manifest, args.exefs,
                        module['name'], emitted, '--jobs', str(args.native_workers),
                        '--jobserver-fds', ','.join(map(str, descriptors))]
-            if args.native_capture and args.native_capture[0] == module['name']:
-                command[1] = 'emit-capture'
-                command.extend(args.native_capture[1:])
             child = await asyncio.create_subprocess_exec(*command, pass_fds=descriptors)
             try:
                 if code := await child.wait():
@@ -118,14 +115,11 @@ def native_products(args, work, manifest_sha):
         not re.fullmatch(r'[a-z][a-z0-9_]*', name) for name in names
     ):
         raise ValueError('invalid native module inventory')
-    if args.native_capture and args.native_capture[0] not in names:
-        raise ValueError('capture module is not in the execution manifest')
-    capture = {'native_capture': args.native_capture} if args.native_capture else {}
     emitted = work / 'native'
     emitted.mkdir(mode=0o700)
     admission = {
         'schema': 1, 'manifest': manifest_sha, 'execution_revision': args.execution_revision,
-        'source_identity': source_identity(), 'native_capture': args.native_capture,
+        'source_identity': source_identity(),
     }
     if args.reuse_native_emission:
         receipt = retain(args, modules, emitted, admission)
@@ -139,7 +133,6 @@ def native_products(args, work, manifest_sha):
     objects = {emitted / f'{name}.o': receipt['modules'][name]['object'] for name in names}
     return objects, {
         'compiler': receipt['compiler'],
-        **capture,
         'isa': {name: {'path': f'native/{name}.isa', 'sha256': receipt['modules'][name]['isa']}
                 for name in names},
         'source_maps': {

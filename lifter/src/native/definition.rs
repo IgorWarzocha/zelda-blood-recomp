@@ -97,17 +97,6 @@ impl<M: Module> NativeCompiler<M> {
                 });
             }
         }
-        let capture = self.define_capture(
-            entry,
-            insns,
-            self.capture.is_some_and(|site| {
-                patches.contains_key(&site.pc)
-                    || continuations
-                        .projection
-                        .as_ref()
-                        .is_some_and(|p| p.pc == site.pc)
-            }),
-        )?;
         {
             let mut b = FunctionBuilder::new(&mut self.ctx.func, &mut self.frontend);
             emit::function(
@@ -124,7 +113,6 @@ impl<M: Module> NativeCompiler<M> {
                 &leaves,
                 &self.thunks,
                 bound.as_ref(),
-                capture.as_ref(),
                 procedure,
             );
             b.seal_all_blocks();

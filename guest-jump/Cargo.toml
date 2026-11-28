@@ -1,8 +1,0 @@
-[package]
-name = "guest-jump"
-version = "0.0.0"
-edition.workspace = true
-rust-version.workspace = true
-publish = false
-license = "GPL-3.0-or-later"
-description = "Host-frame continuations for guest setjmp and longjmp."

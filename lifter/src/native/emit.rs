@@ -41,7 +41,6 @@ pub(super) fn function(
     leaves: &BTreeMap<u64, LeafCall>,
     thunks: &BTreeMap<u64, IndirectThunk>,
     bound: Option<&BoundRoutes>,
-    capture: Option<&super::slice::Capture>,
     procedure: Option<&Procedure>,
 ) {
     let head = b.create_block();
@@ -199,12 +198,7 @@ pub(super) fn function(
             e.b.ins().jump(join, &[]);
             e.b.switch_to_block(join);
         } else {
-            let capture = capture.filter(|capture| capture.pc == *pc);
-            let before = capture.map(|capture| capture.snapshot(&mut e));
             lowering.lower(&mut e, insn, incoming(*pc));
-            if let Some((capture, before)) = capture.zip(before) {
-                capture.record(&mut e, before);
-            }
         }
         if let Some(projection) = continuations.projection.as_ref().filter(|p| p.pc == *pc) {
             e.project(projection, patch_abi.as_ref().unwrap(), phase.unwrap());

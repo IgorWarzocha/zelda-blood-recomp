@@ -1,61 +1,23 @@
 # Adapted from LAS Recomp tools/gen.py @ da35b83 (MIT, Copyright (c) 2026 Peiikai).
-"""Generate C for the ExeFS modules: function discovery, then parallel emission into chunked C files.
+"""Discover ExeFS public guest entries and emit the checked Rust execution manifest.
 
-Usage: gen.py --exefs build/extracted/v121/exefs --out generated/v121 [--modules main,subsdk0,sdk] [--jobs N]
-              [--limit N] [--chunk-fns N] [--chunk-bytes B] [--big-fn B] [--patches FILE]
-
-Output, under --out:
-  layout.h, layout.json        module bases (recomp/layout.py)
-  <mod>/<mod>_NNNN.c           one `void f_<addr>(Cpu *c)` per guest function, about --chunk-bytes of C per file
-  <mod>/<mod>_table.c          sorted <mod>_fn_addrs[] / <mod>_fn_ptrs[] / <mod>_fn_count for rt_dispatch
-  <mod>/manifest.json          chunk list, function count, statistics and timings
-  patches.h                    code patch sets for the runtime (recomp/patches.py; no sets without --patches)
-
-Function discovery runs in this process, vectorised over the module's .text words. Function starts are the module
-seeds (.eh_frame_hdr, exported FUNC symbols, RELATIVE relocation targets), every BL target, and code addresses
-materialised by ADR or ADRP+ADD (except an ADR that anchors a jump table: one with a `br` in the next 16
-instructions, or one an ADD register form uses as its base right after). A function is [start, next start). A direct branch whose target lies outside its
-function makes the target a new start, until no new start appears.
-
-Emission runs in worker processes, one chunk per task. Each worker loads the modules itself, lifts one function at a
-time and resolves its jump tables (recomp/jumptables.py), so memory per worker does not grow with the module.
-Chunks are sized from a per-instruction estimate of the C they produce, so their names and contents only depend on
-the input; a chunk whose text did not change is not rewritten and keeps its mtime.
+Usage: gen.py --exefs build/extracted/v121/exefs --out generated/v121 [--modules main,subsdk0,sdk]
+              [--patches FILE] [--execution-manifest]
 """
 import argparse
-import json
-import multiprocessing as mp
 import os
-import re
 import sys
 import time
-from collections import Counter
 from pathlib import Path
 
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'recomp'))
 
-import hostmem  # noqa: E402
+import execution_manifest  # noqa: E402
 import patches  # noqa: E402
-import regs  # noqa: E402
-from check_content import GENERATED_MARKER  # noqa: E402
-from emission import Emitter, chunk_text, fname, header  # noqa: E402
-from layout import layout, write as write_layout  # noqa: E402
-from lifter import hx  # noqa: E402
-from module import Module  # noqa: E402
-
-# Estimated bytes of C per instruction, by class, for chunking (estimate_sizes()).
-# Least squares over every function of main, subsdk0 and sdk (1.2.1) gives 62 / 75 / 48 bytes per instruction, 38
-# per function and 4.5 per instruction of a function with a `br` (switches; the all-label fallback costs about 60
-# per instruction but is rare); the median error per function is 7 %.
-EST_INT = 62
-EST_SIMD = 75
-EST_SIMD_LDST = 48
-EST_FN = 38          # per function: signature, FN_ENTER, closing brace
-EST_BR_LABELS = 10   # per instruction of a function with a `br`: switch cases, or labels if it falls back
+from layout import layout  # noqa: E402
 
 
 # ------------------------------------------------------------------------------------------------ discovery
@@ -81,7 +43,7 @@ def discover(mod):
     is_bl = (w[b_all] >> 31).astype(bool)
     bl_tgt = b_all[is_bl] + imm[is_bl]
     br_src, br_tgt = [b_all[~is_bl]], [b_all[~is_bl] + imm[~is_bl]]
-    # B.cond (the lifter accepts o1 = 1 too), CBZ/CBNZ: imm19 at bit 5. TBZ/TBNZ: imm14 at bit 5.
+    # B.cond, CBZ/CBNZ: imm19 at bit 5. TBZ/TBNZ: imm14 at bit 5.
     for mask, val, nb in ((0xFE000010, 0x54000000, 19), (0x7E000000, 0x34000000, 19), (0x7E000000, 0x36000000, 14)):
         s = idx((w & mask) == val)
         br_src.append(s)
@@ -98,10 +60,6 @@ def discover(mod):
 
     pc0 = np.int64(mod.lo)
     adr = idx((w & 0x9F000000) == 0x10000000)
-    # Clang's jump tables add a table entry to an ADR anchor, the first case block, then `br`. That anchor is not a
-    # function (it would split the switch): an ADR with a `br` in the next 16 instructions is not a seed, nor is one
-    # whose register is the base of an ADD (shifted or extended register) in the next 4 instructions
-    # (`adr xA, L; ldrb wO, [..]; add xA, xA, wO, lsl #2`), however far the scheduler moved the `br`.
     br = idx((w & 0xFFFFFC1F) == 0xD61F0000)
     nxt = np.searchsorted(br, adr)
     has_br = nxt < len(br)
@@ -154,46 +112,8 @@ def discover(mod):
     return starts, stats
 
 
-def estimate_sizes(mod, starts):
-    """Estimated bytes of C per function (for chunking only; the manifest records the real sizes)."""
-    w = mod.words
-    cost = np.full(len(w), EST_INT, dtype=np.int64)
-    cost[(w & 0x0E000000) == 0x0E000000] = EST_SIMD                    # FP/AdvSIMD data processing
-    cost[((w & 0x0A000000) == 0x08000000) & (((w >> 26) & 1) == 1)] = EST_SIMD_LDST  # FP/SIMD load/store
-    has_br = np.zeros(len(w), dtype=np.int64)
-    has_br[np.flatnonzero((w & 0xFFFFFC1F) == 0xD61F0000)] = 1           # BR Xn
-    csum = np.concatenate([[0], np.cumsum(cost)])
-    bsum = np.concatenate([[0], np.cumsum(has_br)])
-    ends = np.append(starts[1:], len(w))
-    size = csum[ends] - csum[starts] + EST_FN
-    with_br = (bsum[ends] - bsum[starts]) > 0
-    size[with_br] += (ends[with_br] - starts[with_br]) * EST_BR_LABELS
-    return size
-
-
-def partition(est, max_fns, max_bytes, big_fn):
-    """Contiguous [i0, i1) function ranges: at most max_fns functions and about max_bytes of C each; a function
-    estimated above big_fn gets a file of its own so large functions compile in parallel."""
-    chunks, i0, size = [], 0, 0
-    for i, s in enumerate(est.tolist()):
-        if s > big_fn:
-            if i > i0:
-                chunks.append((i0, i))
-            chunks.append((i, i + 1))
-            i0, size = i + 1, 0
-            continue
-        if i > i0 and (i - i0 >= max_fns or size + s > max_bytes):
-            chunks.append((i0, i))
-            i0, size = i, 0
-        size += s
-    if len(est) > i0:
-        chunks.append((i0, len(est)))
-    return chunks
-
-
 def write_if_changed(path, text):
-    """Returns True if the file was written. An unchanged file keeps its mtime, so the build skips it. A changed one
-    is written under a temporary name and renamed into place, so a reader never sees it half written."""
+    """Atomic write; leaves mtime untouched when file bytes match."""
     data = text.encode()
     try:
         if path.stat().st_size == len(data) and path.read_bytes() == data:
@@ -203,113 +123,18 @@ def write_if_changed(path, text):
     tmp = path.with_name(f'.{path.name}.{os.getpid()}.tmp')
     tmp.write_bytes(data)
     try:
-        _retry(os.replace, tmp, path)
+        for i in range(120):
+            try:
+                os.replace(tmp, path)
+                break
+            except OSError as e:
+                if i == 119 or isinstance(e, FileNotFoundError):
+                    raise
+                time.sleep(0.25)
     except OSError:
         tmp.unlink(missing_ok=True)
         raise
     return True
-
-
-def _retry(fn, *args):
-    """Windows refuses to rewrite or delete a file another process has open or mapped (clang maps its sources, so a
-    build running on the output holds them; so can a scanner or an editor). Waits up to 30 s for it."""
-    for i in range(120):
-        try:
-            return fn(*args)
-        except OSError as e:
-            if i == 119 or isinstance(e, FileNotFoundError):
-                raise
-            time.sleep(0.25)
-
-
-# ------------------------------------------------------------------------------------------------ workers
-
-_W = {}  # worker state: 'mods' {name: (path, base)}, 'starts' {name: sorted array}, 'emitters' {name: Emitter}
-
-
-def _worker_init(mods, starts, table, opts):
-    _W['mods'] = mods
-    _W['starts'] = starts
-    _W['patches'] = table
-    _W['opts'] = opts   # Emitter keyword arguments
-    _W['emitters'] = {}
-
-
-def _emitter(name):
-    e = _W['emitters'].get(name)
-    if e is None:
-        path, base = _W['mods'][name]
-        mod = Module(name, path, base, 'c')
-        patches.check(_W['patches'], mod, name)
-        _W['patches'].apply_image(mod, name)
-        e = _W['emitters'][name] = Emitter(mod, set(_W['starts'][name].tolist()),
-                                           _W['patches'].for_module(name, base),
-                                           projections=_W['patches'].projections_for(name, base),
-                                           spins=_W['patches'].spins_for(name, base), **_W['opts'])
-    return e
-
-
-def _emit_chunk(task):
-    """Worker: write one chunk. Returns its statistics."""
-    name, number, path, fns = task
-    t0 = time.perf_counter()
-    e = _emitter(name)
-    e.stats.clear()
-    e.unsupported.clear()
-    text = chunk_text(name, number, e, fns)
-    error = None
-    try:
-        written = write_if_changed(Path(path), text)
-    except OSError as ex:
-        written, error = False, f'{path}: {ex}'
-    return {'module': name, 'number': number, 'file': Path(path).name, 'functions': len(fns), 'bytes': len(text),
-            'written': written, 'error': error, 'seconds': time.perf_counter() - t0, 'stats': dict(e.stats),
-            'unsupported': dict(e.unsupported)}
-
-
-# ------------------------------------------------------------------------------------------------ driver
-
-def table_text(name, addrs):
-    lines = [header(f'{name} function table'), '#include "cpu.h"\n\n']
-    lines += [f'void {fname(a)}(Cpu *c);\n' for a in addrs]
-    lines.append(f'\nconst uint64_t {name}_fn_addrs[] = {{\n')
-    lines.append(',\n'.join(hx(a) for a in addrs))
-    lines.append(f'\n}};\nconst GuestFn {name}_fn_ptrs[] = {{\n')
-    lines.append(',\n'.join(fname(a) for a in addrs))
-    lines.append(f'\n}};\nconst uint64_t {name}_fn_count = {len(addrs)};\n')
-    return ''.join(lines)
-
-
-def remove_stale(moddir, name, nchunks, errors):
-    """Delete chunks an earlier run wrote beyond this run's count, and temporary files an interrupted run left."""
-    pat = re.compile(re.escape(name) + r'_(\d{4})\.c')
-    removed = 0
-    for p in moddir.iterdir():
-        m = pat.fullmatch(p.name)
-        if (m and int(m.group(1)) >= nchunks) or (p.name.startswith('.') and p.name.endswith('.tmp')):
-            try:
-                _retry(p.unlink)
-                removed += 1
-            except OSError as ex:
-                errors.append(f'{p}: {ex}')
-    return removed
-
-
-# Peak memory of one emit worker on 1.4.3 is 1.3 GiB (1.5 GiB with margin); the parent holds about 0.7 GiB.
-WORKER_MEM = 1536 << 20
-MEM_SHARE = 0.8  # of the free memory the workers may take, the rest is for the system and other programs
-
-
-def pick_jobs(requested):
-    """Worker count and the reason for it: --jobs if given, else the CPU count capped by the free memory."""
-    if requested:
-        return requested, '--jobs'
-    cpus = os.cpu_count() or 4
-    free = hostmem.available_ram()
-    if free is None:
-        return cpus, f'{cpus} CPUs, free memory unknown'
-    by_mem = max(1, int(free * MEM_SHARE) // WORKER_MEM)
-    return min(cpus, by_mem), f'{cpus} CPUs, {free / 2**30:.1f} GiB free memory allows {by_mem}'
 
 
 def main():
@@ -317,24 +142,11 @@ def main():
     ap.add_argument('--exefs', type=Path, required=True)
     ap.add_argument('--out', type=Path, required=True)
     ap.add_argument('--modules', default='main,subsdk0,sdk')
-    ap.add_argument('--jobs', type=int, help='emit workers (default: by free memory and CPU count)')
-    ap.add_argument('--limit', type=int, default=0, help='emit only the first N functions of each module')
-    ap.add_argument('--chunk-fns', type=int, default=3000, help='functions per chunk at most')
-    ap.add_argument('--chunk-bytes', type=int, default=3000000, help='estimated bytes of C per chunk')
-    ap.add_argument('--big-fn', type=int, default=300000, help='estimated bytes of C from which a function gets '
-                                                               'its own chunk')
     ap.add_argument('--patches', type=Path, help='code patch table (recomp/patches.py)')
-    ap.add_argument('--execution-manifest', action='store_true',
-                    help='emit the checked guest execution manifest, without generating C')
-    ap.add_argument('--reg-locals', type=int, default=regs.LOCALS,
-                    help=f'guest registers per function kept in C locals (recomp/regs.py; default {regs.LOCALS}, 0: none)')
-    ap.add_argument('--no-callee-saved-trust', action='store_true',
-                    help='reload X19-X29 and SP after every call too, instead of trusting AAPCS64 (slower; for '
-                         'telling a broken callee from a generator bug)')
+    ap.add_argument('--execution-manifest', action='store_true', default=True,
+                    help='emit the checked guest execution manifest (default and only mode)')
     args = ap.parse_args()
-    opts = {'reg_locals': args.reg_locals, 'callee_saved': not args.no_callee_saved_trust}
 
-    t0 = time.perf_counter()
     mods = layout(args.exefs)
     table = patches.load(args.patches, mods) if args.patches else patches.Table()
     want = args.modules.split(',')
@@ -344,133 +156,7 @@ def main():
     omitted = (table.images.keys() | table.builds.keys()) - set(want)
     if omitted:
         raise patches.PatchError(f'guarded image modules must be generated: {", ".join(sorted(omitted))}')
-    if args.execution_manifest:
-        if args.limit:
-            ap.error('execution manifests require the complete declared entry inventory')
-        from execution_manifest import write
-        write(args.exefs, args.out, mods, want, table, discover, write_if_changed)
-        return 0
-
-    write_layout(mods, args.out)
-    paths, starts_abs, info, tasks = {}, {}, {}, []
-    for name, base, _ in mods:
-        if name not in want:
-            continue
-        t = time.perf_counter()
-        path = args.exefs / name
-        mod = Module(name, path, base, 'c')
-        patches.check(table, mod, name)
-        table.apply_image(mod, name)
-        starts, dstats = discover(mod)
-        est = estimate_sizes(mod, starts)
-        abs_starts = mod.lo + starts * 4
-        n = len(starts) if not args.limit else min(args.limit, len(starts))
-        if not table.projections_for(name, base).keys() <= set(abs_starts[:n].tolist()):
-            raise patches.PatchError(f'{name}: scene projection owner was not selected for emission')
-        ends = np.append(abs_starts[1:], mod.hi)
-        chunks = partition(est[:n], args.chunk_fns, args.chunk_bytes, args.big_fn)
-        moddir = args.out / name
-        moddir.mkdir(parents=True, exist_ok=True)
-        for number, (i0, i1) in enumerate(chunks):
-            fns = list(zip(abs_starts[i0:i1].tolist(), ends[i0:i1].tolist()))
-            tasks.append((int(est[i0:i1].sum()), (name, number, str(moddir / f'{name}_{number:04d}.c'), fns)))
-        paths[name] = (str(path), base)
-        starts_abs[name] = abs_starts
-        info[name] = {'base': base, 'lo': mod.lo, 'hi': mod.hi, 'emitted': abs_starts[:n].tolist(),
-                      'chunks': len(chunks), 'discover': dstats, 'discover_seconds': time.perf_counter() - t,
-                      'moddir': moddir}
-        print(f'{name}: {dstats["functions"]} functions ({dstats["seeds"]} seeds, {dstats["rounds"]} rounds), '
-              f'{len(chunks)} chunks, discovery {time.perf_counter() - t:.1f}s', file=sys.stderr, flush=True)
-        del mod
-
-    # Publish the runtime image records only after every selected module passed its original-word/build checks.
-    write_if_changed(args.out / 'patches.h', patches.header_text(table, GENERATED_MARKER))
-
-    # Largest chunks first, so the pool does not end on a long tail.
-    tasks.sort(key=lambda t: -t[0])
-    results = {name: [] for name in info}
-    done_at, errors = {}, []
-    t_emit = time.perf_counter()
-    ctx = mp.get_context('spawn')
-    jobs, why = pick_jobs(args.jobs)
-    print(f'emitting with {jobs} workers ({why})', file=sys.stderr, flush=True)
-    with ctx.Pool(jobs, initializer=_worker_init, initargs=(paths, starts_abs, table, opts)) as pool:
-        for i, r in enumerate(pool.imap_unordered(_emit_chunk, [t for _, t in tasks], chunksize=1)):
-            results[r['module']].append(r)
-            if r['error']:
-                errors.append(r['error'])
-            done_at[r['module']] = time.perf_counter() - t_emit
-            if (i + 1) % 200 == 0 or i + 1 == len(tasks):
-                print(f'emitted {i + 1}/{len(tasks)} chunks, {time.perf_counter() - t_emit:.0f}s', file=sys.stderr,
-                      flush=True)
-
-    for name, d in info.items():
-        rs = sorted(results[name], key=lambda r: r['number'])
-        moddir = d['moddir']
-        stats, unsupported = Counter(), Counter()
-        for r in rs:
-            stats.update(r['stats'])
-            unsupported.update(r['unsupported'])
-        t = time.perf_counter()
-        table_written = write_if_changed(moddir / f'{name}_table.c', table_text(name, d['emitted']))
-        removed = remove_stale(moddir, name, d['chunks'], errors)
-        manifest = {
-            'module': name,
-            'marker': GENERATED_MARKER,
-            'base': f'{d["base"]:#x}',
-            'text': [f'{d["lo"]:#x}', f'{d["hi"]:#x}'],
-            'function_count': len(d['emitted']),
-            'chunks': [r['file'] for r in rs],
-            'table': f'{name}_table.c',
-            'chunk_info': [{'file': r['file'], 'functions': r['functions'], 'bytes': r['bytes'],
-                            'seconds': round(r['seconds'], 2)} for r in rs],
-            'stats': {
-                **d['discover'],
-                'emitted_functions': stats['functions'],
-                'instructions': stats['instructions'],
-                'jump_tables': stats['jump_tables'],
-                'jump_table_targets': stats['jump_table_targets'],
-                'all_label_fallbacks': stats['all_label_fallbacks'],
-                'br_dispatch': stats['br_dispatch'],
-                'traps': stats['traps'],
-                'patched_sites': stats['patched_sites'],
-                'local_flag_functions': stats['local_flag_functions'],
-                'flag_reads_direct': stats['flag_reads_direct'],
-                'flag_reads_packed': stats['flag_reads_packed'],
-                'flag_entry_functions': stats['flag_entry_functions'],
-                'flag_entry_reads': stats['flag_entry_reads'],
-                'flag_reads_after_call': stats['flag_reads_after_call'],
-                'flag_publishing_exits': stats['flag_publishing_exits'],
-                'spin_gates': stats['spin_gates'],
-                'unsupported': stats['unsupported'],
-                'external_branches': stats['external_branches'],
-                'external_calls': stats['external_calls'],
-                'c_bytes': sum(r['bytes'] for r in rs),
-                'largest_chunk_bytes': max((r['bytes'] for r in rs), default=0),
-                'chunks_written': sum(r['written'] for r in rs) + table_written,
-                'stale_chunks_removed': removed,
-            },
-            'unsupported_census': dict(unsupported.most_common(50)),
-            'timings': {
-                'discover_s': round(d['discover_seconds'], 2),
-                'emit_wall_s': round(done_at.get(name, 0.0), 2),
-                'emit_worker_s': round(sum(r['seconds'] for r in rs), 2),
-                'table_s': round(time.perf_counter() - t, 2),
-            },
-        }
-        write_if_changed(moddir / 'manifest.json', json.dumps(manifest, indent=1) + '\n')
-        s = manifest['stats']
-        print(f'{name}: {s["emitted_functions"]} functions, {len(rs)} chunks, {s["c_bytes"] / 1e6:.0f} MB of C, '
-              f'{s["jump_tables"]} jump tables, {s["all_label_fallbacks"]} all-label fallbacks, '
-              f'{s["br_dispatch"]} br via dispatch, {s["traps"]} traps ({s["unsupported"]} unsupported)',
-              file=sys.stderr)
-    print(f'total {time.perf_counter() - t0:.0f}s', file=sys.stderr)
-    if errors:
-        print(f'{len(errors)} files could not be written or removed (held open by another process?):',
-              file=sys.stderr)
-        for e in errors:
-            print(f'  {e}', file=sys.stderr)
-        return 1
+    execution_manifest.write(args.exefs, args.out, mods, want, table, discover, write_if_changed)
     return 0
 
 

@@ -3,7 +3,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use crate::record::ModuleName;
+use crate::ModuleName;
 
 /// Which relocation table contained a bad entry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -62,22 +62,20 @@ impl WorkerPlan {
             summaries: strict_summaries::Summaries::default(),
             thunk_sites: Vec::new(),
             source_map: Vec::new(),
-            capture: None,
         }
     }
 }
 
 impl NativeCompiler {
     /// Units follow the original inventory after procedure grouping.
-    /// Capture/replay diagnostics keep their single data-definition owner.
     pub fn emit_parallel(
         &mut self,
         units: &[NativeUnit<'_>],
         jobs: &NativeJobs,
         mut published: impl FnMut(NativeEmission) -> Result<(), String>,
     ) -> Result<(), String> {
-        if self.strict.is_none() || self.capture.is_some() {
-            return Err("parallel emission requires uncaptured production routing".into());
+        if self.strict.is_none() {
+            return Err("parallel emission requires production routing".into());
         }
         let frozen = {
             let _permit = jobs.acquire()?;

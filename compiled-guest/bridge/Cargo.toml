@@ -10,7 +10,6 @@ description = "Rust native guest execution and migratable continuations"
 crate-type = ["staticlib"]
 
 [features]
-fp-lane-census = []
 original-call-observer = []
 
 [dependencies]

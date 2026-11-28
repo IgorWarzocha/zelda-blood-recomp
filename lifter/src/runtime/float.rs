@@ -172,7 +172,7 @@ pub(super) fn execute(c: &mut Cpu, w: u32, kind: Kind) {
             };
         }
         Select => c.v[d] = c.v[if cond(c) { n } else { m }] & fp_mask,
-        MoveImmediate => c.v[d] = crate::simd::vfp_expand_imm(bits(w, 13, 8), fp_bits).into(),
+        MoveImmediate => c.v[d] = crate::bits::vfp_expand_imm(bits(w, 13, 8), fp_bits).into(),
         Move => c.v[d] = c.v[n] & fp_mask,
         Abs => c.v[d] = c.v[n] & (fp_mask ^ sign),
         Neg => c.v[d] = (c.v[n] & fp_mask) ^ sign,

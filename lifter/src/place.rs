@@ -1,17 +1,12 @@
 //! Image size and module placement.
 //!
 //! `image_size` is `Nso.size`: the data segment end plus bss, rounded up to
-//! 4 KiB. [`place_modules`] hands those sizes to [`layout::place`].
-
-use layout::{ModuleLayout, ModuleName, PresentModule};
+//! 4 KiB. [`place_modules`] hands those sizes to [`crate::layout::place`].
 
 use crate::PlaceError;
+use crate::layout::{self, ModuleLayout, ModuleName, PresentModule};
 
 /// One present module, before its base is chosen.
-///
-/// `data_off` and `data_len` describe the decompressed data segment, not
-/// including bss. This crate does not read an ExeFS directory or decompress
-/// an NSO.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ModuleBytes {
     pub name: ModuleName,
@@ -26,7 +21,7 @@ pub fn image_size(data_off: u64, data_len: u64, bss_size: u64) -> Option<u64> {
     end.checked_add(0xfff).map(|sum| sum & !0xfff)
 }
 
-/// Place `modules` in Horizon load order using the layout crate's rules.
+/// Place `modules` in Horizon load order.
 pub fn place_modules(modules: &[ModuleBytes]) -> Result<ModuleLayout, PlaceError> {
     let mut present = Vec::with_capacity(modules.len());
     for module in modules {

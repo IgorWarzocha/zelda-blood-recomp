@@ -58,7 +58,7 @@ fn simd_immediate(w: u32) -> Option<Vec<Stmt>> {
     }
     let d = field(w, 0, 5);
     let imm8 = field(w, 16, 3) << 5 | field(w, 5, 5);
-    let imm = crate::simd::simd_expand_imm(op, mode, imm8);
+    let imm = crate::bits::simd_expand_imm(op, mode, imm8);
     let half = |hi| {
         let src = if hi { vhi(d) } else { vlo(d) };
         if mode < 12 && mode & 1 != 0 {

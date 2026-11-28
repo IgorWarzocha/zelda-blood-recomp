@@ -181,19 +181,25 @@ pub(super) fn route_insn(pc: u64, word: u32) -> Result<Insn, String> {
         Stmt::CpuOp(op)
     } else if word & 0xffe0_001f == 0xd420_0000 {
         Stmt::Trap(Trap::Break(((word >> 5) & 0xffff) as u16))
+    } else if is_unallocated_trap(word) {
+        // Only original unallocated top-level classes get UDF trap semantics.
+        // Valid but unlowered opcodes fail compilation instead of trapping.
+        Stmt::Trap(Trap::Undefined)
     } else {
-        // Only original traps get trap semantics. A valid but not yet
-        // lowerable opcode cannot silently become UDF.
-        let reference = crate::Lifter::new(crate::SimdLowering::C).lift(word, pc);
-        match reference {
-            Ok(crate::Insn::Trap { .. }) => Stmt::Trap(Trap::Undefined),
-            Ok(insn) => return Err(format!("unsupported Rust lowering ({})", insn.kind())),
-            Err(err) => return Err(format!("unclassified instruction: {err}")),
-        }
+        return Err(format!("unsupported Rust lowering ({word:#010x})"));
     };
     Ok(Insn {
         addr: pc,
         word,
         stmts: vec![stmt],
     })
+}
+
+fn is_unallocated_trap(word: u32) -> bool {
+    let class = (word >> 25) & 0xf;
+    (class & 0b1110) != 0b1000
+        && (class & 0b1110) != 0b1010
+        && (class & 0b0101) != 0b0100
+        && (class & 0b0111) != 0b0101
+        && (class & 0b0111) != 0b0111
 }

@@ -27,7 +27,7 @@ from operator import is_not
 
 import numpy as np
 
-from lifter import bits, decode_bit_masks, sext
+from lifting_bits import bits, decode_bit_masks, sext
 
 MAX_BLOCK = 64       # instructions in one block
 MAX_DEPTH = 4        # predecessor blocks above the dispatch block

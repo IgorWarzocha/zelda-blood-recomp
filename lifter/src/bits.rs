@@ -1,6 +1,4 @@
-//! Bit fields and the logical-immediate mask.
-
-use crate::Unsupported;
+//! Bit fields and FP/SIMD immediate expanders.
 
 pub(crate) fn bits(word: u32, lo: u32, n: u32) -> u32 {
     let mask = if n >= 32 { u32::MAX } else { (1u32 << n) - 1 };
@@ -17,64 +15,55 @@ pub(crate) fn sext(value: u32, n: u32) -> i64 {
     }
 }
 
-pub(crate) fn ones(n: u32) -> u64 {
-    if n >= 64 { u64::MAX } else { (1u64 << n) - 1 }
+pub(crate) fn vfp_expand_imm(imm8: u32, n: u32) -> u64 {
+    let e = if n == 32 { 8 } else { 11 };
+    let frac_bits = n - e - 1;
+    let sign = (imm8 >> 7) as u64;
+    let b6 = (imm8 >> 6) & 1;
+    let exp = (((b6 ^ 1) as u64) << (e - 1))
+        | ((if b6 == 0 { 0 } else { (1u64 << (e - 3)) - 1 }) << 2)
+        | (((imm8 >> 4) & 3) as u64);
+    let frac = ((imm8 & 15) as u64) << (frac_bits - 4);
+    (sign << (n - 1)) | (exp << frac_bits) | frac
 }
 
-/// `0x{v:x}ull`, matching `recomp/lifter.py`.
-pub fn hx(value: u64) -> String {
-    format!("0x{value:x}ull")
-}
-
-fn ror(value: u64, rotate: u32, size: u32) -> u64 {
-    let rotate = rotate % size;
-    let value = value & ones(size);
-    if rotate == 0 {
-        return value;
+#[cfg(feature = "native")]
+pub(crate) fn simd_expand_imm(op: u32, cmode: u32, imm8: u32) -> u64 {
+    let c = cmode >> 1;
+    let imm8 = imm8 as u64;
+    if c == 0 {
+        (imm8 << 32) | imm8
+    } else if c == 1 {
+        ((imm8 << 8) << 32) | (imm8 << 8)
+    } else if c == 2 {
+        ((imm8 << 16) << 32) | (imm8 << 16)
+    } else if c == 3 {
+        ((imm8 << 24) << 32) | (imm8 << 24)
+    } else if c == 4 {
+        (0..4).fold(0u64, |acc, i| acc | (imm8 << (16 * i)))
+    } else if c == 5 {
+        (0..4).fold(0u64, |acc, i| acc | ((imm8 << 8) << (16 * i)))
+    } else if c == 6 {
+        let v = if (cmode & 1) == 0 {
+            (imm8 << 8) | 0xff
+        } else {
+            (imm8 << 16) | 0xffff
+        };
+        (v << 32) | v
+    } else if (cmode & 1) == 0 && op == 0 {
+        (0..8).fold(0u64, |acc, i| acc | (imm8 << (8 * i)))
+    } else if (cmode & 1) == 0 {
+        let mut imm = 0u64;
+        for i in 0..8 {
+            if ((imm8 >> i) & 1) != 0 {
+                imm |= 0xff << (8 * i);
+            }
+        }
+        imm
+    } else if op == 0 {
+        let v = vfp_expand_imm(imm8 as u32, 32);
+        (v << 32) | v
+    } else {
+        vfp_expand_imm(imm8 as u32, 64)
     }
-    let right = value >> rotate;
-    let left = value << (size - rotate);
-    (right | left) & ones(size)
-}
-
-fn replicate(value: u64, esize: u32, size: u32) -> u64 {
-    let mut out = 0u64;
-    let mut index = 0u32;
-    while index < size {
-        out |= value << index;
-        index += esize;
-    }
-    out & ones(size)
-}
-
-/// `(wmask, tmask)` from the ARM logical-immediate expander.
-pub(crate) fn decode_bit_masks(
-    n: u32,
-    imms: u32,
-    immr: u32,
-    size: u32,
-    immediate: bool,
-) -> Result<(u64, u64), Unsupported> {
-    let x = (n << 6) | (!imms & 0x3f);
-    if x == 0 {
-        return Err(Unsupported::new("reserved bitmask"));
-    }
-    let length = 31u32 - x.leading_zeros();
-    if length < 1 {
-        return Err(Unsupported::new("reserved bitmask"));
-    }
-    let levels = ones(length) as u32;
-    if immediate && (imms & levels) == levels {
-        return Err(Unsupported::new("reserved bitmask"));
-    }
-    let s = imms & levels;
-    let r = immr & levels;
-    let diff = s.wrapping_sub(r) & 0x3f;
-    let esize = 1u32 << length;
-    let d = diff & (ones(length) as u32);
-    let welem = ones(s + 1);
-    let telem = ones(d + 1);
-    let wmask = replicate(ror(welem, r, esize), esize, size);
-    let tmask = replicate(telem, esize, size);
-    Ok((wmask, tmask))
 }

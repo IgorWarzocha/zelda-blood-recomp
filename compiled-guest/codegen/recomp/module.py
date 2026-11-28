@@ -5,15 +5,12 @@ The function seeds and the .eh_frame_hdr reader are adapted from LAS Recomp tool
 @ da35b83 (MIT, Copyright (c) 2026 Peiikai).
 """
 import struct
-from collections import OrderedDict
 
 import numpy as np
 
-from lifter import Insn, Lifter, Unsupported, hx
+from lifting_bits import bits
 from nso import Nso, R_AARCH64_RELATIVE
 from unwind import procedure_extent
-
-LIFT_CACHE = 1 << 16  # lifted instructions kept per module; analyses revisit nearby addresses only
 
 
 def _read_encoded(img, off, enc, pc_base):
@@ -34,7 +31,7 @@ def _read_encoded(img, off, enc, pc_base):
 
 
 class Module:
-    def __init__(self, name, path, base, simd='c'):
+    def __init__(self, name, path, base):
         self.name = name
         self.nso = Nso(str(path))
         self.base = base
@@ -43,8 +40,6 @@ class Module:
         self.lo = base + n.text[0]
         self.hi = self.lo + n.text[1]
         self.refresh_words()
-        self.lifter = Lifter(base, simd)
-        self._cache = OrderedDict()
         self.longjmp_ranges = [(base + value, base + value + size)
                                for name, _, section, value, size in n.syms if section and name == 'longjmp']
 
@@ -69,22 +64,15 @@ class Module:
         o = a - self.base
         return int.from_bytes(self.image[o:o + n], 'little', signed=signed)
 
-    # ---- lifting
-
-    def lift(self, a):
-        """Lifted instruction at a; Unsupported becomes an rt_udf trap."""
-        ins = self._cache.get(a)
-        if ins is not None:
-            self._cache.move_to_end(a)
-            return ins
-        try:
-            ins = self.lifter.lift(self.word(a), a)
-        except Unsupported as e:
-            ins = Insn('trap', f'rt_udf(c, {hx(a)}); /* {e} */')
-        self._cache[a] = ins
-        if len(self._cache) > LIFT_CACHE:
-            self._cache.popitem(last=False)
-        return ins
+    def is_br(self, a):
+        """True for BR Xn and authenticated BRAA[Z]/BRAB[Z] encodings."""
+        w = self.word(a)
+        if bits(w, 25, 7) != 0b1101011 or bits(w, 16, 5) != 31:
+            return False
+        opc, op3 = bits(w, 21, 4), bits(w, 10, 6)
+        if op3 in (2, 3) and opc in (0, 8):
+            return True
+        return opc == 0 and op3 == 0 and bits(w, 0, 5) == 0
 
     # ---- function seeds
 

@@ -1,13 +1,14 @@
-//! MOD0 and the dynamic tags that point at the symbol and relocation tables.
+//! MOD0 dynamic parsing, symbol resolution, RELA/RELR relocation, and `nnMain` identity check.
 
-use crate::bytes::{cstr, read_i32, read_i64, read_u32, read_u64};
-use crate::error::LoadError;
-use crate::record::ModuleName;
+use std::collections::HashMap;
 
-pub(crate) const R_AARCH64_ABS64: u32 = 257;
-pub(crate) const R_AARCH64_GLOB_DAT: u32 = 1025;
-pub(crate) const R_AARCH64_JUMP_SLOT: u32 = 1026;
-pub(crate) const R_AARCH64_RELATIVE: u32 = 1027;
+use crate::nso::{NsoImage, cstr, read_i32, read_i64, read_u32, read_u64, write_u64};
+use crate::{HostSymbol, LayoutEntry, LoadError, ModuleName, RelocTable, RelocationBindings};
+
+const R_AARCH64_ABS64: u32 = 257;
+const R_AARCH64_GLOB_DAT: u32 = 1025;
+const R_AARCH64_JUMP_SLOT: u32 = 1026;
+const R_AARCH64_RELATIVE: u32 = 1027;
 
 const DT_NULL: u64 = 0;
 const DT_PLTRELSZ: u64 = 2;
@@ -32,11 +33,11 @@ pub(crate) struct Symbol {
 }
 
 impl Symbol {
-    pub(crate) fn defined(&self) -> bool {
+    fn defined(&self) -> bool {
         self.shndx != 0
     }
 
-    pub(crate) fn weak(&self) -> bool {
+    fn weak(&self) -> bool {
         self.info >> 4 == 2
     }
 }
@@ -158,35 +159,27 @@ fn tags(image: &[u8], name: ModuleName) -> Result<Tags, LoadError> {
         if tag == DT_NULL {
             break;
         }
-        assign(&mut tags, tag, value);
+        let slot = match tag {
+            DT_SYMTAB => &mut tags.symtab,
+            DT_STRTAB => &mut tags.strtab,
+            DT_HASH => &mut tags.hash,
+            DT_GNU_HASH => &mut tags.gnu_hash,
+            DT_RELA => &mut tags.rela,
+            DT_RELASZ => &mut tags.relasz,
+            DT_JMPREL => &mut tags.jmprel,
+            DT_PLTRELSZ => &mut tags.pltrelsz,
+            DT_RELR => &mut tags.relr,
+            DT_RELRSZ => &mut tags.relrsz,
+            DT_INIT => &mut tags.init,
+            DT_INIT_ARRAY => &mut tags.init_array,
+            DT_INIT_ARRAYSZ => &mut tags.init_array_size,
+            _ => continue,
+        };
+        *slot = Some(value);
     }
     Ok(tags)
 }
 
-fn assign(tags: &mut Tags, tag: u64, value: u64) {
-    let slot = match tag {
-        DT_SYMTAB => &mut tags.symtab,
-        DT_STRTAB => &mut tags.strtab,
-        DT_HASH => &mut tags.hash,
-        DT_GNU_HASH => &mut tags.gnu_hash,
-        DT_RELA => &mut tags.rela,
-        DT_RELASZ => &mut tags.relasz,
-        DT_JMPREL => &mut tags.jmprel,
-        DT_PLTRELSZ => &mut tags.pltrelsz,
-        DT_RELR => &mut tags.relr,
-        DT_RELRSZ => &mut tags.relrsz,
-        DT_INIT => &mut tags.init,
-        DT_INIT_ARRAY => &mut tags.init_array,
-        DT_INIT_ARRAYSZ => &mut tags.init_array_size,
-        _ => return,
-    };
-    *slot = Some(value);
-}
-
-// Dynamic symbol counts from `DT_HASH` or `DT_GNU_HASH`.
-//
-// `DT_HASH` wins when both are present. Its `nchain` is the symbol count.
-// GNU hash walks the highest bucket's chain to one past the last symbol.
 fn symbol_count(
     image: &[u8],
     hash: Option<u64>,
@@ -350,4 +343,299 @@ fn words(
         out.push(read_u64(image, base + index * 8).ok_or(LoadError::Dynamic { name })?);
     }
     Ok(out)
+}
+
+pub(crate) struct Definitions {
+    first: HashMap<Vec<u8>, u64>,
+}
+
+impl Definitions {
+    pub(crate) fn get(&self, name: &[u8]) -> Option<u64> {
+        self.first.get(name).copied()
+    }
+
+    pub(crate) fn into_table(self) -> crate::SymbolTable {
+        crate::SymbolTable::from_map(self.first)
+    }
+}
+
+pub(crate) fn definitions(layout: &[LayoutEntry], dynamics: &[Dynamic]) -> Definitions {
+    let mut first = HashMap::new();
+    for (entry, dynamic) in layout.iter().zip(dynamics) {
+        for symbol in &dynamic.symbols {
+            if !symbol.defined() || symbol.name.is_empty() {
+                continue;
+            }
+            let address = entry.base.get().wrapping_add(symbol.value);
+            first.entry(symbol.name.clone()).or_insert(address);
+        }
+    }
+    Definitions { first }
+}
+
+enum Target {
+    Address(u64),
+    Weak,
+}
+
+fn bind(
+    name: ModuleName,
+    symbols: &[Symbol],
+    index: u32,
+    base: u64,
+    defs: &Definitions,
+    bindings: RelocationBindings<'_>,
+    jump: bool,
+) -> Result<Target, LoadError> {
+    let symbol = &symbols[index as usize];
+    if jump {
+        if let Some(address) = find_host(bindings.observers, &symbol.name) {
+            return Ok(Target::Address(address));
+        }
+    }
+    if let Some(address) = find_host(bindings.overrides, &symbol.name) {
+        return Ok(Target::Address(address));
+    }
+    if symbol.defined() {
+        return Ok(Target::Address(base.wrapping_add(symbol.value)));
+    }
+    if let Some(address) = defs.get(&symbol.name) {
+        return Ok(Target::Address(address));
+    }
+    if symbol.weak() {
+        return Ok(Target::Weak);
+    }
+    Err(LoadError::Unresolved {
+        name,
+        symbol: String::from_utf8_lossy(&symbol.name).into_owned(),
+    })
+}
+
+fn find_host(symbols: &[HostSymbol<'_>], name: &[u8]) -> Option<u64> {
+    symbols
+        .iter()
+        .find(|symbol| symbol.name.as_bytes() == name)
+        .map(|symbol| symbol.address.get())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn relocate(
+    image: &mut [u8],
+    name: ModuleName,
+    base: u64,
+    data_off: u64,
+    size: u64,
+    dynamic: &Dynamic,
+    defs: &Definitions,
+    bindings: RelocationBindings<'_>,
+) -> Result<(), LoadError> {
+    apply_table(
+        image,
+        name,
+        base,
+        data_off,
+        size,
+        dynamic,
+        defs,
+        bindings,
+        &dynamic.rela,
+        RelocTable::Rela,
+    )?;
+    apply_table(
+        image,
+        name,
+        base,
+        data_off,
+        size,
+        dynamic,
+        defs,
+        bindings,
+        &dynamic.jmprel,
+        RelocTable::JumpSlot,
+    )?;
+    apply_relr(image, name, base, data_off, size, &dynamic.relr)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_table(
+    image: &mut [u8],
+    name: ModuleName,
+    base: u64,
+    data_off: u64,
+    size: u64,
+    dynamic: &Dynamic,
+    defs: &Definitions,
+    bindings: RelocationBindings<'_>,
+    relas: &[Rela],
+    table: RelocTable,
+) -> Result<(), LoadError> {
+    for (index, rela) in relas.iter().enumerate() {
+        if !in_data(data_off, size, rela.offset) {
+            return Err(LoadError::Relocation {
+                name,
+                table,
+                index: index as u64,
+                offset: rela.offset,
+            });
+        }
+        let value = reloc_value(name, base, dynamic, defs, bindings, rela, index as u64)?;
+        if !write_u64(image, rela.offset, value) {
+            return Err(LoadError::Relocation {
+                name,
+                table,
+                index: index as u64,
+                offset: rela.offset,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn reloc_value(
+    name: ModuleName,
+    base: u64,
+    dynamic: &Dynamic,
+    defs: &Definitions,
+    bindings: RelocationBindings<'_>,
+    rela: &Rela,
+    index: u64,
+) -> Result<u64, LoadError> {
+    if rela.reloc_type == R_AARCH64_RELATIVE {
+        return Ok(base.wrapping_add(rela.addend as u64));
+    }
+    if !matches!(
+        rela.reloc_type,
+        R_AARCH64_ABS64 | R_AARCH64_GLOB_DAT | R_AARCH64_JUMP_SLOT
+    ) {
+        return Err(LoadError::RelocationType {
+            name,
+            index,
+            reloc_type: rela.reloc_type,
+        });
+    }
+    if rela.symbol == 0 || u64::from(rela.symbol) >= dynamic.symbols.len() as u64 {
+        return Err(LoadError::SymbolIndex {
+            name,
+            index,
+            symbol: rela.symbol,
+        });
+    }
+    let target = bind(
+        name,
+        &dynamic.symbols,
+        rela.symbol,
+        base,
+        defs,
+        bindings,
+        rela.reloc_type == R_AARCH64_JUMP_SLOT,
+    )?;
+    Ok(match target {
+        Target::Weak => 0,
+        Target::Address(address) => address.wrapping_add(rela.addend as u64),
+    })
+}
+
+fn apply_relr(
+    image: &mut [u8],
+    name: ModuleName,
+    base: u64,
+    data_off: u64,
+    size: u64,
+    relr: &[u64],
+) -> Result<(), LoadError> {
+    let mut where_next = 0u64;
+    for (index, entry) in relr.iter().copied().enumerate() {
+        if entry & 1 == 0 {
+            write_relative(image, name, base, data_off, size, entry, index as u64)?;
+            where_next = entry.wrapping_add(8);
+            continue;
+        }
+        for bit in 0..63 {
+            if (entry >> (bit + 1)) & 1 == 1 {
+                let offset = where_next.wrapping_add(8 * bit);
+                write_relative(image, name, base, data_off, size, offset, index as u64)?;
+            }
+        }
+        where_next = where_next.wrapping_add(63 * 8);
+    }
+    Ok(())
+}
+
+fn write_relative(
+    image: &mut [u8],
+    name: ModuleName,
+    base: u64,
+    data_off: u64,
+    size: u64,
+    offset: u64,
+    index: u64,
+) -> Result<(), LoadError> {
+    if !in_data(data_off, size, offset) {
+        return Err(LoadError::Relocation {
+            name,
+            table: RelocTable::Relr,
+            index,
+            offset,
+        });
+    }
+    let addend = read_u64(image, offset).ok_or(LoadError::Relocation {
+        name,
+        table: RelocTable::Relr,
+        index,
+        offset,
+    })?;
+    if !write_u64(image, offset, base.wrapping_add(addend)) {
+        return Err(LoadError::Relocation {
+            name,
+            table: RelocTable::Relr,
+            index,
+            offset,
+        });
+    }
+    Ok(())
+}
+
+fn in_data(data_off: u64, size: u64, offset: u64) -> bool {
+    size >= 8 && offset >= data_off && offset <= size - 8
+}
+
+/// Every non-jump reference to `nnMain` holds the guest definition.
+pub(crate) fn check_identity(
+    layout: &[LayoutEntry],
+    images: &[NsoImage],
+    dynamics: &[Dynamic],
+    defs: &Definitions,
+) -> Result<(), LoadError> {
+    let Some(real) = defs.get(b"nnMain") else {
+        return Err(LoadError::IdentityMissing);
+    };
+    let mut refs = 0u64;
+    for ((entry, image), dynamic) in layout.iter().zip(images).zip(dynamics) {
+        for rela in dynamic.rela.iter().chain(&dynamic.jmprel) {
+            if rela.reloc_type == R_AARCH64_RELATIVE || rela.reloc_type == R_AARCH64_JUMP_SLOT {
+                continue;
+            }
+            let Some(symbol) = dynamic.symbols.get(rela.symbol as usize) else {
+                continue;
+            };
+            if symbol.name.as_slice() != b"nnMain" {
+                continue;
+            }
+            let actual = read_u64(&image.bytes, rela.offset)
+                .ok_or(LoadError::Dynamic { name: entry.name })?;
+            if actual != real {
+                return Err(LoadError::IdentityMismatch {
+                    name: entry.name,
+                    offset: rela.offset,
+                    actual,
+                    expected: real,
+                });
+            }
+            refs += 1;
+        }
+    }
+    if refs == 0 {
+        return Err(LoadError::IdentityAbsent);
+    }
+    Ok(())
 }

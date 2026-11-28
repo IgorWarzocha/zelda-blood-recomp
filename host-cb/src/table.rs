@@ -3,7 +3,7 @@
 //! Host functions live outside every module. `rt_dispatch` uses this table
 //! only after the flat module table misses. The table is fixed at seal.
 
-use crate::error::Error;
+use crate::Error;
 use cpu::GuestFn;
 
 /// `dispatch.c` `HOST_CAP`. Power of two.

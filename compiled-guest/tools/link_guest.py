@@ -7,7 +7,6 @@ from pathlib import Path
 import re
 import subprocess
 
-from execution_objects import BRIDGE_OBJECTS
 from native_emission import digest, native_products, write_json
 from native_workers import available_workers
 
@@ -26,25 +25,9 @@ def run(*args):
     subprocess.run(args, check=True)
 
 
-def mixed_objects(path, manifest):
-    """Migration control. Keep the original strong/weak selection and order."""
-    modules = json.loads(manifest.read_text())['modules']
-    replaced = BRIDGE_OBJECTS | {module['name'] + '_table.o' for module in modules}
-    paths = [Path(json.loads(line)).resolve()
-             for line in path.read_text().splitlines() if line.strip()]
-    if not {'tables_c.o', *(module['name'] + '_table.o' for module in modules)} <= {
-        obj.name for obj in paths
-    }:
-        raise ValueError('mixed link does not have the original module tables')
-    paths = [obj for obj in paths if obj.name not in replaced]
-    if not paths or len(paths) != len(set(paths)):
-        raise ValueError('empty or duplicate mixed execution inventory')
-    return paths
-
-
 def select_layout(args, manifest, objects, lowering):
     explicit = args.layout_profile is not None
-    if args.frozen_mixed_link or args.native_capture or getattr(args, 'original_call_observer', False):
+    if getattr(args, 'original_call_observer', False):
         return None, {'mode': 'ordinary', 'reason': 'diagnostic execution product'}
     if not explicit:
         if not LAYOUT_PROFILE.exists() and not LAYOUT_PROFILE.is_symlink():
@@ -79,28 +62,14 @@ def link(args):
     run(args.rustc, '--edition=2024', '--crate-name=guest_image_dispatch', '--crate-type=lib',
         '--target=x86_64-unknown-linux-gnu', '--emit=obj', '-O', '-Cpanic=abort',
         '-Crelocation-model=pic', ROOT / 'image/dispatch.rs', '-o', dispatch)
-    if args.native_compiler or args.reuse_native_emission:
-        backend = 'rust-native'
-        objects, lowering = native_products(args, work, manifest_sha)
-        # Compiled offsets in the source map are those of the emitted core.
-        route_flags = ['-Wl,--no-relax', '-Wl,--icf=none']
-    else:
-        backend = 'mixed-control'
-        objects = {path: digest(path) for path in mixed_objects(args.frozen_mixed_link, args.manifest)}
-        lowering = {}
-        route_flags = ['-Wl,--wrap=_setjmp', '-Wl,--wrap=longjmp']
-    extra = {}
-    if args.native_capture:
-        probe = work / 'slice-receipt.o'
-        run(args.rustc, '--edition=2024', '--crate-name=guest_slice_receipt', '--crate-type=lib',
-            '--target=x86_64-unknown-linux-gnu', '--emit=obj', '-O', '-Cpanic=abort',
-            '-Crelocation-model=pic', ROOT / 'image/slice_receipt.rs', '-o', probe)
-        extra[probe] = digest(probe)
+    objects, lowering = native_products(args, work, manifest_sha)
+    # Compiled offsets in the source map are those of the emitted core.
+    route_flags = ['-Wl,--no-relax', '-Wl,--icf=none']
     if digest(args.manifest) != manifest_sha:
         raise ValueError('execution manifest changed during guest build')
     response = work / 'link.rsp'
     response.write_text(''.join(json.dumps(str(obj), ensure_ascii=False) + '\n'
-                                for obj in [*objects, data, dispatch, *extra, args.bridge.resolve()]))
+                                for obj in [*objects, data, dispatch, args.bridge.resolve()]))
     exports = work / 'exports.map'
     public = PUBLIC + (('cg_install_observer',) if args.original_call_observer else ())
     exports.write_text('{ global: ' + '; '.join(public) + '; local: *; };\n')
@@ -109,7 +78,7 @@ def link(args):
                '-Wl,--gc-sections', '-Wl,--build-id=sha1',
                '-Wl,--version-script=' + str(exports), *route_flags,
                '@' + str(response), *NATIVE_LIBS]
-    inputs = objects | extra | {path: digest(path) for path in (data, dispatch, args.bridge)}
+    inputs = objects | {path: digest(path) for path in (data, dispatch, args.bridge)}
     sidecar = None
     layout, admission = select_layout(args, manifest_sha, objects, lowering)
     if layout:
@@ -129,7 +98,7 @@ def link(args):
                      {'text_layout': admission})]
     common = {
         'schema': 1,
-        'backend': backend,
+        'backend': 'rust-native',
         **({'original_call_observer': 1}
            if getattr(args, 'original_call_observer', False) else {}),
         'execution_revision': args.execution_revision,
@@ -165,12 +134,8 @@ def main():
                         help='Rust native-guest compiler; requires all declared guest entries')
     recipe.add_argument('--reuse-native-emission', type=lambda s: Path(s).resolve(),
                         help='native-emission.json from matching sources on the same filesystem')
-    recipe.add_argument('--frozen-mixed-link', type=Path,
-                        help='migration control only: trusted original mixed link response')
     parser.add_argument('--original-call-observer', action='store_true',
                         help='diagnostic only: export the matching observer-enabled bridge')
-    parser.add_argument('--native-capture', nargs=4, metavar=('MODULE', 'ENTRY', 'PC', 'WORD'),
-                        help='diagnostic only; capture one original packed SIMD site')
     parser.add_argument('--layout-profile', type=lambda s: Path(s).resolve(),
                         help='original bounded Rust-native run for same-object profile ordering')
     parser.add_argument('--layout-profile-dso', type=lambda s: Path(s).resolve(),
@@ -180,15 +145,10 @@ def main():
     parser.add_argument('--native-workers', type=int, default=available_workers(),
                         help='total native CPU workers across all modules (default: affinity/cgroup budget)')
     parser.add_argument('--execution-revision', required=True,
-                        help='source revision of the guest compiler or frozen mixed objects')
+                        help='source revision of the guest compiler')
     args = parser.parse_args()
     if not re.fullmatch(r'[0-9a-f]{40}', args.execution_revision):
         parser.error('provide the complete code object source revision')
-    if args.original_call_observer and args.frozen_mixed_link:
-        parser.error('--original-call-observer requires strict native public-call routing')
-    if args.native_capture and (not args.native_compiler or not all(
-            re.fullmatch(r'[a-fA-F0-9]+', word) for word in args.native_capture[1:])):
-        parser.error('--native-capture requires a fresh native compiler and hexadecimal selector')
     if args.native_jobs < 1 or args.native_workers < 1:
         parser.error('--native-jobs and --native-workers must be positive')
     if args.layout_profile or args.layout_profile_dso:

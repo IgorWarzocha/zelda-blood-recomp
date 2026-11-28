@@ -55,7 +55,7 @@ def branches(mod, entries):
     pcs = register_branches * 4 + mod.lo
     owners = np.searchsorted(entries, pcs, side='right') - 1
     for pc, owner in zip(pcs.tolist(), owners.tolist()):
-        if owner < 0 or mod.lift(pc).kind != 'br':
+        if owner < 0 or not mod.is_br(pc):
             continue
         lo = int(entries[owner])
         hi = int(entries[owner + 1]) if owner + 1 < len(entries) else int(mod.hi)

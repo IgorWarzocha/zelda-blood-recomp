@@ -228,11 +228,13 @@ impl NativeGuest {
     ///
     /// # Safety
     /// All guest addresses touched by native instructions must be mapped with
-    /// the required permissions for the entire call. Each active call needs
-    /// its own Cpu. Host callbacks must not resume an outer C continuation.
-    /// The mapped images must match modules() and every expected_hashes() file,
-    /// with all image_patches() applied after relocation and before sealing.
-    /// Guest memory faults are native process faults, not catchable RunErrors.
+    /// the required permissions for the entire call. `overrides` must be
+    /// strictly increasing (as produced by `HostRegistry::addresses`). Each
+    /// active call needs its own Cpu. Host callbacks must not resume an outer
+    /// C continuation. The mapped images must match modules() and every
+    /// expected_hashes() file, with all image_patches() applied after
+    /// relocation and before sealing. Guest memory faults are native process
+    /// faults, not catchable RunErrors.
     pub unsafe fn enter<H: Host>(
         &self,
         cpu: &mut Cpu,
@@ -240,9 +242,10 @@ impl NativeGuest {
         overrides: &[u64],
         host: &mut H,
     ) -> Result<u64, RunError> {
-        if overrides.windows(2).any(|pair| pair[0] >= pair[1]) {
-            return Err(RunError::Load("overrides must be strictly sorted".into()));
-        }
+        debug_assert!(
+            overrides.windows(2).all(|pair| pair[0] < pair[1]),
+            "overrides must be strictly sorted"
+        );
         let services = host.integer_services();
         let mut call = abi::Call {
             cpu,

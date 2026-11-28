@@ -64,7 +64,7 @@ fn scalar_float(w: u32) -> Option<Vec<Stmt>> {
         float::Kind::Move => a,
         float::Kind::Abs => op2(Op::And, a, c(!sign)),
         float::Kind::Neg => op2(Op::Xor, a, c(sign)),
-        float::Kind::MoveImmediate => c(crate::simd::vfp_expand_imm(
+        float::Kind::MoveImmediate => c(crate::bits::vfp_expand_imm(
             field(w, 13, 8),
             if wide { 64 } else { 32 },
         )),

@@ -1,8 +1,97 @@
-//! Assign a base to each module the caller has.
+//! Guest module bases: Horizon load order, 2 MiB alignment, and the 2^39 limit.
+//!
+//! Numbers and order match `recomp/layout.py`. The first present module starts
+//! at [`FIRST_BASE`]. Each later base is the 2 MiB alignment of the previous
+//! base plus that module's image size. The cursor after the last module must
+//! stay at or below [`ADDRESS_LIMIT`]. `rtld` is not a module.
 
 use std::fmt;
 
-use crate::name::ModuleName;
+/// ExeFS module in Horizon load order: `main`, `subsdk0`..=`subsdk9`, `sdk`.
+///
+/// rtld is dropped. The host links these modules. A game's layout is the subset
+/// whose ExeFS file is present.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum ModuleName {
+    Main,
+    Subsdk0,
+    Subsdk1,
+    Subsdk2,
+    Subsdk3,
+    Subsdk4,
+    Subsdk5,
+    Subsdk6,
+    Subsdk7,
+    Subsdk8,
+    Subsdk9,
+    Sdk,
+}
+
+impl ModuleName {
+    pub const ORDER: [Self; 12] = [
+        Self::Main,
+        Self::Subsdk0,
+        Self::Subsdk1,
+        Self::Subsdk2,
+        Self::Subsdk3,
+        Self::Subsdk4,
+        Self::Subsdk5,
+        Self::Subsdk6,
+        Self::Subsdk7,
+        Self::Subsdk8,
+        Self::Subsdk9,
+        Self::Sdk,
+    ];
+
+    /// ExeFS file name (`main`, `subsdk0`, `sdk`). Not `main.npdm`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Subsdk0 => "subsdk0",
+            Self::Subsdk1 => "subsdk1",
+            Self::Subsdk2 => "subsdk2",
+            Self::Subsdk3 => "subsdk3",
+            Self::Subsdk4 => "subsdk4",
+            Self::Subsdk5 => "subsdk5",
+            Self::Subsdk6 => "subsdk6",
+            Self::Subsdk7 => "subsdk7",
+            Self::Subsdk8 => "subsdk8",
+            Self::Subsdk9 => "subsdk9",
+            Self::Sdk => "sdk",
+        }
+    }
+
+    pub fn from_exefs_name(name: &str) -> Option<Self> {
+        Self::ORDER
+            .into_iter()
+            .find(|module| module.as_str() == name)
+    }
+
+    const fn order_index(self) -> usize {
+        match self {
+            Self::Main => 0,
+            Self::Subsdk0 => 1,
+            Self::Subsdk1 => 2,
+            Self::Subsdk2 => 3,
+            Self::Subsdk3 => 4,
+            Self::Subsdk4 => 5,
+            Self::Subsdk5 => 6,
+            Self::Subsdk6 => 7,
+            Self::Subsdk7 => 8,
+            Self::Subsdk8 => 9,
+            Self::Subsdk9 => 10,
+            Self::Sdk => 11,
+        }
+    }
+}
+
+const _: () = {
+    let mut index = 0;
+    while index < ModuleName::ORDER.len() {
+        assert!(ModuleName::ORDER[index].order_index() == index);
+        index += 1;
+    }
+};
 
 /// Guest address. In the current runtime it equals the host address.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -63,8 +152,6 @@ const _: () = {
 };
 
 /// One module the caller has, with its NSO image size.
-///
-/// `size` includes bss and is already rounded to 4 KiB. This crate does not parse NSO bytes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PresentModule {
     pub name: ModuleName,
@@ -72,9 +159,6 @@ pub struct PresentModule {
 }
 
 /// One placed module (`name`, `base`, `size`), in [`ModuleName::ORDER`].
-///
-/// `base` is 2 MiB aligned. The generator writes the same triple to `layout.h`
-/// as `MOD_<NAME>_BASE` and `MOD_<NAME>_SIZE`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LayoutEntry {
     pub name: ModuleName,
@@ -93,11 +177,9 @@ pub struct ModuleLayout {
 pub enum LayoutError {
     /// `present` lists the same module more than once.
     Duplicate(ModuleName),
-    /// `base + size`, or aligning that sum to [`crate::ALIGN`], overflowed `u64`.
+    /// `base + size`, or aligning that sum to [`ALIGN`], overflowed `u64`.
     Overflow,
     /// The aligned cursor after a module is above [`ADDRESS_LIMIT`].
-    ///
-    /// `cursor` is that address, which is what `recomp/layout.py` reports.
     AboveAddressLimit { cursor: GuestAddr },
 }
 
@@ -118,15 +200,6 @@ impl fmt::Display for LayoutError {
 impl std::error::Error for LayoutError {}
 
 /// Assign a base to each present module.
-///
-/// `present` may list modules in any order. Omitted modules are skipped.
-/// [`ModuleName::ORDER`] decides which present module is placed next. The first
-/// starts at [`FIRST_BASE`]. The next base is [`align_up`] of the previous base
-/// plus that module's size. A repeated [`ModuleName`] fails. Placement also
-/// fails when `base + size` or that alignment overflows `u64`, or when the
-/// cursor after a module is above [`ADDRESS_LIMIT`].
-///
-/// Sizes are the caller's NSO image sizes. This does not read an ExeFS directory.
 pub fn place(present: &[PresentModule]) -> Result<ModuleLayout, LayoutError> {
     let mut sizes = [None; ModuleName::ORDER.len()];
     for module in present {

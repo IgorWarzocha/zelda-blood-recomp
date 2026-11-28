@@ -97,7 +97,6 @@ impl NativeCompiler {
             thunks: Arc::default(),
             thunk_sites: Vec::new(),
             source_map: Vec::new(),
-            capture: None,
         })
     }
 
@@ -153,7 +152,6 @@ impl<M: Module> NativeCompiler<M> {
 
     pub fn compile_procedure(&mut self, procedure: &Procedure) -> Result<RegionCoverage, String> {
         if self.strict.is_none()
-            || self.capture.is_some()
             || procedure
                 .entries()
                 .iter()

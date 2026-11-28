@@ -5,20 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 license = "GPL-3.0-or-later"
-description = "AArch64 lifting, native object compilation, and module placement."
+description = "AArch64 native object compilation, runtime helpers, and module placement."
 
 [features]
 native = ["dep:cranelift-codegen", "dep:cranelift-frontend", "dep:cranelift-module", "dep:cranelift-object", "dep:cranelift-native", "dep:serde", "dep:serde_json", "dep:yaxpeax-arch", "dep:yaxpeax-arm"]
-
-[[bin]]
-name = "native-object"
-path = "src/bin/native-object.rs"
-required-features = ["native"]
-
-[[bin]]
-name = "native-leaf-inventory"
-path = "src/bin/native-leaf-inventory.rs"
-required-features = ["native"]
 
 [[bin]]
 name = "native-guest"
@@ -27,8 +17,6 @@ required-features = ["native"]
 
 [dependencies]
 cpu = { path = "../cpu" }
-guest-fn = { path = "../guest-fn" }
-layout = { path = "../layout" }
 cranelift-codegen = { version = "0.137.1", optional = true }
 cranelift-frontend = { version = "0.137.1", optional = true }
 cranelift-module = { version = "0.137.1", optional = true }

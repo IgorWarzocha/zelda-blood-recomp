@@ -27,7 +27,6 @@ mod registers;
 mod reload;
 mod routes;
 mod shim;
-mod slice;
 mod strict_summaries;
 mod suspended;
 mod validate;
@@ -46,7 +45,6 @@ pub use leaf::{direct_call_targets, is_leaf};
 pub use parallel::NativeEmission;
 pub use patch::{Patch, Projection};
 pub use procedure::Procedure;
-pub use slice::SliceSite;
 pub use workers::NativeJobs;
 
 use cranelift_codegen::Context;
@@ -71,7 +69,6 @@ pub struct NativeCompiler<M = ObjectModule> {
     thunks: Arc<BTreeMap<u64, IndirectThunk>>,
     thunk_sites: Vec<(u64, u64, u64)>,
     source_map: Vec<NativeSourceRange>,
-    capture: Option<SliceSite>,
 }
 
 /// One interval relative to the actual `cg_core_<entry>` ELF symbol.
