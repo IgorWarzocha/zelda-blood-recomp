@@ -75,6 +75,8 @@ pub(super) fn windows(
     // only the ends of authority intervals touch the 16-byte sector inverse.
     let pitch = u64::from(g.row_bytes.div_ceil(64));
     let block = 1u64 << g.tile_h;
+    let tile_shift = 9 + g.tile_h;
+    let tile_bytes = 1u64 << tile_shift;
     let mut grid = vec![0u128; cells];
     let mut selected = 0;
     for r in exact {
@@ -87,6 +89,29 @@ pub(super) fn windows(
         while at < end {
             let gob = at / 512;
             let tile = gob / block;
+            // Consecutive complete tiles in one physical tile row form
+            // one rectangle. Fill its row slices rather than inverting
+            // every 512-byte GOB separately. Never span a pitch wrap.
+            let whole = (end - at) >> tile_shift;
+            if at & (tile_bytes - 1) == 0 && whole != 0 {
+                let x = tile % pitch;
+                let cols = whole.min(pitch - x);
+                let y = tile / pitch * block;
+                if x < u64::from(left)
+                    || x + cols > u64::from(right)
+                    || y < u64::from(top)
+                    || y + block > u64::from(bottom)
+                {
+                    return Err("outside_window");
+                }
+                let offset = (y - u64::from(top)) as usize * width + (x - u64::from(left)) as usize;
+                for row in 0..block as usize {
+                    let first = offset + row * width;
+                    grid[first..first + cols as usize].fill(u128::MAX);
+                }
+                at += cols * tile_bytes;
+                continue;
+            }
             let col = (tile % pitch)
                 .checked_sub(u64::from(left))
                 .ok_or("outside_window")? as usize;
@@ -160,20 +185,22 @@ pub(super) fn windows(
         .ok_or("incomplete_cover")
 }
 
-fn lanes(mut at: u32, end: u32) -> u128 {
-    let mut result = 0;
-    while at < end {
-        // Invert packed_address within a GOB: x32, y4, x16, y2, y1,
-        // then the 16-byte sector's contiguous (four-texel) lane.
-        let sector = at / 16;
-        let x = (sector & 16) / 2 + (sector & 4) + (at % 16) / 4;
-        let y = (sector & 8) / 2 + (sector & 3);
-        let next = end.min((sector + 1) * 16);
-        let n = (next - at) / 4;
-        result |= ((1u128 << n) - 1) << (16 * y + x);
-        at = next;
-    }
-    result
+fn lanes(at: u32, end: u32) -> u128 {
+    // The 128 physical words in a GOB are a fixed permutation of its
+    // 16x8 texels. Difference two prefixes for the exact word interval.
+    const PREFIX: [u128; 129] = {
+        let mut p = [0; 129];
+        let mut word = 0;
+        while word < 128 {
+            let sector = word / 4;
+            let x = (sector & 16) / 2 + (sector & 4) + word % 4;
+            let y = (sector & 8) / 2 + (sector & 3);
+            p[word + 1] = p[word] | (1u128 << (16 * y + x));
+            word += 1;
+        }
+        p
+    };
+    PREFIX[(end / 4) as usize] ^ PREFIX[(at / 4) as usize]
 }
 
 fn sweep(

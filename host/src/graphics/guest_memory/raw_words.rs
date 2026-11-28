@@ -419,6 +419,10 @@ impl Words {
         self.0.set(range, None);
     }
 
+    pub fn invalidate_disjoint(&mut self, ranges: &[Range<u64>]) {
+        self.0.set_disjoint(ranges, None);
+    }
+
     pub fn retire(&mut self, range: Range<u64>) {
         self.0.remove(range);
     }

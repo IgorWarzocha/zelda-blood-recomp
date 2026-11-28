@@ -219,10 +219,10 @@ impl Cut<'_> {
             self.state.mirror_source_ranges += source;
             self.state.mirror_stored_ranges += stored;
         }
-        for span in work.raw_ranges() {
-            self.state.pending.words.invalidate(span.clone());
-        }
         for (image, spans, to_raw) in work.groups() {
+            if to_raw {
+                self.state.pending.words.invalidate_disjoint(spans);
+            }
             self.state.replicas.represented_elsewhere(spans, to_raw);
             if self.state.measure {
                 self.state.mirror_ranges += spans.len();

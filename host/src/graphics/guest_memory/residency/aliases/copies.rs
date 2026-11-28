@@ -245,10 +245,6 @@ impl SealedCopies {
         (self.source_ranges, self.stored_ranges)
     }
 
-    pub fn raw_ranges(&self) -> impl Iterator<Item = &Range<u64>> {
-        self.to_raw.values().flat_map(|(_, runs)| &runs.ranges)
-    }
-
     pub fn groups(&self) -> impl Iterator<Item = (&Image, &[Range<u64>], bool)> {
         self.to_raw
             .values()
