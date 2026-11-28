@@ -201,6 +201,7 @@ impl PublishedReadback {
 /// The command stream retains the arena loan, even if the CPU drops its
 /// ticket before completion. Explicit diagnostic readbacks still own their
 /// separate staging through their existing retained-present callback.
+#[derive(Clone)]
 pub(crate) enum Release {
     Leased(Slice),
     Diagnostic(Span),

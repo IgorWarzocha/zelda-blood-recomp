@@ -7,7 +7,9 @@ use crate::graphics::{
         queue::Queue,
         schedule::{Advance, Block, Gpu, Ready, flush},
     },
-    guest_memory::{BoundGate, DeviceWords, IssuePlan, IssuePreparation, OrderedPredicate, PredicatePrefix},
+    guest_memory::{
+        BoundGate, DeviceWords, IssuePlan, IssuePreparation, OrderedPredicate, PredicatePrefix,
+    },
 };
 
 pub(in crate::graphics::guest_commands) enum BatchStep {
@@ -19,10 +21,10 @@ pub(in crate::graphics::guest_commands) enum BatchStep {
 
 enum BatchGate {
     Ready(BoundGate),
-    RunUnconditional,
+    RunUnconditional(nvn::Program),
     SkipAll,
     Metadata(nvn::PredicateMetadata),
-    WaitPreparation,
+    WaitPreparation(nvn::Program),
     FlushGuardedImport,
     NeedCpu { index: usize, test: Condition },
 }
@@ -93,8 +95,8 @@ impl BatchCursor {
                 self.state = None;
                 Ok(BatchStep::AdvanceProgram)
             }
-            BatchGate::RunUnconditional => {
-                native.push(body.clone());
+            BatchGate::RunUnconditional(body) => {
+                native.push(body);
                 self.state = None;
                 Ok(BatchStep::AdvanceProgram)
             }
@@ -111,7 +113,7 @@ impl BatchCursor {
                     program,
                 ))))
             }
-            BatchGate::WaitPreparation => {
+            BatchGate::WaitPreparation(body) => {
                 flush(queue, gpu, native, "recording-pending")?;
                 match body.prepared(Some(&|pso| gpu.demand.pipeline(pso))) {
                     Ok(Some(_)) => Ok(BatchStep::Retry),
@@ -163,29 +165,18 @@ fn admit_batch(
         "nvn_predicate_admission",
         format_args!("batch_gates={}", gates.len()),
     );
-    let ranges: Vec<std::ops::Range<usize>> = gates.iter().map(|(r, _)| r.clone()).collect();
-    let source = match body.prepare_predicate_batch(gpu.device, &ranges) {
-        nvn::PredicatePreparation::Ready(source) => source,
-        nvn::PredicatePreparation::Metadata(wait) => return Ok(BatchGate::Metadata(wait)),
-        nvn::PredicatePreparation::Declined("draw-pipeline-pending" | "draw-upload-pending") => {
-            return Ok(BatchGate::WaitPreparation);
-        }
-        nvn::PredicatePreparation::Declined(reason) => {
-            return Err(fault(("batched conditional draw declined", reason)));
-        }
-    };
     enum Choice {
         Cpu(bool),
         IntraDevice([nvn::PredicateOperand; 2]),
         Device(DeviceWords, [nvn::PredicateOperand; 2]),
     }
     let mut choices = Vec::with_capacity(gates.len());
-    for (idx, (_, test)) in gates.iter().enumerate() {
+    for (idx, (range, test)) in gates.iter().enumerate() {
         if let Some(Some(run)) = cpu_decisions.get(idx) {
-            choices.push(Choice::Cpu(*run));
+            choices.push((idx, range.clone(), *test, Choice::Cpu(*run)));
             continue;
         }
-        match prefix.classify(
+        let decision = match prefix.classify(
             gpu.resources,
             gpu.space,
             test.address(),
@@ -198,11 +189,12 @@ fn admit_batch(
                     .address
                     .checked_add(16)
                     .and_then(|va| gpu.device.binding(va, 8).ok());
-                let intra = first_span.as_ref().is_some_and(|s| {
-                    source.program().writes_raw(s.address(), s.address() + 8)
-                }) || second_span.as_ref().is_some_and(|s| {
-                    source.program().writes_raw(s.address(), s.address() + 8)
-                });
+                let intra = first_span
+                    .as_ref()
+                    .is_some_and(|s| body.writes_predicate_operand(s.address(), s.address() + 8))
+                    || second_span.as_ref().is_some_and(|s| {
+                        body.writes_predicate_operand(s.address(), s.address() + 8)
+                    });
                 if intra {
                     let Some((s0, s1)) = first_span.zip(second_span) else {
                         return Ok(BatchGate::NeedCpu {
@@ -210,12 +202,12 @@ fn admit_batch(
                             test: *test,
                         });
                     };
-                    choices.push(Choice::IntraDevice([
+                    Choice::IntraDevice([
                         nvn::PredicateOperand::Device(s0),
                         nvn::PredicateOperand::Device(s1),
-                    ]));
+                    ])
                 } else {
-                    choices.push(Choice::Cpu(test.compare(a, b)));
+                    Choice::Cpu(test.compare(a, b))
                 }
             }
             Some(OrderedPredicate::Device(words)) => {
@@ -225,7 +217,7 @@ fn admit_batch(
                         test: *test,
                     });
                 };
-                choices.push(Choice::Device(words, operands));
+                Choice::Device(words, operands)
             }
             None => {
                 return Ok(BatchGate::NeedCpu {
@@ -233,8 +225,51 @@ fn admit_batch(
                     test: *test,
                 });
             }
-        }
+        };
+        choices.push((idx, range.clone(), *test, decision));
     }
+    // Classification belongs to the original positions. Only a CPU-false
+    // range changes the source; all other batches borrow the original plan.
+    let mut skips = Vec::new();
+    let mut removed = 0;
+    choices.retain_mut(|(_, range, _, choice)| {
+        if matches!(choice, Choice::Cpu(false)) {
+            removed += range.len();
+            skips.push(range.clone());
+            false
+        } else {
+            range.start -= removed;
+            range.end -= removed;
+            true
+        }
+    });
+    let filtered;
+    let (body, input_plan) = if skips.is_empty() {
+        (body, input_plan)
+    } else {
+        filtered = body.without_cpu_skips(gpu.device, &skips).map_err(fault)?;
+        let Some(body) = filtered.as_ref() else {
+            return Ok(BatchGate::SkipAll);
+        };
+        if choices.is_empty() {
+            return Ok(BatchGate::RunUnconditional(body.clone()));
+        }
+        (body, None)
+    };
+    let ranges: Vec<_> = choices
+        .iter()
+        .map(|(_, range, _, _)| range.clone())
+        .collect();
+    let source = match body.prepare_predicate_batch(gpu.device, &ranges) {
+        nvn::PredicatePreparation::Ready(source) => source,
+        nvn::PredicatePreparation::Metadata(wait) => return Ok(BatchGate::Metadata(wait)),
+        nvn::PredicatePreparation::Declined("draw-pipeline-pending" | "draw-upload-pending") => {
+            return Ok(BatchGate::WaitPreparation(body.clone()));
+        }
+        nvn::PredicatePreparation::Declined(reason) => {
+            return Err(fault(("batched conditional draw declined", reason)));
+        }
+    };
     let candidate = match gpu.resources.qualify_gpu_gated_batch(
         gpu.device,
         gpu.space,
@@ -244,31 +279,25 @@ fn admit_batch(
     ) {
         Ok(candidate) => candidate,
         Err("guarded-image-import") => return Ok(BatchGate::FlushGuardedImport),
-        Err(reason) => {
-            if let Some(idx) = choices.iter().position(|c| !matches!(c, Choice::Cpu(_))) {
+        Err(_) => {
+            if let Some((index, _, test, _)) = choices
+                .iter()
+                .find(|(_, _, _, c)| !matches!(c, Choice::Cpu(_)))
+            {
                 return Ok(BatchGate::NeedCpu {
-                    index: idx,
-                    test: gates[idx].1,
+                    index: *index,
+                    test: *test,
                 });
             }
-            if choices.iter().all(|c| matches!(c, Choice::Cpu(true))) {
-                return Ok(BatchGate::RunUnconditional);
-            }
-            let gated_ops: usize = gates.iter().map(|(r, _)| r.len()).sum();
-            if gated_ops == body.native_commands()
-                && choices.iter().all(|c| matches!(c, Choice::Cpu(false)))
-            {
-                return Ok(BatchGate::SkipAll);
-            }
-            return Err(fault(("batched conditional qualification failed", reason)));
+            return Ok(BatchGate::RunUnconditional(body.clone()));
         }
     };
-    let mut entries = Vec::with_capacity(gates.len());
+    let mut entries = Vec::with_capacity(choices.len());
     let mut residents = Vec::new();
-    for ((range, test), choice) in gates.iter().zip(choices) {
+    for (_, range, test, choice) in choices {
         let op = match choice {
             Choice::Cpu(true) => nvn::OpPredicate::Run,
-            Choice::Cpu(false) => nvn::OpPredicate::Skip,
+            Choice::Cpu(false) => unreachable!("CPU skip already removed its original piece"),
             Choice::IntraDevice(operands) => nvn::OpPredicate::Device {
                 operands,
                 not_equal: test.not_equal,
@@ -291,7 +320,7 @@ fn admit_batch(
                 }
             }
         };
-        entries.push((range.clone(), op));
+        entries.push((range, op));
     }
     let resources = &*gpu.resources;
     let bound = candidate

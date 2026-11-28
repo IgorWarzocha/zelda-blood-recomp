@@ -162,6 +162,9 @@ impl Window {
 
     fn flush_pending_with(&mut self, owner: &Realize<'_>) -> Result<(), BootFault> {
         self.pending_has_unconditional = false;
+        if let Some(pending) = &mut self.pending {
+            pending.join_predicate_pieces().map_err(fault)?;
+        }
         if self.pending_gates.is_empty() {
             return self.native.flush(owner, &mut self.pending);
         }
@@ -182,6 +185,9 @@ impl Window {
         device: &crate::graphics::native_backend::Preparation,
     ) -> Result<(), BootFault> {
         self.pending_has_unconditional = false;
+        if let Some(pending) = &mut self.pending {
+            pending.join_predicate_pieces().map_err(fault)?;
+        }
         if self.pending_gates.is_empty() {
             return self.native.flush_ready(device, &mut self.pending);
         }

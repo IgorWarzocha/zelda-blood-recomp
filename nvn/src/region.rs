@@ -77,6 +77,7 @@ impl TextureRegion {
         })
     }
 }
+#[derive(Clone)]
 pub(crate) struct TransferRegions {
     pub image: Surface,
     pub buffer: Span,

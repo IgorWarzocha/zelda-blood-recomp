@@ -11,6 +11,7 @@ use std::{collections::HashSet, sync::Arc};
 
 const REGIONS_PER_COPY: usize = 1024;
 
+#[derive(Clone)]
 pub(crate) struct CopyRegions {
     source: Arc<Buffer>,
     target: Arc<Buffer>,

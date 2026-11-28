@@ -13,7 +13,7 @@ use crate::{
     commands::Op,
     context::Context,
     hazards::{BufferScope, Hazards},
-    predicate::{Gate, OpGate},
+    predicate::Gate,
     surface::Surface,
 };
 use ash::vk;
@@ -271,8 +271,7 @@ impl<'a> Stream<'a> {
                                 gate: whole,
                             };
                             match rows.peek().filter(|(range, _)| range.contains(&index)) {
-                                Some((_, OpGate::Skip)) => (None, None),
-                                Some((range, OpGate::Predicate(binding))) => {
+                                Some((range, binding)) => {
                                     main.gate = Some(binding.gate());
                                     let prelude = (range.start == index)
                                         .then(|| binding.prelude())

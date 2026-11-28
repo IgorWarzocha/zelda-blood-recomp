@@ -11,6 +11,8 @@ use crate::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 mod overlapping;
+mod predicate_pieces;
+pub(crate) use predicate_pieces::PredicatePieces;
 
 #[derive(Clone, Copy)]
 pub(crate) enum CopyOrigin {
@@ -40,6 +42,7 @@ impl CopyOrigin {
     ];
 }
 
+#[derive(Clone)]
 pub(crate) enum Op {
     Compare(Arc<crate::predicate::Comparison>),
     EventSignal(Arc<crate::event::Signal>),
@@ -91,6 +94,7 @@ pub struct Recording {
     pub(crate) physical: Vec<crate::program::Positioned>,
     pub(crate) uploads: Vec<Arc<crate::program::shader_data::Receipt>>,
     pub(crate) journal: DetachedAccesses,
+    pub(crate) predicate_pieces: PredicatePieces,
 }
 
 // Detached calls can fail after appending helper operations. Keep the
@@ -157,7 +161,8 @@ impl Recording {
         // cannot be mistaken for part of this validation at submission.
         let revision = epoch.revision();
         if self.revision != revision {
-            if self.used.values().any(|m| !m.current()) {
+            if self.used.values().any(|m| !m.current()) || !self.predicate_pieces.mappings_current()
+            {
                 return Err(Error::StaleMapping);
             }
             self.revision = revision;

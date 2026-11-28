@@ -10,12 +10,6 @@ pub(crate) enum Binding {
     Inline(Arc<Op>),
 }
 
-#[derive(Clone)]
-pub(crate) enum OpGate {
-    Skip,
-    Predicate(Binding),
-}
-
 /// Either no gate, one gate covering the entire source, or sorted disjoint
 /// per-operation ranges inside one multi-draw source.
 #[derive(Clone, Default)]
@@ -23,7 +17,7 @@ pub(crate) enum Gates {
     #[default]
     None,
     Whole(Binding),
-    Ops(Arc<[(Range<usize>, OpGate)]>),
+    Ops(Arc<[(Range<usize>, Binding)]>),
 }
 
 impl Gates {
@@ -52,7 +46,7 @@ impl Gates {
             Self::Whole(binding) => usize::from(binding.prelude().is_some()),
             Self::Ops(rows) => rows
                 .iter()
-                .filter(|(_, gate)| matches!(gate, OpGate::Predicate(b) if b.prelude().is_some()))
+                .filter(|(_, binding)| binding.prelude().is_some())
                 .count(),
         }
     }
@@ -71,7 +65,7 @@ impl Gates {
     }
 
     #[inline]
-    pub(crate) fn operations(&self) -> &[(Range<usize>, OpGate)] {
+    pub(crate) fn operations(&self) -> &[(Range<usize>, Binding)] {
         match self {
             Self::Ops(rows) => rows,
             Self::None | Self::Whole(_) => &[],
@@ -83,7 +77,7 @@ impl Gates {
         let rows = self.operations();
         let i = rows.partition_point(|(r, _)| r.end <= op_index);
         match rows.get(i) {
-            Some((r, OpGate::Predicate(binding))) if r.contains(&op_index) => Some(binding.gate()),
+            Some((r, binding)) if r.contains(&op_index) => Some(binding.gate()),
             _ => self.whole_gate(),
         }
     }
@@ -93,16 +87,10 @@ impl Gates {
             Self::Whole(binding) => Some(binding),
             _ => None,
         };
-        let ops: &[(Range<usize>, OpGate)] = match self {
-            Self::Ops(rows) => rows,
-            _ => &[],
-        };
         whole.into_iter().flat_map(Binding::reads).chain(
-            ops.iter()
-                .filter_map(|(_, g)| match g {
-                    OpGate::Predicate(b) => Some(b),
-                    OpGate::Skip => None,
-                })
+            self.operations()
+                .iter()
+                .map(|(_, binding)| binding)
                 .flat_map(Binding::reads),
         )
     }
@@ -142,8 +130,7 @@ fn comparison(op: &Op) -> &Comparison {
 }
 
 impl crate::Device {
-    /// Attach per-op predicates (inline compares, separate prelude compares, or
-    /// CPU-resolved Run/Skip decisions) onto one multi-operation Program.
+    /// Attach per-op predicates to an already selected and qualified source.
     pub fn predicate_program_batch(
         &mut self,
         draw: super::PredicateDraw,
@@ -165,7 +152,6 @@ impl crate::Device {
             prior_end = range.end;
             match pred {
                 super::OpPredicate::Run => {}
-                super::OpPredicate::Skip => op_gates.push((range, OpGate::Skip)),
                 super::OpPredicate::Device {
                     operands,
                     not_equal,
@@ -181,7 +167,7 @@ impl crate::Device {
                         inline,
                     )?;
                     if inline {
-                        op_gates.push((range, OpGate::Predicate(Binding::inline(comparison))));
+                        op_gates.push((range, Binding::inline(comparison)));
                     } else {
                         let mut recording = self.begin_recording();
                         self.record(&mut recording, |r| {
@@ -197,7 +183,7 @@ impl crate::Device {
                         let super::ResultOwner::Split(gate) = &comparison.gate else {
                             unreachable!("standalone compare must retain an independent gate")
                         };
-                        op_gates.push((range, OpGate::Predicate(Binding::Separate(gate.clone()))));
+                        op_gates.push((range, Binding::Separate(gate.clone())));
                     }
                 }
             }

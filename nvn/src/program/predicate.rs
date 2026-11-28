@@ -32,6 +32,59 @@ impl PredicateMetadata {
 }
 
 impl Program {
+    /// Classify the condition before qualifying any source it may suppress.
+    /// An unsealed window keeps its original, unmerged byte operands.
+    pub fn writes_predicate_operand(&self, start: u64, end: u64) -> bool {
+        let source = &self.0.source;
+        if let Some(meta) = source.sealed_metadata() {
+            return meta.publication.raw_writers.overlaps(start, end);
+        }
+        source.predicate_pieces.writes_raw(start, end)
+            || source.ops.iter().any(|op| {
+                let Op::Launch(launch) = op else { return false };
+                launch
+                    .physical_accesses()
+                    .potential_writers()
+                    .any(|a| a.address < end && start < a.address + a.size)
+            })
+    }
+
+    /// Produce a fresh source key and exact input footprint before any live
+    /// qualification or writer authority is lent to the remaining operations.
+    pub fn without_cpu_skips(
+        &self,
+        device: &Device,
+        skips: &[std::ops::Range<usize>],
+    ) -> Result<Option<Self>, crate::Error> {
+        let source = &self.0.source;
+        if !Arc::ptr_eq(&self.0.ctx, device.context()) || source.window_extent.is_some() {
+            return Err(crate::Error::Invalid(
+                "invalid conditional source projection",
+            ));
+        }
+        let mut recording = device.begin_recording();
+        // Gated pieces are draws and their private setup. Every timestamp
+        // report is unconditional and keeps its original slot ordinal.
+        recording.timestamp_count = source.timestamp_count;
+        source
+            .predicate_pieces
+            .project(&source.ops, skips, &mut recording)?;
+        platform::frame_trace::event(
+            "nvn_predicate_projection",
+            format_args!(
+                "source={} skipped_pieces={} original_ops={} live_ops={}",
+                source.identity,
+                skips.len(),
+                source.ops.len(),
+                recording.ops.len(),
+            ),
+        );
+        if recording.ops.is_empty() {
+            return Ok(None);
+        }
+        device.finish_linkable(recording).map(Some)
+    }
+
     /// Static body eligibility only. Uploads, mappings, live target contents
     /// and actual operands still belong to ordered admission.
     pub fn has_predicate_source_shape(&self) -> bool {

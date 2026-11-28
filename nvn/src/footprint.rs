@@ -57,6 +57,43 @@ pub(crate) struct Footprint {
     groups: HashMap<usize, Weak<InputGroup>>,
 }
 impl Footprint {
+    pub(crate) fn into_piece(mut self) -> Self {
+        // This receipt will not admit another invocation.
+        self.groups = HashMap::new();
+        self
+    }
+
+    /// A piece describes reads before its own complete overwrites. Apply the
+    /// surviving predecessor's overwrites before adding its exact inputs.
+    pub(crate) fn append_piece(&mut self, piece: &Self, removed: usize) {
+        for range in piece.input.ranges() {
+            self.overwritten.gaps(range.start, range.end, |a, b| {
+                self.input.insert(a, b);
+            });
+        }
+        for row in &piece.trace.rows {
+            self.overwritten.gaps(row.start, row.end, |start, end| {
+                if self.trace.rows.len() == 4096 {
+                    self.trace.truncated = true;
+                } else {
+                    self.trace.rows.push(InputRead {
+                        start,
+                        end,
+                        operation: row.operation - removed,
+                        role: row.role,
+                    });
+                }
+            });
+        }
+        self.trace.truncated |= piece.trace.truncated;
+        for range in piece.writes.ranges() {
+            self.writes.insert(range.start, range.end);
+        }
+        for range in piece.overwritten.ranges() {
+            self.overwritten.insert(range.start, range.end);
+        }
+    }
+
     pub(crate) fn has_group(&self, group: &Arc<InputGroup>) -> bool {
         self.groups.contains_key(&(Arc::as_ptr(group) as usize))
     }

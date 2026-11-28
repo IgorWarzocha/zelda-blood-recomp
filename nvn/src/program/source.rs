@@ -26,6 +26,7 @@ pub(super) struct Metadata {
 pub(super) struct Source {
     pub identity: u64,
     pub ops: Vec<Op>,
+    pub predicate_pieces: crate::commands::PredicatePieces,
     pub mappings: Vec<Arc<Mapping>>,
     pub timestamp_count: u32,
     pub window_extent: Option<[u32; 2]>,
@@ -52,6 +53,7 @@ impl Source {
             // resource graph. IDs never have a recycled-pointer collision.
             identity: next_identity(),
             ops: recording.ops,
+            predicate_pieces: recording.predicate_pieces,
             mappings: recording.used.into_values().collect(),
             timestamp_count: recording.timestamp_count,
             window_extent,

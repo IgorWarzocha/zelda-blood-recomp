@@ -2,6 +2,7 @@ use crate::{Error, Recorder, Surface, TextureRegion, TextureView, commands::Op, 
 use ash::vk;
 use std::sync::Arc;
 
+#[derive(Clone)]
 pub(crate) struct TextureClear {
     pub surface: Surface,
     region: TextureRegion,

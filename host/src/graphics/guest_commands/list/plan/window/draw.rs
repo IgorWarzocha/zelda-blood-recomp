@@ -159,6 +159,7 @@ impl Conditional {
             return Ok(ConditionalOutcome::Fallback(self, Some(stages)));
         }
         let recording = pending.get_or_insert_with(|| owner.device.begin_recording());
+        recording.cut_predicate_piece();
         let start = recording.native_commands();
         match owner.render.record_invocation(
             draw.invocation,
@@ -174,6 +175,7 @@ impl Conditional {
             Ok(None) => {
                 let end = recording.native_commands();
                 if end > start {
+                    recording.cut_predicate_piece();
                     gates.push((start..end, self.test));
                 }
                 native.requirements.include(&self.body.requirements)?;
@@ -183,6 +185,7 @@ impl Conditional {
             Ok(Some(render::SceneDraw::After(marker))) => {
                 let end = recording.native_commands();
                 if end > start {
+                    recording.cut_predicate_piece();
                     gates.push((start..end, self.test));
                 }
                 native.requirements.include(&self.body.requirements)?;

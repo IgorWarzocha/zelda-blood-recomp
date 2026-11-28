@@ -58,6 +58,7 @@ impl Preparation {
             physical: Vec::new(),
             uploads: Vec::new(),
             journal: Default::default(),
+            predicate_pieces: Default::default(),
         }
     }
 

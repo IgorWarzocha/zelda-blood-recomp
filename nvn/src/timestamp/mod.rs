@@ -54,6 +54,7 @@ impl Support {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Report {
     pub dst: Span,
     slot: u32,

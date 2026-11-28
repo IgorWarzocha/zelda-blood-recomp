@@ -23,6 +23,7 @@ pub struct PhysicalAccess {
     pub overwrite: bool,
 }
 
+#[derive(Clone)]
 pub(crate) struct Positioned {
     pub index: usize,
     pub access: PhysicalAccess,

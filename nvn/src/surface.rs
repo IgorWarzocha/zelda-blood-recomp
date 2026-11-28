@@ -373,6 +373,7 @@ pub(crate) enum Transfer {
     Read,
 }
 
+#[derive(Clone)]
 pub(crate) struct ImageCopy {
     pub surface: Surface,
     pub buffer: Span,
