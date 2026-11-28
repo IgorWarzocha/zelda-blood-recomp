@@ -2,18 +2,16 @@
 //! retain their original procedure sites while supplying current operand values.
 mod compile;
 mod execute;
-mod graphics;
 mod operands;
 mod outgoing;
-mod owners;
 mod source_inputs;
 mod topology_trace;
 mod window;
 use super::*;
-pub(in crate::graphics::guest_commands) use graphics::OwnedGraphicsProjection;
-pub(in crate::graphics::guest_commands) use operands::LaunchOperands;
+pub(in crate::graphics::guest_commands) use operands::{
+    LaunchOperands, LocalOwners, OwnedGraphicsProjection,
+};
 use outgoing::Outgoing;
-pub(in crate::graphics::guest_commands) use owners::LocalOwners;
 
 pub(super) struct ExecutionPlan {
     steps: Box<[Step]>,

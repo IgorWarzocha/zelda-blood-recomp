@@ -1,10 +1,12 @@
-//! A launch invocation borrows the compiled local state and the original caller.
-use super::super::Context;
-use super::graphics::{GraphicsProjection, OwnedGraphicsProjection};
-use super::owners::LocalOwners;
+//! Resolve each launch's operands from its original local and caller state.
+use super::super::{Context, texture_copy};
 use crate::graphics::{
-    guest_commands::{bindings::BindingProjection, graphics::GraphicsRead},
+    guest_commands::{
+        bindings::BindingProjection,
+        graphics::{Graphics, GraphicsRead, RenderMode, Stream, Targets, shading_rate::RateImage},
+    },
     guest_memory::DescriptorPool,
+    guest_shaders::Range,
 };
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -54,9 +56,7 @@ impl<'a> LaunchOperands<'a> {
         self.bindings(stage).source()
     }
 
-    pub(in crate::graphics::guest_commands) fn strides(
-        &self,
-    ) -> super::super::texture_copy::Strides {
+    pub(in crate::graphics::guest_commands) fn strides(&self) -> texture_copy::Strides {
         let mut strides = self.incoming.strides;
         strides.merge(self.local.strides());
         strides
@@ -76,3 +76,150 @@ impl<'a> LaunchOperands<'a> {
             .or(self.incoming.registers.patch.sampler_pool.as_ref())
     }
 }
+
+/// A nested occurrence lends original sparse state owners, not merged values.
+pub(in crate::graphics::guest_commands) struct LocalOwners {
+    layers: Box<[Context]>,
+    strides: texture_copy::Strides,
+    stage_writes: u8,
+}
+
+impl LocalOwners {
+    pub(super) fn append(base: Option<&Arc<Self>>, prefix: &Context) -> Self {
+        let mut strides = base.map_or_else(Default::default, |base| base.strides);
+        strides.merge(prefix.strides);
+        let stage_writes =
+            base.map_or(0, |base| base.stage_writes) | prefix.registers.patch.stage_writes_mask();
+        let mut layers = Vec::with_capacity(1 + base.map_or(0, |b| b.layers.len()));
+        layers.push(prefix.clone());
+        if let Some(base) = base {
+            layers.extend(base.layers.iter().cloned());
+        }
+        Self {
+            layers: layers.into_boxed_slice(),
+            strides,
+            stage_writes,
+        }
+    }
+
+    #[inline]
+    pub(in crate::graphics::guest_commands) fn stage_writes(&self) -> u8 {
+        self.stage_writes
+    }
+
+    #[inline]
+    pub(in crate::graphics::guest_commands) fn layers(&self) -> std::slice::Iter<'_, Context> {
+        self.layers.iter()
+    }
+
+    fn strides(&self) -> texture_copy::Strides {
+        self.strides
+    }
+
+    pub(super) fn full_patch(&self) -> Context {
+        let mut iter = self.layers.iter().rev();
+        let mut merged = iter.next().cloned().unwrap_or_default();
+        for layer in iter {
+            merged = merged.apply(layer);
+        }
+        merged
+    }
+}
+
+/// Read original graphics owners without merging a Context.
+#[derive(Clone, Copy)]
+struct GraphicsProjection<'a> {
+    local: &'a Arc<LocalOwners>,
+    incoming: &'a Arc<Graphics>,
+}
+
+#[derive(Clone)]
+pub(in crate::graphics::guest_commands) struct OwnedGraphicsProjection {
+    local: Arc<LocalOwners>,
+    incoming: Arc<Graphics>,
+}
+
+impl GraphicsProjection<'_> {
+    fn owned(&self) -> OwnedGraphicsProjection {
+        OwnedGraphicsProjection {
+            local: self.local.clone(),
+            incoming: self.incoming.clone(),
+        }
+    }
+
+    fn layers(&self) -> impl Iterator<Item = &Graphics> {
+        self.local
+            .layers()
+            .map(|layer| layer.graphics.as_ref())
+            .chain(std::iter::once(self.incoming.as_ref()))
+    }
+}
+
+impl OwnedGraphicsProjection {
+    fn layers(&self) -> impl Iterator<Item = &Graphics> {
+        self.local
+            .layers()
+            .map(|layer| layer.graphics.as_ref())
+            .chain(std::iter::once(self.incoming.as_ref()))
+    }
+}
+
+macro_rules! scalar_fields {
+    ($($name:ident: $value:ty),* $(,)?) => {$(
+        fn $name(&self) -> Option<$value> {
+            self.layers().find_map(|layer| layer.$name)
+        }
+    )*};
+}
+
+macro_rules! graphics_read {
+    ($owner:ty) => {
+        impl GraphicsRead for $owner {
+            scalar_fields!(
+                viewport: [f32; 4],
+                scissor: [i32; 4],
+                depth_range: [f32; 2],
+                depth_bounds: Option<[u32; 2]>,
+                rate_viewport: bool,
+                render_mode: RenderMode,
+                raster_discard: bool,
+                depth_clamp: bool,
+                restart: Option<u32>,
+                geometry_mode: u32,
+                color: u32,
+                channel_mask: u32,
+                polygon: u32,
+                depth: u64,
+                alpha_to_coverage: bool,
+                blend_color: [f32; 4],
+                sample_mask: u32,
+                alpha_ref: f32,
+                line_width: f32,
+                depth_bias: [f32; 3],
+                attributes: [u32; 16],
+                streams: [Stream; 16],
+            );
+            fn targets(&self) -> Option<&Arc<Targets>> {
+                self.layers().find_map(|layer| layer.targets.as_ref())
+            }
+            fn rate_image(&self) -> Option<&Option<RateImage>> {
+                self.layers().find_map(|layer| layer.rate_image.as_ref())
+            }
+            fn palette(&self, index: usize) -> Option<u64> {
+                self.layers().find_map(|layer| layer.palettes[index])
+            }
+            fn blend(&self, index: usize) -> Option<u64> {
+                self.layers().find_map(|layer| layer.blend[index])
+            }
+            fn vertex(&self, index: usize) -> Option<Range> {
+                self.layers().find_map(|layer| layer.vertices[index])
+            }
+            fn stencil(&self, face: usize) -> [Option<u32>; 3] {
+                std::array::from_fn(|index| self.layers().find_map(|layer| layer.stencil[face][index]))
+            }
+        }
+    };
+}
+
+graphics_read!(GraphicsProjection<'_>);
+graphics_read!(OwnedGraphicsProjection);
