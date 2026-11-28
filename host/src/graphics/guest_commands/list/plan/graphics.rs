@@ -1,8 +1,7 @@
 //! Original state owners supply graphics values without merging a Context.
 use super::LocalOwners;
-use crate::graphics::guest_commands::{
-    graphics::{Graphics, GraphicsRead, Stream, Targets, shading_rate::RateImage},
-    predicate::Condition,
+use crate::graphics::guest_commands::graphics::{
+    Graphics, GraphicsRead, RenderMode, Stream, Targets, shading_rate::RateImage,
 };
 use crate::graphics::guest_shaders::Range;
 use std::sync::Arc;
@@ -61,8 +60,7 @@ macro_rules! graphics_read {
                 depth_range: [f32; 2],
                 depth_bounds: Option<[u32; 2]>,
                 rate_viewport: bool,
-                render_enable: bool,
-                condition: Option<Condition>,
+                render_mode: RenderMode,
                 raster_discard: bool,
                 depth_clamp: bool,
                 restart: Option<u32>,

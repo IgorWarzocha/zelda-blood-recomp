@@ -1,5 +1,6 @@
 //! Evaluate only per-draw operands against the retained source declarations.
 use super::*;
+use crate::graphics::guest_commands::{graphics::RenderMode, predicate::Condition};
 
 /// Original program operands and launch form of one projected draw. Shader
 /// preview can use the same projection without admitting any live inputs.
@@ -7,16 +8,23 @@ use super::*;
 pub(in crate::graphics::guest_commands) struct DrawSources<'a> {
     pub draw: Draw,
     pub active: bool,
+    pub condition: Option<Condition>,
     programs: [Option<&'a Arc<Source>>; 4],
 }
 
 impl<'a> DrawSources<'a> {
     pub fn new(draw: Draw, operands: &LaunchOperands<'a>) -> Self {
         let mesh = draw.topology.is_none();
-        let active = !draw.empty() && operands.graphics().render_enable() != Some(false);
+        let mode = operands.graphics().render_mode();
+        let active = !draw.empty() && mode != Some(RenderMode::Disabled);
         Self {
             draw,
             active,
+            condition: if active {
+                mode.and_then(RenderMode::condition)
+            } else {
+                None
+            },
             programs: [
                 (!mesh).then(|| operands.source(0)).flatten(),
                 operands.source(1),

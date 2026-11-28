@@ -90,8 +90,11 @@ impl Write {
         match self {
             Self::Scissor(v) => graphics.scissor = Some(v),
             Self::RenderEnable(v) => {
-                graphics.render_enable = Some(v);
-                graphics.condition = Some(None);
+                graphics.render_mode = Some(if v {
+                    super::RenderMode::Enabled
+                } else {
+                    super::RenderMode::Disabled
+                });
             }
             Self::RasterDiscard(v) => graphics.raster_discard = Some(v),
             Self::DepthClamp(v) => graphics.depth_clamp = Some(v),

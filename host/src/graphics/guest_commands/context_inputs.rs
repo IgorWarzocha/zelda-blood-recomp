@@ -52,14 +52,12 @@ struct ClearNeeds(u8);
 impl ClearNeeds {
     const SCISSOR: u8 = 1;
     const RENDER: u8 = 2;
-    const CONDITION: u8 = 4;
-    const TARGETS: u8 = 8;
-    const ALL: Self = Self(Self::SCISSOR | Self::RENDER | Self::CONDITION | Self::TARGETS);
+    const TARGETS: u8 = 4;
+    const ALL: Self = Self(Self::SCISSOR | Self::RENDER | Self::TARGETS);
 
     fn without(self, local: &Graphics) -> Self {
         let overwritten = u8::from(local.scissor.is_some()) * Self::SCISSOR
-            | u8::from(local.render_enable.is_some()) * Self::RENDER
-            | u8::from(local.condition.is_some()) * Self::CONDITION
+            | u8::from(local.render_mode.is_some()) * Self::RENDER
             | u8::from(local.targets.is_some()) * Self::TARGETS;
         Self(self.0 & !overwritten)
     }
@@ -67,8 +65,7 @@ impl ClearNeeds {
     fn equal(self, a: &Graphics, b: &Graphics) -> bool {
         let target = |state: &Graphics| state.targets.as_ref().map(Arc::as_ptr);
         (self.0 & Self::SCISSOR == 0 || a.scissor == b.scissor)
-            && (self.0 & Self::RENDER == 0 || a.render_enable == b.render_enable)
-            && (self.0 & Self::CONDITION == 0 || a.condition == b.condition)
+            && (self.0 & Self::RENDER == 0 || a.render_mode == b.render_mode)
             && (self.0 & Self::TARGETS == 0 || target(a) == target(b))
     }
 }

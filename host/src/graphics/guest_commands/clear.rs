@@ -70,7 +70,7 @@ impl Clear {
         device: &mut Device,
         recording: &mut Recording,
     ) -> Result<(), BootFault> {
-        if graphics.render_enable() == Some(false) {
+        if graphics.render_disabled() {
             return Ok(());
         }
         let targets = || {

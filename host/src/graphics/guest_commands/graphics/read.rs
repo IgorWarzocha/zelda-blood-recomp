@@ -1,6 +1,5 @@
 //! Read only the fields consumed by a draw, directly from its original owners.
-use super::super::predicate::Condition;
-use super::{Graphics, Range, RateImage, Stream, Targets, TextureBinding};
+use super::{Graphics, Range, RateImage, RenderMode, Stream, Targets, TextureBinding};
 use std::sync::Arc;
 
 macro_rules! graphics_read {
@@ -13,6 +12,10 @@ macro_rules! graphics_read {
             fn blend(&self, index: usize) -> Option<u64>;
             fn vertex(&self, index: usize) -> Option<Range>;
             fn stencil(&self, face: usize) -> [Option<u32>; 3];
+
+            fn render_disabled(&self) -> bool {
+                self.render_mode() == Some(RenderMode::Disabled)
+            }
 
             fn rate_source(&self) -> Option<&TextureBinding> {
                 self.rate_image()?.as_ref().map(RateImage::source)
@@ -47,8 +50,7 @@ graphics_read! {
     depth_range: [f32; 2],
     depth_bounds: Option<[u32; 2]>,
     rate_viewport: bool,
-    render_enable: bool,
-    condition: Option<Condition>,
+    render_mode: RenderMode,
     raster_discard: bool,
     depth_clamp: bool,
     restart: Option<u32>,

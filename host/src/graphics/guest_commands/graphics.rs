@@ -1,6 +1,6 @@
 //! NVN's fixed and dynamic graphics settings are command-list state, not
 //! driver commands. Keep only each final override across list boundaries.
-use super::{BootFault, Call, count, fault};
+use super::{BootFault, Call, count, fault, predicate::Condition};
 use crate::graphics::guest_memory::{Resources, TextureBinding};
 use crate::graphics::guest_shaders::Range;
 use std::sync::{Arc, OnceLock};
@@ -23,6 +23,23 @@ pub(super) struct Stream {
     pub divisor: u32,
 }
 
+/// Both NVN render-enable setters replace this one piece of queue state.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum RenderMode {
+    Enabled,
+    Disabled,
+    Conditional(Condition),
+}
+
+impl RenderMode {
+    pub fn condition(self) -> Option<Condition> {
+        match self {
+            Self::Conditional(test) => Some(test),
+            Self::Enabled | Self::Disabled => None,
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Graphics {
     pub targets: Option<Arc<Targets>>,
@@ -33,8 +50,7 @@ pub(super) struct Graphics {
     pub rate_image: Option<Option<RateImage>>,
     pub rate_viewport: Option<bool>,
     pub palettes: [Option<u64>; 16],
-    pub render_enable: Option<bool>,
-    pub condition: Option<Option<super::predicate::Condition>>,
+    pub render_mode: Option<RenderMode>,
     pub raster_discard: Option<bool>,
     pub depth_clamp: Option<bool>,
     pub restart: Option<Option<u32>>,
@@ -76,8 +92,7 @@ impl Graphics {
                 depth_bounds,
                 rate_image,
                 rate_viewport,
-                render_enable,
-                condition,
+                render_mode,
                 raster_discard,
                 depth_clamp,
                 restart,
@@ -121,8 +136,7 @@ impl Graphics {
             depth_bounds,
             rate_image,
             rate_viewport,
-            render_enable,
-            condition,
+            render_mode,
             raster_discard,
             depth_clamp,
             restart,
@@ -195,7 +209,8 @@ impl Graphics {
             }
 
             "nvnCommandBufferSetRenderEnableConditional" => {
-                self.condition = Some(Some(super::predicate::Condition::new(x[1] as u32, x[2])?));
+                self.render_mode =
+                    Some(RenderMode::Conditional(Condition::new(x[1] as u32, x[2])?));
             }
 
             "nvnCommandBufferShadingRateImagePalette" => self.set_palette(call)?,

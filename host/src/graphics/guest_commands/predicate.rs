@@ -6,7 +6,7 @@ mod batch;
 use crate::graphics::guest_memory::{BoundGate, DeviceWords, IssuePlan, IssuePreparation, Operand};
 pub(super) use batch::{BatchCursor, BatchStep};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Condition {
     address: u64,
     not_equal: bool,

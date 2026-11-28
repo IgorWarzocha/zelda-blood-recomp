@@ -81,10 +81,10 @@ impl ExecutionPlan {
                             window.advance(runtime, output, true).await?;
                         }
                         let boundary = boundary?;
-                        if reference && operands.graphics().render_enable() == Some(false) {
+                        if reference && operands.graphics().render_disabled() {
                             window.native.point(window.native.span.programs.len(), &Point::SceneWindowDisabled);
                         }
-                        let condition = operands.graphics().condition().flatten().filter(|_| sources.active);
+                        let condition = sources.condition;
                         source_inputs::join(sources.analysis(), &mut window, runtime, output).await?;
                         if let Err(error) = window.capture_draw(site, sources, &operands, condition, reference, runtime).await {
                             window.advance(runtime, output, true).await?;
@@ -212,9 +212,14 @@ fn encode_other(
     native: &mut Native,
     pending: &mut Option<nvn::Recording>,
 ) -> Result<(), BootFault> {
-    let condition = operands.graphics().condition().flatten().filter(|_| {
-        operands.graphics().render_enable() != Some(false) && matches!(operation, Launch::Clear(_))
-    });
+    let condition = if matches!(operation, Launch::Clear(_)) {
+        operands
+            .graphics()
+            .render_mode()
+            .and_then(|mode| mode.condition())
+    } else {
+        None
+    };
     if let Some(test) = condition {
         native.flush(owner, pending)?;
         let mut body = Native::default();
