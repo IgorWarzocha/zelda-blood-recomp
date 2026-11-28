@@ -1,4 +1,2 @@
-- Shared filesystem guard → positional reads and metadata queries taking `&FileSystem` only. Keep checked handle and backing alive through EOF/errors. Carry admitted file across chunks. No repeat lookup or validation.
-- Exclusive → open, close, mount changes, write, resize, save transaction, flush, directory cursor advance. Lower-level `&self` doesn't qualify overlap.
-- Drop filesystem guard before guest memory or kernel scheduling. Host registry classification already releases the guest virtual core.
-- Admit actual guarded reads/stores via native publication before AddressSpace, outside filesystem/kernel guards. Capacity checks → permission only. EOF/short result → no observation of untouched bytes. Guarded path chunk → reached-byte reads, preserving NUL and first fault. Never replay backend work or a possibly partial store after a wait.
+- A filesystem read loan can cover positional reads and metadata queries, not cursor movement or mutation. Drop it before guest memory publication or scheduling.
+- Admit reached bytes only. Short I/O and NUL termination leave unused capacity unobserved. Preserve first fault and partial output without replaying backend work.

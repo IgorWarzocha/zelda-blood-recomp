@@ -1,5 +1,2 @@
-- Reset/report are semantic accumulation cuts at original positions. Close relevant query, not necessarily rendering or private resolve/copy. Timestamp-only selectors 0/16 separate from both graphics totals.
-- Query begins/ends in same rendering instance or both outside. Close before real rendering/body transition if Vulkan lifetime requires it. Logical fragment alone is no observer or drain.
-- Internal raster (overlay, format/sample conversion) excluded. Close guest segment first, carry precise delta to next semantic op.
-- Preserve timestamp position and real availability. Inside rendering uses guest zero view mask; multiview needs full slot range. Reset/copy outside rendering. Prepare resets before compatible runs; resolve before first dependent access or completion. Exact outputs and transfer/compute dependencies.
-- Host reset only fresh/retired pools. No support → vkCmdResetQueryPool outside rendering before sample. No guessed result, lost accumulation or CPU publication before physical/fault verdict.
+- Close guest occlusion at reset/report semantic cuts, not necessarily rendering. Exclude private raster. Timestamp-only selectors 0/16 are distinct from graphics totals. Timestamp retains original position and actual availability.
+- Begin/end a query in the same rendering instance or both outside. Reset/copy outside rendering. Guest rendering has zero view mask. Multiview reserves the full slot range. Host reset only on fresh/retired pools, retaining exact sampled results before reuse.

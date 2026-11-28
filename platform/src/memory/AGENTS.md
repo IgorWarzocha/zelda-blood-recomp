@@ -1,5 +1,3 @@
-- Own compiler credits until the call or child tree exits. Low RSS and trimming release nothing. Retry ceilings differ from initial credits.
-- Poll one retained driver request with original reclaim attempt and required ticket. Renderer owns its prerequisites. Cancellation → withdraw ticket and wake successors.
-- Isolated compiler retry failure → shared required driver FIFO. Drained cohort goes to oldest required ticket, including exclusive retry. Later work cannot block drain. Retry expansion estimates are preferred ceilings, not minimums. Bound grant by measured headroom until owned child tree exits. Launch floor guarantees no success.
-- Admit matching jobs within original cohort limit only. Train per-call envelopes on measured single-member cohorts only. Never divide aggregate growth.
-- Failed poll → capture change generation under condvar mutex → recheck there before sleep. Keep external-pressure and cancellation rechecks. Only real Vulkan no-compilation probes omit cold-heap credits.
+- Reserve compiler capacity until the entire owned call or child tree exits. Trimming and advisory RSS don't return credits. Train per-call estimates only on attributable growth.
+- Required retry admission cannot be starved by later work. Estimates bound a grant within actual host/cgroup capacity, not a proven minimum. Preserve cancellation and original required ticket across retries.
+- Cache-only Vulkan work omits cold compilation allowance only with real no-compilation control.

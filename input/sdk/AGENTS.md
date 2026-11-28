@@ -1,2 +1,0 @@
-- Describe CPU operands using the execution layout and handle-shape owners. Pre-owner visibility requests only. Never lend permissions or replace reads.
-- Preserve mutation and error order. Admit reads → describe reached writes under a short state loan → drop all owners → publish → execute once.

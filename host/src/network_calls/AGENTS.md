@@ -1,3 +1,2 @@
-- Offline eventfd/poll and resolver models stay independent of host sockets.
-- Check bounds before observing bytes. Actual guarded read/store → native publication before SharedSpace, outside network/SSL/kernel owners. Capacity → permission only. Preserve EFAULT and partial outputs. No replay after event transfer or poll effects.
-- Per-fiber errno lookup → guest reentry with no owner lock. Admit resulting actual scalar read/store afterwards.
+- Keep offline eventfd, poll and resolver semantics independent of host sockets. Capacity checks do not observe input/output bytes. Preserve EFAULT and partial output without replaying event transfer or poll effects.
+- Per-fibre errno lookup may reenter the guest. Never hold an owner lock across it.

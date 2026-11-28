@@ -1,6 +1,3 @@
-- Workers retain artifacts/device; renderer installs results. Separate immutable artifact/schema from invocation, no rediscovery/rehash. Backpressure/cancellation → drain while joining, destroy uninstalled once.
-- Startup/live required creation share whole-call host/cgroup admission. Worker count caps concurrency, not memory. Cache-only needs enabled compile-required control, no cold compiler reservation.
-- One admission request across retries, fair drain for exclusive retry. Estimates limit concurrency, not proven minimum. Real host/cgroup capacity only; bounded exclusive attempt when appropriate. Report concrete impossibility/actual failure, no fictional budget.
-- Wait on admission generation; wake for cancellation/priority/capacity. Pressure requests reclamation, not terminal completion or fake empty-prefix progress. Drop unrelated owners while waiting.
-- completion_signal → pollable result/sticky error, not install, GPU completion or guest success. Preserve required errors and failure order.
-- Prepare embedded mesh converter before replay. Convert record at actual consumer from retained invocation inputs, no speculative/live background guest data.
+- Workers own artifacts and device through real driver calls. Renderer owns install. Cancellation drains entered jobs and destroys uninstalled products exactly once.
+- Startup/live required compilation share host/cgroup admission. Keep retry ownership and fairness. A cache-only probe avoids cold compiler reservation only with enabled compile-required control.
+- Ready result or sticky failure isn't install, GPU completion or guest success. Preserve required failure order. Embedded mesh conversion consumes captured invocation inputs at its actual consumer, not live background guest data.

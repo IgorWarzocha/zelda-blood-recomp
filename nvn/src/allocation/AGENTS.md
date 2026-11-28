@@ -1,6 +1,3 @@
-- Placement follows consumers. Prefer local raw/shader-read storage, coherent and preferably host-cached readback. Mapping is not byte authority or completion.
-- Logical-device VMA owns suballocation, granularity and dedicated binding. NVN keeps exact type and headroom policy. Completed buffer bins reuse the original VkBuffer without an allocation. Reserve and reclaim policy must not treat a returned lease as a released VkDeviceMemory block.
-- Original Buffer/Image destruction returns the VMA lease. Commands, maps, views, readback and upload observers retain the resource. No logical-retirement recycling.
-- Host-visible leases are `HOST_COHERENT` and persistently mapped at the lease start. No per-buffer map or unmap. A noncoherent type is not selected here; its flush and invalidate stay with the caller that needs them.
-- Cache borrowers charge the original Buffer's exact allocation lease once. A weak Buffer identity pins no lease. VMA and the driver own heap/block reservation accounting. The actual lease retains the device, not `Context`.
-- DMA-BUF and host-pointer imports stay direct `vkAllocateMemory`. vk-mem 0.5 cannot attach a per-allocation import `pNext`. Keep the exact fd or host pointer, dedicated requirements, immutable payload and final physical lease. Release the import credit only with that allocation.
+- One logical-device allocator owns suballocation. Respect alignment, dedicated requirements and linear/optimal granularity. A returned lease is not released heap memory. Buffer/Image destruction returns storage only after all physical/CPU users.
+- This allocator's host-visible leases are coherent. Selecting noncoherent memory adds real flush/invalidate obligations. Mapping grants no byte authority.
+- vk-mem 0.5 cannot attach import pNext per allocation. DMA-BUF and host pointer imports need the actual external payload and dedicated/physical-lifetime contract.

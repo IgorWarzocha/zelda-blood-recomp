@@ -1,5 +1,3 @@
-- Original source/image owns exact geometry and sorted surviving runs. Borrow for masks, hazards and publication, no descriptor/alias rebuild.
-- Hazards cover padded descriptor words and atomic RMW tails. Publish only owned texels, no padding/envelope holes.
-- Reverse mode 5 narrow atomic tail → zeroed scratch. Direct only with word-aligned rows/bases/strides/offsets and full surviving footprint. Reuse proof until physical/layout owner changes.
-- Mode 6 writes caller-proven surviving aligned words only. Stage all run tables before first pool store → no upload split mid-transfer. Retain source/table leases through completion.
-- GLSL edit → regenerate owned SPIR-V with `build.sh`, validate Vulkan 1.4. Preserve source identity, exact bytes and fault publication.
+- Exact format runs decide publication. Cover padded descriptor words and atomic RMW tails in hazards without publishing holes.
+- Reverse mode 5 narrow atomic tails need zeroed scratch unless complete aligned coverage is proved. Mode 6 touches only caller-proved aligned surviving words, with run tables visible before any store. Keep operands through completion.
+- GLSL edits regenerate owned SPIR-V with build.sh and validate Vulkan 1.4.

@@ -1,5 +1,3 @@
-- Attach via `SdkUpscaler::from_device` to the existing renderer device; feature queries prove support only. Merge SDK Vulkan prerequisites into the actual logical-device creation chain, with no duplicate extension structs.
-- Call the pinned bridge's exported SDK API using the generated bindings. The bridge owns Windows ABI and TLS. Bind exact Vulkan images once at allocation; do not add another adapter ABI.
-- The official SDK owns model selection, passes, descriptor allocation and history. Do not reintroduce captured shader assets or a legacy provider.
-- Retire all recorded consumers before context destruction, resize or slot reuse. No crate-local queue/device waits.
-- Pass the exact ordered camera packet after its original completion and fault verdict. SDK reset owns extra history clears as well as shader constants. Do not replace CPU inputs with placeholders or infer support from a provider version alone.
+- The official SDK owns model selection, passes and history. Use the pinned bridge for Windows ABI and TLS, not a new adapter or legacy provider.
+- Use the renderer's logical device with the SDK's prerequisites actually enabled. Retire all users before context destruction, resize or reuse without a crate-local global wait.
+- Pass the exact ordered camera packet after its actual completion and fault verdict. Reset includes SDK history, not just shader constants.

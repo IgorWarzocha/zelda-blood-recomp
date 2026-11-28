@@ -1,8 +1,3 @@
-- Enabled features, not queried support → immutable logical receipt for shaders/pipelines. No per-request reconstruction. Missing dynamic colour → complete baked-colour fallback, keep unrelated routes.
-- One VMA owner per logical device, including presentation peers. Budgets and device-address flags follow actual enablement. Prove idle and destroy retained resources before dropping VMA, then destroy the device. An unproved retirement keeps device memory and dispatch alive.
-- Logical.fsr proves enablement. Merge prerequisites into single core/1.2/1.3 chain without dropping unrelated features.
-- Cache selected-device immutable properties/exact formats. Mutable budget/surface/fault retain actual observers. No transient pNext in metadata.
-- In float_controls.rs qualify preserved F16 and F32 FTZ independently of matrix tiles/subgroup width. Revisit 32_BIT_ONLY independence before F64. Same proof in compiler/pipeline validation.
-- EXT generated commands need descriptor heap and buffer address. Retain enabled token/stride/sequence/stage limits and the exact multi-draw-indirect-count property. COUNT tokens require that property even for one command. Same-pipeline regions need neither optional execution-set switching nor dynamic generated layouts.
-- Build nodes from scalar query facts or clear every query pNext before appending. Linked query nodes risk duplicate sTypes and unrequested features. Conditional rendering enables selected feature only, no inherited conditional.
-- VK_KHR_shader_fma uses clean feature nodes and retains actual enabled F16/F32 widths. F16 keeps the preserved-half ALU qualification; F64 is not emitted or enabled. Never turn advertised support into a compiler capability before device creation succeeds.
+- Enabled logical features, not queried support, qualify compiler/pipeline/SDK use. Don't append linked query nodes to creation pNext or duplicate sTypes. Retain unrelated enabled features. The allocator outlives all physical users and is destroyed before its device.
+- F16 preservation, F32 FTZ, emitted FMA widths and matrix/subgroup support are separate. F64 FMA isn't emitted. Match exact enabled-device contracts through shader qualification.
+- Generated commands require actual heap/BDA and enabled limits. Multi-draw-indirect-count property is required for a COUNT token even for one command.

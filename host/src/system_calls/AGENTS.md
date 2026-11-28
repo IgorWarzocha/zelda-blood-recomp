@@ -1,4 +1,0 @@
-- Native SDK memory access → original live CPU. Admit GPU-owned source bytes via graphics CPU publication before SharedSpace or system/account state. Ordinary access still checks permissions and fault order.
-- Permission/capacity checks validate only. Admit actual stores, including partial writes preserving GPU-owned neighbours. No unused capacity publication or double execution.
-- Visibility wait → retain completed state and outputs. Never replay notification pop, account mutation or other effects.
-- Private font construction → CPU-owned before address exposure. No GPU visibility round-trip.

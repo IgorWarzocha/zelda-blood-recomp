@@ -1,4 +1,2 @@
-- Original owner keeps block geometry and qualified source window. Aligned resident blocks within storage descriptor window → direct. Else bounded scratch. Key reuse by physical creation and exact window.
-- Direct COMPUTE read, staged COPY read. Carry scratch hazards across bodies and original image/producer identity. Layout proof ≠ byte authority.
-- Retire replaced sets/buffers at actual last use. Active lease survives eviction. No recopy retained immutable blocks just to cross host layer.
-- One submission holds at most 16 million decoded texels. The next body waits on that timeline signal before reusing decoder scratch; a barrier in the new command does not order the previous submission.
+- Preserve exact encoded block window. Direct compute vs staged copy use actual read scope. Keep decoder scratch ordered across submissions and retire sets/buffers at their last real use.
+- Bound per-submit decode work. A barrier in a new command alone doesn't retire prior submission scratch use.

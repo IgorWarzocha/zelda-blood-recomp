@@ -1,7 +1,3 @@
-- Cache bucket ≠ executable identity. Original owners retain artifact/driver/cache proof, no rehash/reparse unchanged bucket per consumer. Compute key covers complete artifact; host utilities separate.
-- Save via file-backed snapshot, no multi-GiB Vec. Merge under exclusive live lease → serialize/destroy private mirror outside. No live lease across FS or unrelated prep.
-- Publish atomic rename. No rewrite/truncate of possibly mapped inode, including MAP_PRIVATE. Unmap temporary before shortening. Preserve old cache on failure.
-- Use bounded persistent buckets for native jobs. Reuse loaded immutable receipt. Keep cold loads/actual mutation visible.
-- Preserve Vulkan internal sync. No EXTERNALLY_SYNCHRONIZED_BIT without full owning sync contract.
-- RADV's on-disk shader cache is not these Vulkan pipeline-cache files. `instance.rs` sets `MESA_SHADER_CACHE_MAX_SIZE` to `10G` when that variable is unset, before the loader, because RADV evicts the disk cache past about 1 GB and then compiles the same stages again. A value already in the environment wins. The value is a cap, not reserved space.
-- A driver compiler failure other than out of memory or `PIPELINE_COMPILE_REQUIRED` is built once more with `DISABLE_OPTIMIZATION`. `VkPipelineCreateFlags2` replaces `info.flags`, so those creates retry at the call site that owns the structure. Do not retry a cache-only miss.
+- Never truncate or rewrite an inode a reader may have mapped, including MAP_PRIVATE. Publish snapshots by atomic rename. On failure keep the old cache. Do file I/O without a live merge lease.
+- Preserve Vulkan cache synchronisation. EXTERNALLY_SYNCHRONIZED_BIT requires full owning synchronisation. Treat CACHE_ONLY or PIPELINE_COMPILE_REQUIRED as a miss, not permission to compile in that call. Flags2 replaces info.flags.
+- RADV disk shader cache is distinct from Vulkan pipeline snapshots. Respect an explicit MESA_SHADER_CACHE_MAX_SIZE.

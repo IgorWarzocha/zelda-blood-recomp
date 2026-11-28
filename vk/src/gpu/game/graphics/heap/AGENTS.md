@@ -1,4 +1,1 @@
-- Retain encoding by original view/sampler/texel-view incarnation, layout and binding shape. Guest ID, intent or reused Vk handle ≠ encoding equivalence.
-- Qualify original lease at invocation admission. Warm hit borrows until owner revocation. No per-descriptor revalidation, rehash or access-list rebuild. Declare current effects from retained shape; resolve mutable producer/aliases at issue.
-- Bytes and target lifetime separate. Body owns exact bound snapshot and target leases through completion. Cached encoding cannot keep registration live or qualify replacement.
-- Implementation-reserved ranges stay bound through reset, even after GPU completion. Fault-check retired command → reset → recycle. No overwrite under command or descriptor reservation.
+- Implementation-reserved descriptor ranges stay bound until command reset, even after GPU completion. Check the original fault verdict before recycling.

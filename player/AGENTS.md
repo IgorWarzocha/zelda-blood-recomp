@@ -1,7 +1,3 @@
-- Presenter retains accepted guest image + original completion verdict for independent redraw. Reuse without guest execution or content checks. Overwrite or retirement → preserve displayed version through the existing owner.
-- SDL ticks paint overlays → independent Vulkan presenter redraws over retained real guest output. Redraw never advances guest presents, input frames or movie delivery. Drop player lock before SDL calls or presentation waits.
-- Publish immutable shared RGBA pictures. Repaint only with unique ownership. Presenter and GPU slots pin old pictures. Painter clears all pixels → bounded reusable buffers, no full-window copy-on-write clone.
-- Keep completed guest-present rate, delivered movie PTS and historical GPU spans distinct. Include no-event wall time in rates. Repeated PTS does not refresh progress age. Host progress is not scene acceptance.
-- Missing GPU duration → clear and show unavailable. Deferred presentation can invalidate a real span. Never present stale duration as current.
-- Movie tokens are monotonic decoder incarnations. Lifecycle controls metric visibility, not picture arrival or timeout. Stale decoder events cannot show or hide current metrics.
-- Periodic counter publishes original successful guest-present sequence and completion timestamp. Heartbeats and redraws advance neither. For uninstrumented FPS, compare observed counter endpoints. For stalls, retain no-event wall time separately.
+- Redraw retained, fault-validated guest output independently of guest execution. No redraw advances guest present, input or movie progress. Do not hold player ownership across SDL calls or present waits.
+- Count only successful guest-present completions, with actual timestamps. Keep no-event wall time, delivered movie PTS and GPU duration distinct. Repeated PTS does not reset progress. Missing/invalidated GPU duration is unavailable.
+- Movie metric visibility follows decoder incarnation and lifecycle, not picture arrival or elapsed time. Ignore stale decoder events.

@@ -1,4 +1,0 @@
-- Charge original shared metadata/backing once across cache borrowers. Refresh lazy metadata only after publication generation changes. Separate payload, container charge, native storage and logical row loans.
-- `material_cache_storage_bytes` → current unique buffer-lease charge of cache borrowers. Counts VMA allocation sizes, not block sizes or slices. Excludes backing held only outside cache and is not heap residency.
-- `material_evicted_storage_live_bytes` → while the retention trace is active, add bytes at last cache release only if the original Buffer is still live. Reuse/release can count again. Compare matched-window deltas as churn, not as current residency or bytes released to the heap.
-- Read retention telemetry from the live budget ledger. Revoked cache products leave both lookup and eviction order at the exact retirement notification; active borrowers survive independently.

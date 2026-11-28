@@ -1,2 +1,1 @@
-- `ZELDA_ROMFS_PROFILE=1` counts backend read chunks, not guest requests. Timings exclude guest decompression, staging copies and lock waits. Attribute loading I/O from the integrating game profile.
-- Collapse repeated separators only at mounted guest file and directory request boundaries. Keep canonical names strict. Reject dot components and backslashes.
+- Collapse repeated separators at mounted guest request boundaries only. Keep canonical names strict. Reject dot components and backslashes.
