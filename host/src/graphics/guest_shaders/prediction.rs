@@ -1,9 +1,12 @@
 //! Prepare exact observed or resource-free declarations from original inputs.
 //! No resource operand or guest order is predicted.
 use super::{artifact_flights, startup::ShaderCaps, *};
-use platform::memory::CompilationPermit;
+use platform::{
+    fast_hash::{FastHashMap, FastHashSet},
+    memory::CompilationPermit,
+};
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::VecDeque,
     fs::File,
     io::Read,
     path::PathBuf,
@@ -21,7 +24,7 @@ const QUEUE: usize = 96;
 
 #[derive(Default)]
 struct WarmTrace {
-    keys: HashSet<[u8; 32]>,
+    keys: FastHashSet<[u8; 32]>,
     capped: bool,
 }
 
@@ -49,7 +52,7 @@ enum Recipe {
     Graphics([u8; 32]),
 }
 
-type Index = HashMap<[u8; 32], Vec<Recipe>>;
+type Index = FastHashMap<[u8; 32], Vec<Recipe>>;
 
 fn digest(value: &str) -> Result<[u8; 32], &'static str> {
     if value.len() != 64
@@ -72,7 +75,7 @@ fn roster(path: &Path) -> Result<Index, Box<dyn std::error::Error>> {
     if bytes.len() > MAX_BYTES {
         return Err("observed shader roster exceeds byte limit".into());
     }
-    let mut index = Index::new();
+    let mut index = Index::default();
     for (at, line) in std::str::from_utf8(&bytes)?.lines().enumerate() {
         if at == LIMIT {
             return Err("observed shader roster exceeds entry limit".into());
@@ -134,13 +137,13 @@ impl Recipe {
 }
 
 struct Inbox {
-    source_ids: OnceLock<HashSet<[u8; 32]>>,
+    source_ids: OnceLock<FastHashSet<[u8; 32]>>,
     intake: Mutex<Intake>,
 }
 
 struct Intake {
-    sent: HashSet<[u8; 32]>,
-    recent: HashSet<Recent>,
+    sent: FastHashSet<[u8; 32]>,
+    recent: FastHashSet<Recent>,
     order: VecDeque<Recent>,
     tx: Option<mpsc::SyncSender<Hint>>,
 }
@@ -265,8 +268,8 @@ impl Worker {
         let inbox = Arc::new(Inbox {
             source_ids: OnceLock::new(),
             intake: Mutex::new(Intake {
-                sent: HashSet::new(),
-                recent: HashSet::new(),
+                sent: FastHashSet::default(),
+                recent: FastHashSet::default(),
                 order: VecDeque::new(),
                 tx: Some(tx),
             }),
@@ -276,12 +279,16 @@ impl Worker {
         let thread = std::thread::Builder::new().name("nvn-shader-lead".into()).spawn(move || {
             let index = match roster(&path) {
                 Ok(index) => index,
-                Err(error) if error.downcast_ref::<std::io::Error>()
-                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
-                    Index::new(),
+                Err(error)
+                    if error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    Index::default()
+                }
                 Err(error) => {
                     eprintln!("native.shader_lead observed roster declined: {error}");
-                    Index::new()
+                    Index::default()
                 }
             };
             eprintln!("native.shader_lead sources={} declarations={}", index.len(), index.values().map(Vec::len).sum::<usize>());

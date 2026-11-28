@@ -7,7 +7,7 @@ mod iter;
 pub(in crate::graphics::guest_memory) use iter::HoleCursor;
 use iter::{HolesIter, IntoRangesIter, OverlapsIter, RangesIter, RawIter};
 
-const FLAT_LIMIT: usize = 64;
+const FLAT_LIMIT: usize = 512;
 
 enum Backing<T> {
     Flat(Vec<(Range<u64>, T)>),
@@ -188,7 +188,22 @@ impl<T: Clone + PartialEq> Intervals<T> {
             return;
         }
         let end = ranges.last().unwrap().end;
-        if self.outside(first.start, end) {
+        let outside = self.outside(first.start, end);
+        if let Backing::Flat(v) = &self.backing
+            && !outside
+            && flat::covers_disjoint(v, ranges, &value)
+        {
+            return;
+        }
+        if matches!(self.backing, Backing::Flat(_)) {
+            self.note_insert(first.start, end);
+            if let Backing::Flat(v) = &mut self.backing {
+                flat::set_disjoint(v, ranges, value);
+            }
+            self.maybe_promote();
+            return;
+        }
+        if outside {
             self.insert_disjoint(ranges.iter().cloned(), value);
             return;
         }

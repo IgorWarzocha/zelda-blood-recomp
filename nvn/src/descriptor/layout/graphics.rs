@@ -1,10 +1,8 @@
 //! Original stage layouts retain complete scalar graphics binding products.
 //! Live packets own resources; neither a source nomination nor a schema does.
 use super::*;
-use std::{
-    collections::HashMap,
-    mem::{size_of, size_of_val},
-};
+use platform::fast_hash::FastHashMap;
+use std::mem::{size_of, size_of_val};
 
 const TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 static BYTES: AtomicU64 = AtomicU64::new(0);
@@ -69,7 +67,7 @@ impl Drop for Entry {
 
 #[derive(Default)]
 pub(super) struct Combinations {
-    entries: HashMap<Key, Entry>,
+    entries: FastHashMap<Key, Entry>,
     order: VecDeque<Key>,
     next_cleanup: usize,
 }

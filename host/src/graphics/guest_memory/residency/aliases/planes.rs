@@ -1,6 +1,5 @@
-//! One byte-authority owner, with an exact index of unmirrored Image members.
-//! Raw consumers need only these producers. Every canonical mutation updates
-//! the index at the same owner boundary; holes and pending overlays stay exact.
+//! One byte-authority owner with an L1-resident extent index of unmirrored Image members.
+//! Raw consumers probe only `image_extents` before scanning `all`.
 use super::*;
 
 /// Identifies one committed byte domain between physical retirements.
@@ -16,16 +15,14 @@ impl Default for CoverageEpoch {
 #[derive(Default)]
 pub(super) struct Planes {
     all: Intervals<OwnerPlane>,
-    images: Intervals<OwnerPlane>,
-    // Sorted, coalesced conservative superset of `images` for L1-resident
-    // negative filtering across raw-buffer alias probes. Updated incrementally
-    // on image inserts so commit() never rescans `images`.
+    // Sorted, coalesced conservative superset of `Image` intervals in `all`
+    // for L1-resident negative filtering across raw-buffer alias probes.
     image_extents: Vec<Range<u64>>,
     stale_removes: u32,
 }
 
 // Only immutable ledger queries are exposed. All mutations below maintain
-// the image membership index; callers cannot mutate the canonical map alone.
+// the conservative image-extent index.
 impl std::ops::Deref for Planes {
     type Target = Intervals<OwnerPlane>;
     fn deref(&self) -> &Self::Target {
@@ -36,7 +33,7 @@ impl std::ops::Deref for Planes {
 impl Planes {
     /// Negative nomination only: the overlay may mask an accepted hit.
     pub fn may_have_image(&self, range: &Range<u64>) -> bool {
-        if range.is_empty() || !self.images.any() {
+        if range.is_empty() || self.image_extents.is_empty() {
             return false;
         }
         let idx = self
@@ -78,10 +75,10 @@ impl Planes {
     }
 
     pub fn maybe_refresh_image_extents(&mut self) {
-        if !self.images.any() {
+        if !self.all.any() {
             self.image_extents.clear();
             self.stale_removes = 0;
-        } else if self.stale_removes >= 256 {
+        } else if self.stale_removes >= 4096 {
             self.refresh_image_extents();
         }
     }
@@ -92,11 +89,14 @@ impl Planes {
         }
         self.image_extents.clear();
         self.stale_removes = 0;
-        if !self.images.any() {
+        if !self.all.any() {
             return;
         }
         const MERGE_GAP: u64 = 65536;
-        for (range, _) in self.images.ranges() {
+        for (range, owner) in self.all.ranges() {
+            if !matches!(owner, OwnerPlane::Image(_)) {
+                continue;
+            }
             if let Some(last) = self.image_extents.last_mut()
                 && range.start <= last.end.saturating_add(MERGE_GAP)
             {
@@ -109,10 +109,8 @@ impl Planes {
 
     pub fn set(&mut self, range: Range<u64>, value: OwnerPlane) {
         if matches!(value, OwnerPlane::Image(_)) {
-            self.images.set(range.clone(), value.clone());
             self.insert_image_extent(range.clone());
-        } else if self.may_have_image(&range) && self.images.any_overlap(range.clone()) {
-            self.images.remove(range.clone());
+        } else if self.may_have_image(&range) {
             self.stale_removes = self.stale_removes.saturating_add(1);
         }
         self.all.set(range, value);
@@ -120,8 +118,7 @@ impl Planes {
 
     pub fn set_disjoint(&mut self, ranges: &[Range<u64>], value: OwnerPlane) {
         if matches!(value, OwnerPlane::Image(_)) {
-            self.images.set_disjoint(ranges, value.clone());
-            if let (Some(first), Some(last)) = (ranges.first(), ranges.last()) {
+            if let Some(first) = ranges.first() {
                 // Tiled images arrive in sorted order; merge coalesced spans.
                 const MERGE_GAP: u64 = 65536;
                 let mut cur = first.clone();
@@ -133,19 +130,18 @@ impl Planes {
                         cur = r.clone();
                     }
                 }
-                let _ = last;
                 self.insert_image_extent(cur);
             }
-        } else if self.images.any() {
-            self.images.remove_disjoint(ranges);
+        } else if let (Some(first), Some(last)) = (ranges.first(), ranges.last())
+            && self.may_have_image(&(first.start..last.end))
+        {
             self.stale_removes = self.stale_removes.saturating_add(1);
         }
         self.all.set_disjoint(ranges, value);
     }
 
     pub fn remove(&mut self, range: Range<u64>) {
-        if self.may_have_image(&range) && self.images.any_overlap(range.clone()) {
-            self.images.remove(range.clone());
+        if self.may_have_image(&range) {
             self.stale_removes = self.stale_removes.saturating_add(1);
         }
         self.all.remove(range);
@@ -153,10 +149,10 @@ impl Planes {
 
     pub fn commit(&mut self, overlay: Self) {
         if !self.all.any() {
-            // Both indexes in the overlay already describe the accepted
-            // state; no prior coverage needs to survive.
+            // The overlay already describes the accepted state; no prior
+            // coverage needs to survive.
             *self = overlay;
-            if self.stale_removes >= 256 {
+            if self.stale_removes >= 4096 {
                 self.refresh_image_extents();
             }
             return;
@@ -165,7 +161,7 @@ impl Planes {
         let mut runs = Vec::new();
         while let Some((range, owner)) = changes.next() {
             // A tiled image owns many disjoint runs. Apply its final overlay
-            // as a group so both indexes retain unchanged runs.
+            // as a group so unchanged runs stay intact.
             let tiled = matches!(owner, OwnerPlane::Image(_) | OwnerPlane::Mirrored(_));
             if !tiled || changes.peek().is_none_or(|(_, next)| *next != owner) {
                 self.set(range, owner);
@@ -182,8 +178,7 @@ impl Planes {
     }
 
     /// Preserve the original address order while omitting non-image members.
-    /// Pending Raw/CpuSeed/Mirrored writes mask accepted image producers even
-    /// though those writes are absent from the image index themselves.
+    /// Pending Raw/CpuSeed/Mirrored writes mask accepted image producers.
     pub fn visit_images(
         &self,
         overlay: &Self,
@@ -196,59 +191,25 @@ impl Planes {
             return;
         }
         if !self_has {
-            for (part, owner) in overlay.images.overlaps(range) {
+            for (part, owner) in overlay.all.overlaps(range) {
                 if let OwnerPlane::Image(image) = owner {
                     visit(part, image);
                 }
             }
             return;
         }
-        let has_overlay_all = overlay.all.any_overlap(range.clone());
-        if !overlay_has && !has_overlay_all {
-            for (part, owner) in self.images.overlaps(range) {
+        if !overlay.all.any_overlap(range.clone()) {
+            for (part, owner) in self.all.overlaps(range) {
                 if let OwnerPlane::Image(image) = owner {
                     visit(part, image);
                 }
             }
             return;
         }
-        let mut pending = overlay.images.overlaps(range.clone()).peekable();
-        {
-            let mut emit = |part: Range<u64>, owner: &OwnerPlane| {
-                while pending
-                    .peek()
-                    .is_some_and(|(next, _)| next.start < part.start)
-                {
-                    let (part, owner) = pending.next().unwrap();
-                    if let OwnerPlane::Image(image) = owner {
-                        visit(part, image);
-                    }
-                }
-                if let OwnerPlane::Image(image) = owner {
-                    visit(part, image);
-                }
-            };
-            for (part, owner) in self.images.overlaps(range) {
-                if !has_overlay_all {
-                    emit(part, owner);
-                    continue;
-                }
-                let mut at = part.start;
-                for (written, _) in overlay.all.overlaps(part.clone()) {
-                    if at < written.start {
-                        emit(at..written.start, owner);
-                    }
-                    at = written.end;
-                }
-                if at < part.end {
-                    emit(at..part.end, owner);
-                }
-            }
-        }
-        for (part, owner) in pending {
+        self.all.visible(&overlay.all, range, |part, owner| {
             if let OwnerPlane::Image(image) = owner {
                 visit(part, image);
             }
-        }
+        });
     }
 }

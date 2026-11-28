@@ -67,6 +67,35 @@ use std::sync::{Arc, Mutex};
 use error::Error;
 
 #[allow(unsafe_code)]
+fn verify_jemalloc() {
+    #[link(name = "jemalloc")]
+    unsafe extern "C" {
+        fn mallctl(
+            name: *const std::ffi::c_char,
+            oldp: *mut std::ffi::c_void,
+            oldlenp: *mut usize,
+            newp: *mut std::ffi::c_void,
+            newlen: usize,
+        ) -> std::ffi::c_int;
+    }
+    let mut ver: *const std::ffi::c_char = std::ptr::null();
+    let mut len = std::mem::size_of::<*const std::ffi::c_char>();
+    // SAFETY: `mallctl("version", ...)` reads a static NUL-terminated string pointer.
+    let rc = unsafe {
+        mallctl(
+            c"version".as_ptr(),
+            (&mut ver as *mut *const std::ffi::c_char).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc == 0 && !ver.is_null() {
+        let _ = unsafe { std::ffi::CStr::from_ptr(ver) };
+    }
+}
+
+#[allow(unsafe_code)]
 fn reserve_shader_disk_cache() {
     // SAFETY: process entry, before this process starts a thread or reads the
     // environment for the Vulkan loader. A value already set by the user, or
@@ -75,6 +104,7 @@ fn reserve_shader_disk_cache() {
 }
 
 fn main() -> ExitCode {
+    verify_jemalloc();
     reserve_shader_disk_cache();
     if let Some(status) = graphics::startup_shader_worker() {
         return status;

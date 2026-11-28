@@ -2,7 +2,7 @@
 //! publish the same bytes to shader or attachment readers.
 use crate::{Surface, execute::ImageUse, surface::Transfer};
 use ash::vk;
-use std::collections::HashMap;
+use platform::fast_hash::FastHashMap;
 
 #[derive(Clone, Copy)]
 enum Visibility {
@@ -14,10 +14,10 @@ enum Visibility {
 
 #[derive(Default)]
 pub(super) struct Images {
-    visibility: HashMap<vk::Image, Visibility>,
+    visibility: FastHashMap<vk::Image, Visibility>,
     // A later read changes visibility, never the earlier release obligation.
-    writes: HashMap<vk::Image, Surface>,
-    seeds: HashMap<vk::Image, Surface>,
+    writes: FastHashMap<vk::Image, Surface>,
+    seeds: FastHashMap<vk::Image, Surface>,
 }
 
 impl Images {

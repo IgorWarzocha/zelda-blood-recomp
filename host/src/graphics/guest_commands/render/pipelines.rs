@@ -12,8 +12,9 @@ use super::{
 };
 use crate::graphics::native_scene::Effects;
 use nvn::{BindingLayout, Device, Pipeline, PipelineCompiler, abi as vk, graphics::GraphicsRecipe};
+use platform::fast_hash::FastHashMap;
 use shader::native as n;
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
 
 /// Retained executable slots: vertex, fragment, task, mesh. Unlike guest
 /// registers these contain only stages actually consumed by the launch.
@@ -21,7 +22,7 @@ pub(super) type StageSet<T> = [Option<T>; 4];
 
 #[derive(Default)]
 pub(super) struct Cache {
-    installed: HashMap<Key, Installed>,
+    installed: FastHashMap<Key, Installed>,
     root: Option<PathBuf>,
     startup_hits: usize,
     live: live::Compiler,

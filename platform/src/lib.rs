@@ -12,6 +12,7 @@
 
 mod os;
 
+pub mod fast_hash;
 pub mod frame_trace;
 pub mod fs;
 pub mod host;

@@ -5,9 +5,10 @@ use crate::{
     Surface, TextureAccess, TextureEffectRows, TextureEffects, allocation::Span, commands::Op,
     image_footprint::ImageFootprint, tiling,
 };
+use platform::fast_hash::FastHashSet;
 use retention::Retention;
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::VecDeque,
     ops::Range,
     sync::{Arc, Mutex, OnceLock},
 };
@@ -373,10 +374,10 @@ pub(super) fn collect(
 ) -> (Vec<AccessPoint>, Publication, Vec<usize>, bool) {
     let mut publication = Publication::default();
     let mut writes = ImageFootprint::default();
-    let mut local = HashSet::new();
+    let mut local = FastHashSet::default();
     let mut step = ImageFootprint::default();
-    let mut seen_materials = HashSet::new();
-    let mut seen_imports = HashSet::new();
+    let mut seen_materials = FastHashSet::default();
+    let mut seen_imports = FastHashSet::default();
     let mut points = Vec::new();
     let mut late_launches = Vec::new();
     let mut has_scene = false;

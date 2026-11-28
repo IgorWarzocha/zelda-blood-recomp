@@ -389,4 +389,12 @@ impl Program {
             || !self.0.source.uploads.is_empty()
             || !self.0.source.executables_admitted()
     }
+
+    pub fn set_client_plan(&self, plan: Arc<dyn std::any::Any + Send + Sync>) -> bool {
+        self.0.client_plan.set(plan).is_ok()
+    }
+
+    pub fn client_plan<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+        self.0.client_plan.get()?.clone().downcast::<T>().ok()
+    }
 }

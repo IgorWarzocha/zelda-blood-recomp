@@ -32,15 +32,6 @@ impl Material {
         }
         bytes
     }
-    pub(in crate::graphics::guest_shaders) fn shared_texture_effects(
-        &self,
-    ) -> impl Iterator<Item = &Arc<nvn::TextureEffects>> {
-        self.native
-            .iter()
-            .filter_map(OnceLock::get)
-            .filter_map(|native| native.material.as_ref())
-            .flat_map(DescriptorMaterial::shared_texture_effects)
-    }
     pub(in crate::graphics::guest_shaders) fn storage(&self) -> Vec<nvn::AllocationWitness> {
         let mut storage = Vec::<nvn::AllocationWitness>::new();
         for slice in self

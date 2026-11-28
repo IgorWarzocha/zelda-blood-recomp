@@ -66,6 +66,130 @@ pub(super) fn overlapping<'a, T>(
     &v[lo..hi]
 }
 
+pub(super) fn covers_disjoint<T: PartialEq>(
+    v: &[(Range<u64>, T)],
+    ranges: &[Range<u64>],
+    value: &T,
+) -> bool {
+    let Some(first) = ranges.first() else {
+        return true;
+    };
+    let end = ranges.last().unwrap().end;
+    let mut existing = overlapping(v, first.start..end).iter().peekable();
+    for range in ranges {
+        while existing.next_if(|(old, _)| old.end <= range.start).is_some() {}
+        if !existing.peek().is_some_and(|(old, owner)| {
+            old.start <= range.start && range.end <= old.end && owner == value
+        }) {
+            return false;
+        }
+    }
+    true
+}
+
+#[inline]
+fn push_coalesced<T: PartialEq>(out: &mut Vec<(Range<u64>, T)>, range: Range<u64>, val: T) {
+    if range.is_empty() {
+        return;
+    }
+    if let Some((last_range, last_val)) = out.last_mut()
+        && last_range.end == range.start
+        && *last_val == val
+    {
+        last_range.end = range.end;
+    } else {
+        out.push((range, val));
+    }
+}
+
+pub(super) fn set_disjoint<T: Clone + PartialEq>(
+    v: &mut Vec<(Range<u64>, T)>,
+    ranges: &[Range<u64>],
+    value: T,
+) {
+    if ranges.is_empty() {
+        return;
+    }
+    if v.is_empty() {
+        let mut i = 0;
+        while i < ranges.len() {
+            let mut inc = ranges[i].clone();
+            i += 1;
+            while i < ranges.len() && ranges[i].start == inc.end {
+                inc.end = ranges[i].end;
+                i += 1;
+            }
+            if inc.is_empty() {
+                continue;
+            }
+            if i == ranges.len() {
+                push_coalesced(v, inc, value);
+                return;
+            }
+            push_coalesced(v, inc, value.clone());
+        }
+        return;
+    }
+    let old = std::mem::take(v);
+    let mut out = Vec::with_capacity(old.len() + ranges.len());
+    let mut old_iter = old.into_iter();
+    let mut cur_old = old_iter.next();
+    let mut i = 0;
+    while i < ranges.len() {
+        let mut inc = ranges[i].clone();
+        i += 1;
+        while i < ranges.len() && ranges[i].start == inc.end {
+            inc.end = ranges[i].end;
+            i += 1;
+        }
+        if inc.is_empty() {
+            continue;
+        }
+        while let Some(old_entry) = cur_old.as_mut() {
+            if old_entry.0.end <= inc.start {
+                let finished = cur_old.take().unwrap();
+                push_coalesced(&mut out, finished.0, finished.1);
+                cur_old = old_iter.next();
+            } else if old_entry.0.start < inc.start {
+                if old_entry.0.end <= inc.end {
+                    let mut finished = cur_old.take().unwrap();
+                    finished.0.end = inc.start;
+                    push_coalesced(&mut out, finished.0, finished.1);
+                    cur_old = old_iter.next();
+                } else {
+                    push_coalesced(
+                        &mut out,
+                        old_entry.0.start..inc.start,
+                        old_entry.1.clone(),
+                    );
+                    old_entry.0.start = inc.end;
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        push_coalesced(&mut out, inc.clone(), value.clone());
+        while let Some(old_entry) = cur_old.as_mut() {
+            if old_entry.0.end <= inc.end {
+                cur_old = old_iter.next();
+            } else {
+                if old_entry.0.start < inc.end {
+                    old_entry.0.start = inc.end;
+                }
+                break;
+            }
+        }
+    }
+    if let Some(rem) = cur_old {
+        push_coalesced(&mut out, rem.0, rem.1);
+    }
+    for rem in old_iter {
+        push_coalesced(&mut out, rem.0, rem.1);
+    }
+    *v = out;
+}
+
 pub(super) fn set<T: Clone + PartialEq>(
     v: &mut Vec<(Range<u64>, T)>,
     range: Range<u64>,

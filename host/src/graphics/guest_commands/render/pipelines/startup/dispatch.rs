@@ -2,7 +2,7 @@
 use super::*;
 use platform::memory::{CompilationWait, DriverAdmission, DriverAdmissionRequest, DriverKind};
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
 };
 
@@ -270,7 +270,7 @@ impl<'a> Dispatcher<'a> {
         &mut self,
         reply: Reply,
         shaders: &mut guest_shaders::State,
-        cache: &mut HashMap<Key, Installed>,
+        cache: &mut FastHashMap<Key, Installed>,
         residency: &mut residency::Residency,
         device: &Device,
     ) -> Result<(), BootFault> {

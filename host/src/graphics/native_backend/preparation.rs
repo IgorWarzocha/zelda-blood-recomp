@@ -49,6 +49,29 @@ impl Preparation {
         Ok((program, plan))
     }
 
+    /// Publish an immutable structural input plan alongside the worker-sealed
+    /// ordinary source result so queue issue skips synchronous `Plan::build`.
+    pub(in crate::graphics) fn finish_retained_planned(
+        &self,
+        recording: nvn::Recording,
+        workers: &nvn::RecordingPool,
+        resources: &crate::graphics::guest_memory::ReadResources,
+    ) -> Result<nvn::Program, nvn::Error> {
+        let owner = std::sync::Arc::downgrade(&self.owner);
+        let projection = resources.issue_plan();
+        self.native.finish_retained_projecting(
+            recording,
+            workers,
+            Some(Box::new(move |program| {
+                let Some(owner) = owner.upgrade() else { return };
+                let Ok(Some(_metadata)) = owner.metadata.try_read() else {
+                    return;
+                };
+                projection.finish_retained(program);
+            })),
+        )
+    }
+
     pub(in crate::graphics) fn new(owner: SharedDevice, native: nvn::Preparation) -> Self {
         Self {
             native,

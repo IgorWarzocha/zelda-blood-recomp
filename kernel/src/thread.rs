@@ -3,7 +3,7 @@
 use crate::handle::Handle;
 use crate::id::{AffinityMask, FiberId, Priority, ThreadId};
 use crate::phase::{After, FiberRegs, Phase, Ready, SyncWait};
-use std::collections::HashMap;
+use platform::fast_hash::FastHashMap;
 
 /// Host stack reserved for each guest thread.
 pub const HOST_STACK_BYTES: u64 = 256 << 20;
@@ -169,7 +169,7 @@ pub struct GuestThread {
 #[derive(Clone, Debug)]
 pub struct ThreadSet {
     pub threads: Vec<GuestThread>,
-    indices: HashMap<ThreadId, usize>,
+    indices: FastHashMap<ThreadId, usize>,
     pub next_id: ThreadId,
     pub created: u64,
     pub main: Option<ThreadId>,
@@ -180,7 +180,7 @@ impl ThreadSet {
     pub fn new() -> Self {
         Self {
             threads: Vec::new(),
-            indices: HashMap::new(),
+            indices: FastHashMap::default(),
             next_id: ThreadId::from_raw(crate::id::FIRST_THREAD_ID),
             created: 0,
             main: None,

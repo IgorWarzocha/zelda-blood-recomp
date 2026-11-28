@@ -124,10 +124,6 @@ impl SamplerRows {
         Ok(*cell.get().unwrap())
     }
 
-    pub(in crate::graphics::guest_shaders) fn packed_owner(&self) -> Option<&Arc<PackedRows>> {
-        self.packed.as_ref()
-    }
-
     pub(in crate::graphics::guest_shaders::descriptors) fn block(
         &self,
         binding: u32,

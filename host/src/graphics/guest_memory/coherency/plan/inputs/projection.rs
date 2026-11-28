@@ -13,6 +13,16 @@ impl Resources {
         {
             return Ok(plan);
         }
+        if let Some(plan) = program.client_plan::<Plan>()
+            && plan
+                .requalify(
+                    self.pools.descriptor_map_revision(),
+                    self.images.install_epoch(),
+                )
+                .is_some()
+        {
+            return Ok(plan);
+        }
         self.coherence
             .plans
             .select(&self.pools, &self.images, program, geometry)
