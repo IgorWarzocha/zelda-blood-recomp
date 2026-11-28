@@ -9,8 +9,10 @@ Goal: recognisable, playable **60 FPS Kokiri Forest** (and 60 FPS intro movies) 
 Launch builds and runs via Herdr (`hc run --bg` + `hc wait --timeout 300`), never shell waits or polling. Check `pgrep -af "target/release/host|gamescope"` is clean after any interrupted run. Avoid unnecessary edits to `ampere-spirv` so the warm shader disk cache stays hot.
 
 ```bash
-ADDR=$(hc run --bg -- env radv_cooperative_matrix2_nv=true python3 tools/profile_causal.py --perf-unprivileged --perf-decoder /home/igorw/.local/bin/perf-zelda-unwind --perf-unwind-style libunwind --after-load 60 --sample-seconds 10 --launch python3 tools/run-game.py performance --build --private-display --seconds 125 --frame-causal-manual --native-code /home/igorw/Documents/zelda-rust/build/compiled-guest/resolved-recorder-bf1e9ed1b/oot-rust-native.so | python3 -c "import sys,json; print(json.load(sys.stdin)['address'])") && echo "Launched $ADDR" && hc wait --timeout 300 "$ADDR"
+ADDR=$(hc run --bg -- env radv_cooperative_matrix2_nv=true python3 tools/profile_causal.py --perf-unprivileged --perf-decoder /home/igorw/.local/bin/perf-zelda-unwind --perf-unwind-style libunwind --after-load 60 --sample-seconds 10 --launch python3 tools/run-game.py performance --build --private-display --seconds 125 --frame-causal-manual | python3 -c "import sys,json; print(json.load(sys.stdin)['address'])") && echo "Launched $ADDR" && hc wait --timeout 300 "$ADDR"
 ```
+
+Use the qualified default native guest. For an A/B, select the exact candidate with `--native-code` and its receipt with `--native-product`. Let the normal three automated A presses load Forest. Do not add movement, camera or Talk inputs to the matched run.
 
 Always check after each run:
 1. Untraced steady-state FPS (`game.err` `present.counter` deltas for `t >= 105s`, 10s buckets).
