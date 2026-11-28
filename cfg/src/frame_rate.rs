@@ -14,8 +14,7 @@ use std::sync::Arc;
 
 use crate::error::Result;
 use crate::patches::PatchTable;
-use crate::settings::Settings;
-use crate::state::Inner;
+use crate::settings::{Inner, Settings};
 use crate::{frame_clock, frame_limit};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

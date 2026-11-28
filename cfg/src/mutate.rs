@@ -8,10 +8,9 @@ use std::path::Path;
 
 use crate::error::Result;
 use crate::file_io::read_loaded;
-use crate::ini_parse::{self, MAX_ENTRIES};
-use crate::keys::{norm_key, prefixed};
-use crate::settings::Settings;
-use crate::state::Slot;
+use crate::ini::{self, MAX_ENTRIES};
+use crate::lookup::{norm_key, prefixed};
+use crate::settings::{Settings, Slot};
 
 impl Settings {
     pub fn load(&mut self, path: &Path) -> Result<bool> {
@@ -22,7 +21,7 @@ impl Settings {
             return Ok(false);
         };
         let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
-        table.slots = ini_parse::parse_ini(&bytes[..end])
+        table.slots = ini::parse_ini(&bytes[..end])
             .into_iter()
             .map(|(key, value)| Slot {
                 key,

@@ -5,13 +5,12 @@
 //! stays off until [`Resolution::heapdef_served`], because this crate does not
 //! serve RomFS during [`Resolution::init`].
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::heapdef;
 use crate::patches::PatchTable;
-use crate::res_decide::{self, Decision};
-use crate::res_heap;
 use crate::res_publish;
 use crate::settings::Settings;
+use crate::text::{parse_f64_full, skip_space};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Extent {
@@ -82,7 +81,7 @@ impl Resolution {
         game_version: i32,
     ) -> Result<Self> {
         let oot = patches.id("oot_native1080")?.is_some();
-        let decision = res_decide::decide(settings, oot)?;
+        let decision = decide(settings, oot)?;
         let mut res = Self::from_decision(patches, decision, game_version);
         if res.oot {
             res.on = res.ow != 0;
@@ -100,7 +99,7 @@ impl Resolution {
     }
 
     pub fn heap_extra_kib(&self) -> Result<u64> {
-        Ok(res_heap::extra_kib(
+        Ok(extra_kib(
             self.oot,
             self.ow,
             self.oh,
@@ -111,7 +110,7 @@ impl Resolution {
     }
 
     pub fn heap_extra_bytes(&self) -> Result<u64> {
-        Ok(res_heap::extra_bytes(self.heap_extra_kib()?))
+        Ok(extra_bytes(self.heap_extra_kib()?))
     }
 
     pub fn rebuild_heapdef(&self, table: &[u8]) -> Result<Vec<u8>> {
@@ -221,4 +220,140 @@ impl Resolution {
             page_fov: None,
         }
     }
+}
+
+pub(crate) struct Decision {
+    pub ow: u32,
+    pub oh: u32,
+    pub sw: u32,
+    pub sh: u32,
+    pub scene_set: bool,
+    pub oot: bool,
+}
+
+// TotK makes the chosen output even and caps the scaled scene at 4096.
+// OoT accepts only game size or 1920x1080, then applies the FSR preset.
+pub(crate) fn decide(settings: &Settings, oot: bool) -> Result<Decision> {
+    if oot {
+        let mut size = oot_size(&settings.value("TOTK_OUTPUT_RES")?)?;
+        let preset = crate::FsrPreset::from_settings(settings)?;
+        if preset.enabled() && size.ow != 1920 {
+            return Err(Error::FsrOutput);
+        }
+        if size.ow != 0 {
+            let scene = preset.scene();
+            size.sw = scene.width;
+            size.sh = scene.height;
+            size.scene_set = preset.enabled();
+        }
+        return Ok(size);
+    }
+    let (ow, oh) = accepted(&settings.value("TOTK_OUTPUT_RES")?).unwrap_or((1920, 1080));
+    let (k, mut scene_set) = scale(&settings.value("TOTK_RENDER_SCALE")?);
+    let sw = f64::from(ow) * k;
+    let sh = f64::from(oh) * k;
+    let fit = 1.0_f64.min(4096.0 / sw).min(4096.0 / sh);
+    if fit < 1.0 {
+        scene_set = true;
+    }
+    Ok(Decision {
+        ow,
+        oh,
+        sw: (sw * fit + 0.5) as u32,
+        sh: (sh * fit + 0.5) as u32,
+        scene_set,
+        oot: false,
+    })
+}
+
+fn oot_size(text: &str) -> Result<Decision> {
+    if text == "game" {
+        return Ok(Decision {
+            ow: 0,
+            oh: 0,
+            sw: 0,
+            sh: 0,
+            scene_set: false,
+            oot: true,
+        });
+    }
+    if text != "1920x1080" {
+        return Err(Error::OutputRes);
+    }
+    Ok(Decision {
+        ow: 1920,
+        oh: 1080,
+        sw: 1920,
+        sh: 1080,
+        scene_set: false,
+        oot: true,
+    })
+}
+
+fn scale(text: &str) -> (f64, bool) {
+    if text == "game" {
+        return (5.0 / 6.0, false);
+    }
+    match parse_f64_full(text) {
+        Some(pct) if (25.0..=400.0).contains(&pct) => (pct / 100.0, true),
+        _ => (5.0 / 6.0, false),
+    }
+}
+
+fn accepted(text: &str) -> Option<(u32, u32)> {
+    let (rest, width) = take_u32(skip_space(text))?;
+    let rest = rest.strip_prefix('x')?;
+    let (rest, height) = take_u32(rest)?;
+    if !rest.is_empty() {
+        return None;
+    }
+    if (1280..=7680).contains(&width) && (720..=4320).contains(&height) {
+        Some((width & !1, height & !1))
+    } else {
+        None
+    }
+}
+
+fn take_u32(text: &str) -> Option<(&str, u32)> {
+    let text = skip_space(text);
+    let bytes = text.as_bytes();
+    if bytes.is_empty() || !bytes[0].is_ascii_digit() {
+        return None;
+    }
+    let mut n: u64 = 0;
+    let mut i = 0;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        n = n
+            .saturating_mul(10)
+            .saturating_add(u64::from(bytes[i] - b'0'));
+        if n > u64::from(u32::MAX) {
+            return None;
+        }
+        i += 1;
+    }
+    Some((&text[i..], n as u32))
+}
+
+pub(crate) fn bigger(ow: u32, oh: u32, scene_set: bool) -> bool {
+    ow != 1920 || oh != 1080 || scene_set
+}
+
+// Grow from the shipped allocator by the excess output and scene pixel ratios,
+// rounded up to a multiple of 1024 KiB.
+pub(crate) fn extra_kib(oot: bool, ow: u32, oh: u32, sw: u32, sh: u32, scene_set: bool) -> u64 {
+    if oot || !bigger(ow, oh, scene_set) {
+        return 0;
+    }
+    let grow = ((f64::from(ow) * f64::from(oh)) / (1920.0 * 1080.0) - 1.0).max(0.0)
+        + ((f64::from(sw) * f64::from(sh)) / (1600.0 * 900.0) - 1.0).max(0.0);
+    if grow <= 0.0 {
+        return 0;
+    }
+    let scaled = (113_664.0 * (1.0 + grow) / 1024.0).ceil() as u64;
+    scaled.wrapping_mul(1024).wrapping_sub(113_664)
+}
+
+// Round the allocation to a 2 MiB boundary.
+pub(crate) fn extra_bytes(kib: u64) -> u64 {
+    ((kib << 10) + 0x1f_ffff) & !0x1f_ffff
 }

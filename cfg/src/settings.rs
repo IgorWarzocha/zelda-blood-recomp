@@ -5,13 +5,14 @@
 //! value counts as unset. [`Settings::load`] replaces the table; nothing else
 //! should call [`Settings::get`] while it runs.
 
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::error::Result;
 use crate::file_io::ini_beside_exe;
-use crate::state::Inner;
 
-pub use crate::ini_parse::MAX_ENTRIES;
+pub use crate::ini::MAX_ENTRIES;
 pub use crate::menu::{Apply, SettingMeta};
 pub use crate::profile::DeviceProfile;
 pub use crate::sections::Section;
@@ -103,5 +104,75 @@ impl Settings {
 
     pub(crate) fn note_oot(&self) {
         self.inner.note_oot();
+    }
+}
+
+pub(crate) struct Slot {
+    pub key: String,
+    pub value: Option<String>,
+    pub dirty: bool,
+    pub removed: bool,
+}
+
+pub(crate) struct Table {
+    pub slots: Vec<Slot>,
+    pub profile: Option<DeviceProfile>,
+    pub ini_path: Option<PathBuf>,
+}
+
+// Readers can check the generation without taking the table lock.
+pub(crate) struct Inner {
+    table: Mutex<Table>,
+    version: AtomicU32,
+    save_ok: AtomicBool,
+    oot: AtomicBool,
+}
+
+impl Inner {
+    pub(crate) fn process() -> Arc<Self> {
+        Arc::new(Self {
+            table: Mutex::new(Table {
+                slots: Vec::new(),
+                profile: None,
+                ini_path: None,
+            }),
+            version: AtomicU32::new(0),
+            save_ok: AtomicBool::new(true),
+            oot: AtomicBool::new(false),
+        })
+    }
+
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Table> {
+        self.table
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    pub(crate) fn getenv(&self, name: &str) -> Option<String> {
+        std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+    }
+
+    pub(crate) fn version(&self) -> u32 {
+        self.version.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn bump(&self) {
+        self.version.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(crate) fn save_ok(&self) -> bool {
+        self.save_ok.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_save_ok(&self, ok: bool) {
+        self.save_ok.store(ok, Ordering::Release);
+    }
+
+    pub(crate) fn note_oot(&self) {
+        self.oot.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn oot(&self) -> bool {
+        self.oot.load(Ordering::Acquire)
     }
 }

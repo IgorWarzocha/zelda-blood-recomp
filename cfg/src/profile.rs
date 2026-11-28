@@ -8,7 +8,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
-use crate::state::Inner;
+use crate::settings::Inner;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeviceProfile {

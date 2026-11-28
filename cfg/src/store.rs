@@ -7,7 +7,7 @@ use std::path::Path;
 
 use crate::error::{Error, Result};
 use crate::file_io::{self, SaveRead};
-use crate::ini_write::{self, IniSlot};
+use crate::ini::{self, IniSlot};
 use crate::settings::Settings;
 
 impl Settings {
@@ -46,7 +46,7 @@ impl Settings {
                     removed: slot.removed,
                 })
                 .collect();
-            ini_write::render_ini(&original, &view)
+            ini::render_ini(&original, &view)
         };
         if !file_io::write_atomic(path, &rendered) {
             self.inner.set_save_ok(false);
