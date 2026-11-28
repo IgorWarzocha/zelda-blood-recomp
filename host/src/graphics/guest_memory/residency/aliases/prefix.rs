@@ -9,6 +9,7 @@ pub(in crate::graphics::guest_memory) struct AliasPrefix {
     encoding: encoding::Encoding,
     audit: Option<preflight::Audit>,
     raw_writes: Vec<Range<u64>>,
+    geometry: Option<Box<geometry_probe::Batch>>,
 }
 
 #[derive(Default)]
@@ -59,6 +60,7 @@ impl Aliases {
             encoding: encoding::Encoding::new(workers),
             audit: preflight::Audit::begin(),
             raw_writes: Vec::new(),
+            geometry: None,
         }
     }
 }
@@ -238,6 +240,7 @@ impl AliasPrefix {
         }
         self.begin(accepted);
         let mut cut = Cut::new(accepted, &mut self.state);
+        let geometry = geometry_probe::active();
         let result: Result<Step, BootFault> = (|| {
             let (mut prepared, mut launches, mut selection) = match chosen {
                 Some(chosen) => (
@@ -334,6 +337,17 @@ impl AliasPrefix {
                         &mut [0; 4],
                     )?
                 };
+                if let Some(geometry) = geometry
+                    && let Some(draw) = program.diagnostic_indexed_at(point.index)
+                {
+                    self.geometry.get_or_insert_with(Default::default).sample(
+                        geometry,
+                        (self.encoding.logical, point.index),
+                        program,
+                        draw,
+                        &cut,
+                    );
+                }
                 if let Some(selected) = &mut selected
                     && !selected.bindings.is_empty()
                 {
@@ -385,6 +399,7 @@ impl AliasPrefix {
             bridges: self.encoding.count,
             bytes: self.encoding.bytes,
             direct: self.encoding.direct,
+            geometry: self.geometry,
         })
     }
 }

@@ -38,6 +38,15 @@ unsafe impl Send for VertexInput {}
 unsafe impl Sync for VertexInput {}
 
 impl VertexInput {
+    pub(crate) fn diagnostic_rows(
+        &self,
+    ) -> (
+        &[vk::VertexInputBindingDescription2EXT<'static>],
+        &[vk::VertexInputAttributeDescription2EXT<'static>],
+    ) {
+        (&self.bindings, &self.attributes)
+    }
+
     pub fn new(
         device: &Preparation,
         bindings: &[vk::VertexInputBindingDescription],

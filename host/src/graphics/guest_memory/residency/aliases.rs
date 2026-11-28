@@ -3,6 +3,7 @@ use super::{alias_geometry::AliasGeometry, intervals::Intervals, *};
 use crate::graphics::guest_memory::raw_words::{SeedRange, WordLoan, Words};
 mod copies;
 use copies::{Copies, SealedCopies};
+mod geometry_probe;
 mod material;
 mod operation;
 mod planes;
@@ -81,6 +82,7 @@ pub(in crate::graphics::guest_memory) struct AliasBatch<Programs = nvn::LinkedBa
     bridges: usize,
     bytes: u64,
     direct: usize,
+    geometry: Option<Box<geometry_probe::Batch>>,
 }
 
 impl AliasBatch<nvn::BatchRecording> {
@@ -92,6 +94,7 @@ impl AliasBatch<nvn::BatchRecording> {
             bridges: self.bridges,
             bytes: self.bytes,
             direct: self.direct,
+            geometry: self.geometry,
         })
     }
 }
@@ -110,6 +113,9 @@ impl AliasBatch {
             .programs
             .submit_after_releasing(device, producer, raw, blocked)
             .map_err(fault)?;
+        if let Some(geometry) = &self.geometry {
+            geometry.accepted(&receipt);
+        }
         if self.direct != 0 {
             platform::frame_trace::event(
                 "nvn_alias_image_replica",
