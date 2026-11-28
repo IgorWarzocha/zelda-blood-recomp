@@ -143,10 +143,10 @@ impl Buffer {
 pub(in crate::graphics) struct RecorderEvent(Option<events::Action>);
 
 impl RecorderEvent {
-    pub(in crate::graphics) fn owns(name: &str) -> bool {
+    pub(in crate::graphics) const fn owns(name: &str) -> bool {
         matches!(
-            name,
-            "nvnCommandBufferWaitEvent" | "nvnCommandBufferSignalEvent"
+            name.as_bytes(),
+            b"nvnCommandBufferWaitEvent" | b"nvnCommandBufferSignalEvent"
         )
     }
 

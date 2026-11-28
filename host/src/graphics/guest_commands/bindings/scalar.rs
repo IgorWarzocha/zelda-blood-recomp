@@ -26,13 +26,13 @@ pub(in crate::graphics::guest_commands) struct Write {
 }
 
 impl Kind {
-    pub(in crate::graphics::guest_commands) fn named(name: &str) -> Option<Self> {
-        Some(match name {
-            "nvnCommandBufferBindUniformBuffer" => Self::Uniform,
-            "nvnCommandBufferBindStorageBuffer" => Self::Storage,
-            "nvnCommandBufferBindTexture" | "nvnCommandBufferBindSeparateTexture" => Self::Texture,
-            "nvnCommandBufferBindSeparateSampler" => Self::Sampler,
-            "nvnCommandBufferBindImage" => Self::Image,
+    pub(in crate::graphics::guest_commands) const fn named(name: &str) -> Option<Self> {
+        Some(match name.as_bytes() {
+            b"nvnCommandBufferBindUniformBuffer" => Self::Uniform,
+            b"nvnCommandBufferBindStorageBuffer" => Self::Storage,
+            b"nvnCommandBufferBindTexture" | b"nvnCommandBufferBindSeparateTexture" => Self::Texture,
+            b"nvnCommandBufferBindSeparateSampler" => Self::Sampler,
+            b"nvnCommandBufferBindImage" => Self::Image,
             _ => return None,
         })
     }

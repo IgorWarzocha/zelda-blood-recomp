@@ -87,10 +87,14 @@ pub(crate) enum Decline {
 }
 
 impl ScalarOperation {
-    pub(in crate::graphics) fn named(name: &str) -> Option<Self> {
-        bindings::scalar::Kind::named(name)
-            .map(|kind| Self(Kind::Binding(kind)))
-            .or_else(|| graphics::scalar::Kind::named(name).map(|kind| Self(Kind::Graphics(kind))))
+    pub(in crate::graphics) const fn named(name: &str) -> Option<Self> {
+        if let Some(kind) = bindings::scalar::Kind::named(name) {
+            return Some(Self(Kind::Binding(kind)));
+        }
+        if let Some(kind) = graphics::scalar::Kind::named(name) {
+            return Some(Self(Kind::Graphics(kind)));
+        }
+        None
     }
 
     fn decode(self, x: &[u64; 32]) -> Result<Write, Invalid> {

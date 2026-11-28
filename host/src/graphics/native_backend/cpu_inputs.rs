@@ -5,13 +5,25 @@ mod recording;
 mod sdk;
 mod shaders;
 
-pub(super) fn prepare_recorder(cpu: &mut cpu::Cpu, name: &str) -> Result<(), BootFault> {
-    recording::prepare(cpu, name)
+pub(crate) use recording::RecorderInput;
+pub(crate) use sdk::SdkInput;
+
+pub(super) const fn classify_recorder(name: &str) -> RecorderInput {
+    recording::classify(name)
 }
 
-pub(super) fn prepare_sdk(cpu: &mut cpu::Cpu, name: &str) -> Result<(), BootFault> {
-    sdk::prepare(cpu, name)?;
-    shaders::prepare(cpu, name)
+pub(super) const fn classify_sdk(owner: Owner, name: &str) -> SdkInput {
+    sdk::classify(owner, name)
+}
+
+#[inline]
+pub(super) fn prepare_recorder(cpu: &mut cpu::Cpu, kind: RecorderInput) -> Result<(), BootFault> {
+    recording::prepare(cpu, kind)
+}
+
+#[inline]
+pub(super) fn prepare_sdk(cpu: &mut cpu::Cpu, kind: SdkInput) -> Result<(), BootFault> {
+    sdk::prepare(cpu, kind)
 }
 
 /// Call outside state/SDK locks at the original CPU consumer boundary.

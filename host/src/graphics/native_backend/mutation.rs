@@ -1,80 +1,55 @@
 //! Metadata mutations wait without a core or GPU owner.
 use super::*;
 
-pub(super) fn required(owner: Owner, name: &str) -> bool {
-    // Pool mapping/retirement and device identity/modes still need the
-    // detached preparation cut. Queue accounting is committed under GuestDevice
-    // at admission. Each accepted sync action owns its original Issue, and
-    // recorded events own their original backing word. Public sync/event
-    // finalization and queue-counter reset therefore need only the original
-    // SDK owner, not a device-wide preparation drain. Physical receipt binding
-    // and deferred completion waits remain at their original queue points.
-    // Mapped visibility operates under GuestDevice and its exact CPU/GPU
-    // ownership ledger. It changes no mapping or registered descriptor. A
-    // preparation lease must not delay the producer of a queued guest event.
+pub(super) const fn required(owner: Owner, name: &str) -> bool {
+    if !matches!(owner, Owner::Resource | Owner::DeviceObject) {
+        return false;
+    }
+    let bytes = name.as_bytes();
     let visibility = matches!(
-        name,
-        "nvnBufferFlushMappedRange"
-            | "nvnBufferInvalidateMappedRange"
-            | "nvnMemoryPoolFlushMappedRange"
-            | "nvnMemoryPoolInvalidateMappedRange"
+        bytes,
+        b"nvnBufferFlushMappedRange"
+            | b"nvnBufferInvalidateMappedRange"
+            | b"nvnMemoryPoolFlushMappedRange"
+            | b"nvnMemoryPoolInvalidateMappedRange"
     );
-    // These SDK observations only borrow existing metadata under GuestDevice.
-    // In particular BufferMap returns the already mapped CPU address. Making
-    // it a metadata writer parks guest producers behind unrelated preparation.
-    let observation = matches!(name, "nvnBufferMap" | "nvnMemoryPoolMap")
-        || name.starts_with("nvnBufferGet")
-        || name.starts_with("nvnTextureGet")
-        || name.starts_with("nvnMemoryPoolGet")
-        || name.starts_with("nvnTexturePoolGet")
-        || name.starts_with("nvnSamplerPoolGet")
-        || name.starts_with("nvnDeviceGet");
-    // Admitted submissions retain their exact buffer directory. Wrapper
-    // initialization/finalization changes no physical mapping or allocation;
-    // point watches independently revoke reuse of affected pointer recipes.
-    let buffer_wrapper = matches!(name, "nvnBufferInitialize" | "nvnBufferFinalize");
-    // A new pool cannot overlap any live address range. Admitted pool geometry
-    // and native mapping rows retain their original owners, including holes;
-    // installation publishes a new index without revoking those incarnations.
-    let new_pool = name == "nvnMemoryPoolInitialize";
-    // Recorded commands and registered descriptors own their exact texture
-    // incarnation. Removing its SDK lookup changes neither those bindings nor
-    // physical pool lifetime. Initialization separately qualifies its package.
-    let texture_wrapper = name == "nvnTextureFinalize";
-    // Descriptor-pool wrappers are directory entries over an existing pool.
-    // Accepted bindings retain the original Arc<Directory>; wrapper removal
-    // does not alter its backing, book or any registered physical slot.
+    let observation = matches!(bytes, b"nvnBufferMap" | b"nvnMemoryPoolMap")
+        || route::prefix(bytes, b"nvnBufferGet")
+        || route::prefix(bytes, b"nvnTextureGet")
+        || route::prefix(bytes, b"nvnMemoryPoolGet")
+        || route::prefix(bytes, b"nvnTexturePoolGet")
+        || route::prefix(bytes, b"nvnSamplerPoolGet")
+        || route::prefix(bytes, b"nvnDeviceGet");
+    let buffer_wrapper = matches!(bytes, b"nvnBufferInitialize" | b"nvnBufferFinalize");
+    let new_pool = matches!(bytes, b"nvnMemoryPoolInitialize");
+    let texture_wrapper = matches!(bytes, b"nvnTextureFinalize");
     let descriptor_wrapper = matches!(
-        name,
-        "nvnTexturePoolInitialize"
-            | "nvnTexturePoolFinalize"
-            | "nvnSamplerPoolInitialize"
-            | "nvnSamplerPoolFinalize"
+        bytes,
+        b"nvnTexturePoolInitialize"
+            | b"nvnTexturePoolFinalize"
+            | b"nvnSamplerPoolInitialize"
+            | b"nvnSamplerPoolFinalize"
     );
-    // New device identity and callback metadata cannot mutate an admitted
-    // device's captured modes. Finalize and mode mutation remain guarded.
-    let device_wrapper = matches!(name, "nvnDeviceInitialize" | "nvnDeviceInstallDebugCallback");
-    // Each accepted submission owns its descriptor book. Registration revokes
-    // the exact live slot before publishing a replacement; old admitted values
-    // survive independently and cannot resurrect a revoked cache product.
+    let device_wrapper = matches!(
+        bytes,
+        b"nvnDeviceInitialize" | b"nvnDeviceInstallDebugCallback"
+    );
     let descriptor_registration = matches!(
-        name,
-        "nvnTexturePoolRegisterTexture"
-            | "nvnTexturePoolRegisterImage"
-            | "nvnSamplerPoolRegisterSampler"
-            | "nvnSamplerPoolRegisterSamplerBuilder"
+        bytes,
+        b"nvnTexturePoolRegisterTexture"
+            | b"nvnTexturePoolRegisterImage"
+            | b"nvnSamplerPoolRegisterSampler"
+            | b"nvnSamplerPoolRegisterSamplerBuilder"
     );
-    // These resource label handlers have no metadata or execution effects.
     let label = matches!(
-        name,
-        "nvnBufferSetDebugLabel"
-            | "nvnMemoryPoolSetDebugLabel"
-            | "nvnTextureSetDebugLabel"
-            | "nvnTexturePoolSetDebugLabel"
-            | "nvnSamplerPoolSetDebugLabel"
+        bytes,
+        b"nvnBufferSetDebugLabel"
+            | b"nvnMemoryPoolSetDebugLabel"
+            | b"nvnTextureSetDebugLabel"
+            | b"nvnTexturePoolSetDebugLabel"
+            | b"nvnSamplerPoolSetDebugLabel"
     );
-    matches!(owner, Owner::Resource | Owner::DeviceObject)
-        && !visibility
+    !visibility
         && !observation
         && !buffer_wrapper
         && !new_pool

@@ -1,322 +1,406 @@
 //! NVN CPU object and data operands, resolved before acquiring their owners.
 use super::*;
 
-pub(super) fn prepare(cpu: &mut cpu::Cpu, name: &str) -> Result<(), BootFault> {
-    if name.ends_with("SetDebugLabel") {
+#[derive(Clone, Copy)]
+pub(crate) enum SdkInput {
+    None,
+    QueueSubmitCommands,
+    InitPair {
+        read_bytes: u64,
+        write_bytes: u64,
+    },
+    WriteArg0(u64),
+    WriteArg1(u64),
+    WriteArg2(u64),
+    MemoryPoolFinalize,
+    MemoryPoolMapVirtual,
+    ReadArg0Offset {
+        offset: u64,
+        len: u64,
+    },
+    ReadArg2(u64),
+    ReadArg3(u64),
+    TextureGetSwizzle,
+    TextureTexels,
+    EventBuilderGetStorage,
+    Object {
+        bytes: u64,
+        is_set: bool,
+        extra: ObjectExtra,
+    },
+    SamplerQuery {
+        builder: bool,
+        kind: SamplerQueryKind,
+    },
+    Shader(shaders::ShaderInput),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ObjectExtra {
+    None,
+    ReadArg1(u64),
+    WindowBuilderSetTextures,
+    WriteArg1(u64),
+    WriteArgs1To4Four,
+    WriteArgs1To2Four,
+    WriteArgs2To5One,
+    WriteArgs2To4Four,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum SamplerQueryKind {
+    None,
+    TwoU32,
+    ThreeU32,
+    BorderColor16,
+}
+
+pub(in crate::graphics::native_backend) const fn classify(owner: Owner, name: &str) -> SdkInput {
+    use SdkInput as S;
+    if matches!(owner, Owner::Recorder | Owner::Unsupported) {
+        return S::None;
+    }
+    let bytes = name.as_bytes();
+    if route::suffix(bytes, b"SetDebugLabel") {
+        return S::None;
+    }
+    match bytes {
+        b"nvnQueueSubmitCommands" => return S::QueueSubmitCommands,
+        b"nvnDeviceInitialize" => {
+            return S::InitPair {
+                read_bytes: 4,
+                write_bytes: 32,
+            };
+        }
+        b"nvnDeviceFinalize"
+        | b"nvnBufferFinalize"
+        | b"nvnTextureFinalize"
+        | b"nvnSamplerFinalize"
+        | b"nvnQueueFinalize"
+        | b"nvnSyncFinalize"
+        | b"nvnEventFinalize"
+        | b"nvnWindowFinalize" => return S::WriteArg0(4),
+        b"nvnDeviceSetWindowOriginMode"
+        | b"nvnDeviceSetDepthMode"
+        | b"nvnDeviceInstallDebugCallback" => return S::WriteArg0(32),
+        b"nvnDeviceGetInteger" | b"nvnWindowAcquireTexture" => return S::WriteArg2(4),
+        b"nvnMemoryPoolInitialize" => {
+            return S::InitPair {
+                read_bytes: 32,
+                write_bytes: 56,
+            };
+        }
+        b"nvnMemoryPoolFinalize" => return S::MemoryPoolFinalize,
+        b"nvnMemoryPoolMapVirtual" => return S::MemoryPoolMapVirtual,
+        b"nvnMemoryPoolGetBufferAddress"
+        | b"nvnTexturePoolGetMemoryOffset"
+        | b"nvnSamplerPoolGetMemoryOffset" => return S::ReadArg0Offset { offset: 8, len: 8 },
+        b"nvnMemoryPoolGetSize" => return S::ReadArg0Offset { offset: 16, len: 8 },
+        b"nvnMemoryPoolGetFlags" => return S::ReadArg0Offset { offset: 4, len: 4 },
+        b"nvnBufferInitialize" => {
+            return S::InitPair {
+                read_bytes: 32,
+                write_bytes: 32,
+            };
+        }
+        b"nvnTextureInitialize" => {
+            return S::InitPair {
+                read_bytes: 88,
+                write_bytes: 128,
+            };
+        }
+        b"nvnTextureGetSwizzle" => return S::TextureGetSwizzle,
+        b"nvnTextureGetMemoryPool" => {
+            return S::ReadArg0Offset {
+                offset: 104,
+                len: 8,
+            };
+        }
+        b"nvnTextureReadTexels"
+        | b"nvnTextureReadTexelsStrided"
+        | b"nvnTextureWriteTexels"
+        | b"nvnTextureWriteTexelsStrided"
+        | b"nvnTextureFlushTexels"
+        | b"nvnTextureInvalidateTexels" => return S::TextureTexels,
+        b"nvnTexturePoolInitialize"
+        | b"nvnSamplerPoolInitialize"
+        | b"nvnTexturePoolFinalize"
+        | b"nvnSamplerPoolFinalize" => return S::WriteArg0(24),
+        b"nvnTexturePoolGetMemoryPool" | b"nvnSamplerPoolGetMemoryPool" => {
+            return S::ReadArg0Offset { offset: 0, len: 8 };
+        }
+        b"nvnTexturePoolGetSize" | b"nvnSamplerPoolGetSize" => {
+            return S::ReadArg0Offset { offset: 16, len: 4 };
+        }
+        b"nvnTexturePoolRegisterTexture" | b"nvnTexturePoolRegisterImage" => {
+            return S::ReadArg3(16);
+        }
+        b"nvnSamplerPoolRegisterSampler" => return S::ReadArg2(48),
+        b"nvnSamplerPoolRegisterSamplerBuilder" => return S::ReadArg2(52),
+        b"nvnSamplerInitialize" => {
+            return S::InitPair {
+                read_bytes: 52,
+                write_bytes: 48,
+            };
+        }
+        b"nvnCommandBufferInitialize" => return S::WriteArg0(0xa0),
+        b"nvnQueueInitialize" => {
+            return S::InitPair {
+                read_bytes: 16,
+                write_bytes: 40,
+            };
+        }
+        b"nvnSyncInitialize" => return S::WriteArg0(16),
+        b"nvnEventInitialize" => {
+            return S::InitPair {
+                read_bytes: 16,
+                write_bytes: 16,
+            };
+        }
+        b"nvnEventBuilderGetStorage" => return S::EventBuilderGetStorage,
+        b"nvnWindowInitialize" => {
+            return S::InitPair {
+                read_bytes: 64,
+                write_bytes: 4,
+            };
+        }
+        b"nvnWindowGetCrop" => return S::WriteArg1(16),
+        _ => {}
+    }
+    if let Some(shader) = shaders::classify(bytes) {
+        return S::Shader(shader);
+    }
+    if let Some(field) = route::strip_prefix(bytes, b"nvnSamplerBuilderGet") {
+        return S::SamplerQuery {
+            builder: true,
+            kind: classify_sampler_field(field),
+        };
+    }
+    if let Some((obj_bytes, op)) = match_object_prefix(bytes) {
+        let is_set = route::prefix(op, b"Set");
+        let extra = match bytes {
+            b"nvnSamplerBuilderSetBorderColor"
+            | b"nvnSamplerBuilderSetBorderColori"
+            | b"nvnSamplerBuilderSetBorderColorui" => ObjectExtra::ReadArg1(16),
+            b"nvnWindowBuilderSetTextures" => ObjectExtra::WindowBuilderSetTextures,
+            b"nvnTextureBuilderGetPackagedTextureLayout" => ObjectExtra::WriteArg1(8),
+            b"nvnTextureBuilderGetSwizzle"
+            | b"nvnTextureViewGetSwizzle"
+            | b"nvnBlendStateGetBlendFunc" => ObjectExtra::WriteArgs1To4Four,
+            b"nvnTextureViewGetLevels"
+            | b"nvnTextureViewGetLayers"
+            | b"nvnBlendStateGetBlendEquation"
+            | b"nvnVertexAttribStateGetFormat" => ObjectExtra::WriteArgs1To2Four,
+            b"nvnTextureViewGetFormat"
+            | b"nvnTextureViewGetTarget"
+            | b"nvnTextureViewGetDepthStencilMode" => ObjectExtra::WriteArg1(4),
+            b"nvnTextureBuilderSetPackagedTextureLayout" => ObjectExtra::ReadArg1(8),
+            b"nvnChannelMaskStateGetChannelMask" => ObjectExtra::WriteArgs2To5One,
+            b"nvnDepthStencilStateGetStencilOp" => ObjectExtra::WriteArgs2To4Four,
+            _ => ObjectExtra::None,
+        };
+        return S::Object {
+            bytes: obj_bytes,
+            is_set,
+            extra,
+        };
+    }
+    if let Some(field) = route::strip_prefix(bytes, b"nvnSamplerGet") {
+        return S::SamplerQuery {
+            builder: false,
+            kind: classify_sampler_field(field),
+        };
+    }
+    S::None
+}
+
+const fn classify_sampler_field(field: &[u8]) -> SamplerQueryKind {
+    match field {
+        b"MinMagFilter" | b"Compare" | b"LodClamp" => SamplerQueryKind::TwoU32,
+        b"WrapMode" => SamplerQueryKind::ThreeU32,
+        b"BorderColor" | b"BorderColori" | b"BorderColorui" => SamplerQueryKind::BorderColor16,
+        _ => SamplerQueryKind::None,
+    }
+}
+
+const fn match_object_prefix(bytes: &[u8]) -> Option<(u64, &[u8])> {
+    const TABLE: &[(&[u8], u64)] = &[
+        (b"nvnMemoryPoolBuilder", 32),
+        (b"nvnBufferBuilder", 32),
+        (b"nvnTextureBuilder", 88),
+        (b"nvnTextureView", 16),
+        (b"nvnSamplerBuilder", 56),
+        (b"nvnQueueBuilder", 64),
+        (b"nvnWindowBuilder", 64),
+        (b"nvnEventBuilder", 16),
+        (b"nvnDeviceBuilder", 4),
+        (b"nvnBlendState", 8),
+        (b"nvnColorState", 4),
+        (b"nvnChannelMaskState", 4),
+        (b"nvnPolygonState", 4),
+        (b"nvnDepthStencilState", 8),
+        (b"nvnVertexAttribState", 4),
+        (b"nvnVertexStreamState", 8),
+        (b"nvnMultisampleState", 10),
+    ];
+    let mut i = 0;
+    while i < TABLE.len() {
+        let (prefix, size) = TABLE[i];
+        if let Some(rest) = route::strip_prefix(bytes, prefix) {
+            return Some((size, rest));
+        }
+        i += 1;
+    }
+    None
+}
+
+pub(super) fn prepare(cpu: &mut cpu::Cpu, kind: SdkInput) -> Result<(), BootFault> {
+    use SdkInput as S;
+    if matches!(kind, S::None) {
         return Ok(());
     }
     let x = &cpu.x;
     let mut reads = [(0, 0); 6];
     let mut writes = [(0, 0); 6];
-    let (nr, nw) = match name {
-        "nvnQueueSubmitCommands" => {
+    let (nr, nw) = match kind {
+        S::None => return Ok(()),
+        S::Shader(shader) => return shaders::prepare(cpu, shader),
+        S::QueueSubmitCommands => {
             reads[0] = (x[2], array_bytes(x[1], 65536, 8));
             (1, 0)
         }
-        "nvnDeviceInitialize" => {
-            reads[0] = (x[1], 4);
-            writes[0] = (x[0], 32);
+        S::InitPair {
+            read_bytes,
+            write_bytes,
+        } => {
+            reads[0] = (x[1], read_bytes);
+            writes[0] = (x[0], write_bytes);
             (1, 1)
         }
-        "nvnDeviceFinalize" => {
-            writes[0] = (x[0], 4);
+        S::WriteArg0(bytes) => {
+            writes[0] = (x[0], bytes);
             (0, 1)
         }
-        "nvnDeviceSetWindowOriginMode"
-        | "nvnDeviceSetDepthMode"
-        | "nvnDeviceInstallDebugCallback" => {
-            writes[0] = (x[0], 32);
+        S::WriteArg1(bytes) => {
+            writes[0] = (x[1], bytes);
             (0, 1)
         }
-        "nvnDeviceGetInteger" => {
-            writes[0] = (x[2], 4);
+        S::WriteArg2(bytes) => {
+            writes[0] = (x[2], bytes);
             (0, 1)
         }
-        "nvnMemoryPoolInitialize" => {
-            reads[0] = (x[1], 32);
-            writes[0] = (x[0], 56);
-            (1, 1)
-        }
-        "nvnMemoryPoolFinalize" => {
+        S::MemoryPoolFinalize => {
             reads[0] = (x[0], 56);
             writes[0] = (x[0], 56);
             (1, 1)
         }
-        "nvnMemoryPoolMapVirtual" => {
+        S::MemoryPoolMapVirtual => {
             reads[0] = (x[2], array_bytes(x[1], i32::MAX as usize, 40));
             (1, 0)
         }
-        "nvnMemoryPoolGetBufferAddress" => {
-            reads[0] = (x[0].saturating_add(8), 8);
+        S::ReadArg0Offset { offset, len } => {
+            reads[0] = (x[0].saturating_add(offset), len);
             (1, 0)
         }
-        "nvnMemoryPoolGetSize" => {
-            reads[0] = (x[0].saturating_add(16), 8);
+        S::ReadArg2(bytes) => {
+            reads[0] = (x[2], bytes);
             (1, 0)
         }
-        "nvnMemoryPoolGetFlags" => {
-            reads[0] = (x[0].saturating_add(4), 4);
+        S::ReadArg3(bytes) => {
+            reads[0] = (x[3], bytes);
             (1, 0)
         }
-        "nvnBufferInitialize" => {
-            reads[0] = (x[1], 32);
-            writes[0] = (x[0], 32);
-            (1, 1)
-        }
-        "nvnBufferFinalize" => {
-            writes[0] = (x[0], 4);
-            (0, 1)
-        }
-        "nvnTextureInitialize" => {
-            reads[0] = (x[1], 88);
-            writes[0] = (x[0], 128);
-            (1, 1)
-        }
-        "nvnTextureFinalize" => {
-            writes[0] = (x[0], 4);
-            (0, 1)
-        }
-        "nvnTextureGetSwizzle" => {
+        S::TextureGetSwizzle => {
             for i in 1..=4 {
                 writes[i - 1] = (x[i], 4);
             }
             (0, 4)
         }
-        "nvnTextureGetMemoryPool" => {
-            reads[0] = (x[0].saturating_add(104), 8);
-            (1, 0)
-        }
-        "nvnTextureReadTexels"
-        | "nvnTextureReadTexelsStrided"
-        | "nvnTextureWriteTexels"
-        | "nvnTextureWriteTexelsStrided"
-        | "nvnTextureFlushTexels"
-        | "nvnTextureInvalidateTexels" => {
-            // The texel owner admits the exact strided data rows after decoding this region.
+        S::TextureTexels => {
             reads[..2].copy_from_slice(&[(x[1], 16), (x[2], 24)]);
             (2, 0)
         }
-        "nvnTexturePoolInitialize"
-        | "nvnSamplerPoolInitialize"
-        | "nvnTexturePoolFinalize"
-        | "nvnSamplerPoolFinalize" => {
-            writes[0] = (x[0], 24);
-            (0, 1)
-        }
-        "nvnTexturePoolGetMemoryPool" | "nvnSamplerPoolGetMemoryPool" => {
-            reads[0] = (x[0], 8);
-            (1, 0)
-        }
-        "nvnTexturePoolGetMemoryOffset" | "nvnSamplerPoolGetMemoryOffset" => {
-            reads[0] = (x[0].saturating_add(8), 8);
-            (1, 0)
-        }
-        "nvnTexturePoolGetSize" | "nvnSamplerPoolGetSize" => {
-            reads[0] = (x[0].saturating_add(16), 4);
-            (1, 0)
-        }
-        "nvnTexturePoolRegisterTexture" | "nvnTexturePoolRegisterImage" => {
-            reads[0] = (x[3], 16);
-            (1, 0)
-        }
-        "nvnSamplerPoolRegisterSampler" => {
-            reads[0] = (x[2], 48);
-            (1, 0)
-        }
-        "nvnSamplerPoolRegisterSamplerBuilder" => {
-            reads[0] = (x[2], 52);
-            (1, 0)
-        }
-        "nvnSamplerInitialize" => {
-            reads[0] = (x[1], 52);
-            writes[0] = (x[0], 48);
-            (1, 1)
-        }
-        "nvnSamplerFinalize" => {
-            writes[0] = (x[0], 4);
-            (0, 1)
-        }
-        "nvnCommandBufferInitialize" => {
-            writes[0] = (x[0], 0xa0);
-            (0, 1)
-        }
-        "nvnQueueInitialize" => {
-            reads[0] = (x[1], 16);
-            writes[0] = (x[0], 40);
-            (1, 1)
-        }
-        "nvnQueueFinalize" | "nvnSyncFinalize" | "nvnEventFinalize" => {
-            writes[0] = (x[0], 4);
-            (0, 1)
-        }
-        "nvnSyncInitialize" => {
-            writes[0] = (x[0], 16);
-            (0, 1)
-        }
-        "nvnEventInitialize" => {
-            reads[0] = (x[1], 16);
-            writes[0] = (x[0], 16);
-            (1, 1)
-        }
-        "nvnEventBuilderGetStorage" => {
+        S::EventBuilderGetStorage => {
             reads[0] = (x[0], 16);
             writes[0] = (x[1], 8);
             writes[1] = (x[2], 8);
             (1, 2)
         }
-        "nvnWindowInitialize" => {
-            reads[0] = (x[1], 64);
-            writes[0] = (x[0], 4);
-            (1, 1)
+        S::Object {
+            bytes,
+            is_set,
+            extra,
+        } => {
+            reads[0] = (x[0], bytes);
+            let mut nr = 1;
+            let mut nw = 0;
+            if is_set {
+                writes[0] = (x[0], bytes);
+                nw = 1;
+            }
+            match extra {
+                ObjectExtra::None => {}
+                ObjectExtra::ReadArg1(len) => {
+                    reads[nr] = (x[1], len);
+                    nr += 1;
+                }
+                ObjectExtra::WindowBuilderSetTextures => {
+                    reads[nr] = (x[2], array_bytes(x[1], 4, 8));
+                    nr += 1;
+                }
+                ObjectExtra::WriteArg1(len) => {
+                    writes[nw] = (x[1], len);
+                    nw += 1;
+                }
+                ObjectExtra::WriteArgs1To4Four => {
+                    for i in 1..=4 {
+                        writes[nw] = (x[i], 4);
+                        nw += 1;
+                    }
+                }
+                ObjectExtra::WriteArgs1To2Four => {
+                    for i in 1..=2 {
+                        writes[nw] = (x[i], 4);
+                        nw += 1;
+                    }
+                }
+                ObjectExtra::WriteArgs2To5One => {
+                    for i in 2..=5 {
+                        writes[nw] = (x[i], 1);
+                        nw += 1;
+                    }
+                }
+                ObjectExtra::WriteArgs2To4Four => {
+                    for i in 2..=4 {
+                        writes[nw] = (x[i], 4);
+                        nw += 1;
+                    }
+                }
+            }
+            (nr, nw)
         }
-        "nvnWindowFinalize" => {
-            writes[0] = (x[0], 4);
-            (0, 1)
+        S::SamplerQuery { builder, kind } => {
+            reads[0] = (x[0], if builder { 52 } else { 48 });
+            let nw = match kind {
+                SamplerQueryKind::None => 0,
+                SamplerQueryKind::TwoU32 => {
+                    writes[0] = (x[1], 4);
+                    writes[1] = (x[2], 4);
+                    2
+                }
+                SamplerQueryKind::ThreeU32 => {
+                    writes[0] = (x[1], 4);
+                    writes[1] = (x[2], 4);
+                    writes[2] = (x[3], 4);
+                    3
+                }
+                SamplerQueryKind::BorderColor16 => {
+                    writes[0] = (x[1], 16);
+                    1
+                }
+            };
+            (1, nw)
         }
-        "nvnWindowGetCrop" => {
-            writes[0] = (x[1], 16);
-            (0, 1)
-        }
-        "nvnWindowAcquireTexture" => {
-            writes[0] = (x[2], 4);
-            (0, 1)
-        }
-        _ => return objects(cpu, name),
     };
     admit_cpu_access(cpu, &reads[..nr], &writes[..nw])
-}
-
-fn objects(cpu: &mut cpu::Cpu, name: &str) -> Result<(), BootFault> {
-    if name.starts_with("nvnSamplerBuilderGet") {
-        return sampler_queries(cpu, name);
-    }
-    let x = &cpu.x;
-    // These are the concrete CPU ABI objects owned by their builders/setters.
-    // Admit the bounded object before a partial field store preserves its neighbours.
-    let object = [
-        ("nvnMemoryPoolBuilder", 32),
-        ("nvnBufferBuilder", 32),
-        ("nvnTextureBuilder", 88),
-        ("nvnTextureView", 16),
-        ("nvnSamplerBuilder", 56),
-        ("nvnQueueBuilder", 64),
-        ("nvnWindowBuilder", 64),
-        ("nvnEventBuilder", 16),
-        ("nvnDeviceBuilder", 4),
-        ("nvnBlendState", 8),
-        ("nvnColorState", 4),
-        ("nvnChannelMaskState", 4),
-        ("nvnPolygonState", 4),
-        ("nvnDepthStencilState", 8),
-        ("nvnVertexAttribState", 4),
-        ("nvnVertexStreamState", 8),
-        ("nvnMultisampleState", 10),
-    ]
-    .into_iter()
-    .find_map(|(prefix, bytes)| name.strip_prefix(prefix).map(|op| (bytes, op)));
-    let Some((bytes, op)) = object else {
-        return sampler_queries(cpu, name);
-    };
-    let mut reads = [(0, 0); 3];
-    let mut writes = [(0, 0); 6];
-    reads[0] = (x[0], bytes);
-    let mut nr = 1;
-    let mut nw = 0;
-    if op.starts_with("Set") {
-        writes[0] = (x[0], bytes);
-        nw = 1;
-    }
-    match name {
-        "nvnSamplerBuilderSetBorderColor"
-        | "nvnSamplerBuilderSetBorderColori"
-        | "nvnSamplerBuilderSetBorderColorui" => {
-            reads[nr] = (x[1], 16);
-            nr += 1;
-        }
-        "nvnWindowBuilderSetTextures" => {
-            reads[nr] = (x[2], array_bytes(x[1], 4, 8));
-            nr += 1;
-        }
-        "nvnTextureBuilderGetPackagedTextureLayout" => {
-            writes[nw] = (x[1], 8);
-            nw += 1;
-        }
-        "nvnTextureBuilderGetSwizzle" | "nvnTextureViewGetSwizzle" => {
-            for i in 1..=4 {
-                writes[nw] = (x[i], 4);
-                nw += 1;
-            }
-        }
-        "nvnTextureViewGetLevels" | "nvnTextureViewGetLayers" => {
-            for i in 1..=2 {
-                writes[nw] = (x[i], 4);
-                nw += 1;
-            }
-        }
-        "nvnTextureViewGetFormat"
-        | "nvnTextureViewGetTarget"
-        | "nvnTextureViewGetDepthStencilMode" => {
-            writes[nw] = (x[1], 4);
-            nw += 1;
-        }
-        "nvnTextureBuilderSetPackagedTextureLayout" => {
-            reads[nr] = (x[1], 8);
-            nr += 1;
-        }
-        "nvnBlendStateGetBlendFunc" => {
-            for i in 1..=4 {
-                writes[nw] = (x[i], 4);
-                nw += 1;
-            }
-        }
-        "nvnBlendStateGetBlendEquation" | "nvnVertexAttribStateGetFormat" => {
-            for i in 1..=2 {
-                writes[nw] = (x[i], 4);
-                nw += 1;
-            }
-        }
-        "nvnChannelMaskStateGetChannelMask" => {
-            for i in 2..=5 {
-                writes[nw] = (x[i], 1);
-                nw += 1;
-            }
-        }
-        "nvnDepthStencilStateGetStencilOp" => {
-            for i in 2..=4 {
-                writes[nw] = (x[i], 4);
-                nw += 1;
-            }
-        }
-        _ => {}
-    }
-    admit_cpu_access(cpu, &reads[..nr], &writes[..nw])?;
-    sampler_queries(cpu, name)
-}
-
-fn sampler_queries(cpu: &mut cpu::Cpu, name: &str) -> Result<(), BootFault> {
-    let (builder, field) = if let Some(field) = name.strip_prefix("nvnSamplerBuilderGet") {
-        (true, field)
-    } else if let Some(field) = name.strip_prefix("nvnSamplerGet") {
-        (false, field)
-    } else {
-        return Ok(());
-    };
-    let x = &cpu.x;
-    let reads = [(x[0], if builder { 52 } else { 48 })];
-    let mut writes = [(0, 0); 3];
-    let nw = match field {
-        "MinMagFilter" | "Compare" | "LodClamp" => 2,
-        "WrapMode" => 3,
-        "BorderColor" | "BorderColori" | "BorderColorui" => {
-            writes[0] = (x[1], 16);
-            1
-        }
-        _ => 0,
-    };
-    if !matches!(field, "BorderColor" | "BorderColori" | "BorderColorui") {
-        for i in 0..nw {
-            writes[i] = (x[i + 1], 4);
-        }
-    }
-    admit_cpu_access(cpu, &reads, &writes[..nw])
 }

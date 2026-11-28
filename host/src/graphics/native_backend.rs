@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex, TryLockError};
 use std::time::Instant;
 
 pub(super) use devices::{DeviceModes, DeviceRef};
-pub(super) use route::{Owner, owner};
+pub(super) use route::{Owner, ProcMeta, SpecialProc, proc_meta};
 
 pub(crate) type SharedDevice = Arc<Owners>;
 
@@ -256,22 +256,26 @@ fn with_memory<T>(
     active::with_space(body).map_err(|detail| BootFault::Memory { detail })
 }
 
-pub(super) fn invoke(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
-    let _call = platform::frame_trace::Interval::begin("nvn_sdk", format_args!("name={name}"));
-    let args: [u64; 8] = cpu.x[..8].try_into().unwrap();
-    let lr = cpu.x[30];
-    invoke_checked(owner, name, cpu).map_err(|error| match error {
+pub(super) fn invoke(meta: &'static ProcMeta, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
+    let _call =
+        platform::frame_trace::Interval::begin("nvn_sdk", format_args!("name={}", meta.name));
+    invoke_checked(meta, cpu).map_err(|error| match error {
         BootFault::Graphics { detail } => BootFault::Graphics {
-            detail: format!("nvn::{name}, lr={lr:#x}, x0..x7={args:#x?}: {detail}"),
+            detail: format!(
+                "nvn::{}, lr={:#x}, x0..x7={:#x?}: {detail}",
+                meta.name,
+                cpu.x[30],
+                &cpu.x[..8],
+            ),
         },
         other => other,
     })
 }
 
-fn invoke_checked(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
-    if !matches!(owner, Owner::Recorder | Owner::Unsupported) {
-        cpu_inputs::prepare_sdk(cpu, name)?;
-    }
+fn invoke_checked(meta: &'static ProcMeta, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
+    let owner = meta.owner;
+    let name = meta.name;
+    cpu_inputs::prepare_sdk(cpu, meta.sdk_input)?;
     if matches!(
         owner,
         Owner::Device | Owner::Sampler | Owner::StateObject | Owner::ResourceAbi
@@ -294,7 +298,7 @@ fn invoke_checked(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), Bo
         return Err(unsupported());
     }
     let device = active::with_rest(|rest| rest.native_graphics.clone());
-    if name == "nvnQueueSubmitCommands" {
+    if meta.special == SpecialProc::QueueSubmitCommands {
         let address = cpu.x[0];
         let selected = with_owner_marked(
             cpu,
@@ -326,14 +330,14 @@ fn invoke_checked(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), Bo
     let mut retry = false;
     loop {
         let deferred = if matches!(owner, Owner::Recorder) {
-            recording::invoke(cpu, &device, name, !retry)?
+            recording::invoke(cpu, &device, meta, !retry)?
         } else if matches!(owner, Owner::NativeRecorder) {
-            recording::invoke_native(cpu, &device, name, !retry)?
+            recording::invoke_native(cpu, &device, meta, !retry)?
         } else if matches!(owner, Owner::BufferObject) {
             buffers::invoke(cpu, &device, name, !retry)?
-        } else if name == "nvnTextureInitialize" {
+        } else if meta.special == SpecialProc::TextureInitialize {
             texture_initialization::invoke(cpu, &device, !retry)?
-        } else if mutation::required(owner, name) {
+        } else if meta.mutation_required {
             mutation::invoke(cpu, &device, owner, name, !retry)?
         } else {
             admit(

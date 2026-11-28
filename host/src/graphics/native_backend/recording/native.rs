@@ -1,16 +1,18 @@
 //! Native recorder callbacks borrow GuestDevice only once the recorder is free.
 //! A contended recorder wait performs no callback effects and keeps its Arc.
 use super::super::ownership::with_native_owner;
-use super::{Call, Deferred, Owners, guest_commands, select, with_owner_marked};
+use super::{
+    Call, Deferred, Owners, ProcMeta, SpecialProc, guest_commands, select, with_owner_marked,
+};
 use crate::fault::BootFault;
 
 pub(in crate::graphics::native_backend) fn invoke(
     cpu: &mut cpu::Cpu,
     owners: &Owners,
-    name: &str,
+    meta: &'static ProcMeta,
     can_retry: bool,
 ) -> Result<Option<Deferred>, BootFault> {
-    if name == "nvnCommandBufferInitialize" {
+    if meta.special == SpecialProc::CommandBufferInitialize {
         return with_native_owner(
             cpu,
             &owners.gpu,
@@ -29,7 +31,7 @@ pub(in crate::graphics::native_backend) fn invoke(
     }
     // The original event and mode fault precedes recorder lookup. Select its
     // immutable backing once and retain it through any owner wait.
-    let event = if guest_commands::RecorderEvent::owns(name) {
+    let event = if meta.recorder_event {
         with_owner_marked(cpu, &owners.gpu, "native NVN device", |gpu, cpu, _| {
             guest_commands::RecorderEvent::capture(
                 gpu,
@@ -38,13 +40,13 @@ pub(in crate::graphics::native_backend) fn invoke(
                     deferred: None,
                     can_retry,
                 },
-                name,
+                meta.name,
             )
         })?
     } else {
         guest_commands::RecorderEvent::empty()
     };
-    let (recorder, hit) = select(cpu, owners, name, can_retry)?;
+    let (recorder, hit) = select(cpu, owners, meta.special, can_retry)?;
     with_native_owner(
         cpu,
         &owners.gpu,
@@ -57,7 +59,7 @@ pub(in crate::graphics::native_backend) fn invoke(
                 deferred: None,
                 can_retry,
             };
-            if !guest_commands::record_native(gpu, state, &mut call, name, event)? {
+            if !guest_commands::record_native(gpu, state, &mut call, meta.name, event)? {
                 return Err(super::super::unsupported());
             }
             Ok(call.deferred)

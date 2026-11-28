@@ -32,18 +32,18 @@ pub(in crate::graphics::guest_commands) enum Write {
 }
 
 impl Kind {
-    pub(in crate::graphics::guest_commands) fn named(name: &str) -> Option<Self> {
-        Some(match name {
-            "nvnCommandBufferSetScissor" => Self::Scissor,
-            "nvnCommandBufferSetRenderEnable" => Self::RenderEnable,
-            "nvnCommandBufferSetRasterizerDiscard" => Self::RasterDiscard,
-            "nvnCommandBufferSetDepthClamp" => Self::DepthClamp,
-            "nvnCommandBufferSetShadingRatePaletteMode" => Self::RateViewport,
-            "nvnCommandBufferSetPrimitiveRestart" => Self::Restart,
-            "nvnCommandBufferSetGeometryProcessingMode" => Self::Geometry,
-            "nvnCommandBufferSetSampleMask" => Self::SampleMask,
-            "nvnCommandBufferSetPatchSize" => Self::PatchSize,
-            "nvnCommandBufferBindVertexBuffer" => Self::Vertex,
+    pub(in crate::graphics::guest_commands) const fn named(name: &str) -> Option<Self> {
+        Some(match name.as_bytes() {
+            b"nvnCommandBufferSetScissor" => Self::Scissor,
+            b"nvnCommandBufferSetRenderEnable" => Self::RenderEnable,
+            b"nvnCommandBufferSetRasterizerDiscard" => Self::RasterDiscard,
+            b"nvnCommandBufferSetDepthClamp" => Self::DepthClamp,
+            b"nvnCommandBufferSetShadingRatePaletteMode" => Self::RateViewport,
+            b"nvnCommandBufferSetPrimitiveRestart" => Self::Restart,
+            b"nvnCommandBufferSetGeometryProcessingMode" => Self::Geometry,
+            b"nvnCommandBufferSetSampleMask" => Self::SampleMask,
+            b"nvnCommandBufferSetPatchSize" => Self::PatchSize,
+            b"nvnCommandBufferBindVertexBuffer" => Self::Vertex,
             _ => return None,
         })
     }

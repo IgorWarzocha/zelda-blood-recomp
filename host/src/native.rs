@@ -63,15 +63,19 @@ struct Callbacks {
     registry: std::sync::Arc<host_cb::HostRegistry>,
     covered_until: Instant,
     recorder: crate::graphics::native_backend::recorder_service::Service,
+    nnmain: u64,
+    nnmain_entered: bool,
 }
 
 impl Callbacks {
     fn new() -> Self {
-        let (workers, registry, owners) = active::with_boot(|boot| {
+        let (workers, registry, owners, nnmain, nnmain_entered) = active::with_boot(|boot| {
             (
                 boot.rest.workers.clone(),
                 boot.registry.clone(),
                 boot.rest.native_graphics.clone(),
+                boot.rest.nnmain,
+                boot.rest.nnmain_entered,
             )
         });
         let recorder =
@@ -81,6 +85,8 @@ impl Callbacks {
             registry,
             covered_until: Instant::now(),
             recorder,
+            nnmain,
+            nnmain_entered,
         }
     }
 
@@ -201,11 +207,10 @@ impl Callbacks {
                     stop: kernel::Stop::Process(0),
                 });
             }
-            active::with_rest(|rest| {
-                if cpu.pc == rest.nnmain {
-                    rest.nnmain_entered = true;
-                }
-            });
+            if !self.nnmain_entered && cpu.pc == self.nnmain {
+                self.nnmain_entered = true;
+                active::with_rest(|rest| rest.nnmain_entered = true);
+            }
             // The island anchors this remainder at its pre-callback timestamp.
             // Returning it skips another drive while that budget is still live.
             if let Event::Checkpoint = event {
@@ -344,18 +349,19 @@ impl Callbacks {
         if !blocking {
             self.drive_if_due(cpu)?;
         }
-        let thread = active::with_rest(|rest| rest.thread);
-        let away = if blocking {
-            active::with_kernel(|kernel| {
+        let away_thread = if blocking {
+            let thread = active::with_rest(|rest| rest.thread);
+            let away = active::with_kernel(|kernel| {
                 kernel
                     .core_away(thread)
                     .map_err(|detail| BootFault::Kernel {
                         pc: address,
                         detail,
                     })
-            })?
+            })?;
+            away.then_some(thread)
         } else {
-            false
+            None
         };
         let recorder_address = cpu.x[0];
         let called = if let Some(slot) = slot {
@@ -364,8 +370,10 @@ impl Callbacks {
         } else {
             self.registry.dispatch(cpu).map_err(BootFault::Host)
         };
-        self.recorder.refresh(recorder_address);
-        let resumed = if away {
+        if slot.is_none_or(|slot| slot.name().as_bytes().starts_with(b"nvnCommandBuffer")) {
+            self.recorder.refresh(recorder_address);
+        }
+        let resumed = if let Some(thread) = away_thread {
             active::with_kernel(|kernel| {
                 kernel
                     .core_back(thread)

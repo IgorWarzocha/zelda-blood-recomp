@@ -1,4 +1,6 @@
-//! Each generated native callback has one SDK owner, selected at compile time.
+//! Each generated native callback has one SDK owner and compile-time dispatch metadata.
+use super::{cpu_inputs, guest_commands, mutation};
+
 #[derive(Clone, Copy)]
 pub(crate) enum Owner {
     Device,
@@ -14,6 +16,61 @@ pub(crate) enum Owner {
     Sampler,
     Window,
     Unsupported,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SpecialProc {
+    None,
+    QueueSubmitCommands,
+    TextureInitialize,
+    DeviceFinalizeCommandHandle,
+    CommandBufferInitialize,
+    ClearColor,
+    CallOrCopyCommands,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ProcMeta {
+    pub name: &'static str,
+    pub owner: Owner,
+    pub mutation_required: bool,
+    pub sdk_input: cpu_inputs::SdkInput,
+    pub recorder_input: cpu_inputs::RecorderInput,
+    pub special: SpecialProc,
+    pub recorder_resources: bool,
+    pub recorder_event: bool,
+    pub scalar: Option<guest_commands::ScalarOperation>,
+}
+
+pub(crate) const fn proc_meta(name: &'static str) -> ProcMeta {
+    let owner = owner(name);
+    let special = match name.as_bytes() {
+        b"nvnQueueSubmitCommands" => SpecialProc::QueueSubmitCommands,
+        b"nvnTextureInitialize" => SpecialProc::TextureInitialize,
+        b"nvnDeviceFinalizeCommandHandle" => SpecialProc::DeviceFinalizeCommandHandle,
+        b"nvnCommandBufferInitialize" => SpecialProc::CommandBufferInitialize,
+        b"nvnCommandBufferClearColor"
+        | b"nvnCommandBufferClearColori"
+        | b"nvnCommandBufferClearColorui" => SpecialProc::ClearColor,
+        b"nvnCommandBufferCallCommands" | b"nvnCommandBufferCopyCommands" => {
+            SpecialProc::CallOrCopyCommands
+        }
+        _ => SpecialProc::None,
+    };
+    ProcMeta {
+        name,
+        owner,
+        mutation_required: mutation::required(owner, name),
+        sdk_input: cpu_inputs::classify_sdk(owner, name),
+        recorder_input: match owner {
+            Owner::Recorder => cpu_inputs::classify_recorder(name),
+            _ => cpu_inputs::RecorderInput::None,
+        },
+        special,
+        recorder_resources: guest_commands::RecorderResources::owns(name),
+        recorder_event: guest_commands::RecorderEvent::owns(name),
+        scalar: guest_commands::ScalarOperation::named(name),
+    }
 }
 
 pub(crate) const fn owner(name: &str) -> Owner {
@@ -126,7 +183,7 @@ pub(crate) const fn owner(name: &str) -> Owner {
     }
 }
 
-const fn prefix(name: &[u8], start: &[u8]) -> bool {
+pub(super) const fn prefix(name: &[u8], start: &[u8]) -> bool {
     if start.len() > name.len() {
         return false;
     }
@@ -138,4 +195,27 @@ const fn prefix(name: &[u8], start: &[u8]) -> bool {
         index += 1;
     }
     true
+}
+
+pub(super) const fn suffix(name: &[u8], end: &[u8]) -> bool {
+    if end.len() > name.len() {
+        return false;
+    }
+    let offset = name.len() - end.len();
+    let mut index = 0;
+    while index < end.len() {
+        if name[offset + index] != end[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+pub(super) const fn strip_prefix<'a>(name: &'a [u8], start: &[u8]) -> Option<&'a [u8]> {
+    if prefix(name, start) {
+        Some(name.split_at(start.len()).1)
+    } else {
+        None
+    }
 }

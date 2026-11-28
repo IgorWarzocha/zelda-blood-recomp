@@ -14,14 +14,14 @@ pub(in crate::graphics) enum Resources {
 }
 
 impl Resources {
-    pub(in crate::graphics) fn owns(name: &str) -> bool {
+    pub(in crate::graphics) const fn owns(name: &str) -> bool {
         matches!(
-            name,
-            "nvnCommandBufferBindProgram"
-                | "nvnCommandBufferSetTexturePool"
-                | "nvnCommandBufferSetSamplerPool"
-                | "nvnCommandBufferAddCommandMemory"
-                | "nvnCommandBufferSetShaderScratchMemory"
+            name.as_bytes(),
+            b"nvnCommandBufferBindProgram"
+                | b"nvnCommandBufferSetTexturePool"
+                | b"nvnCommandBufferSetSamplerPool"
+                | b"nvnCommandBufferAddCommandMemory"
+                | b"nvnCommandBufferSetShaderScratchMemory"
         )
     }
 

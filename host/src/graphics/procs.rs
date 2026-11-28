@@ -58,10 +58,10 @@ macro_rules! trace_entry {
 macro_rules! procedures {
     ($($name:ident),* $(,)?) => {
             $(extern "C" fn $name(cpu: *mut cpu::Cpu) {
-                const OWNER: native_backend::Owner = native_backend::owner(stringify!($name));
+                const META: native_backend::ProcMeta = native_backend::proc_meta(stringify!($name));
                 run(cpu, |cpu| {
                     trace_entry!($name, cpu);
-                    native_backend::invoke(OWNER, stringify!($name), cpu)
+                    native_backend::invoke(&META, cpu)
                 });
             })*
             // Registration and recorder admission must read the same callback identities.

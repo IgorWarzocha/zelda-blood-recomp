@@ -40,8 +40,9 @@ pub(in crate::graphics) fn record_local(
     expected: &Arc<RecorderOwner>,
     call: &mut Call<'_>,
     name: &str,
+    scalar: Option<ScalarOperation>,
 ) -> Result<(), BootFault> {
-    if let Some(operation) = ScalarOperation::named(name) {
+    if let Some(operation) = scalar {
         return operation.record(recorder.buffer(call.cpu.x[0])?, call);
     }
     if lifecycle::local(recorder, book, expected, call, name)? {

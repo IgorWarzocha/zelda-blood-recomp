@@ -2,128 +2,170 @@
 //! ClearColor first validates its recorder and slot in recording::invoke.
 use super::*;
 
-pub(super) fn prepare(cpu: &mut cpu::Cpu, name: &str) -> Result<(), BootFault> {
-    // These registered families consume register scalars or GPU operands only.
-    if name.starts_with("nvnCommandBufferDraw") || name.starts_with("nvnCommandBufferDispatch") {
+#[derive(Clone, Copy)]
+pub(crate) enum RecorderInput {
+    None,
+    UpdateUniformBuffer,
+    BindBuffers { limit: usize },
+    BindDescriptors { limit: usize },
+    PushConstants,
+    BindVertexState { stride: u64 },
+    BindVertexBuffers,
+    SetViewportsOrScissors,
+    SetDepthRanges,
+    ShadingRateImagePalette,
+    ReadArg1(u64),
+    ClearTexture,
+    CopyBufferToTexture,
+    CopyTextureToBuffer,
+    CopyTextureToTexture,
+    SetRenderTargets,
+    BindShadingRateImage,
+    CallOrCopyCommands,
+    WriteObjectOffset { offset: u64, len: u64 },
+}
+
+pub(in crate::graphics::native_backend) const fn classify(name: &str) -> RecorderInput {
+    use RecorderInput as R;
+    match name.as_bytes() {
+        b"nvnCommandBufferUpdateUniformBuffer" => R::UpdateUniformBuffer,
+        b"nvnCommandBufferBindUniformBuffers" | b"nvnCommandBufferBindUniformBuffersDeferred" => {
+            R::BindBuffers { limit: 18 }
+        }
+        b"nvnCommandBufferBindStorageBuffers" | b"nvnCommandBufferBindStorageBuffersDeferred" => {
+            R::BindBuffers { limit: 16 }
+        }
+        b"nvnCommandBufferBindTextures"
+        | b"nvnCommandBufferBindSeparateTextures"
+        | b"nvnCommandBufferBindSeparateSamplers" => R::BindDescriptors { limit: 128 },
+        b"nvnCommandBufferBindImages" => R::BindDescriptors { limit: 32 },
+        b"nvnCommandBufferPushComputeConstants" | b"nvnCommandBufferPushGraphicsConstants" => {
+            R::PushConstants
+        }
+        b"nvnCommandBufferBindVertexAttribState" => R::BindVertexState { stride: 4 },
+        b"nvnCommandBufferBindVertexStreamState" => R::BindVertexState { stride: 8 },
+        b"nvnCommandBufferBindVertexBuffers" => R::BindVertexBuffers,
+        b"nvnCommandBufferSetViewports" | b"nvnCommandBufferSetScissors" => {
+            R::SetViewportsOrScissors
+        }
+        b"nvnCommandBufferSetDepthRanges" => R::SetDepthRanges,
+        b"nvnCommandBufferShadingRateImagePalette" => R::ShadingRateImagePalette,
+        b"nvnCommandBufferBindBlendState" | b"nvnCommandBufferBindDepthStencilState" => {
+            R::ReadArg1(8)
+        }
+        b"nvnCommandBufferBindColorState"
+        | b"nvnCommandBufferBindChannelMaskState"
+        | b"nvnCommandBufferBindPolygonState" => R::ReadArg1(4),
+        b"nvnCommandBufferBindMultisampleState" => R::ReadArg1(10),
+        b"nvnCommandBufferSetBlendColor" => R::ReadArg1(16),
+        b"nvnCommandBufferClearTexture"
+        | b"nvnCommandBufferClearTexturei"
+        | b"nvnCommandBufferClearTextureui" => R::ClearTexture,
+        b"nvnCommandBufferCopyBufferToTexture" => R::CopyBufferToTexture,
+        b"nvnCommandBufferCopyTextureToBuffer" => R::CopyTextureToBuffer,
+        b"nvnCommandBufferCopyTextureToTexture" => R::CopyTextureToTexture,
+        b"nvnCommandBufferSetRenderTargets" => R::SetRenderTargets,
+        b"nvnCommandBufferBindShadingRateImage" => R::BindShadingRateImage,
+        b"nvnCommandBufferCallCommands" | b"nvnCommandBufferCopyCommands" => R::CallOrCopyCommands,
+        b"nvnCommandBufferFinalize" => R::WriteObjectOffset { offset: 0, len: 4 },
+        b"nvnCommandBufferBeginRecording" | b"nvnCommandBufferEndRecording" => {
+            R::WriteObjectOffset { offset: 4, len: 4 }
+        }
+        b"nvnCommandBufferSetRecordingMode" => R::WriteObjectOffset {
+            offset: 0x18,
+            len: 4,
+        },
+        b"nvnCommandBufferSetMemoryCallback" => R::WriteObjectOffset {
+            offset: 0x30,
+            len: 8,
+        },
+        b"nvnCommandBufferSetMemoryCallbackData" => R::WriteObjectOffset {
+            offset: 0x38,
+            len: 8,
+        },
+        _ => R::None,
+    }
+}
+
+pub(super) fn prepare(cpu: &mut cpu::Cpu, kind: RecorderInput) -> Result<(), BootFault> {
+    use RecorderInput as R;
+    if matches!(kind, R::None) {
         return Ok(());
     }
     let x = &cpu.x;
     let mut reads = [(0, 0); 5];
     let mut writes = [(0, 0); 2];
-    let (nr, nw) = match name {
-        "nvnCommandBufferUpdateUniformBuffer" => {
+    let (nr, nw) = match kind {
+        R::None => return Ok(()),
+        R::UpdateUniformBuffer => {
             reads[0] = (x[5], if x[4] <= 16 << 20 { x[4] } else { 0 });
             (1, 0)
         }
-        "nvnCommandBufferBindUniformBuffers"
-        | "nvnCommandBufferBindUniformBuffersDeferred"
-        | "nvnCommandBufferBindStorageBuffers"
-        | "nvnCommandBufferBindStorageBuffersDeferred" => {
-            let limit = if name.contains("Uniform") { 18 } else { 16 };
+        R::BindBuffers { limit } => {
             reads[0] = (x[4], slots_bytes(x[2], x[3], limit, 16));
             (1, 0)
         }
-        "nvnCommandBufferBindTextures"
-        | "nvnCommandBufferBindSeparateTextures"
-        | "nvnCommandBufferBindSeparateSamplers"
-        | "nvnCommandBufferBindImages" => {
-            let limit = if name.ends_with("Images") { 32 } else { 128 };
+        R::BindDescriptors { limit } => {
             reads[0] = (x[4], slots_bytes(x[2], x[3], limit, 8));
             (1, 0)
         }
-        "nvnCommandBufferPushComputeConstants" | "nvnCommandBufferPushGraphicsConstants" => {
+        R::PushConstants => {
             reads[0] = (x[4], slots_bytes(x[2], x[3], 256, 1));
             (1, 0)
         }
-        "nvnCommandBufferBindVertexAttribState" | "nvnCommandBufferBindVertexStreamState" => {
-            reads[0] = (
-                x[2],
-                array_bytes(x[1], 16, if name.ends_with("AttribState") { 4 } else { 8 }),
-            );
+        R::BindVertexState { stride } => {
+            reads[0] = (x[2], array_bytes(x[1], 16, stride));
             (1, 0)
         }
-        "nvnCommandBufferBindVertexBuffers" => {
+        R::BindVertexBuffers => {
             reads[0] = (x[3], slots_bytes(x[1], x[2], 16, 16));
             (1, 0)
         }
-        "nvnCommandBufferSetViewports" | "nvnCommandBufferSetScissors" => {
+        R::SetViewportsOrScissors => {
             reads[0] = (x[3], if x[1] == 0 && x[2] == 1 { 16 } else { 0 });
             (1, 0)
         }
-        "nvnCommandBufferSetDepthRanges" => {
+        R::SetDepthRanges => {
             reads[0] = (x[3], if x[1] == 0 && x[2] == 1 { 8 } else { 0 });
             (1, 0)
         }
-        "nvnCommandBufferShadingRateImagePalette" => {
+        R::ShadingRateImagePalette => {
             reads[0] = (x[3], array_bytes(x[2], 16, 4));
             (1, 0)
         }
-        "nvnCommandBufferBindBlendState" | "nvnCommandBufferBindDepthStencilState" => {
-            reads[0] = (x[1], 8);
+        R::ReadArg1(bytes) => {
+            reads[0] = (x[1], bytes);
             (1, 0)
         }
-        "nvnCommandBufferBindColorState"
-        | "nvnCommandBufferBindChannelMaskState"
-        | "nvnCommandBufferBindPolygonState" => {
-            reads[0] = (x[1], 4);
-            (1, 0)
-        }
-        "nvnCommandBufferBindMultisampleState" => {
-            reads[0] = (x[1], 10);
-            (1, 0)
-        }
-        "nvnCommandBufferSetBlendColor" => {
-            reads[0] = (x[1], 16);
-            (1, 0)
-        }
-        "nvnCommandBufferClearTexture"
-        | "nvnCommandBufferClearTexturei"
-        | "nvnCommandBufferClearTextureui" => {
+        R::ClearTexture => {
             reads[..3].copy_from_slice(&[(x[2], 16), (x[3], 24), (x[4], 16)]);
             (3, 0)
         }
-        "nvnCommandBufferCopyBufferToTexture" => {
+        R::CopyBufferToTexture => {
             reads[..2].copy_from_slice(&[(x[3], 16), (x[4], 24)]);
             (2, 0)
         }
-        "nvnCommandBufferCopyTextureToBuffer" => {
+        R::CopyTextureToBuffer => {
             reads[..2].copy_from_slice(&[(x[2], 16), (x[3], 24)]);
             (2, 0)
         }
-        "nvnCommandBufferCopyTextureToTexture" => {
+        R::CopyTextureToTexture => {
             reads[..4].copy_from_slice(&[(x[2], 16), (x[3], 24), (x[5], 16), (x[6], 24)]);
             (4, 0)
         }
-        "nvnCommandBufferSetRenderTargets" => return targets(cpu),
-        "nvnCommandBufferBindShadingRateImage" => {
+        R::SetRenderTargets => return targets(cpu),
+        R::BindShadingRateImage => {
             reads[0] = (x[2], 16);
             (1, 0)
         }
-        "nvnCommandBufferCallCommands" | "nvnCommandBufferCopyCommands" => {
+        R::CallOrCopyCommands => {
             reads[0] = (x[2], array_bytes(x[1], 65536, 8));
             (1, 0)
         }
-        "nvnCommandBufferFinalize" => {
-            writes[0] = (x[0], 4);
+        R::WriteObjectOffset { offset, len } => {
+            writes[0] = (x[0].saturating_add(offset), len);
             (0, 1)
         }
-        "nvnCommandBufferBeginRecording" | "nvnCommandBufferEndRecording" => {
-            writes[0] = (x[0].saturating_add(4), 4);
-            (0, 1)
-        }
-        "nvnCommandBufferSetRecordingMode" => {
-            writes[0] = (x[0].saturating_add(0x18), 4);
-            (0, 1)
-        }
-        "nvnCommandBufferSetMemoryCallback" => {
-            writes[0] = (x[0].saturating_add(0x30), 8);
-            (0, 1)
-        }
-        "nvnCommandBufferSetMemoryCallbackData" => {
-            writes[0] = (x[0].saturating_add(0x38), 8);
-            (0, 1)
-        }
-        _ => return Ok(()),
     };
     admit_cpu_access(cpu, &reads[..nr], &writes[..nw])
 }

@@ -1,5 +1,7 @@
 //! Lookup retains an exact recorder; unrelated SDK buffers never share its lock.
-use super::{Call, Deferred, Owners, cpu_inputs, guest_commands, with_owner_marked};
+use super::{
+    Call, Deferred, Owners, ProcMeta, SpecialProc, cpu_inputs, guest_commands, with_owner_marked,
+};
 use crate::fault::BootFault;
 use std::sync::Mutex;
 
@@ -9,11 +11,11 @@ pub(super) use native::invoke as invoke_native;
 pub(super) fn invoke(
     cpu: &mut cpu::Cpu,
     owners: &Owners,
-    name: &str,
+    meta: &'static ProcMeta,
     can_retry: bool,
 ) -> Result<Option<Deferred>, BootFault> {
-    cpu_inputs::prepare_recorder(cpu, name)?;
-    if name == "nvnDeviceFinalizeCommandHandle" {
+    cpu_inputs::prepare_recorder(cpu, meta.recorder_input)?;
+    if meta.special == SpecialProc::DeviceFinalizeCommandHandle {
         let handle = cpu.x[1];
         let retired = with_owner_marked(
             cpu,
@@ -29,14 +31,14 @@ pub(super) fn invoke(
         drop(retired);
         return Ok(None);
     }
-    let (recorder, hit) = select(cpu, owners, name, can_retry)?;
-    if guest_commands::RecorderResources::owns(name) {
+    let (recorder, hit) = select(cpu, owners, meta.special, can_retry)?;
+    if meta.recorder_resources {
         // Resource lookup is immutable and short. Keep both its original owners
         // and any failure, then release GuestDevice before waiting for this
         // recorder. Resource errors still follow its tombstone/open checks.
         let inputs = with_owner_marked(cpu, &owners.gpu, "native NVN device", |gpu, cpu, _| {
             Ok(guest_commands::RecorderResources::capture(
-                gpu, &cpu.x, name,
+                gpu, &cpu.x, meta.name,
             ))
         })?;
         return with_owner_marked(
@@ -57,12 +59,7 @@ pub(super) fn invoke(
     }
     // No TLS borrow crosses a callback or owner wait. A racing Finalize remains
     // authoritative through this original owner's locked tombstone.
-    let clear_color = matches!(
-        name,
-        "nvnCommandBufferClearColor"
-            | "nvnCommandBufferClearColori"
-            | "nvnCommandBufferClearColorui"
-    );
+    let clear_color = meta.special == SpecialProc::ClearColor;
     let mut operand_admitted = false;
     let mut owner_waited = false;
     loop {
@@ -86,7 +83,14 @@ pub(super) fn invoke(
                     deferred: None,
                     can_retry,
                 };
-                guest_commands::record_local(state, &owners.recorders, &recorder, &mut call, name)?;
+                guest_commands::record_local(
+                    state,
+                    &owners.recorders,
+                    &recorder,
+                    &mut call,
+                    meta.name,
+                    meta.scalar,
+                )?;
                 Ok(Admission::Recorded(call.deferred))
             },
         )?;
@@ -108,7 +112,7 @@ pub(super) fn invoke(
 fn select(
     cpu: &mut cpu::Cpu,
     owners: &Owners,
-    name: &str,
+    special: SpecialProc,
     can_retry: bool,
 ) -> Result<(std::sync::Arc<guest_commands::RecorderOwner>, bool), BootFault> {
     let address = cpu.x[0];
@@ -124,10 +128,7 @@ fn select(
                 |book, cpu, waited| match book.recorder(address, waited) {
                     Ok(recorder) => Ok(recorder),
                     Err(error) => {
-                        if matches!(
-                            name,
-                            "nvnCommandBufferCallCommands" | "nvnCommandBufferCopyCommands"
-                        ) {
+                        if special == SpecialProc::CallOrCopyCommands {
                             let call = Call {
                                 cpu,
                                 deferred: None,
