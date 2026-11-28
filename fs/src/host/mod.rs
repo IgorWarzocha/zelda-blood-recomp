@@ -5,10 +5,8 @@
 mod cache;
 mod dir;
 mod file;
-mod file_io;
 mod mount;
 mod path;
-mod storage;
 
 pub use cache::{CacheList, CacheStorageInfo};
 pub use dir::{HostDirectory, ListedEntry};
@@ -18,7 +16,7 @@ pub use path::{Mount, MountKind, MountName};
 use std::path::{Path, PathBuf};
 
 use crate::disk;
-use crate::save::{RecoveredCommit, SaveActivity, SaveTransaction};
+use crate::save::{RecoveredCommit, SaveActivity, SaveLayout, SaveTransaction};
 use crate::{AccountUid, CallError, FsResult, HostFault};
 
 pub const MOUNT_CAP: usize = 16;
@@ -164,5 +162,45 @@ impl HostFs {
 
     fn fault(fault: HostFault) -> CallError {
         CallError::Host(fault)
+    }
+}
+
+// Create profile directories on first use, after the mount/cache caller validates arguments.
+impl HostFs {
+    fn storage_init(&mut self) -> Result<(), CallError> {
+        if self.storage_ready {
+            return Ok(());
+        }
+        let profile = self
+            .profile
+            .clone()
+            .ok_or(Self::fault(crate::HostFault::NoProfile))?;
+        let account = self
+            .account
+            .ok_or(Self::fault(crate::HostFault::NoAccount))?;
+        if profile.as_os_str().len() >= 1024 {
+            return Err(Self::fault(crate::HostFault::Storage));
+        }
+        disk::ensure_dir_all(&profile).map_err(|_| Self::fault(crate::HostFault::Storage))?;
+        disk::ensure_dir_all(&profile.join("save"))
+            .map_err(|_| Self::fault(crate::HostFault::Storage))?;
+        let layout = SaveLayout::from_profile(&profile, account);
+        disk::ensure_dir_all(&layout.transaction_root)
+            .map_err(|_| Self::fault(crate::HostFault::Storage))?;
+        disk::ensure_dir_all(&layout.backup_root)
+            .map_err(|_| Self::fault(crate::HostFault::Storage))?;
+        let mut save = SaveTransaction::new(layout);
+        let recovered = save.recover()?;
+        disk::ensure_dir_all(&save.layout().committed)
+            .map_err(|_| Self::fault(crate::HostFault::Storage))?;
+        let temp = profile.join("temp");
+        disk::remove_tree(&temp).map_err(|_| Self::fault(crate::HostFault::Storage))?;
+        disk::ensure_dir_all(&temp).map_err(|_| Self::fault(crate::HostFault::Storage))?;
+        disk::ensure_dir_all(&profile.join("cache"))
+            .map_err(|_| Self::fault(crate::HostFault::Storage))?;
+        self.recovered = recovered;
+        self.save = Some(save);
+        self.storage_ready = true;
+        Ok(())
     }
 }

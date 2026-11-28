@@ -5,7 +5,6 @@
 //! Resolution heap growth stays with the resolution crate.
 
 mod dir;
-mod discover;
 mod error;
 mod handles;
 mod index;

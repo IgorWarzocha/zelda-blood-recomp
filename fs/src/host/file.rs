@@ -1,10 +1,11 @@
 //! Host file handles. Reads and writes are positional.
 
 use std::fs::{File, OpenOptions};
+use std::os::unix::fs::FileExt;
 
 use crate::disk::{self, NodeKind};
 use crate::result::map_io;
-use crate::{CallError, FsResult, Handle, HandleClass, HostFault, OpenMode};
+use crate::{CallError, FsResult, Handle, HandleClass, HostFault, OpenMode, WriteOption};
 
 use super::HostFs;
 use super::path::{MountKind, resolve_host_path};
@@ -135,14 +136,14 @@ impl HostFs {
         Ok(())
     }
 
-    pub(crate) fn open_ref(&self, slot: usize) -> Result<&OpenHost, CallError> {
+    fn open_ref(&self, slot: usize) -> Result<&OpenHost, CallError> {
         self.files
             .get(slot)
             .and_then(|place| place.as_ref())
             .ok_or(CallError::Guest(FsResult::INVALID_ARGUMENT))
     }
 
-    pub(crate) fn open_mut(&mut self, slot: usize) -> Result<&mut OpenHost, CallError> {
+    fn open_mut(&mut self, slot: usize) -> Result<&mut OpenHost, CallError> {
         self.files
             .get_mut(slot)
             .and_then(|place| place.as_mut())
@@ -150,7 +151,7 @@ impl HostFs {
     }
 }
 
-pub(crate) fn file_slot(handle: Handle) -> Result<usize, CallError> {
+fn file_slot(handle: Handle) -> Result<usize, CallError> {
     match handle.classify() {
         Some(HandleClass::HostFile { slot }) => Ok(slot as usize),
         _ => Err(CallError::Guest(FsResult::INVALID_ARGUMENT)),
@@ -183,4 +184,119 @@ fn open_unix(path: &std::path::Path, mode: OpenMode) -> std::io::Result<File> {
         .read(mode.contains(OpenMode::READ))
         .write(mode.contains(OpenMode::WRITE))
         .open(path)
+}
+
+impl HostFs {
+    pub fn read(&self, handle: Handle, offset: i64, buffer: &mut [u8]) -> Result<u64, CallError> {
+        if offset < 0 {
+            return Err(CallError::Guest(FsResult::INVALID_ARGUMENT));
+        }
+        let open = self.open_ref(file_slot(handle)?)?;
+        if !open.meta.mode.contains(OpenMode::READ) {
+            return Err(CallError::Guest(FsResult::OPEN_MODE));
+        }
+        read_some(&open.file, offset as u64, buffer)
+    }
+
+    pub fn write(
+        &mut self,
+        handle: Handle,
+        offset: i64,
+        data: &[u8],
+        option: WriteOption,
+    ) -> Result<(), CallError> {
+        if offset < 0 {
+            return Err(CallError::Guest(FsResult::INVALID_ARGUMENT));
+        }
+        let slot = file_slot(handle)?;
+        let (mode, on_save, len) = {
+            let open = self.open_ref(slot)?;
+            let len = open
+                .file
+                .metadata()
+                .map_err(|_| CallError::Host(HostFault::Storage))?
+                .len();
+            (open.meta.mode, open.meta.on_save_mount, len)
+        };
+        if !mode.contains(OpenMode::WRITE) {
+            return Err(CallError::Guest(FsResult::OPEN_MODE));
+        }
+        let end = (offset as u64)
+            .checked_add(data.len() as u64)
+            .ok_or(CallError::Guest(FsResult::INVALID_ARGUMENT))?;
+        if end > len && !mode.contains(OpenMode::APPEND) {
+            return Err(CallError::Guest(FsResult::APPEND_REQUIRED));
+        }
+        if on_save {
+            self.touch_save();
+        }
+        let open = self.open_mut(slot)?;
+        open.file
+            .write_all_at(data, offset as u64)
+            .map_err(|_| CallError::Host(HostFault::Storage))?;
+        if option.flush() {
+            open.file
+                .sync_all()
+                .map_err(|_| CallError::Host(HostFault::Storage))?;
+        }
+        Ok(())
+    }
+
+    pub fn file_size(&self, handle: Handle) -> Result<i64, CallError> {
+        let open = self.open_ref(file_slot(handle)?)?;
+        let len = open
+            .file
+            .metadata()
+            .map_err(|_| CallError::Host(HostFault::Storage))?
+            .len();
+        i64::try_from(len).map_err(|_| CallError::Guest(FsResult::INVALID_ARGUMENT))
+    }
+
+    pub fn set_file_size(&mut self, handle: Handle, size: i64) -> Result<(), CallError> {
+        if size < 0 {
+            return Err(CallError::Guest(FsResult::INVALID_ARGUMENT));
+        }
+        let slot = file_slot(handle)?;
+        let (mode, on_save) = {
+            let open = self.open_ref(slot)?;
+            (open.meta.mode, open.meta.on_save_mount)
+        };
+        if !mode.contains(OpenMode::WRITE) {
+            return Err(CallError::Guest(FsResult::OPEN_MODE));
+        }
+        if on_save {
+            self.touch_save();
+        }
+        self.open_mut(slot)?
+            .file
+            .set_len(size as u64)
+            .map_err(map_io)
+    }
+
+    pub fn flush_file(&self, handle: Handle) -> Result<(), CallError> {
+        let open = self.open_ref(file_slot(handle)?)?;
+        if open.meta.mode.contains(OpenMode::WRITE) {
+            open.file
+                .sync_all()
+                .map_err(|_| CallError::Host(HostFault::Storage))?;
+        }
+        Ok(())
+    }
+}
+
+fn read_some(file: &std::fs::File, offset: u64, buffer: &mut [u8]) -> Result<u64, CallError> {
+    let mut done = 0usize;
+    while done < buffer.len() {
+        let at = offset
+            .checked_add(done as u64)
+            .ok_or(CallError::Guest(FsResult::INVALID_ARGUMENT))?;
+        let got = file
+            .read_at(&mut buffer[done..], at)
+            .map_err(|_| CallError::Host(HostFault::Storage))?;
+        if got == 0 {
+            break;
+        }
+        done += got;
+    }
+    Ok(done as u64)
 }

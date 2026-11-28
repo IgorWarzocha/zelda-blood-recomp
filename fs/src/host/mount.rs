@@ -1,4 +1,4 @@
-//! Mount table. Profile directories are created by [`super::storage`].
+//! Mount table. Profile directories are created by [`HostFs::storage_init`].
 
 use std::path::PathBuf;
 
