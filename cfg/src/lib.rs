@@ -11,8 +11,6 @@
 mod byml;
 mod error;
 mod file_io;
-mod frame_clock;
-mod frame_limit;
 mod frame_rate;
 mod fsr_preset;
 mod heapdef;
@@ -22,7 +20,6 @@ mod menu;
 mod mutate;
 mod patches;
 mod profile;
-mod res_publish;
 mod resolution;
 mod sections;
 mod settings;

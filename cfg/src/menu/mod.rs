@@ -20,11 +20,17 @@ pub enum Apply {
     Restart,
 }
 
-mod menu_diag;
 mod menu_play;
 mod menu_screen;
 
-const PARTS: &[&[SettingMeta]] = &[menu_screen::ROWS, menu_play::ROWS, menu_diag::ROWS];
+const RUNTIME_ROWS: &[SettingMeta] = &[SettingMeta {
+    key: "INPUT_RECORD",
+    default_value: "",
+    values: None,
+    apply: Apply::Restart,
+}];
+
+const PARTS: &[&[SettingMeta]] = &[menu_screen::ROWS, menu_play::ROWS, RUNTIME_ROWS];
 
 pub(crate) fn by_key(key: &str) -> Option<&'static SettingMeta> {
     PARTS

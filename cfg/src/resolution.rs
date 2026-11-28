@@ -8,7 +8,6 @@
 use crate::error::{Error, Result};
 use crate::heapdef;
 use crate::patches::PatchTable;
-use crate::res_publish;
 use crate::settings::Settings;
 use crate::text::{parse_f64_full, skip_space};
 
@@ -44,20 +43,20 @@ impl SceneParams {
 
 #[derive(Debug)]
 pub struct Resolution {
-    pub(crate) patches: crate::patches::PatchShared,
-    pub(crate) ow: u32,
-    pub(crate) oh: u32,
-    pub(crate) sw: u32,
-    pub(crate) sh: u32,
-    pub(crate) scene_set: bool,
-    pub(crate) oot: bool,
-    pub(crate) on: bool,
-    pub(crate) heapdef_ok: bool,
-    pub(crate) game_version: i32,
-    pub(crate) shown_fov: i32,
-    pub(crate) page_scene: [f32; 2],
-    pub(crate) page_aspect: Option<f32>,
-    pub(crate) page_fov: Option<f32>,
+    patches: crate::patches::PatchShared,
+    ow: u32,
+    oh: u32,
+    sw: u32,
+    sh: u32,
+    scene_set: bool,
+    oot: bool,
+    on: bool,
+    heapdef_ok: bool,
+    game_version: i32,
+    shown_fov: i32,
+    page_scene: [f32; 2],
+    page_aspect: Option<f32>,
+    page_fov: Option<f32>,
 }
 
 impl Resolution {
@@ -90,7 +89,7 @@ impl Resolution {
             }
             return Ok(res);
         }
-        res_publish::publish(&mut res);
+        publish(&mut res);
         Ok(res)
     }
 
@@ -119,7 +118,7 @@ impl Resolution {
 
     pub fn heapdef_served(&mut self) -> Result<()> {
         self.heapdef_ok = true;
-        res_publish::publish(self);
+        publish(self);
         Ok(())
     }
 
@@ -222,7 +221,7 @@ impl Resolution {
     }
 }
 
-pub(crate) struct Decision {
+struct Decision {
     pub ow: u32,
     pub oh: u32,
     pub sw: u32,
@@ -233,7 +232,7 @@ pub(crate) struct Decision {
 
 // TotK makes the chosen output even and caps the scaled scene at 4096.
 // OoT accepts only game size or 1920x1080, then applies the FSR preset.
-pub(crate) fn decide(settings: &Settings, oot: bool) -> Result<Decision> {
+fn decide(settings: &Settings, oot: bool) -> Result<Decision> {
     if oot {
         let mut size = oot_size(&settings.value("TOTK_OUTPUT_RES")?)?;
         let preset = crate::FsrPreset::from_settings(settings)?;
@@ -334,13 +333,13 @@ fn take_u32(text: &str) -> Option<(&str, u32)> {
     Some((&text[i..], n as u32))
 }
 
-pub(crate) fn bigger(ow: u32, oh: u32, scene_set: bool) -> bool {
+fn bigger(ow: u32, oh: u32, scene_set: bool) -> bool {
     ow != 1920 || oh != 1080 || scene_set
 }
 
 // Grow from the shipped allocator by the excess output and scene pixel ratios,
 // rounded up to a multiple of 1024 KiB.
-pub(crate) fn extra_kib(oot: bool, ow: u32, oh: u32, sw: u32, sh: u32, scene_set: bool) -> u64 {
+fn extra_kib(oot: bool, ow: u32, oh: u32, sw: u32, sh: u32, scene_set: bool) -> u64 {
     if oot || !bigger(ow, oh, scene_set) {
         return 0;
     }
@@ -354,6 +353,83 @@ pub(crate) fn extra_kib(oot: bool, ow: u32, oh: u32, sw: u32, sh: u32, scene_set
 }
 
 // Round the allocation to a 2 MiB boundary.
-pub(crate) fn extra_bytes(kib: u64) -> u64 {
+fn extra_bytes(kib: u64) -> u64 {
     ((kib << 10) + 0x1f_ffff) & !0x1f_ffff
+}
+
+// Publish output, scene and aspect only once any required heap growth is served.
+// Version 143 stores the scene divided by output width / 1920.
+fn publish(res: &mut Resolution) {
+    if res.on || res.oot || !bigger(res.ow, res.oh, res.scene_set) {
+        return;
+    }
+    let Some(output) = res.patches.id("output") else {
+        return;
+    };
+    let Some(scene) = res.patches.id("scene") else {
+        return;
+    };
+    if extra_kib(false, res.ow, res.oh, res.sw, res.sh, res.scene_set) != 0 && !res.heapdef_ok {
+        return;
+    }
+    let v143 = res.game_version >= 143;
+    let scale = if v143 {
+        f64::from(res.ow) / 1920.0
+    } else {
+        1.0
+    };
+    res.page_scene = [
+        (f64::from(res.sw) / scale) as f32,
+        (f64::from(res.sh) / scale) as f32,
+    ];
+    let scene_on = res.scene_set || (!v143 && (res.ow != 1920 || res.oh != 1080));
+    res.patches.switch(output, res.ow != 1920 || res.oh != 1080);
+    res.patches.switch(scene, scene_on);
+    res.on = true;
+    publish_aspect(res);
+}
+
+fn publish_aspect(res: &mut Resolution) {
+    let Some(aspect) = res.patches.id("aspect") else {
+        return;
+    };
+    if is_16x9(res.ow, res.oh) {
+        res.patches.switch(aspect, false);
+        return;
+    }
+    res.page_aspect = Some((f64::from(res.ow) / f64::from(res.oh)) as f32);
+    res.patches.switch(aspect, true);
+}
+
+// A ratio within 1% of 1920/1080 (including 1366x768) does not need aspect correction.
+fn is_16x9(width: u32, height: u32) -> bool {
+    if width == 0 || height == 0 {
+        return false;
+    }
+    let rel = (f64::from(width) / f64::from(height)) / (1920.0 / 1080.0);
+    (0.99..=1.01).contains(&rel)
+}
+
+impl Resolution {
+    pub fn is_16x9(width: u32, height: u32) -> Result<bool> {
+        Ok(is_16x9(width, height))
+    }
+
+    pub fn wants_wide_overlay(output: Extent, patches: &PatchTable) -> Result<bool> {
+        Ok(!is_16x9(output.width, output.height) && patches.id("aspect")?.is_some())
+    }
+
+    pub fn fov_live(&mut self, settings: &Settings, patches: &mut PatchTable) -> Result<()> {
+        let pct = settings.int("TOTK_FOV")?.clamp(70, 140);
+        if pct == self.shown_fov {
+            return Ok(());
+        }
+        self.shown_fov = pct;
+        let Some(set) = patches.id("fov")? else {
+            return Ok(());
+        };
+        self.page_fov = Some(pct as f32 / 100.0);
+        patches.switch(set, pct != 100)?;
+        Ok(())
+    }
 }
