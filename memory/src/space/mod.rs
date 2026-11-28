@@ -6,13 +6,12 @@
 //! `lock` across the same critical sections.
 
 mod access;
-mod atomic;
 mod backing;
 mod canonical;
 mod cpu_copy;
 mod cpu_generation;
 mod cpu_source;
-mod diagnostic_read;
+mod cpu_watch;
 mod freeze;
 mod heap;
 mod image;
@@ -21,7 +20,6 @@ mod map;
 mod pinned;
 mod place;
 mod query;
-mod stack;
 
 pub use cpu_copy::CpuMemoryCopy;
 pub use cpu_generation::CpuReadGeneration;

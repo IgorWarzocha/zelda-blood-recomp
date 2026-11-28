@@ -13,7 +13,6 @@ use std::{
     time::Duration,
 };
 
-mod observation;
 mod progress;
 mod stream;
 mod visibility;

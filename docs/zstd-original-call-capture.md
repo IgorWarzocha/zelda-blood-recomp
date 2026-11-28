@@ -158,7 +158,7 @@ and frame in place.
 
 ## Memory ownership and bounds
 
-[CpuReadLoan](../memory/src/host/diagnostic_read.rs) is scoped to the original
+[CpuReadLoan](../memory/src/host/cpu_io.rs) is scoped to the original
 AddressSpace and its GPU guard/history owner. Both locks are acquired with
 try-lock semantics. A busy owner declines the capture. It requires readable
 permissions, the original healthy mapping, and no intersecting GPU-owned

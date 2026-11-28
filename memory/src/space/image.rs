@@ -4,7 +4,7 @@
 //! segment, including bss, stays read-write. Guest instructions are not
 //! executed from these pages.
 
-use super::Module;
+use super::{Module, place::align_up};
 use crate::host::Protect;
 use crate::{Error, ModuleImage, PAGE_SIZE};
 
@@ -24,6 +24,14 @@ impl super::AddressSpace {
         }
         self.modules.push(Module { image, perm: None });
         Ok(())
+    }
+
+    pub(super) fn image_bytes(&self) -> u64 {
+        let mut total = 0u64;
+        for module in &self.modules {
+            total = total.saturating_add(module.image.size);
+        }
+        align_up(total, PAGE_SIZE).unwrap_or(u64::MAX)
     }
 
     fn check_image(&self, image: &ModuleImage, len: usize) -> Result<(), Error> {

@@ -8,18 +8,15 @@
 
 #![allow(unsafe_code)]
 
-mod atomic;
 mod bytes;
 mod canonical;
 mod cpu_io;
 mod cpu_watch;
-mod diagnostic_read;
 mod guard;
 mod guard_linux;
 mod native_watch;
 mod page_states;
 mod pinned;
-mod process_identity;
 mod protect;
 mod shared;
 mod synchronous;
@@ -27,18 +24,18 @@ mod synchronous;
 pub(crate) use bytes::{
     load_u8, load_u16, load_u32, load_u64, store_u8, store_u16, store_u32, store_u64,
 };
+pub use cpu_io::{CpuReadIdentity, CpuReadLoan};
 pub(crate) use cpu_watch::ReadGeneration;
 pub use cpu_watch::{
     CpuAsyncWatchSpan, CpuSourceBytes, CpuSourceChanges, CpuSourceLease, CpuSourceStamp,
     CpuSourceStatus, CpuWatchCounts, CpuWriteCheckpoint, CpuWriteObservation, CpuWriteStamp,
 };
-pub use diagnostic_read::{CpuReadIdentity, CpuReadLoan};
 pub use guard::{
     CpuGuard, CpuGuardBroker, CpuGuardFault, CpuGuardOwner, CpuGuardProgress, CpuGuardWake,
 };
 
 use std::ffi::c_void;
-use std::os::raw::{c_int, c_ulong};
+use std::os::raw::c_int;
 
 use crate::PAGE_SIZE;
 
@@ -71,28 +68,6 @@ unsafe extern "C" {
     fn munmap(addr: *mut c_void, len: usize) -> c_int;
     fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
     fn madvise(addr: *mut c_void, len: usize, advice: c_int) -> c_int;
-    fn process_vm_readv(
-        pid: c_int,
-        local_iov: *const IoVec,
-        liovcnt: c_ulong,
-        remote_iov: *const IoVec,
-        riovcnt: c_ulong,
-        flags: c_ulong,
-    ) -> isize;
-    fn process_vm_writev(
-        pid: c_int,
-        local_iov: *const IoVec,
-        liovcnt: c_ulong,
-        remote_iov: *const IoVec,
-        riovcnt: c_ulong,
-        flags: c_ulong,
-    ) -> isize;
-}
-
-#[repr(C)]
-struct IoVec {
-    iov_base: *mut c_void,
-    iov_len: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

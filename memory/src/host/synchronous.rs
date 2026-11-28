@@ -4,6 +4,7 @@ use super::{
     cpu_watch::{GenerationMapping, ReadGeneration},
     native_watch,
 };
+use registration::Spans;
 use std::{io, mem::MaybeUninit, sync::Arc};
 
 mod dirty;
@@ -12,7 +13,6 @@ mod preservation;
 mod receipts;
 mod registration;
 mod source_reuse;
-mod spans;
 
 #[derive(Default)]
 pub(super) struct Synchronous {
@@ -31,20 +31,6 @@ pub(super) struct Synchronous {
 impl Synchronous {
     pub(super) fn generation_usage(&self) -> (u64, u64) {
         (self.promoted_bytes, self.copied_generation_bytes)
-    }
-
-    pub(super) fn contains(&self, page: u64) -> bool {
-        let next = self.ranges.partition_point(|&(lo, _)| lo <= page);
-        next != 0 && page < self.ranges[next - 1].1
-    }
-
-    fn covers(&self, lo: u64, hi: u64) -> bool {
-        let next = self.ranges.partition_point(|&(start, _)| start <= lo);
-        next != 0 && hi <= self.ranges[next - 1].1
-    }
-
-    pub(super) fn spans(&self, lo: u64, hi: u64) -> spans::Spans<'_> {
-        spans::Spans::new(&self.ranges, lo, hi)
     }
 
     pub(super) fn before_write(&mut self, fd: i32, addr: u64, size: u64) -> io::Result<()> {
@@ -76,9 +62,7 @@ impl Synchronous {
         let end = addr
             .checked_add(size)
             .ok_or_else(|| io::Error::other("COW write overflow"))?;
-        for (lo, hi, sync) in
-            spans::Spans::new(&self.ranges, addr & !(PAGE_SIZE - 1), round_end(end)?)
-        {
+        for (lo, hi, sync) in Spans::new(&self.ranges, addr & !(PAGE_SIZE - 1), round_end(end)?) {
             if sync {
                 self.expire_first_write(lo, hi);
                 self.dirty.insert(lo, hi);
@@ -188,7 +172,7 @@ impl CpuGuard {
         let Synchronous {
             ranges, writable, ..
         } = &mut state.sync;
-        for (lo, hi, sync) in spans::Spans::new(ranges, addr, end) {
+        for (lo, hi, sync) in Spans::new(ranges, addr, end) {
             // Explicit topology/permission changes require a real re-arm.
             // Record uncertainty before an ioctl that may only partly succeed.
             if sync {
