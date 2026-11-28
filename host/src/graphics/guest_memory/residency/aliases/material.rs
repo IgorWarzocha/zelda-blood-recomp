@@ -33,7 +33,7 @@ struct MaterialLoan {
 
 #[derive(Default)]
 pub(in crate::graphics::guest_memory::residency) struct MaterialPlans {
-    entries: HashMap<usize, MaterialLoan>,
+    entries: platform::fast_hash::FastHashMap<usize, MaterialLoan>,
     effects: Effects,
     installed: u64,
     lent: u64,
@@ -53,7 +53,7 @@ struct Resolved {
 
 #[derive(Default)]
 struct Effects {
-    entries: HashMap<(usize, bool), Resolved>,
+    entries: platform::fast_hash::FastHashMap<(usize, bool), Resolved>,
     bytes: usize,
     requests: u64,
     lends: u64,

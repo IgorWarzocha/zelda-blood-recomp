@@ -273,7 +273,7 @@ impl Selections {
             self.retained.release(&revoked.charge);
         }
         self.maintenance_ticks = self.maintenance_ticks.wrapping_add(1);
-        if self.maintenance_ticks.is_multiple_of(64) || self.entries.len() > 32768 {
+        if self.maintenance_ticks.is_multiple_of(64) || self.entries.len() > budget::MAX_ENTRIES {
             self.trim(scope);
         }
         Ok(selected)

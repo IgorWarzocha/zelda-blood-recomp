@@ -1,7 +1,7 @@
 //! Disjoint authority intervals. Adjacent equal owners stay one range.
-//! The overlay contains only this queue cut, stored inline while small.
-use rangemap::RangeMap;
+//! Small cuts live inline in a sorted flat vector; large cuts use chunked sorted vectors.
 use std::{iter::Peekable, ops::Range};
+mod chunked;
 mod flat;
 mod iter;
 pub(in crate::graphics::guest_memory) use iter::HoleCursor;
@@ -11,7 +11,7 @@ const FLAT_LIMIT: usize = 512;
 
 enum Backing<T> {
     Flat(Vec<(Range<u64>, T)>),
-    Tree(RangeMap<u64, T>),
+    Chunked(chunked::Chunked<T>),
 }
 
 pub(in crate::graphics::guest_memory) struct Intervals<T> {
@@ -37,7 +37,7 @@ impl<T: Clone + PartialEq> Intervals<T> {
     pub fn any(&self) -> bool {
         match &self.backing {
             Backing::Flat(v) => !v.is_empty(),
-            Backing::Tree(m) => !m.is_empty(),
+            Backing::Chunked(c) => !c.is_empty(),
         }
     }
 
@@ -70,11 +70,7 @@ impl<T: Clone + PartialEq> Intervals<T> {
         if let Backing::Flat(v) = &mut self.backing
             && v.len() > FLAT_LIMIT
         {
-            let mut map = RangeMap::new();
-            for (r, val) in std::mem::take(v) {
-                map.insert(r, val);
-            }
-            self.backing = Backing::Tree(map);
+            self.backing = Backing::Chunked(chunked::Chunked::from_sorted_flat(std::mem::take(v)));
         }
     }
 
@@ -83,9 +79,7 @@ impl<T: Clone + PartialEq> Intervals<T> {
             Backing::Flat(v) => v
                 .first()
                 .map(|(first, _)| (first.start, v.last().unwrap().0.end, v.len())),
-            Backing::Tree(m) => m
-                .first_range_value()
-                .map(|(first, _)| (first.start, m.last_range_value().unwrap().0.end, m.len())),
+            Backing::Chunked(c) => c.bounds(),
         }
     }
 
@@ -95,7 +89,7 @@ impl<T: Clone + PartialEq> Intervals<T> {
         }
         match &self.backing {
             Backing::Flat(v) => flat::any_overlap(v, &range),
-            Backing::Tree(m) => m.overlaps(&range),
+            Backing::Chunked(c) => c.any_overlap(&range),
         }
     }
 
@@ -105,7 +99,7 @@ impl<T: Clone + PartialEq> Intervals<T> {
         }
         match &self.backing {
             Backing::Flat(v) => flat::at(v, addr),
-            Backing::Tree(m) => m.get(&addr),
+            Backing::Chunked(c) => c.at(addr),
         }
     }
 
@@ -122,7 +116,7 @@ impl<T: Clone + PartialEq> Intervals<T> {
     pub fn holes<'a>(&'a self, range: &'a Range<u64>) -> impl Iterator<Item = Range<u64>> + 'a {
         match &self.backing {
             Backing::Flat(v) => HolesIter::Flat(flat::holes(v, range)),
-            Backing::Tree(m) => HolesIter::Tree(m.gaps(range).filter(|hole| !hole.is_empty())),
+            Backing::Chunked(c) => HolesIter::Chunked(c.holes(range)),
         }
     }
 
@@ -140,10 +134,7 @@ impl<T: Clone + PartialEq> Intervals<T> {
         }
         match &self.backing {
             Backing::Flat(v) => OverlapsIter::Flat(flat::overlaps(v, range)),
-            Backing::Tree(m) => OverlapsIter::Tree {
-                inner: m.overlapping(range.clone()),
-                query: range,
-            },
+            Backing::Chunked(c) => OverlapsIter::Chunked(c.overlaps(range)),
         }
     }
 
@@ -154,9 +145,7 @@ impl<T: Clone + PartialEq> Intervals<T> {
         }
         match &self.backing {
             Backing::Flat(v) => flat::covers(v, range, value),
-            Backing::Tree(m) => m
-                .get_key_value(&range.start)
-                .is_some_and(|(stored, old)| stored.end >= range.end && old == value),
+            Backing::Chunked(c) => c.covers(range, value),
         }
     }
 
@@ -170,15 +159,11 @@ impl<T: Clone + PartialEq> Intervals<T> {
                 flat::set(v, range, value);
                 self.maybe_promote();
             }
-            Backing::Tree(m) => {
-                m.insert(range, value);
-            }
+            Backing::Chunked(c) => c.set(range, value),
         }
     }
 
-    /// Apply one value to sorted, disjoint nonempty runs. A single cursor
-    /// proves which runs already hold that owner; only those that do not are
-    /// inserted. Untouched hole nodes stay in place.
+    /// Apply one value to sorted, disjoint nonempty runs.
     pub fn set_disjoint(&mut self, ranges: &[Range<u64>], value: T) {
         let Some(first) = ranges.first() else {
             return;
@@ -195,61 +180,31 @@ impl<T: Clone + PartialEq> Intervals<T> {
         {
             return;
         }
-        if matches!(self.backing, Backing::Flat(_)) {
-            self.note_insert(first.start, end);
-            if let Backing::Flat(v) = &mut self.backing {
-                flat::set_disjoint(v, ranges, value);
+        match &mut self.backing {
+            Backing::Flat(_) => {
+                self.note_insert(first.start, end);
+                if let Backing::Flat(v) = &mut self.backing {
+                    flat::set_disjoint(v, ranges, value);
+                }
+                self.maybe_promote();
             }
-            self.maybe_promote();
-            return;
+            Backing::Chunked(c) => {
+                if !outside && c.covers_disjoint(ranges, &value) {
+                    return;
+                }
+                self.note_insert(first.start, end);
+                if let Backing::Chunked(c) = &mut self.backing {
+                    c.set_disjoint(ranges, value);
+                }
+            }
         }
-        if outside {
-            self.insert_disjoint(ranges.iter().cloned(), value);
-            return;
-        }
-        let mut original = self.overlaps_raw(first.start..end).peekable();
-        let changed: Vec<_> = ranges
-            .iter()
-            .filter(|range| {
-                while original
-                    .next_if(|(old, _)| old.end <= range.start)
-                    .is_some()
-                {}
-                !original.peek().is_some_and(|(old, owner)| {
-                    old.start <= range.start && range.end <= old.end && *owner == &value
-                })
-            })
-            .cloned()
-            .collect();
-        self.insert_disjoint(changed.into_iter(), value);
     }
 
     fn overlaps_raw(&self, query: Range<u64>) -> RawIter<'_, T> {
         match &self.backing {
             Backing::Flat(v) => RawIter::Flat(flat::overlapping(v, query).iter()),
-            Backing::Tree(m) => RawIter::Tree(m.overlapping(query)),
+            Backing::Chunked(c) => RawIter::Chunked(c.raw_overlaps(query)),
         }
-    }
-
-    fn insert_disjoint(&mut self, ranges: impl Iterator<Item = Range<u64>>, value: T) {
-        let mut ranges = ranges.peekable();
-        let mut value = Some(value);
-        while let Some(mut range) = ranges.next() {
-            while let Some(next) = ranges.next_if(|next| next.start == range.end) {
-                range.end = next.end;
-            }
-            self.note_insert(range.start, range.end);
-            let val = if ranges.peek().is_none() {
-                value.take().unwrap()
-            } else {
-                value.as_ref().unwrap().clone()
-            };
-            match &mut self.backing {
-                Backing::Flat(v) => flat::set(v, range, val),
-                Backing::Tree(m) => m.insert(range, val),
-            }
-        }
-        self.maybe_promote();
     }
 
     pub fn remove(&mut self, range: Range<u64>) {
@@ -261,9 +216,7 @@ impl<T: Clone + PartialEq> Intervals<T> {
                 flat::remove(v, range);
                 self.maybe_promote();
             }
-            Backing::Tree(m) => {
-                m.remove(range);
-            }
+            Backing::Chunked(c) => c.remove(range),
         }
         self.note_remove();
     }
@@ -341,13 +294,13 @@ impl<T: Clone + PartialEq> Intervals<T> {
         for range in removals {
             match &mut self.backing {
                 Backing::Flat(v) => flat::remove(v, range),
-                Backing::Tree(m) => m.remove(range),
+                Backing::Chunked(c) => c.remove(range),
             }
         }
         for (range, value) in survivors {
             match &mut self.backing {
                 Backing::Flat(v) => flat::set(v, range, value),
-                Backing::Tree(m) => m.insert(range, value),
+                Backing::Chunked(c) => c.set(range, value),
             }
         }
         self.maybe_promote();
@@ -357,14 +310,14 @@ impl<T: Clone + PartialEq> Intervals<T> {
     pub fn into_ranges(self) -> impl Iterator<Item = (Range<u64>, T)> {
         match self.backing {
             Backing::Flat(v) => IntoRangesIter::Flat(v.into_iter()),
-            Backing::Tree(m) => IntoRangesIter::Tree(m.into_iter()),
+            Backing::Chunked(c) => IntoRangesIter::Chunked(c.into_ranges()),
         }
     }
 
     pub fn ranges(&self) -> impl Iterator<Item = (&Range<u64>, &T)> {
         match &self.backing {
             Backing::Flat(v) => RangesIter::Flat(v.iter()),
-            Backing::Tree(m) => RangesIter::Tree(m.iter()),
+            Backing::Chunked(c) => RangesIter::Chunked(c.ranges()),
         }
     }
 

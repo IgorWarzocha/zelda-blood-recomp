@@ -224,6 +224,11 @@ pub(in crate::host) struct CanonicalEpochs {
 }
 
 impl CanonicalEpochs {
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        self.ranges.is_empty()
+    }
+
     pub(super) fn write(&mut self, start: u64, end: u64) {
         self.write_many([(start, end)]);
     }
@@ -389,38 +394,57 @@ fn changed_ranges(
     }
     let first = ((range.start - mapping.addr) / PAGE_SIZE) as usize;
     let last = ((range.end - 1 - mapping.addr) / PAGE_SIZE) as usize;
-    let native = mapping
-        .source_epochs
-        .newer_pages(first..last + 1, native_clock)
-        .map(|page| {
-            let start = mapping.addr + page as u64 * PAGE_SIZE;
-            range.start.max(start)..range.end.min(start + PAGE_SIZE)
-        });
-    // A canonical write still recaptures the touched page clip, but only
-    // after exact byte overlap with this source witness, not its page envelope.
-    let mut canonical = mapping
-        .canonical_epochs
-        .newer(range.clone(), canonical_clock)
-        .map(|dirty| {
-            range.start.max(dirty.start & !(PAGE_SIZE - 1))
-                ..range.end.min(dirty.end.next_multiple_of(PAGE_SIZE))
-        })
-        .peekable();
     let mut ranges: Vec<Range<u64>> = Vec::new();
-    let mut append = |next: Range<u64>| {
+    let append = |ranges: &mut Vec<Range<u64>>, next: Range<u64>| {
         if let Some(tail) = ranges.last_mut().filter(|tail| next.start <= tail.end) {
             tail.end = tail.end.max(next.end);
         } else {
             ranges.push(next);
         }
     };
-    for page in native {
-        while let Some(dirty) = canonical.next_if(|dirty| dirty.start <= page.start) {
-            append(dirty);
+    if canonical_clock == canonical_now || mapping.canonical_epochs.is_empty() {
+        mapping
+            .source_epochs
+            .for_each_newer_page(first..last + 1, native_clock, |page| {
+                let start = mapping.addr + page as u64 * PAGE_SIZE;
+                append(
+                    &mut ranges,
+                    range.start.max(start)..range.end.min(start + PAGE_SIZE),
+                );
+            });
+    } else if native_clock == checkpoint {
+        for dirty in mapping.canonical_epochs.newer(range.clone(), canonical_clock) {
+            append(
+                &mut ranges,
+                range.start.max(dirty.start & !(PAGE_SIZE - 1))
+                    ..range.end.min(dirty.end.next_multiple_of(PAGE_SIZE)),
+            );
         }
-        append(page);
+    } else {
+        // A canonical write still recaptures the touched page clip, but only
+        // after exact byte overlap with this source witness, not its page envelope.
+        let mut canonical = mapping
+            .canonical_epochs
+            .newer(range.clone(), canonical_clock)
+            .map(|dirty| {
+                range.start.max(dirty.start & !(PAGE_SIZE - 1))
+                    ..range.end.min(dirty.end.next_multiple_of(PAGE_SIZE))
+            })
+            .peekable();
+        mapping
+            .source_epochs
+            .for_each_newer_page(first..last + 1, native_clock, |page| {
+                let start = mapping.addr + page as u64 * PAGE_SIZE;
+                let clipped = range.start.max(start)..range.end.min(start + PAGE_SIZE);
+                while let Some(dirty) = canonical.next_if(|dirty| dirty.start <= clipped.start) {
+                    append(&mut ranges, dirty);
+                }
+                append(&mut ranges, clipped);
+            });
+        for dirty in canonical {
+            append(&mut ranges, dirty);
+        }
     }
-    canonical.for_each(append);
     if ranges.is_empty() && range.start == original.addr && range.end == original.addr + original.len
     {
         original.verified_native.fetch_max(checkpoint, Ordering::Relaxed);

@@ -1,12 +1,11 @@
 //! Cache entries belong to every descriptor generation they used. Revocation
 //! detaches the cache's product, never any clone held by a command consumer.
 use super::{DescriptorWitness, receipt::Qualification};
-use std::{
-    collections::{HashMap, HashSet},
-    sync::{
-        Arc, Mutex, OnceLock, Weak,
-        atomic::{AtomicUsize, Ordering},
-    },
+use platform::fast_hash::FastHashMap;
+use smallvec::SmallVec;
+use std::sync::{
+    Arc, Mutex, OnceLock, Weak,
+    atomic::{AtomicUsize, Ordering},
 };
 mod scope;
 pub(in crate::graphics) use scope::Scope;
@@ -74,13 +73,13 @@ impl Drop for Generation {
     }
 }
 
-type Subscribers = HashMap<usize, Weak<dyn Revoke>>;
+type Subscribers = FastHashMap<usize, Weak<dyn Revoke>>;
 
 pub(in crate::graphics::guest_memory) struct Index(Mutex<Option<Subscribers>>);
 
 impl Default for Index {
     fn default() -> Self {
-        Self(Mutex::new(Some(Subscribers::new())))
+        Self(Mutex::new(Some(Subscribers::default())))
     }
 }
 
@@ -250,15 +249,17 @@ impl<T: Send + 'static> Cached<T> {
             return Self(Product::Retired);
         }
         let mut links = Vec::new();
-        let mut subscribed = HashSet::new();
+        let mut subscribed: SmallVec<[*const Index; 8]> = SmallVec::new();
         for witness in witnesses {
             if witness.indices[0].is_none() {
                 return Self(Product::Retired);
             }
             for index in witness.indices.iter().flatten() {
-                if !subscribed.insert(index.as_ptr()) {
+                let ptr = index.as_ptr();
+                if subscribed.contains(&ptr) {
                     continue;
                 }
+                subscribed.push(ptr);
                 let Some(owner) = index.upgrade() else {
                     publication.live = false;
                     continue;

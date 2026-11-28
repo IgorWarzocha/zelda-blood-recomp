@@ -80,21 +80,41 @@ impl PageEpochs {
             })
     }
 
-    /// Enumerate only possible changed leaves, once and in page order.
-    /// The caller clips back to the original byte range.
-    pub(super) fn newer_pages(
+    /// Visit only possible changed leaves, once and in page order.
+    pub(super) fn for_each_newer_page(
         &self,
         pages: Range<usize>,
         clock: u64,
-    ) -> impl Iterator<Item = usize> + '_ {
-        self.newer_groups(pages, clock)
-            .flat_map(move |(base, group, range)| newer_blocks(base, group, range, clock))
-            .flat_map(move |(first, epochs)| {
-                epochs
-                    .iter()
-                    .enumerate()
-                    .filter_map(move |(offset, &last)| (last > clock).then_some(first + offset))
-            })
+        mut visit: impl FnMut(usize),
+    ) {
+        if clock >= self.clock || pages.is_empty() {
+            return;
+        }
+        let first_g = (pages.start / GROUP_PAGES).min(self.groups.len());
+        let limit_g = pages.end.div_ceil(GROUP_PAGES).min(self.groups.len());
+        for (gi, group) in self.groups[first_g..limit_g].iter().enumerate() {
+            let Some(group) = group.as_deref().filter(|g| g.newest > clock) else {
+                continue;
+            };
+            let g_base = (first_g + gi) * GROUP_PAGES;
+            let g_start = g_base.max(pages.start);
+            let g_end = (g_base + GROUP_PAGES).min(pages.end);
+            let first_b = (g_start - g_base) / BLOCK_PAGES;
+            let limit_b = (g_end - g_base).div_ceil(BLOCK_PAGES);
+            for (bi, block) in group.blocks[first_b..limit_b].iter().enumerate() {
+                let Some(block) = block.as_deref().filter(|b| b.newest > clock) else {
+                    continue;
+                };
+                let lo = g_base + (first_b + bi) * BLOCK_PAGES;
+                let start = g_start.max(lo);
+                let end = g_end.min(lo + BLOCK_PAGES);
+                for (offset, &last) in block.pages[start - lo..end - lo].iter().enumerate() {
+                    if last > clock {
+                        visit(start + offset);
+                    }
+                }
+            }
+        }
     }
 
     fn newer_groups(

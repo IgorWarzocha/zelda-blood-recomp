@@ -78,7 +78,7 @@ impl Planes {
         if !self.all.any() {
             self.image_extents.clear();
             self.stale_removes = 0;
-        } else if self.stale_removes >= 4096 {
+        } else if self.stale_removes >= 32768 {
             self.refresh_image_extents();
         }
     }
@@ -152,7 +152,7 @@ impl Planes {
             // The overlay already describes the accepted state; no prior
             // coverage needs to survive.
             *self = overlay;
-            if self.stale_removes >= 4096 {
+            if self.stale_removes >= 32768 {
                 self.refresh_image_extents();
             }
             return;

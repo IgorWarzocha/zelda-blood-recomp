@@ -188,10 +188,33 @@ fn coalesce(mut windows: Vec<Window>) -> Vec<Window> {
     if windows.len() <= 1 {
         return windows;
     }
-    let mut edges = Vec::with_capacity(windows.len() * 2);
+    let first_access = windows[0].access & ACCESS;
+    if windows.iter().all(|w| (w.access & ACCESS) == first_access) {
+        windows.sort_unstable_by_key(|w| w.range.address);
+        let mut write = 0;
+        windows[0].access = first_access;
+        for read in 1..windows.len() {
+            let cur_end = windows[write].range.address + windows[write].range.size;
+            let next = windows[read].range;
+            if next.address <= cur_end {
+                let new_end = cur_end.max(next.address + next.size);
+                windows[write].range.size = new_end - windows[write].range.address;
+            } else {
+                write += 1;
+                windows[write] = Window {
+                    range: next,
+                    access: first_access,
+                };
+            }
+        }
+        windows.truncate(write + 1);
+        return windows;
+    }
+    let mut edges: smallvec::SmallVec<[(u64, u32, i32); 32]> =
+        smallvec::SmallVec::with_capacity(windows.len() * 2);
     for window in &windows {
         let end = window.range.address + window.range.size;
-        edges.push((window.range.address, window.access, 1i64));
+        edges.push((window.range.address, window.access, 1i32));
         edges.push((end, window.access, -1));
     }
     edges.sort_unstable_by_key(|edge| edge.0);

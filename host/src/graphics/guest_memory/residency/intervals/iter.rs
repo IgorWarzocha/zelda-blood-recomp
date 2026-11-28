@@ -1,15 +1,11 @@
-//! Zero-allocation iterator adapters and HoleCursor over flat or tree intervals.
-use super::{Backing, Intervals, clip, flat};
-use rangemap::RangeMap;
+//! Zero-allocation iterator adapters and HoleCursor over flat or chunked intervals.
+use super::{Intervals, chunked, clip, flat};
 use std::ops::{ControlFlow, Range};
 
 pub(super) enum OverlapsIter<'a, T> {
     Empty,
     Flat(flat::Overlaps<'a, T>),
-    Tree {
-        inner: rangemap::map::Overlapping<'a, u64, T, Range<u64>>,
-        query: Range<u64>,
-    },
+    Chunked(chunked::Overlaps<'a, T>),
 }
 
 impl<'a, T> Iterator for OverlapsIter<'a, T> {
@@ -20,38 +16,31 @@ impl<'a, T> Iterator for OverlapsIter<'a, T> {
         match self {
             Self::Empty => None,
             Self::Flat(iter) => iter.next(),
-            Self::Tree { inner, query } => {
-                for (stored, value) in inner.by_ref() {
-                    if let Some(part) = clip(stored, query) {
-                        return Some((part, value));
-                    }
-                }
-                None
-            }
+            Self::Chunked(iter) => iter.next(),
         }
     }
 }
 
-pub(super) enum HolesIter<'a, T, G> {
+pub(super) enum HolesIter<'a, T> {
     Flat(flat::Holes<'a, T>),
-    Tree(G),
+    Chunked(chunked::Holes<'a, T>),
 }
 
-impl<T, G: Iterator<Item = Range<u64>>> Iterator for HolesIter<'_, T, G> {
+impl<T> Iterator for HolesIter<'_, T> {
     type Item = Range<u64>;
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             Self::Flat(iter) => iter.next(),
-            Self::Tree(iter) => iter.next(),
+            Self::Chunked(iter) => iter.next(),
         }
     }
 }
 
 pub(super) enum RawIter<'a, T> {
     Flat(std::slice::Iter<'a, (Range<u64>, T)>),
-    Tree(rangemap::map::Overlapping<'a, u64, T, Range<u64>>),
+    Chunked(chunked::RawOverlaps<'a, T>),
 }
 
 impl<'a, T> Iterator for RawIter<'a, T> {
@@ -61,14 +50,14 @@ impl<'a, T> Iterator for RawIter<'a, T> {
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             Self::Flat(iter) => iter.next().map(|(r, v)| (r, v)),
-            Self::Tree(iter) => iter.next(),
+            Self::Chunked(iter) => iter.next(),
         }
     }
 }
 
 pub(super) enum RangesIter<'a, T> {
     Flat(std::slice::Iter<'a, (Range<u64>, T)>),
-    Tree(rangemap::map::Iter<'a, u64, T>),
+    Chunked(chunked::Ranges<'a, T>),
 }
 
 impl<'a, T> Iterator for RangesIter<'a, T> {
@@ -78,14 +67,14 @@ impl<'a, T> Iterator for RangesIter<'a, T> {
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             Self::Flat(iter) => iter.next().map(|(r, v)| (r, v)),
-            Self::Tree(iter) => iter.next(),
+            Self::Chunked(iter) => iter.next(),
         }
     }
 }
 
 pub(super) enum IntoRangesIter<T> {
     Flat(std::vec::IntoIter<(Range<u64>, T)>),
-    Tree(rangemap::map::IntoIter<u64, T>),
+    Chunked(chunked::IntoRanges<T>),
 }
 
 impl<T> Iterator for IntoRangesIter<T> {
@@ -95,7 +84,7 @@ impl<T> Iterator for IntoRangesIter<T> {
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             Self::Flat(iter) => iter.next(),
-            Self::Tree(iter) => iter.next(),
+            Self::Chunked(iter) => iter.next(),
         }
     }
 }
@@ -154,11 +143,7 @@ impl<T: Clone + PartialEq> HoleCursor<'_, T> {
     }
 }
 
-impl<T> From<Backing<T>> for RangeMap<u64, T> {
-    fn from(value: Backing<T>) -> Self {
-        match value {
-            Backing::Tree(m) => m,
-            Backing::Flat(_) => unreachable!(),
-        }
-    }
+#[allow(dead_code)]
+fn _keep_clip_in_scope() -> fn(&Range<u64>, &Range<u64>) -> Option<Range<u64>> {
+    clip
 }

@@ -2,7 +2,7 @@
 use super::*;
 use std::mem::size_of;
 
-const MAX_ENTRIES: usize = 32768;
+pub(super) const MAX_ENTRIES: usize = 65536;
 
 impl Selections {
     pub(super) fn place(&mut self, key: Arc<Key>) -> u64 {

@@ -2,7 +2,9 @@
 use super::pools::{Catalogues, CheckedView, Pools, ViewRequest};
 use super::*;
 use crate::graphics::guest_memory::DescriptorWitness;
-use std::collections::{BTreeMap, BTreeSet};
+use platform::fast_hash::FastHashMap;
+use smallvec::SmallVec;
+use std::collections::BTreeMap;
 mod directory_map;
 mod rows;
 mod sampler_uses;
@@ -101,12 +103,12 @@ impl Descriptors<CheckedView> {
             samplers: None,
             sampler_uses: Default::default(),
         };
-        let mut sampler_ids = BTreeSet::new();
+        let mut sampler_ids: SmallVec<[u32; 8]> = SmallVec::new();
         let mut opaque_samplers = false;
         let mut null_sampler = false;
         let mut ordinary_sampler_zero = false;
         let mut ids = [None, None];
-        let mut views = std::array::from_fn::<_, 3, _>(|_| HashMap::new());
+        let mut views = std::array::from_fn::<_, 3, _>(|_| FastHashMap::default());
         let texture_witness = witnesses[0].as_ref();
         for (&usage, &word) in analysis.images.iter().zip(words) {
             let request = ViewRequest::for_use(usage);
@@ -173,7 +175,7 @@ impl Descriptors<CheckedView> {
                         )?
                         && consumes_sampler(usage)
                     {
-                        sampler_ids.insert(0);
+                        sampler_ids.push(0);
                         null_sampler = true;
                     }
                     continue;
@@ -191,7 +193,7 @@ impl Descriptors<CheckedView> {
                 }
                 if class.shape != n::ImageShape::Buffer && consumes_sampler(usage) {
                     if let Some(word) = word {
-                        sampler_ids.insert(word >> 20);
+                        sampler_ids.push(word >> 20);
                         ordinary_sampler_zero |= word >> 20 == 0;
                     } else {
                         opaque_samplers = true;
@@ -204,6 +206,8 @@ impl Descriptors<CheckedView> {
             // in the directory. An unregistered ID never adds a null sampler.
             directory.wide_samplers(catalogues, witnesses[1].as_ref())?
         } else {
+            sampler_ids.sort_unstable();
+            sampler_ids.dedup();
             let mut entries = BTreeMap::new();
             let mut modes = Vec::new();
             for id in sampler_ids {
