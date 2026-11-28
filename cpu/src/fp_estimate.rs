@@ -2,11 +2,10 @@
 //!
 //! The tables and the bit formulas are the ones in `runtime/simd_fp.h`.
 
-use crate::fp_class::{
-    default_nan, exp_mask, flush, is_inf_bits, is_nan_bits, is_zero_bits, magnitude, min_normal,
-    quiet_bit, sign,
+use crate::fp_format::{
+    Fp, default_nan, exp_mask, flush, is_inf_bits, is_nan_bits, is_zero_bits, magnitude,
+    min_normal, quiet_bit, sign,
 };
-use crate::fp_format::Fp;
 use crate::simd::{FPCR_DN, FPCR_FZ, Vf32, Vf64};
 use crate::state::Cpu;
 use crate::tables::{RECIP, RSQRT};

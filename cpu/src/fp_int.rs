@@ -3,8 +3,7 @@
 use std::hint::black_box;
 
 use crate::fp_arith::with_rounding;
-use crate::fp_class::{fz, nan1};
-use crate::fp_format::Fp;
+use crate::fp_format::{Fp, fz, nan1};
 use crate::simd::{Vf32, Vf64, Vu32, Vu64, fpcr_rmode};
 use crate::state::Cpu;
 
