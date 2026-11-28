@@ -156,7 +156,7 @@ pub(crate) unsafe extern "C" fn invoke<H: Host>(
             return unsafe { (&mut *context.cast::<H>()).try_zero_pair(a).map(u64::from) };
         }
         if tag == 9 {
-            return unsafe { crate::dispatch::invoke(&mut *context.cast::<H>(), &mut *cpu, a, b) };
+            return unsafe { invoke_fused_dispatch(&mut *context.cast::<H>(), &mut *cpu, a, b) };
         }
         if tag == 7 && a != 0 {
             if b != size_of::<CpuCounters>() as u64 || a % align_of::<CpuCounters>() as u64 != 0 {
@@ -213,3 +213,65 @@ pub(crate) unsafe extern "C" fn invoke<H: Host>(
         }
     }
 }
+
+// One transition for a checkpoint immediately followed by a host call.
+#[repr(C)]
+struct Dispatch {
+    counters: CpuCounters,
+    start_ns: u64,
+    remaining_ns: u64,
+    address: u64,
+    prepare: extern "C" fn(*mut Dispatch) -> u32,
+    dispatched: u32,
+}
+
+unsafe fn invoke_fused_dispatch<H: Host>(
+    host: &mut H,
+    cpu: &mut Cpu,
+    address: u64,
+    size: u64,
+) -> Result<u64, CallbackError> {
+    if address == 0
+        || size != size_of::<Dispatch>() as u64
+        || address % align_of::<Dispatch>() as u64 != 0
+    {
+        return Err(CallbackError::Fault("invalid fused dispatch ABI".into()));
+    }
+    // The guest bridge keeps this ABI record on its stack until we return.
+    let dispatch = unsafe { &mut *(address as *mut Dispatch) };
+    host.cpu_statistics(dispatch.counters);
+    let remaining = match host.callback(Event::Checkpoint, cpu) {
+        Err(CallbackError::Switch(target)) => {
+            // Checkpoints cannot switch. Drop the reservation before unwinding,
+            // just as the separate checkpoint callback releases its claim.
+            drop(target);
+            return Err(CallbackError::Fault(
+                "fiber switch requested outside SDK switch or fiber return".into(),
+            ));
+        }
+        result => result?,
+    };
+    if remaining > 250_000 {
+        return Err(CallbackError::Fault(
+            "invalid cooperative checkpoint grant".into(),
+        ));
+    }
+    dispatch.remaining_ns = remaining;
+    if cpu.pc != dispatch.address {
+        return Ok(0);
+    }
+    // The bridge helper installs the grant, restores the host fenv and reads
+    // stop. It returns normally; only the outer bridge may unwind or switch
+    // stacks once this whole Rust callback has returned.
+    let stop = (dispatch.prepare)(std::ptr::from_mut(dispatch));
+    if stop != 0 {
+        return Err(CallbackError::Stop(stop));
+    }
+    dispatch.dispatched = 1;
+    host.host_call_after_checkpoint(dispatch.address, cpu)
+}
+
+const _: () = {
+    assert!(std::mem::offset_of!(Dispatch, prepare) == 104);
+    assert!(size_of::<Dispatch>() == 120);
+};
