@@ -22,7 +22,6 @@ mod script;
 pub mod sdk;
 pub mod text;
 mod view;
-mod wake;
 pub mod window;
 
 pub use envset::set as set_live;

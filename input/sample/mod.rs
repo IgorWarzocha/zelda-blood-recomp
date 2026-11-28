@@ -1,20 +1,15 @@
 //! Merged Switch pad: gamepad, bindings, mouse camera, block, and menu.
 
-mod camera;
 mod capture;
 mod merge;
 mod motion;
 mod rumble;
 mod state;
-mod types;
-
-pub use types::{Capture, NpadSample, PadRead, Rumble, SampleGate};
 
 use crate::clock;
 use crate::hold;
 use crate::keyboard::KeyboardMouse;
-use crate::map::{InputMap, PadFaceLabel, PadLayout};
-use types::NpadSample as Sample;
+use crate::map::{InputMap, KeyId, NpadButtons, PadFaceLabel, PadId, PadLayout, Stick};
 
 /// Gamepad, bind refresh, and the two input gates.
 pub struct Sampler;
@@ -24,11 +19,11 @@ impl Sampler {
         Self
     }
 
-    pub fn poll(&mut self) -> Sample {
+    pub fn poll(&mut self) -> NpadSample {
         merge::poll(true)
     }
 
-    pub fn poll_ui(&mut self) -> Sample {
+    pub fn poll_ui(&mut self) -> NpadSample {
         merge::poll(false)
     }
 
@@ -131,4 +126,41 @@ impl From<i32> for SampleGate {
             _ => Self::Live,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NpadSample {
+    pub buttons: NpadButtons,
+    pub left: Stick,
+    pub right: Stick,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PadRead {
+    pub buttons: NpadButtons,
+    pub left: Stick,
+}
+
+/// `Live` passes input through. `Blocked` is text entry or the menu.
+/// `AwaitRelease` ends on the first poll with nothing held.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SampleGate {
+    Live,
+    Blocked,
+    AwaitRelease,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Capture {
+    None,
+    Key(KeyId),
+    Pad(PadId),
+    Cancel,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Rumble {
+    pub low: u16,
+    pub high: u16,
+    pub duration_ms: u32,
 }

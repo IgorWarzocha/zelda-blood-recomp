@@ -1,7 +1,7 @@
 //! Edge of a key, pad button, or Esc since the last call.
 
 use super::state::{self, Merge};
-use super::types::Capture;
+use super::Capture;
 use crate::keyboard::KeyboardMouse;
 use crate::map::{KEY_COUNT, KeyId, PAD_COUNT, PadId};
 use crate::window::pad;

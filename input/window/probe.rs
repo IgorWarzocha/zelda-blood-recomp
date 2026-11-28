@@ -9,8 +9,7 @@ use sdl3_sys::mouse::SDL_BUTTON_LEFT;
 use sdl3_sys::scancode::SDL_SCANCODE_ESCAPE;
 use sdl3_sys::video::{SDL_GetWindowID, SDL_Window};
 
-use super::dispatch;
-use super::slot;
+use super::{slot, thread};
 use super::types::{Focus, ProbeClick};
 
 pub fn focus(focus: Focus) {
@@ -25,7 +24,7 @@ pub fn focus(focus: Focus) {
             event.window.r#type = kind;
             event.window.windowID = SDL_GetWindowID(raw());
         }
-        dispatch::handle(&event);
+        thread::handle(&event);
     });
 }
 
@@ -57,7 +56,7 @@ fn key(down: bool) {
             event.key.down = down;
             event.key.windowID = SDL_GetWindowID(raw());
         }
-        dispatch::handle(&event);
+        thread::handle(&event);
     });
 }
 
@@ -74,7 +73,7 @@ fn button(down: bool) {
             event.button.down = down;
             event.button.windowID = SDL_GetWindowID(raw());
         }
-        dispatch::handle(&event);
+        thread::handle(&event);
     });
 }
 

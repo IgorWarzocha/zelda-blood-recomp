@@ -1,7 +1,6 @@
 //! Timed input script and the recording that writes one.
 
 mod live;
-mod parse;
 mod play;
 mod record;
 

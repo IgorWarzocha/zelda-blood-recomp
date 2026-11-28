@@ -5,26 +5,20 @@
 mod action;
 mod bind;
 mod bits;
-mod defaults;
-mod edit;
 mod eval;
 mod gate;
 mod key;
-mod line;
 mod model;
 mod pad;
 mod remap;
 
 pub use action::{Action, action_from_name, action_name};
-pub use bind::{bind, configure};
+pub use bind::{bind, bind_line, configure, defaults, reset};
 pub use bits::{NpadButtons, Stick, StickSide};
-pub use defaults::{defaults, reset};
-pub use edit::{keys_of, pads_of};
 pub use eval::{key_buttons, mouse_stick, pad_buttons, pad_stick, stick_from_keys};
-pub use gate::{menu_gate, overlay_gate};
+pub use gate::{ChordLatch, menu_gate, overlay_gate};
 pub use key::{KEY_COUNT, KeyId, key_from_name, key_name};
-pub use line::bind_line;
-pub use model::{BINDING_MAX, ChordLatch, InputMap, KeyBinding, PAD_BINDING_MAX, PadBinding};
+pub use model::{BINDING_MAX, InputMap, KeyBinding, PAD_BINDING_MAX, PadBinding, keys_of, pads_of};
 pub use pad::{
     PAD_COUNT, PAD_LAYOUT_COUNT, PadFaceLabel, PadId, PadLayout, pad_from_name, pad_layout_pick,
     pad_name,

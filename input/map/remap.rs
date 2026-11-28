@@ -1,10 +1,9 @@
 //! Menu remapping. A stolen key or pad moves to the row being edited.
 
 use super::action::Action;
-use super::defaults::defaults;
-use super::edit::{collected_keys, collected_pads, put_keys, put_pads, same_set};
+use super::bind::defaults;
 use super::key::KeyId;
-use super::model::InputMap;
+use super::model::{InputMap, collected_keys, collected_pads, put_keys, put_pads, same_set};
 use super::pad::{PadId, PadLayout};
 
 /// Slot 0 or 1. Returns the action that lost `key`.

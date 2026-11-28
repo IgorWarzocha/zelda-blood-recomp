@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::thread::ThreadId;
 
-use crate::wake;
+use super::wake;
 
 static WINDOW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -54,7 +54,7 @@ pub fn submit(job: Box<dyn FnOnce() + Send>) {
         .lock()
         .unwrap_or_else(|err| err.into_inner())
         .push_back(job);
-    wake::poke();
+    wake();
 }
 
 pub fn drain() {

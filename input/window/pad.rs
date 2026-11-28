@@ -2,8 +2,8 @@
 
 use std::sync::{Mutex, OnceLock};
 
-use super::pad_choose::Selection;
 use super::pad_devices::Cached;
+use super::pad_scan::Selection;
 use crate::map::{PAD_COUNT, PadFaceLabel, PadId};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

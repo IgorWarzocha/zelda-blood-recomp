@@ -1,5 +1,10 @@
 //! Events the window thread forwards before the menu sees them.
 
+use sdl3_sys::events::{
+    SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_UP, SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_EVENT_MOUSE_BUTTON_UP,
+    SDL_EVENT_MOUSE_MOTION, SDL_EVENT_WINDOW_FOCUS_GAINED, SDL_EVENT_WINDOW_FOCUS_LOST, SDL_Event,
+};
+
 /// SDL scancode. Not a [`crate::map::KeyId`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct Scancode(pub u32);
@@ -47,4 +52,42 @@ pub enum HostEvent {
     },
     FocusGained,
     FocusLost,
+}
+
+pub(crate) fn host_event(event: &SDL_Event) -> Option<HostEvent> {
+    let kind = event.event_type();
+    if kind == SDL_EVENT_KEY_DOWN || kind == SDL_EVENT_KEY_UP {
+        let key = unsafe { event.key };
+        return Some(HostEvent::Key {
+            scancode: Scancode(key.scancode.0 as u32),
+            down: kind == SDL_EVENT_KEY_DOWN,
+            repeat: key.repeat,
+            mods: key.r#mod.0,
+        });
+    }
+    if kind == SDL_EVENT_MOUSE_BUTTON_DOWN || kind == SDL_EVENT_MOUSE_BUTTON_UP {
+        let button = unsafe { event.button };
+        return Some(HostEvent::MouseButton {
+            button: MouseButton(button.button),
+            down: kind == SDL_EVENT_MOUSE_BUTTON_DOWN,
+            x: button.x,
+            y: button.y,
+        });
+    }
+    if kind == SDL_EVENT_MOUSE_MOTION {
+        let motion = unsafe { event.motion };
+        return Some(HostEvent::MouseMotion {
+            x: motion.x,
+            y: motion.y,
+            xrel: motion.xrel,
+            yrel: motion.yrel,
+        });
+    }
+    if kind == SDL_EVENT_WINDOW_FOCUS_GAINED {
+        return Some(HostEvent::FocusGained);
+    }
+    if kind == SDL_EVENT_WINDOW_FOCUS_LOST {
+        return Some(HostEvent::FocusLost);
+    }
+    None
 }

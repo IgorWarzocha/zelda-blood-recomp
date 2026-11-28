@@ -5,11 +5,11 @@ use std::sync::atomic::Ordering;
 use super::close;
 use super::frame;
 use super::hooks::{self, Presenter};
-use super::open;
+use super::probe;
 use super::slot;
 use super::surface;
 use super::thread::{self, VIDEO_OK};
-use super::types::{ClientSize, Focus, GraphicsPtr, PixelDensity};
+use super::types::{ClientSize, Focus, GraphicsPtr, PixelDensity, ProbeClick, WindowEvent};
 use sdl3_sys::video::SDL_Window;
 
 /// The game window. Not a swapchain.
@@ -24,7 +24,7 @@ impl GameWindow {
     pub fn open() -> Self {
         thread::ensure();
         if VIDEO_OK.load(Ordering::Acquire) && slot::window_ptr() == 0 {
-            slot::call(false, open::open);
+            slot::call(false, thread::open_window);
         }
         Self
     }
@@ -143,6 +143,22 @@ impl GameWindow {
 
     pub fn set_presenter(&self, presenter: Presenter) {
         hooks::set(presenter);
+    }
+
+    pub fn handle(&self, event: &WindowEvent) {
+        thread::handle_window(event);
+    }
+
+    pub fn probe_focus(&self, focus: Focus) {
+        probe::focus(focus);
+    }
+
+    pub fn probe_escape(&self) {
+        probe::escape();
+    }
+
+    pub fn probe_click(&self, where_: ProbeClick) -> bool {
+        probe::click(where_)
     }
 }
 

@@ -2,7 +2,12 @@
 
 use super::action::Action;
 use super::bits::{NpadButtons, Stick};
-use super::model::ChordLatch;
+
+/// Caller-owned latch for a two-button chord.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ChordLatch {
+    pub held: bool,
+}
 
 /// True on the poll both go down. Clears those bits while the chord is latched.
 ///

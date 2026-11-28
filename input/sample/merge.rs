@@ -1,14 +1,13 @@
 //! One poll: gamepad, keys, mouse camera, script, record, then the two chords.
 
-use super::camera;
 use super::state::{self, Merge};
-use crate::clock;
+use crate::clock::{self, Present};
 use crate::envset;
 use crate::hold;
 use crate::keyboard::KeyboardMouse;
 use crate::map::{
-    KEY_COUNT, NpadButtons, Stick, StickSide, key_buttons, pad_buttons, pad_layout_pick, pad_stick,
-    stick_from_keys,
+    KEY_COUNT, NpadButtons, Stick, StickSide, key_buttons, mouse_stick, pad_buttons, pad_layout_pick,
+    pad_stick, stick_from_keys,
 };
 use crate::script::{self, Clock};
 use crate::window::pad::{self, Mode};
@@ -16,7 +15,7 @@ use crate::window::pad_read;
 
 const STICK_DIR: i32 = 16384;
 
-pub fn poll(block_game: bool) -> super::types::NpadSample {
+pub fn poll(block_game: bool) -> super::NpadSample {
     let mut sample = merge();
     if block_game
         && (hold::blocking(&hold::TEXT, sample.buttons.0)
@@ -42,7 +41,7 @@ pub fn poll(block_game: bool) -> super::types::NpadSample {
     sample
 }
 
-fn merge() -> super::types::NpadSample {
+fn merge() -> super::NpadSample {
     let present = clock::now();
     let mut state = state::lock();
     state.refresh_binds();
@@ -71,7 +70,7 @@ fn merge() -> super::types::NpadSample {
             let keyboard_right = stick_from_keys(&state.map, &down, StickSide::Right);
             pick(&mut left, keyboard_left);
             pick(&mut right, keyboard_right);
-            pick(&mut right, camera::sample(&mut state, &mut keys, present));
+            pick(&mut right, mouse_camera(&mut state, &mut keys, present));
         }
     }
     let clock = Clock {
@@ -97,7 +96,7 @@ fn merge() -> super::types::NpadSample {
     }
     left = sticks[0];
     right = sticks[1];
-    super::types::NpadSample {
+    super::NpadSample {
         buttons,
         left,
         right,
@@ -150,8 +149,8 @@ fn directions(buttons: &mut NpadButtons, stick: Stick, first: crate::map::Action
     }
 }
 
-fn neutral() -> super::types::NpadSample {
-    super::types::NpadSample {
+fn neutral() -> super::NpadSample {
+    super::NpadSample {
         buttons: NpadButtons(0),
         left: Stick::NEUTRAL,
         right: Stick::NEUTRAL,
@@ -164,4 +163,29 @@ pub fn edges() -> (bool, bool) {
     state.menu_edge = false;
     state.overlay_edge = false;
     edges
+}
+
+/// Right-stick sample held for the presented frame the motion arrived in.
+fn mouse_camera(state: &mut Merge, keys: &mut KeyboardMouse, present: Present) -> Stick {
+    if !keys.captured() {
+        let _ = keys.take_mouse_delta();
+        state.camera_held = Stick::NEUTRAL;
+        state.camera_frame = None;
+        return Stick::NEUTRAL;
+    }
+    let now = clock::monotonic_ns();
+    let age = state
+        .camera_frame
+        .map(|_frame| (now.saturating_sub(state.camera_t0)) as f64 / 1e9)
+        .unwrap_or(0.0);
+    if state.camera_frame != Some(present.frames) {
+        let dt = age.clamp(0.004, 0.1);
+        let delta = keys.take_mouse_delta();
+        state.camera_held = mouse_stick(delta.x, delta.y, dt, envset::mouse_sens());
+        state.camera_frame = Some(present.frames);
+        state.camera_t0 = now;
+    } else if age > 0.1 {
+        state.camera_held = Stick::NEUTRAL;
+    }
+    state.camera_held
 }
