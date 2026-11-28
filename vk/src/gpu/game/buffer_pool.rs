@@ -1,4 +1,4 @@
-//! Completed allocations only. Active recordings and CPU tickets own their buffers.
+//! Completed allocations only. Active recordings own their buffers.
 use super::super::buffer::Buffer;
 use super::{GameRenderer, submission::DeviceLifetime};
 use crate::Error;
@@ -7,12 +7,9 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_BUFFERS: usize = 4096;
-// Keep a completed working set under the advisory local reserve. A
-// genuine allocation failure or shortage can still reclaim all of it.
 const PRESSURE_KEEP_BYTES: u64 = 64 * 1024 * 1024;
 
 fn capacity(size: u64) -> u64 {
-    // Bucket only cache-sized allocations. Preserve the exact bound range.
     if size <= MAX_BYTES {
         size.max(256).next_power_of_two()
     } else {
@@ -22,18 +19,12 @@ fn capacity(size: u64) -> u64 {
 
 fn activate(mut buffer: Buffer, size: u64) -> Buffer {
     buffer.size = size;
-    super::super::buffer::address_ledger::refresh(&buffer, None, "active");
     buffer
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
 pub(super) enum Kind {
-    Device,
-    Snapshot,
-    Transfer,
     Upload,
-    CachedCopySource,
-    Readback,
     DescriptorHeap,
 }
 
@@ -53,16 +44,6 @@ impl BufferPool {
         let buffer = self.take(kind, capacity, false);
         self.requests += 1;
         self.hits += u64::from(buffer.is_some());
-        if self.requests == 1 || self.requests % 4096 == 0 {
-            eprintln!(
-                "vk buffer pool: requests={} reused={} misses={} idle_bytes={} idle_buffers={} budget_bytes={MAX_BYTES}",
-                self.requests,
-                self.hits,
-                self.requests - self.hits,
-                self.bytes,
-                self.count
-            );
-        }
         buffer
     }
 
@@ -84,13 +65,10 @@ impl BufferPool {
     }
 
     fn put(&mut self, device: &ash::Device, kind: Kind, buffer: Buffer) {
-        if buffer.is_imported() || buffer.is_sparse() || buffer.allocation_size > MAX_BYTES {
+        if buffer.allocation_size > MAX_BYTES {
             buffer.destroy(device);
             return;
         }
-        // Keep the bound on real VkMemoryRequirements bytes, not logical spans.
-        // Count pressure from tiny roots must not always evict warm staging
-        // buffers. Reuse the newest matching size; evict the oldest idle owner.
         while self.bytes + buffer.allocation_size > MAX_BYTES || self.count >= MAX_BUFFERS {
             let key = self.idle_order.first_key_value().map(|(_, key)| *key);
             let Some((old_kind, capacity)) = key else {
@@ -109,8 +87,6 @@ impl BufferPool {
         self.bins.entry(key).or_default().push_back((age, buffer));
     }
 
-    // Return only completed objects, starting from the oldest reuse candidate.
-    // These are lease bytes, not a promise that VMA returned a physical block.
     fn detach_excess(&mut self, keep: u64) -> (Vec<Buffer>, u64) {
         let before = self.bytes;
         if keep == 0 && before != 0 {
@@ -178,23 +154,11 @@ impl DeviceLifetime {
             if spare > (limit / 10).min(1024 * 1024 * 1024) {
                 return false;
             }
-            // Never shield the reserve from a large or genuinely tight
-            // request. Small misses cannot drain it merely because the
-            // same advisory sample remains below the advisory threshold.
             PRESSURE_KEEP_BYTES.saturating_sub(request).min(spare / 4)
         } else {
             return false;
         };
-        let reclaimed = self.trim_idle_buffers(keep);
-        if reclaimed {
-            platform::frame_trace::event(
-                "vk_buffer_pool_pressure",
-                format_args!(
-                    "edge=growth request={request} local={local:?} host_available={host:?} keep_bytes={keep}"
-                ),
-            );
-        }
-        reclaimed
+        self.trim_idle_buffers(keep)
     }
 
     pub(super) fn descriptor_heap_buffer(
@@ -203,7 +167,7 @@ impl DeviceLifetime {
         size: u64,
     ) -> Result<Buffer, Error> {
         self.acquire_buffer(physical, Kind::DescriptorHeap, size, |capacity| {
-            Buffer::snapshot(
+            Buffer::create(
                 &self.logical.allocator,
                 &self.logical.device,
                 capacity,
@@ -211,6 +175,9 @@ impl DeviceLifetime {
                     | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
                     | vk::BufferUsageFlags::UNIFORM_BUFFER
                     | vk::BufferUsageFlags::STORAGE_BUFFER,
+                vk::MemoryPropertyFlags::DEVICE_LOCAL
+                    | vk::MemoryPropertyFlags::HOST_VISIBLE
+                    | vk::MemoryPropertyFlags::HOST_COHERENT,
             )
         })
     }
@@ -231,8 +198,6 @@ impl DeviceLifetime {
         if let Some(buffer) = cached {
             return Ok(activate(buffer, size));
         }
-        // While this required request was sampling or reclaiming, a
-        // completed matching object may have reached its original bin.
         if self.reclaim_before_growth(physical, capacity) || kind == Kind::DescriptorHeap {
             let mut pool = self.buffer_pool.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(buffer) = pool.take(kind, capacity, false) {
@@ -241,8 +206,6 @@ impl DeviceLifetime {
                 return Ok(activate(buffer, size));
             }
         }
-        // Required work still uses actual allocation as authority. Retry
-        // just once, only when completed backing was actually detached.
         let buffer = match allocate(capacity) {
             Err(Error::Memory) if self.reclaim_idle_buffers() => allocate(capacity)?,
             result => result?,
@@ -250,21 +213,7 @@ impl DeviceLifetime {
         Ok(activate(buffer, size))
     }
 
-    /// Only call at the existing deferred-release boundary, or after the final
-    /// readback Storage Arc dies. A submitted token alone is not sufficient.
     pub(super) fn recycle_buffer(&self, kind: Kind, buffer: Buffer) {
-        super::super::buffer::address_ledger::state(
-            buffer.identity,
-            if buffer.is_sparse() {
-                "main-use-completed-await-sparse-bind"
-            } else {
-                "physically-completed-recycle"
-            },
-        );
-        if buffer.is_sparse() {
-            self.retire_sparse(buffer);
-            return;
-        }
         self.buffer_pool
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -273,23 +222,6 @@ impl DeviceLifetime {
 }
 
 impl GameRenderer {
-    pub(super) fn native_buffer_usage(&self) -> vk::BufferUsageFlags {
-        vk::BufferUsageFlags::UNIFORM_BUFFER
-            | vk::BufferUsageFlags::UNIFORM_TEXEL_BUFFER
-            | vk::BufferUsageFlags::STORAGE_TEXEL_BUFFER
-            | vk::BufferUsageFlags::STORAGE_BUFFER
-            | vk::BufferUsageFlags::TRANSFER_SRC
-            | vk::BufferUsageFlags::TRANSFER_DST
-            | vk::BufferUsageFlags::INDIRECT_BUFFER
-            | vk::BufferUsageFlags::VERTEX_BUFFER
-            | vk::BufferUsageFlags::INDEX_BUFFER
-            | if self.logical.buffer_device_address {
-                vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
-            } else {
-                vk::BufferUsageFlags::empty()
-            }
-    }
-
     pub(super) fn pooled_buffer(&self, kind: Kind, size: u64) -> Result<Buffer, Error> {
         if size == 0 || self.is_faulted() {
             return Err(if size == 0 {
@@ -308,36 +240,12 @@ impl GameRenderer {
         }
         self.lifetime
             .acquire_buffer(self.adapter.physical, kind, size, |capacity| {
-                let device = &self.logical.device;
-                let allocator = &self.logical.allocator;
-                match kind {
-                    Kind::Device => Buffer::device_local(
-                        allocator,
-                        device,
-                        capacity,
-                        self.native_buffer_usage(),
-                    ),
-                    Kind::Snapshot => {
-                        Buffer::snapshot(allocator, device, capacity, self.native_buffer_usage())
-                    }
-                    Kind::Transfer => Buffer::device_local(
-                        allocator,
-                        device,
-                        capacity,
-                        vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST,
-                    ),
-                    Kind::Upload => Buffer::upload_staging(allocator, device, capacity),
-                    Kind::CachedCopySource => {
-                        Buffer::cached_copy_source(allocator, device, capacity)
-                    }
-                    Kind::Readback => Buffer::readback(allocator, device, capacity),
-                    Kind::DescriptorHeap => unreachable!(),
-                }
+                Buffer::upload_staging(&self.logical.allocator, &self.logical.device, capacity)
             })
     }
 
     pub(super) fn defer_buffer_recycle(&mut self, kind: Kind, buffer: Buffer) {
         let lifetime = self.lifetime.clone();
-        self.defer_release(move |_| lifetime.recycle_buffer(kind, buffer));
+        self.defer_release(move |_: &ash::Device| lifetime.recycle_buffer(kind, buffer));
     }
 }

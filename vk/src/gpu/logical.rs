@@ -1,23 +1,16 @@
 //! Logical device, queue, and command pool.
 
-mod depth_copy;
+mod capabilities;
 mod device;
 pub(in crate::gpu) mod dma_buf;
-mod extensions;
-mod float_controls;
-mod fma;
-mod formats;
-mod generated;
 use super::maintenance8;
 mod policy;
-mod properties;
-mod queues;
-pub(in crate::gpu) mod samplers;
-pub(in crate::gpu) mod vertex_input;
 use ash::vk;
+use capabilities::{depth_copy, float_controls, fma, generated, properties, queues};
+pub(in crate::gpu) use capabilities::{queues::TextureCompute, samplers, vertex_input};
 pub(super) use device::Logical;
 use device::{command_pool, open_err};
-pub(in crate::gpu) use queues::TextureCompute;
+use policy::{extensions, formats};
 
 use super::adapter::Adapter;
 use super::instance::Loaded;
@@ -134,7 +127,7 @@ impl Logical {
         let properties::Properties {
             subgroup,
             control: subgroup_control,
-            texel: texel_alignment,
+            texel: _texel_alignment,
             mesh: mesh_limits,
             max_readback_size,
         } = properties::query(loaded.instance(), adapter.physical, has_mesh);
@@ -164,9 +157,6 @@ impl Logical {
         );
         let depth_clip_control = has_clip && clip.depth_clip_control != 0;
         let native_graphics = has(super::descriptor_heap::NAME)
-            && has(ash::ext::graphics_pipeline_library::NAME)
-            && has(ash::khr::pipeline_library::NAME)
-            && has(ash::ext::extended_dynamic_state3::NAME)
             && has(ash::khr::maintenance5::NAME)
             && provoking_last
             && depth_clip_control
@@ -174,11 +164,8 @@ impl Logical {
             && supported12.buffer_device_address != 0
             && shader_int64
             && super::native_graphics::supported(loaded, adapter);
-        let dynamic_output = native_graphics
-            && has(ash::ext::extended_dynamic_state2::NAME)
-            && super::native_graphics::output_supported(loaded, adapter);
         eprintln!(
-            "vk: layout-independent descriptor-heap/GPL capability={native_graphics}; normal graphics use the proven heap-monolithic correctness fallback, GPL library links diagnostic-only; unsupported devices retain descriptor-set monolithic pipelines"
+            "vk: descriptor-heap capability={native_graphics} (decoupled from GPL)"
         );
         let (mut generated_features, generated_commands) = generated::query(
             loaded.instance(),
@@ -238,7 +225,6 @@ impl Logical {
             conditional_rendering,
             depth_clip_control,
             view_2d: adapter.view_2d,
-            dynamic_output,
             dynamic_vertex_input,
             shading_rate: shading_rate.is_some(),
             generated_commands: generated_commands.is_some(),
@@ -311,22 +297,12 @@ impl Logical {
         );
         let mut heap_features = super::descriptor_heap::Features::default();
         heap_features.descriptor_heap = native_graphics.into();
-        let mut library_features = vk::PhysicalDeviceGraphicsPipelineLibraryFeaturesEXT::default()
-            .graphics_pipeline_library(native_graphics);
         let mut maintenance5 =
             vk::PhysicalDeviceMaintenance5FeaturesKHR::default().maintenance5(maintenance5_enabled);
-        let mut dynamic3 = super::native_graphics::dynamic3(native_graphics, dynamic_output);
-        let mut dynamic2 = vk::PhysicalDeviceExtendedDynamicState2FeaturesEXT::default()
-            .extended_dynamic_state2_logic_op(dynamic_output);
-        if dynamic_output {
-            features = features.push_next(&mut dynamic2);
-        }
         if native_graphics {
             features = features
                 .push_next(&mut heap_features)
-                .push_next(&mut library_features)
-                .push_next(&mut maintenance5)
-                .push_next(&mut dynamic3);
+                .push_next(&mut maintenance5);
         } else if maintenance5_enabled {
             features = features.push_next(&mut maintenance5);
         }
@@ -390,17 +366,11 @@ impl Logical {
         let swapchain = ash::khr::swapchain::Device::new(loaded.instance(), &device);
         let pipeline_cache =
             super::pipeline_cache::PipelineCache::open(loaded, adapter, &device, cache_directory);
-        let host_import = host_import_alignment
-            .map(|_| ash::ext::external_memory_host::Device::new(loaded.instance(), &device));
         let mesh =
             mesh_enabled.then(|| ash::ext::mesh_shader::Device::new(loaded.instance(), &device));
         let native_graphics = if native_graphics {
             Some(super::native_graphics::Native::load(
-                loaded,
-                adapter,
-                &device,
-                shading_rate.is_some(),
-                dynamic_output,
+                loaded, adapter, &device,
             )?)
         } else {
             None
@@ -426,8 +396,6 @@ impl Logical {
             shader_int8: supported12.shader_int8 != 0,
             storage_buffer8: supported12.storage_buffer8_bit_access != 0,
             storage_buffer16: supported11.storage_buffer16_bit_access != 0,
-            shader_stencil_export,
-            maintenance5: maintenance5_enabled,
             maintenance10,
             dynamic_texture_offsets,
             vertex_input: dynamic_vertex_input.then(|| {
@@ -435,15 +403,6 @@ impl Logical {
             }),
             vertex_divisors,
             pipeline_cache_control: supported13.pipeline_creation_cache_control != 0,
-            host_query_reset: supported12.host_query_reset != 0,
-            texel_alignment: [
-                texel_alignment.uniform_texel_buffer_offset_alignment_bytes,
-                texel_alignment.storage_texel_buffer_offset_alignment_bytes,
-            ],
-            texel_single_alignment: [
-                texel_alignment.uniform_texel_buffer_offset_single_texel_alignment != 0,
-                texel_alignment.storage_texel_buffer_offset_single_texel_alignment != 0,
-            ],
             buffer_int64_atomics: supported12.shader_buffer_int64_atomics != 0,
             shared_int64_atomics: supported12.shader_shared_int64_atomics != 0,
             host_queue: queues.host(&device),
@@ -454,21 +413,16 @@ impl Logical {
             family: adapter.family,
             pool,
             swapchain,
-            view_2d: adapter.view_2d,
             provoking_last,
             mesh,
             conditional_rendering,
             task,
             primitive_rate_mesh,
             generated_commands,
-            draw_indirect_count: supported12.draw_indirect_count != 0,
-            draw_indirect_first_instance: supported.draw_indirect_first_instance != 0,
             index_type_uint8,
             depth_clip_control,
             calibrated_timestamps,
             memory_budget,
-            host_import,
-            host_import_alignment,
             dma_buf_storage: dma_buf::qualify(loaded, adapter, dma_buf_storage, bda),
             cooperative_matrix,
             vulkan_memory_model: timeline.vulkan_memory_model != 0
@@ -478,17 +432,14 @@ impl Logical {
             native_subgroup_stages: subgroup.supported_stages,
             native_subgroup_operations: subgroup.supported_operations,
             native_subgroup32_stages,
-            native_shader_stages,
             null_descriptor,
             storage_nonuniform: timeline.shader_storage_image_array_non_uniform_indexing != 0,
             native_bindless,
             partial_descriptors: timeline.descriptor_binding_partially_bound != 0,
             native_graphics,
-            shader_draw_parameters: supported11.shader_draw_parameters != 0,
             sampler_mirror_clamp_to_edge: supported12.sampler_mirror_clamp_to_edge != 0,
             sampler_anisotropy_floor,
             samplers,
-            shader_libraries: Default::default(),
             shading_rate,
             attachment_feedback,
             pipeline_cache,

@@ -57,18 +57,6 @@ unsafe impl Send for Mapping {}
 unsafe impl Sync for Mapping {}
 
 impl Mapping {
-    /// Each stage has one root address in push data. Each canonical binding
-    /// reads a resource/sampler byte offset from its immutable per-draw table.
-    pub(in crate::gpu) fn indirect(
-        binding: u32,
-        kind: vk::DescriptorType,
-        push_offset: u32,
-        props: &Properties,
-    ) -> Result<Self, Error> {
-        let record = binding.checked_mul(8).ok_or(Error::Memory)?;
-        Self::indirect_at(binding, kind, push_offset, record, props)
-    }
-
     pub(in crate::gpu) fn indirect_at(
         binding: u32,
         kind: vk::DescriptorType,

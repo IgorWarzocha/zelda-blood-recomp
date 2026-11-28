@@ -2,12 +2,9 @@
 use super::{GameRenderer, submission::DeviceLifetime};
 use ash::vk;
 use std::{
-    sync::{LazyLock, Mutex},
+    sync::Mutex,
     time::{Duration, Instant},
 };
-
-static AUDIT: LazyLock<bool> =
-    LazyLock::new(|| std::env::var_os("ZELDA_GPU_MEMORY_AUDIT").as_deref() == Some("1".as_ref()));
 
 #[derive(Default)]
 pub(super) struct Samples(Mutex<Option<(Instant, [u64; 3])>>);
@@ -70,27 +67,14 @@ impl GameRenderer {
             .0
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        if let Some((at, sample)) = *cached {
-            if at.elapsed() < Duration::from_millis(500) {
-                return (sample[1] != 0).then_some(sample);
-            }
+        if let Some((at, sample)) = *cached
+            && at.elapsed() < Duration::from_millis(500)
+        {
+            return (sample[1] != 0).then_some(sample);
         }
         let [used, budget] = local(self.loaded.instance(), self.adapter.physical);
         let sample = [used, budget, self.allocated_texture_bytes()];
         *cached = Some((Instant::now(), sample));
-        drop(cached);
-        if *AUDIT {
-            // Distinguish allocator leases, bytes reserved in VMA blocks,
-            // renderer texture bytes and the driver's local-usage estimate.
-            let sample_ns = platform::frame_trace::now_ns();
-            eprintln!(
-                "vk.memory_sample sample_ns={sample_ns} driver_local_usage={used} driver_local_budget={budget} renderer_texture_bytes={} renderer_retiring_texture_bytes={}",
-                sample[2],
-                self.retiring_texture_bytes(),
-            );
-            self.logical.allocator.report_heap_leases(sample_ns);
-            super::super::buffer::accounting::report("memory-sample");
-        }
         (sample[1] != 0).then_some(sample)
     }
 }

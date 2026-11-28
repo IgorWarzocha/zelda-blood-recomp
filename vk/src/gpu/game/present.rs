@@ -288,7 +288,7 @@ impl GameRenderer {
                 acquire_ns,
                 present_ns,
                 vram_usage_budget,
-                gpu_frame_ns: self.frame_timing.completed_ns(),
+                gpu_frame_ns: None,
             })),
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
                 Ok(PresentOutcome::NotDisplayed(PresentUnavailable::OutOfDate))

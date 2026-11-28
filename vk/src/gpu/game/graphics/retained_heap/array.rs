@@ -3,7 +3,6 @@
 use super::{
     GraphicsHeapPlan, HeapDescriptor, RetainedDevice,
     resident::{ARRAY_BYTES, Cell, ResidentHeap},
-    stats::Work,
 };
 use crate::{
     Error,
@@ -77,7 +76,6 @@ impl GraphicsHeapArray {
                     .is_err()
             {
                 device.owner.recycle_buffer(Kind::DescriptorHeap, buffer);
-                super::stats::array_refused();
                 return Ok(None);
             }
             let address = buffer.device_address(device.device());
@@ -90,12 +88,7 @@ impl GraphicsHeapArray {
             }
             (Storage::Owned(Some(buffer)), address, bytes)
         };
-        super::stats::arrays(bytes, true);
-        if retained {
-            super::stats::array_generation();
-        }
         let metadata = (std::mem::size_of::<Array>() + 2 * std::mem::size_of::<usize>()) as u64;
-        super::stats::array_metadata(metadata, true);
         Ok(Some(Self(
             Arc::new(Array {
                 heap,
@@ -129,18 +122,13 @@ impl GraphicsHeapArray {
     /// Omitted ordinals must remain impossible for this invocation to consume.
     /// Their earlier published bytes grant neither target ownership nor admission.
     /// A changed selected descriptor is a conflict and needs another generation.
-    pub(super) fn publish(
-        &self,
-        rows: &[(u32, &HeapDescriptor)],
-        work: &mut Work,
-    ) -> Result<Publication, Error> {
-        self.publish_selected(rows, work, &mut None)
+    pub(super) fn publish(&self, rows: &[(u32, &HeapDescriptor)]) -> Result<Publication, Error> {
+        self.publish_selected(rows, &mut None)
     }
 
     pub(super) fn publish_selected(
         &self,
         rows: &[(u32, &HeapDescriptor)],
-        work: &mut Work,
         projected: &mut Option<Vec<(u32, u32)>>,
     ) -> Result<Publication, Error> {
         if let Some(words) = projected.as_mut() {
@@ -148,20 +136,13 @@ impl GraphicsHeapArray {
         }
         let mut cells = self.0.cells.lock().unwrap_or_else(|p| p.into_inner());
         let mut missing = Vec::new();
-        let mut lent = 0;
         for &(element, descriptor) in rows {
             if element >= self.0.count || descriptor.owner != self.0.heap.owner.owner {
                 return Err(Error::Pipeline);
             }
             let offset = match cells.get(element) {
-                Some(cell) if cell.matches(descriptor) => {
-                    lent += 1;
-                    cell.offset
-                }
-                Some(_) => {
-                    work.conflicts += 1;
-                    return Ok(Publication::Conflict);
-                }
+                Some(cell) if cell.matches(descriptor) => cell.offset,
+                Some(_) => return Ok(Publication::Conflict),
                 None => {
                     let Some(cell) = self.0.heap.cell(descriptor)? else {
                         return Ok(Publication::Full);
@@ -175,8 +156,7 @@ impl GraphicsHeapArray {
                 words.push((element, offset));
             }
         }
-        self.commit(&mut cells, missing, work)?;
-        work.lent += lent;
+        self.commit(&mut cells, missing)?;
         Ok(Publication::Ready)
     }
 
@@ -194,7 +174,6 @@ impl GraphicsHeapArray {
                         .collect();
                     let bytes = std::mem::size_of_val(&*words) as u64;
                     self.0.metadata.fetch_add(bytes, Ordering::Relaxed);
-                    super::stats::array_metadata(bytes, true);
                     words
                 })
                 .clone(),
@@ -205,13 +184,10 @@ impl GraphicsHeapArray {
         &self,
         cells: &mut Cells,
         missing: Vec<(u32, Arc<super::resident::Cell>)>,
-        work: &mut Work,
     ) -> Result<(), Error> {
         if missing.is_empty() {
             return Ok(());
         }
-        // Indexed admission supplies sorted unique rows. Batch only adjacent
-        // unpublished words, never an old word or an untouched sparse hole.
         let mut begin = 0;
         let mut words = Vec::new();
         while begin < missing.len() {
@@ -230,26 +206,20 @@ impl GraphicsHeapArray {
                 Storage::Slab { offset, .. } => self.0.heap.upload_array(*offset + write_offset, &words)?,
                 Storage::Owned(buffer) => buffer.as_ref().unwrap().upload(write_offset, &words)?,
             }
-            work.write_batches += 1;
             begin = end;
         }
-        work.published += missing.len() as u64;
         let added = cells.insert(missing);
         if added != 0 {
             self.0.metadata.fetch_add(added as u64, Ordering::Relaxed);
-            super::stats::array_metadata(added as u64, true);
         }
         Ok(())
     }
 }
 impl Drop for Array {
     fn drop(&mut self) {
-        // Array/command leases, not cache eviction, decide when these slots die.
         if self.retained {
             self.heap.arrays.fetch_sub(self.bytes, Ordering::Relaxed);
         }
-        super::stats::arrays(self.bytes, false);
-        super::stats::array_metadata(self.metadata.load(Ordering::Relaxed), false);
         match &mut self.storage {
             Storage::Slab { offset, class } => self.heap.free_array(*offset, *class),
             Storage::Owned(buffer) => {

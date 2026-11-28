@@ -143,14 +143,6 @@ impl PipelineCache {
         }
     }
 
-    pub(super) fn create_graphics(
-        &self,
-        device: &ash::Device,
-        infos: &[vk::GraphicsPipelineCreateInfo<'_>],
-    ) -> Result<Vec<vk::Pipeline>, (Vec<vk::Pipeline>, vk::Result)> {
-        self.create_graphics_impl(device, infos, None, None)
-    }
-
     pub(super) fn create_graphics_traced(
         &self,
         device: &ash::Device,

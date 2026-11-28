@@ -1,1 +1,0 @@
-- Implementation-reserved descriptor ranges stay bound until command reset, even after GPU completion. Check the original fault verdict before recycling.

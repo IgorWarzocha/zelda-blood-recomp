@@ -16,7 +16,6 @@ impl GraphicsHeapArray {
         device: &RetainedDevice,
         heap: &Arc<ResidentHeap>,
         descriptors: &[HeapDescriptor],
-        work: &mut Work,
     ) -> Result<Option<(Self, bool)>, Error> {
         if !heap.shared || descriptors.len() > COMPLETE_ROWS {
             let Some(array) = Self::new(device, heap.clone(), descriptors.len() as u32, true)?
@@ -29,7 +28,7 @@ impl GraphicsHeapArray {
                 .map(|(i, d)| (i as u32, d))
                 .collect::<Vec<_>>();
             return Ok(
-                matches!(array.publish(&rows, work)?, Publication::Ready).then_some((array, false))
+                matches!(array.publish(&rows)?, Publication::Ready).then_some((array, false))
             );
         }
 
@@ -45,18 +44,16 @@ impl GraphicsHeapArray {
         {
             let tables = tables.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(array) = exact(&tables, &rows) {
-                return Ok(Some(lend(array, rows.len(), work)));
+                return Ok(Some(lend(array)));
             }
         }
 
-        // No allocator/heap budget lock inside the nomination. A concurrent
-        // winner is reconciled before any ordinal is published here.
         let candidate = Self::new(device, heap.clone(), rows.len() as u32, true)?;
         let mut tables = tables.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(array) = exact(&tables, &rows) {
             drop(tables);
             drop(candidate);
-            return Ok(Some(lend(array, rows.len(), work)));
+            return Ok(Some(lend(array)));
         }
         let Some(array) = candidate else {
             return Ok(None);
@@ -64,7 +61,6 @@ impl GraphicsHeapArray {
         array.commit(
             &mut array.0.cells.lock().unwrap_or_else(|p| p.into_inner()),
             rows,
-            work,
         )?;
         tables.rotate_right(1);
         tables[0] = Arc::downgrade(&array.0);
@@ -83,9 +79,6 @@ fn exact(tables: &[Weak<Array>; NOMINATIONS], rows: &[(u32, Arc<Cell>)]) -> Opti
     })
 }
 
-fn lend(array: Arc<Array>, rows: usize, work: &mut Work) -> (GraphicsHeapArray, bool) {
-    work.lent += rows as u64;
-    work.complete_table_canonical_lends += 1;
-    super::super::stats::array_generation_lent();
+fn lend(array: Arc<Array>) -> (GraphicsHeapArray, bool) {
     (GraphicsHeapArray(array, Weak::new()), true)
 }

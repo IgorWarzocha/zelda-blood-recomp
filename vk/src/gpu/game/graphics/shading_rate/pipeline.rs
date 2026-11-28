@@ -1,8 +1,31 @@
-use super::Converter;
 use crate::Error;
 use ash::vk;
 
+#[derive(Default)]
+pub(in super::super) struct Converter {
+    pub(super) pipeline: vk::Pipeline,
+    pub(super) layout: vk::PipelineLayout,
+    pub(super) descriptors: vk::DescriptorSetLayout,
+}
+
 impl Converter {
+    pub(super) fn destroy(&mut self, device: &ash::Device) {
+        unsafe {
+            if self.pipeline != vk::Pipeline::null() {
+                device.destroy_pipeline(self.pipeline, None);
+                self.pipeline = vk::Pipeline::null();
+            }
+            if self.layout != vk::PipelineLayout::null() {
+                device.destroy_pipeline_layout(self.layout, None);
+                self.layout = vk::PipelineLayout::null();
+            }
+            if self.descriptors != vk::DescriptorSetLayout::null() {
+                device.destroy_descriptor_set_layout(self.descriptors, None);
+                self.descriptors = vk::DescriptorSetLayout::null();
+            }
+        }
+    }
+
     pub(in crate::gpu::game::graphics) fn prepare(
         &mut self,
         device: &ash::Device,

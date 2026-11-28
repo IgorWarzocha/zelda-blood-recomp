@@ -1,10 +1,10 @@
 //! Device loan for pre-encoded native command lists. The renderer remains the
 //! sole owner of queue synchronisation, device destruction and the SDL surface.
-use super::super::{GameRenderer, native::NATIVE_HEAP_END, submission::DeviceLifetime};
+use super::super::{GameRenderer, submission::DeviceLifetime};
+use super::retained_heap::NATIVE_HEAP_END;
 use crate::gpu::{descriptor_heap::Heap, logical::Logical};
 use ash::vk;
 use std::sync::{Arc, MutexGuard};
-mod submit_trace;
 
 /// Limits retained only after EXT generated commands and descriptor heaps are enabled.
 #[derive(Clone, Copy, Debug)]
@@ -155,9 +155,7 @@ impl GameRenderer {
 
 fn graphics_heap(logical: &Logical) -> Option<&Heap> {
     let native = logical.native_graphics.as_ref()?;
-    (logical.native_bindless
-        && !native.diagnostic_sets
-        && native.heap.properties.max_push_data >= NATIVE_HEAP_END)
+    (logical.native_bindless && native.heap.properties.max_push_data >= NATIVE_HEAP_END)
         .then_some(&native.heap)
 }
 
@@ -250,23 +248,11 @@ impl RetainedDevice {
         &self,
         infos: &[vk::SubmitInfo2<'_>],
         fence: vk::Fence,
-        timeline_value: u64,
+        _timeline_value: u64,
     ) -> Result<(), vk::Result> {
         self.check().map_err(|_| vk::Result::ERROR_DEVICE_LOST)?;
-        let mut probe = submit_trace::Probe::begin();
-        let lock = self.queue_lock();
-        if let Some(probe) = &mut probe {
-            probe.locked();
-        }
-        let result = unsafe { self.device().queue_submit2(self.queue(), infos, fence) };
-        if let Some(probe) = &mut probe {
-            probe.returned();
-        }
-        drop(lock);
-        if let Some(probe) = probe {
-            probe.emit(self.owner.owner, timeline_value, infos, &result);
-        }
-        result
+        let _lock = self.queue_lock();
+        unsafe { self.device().queue_submit2(self.queue(), infos, fence) }
     }
     /// Matches this loan to its renderer calibration and native queue events.
     pub fn trace_owner(&self) -> u64 {

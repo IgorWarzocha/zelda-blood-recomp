@@ -21,12 +21,19 @@ pub(super) fn failure(error: impl std::fmt::Display) -> Error {
     Error::Unsupported
 }
 
-pub(super) fn barrier(device: &ash::Device, command: vk::CommandBuffer) {
+pub(super) fn barrier(
+    device: &ash::Device,
+    command: vk::CommandBuffer,
+    src_stage: vk::PipelineStageFlags2,
+    src_access: vk::AccessFlags2,
+    dst_stage: vk::PipelineStageFlags2,
+    dst_access: vk::AccessFlags2,
+) {
     let memory = vk::MemoryBarrier2::default()
-        .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-        .src_access_mask(vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE)
-        .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-        .dst_access_mask(vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE);
+        .src_stage_mask(src_stage)
+        .src_access_mask(src_access)
+        .dst_stage_mask(dst_stage)
+        .dst_access_mask(dst_access);
     unsafe {
         device.cmd_pipeline_barrier2(
             command,

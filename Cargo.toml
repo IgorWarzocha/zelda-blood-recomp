@@ -7,7 +7,6 @@ members = [
     "cfg",
     "compiled-guest",
     "cpu",
-    "draw-stream",
     "fs",
     "fsr",
     "compiled-guest/bridge",

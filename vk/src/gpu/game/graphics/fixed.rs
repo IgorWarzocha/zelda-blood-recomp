@@ -1,5 +1,5 @@
 //! Fixed-function graphics recipe and its Vulkan dynamic-rendering bindings.
-use super::{ColorState, DepthState, GraphicsPipeline, RasterState};
+use super::{ColorState, DepthState, RasterState};
 use ash::vk;
 
 /// Exact fixed-function state selected for a graphics pipeline. Viewport and
@@ -20,28 +20,6 @@ pub struct GraphicsRecipe<'a> {
     pub sample_mask: u32,
     pub alpha_to_coverage: bool,
     pub negative_one_to_one: bool,
-}
-
-impl<'a> From<&GraphicsPipeline<'a>> for GraphicsRecipe<'a> {
-    fn from(spec: &GraphicsPipeline<'a>) -> Self {
-        Self {
-            vertex_bindings: spec.vertex_bindings,
-            vertex_attributes: spec.vertex_attributes,
-            topology: spec.topology,
-            primitive_restart: spec.primitive_restart,
-            raster: spec.raster,
-            depth: spec.depth,
-            depth_bounds: None,
-            colors: spec.colors,
-            depth_format: spec.depth_format,
-            stencil_format: spec.stencil_format,
-            logic_op: spec.logic_op,
-            blend_constants: spec.blend_constants,
-            sample_mask: spec.sample_mask,
-            alpha_to_coverage: spec.alpha_to_coverage,
-            negative_one_to_one: spec.negative_one_to_one,
-        }
-    }
 }
 
 pub(super) const DYNAMIC_RECTANGLES: [vk::DynamicState; 2] =

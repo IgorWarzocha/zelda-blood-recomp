@@ -14,12 +14,12 @@ pub(super) fn begin<'a>(
                 .src_stage_mask(if first {
                     vk::PipelineStageFlags2::NONE
                 } else {
-                    vk::PipelineStageFlags2::ALL_COMMANDS
+                    vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::COPY
                 })
                 .src_access_mask(if first {
                     vk::AccessFlags2::NONE
                 } else {
-                    vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE
+                    vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::TRANSFER_WRITE
                 })
                 .dst_stage_mask(
                     vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::COPY,

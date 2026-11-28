@@ -3,9 +3,8 @@
 //! Integrated graphics and every other driver are ignored. RADV older than
 //! Mesa 26.1.4 is ignored too: it launches a draw's task shaders before the
 //! cache flushes queued ahead of them, and the compute ring stalls until the
-//! kernel resets the GPU. `ZELDA_ALLOW_OLD_RADV=1` keeps that device. The
-//! largest device-local heap wins when more than one discrete RADV device is
-//! present.
+//! kernel resets the GPU. The largest device-local heap wins when more than
+//! one discrete RADV device is present.
 
 use std::ffi::CStr;
 
@@ -19,7 +18,6 @@ pub(super) struct Adapter {
     pub(super) physical: vk::PhysicalDevice,
     pub(super) name: String,
     pub(super) family: u32,
-    pub(super) sparse_queue: bool,
     pub(super) memory: vk::PhysicalDeviceMemoryProperties,
     pub(super) limits: vk::PhysicalDeviceLimits,
     pub(super) api_version: u32,
@@ -77,16 +75,10 @@ fn consider(
         .and_then(|info| info.to_str().ok())
         .unwrap_or("");
     if radv_before_task_flush(driver_info) {
-        if std::env::var_os("ZELDA_ALLOW_OLD_RADV").is_some_and(|value| value == "1") {
-            eprintln!(
-                "vk: {name}: {driver_info} is older than Mesa 26.1.4; ZELDA_ALLOW_OLD_RADV=1 keeps this device, and task shader draws can hang the GPU"
-            );
-        } else {
-            eprintln!(
-                "vk: skipping {name}: {driver_info} is older than Mesa 26.1.4; task shader draws hang the GPU until the kernel resets it"
-            );
-            return None;
-        }
+        eprintln!(
+            "vk: skipping {name}: {driver_info} is older than Mesa 26.1.4; task shader draws hang the GPU until the kernel resets it"
+        );
+        return None;
     }
     if api_version < super::instance::API_VERSION {
         eprintln!("vk: skipping {name}: Vulkan 1.4 required, found {api_version:#x}");
@@ -98,7 +90,7 @@ fn consider(
         vk::api_version_minor(api_version),
         vk::api_version_patch(api_version)
     );
-    let (family, queue_flags) = present_family(loaded, physical, surface)?;
+    let (family, _queue_flags) = present_family(loaded, physical, surface)?;
     let extensions = unsafe {
         loaded
             .instance()
@@ -118,7 +110,6 @@ fn consider(
         physical,
         name,
         family,
-        sparse_queue: queue_flags.contains(vk::QueueFlags::SPARSE_BINDING),
         memory,
         limits,
         api_version,

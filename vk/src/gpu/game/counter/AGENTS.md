@@ -1,2 +1,0 @@
-- Close guest occlusion at reset/report semantic cuts, not necessarily rendering. Exclude private raster. Timestamp-only selectors 0/16 are distinct from graphics totals. Timestamp retains original position and actual availability.
-- Begin/end a query in the same rendering instance or both outside. Reset/copy outside rendering. Guest rendering has zero view mask. Multiview reserves the full slot range. Host reset only on fresh/retired pools, retaining exact sampled results before reuse.

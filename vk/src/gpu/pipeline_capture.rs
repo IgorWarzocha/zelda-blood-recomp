@@ -81,7 +81,6 @@ pub(super) struct Capture {
     request: Request,
     mapping: Option<mapping::Mapping>,
     extension: ash::khr::pipeline_executable_properties::Device,
-    seen: Mutex<HashSet<(u64, &'static str)>>,
     recipes_seen: Mutex<HashSet<[u8; 32]>>,
 }
 impl Capture {
@@ -108,7 +107,6 @@ impl Capture {
                 loaded.instance(),
                 device,
             ),
-            seen: Mutex::new(HashSet::new()),
             recipes_seen: Mutex::new(HashSet::new()),
         })
     }
@@ -187,25 +185,6 @@ impl Capture {
                 .insert(*recipe)
     }
 
-    pub(super) fn selected(&self, id: u64) -> bool {
-        self.request.ids.contains(&id)
-    }
-    pub(super) fn first(&self, id: u64, kind: &'static str) -> bool {
-        self.selected(id)
-            && self
-                .seen
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert((id, kind))
-    }
-    pub(super) fn flags(&self, id: u64) -> vk::PipelineCreateFlags {
-        if self.selected(id) {
-            vk::PipelineCreateFlags::CAPTURE_INTERNAL_REPRESENTATIONS_KHR
-                | vk::PipelineCreateFlags::CAPTURE_STATISTICS_KHR
-        } else {
-            vk::PipelineCreateFlags::empty()
-        }
-    }
     pub(super) fn write(&self, name: &str, bytes: &[u8]) -> Result<(), Error> {
         use std::os::unix::fs::OpenOptionsExt;
         let mut file = std::fs::OpenOptions::new()

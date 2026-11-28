@@ -57,6 +57,20 @@ fn retention_source_digest(path: &std::path::Path, digest: [u8; 32]) -> [u8; 32]
             "e7d03f11b4fffdc051511329fab46ce0d61a344f89d49b15d85ddad501ded064",
             "e74eda2358f5c39da7df19c1badb9b36ff85b6656a49e0c2da35076e7c8f0ba7",
         ),
+        // Diagnostic-counter-only removal in scalar program retention; live byte
+        // limits, evaluation semantics, and emitted SPIR-V are unchanged.
+        Some("../ampere-spirv/src/interface/offset/evaluate/program/retention/stats.rs") => (
+            "aa9bbb380eb07e8b29dbb0f1893dcf33b26c8b80d0087a24792c20854e1aed15",
+            "6db9fbe04e3a39ca31e8bac552adca35707d9360dda6e7dcee37714bb0fd1ee9",
+        ),
+        Some("../ampere-spirv/src/interface/offset/evaluate/program/retention.rs") => (
+            "1e3edd7212bf33f288fb7d59c3225d454e214f82c15a82acea91f4512a6c9a97",
+            "23da28c8f03a49f3bcec070b0d04ae9987d871141f2093e6679dacd9f939b435",
+        ),
+        Some("../ampere-spirv/src/interface/offset/evaluate/program/retention/cache.rs") => (
+            "a18233f7e6ba087fa17410705b6c63fe0a0fc8212710314af9ce54a65750a877",
+            "177e9a08a9845ddd8ce7668c4e15aa6893dfec5d7591addf3c394eb21e1126d5",
+        ),
         Some("../ampere-spirv/src/source.rs") => (
             "d2d39c61402fabb0b292c8e059a778c73c632feecab9b9e15f91181281f673bd",
             "72715282e834e52f961f7070cc6fda67e505e03f5ac6b54d1f0d70de75100df5",

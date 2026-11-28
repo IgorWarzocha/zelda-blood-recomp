@@ -5,10 +5,39 @@ use super::{
 };
 use crate::gpu::{
     descriptor_heap::{MappingInfo, PIPELINE_FLAG},
-    game::native::StageSpecialization,
     shader_module::ShaderModule,
 };
 use ash::vk;
+
+struct StageSpecialization {
+    entries: Vec<vk::SpecializationMapEntry>,
+    data: Vec<u8>,
+}
+
+impl StageSpecialization {
+    fn from_constants(values: &[(u32, u32)]) -> Self {
+        let entries = values
+            .iter()
+            .enumerate()
+            .map(|(i, &(constant_id, _))| vk::SpecializationMapEntry {
+                constant_id,
+                offset: (i * 4) as u32,
+                size: 4,
+            })
+            .collect();
+        let data = values
+            .iter()
+            .flat_map(|&(_, value)| value.to_ne_bytes())
+            .collect();
+        Self { entries, data }
+    }
+
+    fn info(&self) -> vk::SpecializationInfo<'_> {
+        vk::SpecializationInfo::default()
+            .map_entries(&self.entries)
+            .data(&self.data)
+    }
+}
 
 /// Prepared SPIR-V and 32-bit specialization constants for the `main` entry.
 /// A subgroup pin is supplied only for a stage that can request wave32.
@@ -273,24 +302,13 @@ pub unsafe fn create_device_graphics(
 }
 
 /// Create a compute pipeline with the same prepared shader ABI as graphics.
+/// Create a compute pipeline using its device-qualified driver data when available.
 ///
 /// # Safety
 /// The shader must be a Vulkan-valid compute stage for the enabled device
 /// features and the live layout on `device`. The configured subgroup and
 /// shader workgroup geometry must be compatible. The caller owns pipeline
 /// lifetime and synchronization.
-pub unsafe fn create_device_compute(
-    device: &ash::Device,
-    layout: vk::PipelineLayout,
-    shader: &DeviceShaderStage<'_>,
-) -> Result<vk::Pipeline, vk::Result> {
-    unsafe { create_device_compute_artifact(device, layout, shader, None, false, None) }
-}
-
-/// Create a compute pipeline using its device-qualified driver data when available.
-///
-/// # Safety
-/// Same device, shader and layout requirements as `create_device_compute`.
 /// The optional artifact directory and capture must belong to this device.
 /// Cache-only creation requires the enabled pipelineCreationCacheControl feature.
 pub unsafe fn create_device_compute_artifact(

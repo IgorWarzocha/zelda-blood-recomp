@@ -71,29 +71,6 @@ pub struct Request {
 }
 
 impl DeviceAllocator {
-    pub(in crate::gpu) fn report_heap_leases(&self, sample_ns: u64) {
-        let Ok(budgets) = self
-            .inner()
-            .and_then(|inner| inner.allocator.get_heap_budgets())
-        else {
-            return;
-        };
-        for (heap, budget) in budgets.iter().enumerate() {
-            let local = self.props.memory_heaps[heap]
-                .flags
-                .contains(vk::MemoryHeapFlags::DEVICE_LOCAL);
-            eprintln!(
-                "vk.memory_heap sample_ns={sample_ns} heap={heap} local={local} leased_bytes={} block_bytes={} blocks={} allocations={} budget_usage={} budget_limit={}",
-                budget.statistics.allocationBytes,
-                budget.statistics.blockBytes,
-                budget.statistics.blockCount,
-                budget.statistics.allocationCount,
-                budget.usage,
-                budget.budget,
-            );
-        }
-    }
-
     pub(super) unsafe fn new(
         instance: &ash::Instance,
         device: &ash::Device,
@@ -268,17 +245,6 @@ impl DeviceAllocator {
         unsafe { lease.bind_image(image) }?;
         Ok(lease)
     }
-
-    pub(in crate::gpu) fn allocate_linear(
-        &self,
-        requirements: vk::MemoryRequirements,
-        request: Request,
-    ) -> Result<GpuAllocation, vk::Result> {
-        let create = self.place(request);
-        let inner = self.inner()?;
-        let allocation = unsafe { inner.allocator.allocate_memory(&requirements, &create) }?;
-        Ok(self.finish(inner, allocation))
-    }
 }
 
 fn coherent_system_bits(props: &vk::PhysicalDeviceMemoryProperties) -> u32 {
@@ -304,7 +270,6 @@ pub(in crate::gpu) fn allocation_error(result: vk::Result) -> Error {
         vk::Result::ERROR_DEVICE_LOST => Error::DeviceLost,
         _ => {
             eprintln!("vk memory: {result:?}");
-            super::buffer::accounting::report("memory-allocation-error");
             Error::Memory
         }
     }

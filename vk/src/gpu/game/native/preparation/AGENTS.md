@@ -1,3 +1,0 @@
-- Workers own artifacts and device through real driver calls. Renderer owns install. Cancellation drains entered jobs and destroys uninstalled products exactly once.
-- Startup/live required compilation share host/cgroup admission. Keep retry ownership and fairness. A cache-only probe avoids cold compiler reservation only with enabled compile-required control.
-- Ready result or sticky failure isn't install, GPU completion or guest success. Preserve required failure order. Embedded mesh conversion consumes captured invocation inputs at its actual consumer, not live background guest data.

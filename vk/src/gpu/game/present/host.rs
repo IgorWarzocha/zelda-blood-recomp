@@ -2,9 +2,8 @@
 mod worker;
 use super::*;
 use crate::gpu::game::{
-    CompletionWaiter, Submitted, frame_timing, graphics, graphics::texture::Texture, submission,
+    CompletionWaiter, Submitted, graphics, graphics::texture::Texture, submission,
 };
-use std::collections::HashMap;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -159,21 +158,12 @@ impl GameRenderer {
             timeline,
             memory_budget: Default::default(),
             lifetime,
-            buffers: HashMap::new(),
-            cached_copy_sources: HashMap::new(),
-            buffer_publications: HashMap::new(),
-            programs: HashMap::new(),
             graphics: graphics::Graphics::default(),
             surface,
             surface_factory,
             surface_lost: false,
             next_surface_attempt: None,
             surface_loss_logs: 0,
-            counters: Default::default(),
-            counter_actions: Vec::new(),
-            operation_profile: None,
-            frame_timing: frame_timing::Timer::host_only(),
-            preparation_workers: 1,
             submissions: Default::default(),
             dependencies: Default::default(),
             host_presenter: None,
@@ -211,7 +201,7 @@ impl GameRenderer {
         crop: vk::Rect2D,
         extent: vk::Extent2D,
         overlay: Option<&PresentOverlay>,
-        frame_boundary: bool,
+        _frame_boundary: bool,
         owned_source: bool,
         spacing: std::time::Duration,
         validate: Option<Validate>,
@@ -222,16 +212,7 @@ impl GameRenderer {
             let renderer = self.presentation_renderer()?;
             self.host_presenter = Some(HostPresenter::start(renderer)?);
         }
-        if frame_boundary {
-            self.end_frame_timestamp()?;
-        } else {
-            self.frame_timing.invalidate_interleaved_present();
-        }
-        let gpu_frame_ns = self.frame_timing.completed_ns();
         let retained = if owned_source {
-            if self.has_texture_views(id) {
-                return Err(Error::Phase);
-            }
             id
         } else {
             let copy = self.graphics.vacant_texture_id().ok_or(Error::Memory)?;
@@ -263,7 +244,7 @@ impl GameRenderer {
         let reply: Reply = Box::new(move |result| {
             reply(result.map(|outcome| {
                 outcome.map(|mut timings| {
-                    timings.gpu_frame_ns = gpu_frame_ns;
+                    timings.gpu_frame_ns = None;
                     timings.vram_usage_budget = budget;
                     timings
                 })

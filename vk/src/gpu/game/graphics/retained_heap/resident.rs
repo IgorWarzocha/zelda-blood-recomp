@@ -71,7 +71,6 @@ impl Drop for Cell {
         self.heap.arenas.lock().unwrap_or_else(|p| p.into_inner())[i]
             .free
             .push(self.offset);
-        super::stats::cell_retired();
     }
 }
 fn align(value: u64, alignment: u64) -> Result<u64, Error> {
@@ -143,7 +142,6 @@ impl ResidentHeap {
                 .allocation_size
                 .saturating_sub(base_offset)
                 .min(ARRAY_SLAB_BYTES);
-            super::stats::heap_storage(buf.allocation_size, true, true);
             Some(ArraySlab {
                 buffer: Some(buf),
                 base_offset,
@@ -191,11 +189,6 @@ impl ResidentHeap {
                 device
                     .owner
                     .descriptor_heap_buffer(device.physical, allocation)?,
-            );
-            super::stats::heap_storage(
-                heap.buffers[i].as_ref().unwrap().allocation_size,
-                true,
-                shared,
             );
             let raw = heap.buffers[i]
                 .as_ref()
@@ -333,7 +326,6 @@ impl ResidentHeap {
                 .checked_add(arena.stride)
                 .filter(|end| *end <= arena.end)
             else {
-                super::stats::cell_refused();
                 return Ok(None);
             };
             let offset = arena.next as u32;
@@ -347,7 +339,6 @@ impl ResidentHeap {
             self.arenas.lock().unwrap_or_else(|p| p.into_inner())[i].free.push(offset);
             return Err(error);
         }
-        super::stats::cell_published(self.shared);
         let cell = Arc::new(Cell {
             heap: self.clone(),
             offset,
@@ -369,12 +360,10 @@ impl Drop for ResidentHeap {
         if let Some(slab) = self.array_slab.as_mut()
             && let Some(buffer) = slab.buffer.take()
         {
-            super::stats::heap_storage(buffer.allocation_size, false, self.shared);
             self.owner.recycle_buffer(Kind::DescriptorHeap, buffer);
         }
         for buffer in &mut self.buffers {
             if let Some(buffer) = buffer.take() {
-                super::stats::heap_storage(buffer.allocation_size, false, self.shared);
                 self.owner.recycle_buffer(Kind::DescriptorHeap, buffer);
             }
         }

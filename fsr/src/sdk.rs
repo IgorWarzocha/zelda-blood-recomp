@@ -15,8 +15,6 @@ use std::{
 
 use crate::Error;
 
-pub mod features;
-
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 struct Lease {

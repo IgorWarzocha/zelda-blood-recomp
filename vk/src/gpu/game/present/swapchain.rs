@@ -214,6 +214,24 @@ impl GameRenderer {
             } else {
                 vk::ImageUsageFlags::empty()
             };
+        let present_modes = unsafe {
+            self.loaded
+                .surface
+                .get_physical_device_surface_present_modes(physical, window_surface)
+        };
+        let present_modes = match present_modes {
+            Ok(modes) => modes,
+            Err(result) => {
+                if self.reject_lost_surface(result)? {
+                    return Ok(None);
+                }
+                return Err(Error::Present {
+                    stage: "surface_present_modes",
+                    result: result.as_raw(),
+                });
+            }
+        };
+        let present_mode = select_present_mode(&present_modes);
         let info = vk::SwapchainCreateInfoKHR::default()
             .surface(self.surface)
             .min_image_count(count)
@@ -225,7 +243,7 @@ impl GameRenderer {
             .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
             .pre_transform(capabilities.current_transform)
             .composite_alpha(alpha)
-            .present_mode(vk::PresentModeKHR::FIFO)
+            .present_mode(present_mode)
             .clipped(true);
         let handle = match unsafe { self.logical.swapchain.create_swapchain(&info, None) } {
             Ok(handle) => handle,
@@ -310,7 +328,7 @@ impl GameRenderer {
             present.slots.push(PresentSlot { submitted: None });
         }
         eprintln!(
-            "vk: guest present storage {:?}, source_srgb={source_srgb}; encoded display values preserved",
+            "vk: guest present storage {:?}, mode={present_mode:?}, source_srgb={source_srgb}; encoded display values preserved",
             format.format
         );
         if overlay {
@@ -348,5 +366,41 @@ impl GameRenderer {
             }
         }
         Ok(Some(present))
+    }
+}
+
+fn select_present_mode(supported: &[vk::PresentModeKHR]) -> vk::PresentModeKHR {
+    let requested = std::env::var("VK_PRESENT")
+        .ok()
+        .map(|s| s.trim().to_ascii_lowercase());
+    let has = |mode| supported.contains(&mode);
+    match requested.as_deref() {
+        Some("fifo") => vk::PresentModeKHR::FIFO,
+        Some("immediate") => {
+            if has(vk::PresentModeKHR::IMMEDIATE) {
+                vk::PresentModeKHR::IMMEDIATE
+            } else if has(vk::PresentModeKHR::MAILBOX) {
+                vk::PresentModeKHR::MAILBOX
+            } else {
+                vk::PresentModeKHR::FIFO
+            }
+        }
+        Some("mailbox") | None | Some("") => {
+            if has(vk::PresentModeKHR::MAILBOX) {
+                vk::PresentModeKHR::MAILBOX
+            } else {
+                vk::PresentModeKHR::FIFO
+            }
+        }
+        Some(other) => {
+            eprintln!(
+                "vk: unrecognized VK_PRESENT={other:?} (expected mailbox, fifo, or immediate); preferring mailbox"
+            );
+            if has(vk::PresentModeKHR::MAILBOX) {
+                vk::PresentModeKHR::MAILBOX
+            } else {
+                vk::PresentModeKHR::FIFO
+            }
+        }
     }
 }

@@ -7,25 +7,35 @@ mod product;
 pub use product::GraphicsHeapBindingProduct;
 pub(in crate::gpu::game) mod resident;
 mod snapshot;
-mod stats;
 pub use array::{GraphicsHeapArray, GraphicsHeapArrayOwner};
 pub use binding_array::GraphicsHeapBindingArray;
 pub use encode::HeapDescriptor;
 pub use snapshot::{GraphicsHeapIdentity, GraphicsHeapSnapshot};
 
-use super::{
-    super::{
-        native::{NATIVE_HEAP_BASE, stage_index},
-        submission::DeviceLifetime,
-    },
-    RetainedDevice,
-};
+use super::{super::submission::DeviceLifetime, RetainedDevice};
 use crate::{
     Error,
     gpu::descriptor_heap::{Mapping, Properties},
 };
 use ash::vk;
 use std::{collections::BTreeMap, sync::Arc};
+
+pub(super) const NATIVE_HEAP_BASE: u32 = 64;
+pub(super) const NATIVE_HEAP_END: u64 = 128;
+
+fn stage_index(stage: vk::ShaderStageFlags) -> Result<usize, Error> {
+    match stage {
+        vk::ShaderStageFlags::VERTEX => Ok(0),
+        vk::ShaderStageFlags::TESSELLATION_CONTROL => Ok(1),
+        vk::ShaderStageFlags::TESSELLATION_EVALUATION => Ok(2),
+        vk::ShaderStageFlags::GEOMETRY => Ok(3),
+        vk::ShaderStageFlags::FRAGMENT => Ok(4),
+        vk::ShaderStageFlags::COMPUTE => Ok(5),
+        vk::ShaderStageFlags::TASK_EXT => Ok(6),
+        vk::ShaderStageFlags::MESH_EXT => Ok(7),
+        _ => Err(Error::Pipeline),
+    }
+}
 
 const STAGES: usize = 8;
 const RECORD_BYTES: u32 = 8;

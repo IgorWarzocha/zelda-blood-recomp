@@ -10,7 +10,6 @@ struct IndexCharge {
 impl Drop for IndexCharge {
     fn drop(&mut self) {
         LIVE_START_BYTES.fetch_sub(self.bytes, Ordering::Relaxed);
-        LIVE_INDEX_BYTES.fetch_sub(self.bytes, Ordering::Relaxed);
         self.source.fetch_sub(self.bytes, Ordering::Relaxed);
     }
 }
@@ -45,7 +44,6 @@ impl Cache {
             return false;
         }
         source.fetch_add(bytes, Ordering::Relaxed);
-        LIVE_INDEX_BYTES.fetch_add(bytes, Ordering::Relaxed);
         self.starts = starts;
         self.continuations = continuations;
         self.index = Some(IndexCharge {
@@ -76,12 +74,8 @@ impl Cache {
             while let Some(parent) = product.parent() {
                 if parent.id == prefix && matches(product) {
                     let value = product.clone();
-                    let ancestor = value.id != self.continuations[at].product.id;
                     let entry = self.continuations.remove(at).unwrap();
                     self.continuations.push_front(entry);
-                    if ancestor {
-                        ANCESTOR_HITS.fetch_add(1, Ordering::Relaxed);
-                    }
                     return Some(value);
                 }
                 if parent.id < prefix {
@@ -93,17 +87,12 @@ impl Cache {
         None
     }
     pub fn drop_continuation(&mut self) -> bool {
-        if self.continuations.pop_back().is_none() {
-            return false;
-        }
-        EXT_EVICTIONS.fetch_add(1, Ordering::Relaxed);
-        true
+        self.continuations.pop_back().is_some()
     }
     pub fn make_room(&mut self, prefix: u64, bytes: usize, source: &AtomicUsize) -> bool {
         if prefix == 0 {
             while self.starts.len() >= PER_SOURCE_STARTS {
                 self.starts.pop_back();
-                START_EVICTIONS.fetch_add(1, Ordering::Relaxed);
             }
         } else {
             while self.continuations.len() >= PER_SOURCE_CONTINUATIONS {
@@ -117,7 +106,6 @@ impl Cache {
             if prefix != 0 || self.starts.pop_back().is_none() {
                 return false;
             }
-            START_EVICTIONS.fetch_add(1, Ordering::Relaxed);
         }
         true
     }

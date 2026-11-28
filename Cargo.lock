@@ -213,9 +213,6 @@ dependencies = [
 [[package]]
 name = "cfg"
 version = "0.0.0"
-dependencies = [
- "zstd",
-]
 
 [[package]]
 name = "cfg-if"
@@ -447,10 +444,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "07d79e19b89618a543c4adec9c5a347fe378a19041699b3278e616e387511ea1"
 
 [[package]]
-name = "diag"
-version = "0.0.0"
-
-[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -459,10 +452,6 @@ dependencies = [
  "block-buffer",
  "crypto-common",
 ]
-
-[[package]]
-name = "draw-stream"
-version = "0.0.0"
 
 [[package]]
 name = "dyn-clone"
@@ -504,7 +493,6 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 name = "fs"
 version = "0.0.0"
 dependencies = [
- "platform",
  "serde",
  "serde_json",
  "sha2",
@@ -638,13 +626,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "guest-fn"
-version = "0.0.0"
-dependencies = [
- "cpu",
-]
-
-[[package]]
 name = "guest-image"
 version = "0.0.0"
 dependencies = [
@@ -653,10 +634,6 @@ dependencies = [
  "serde",
  "serde_json",
 ]
-
-[[package]]
-name = "guest-jump"
-version = "0.0.0"
 
 [[package]]
 name = "hashbrown"
@@ -801,10 +778,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "layout"
-version = "0.0.0"
-
-[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -836,21 +809,10 @@ dependencies = [
  "cranelift-module",
  "cranelift-native",
  "cranelift-object",
- "guest-fn",
- "layout",
  "serde",
  "serde_json",
  "yaxpeax-arch",
  "yaxpeax-arm",
-]
-
-[[package]]
-name = "lock_api"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65d91b22da179613dcf4d6ec8349563f52a363f6849e03b00dd0a185ec4a59af"
-dependencies = [
- "scopeguard",
 ]
 
 [[package]]
@@ -880,9 +842,6 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "memory"
 version = "0.0.0"
-dependencies = [
- "range-watch",
-]
 
 [[package]]
 name = "microfft"
@@ -978,28 +937,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
-name = "parking_lot"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a9cf937ca4e1d0b7578784559063422fc39ae7c5a00f02471f2614d5486fd226"
-dependencies = [
- "lock_api",
- "parking_lot_core",
-]
-
-[[package]]
-name = "parking_lot_core"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9cfff060068cc18aa7815010fcaf80c68c7fb9e85fc7f5c0f9bf142c21d19826"
-dependencies = [
- "libc",
- "redox_syscall",
- "smallvec",
- "windows-link",
-]
-
-[[package]]
 name = "pin-project"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1030,7 +967,6 @@ name = "platform"
 version = "0.0.0"
 dependencies = [
  "libc",
- "parking_lot",
 ]
 
 [[package]]
@@ -1039,7 +975,6 @@ version = "0.0.0"
 dependencies = [
  "audio",
  "cfg",
- "diag",
  "input",
 ]
 
@@ -1113,23 +1048,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc33ff2d4973d518d823d61aa239014831e521c75da58e3df4840d3f47749d09"
 
 [[package]]
-name = "range-watch"
-version = "0.0.0"
-
-[[package]]
 name = "rangemap"
 version = "1.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2d43a8c8c74056248124068fde0df374d1ddf9039e747d190f01c36faeaab08"
-
-[[package]]
-name = "redox_syscall"
-version = "0.9.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "580c875845b41ecb1564ad1ae4703044cef774145e3d7a94dc2b3fa7c97868fd"
-dependencies = [
- "bitflags",
-]
 
 [[package]]
 name = "regalloc2"
@@ -1249,12 +1171,6 @@ checksum = "42c6efa15875e6ecb39ca61fb0b0c1a40b84fac5a5ffe71eef7d1000c8eb3f5f"
 dependencies = [
  "bytemuck",
 ]
-
-[[package]]
-name = "scopeguard"
-version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "sdl3-sys"
@@ -1467,9 +1383,7 @@ dependencies = [
  "ash",
  "fsr",
  "libc",
- "memory",
  "platform",
- "quick_cache",
  "vk-mem",
 ]
 

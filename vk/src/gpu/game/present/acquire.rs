@@ -81,7 +81,7 @@ impl GameRenderer {
             let slot = &mut present.slots[index];
             if slot
                 .submitted
-                .is_none_or(|ticket| completed.is_some_and(|done| done.covers(ticket)))
+                .is_none_or(|ticket| completed.covers(ticket))
             {
                 slot.submitted = None;
                 return Ok(index);

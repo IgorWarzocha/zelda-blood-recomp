@@ -2,11 +2,9 @@
 use super::{Binding, GraphicsHeapPlan, NATIVE_HEAP_BASE, RECORD_BYTES, RetainedDevice};
 use crate::{
     Error,
-    gpu::{
-        descriptor_heap::AddressRange,
-        game::{buffer_pool::Kind, native::NATIVE_HEAP_END},
-    },
+    gpu::{descriptor_heap::AddressRange, game::buffer_pool::Kind},
 };
+use super::NATIVE_HEAP_END;
 use ash::vk;
 use std::{
     collections::{HashMap, HashSet},
@@ -87,7 +85,6 @@ impl RetainedDevice {
         if !complete.is_empty() {
             return Err(Error::Pipeline);
         }
-        super::stats::snapshot(None);
         let props = &self.graphics_heap()?.properties;
         let mut snapshot = GraphicsHeapSnapshot {
             plan: plan.clone(),
@@ -305,7 +302,6 @@ impl GraphicsHeapSnapshot {
             return;
         }
         debug_assert!(!same_resident_heap);
-        super::stats::bind(false);
         let heap = &self
             .plan
             .0

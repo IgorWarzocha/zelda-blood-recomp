@@ -71,65 +71,37 @@ pub(super) struct Activations {
 }
 impl Activations {
     pub(super) fn lookup(&self, active: &Active, identity: usize) -> Option<Arc<Retained>> {
-        let (prefix, before) = match active {
-            Active::Retained(product) => (product.id, product.activation.plan.nodes.len()),
-            Active::Private(value) if value.plan.nodes.is_empty() => (0, 0),
+        let prefix = match active {
+            Active::Retained(product) => product.id,
+            Active::Private(value) if value.plan.nodes.is_empty() => 0,
             Active::Private(_) => return None,
         };
-        let direct = if let Active::Retained(product) = active {
-            product.successor(identity)
-        } else {
-            None
-        };
-        let hit = if let Some(hit) = direct {
-            SUCCESSOR_HITS.fetch_add(1, Ordering::Relaxed);
-            hit
-        } else {
-            let hit = self
-                .cache
-                .lock()
-                .unwrap()
-                .get_expression(prefix, identity)?;
-            if let Active::Retained(parent) = active {
-                *parent.next.lock().unwrap() = Some(Arc::downgrade(&hit));
-            }
-            hit
-        };
-        if prefix == 0 {
-            HITS.fetch_add(1, Ordering::Relaxed);
-            LENT_NODES.fetch_add(hit.activation.plan.nodes.len() as u64, Ordering::Relaxed);
-        } else {
-            EXT_HITS.fetch_add(1, Ordering::Relaxed);
-            EXT_LENT_PREFIX_NODES.fetch_add(before as u64, Ordering::Relaxed);
-            EXT_LENT_NODES.fetch_add(
-                (hit.activation.plan.nodes.len() - before) as u64,
-                Ordering::Relaxed,
-            );
+        if let Active::Retained(product) = active
+            && let Some(hit) = product.successor(identity)
+        {
+            return Some(hit);
+        }
+        let hit = self
+            .cache
+            .lock()
+            .unwrap()
+            .get_expression(prefix, identity)?;
+        if let Active::Retained(parent) = active {
+            *parent.next.lock().unwrap() = Some(Arc::downgrade(&hit));
         }
         Some(hit)
     }
     pub(super) fn start(&self, source: &Program, root: usize) -> Active {
         if let Some(hit) = self.cache.lock().unwrap().get(0, root) {
-            HITS.fetch_add(1, Ordering::Relaxed);
-            LENT_NODES.fetch_add(hit.activation.plan.nodes.len() as u64, Ordering::Relaxed);
             return Active::Retained(hit);
         }
         let mut activation = Activation::default();
         let local = Owner::activate(&mut activation.plan, source, &mut activation.mapping, root);
         prepare_dependencies(&mut activation, source, root, local);
-        BUILDS.fetch_add(1, Ordering::Relaxed);
-        BUILT_NODES.fetch_add(activation.plan.nodes.len() as u64, Ordering::Relaxed);
         self.install(0, root, activation)
     }
     pub(super) fn extend(&self, source: &Program, prefix: &Arc<Retained>, root: usize) -> Active {
-        let before = prefix.activation.plan.nodes.len();
         if let Some(hit) = self.cache.lock().unwrap().get(prefix.id, root) {
-            EXT_HITS.fetch_add(1, Ordering::Relaxed);
-            EXT_LENT_PREFIX_NODES.fetch_add(before as u64, Ordering::Relaxed);
-            EXT_LENT_NODES.fetch_add(
-                (hit.activation.plan.nodes.len() - before) as u64,
-                Ordering::Relaxed,
-            );
             return Active::Retained(hit);
         }
         // The parent remains the owner of earlier records and source mappings.
@@ -137,45 +109,17 @@ impl Activations {
         let mut activation = Activation::from_prefix(prefix);
         let local = Owner::activate(&mut activation.plan, source, &mut activation.mapping, root);
         prepare_dependencies(&mut activation, source, root, local);
-        EXT_BUILDS.fetch_add(1, Ordering::Relaxed);
-        EXT_COPIED_NODES.fetch_add(
-            prefix.activation.plan.nodes.unsealed_len() as u64,
-            Ordering::Relaxed,
-        );
-        SHARED_PREFIX_NODES.fetch_add(before as u64, Ordering::Relaxed);
-        EXT_BUILT_NODES.fetch_add(
-            (activation.plan.nodes.len() - before) as u64,
-            Ordering::Relaxed,
-        );
         self.install(prefix.id, root, activation)
     }
     fn install(&self, prefix: u64, root: usize, mut activation: Activation) -> Active {
         activation.seal();
         let bytes = charge(&activation);
-        let refused = if prefix == 0 {
-            &REFUSED
+        let (live, limit) = if prefix == 0 {
+            (&LIVE_START_BYTES, START_BYTES)
         } else {
-            EXT_MAX_BYTES.fetch_max(bytes, Ordering::Relaxed);
-            &EXT_REFUSED
-        };
-        let (live, limit, global_refused, source_refused) = if prefix == 0 {
-            (
-                &LIVE_START_BYTES,
-                START_BYTES,
-                &START_GLOBAL_REFUSED,
-                &START_SOURCE_REFUSED,
-            )
-        } else {
-            (
-                &LIVE_CONTINUATION_BYTES,
-                CONTINUATION_BYTES,
-                &CONTINUATION_GLOBAL_REFUSED,
-                &CONTINUATION_SOURCE_REFUSED,
-            )
+            (&LIVE_CONTINUATION_BYTES, CONTINUATION_BYTES)
         };
         if bytes > PER_SOURCE_BYTES {
-            source_refused.fetch_add(1, Ordering::Relaxed);
-            refused.fetch_add(1, Ordering::Relaxed);
             return Active::Private(activation);
         }
         let mut cache = self.cache.lock().unwrap();
@@ -183,17 +127,12 @@ impl Activations {
             return Active::Retained(hit);
         }
         if !cache.ensure_index(&self.bytes) {
-            START_GLOBAL_REFUSED.fetch_add(1, Ordering::Relaxed);
-            refused.fetch_add(1, Ordering::Relaxed);
             return Active::Private(activation);
         }
         let Some(id) = cache.next_id.checked_add(1) else {
-            refused.fetch_add(1, Ordering::Relaxed);
             return Active::Private(activation);
         };
         if !cache.make_room(prefix, bytes, &self.bytes) {
-            source_refused.fetch_add(1, Ordering::Relaxed);
-            refused.fetch_add(1, Ordering::Relaxed);
             return Active::Private(activation);
         }
         if live
@@ -202,8 +141,6 @@ impl Activations {
             })
             .is_err()
         {
-            global_refused.fetch_add(1, Ordering::Relaxed);
-            refused.fetch_add(1, Ordering::Relaxed);
             return Active::Private(activation);
         }
         self.bytes.fetch_add(bytes, Ordering::Relaxed);

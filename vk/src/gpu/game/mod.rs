@@ -1,93 +1,28 @@
-//! Persistent guest compute resources on the selected discrete RADV device.
-//! There is no embedded shader, synthetic output, or owned desktop window.
+//! Discrete RADV device owner, retained NVN loan, scene upscaling, and host presentation.
 mod buffer_pool;
-mod buffer_publication;
-mod buffer_readback;
-mod buffer_transfer;
 mod causal_trace;
+mod dependencies;
+pub mod graphics;
 mod lifetime;
 mod memory_budget;
 mod open;
-mod recording;
-mod rendering_scope;
-mod scene;
-mod snapshot;
-mod sparse;
-mod sparse_spare;
-pub use scene::SceneSettings;
-pub use scene::shared as scene_runtime;
-mod submission;
-pub use buffer_publication::{BufferPublication, BufferUpload};
-pub use buffer_readback::{
-    BufferReadback, BufferReadbackCookie, BufferReadbackCookieFacts, BufferReadbackEvidence,
-    BufferReadbackSourceFacts, BufferReadbackTicket, RecordedBufferReadback,
-};
-pub use recording::{Recorded, SubmittedBatch};
-pub use submission::{Completed, CompletionWaiter, SealedBatch, Submitted};
-mod counter;
-pub use counter::{
-    CounterClock, CounterCommand, CounterResult, RecordedCounters, SubmittedCounters,
-};
-mod dependencies;
-mod descriptor_arena;
-mod dispatch;
-mod native;
-pub use native::{
-    NATIVE_ROOT_BYTES, NativeBufferUse, NativeCapabilities, NativeComputeJob,
-    NativeComputePreparation, NativeComputePreparationSession, NativePipelineOptions,
-    NativePreparationPermit, NativePreparationProgress, NativeRoots, NativeStageSpecialization,
-};
-mod frame_timing;
-pub mod graphics;
-mod operation_profile;
-pub use operation_profile::anchor_gpu_operation_profile;
-mod pipeline;
-mod pipeline_preparation;
 mod present;
-mod shader_admission;
-mod subgroup_pin;
+mod recording;
+mod scene;
+mod submission;
 mod upload_arena;
+
 pub use present::{
     MAX_PRESENTS_IN_FLIGHT, PresentOutcome, PresentUnavailable, install_host_overlay_hooks,
 };
+pub use recording::{Recorded, SubmittedBatch};
+pub use scene::SceneSettings;
+pub use scene::shared as scene_runtime;
+pub use submission::{Completed, CompletionWaiter, SealedBatch, Submitted};
 
-use super::{adapter, buffer::Buffer, fence::Timeline, instance::Loaded, logical::Logical};
-use crate::Error;
+use super::{adapter, fence::Timeline, instance::Loaded, logical::Logical};
 use ash::vk;
-use std::collections::HashMap;
 use std::sync::Arc;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ComputeBindingKind {
-    Uniform,
-    Storage,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct ComputeBinding {
-    pub binding: u32,
-    pub kind: ComputeBindingKind,
-    pub count: u32,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct BufferBinding {
-    pub binding: u32,
-    pub element: u32,
-    pub buffer: u64,
-    pub offset: u64,
-    pub size: u64,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct ComputeCaps {
-    pub float64: bool,
-    pub storage_alignment: u32,
-    pub subgroup_size: u32,
-    pub gather_bits: u32,
-    /// Zero means the native matrix contract is unavailable.
-    pub matrix_max_shared_memory: u32,
-}
 
 #[derive(Clone, Debug)]
 pub struct PresentOverlay {
@@ -117,11 +52,6 @@ pub struct GameRenderer {
     timeline: Arc<Timeline>,
     memory_budget: memory_budget::Samples,
     lifetime: Arc<submission::DeviceLifetime>,
-    buffers: HashMap<u64, Buffer>,
-    // Transfer readers may resolve these; shader and write admission must not.
-    cached_copy_sources: HashMap<u64, Buffer>,
-    buffer_publications: HashMap<u64, Arc<dyn BufferPublication>>,
-    programs: HashMap<u64, pipeline::Program>,
     graphics: graphics::Graphics,
     surface: vk::SurfaceKHR,
     /// Startup factory, called again after `VK_ERROR_SURFACE_LOST_KHR`.
@@ -132,11 +62,6 @@ pub struct GameRenderer {
     surface_lost: bool,
     next_surface_attempt: Option<std::time::Instant>,
     surface_loss_logs: u8,
-    counters: counter::Counters,
-    counter_actions: Vec<counter::RecordedAction>,
-    operation_profile: Option<operation_profile::Profile>,
-    frame_timing: frame_timing::Timer,
-    preparation_workers: usize,
     submissions: submission::Submissions,
     dependencies: dependencies::Dependencies,
     host_presenter: Option<present::HostPresenter>,
@@ -144,344 +69,7 @@ pub struct GameRenderer {
 }
 
 impl GameRenderer {
-    fn buffer_id_live(&self, id: u64) -> bool {
-        self.buffers.contains_key(&id) || self.cached_copy_sources.contains_key(&id)
-    }
-
-    fn copy_read_buffer(&self, id: u64) -> Option<&Buffer> {
-        self.buffers
-            .get(&id)
-            .or_else(|| self.cached_copy_sources.get(&id))
-    }
-
-    pub fn device_name(&self) -> &str {
-        &self.adapter.name
-    }
-    pub fn supports_provoking_last(&self) -> bool {
-        self.logical.provoking_last
-    }
-    pub fn supports_mesh(&self) -> bool {
-        self.logical.mesh.is_some()
-    }
-    pub fn supports_task(&self) -> bool {
-        self.logical.task
-    }
-    pub(crate) fn supports_view_2d(&self) -> bool {
-        self.logical.view_2d
-    }
-    pub(crate) fn wait_idle(&self) -> Result<(), Error> {
-        if self.submissions.recording.is_some() || !self.submissions.sealed.is_empty() {
-            return Err(Error::Phase);
-        }
-        unsafe { self.logical.device.device_wait_idle() }.map_err(|_| {
-            self.lifetime
-                .faulted
-                .store(true, std::sync::atomic::Ordering::Release);
-            Error::Fence
-        })
-    }
-
-    /// Order a typed NVN engine transition on the shared hardware queue.
-    pub fn synchronize_engines(&mut self) -> Result<(), Error> {
-        if self.is_faulted() {
-            return Err(Error::Device);
-        }
-        let command = self.begin_graphics()?;
-        graphics::command::memory_barrier(&self.logical.device, command);
-        self.finish_graphics()
-    }
-
-    pub fn create_buffer(&mut self, id: u64, size: u64) -> Result<(), Error> {
-        if self.is_faulted() {
-            return Err(Error::Device);
-        }
-        if size == 0 || self.buffer_id_live(id) {
-            return Err(Error::Memory);
-        }
-        let buffer = self.pooled_buffer(buffer_pool::Kind::Device, size)?;
-        self.buffers.insert(id, buffer);
-        Ok(())
-    }
-
-    /// Required physical host-page alignment, absent when importing is unavailable.
-    pub fn host_import_alignment(&self) -> Option<u64> {
-        self.logical.host_import_alignment
-    }
-
-    /// Physical loads share descriptor ownership and submission lifetime.
-    pub fn buffer_device_address_supported(&self) -> bool {
-        self.logical.buffer_device_address
-    }
-
-    /// Explicit sampled-null bindings require the real Vulkan capability.
-    pub fn native_bindless_supported(&self) -> bool {
-        self.logical.native_bindless && self.logical.null_descriptor
-    }
-
-    pub fn native_sampled_descriptor_limit(&self) -> u32 {
-        let limits = self.adapter.limits;
-        limits
-            .max_per_stage_descriptor_sampled_images
-            .min(limits.max_per_stage_descriptor_samplers)
-            .min(limits.max_descriptor_set_sampled_images)
-            .min(limits.max_descriptor_set_samplers)
-    }
-
-    /// Extra sampled slots require null descriptors on the actual heap route.
-    /// Descriptor-set fallback retains exact counts across all graphics stages.
-    pub fn native_sampled_capacity_limit(&self, graphics: bool) -> u32 {
-        if self.logical.null_descriptor
-            && self.logical.native_bindless
-            && self.logical.native_graphics.as_ref().is_some_and(|device| {
-                (!graphics || !device.diagnostic_sets)
-                    && device.heap.properties.max_push_data >= native::NATIVE_HEAP_END
-            })
-        {
-            self.native_sampled_descriptor_limit()
-        } else {
-            0
-        }
-    }
-
     pub fn retain_until_complete<T: Send + 'static>(&mut self, value: T) {
         self.defer_release(move |_| drop(value));
-    }
-
-    pub fn null_image_descriptor_supported(&self) -> bool {
-        self.logical.null_descriptor
-    }
-
-    /// Imports pinned writable host pages without copying or reinitializing them.
-    pub fn import_host_buffer(
-        &mut self,
-        id: u64,
-        range: memory::PinnedHostRange,
-    ) -> Result<(), Error> {
-        if self.is_faulted() {
-            return Err(Error::Device);
-        }
-        if self.buffer_id_live(id) {
-            return Err(Error::Memory);
-        }
-        let host = self
-            .logical
-            .host_import
-            .as_ref()
-            .ok_or(Error::Unsupported)?;
-        let alignment = self.host_import_alignment().ok_or(Error::Unsupported)?;
-        let buffer = Buffer::import_host(
-            &self.logical.device,
-            host,
-            &self.adapter.memory,
-            alignment,
-            range,
-            vk::BufferUsageFlags::UNIFORM_BUFFER
-                | vk::BufferUsageFlags::UNIFORM_TEXEL_BUFFER
-                | vk::BufferUsageFlags::STORAGE_TEXEL_BUFFER
-                | vk::BufferUsageFlags::STORAGE_BUFFER
-                | vk::BufferUsageFlags::TRANSFER_SRC
-                | vk::BufferUsageFlags::TRANSFER_DST
-                | vk::BufferUsageFlags::INDIRECT_BUFFER
-                | vk::BufferUsageFlags::VERTEX_BUFFER
-                | vk::BufferUsageFlags::INDEX_BUFFER
-                | if self.logical.buffer_device_address {
-                    vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
-                } else {
-                    vk::BufferUsageFlags::empty()
-                },
-        )?;
-        self.buffers.insert(id, buffer);
-        Ok(())
-    }
-
-    pub fn upload(&mut self, id: u64, offset: u64, bytes: &[u8]) -> Result<(), Error> {
-        self.ensure_buffer_resident(id, offset, bytes.len() as u64)?;
-        if self.is_faulted() {
-            return Err(Error::Device);
-        }
-        let target = self.buffers.get(&id).ok_or(Error::Missing)?;
-        if offset
-            .checked_add(bytes.len() as u64)
-            .is_none_or(|end| end > target.size)
-        {
-            return Err(Error::Memory);
-        }
-        if bytes.is_empty() {
-            return Ok(());
-        }
-        // VkBufferCopy is byte-granular. Unlike vkCmdUpdateBuffer or image
-        // copies, partial words and allocation tails need no CPU wait.
-        let target = target.buffer;
-        let (staging, source_offset) = self.stage_upload(bytes)?;
-        let result = (|| {
-            let command = self.begin_graphics()?;
-            self.order_accesses(
-                command,
-                vec![self.buffer_range_access(
-                    id,
-                    offset,
-                    bytes.len() as u64,
-                    vk::PipelineStageFlags2::COPY,
-                    true,
-                )],
-            );
-            unsafe {
-                self.logical.device.cmd_copy_buffer(
-                    command,
-                    staging,
-                    target,
-                    &[vk::BufferCopy::default()
-                        .src_offset(source_offset)
-                        .dst_offset(offset)
-                        .size(bytes.len() as u64)],
-                )
-            };
-            self.finish_graphics()
-        })();
-        if result.is_ok() {
-            self.note_buffer_ranges([(id, offset, bytes.len() as u64)])?;
-        }
-        result
-    }
-
-    /// An explicit CPU byte consumer copies through download staging and
-    /// waits for the prefix containing that immutable copy.
-    pub fn download(&mut self, id: u64) -> Result<Vec<u8>, Error> {
-        if self.is_faulted() {
-            return Err(Error::Device);
-        }
-        let size = self.buffers.get(&id).ok_or(Error::Missing)?.size;
-        self.download_buffer_range(id, 0, size)
-    }
-
-    /// Read the written storage span through coherent, preferably cached staging.
-    pub fn download_range(&mut self, id: u64, offset: u64, size: u64) -> Result<Vec<u8>, Error> {
-        self.download_buffer_range(id, offset, size)
-    }
-
-    pub fn destroy_buffer(&mut self, id: u64) -> Result<(), Error> {
-        if self.is_faulted() {
-            return Err(Error::Device);
-        }
-        if self.has_texel_buffer_views(id) {
-            return Err(Error::Phase);
-        }
-        let buffer = self
-            .buffers
-            .remove(&id)
-            .or_else(|| self.cached_copy_sources.remove(&id))
-            .ok_or(Error::Missing)?;
-        super::buffer::address_ledger::state(buffer.identity, "retirement-requested");
-        self.dependencies
-            .forget(dependencies::Resource::Buffer(buffer.buffer));
-        let kind = if buffer.is_cached_copy_source() {
-            buffer_pool::Kind::CachedCopySource
-        } else if buffer.is_snapshot() {
-            buffer_pool::Kind::Snapshot
-        } else {
-            buffer_pool::Kind::Device
-        };
-        let source = self.buffer_publications.remove(&id);
-        let lifetime = self.lifetime.clone();
-        let result = self.defer_buffer_release(id, move |_| {
-            lifetime.recycle_buffer(kind, buffer);
-            drop(source);
-        });
-        self.forget_buffer_use(id);
-        result
-    }
-
-    pub fn install_compute(
-        &mut self,
-        id: u64,
-        spirv: &[u32],
-        bindings: &[ComputeBinding],
-    ) -> Result<(), Error> {
-        let bindings: Vec<_> = bindings
-            .iter()
-            .map(|binding| graphics::DescriptorBinding {
-                binding: binding.binding,
-                count: binding.count,
-                stages: vk::ShaderStageFlags::COMPUTE,
-                kind: match binding.kind {
-                    ComputeBindingKind::Uniform => vk::DescriptorType::UNIFORM_BUFFER,
-                    ComputeBindingKind::Storage => vk::DescriptorType::STORAGE_BUFFER,
-                },
-            })
-            .collect();
-        self.install_compute_resources(id, spirv, &bindings)
-    }
-
-    pub fn install_compute_resources(
-        &mut self,
-        id: u64,
-        spirv: &[u32],
-        bindings: &[graphics::DescriptorBinding],
-    ) -> Result<(), Error> {
-        self.install_compute_resources_inner(id, spirv, bindings, false)
-    }
-
-    /// Only matrix-using shaders require full 32-lane subgroups. Advertising
-    /// the translator capability must not restrict ordinary compute shapes.
-    pub fn validate_cooperative_compute(&self, local_size: [u32; 3]) -> Result<(), Error> {
-        if !self.logical.cooperative_matrix
-            || local_size[0] == 0
-            || local_size[0] % 32 != 0
-            || local_size[1] == 0
-            || local_size[2] == 0
-        {
-            return Err(Error::Unsupported);
-        }
-        let limits = self.adapter.limits;
-        let invocations = local_size
-            .into_iter()
-            .try_fold(1u32, u32::checked_mul)
-            .ok_or(Error::Unsupported)?;
-        if invocations > limits.max_compute_work_group_invocations
-            || invocations / 32 > self.logical.max_compute_subgroups
-            || local_size
-                .iter()
-                .zip(limits.max_compute_work_group_size)
-                .any(|(&n, max)| n > max)
-        {
-            return Err(Error::Unsupported);
-        }
-        Ok(())
-    }
-
-    pub fn install_cooperative_compute_resources(
-        &mut self,
-        id: u64,
-        spirv: &[u32],
-        bindings: &[graphics::DescriptorBinding],
-        local_size: [u32; 3],
-    ) -> Result<(), Error> {
-        self.validate_cooperative_compute(local_size)?;
-        self.install_compute_resources_inner(id, spirv, bindings, true)
-    }
-
-    fn install_compute_resources_inner(
-        &mut self,
-        id: u64,
-        spirv: &[u32],
-        bindings: &[graphics::DescriptorBinding],
-        cooperative_matrix: bool,
-    ) -> Result<(), Error> {
-        if self.is_faulted() {
-            return Err(Error::Device);
-        }
-        if self.programs.contains_key(&id) {
-            return Err(Error::Phase);
-        }
-        let program = pipeline::Program::create(
-            &self.logical,
-            &self.logical.pipeline_cache,
-            spirv,
-            bindings,
-            self.logical.cooperative_matrix,
-            cooperative_matrix,
-        )?;
-        self.programs.insert(id, program);
-        Ok(())
     }
 }

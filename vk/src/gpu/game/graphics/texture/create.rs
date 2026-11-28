@@ -74,10 +74,16 @@ impl GameRenderer {
         spec: &TextureSpec<'_>,
         samples: u32,
     ) -> Result<(), Error> {
-        if self.graphics.images.contains_key(&id) || self.graphics.views.contains_key(&id) {
+        if self.graphics.images.contains_key(&id) {
             return Err(Error::Phase);
         }
-        let samples = super::super::super::native::sample_count(samples)?;
+        let samples = match samples {
+            1 => vk::SampleCountFlags::TYPE_1,
+            2 => vk::SampleCountFlags::TYPE_2,
+            4 => vk::SampleCountFlags::TYPE_4,
+            8 => vk::SampleCountFlags::TYPE_8,
+            _ => return Err(Error::Unsupported),
+        };
         if self.is_faulted() {
             return Err(Error::Device);
         }
@@ -341,13 +347,10 @@ impl GameRenderer {
             levels: spec.levels,
             layers: spec.layers,
             aspect: aspect(spec.format),
-            usage,
             initialized: vec![vk::ImageAspectFlags::empty(); subresources],
             generation: 0,
             samples,
             kind: spec.kind,
-            cube,
-            attachment_slices,
             pool_key,
         };
         self.graphics
@@ -399,6 +402,13 @@ impl GameRenderer {
             vk::ImageLayout::GENERAL,
         );
         self.finish_graphics()
+    }
+}
+
+fn block_view_compatible(base: vk::Format, view: vk::Format) -> bool {
+    match (super::super::upload::block(base), super::super::upload::block(view)) {
+        (Ok((bw, bh, bytes)), Ok((1, 1, view_bytes))) => (bw > 1 || bh > 1) && bytes == view_bytes,
+        _ => false,
     }
 }
 

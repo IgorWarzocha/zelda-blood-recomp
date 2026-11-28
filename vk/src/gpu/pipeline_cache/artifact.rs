@@ -14,32 +14,6 @@ pub(in crate::gpu) struct ArtifactCache<D: Borrow<ash::Device>> {
     seeded_bytes: usize,
 }
 
-impl PipelineCache {
-    /// A bucket for driver data, never an executable identity. Vulkan checks
-    /// the complete create info even when different states share this cache.
-    pub(in crate::gpu) fn shader_artifact<'a, 's>(
-        &self,
-        device: &'a ash::Device,
-        stages: impl IntoIterator<Item = (vk::ShaderStageFlags, &'s [u32])>,
-    ) -> Result<ArtifactCache<&'a ash::Device>, crate::Error> {
-        self.artifact(device, &shader_bucket(stages))
-    }
-
-    pub(in crate::gpu) fn artifact<'a>(
-        &self,
-        device: &'a ash::Device,
-        fingerprint: &[u8; 32],
-    ) -> Result<ArtifactCache<&'a ash::Device>, crate::Error> {
-        ArtifactCache::open(
-            device,
-            self.artifact_location.as_ref(),
-            fingerprint,
-            self.progress.clone(),
-        )
-        .map_err(|e| crate::Error::PipelineCreate { result: e.as_raw() })
-    }
-}
-
 fn shader_bucket<'s>(
     stages: impl IntoIterator<Item = (vk::ShaderStageFlags, &'s [u32])>,
 ) -> [u8; 32] {

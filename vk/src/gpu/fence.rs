@@ -177,7 +177,6 @@ fn submit_fence(
         .collect();
     unsafe { device.queue_submit2(queue, &infos, fence) }.map_err(|result| {
         eprintln!("vk submit: {result:?}");
-        super::buffer::accounting::report("queue-submit-error");
         if result == vk::Result::ERROR_DEVICE_LOST {
             Error::DeviceLost
         } else {

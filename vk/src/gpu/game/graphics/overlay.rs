@@ -2,15 +2,31 @@
 //! Shader assets are built from the adjacent sources with glslc --target-env=vulkan1.4.
 mod create;
 use super::super::super::{buffer::Buffer, memory};
-use super::{super::GameRenderer, PresentOverlay, pipeline::Pipeline};
+use super::{super::GameRenderer, PresentOverlay};
 use crate::Error;
 use ash::vk;
+
+struct OverlayPipeline {
+    handle: vk::Pipeline,
+    layout: vk::PipelineLayout,
+    set_layout: vk::DescriptorSetLayout,
+}
+
+impl OverlayPipeline {
+    fn destroy(self, device: &ash::Device) {
+        unsafe {
+            device.destroy_pipeline(self.handle, None);
+            device.destroy_pipeline_layout(self.layout, None);
+            device.destroy_descriptor_set_layout(self.set_layout, None);
+        }
+    }
+}
 
 pub(super) struct Overlay {
     width: u32,
     height: u32,
     format: vk::Format,
-    pipeline: Option<Pipeline>,
+    pipeline: Option<OverlayPipeline>,
     image: vk::Image,
     memory: Option<memory::GpuAllocation>,
     view: vk::ImageView,
@@ -97,7 +113,6 @@ impl GameRenderer {
         target: vk::ImageView,
         extent: vk::Extent2D,
     ) -> Result<(), Error> {
-        self.finish_counter_segment("overlay")?;
         let overlay = self.graphics.overlays[slot]
             .as_mut()
             .ok_or(Error::Missing)?;

@@ -138,23 +138,6 @@ impl<'a> ImageInfo<'a> {
     }
 }
 #[repr(C)]
-pub(super) struct TexelInfo {
-    s_type: vk::StructureType,
-    p_next: *const c_void,
-    format: vk::Format,
-    range: AddressRange,
-}
-impl TexelInfo {
-    pub(super) fn new(format: vk::Format, address: u64, size: u64) -> Self {
-        Self {
-            s_type: tag(0),
-            p_next: std::ptr::null(),
-            format,
-            range: AddressRange { address, size },
-        }
-    }
-}
-#[repr(C)]
 pub(super) struct ResourceInfo {
     s_type: vk::StructureType,
     p_next: *const c_void,
@@ -298,24 +281,6 @@ impl Heap {
             .result()
             .map_err(|_| Error::Unsupported)
     }
-    pub(super) unsafe fn bind(
-        &self,
-        command: vk::CommandBuffer,
-        resource: AddressRange,
-        sampler: AddressRange,
-        push_offset: u32,
-        roots: &[u64],
-    ) {
-        unsafe {
-            self.bind_ranges(command, Some(resource), Some(sampler));
-            self.push_data(
-                command,
-                push_offset,
-                std::slice::from_raw_parts(roots.as_ptr().cast(), std::mem::size_of_val(roots)),
-            );
-        }
-    }
-
     pub(super) unsafe fn bind_ranges(
         &self,
         command: vk::CommandBuffer,

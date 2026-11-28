@@ -2,7 +2,7 @@
 use super::{
     GraphicsHeapArray, GraphicsHeapBindingArray, GraphicsHeapPlan, HeapDescriptor,
     NATIVE_HEAP_BASE, OrdinalOperand, RetainedDevice, TAPE_ORDINAL_END, TAPE_SELECTED,
-    resident::ResidentHeap, stats::Work,
+    resident::ResidentHeap,
 };
 use crate::Error;
 use ash::vk;
@@ -30,16 +30,9 @@ impl Indexed {
             original,
         } = Inputs::new(device, plan, extents, rows, complete)?;
         let heap = plan.0.resident.as_ref().ok_or(Error::Phase)?.clone();
-        let mut work = Work::default();
-        if let Some(snapshot) =
-            Self::build(device, plan, heap, &groups, owners, &original, &mut work)?
-        {
-            super::stats::snapshot(Some(&work));
+        if let Some(snapshot) = Self::build(device, plan, heap, &groups, owners, &original)? {
             return Ok(snapshot);
         }
-        // Capacity is host policy. Required work still uses a compact private
-        // indexed heap, with the same shader mappings and exact selected rows.
-        work.fallback = true;
         let mut fallback_rows = rows.to_vec();
         for (&binding, array) in &original {
             let selected = &mut groups.get_mut(&binding).unwrap().1;
@@ -51,17 +44,8 @@ impl Indexed {
             );
         }
         let private = ResidentHeap::private(device, &fallback_rows)?;
-        let snapshot = Self::build(
-            device,
-            plan,
-            private,
-            &groups,
-            &[],
-            &BTreeMap::new(),
-            &mut work,
-        )?
-        .ok_or(Error::Memory)?;
-        super::stats::snapshot(Some(&work));
+        let snapshot = Self::build(device, plan, private, &groups, &[], &BTreeMap::new())?
+            .ok_or(Error::Memory)?;
         Ok(snapshot)
     }
     fn build(
@@ -71,7 +55,6 @@ impl Indexed {
         groups: &BTreeMap<u32, (u32, Vec<(u32, &HeapDescriptor)>)>,
         owners: &[(u32, GraphicsHeapArray)],
         complete: &BTreeMap<u32, &GraphicsHeapBindingArray>,
-        work: &mut Work,
     ) -> Result<Option<Self>, Error> {
         let mut snapshot = Self {
             private_bytes: if heap.shared {
@@ -90,10 +73,9 @@ impl Indexed {
         }
         for (&binding, (end, rows)) in groups {
             if let Some(original) = complete.get(&binding) {
-                let Some(array) = original.lend(device, &heap, work)? else {
+                let Some(array) = original.lend(device, &heap)? else {
                     return Ok(None);
                 };
-                work.shared += 1;
                 let at = (plan.0.bindings[&binding].push - NATIVE_HEAP_BASE) as usize;
                 snapshot.roots[at..at + 8].copy_from_slice(&array.address().to_ne_bytes());
                 snapshot.operands[at / 8] = OrdinalOperand {
@@ -103,13 +85,9 @@ impl Indexed {
                 snapshot._arrays.push(array);
                 continue;
             }
-            // Current ordered qualification proved an empty sparse binding
-            // unconsumed. Do not materialize its virtual catalogue or a table.
             if rows.is_empty() {
                 continue;
             }
-            work.generic_arrays += 1;
-            work.generic_rows += rows.len() as u64;
             let shared = owners
                 .iter()
                 .find(|(b, a)| *b == binding && a.count() >= *end && Arc::ptr_eq(a.heap(), &heap))
@@ -119,21 +97,19 @@ impl Indexed {
                 (heap.shared && owned && rows.len() <= TAPE_SELECTED && *end <= TAPE_ORDINAL_END)
                     .then(|| Vec::with_capacity(rows.len()));
             let prepared = shared
-                .map(|array| array.prepare(device, rows, work, &mut projected))
+                .map(|array| array.prepare(device, rows, &mut projected))
                 .transpose()?
                 .flatten();
             let array = if let Some(array) = prepared {
-                work.shared += 1;
                 array
             } else {
                 projected = None;
                 let array = GraphicsHeapArray::new(device, heap.clone(), *end, false)?
                     .ok_or(Error::Memory)?;
-                if !matches!(array.publish(rows, work)?, super::array::Publication::Ready) {
+                if !matches!(array.publish(rows)?, super::array::Publication::Ready) {
                     return Ok(None);
                 }
                 snapshot.private_bytes += array.allocation_bytes();
-                work.private += 1;
                 array
             };
             let at = (plan.0.bindings[&binding].push - NATIVE_HEAP_BASE) as usize;
@@ -158,18 +134,17 @@ impl Indexed {
             return Ok(None);
         };
         let input = Inputs::new(device, plan, extents, rows, complete)?;
-        let mut work = Work::default();
-        let built = Self::build(
+        let Some(built) = Self::build(
             device,
             plan,
             heap,
             &input.groups,
             owners,
             &input.original,
-            &mut work,
-        )?;
-        super::stats::product(&work);
-        let Some(built) = built else { return Ok(None) };
+        )?
+        else {
+            return Ok(None);
+        };
         let bindings = input
             .groups
             .keys()
@@ -232,7 +207,6 @@ impl Indexed {
         if used.iter().any(|used| !used) {
             return Ok(None);
         }
-        super::stats::snapshot(Some(&Work::default()));
         Ok(Some(Self {
             heap: heap.clone(),
             _arrays: Vec::new(),
@@ -282,7 +256,6 @@ impl Indexed {
             .as_ref()
             .expect("retained heap device")
             .heap;
-        super::stats::bind(same_heap);
         if !same_heap {
             unsafe {
                 heap.bind_ranges(

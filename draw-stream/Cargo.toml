@@ -1,8 +1,0 @@
-[package]
-name = "draw-stream"
-version = "0.0.0"
-edition.workspace = true
-rust-version.workspace = true
-publish = false
-license = "GPL-3.0-or-later"
-description = "Ordered draw programs and mutation-indexed resource dependencies."

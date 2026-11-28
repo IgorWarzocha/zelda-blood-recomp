@@ -1,6 +1,7 @@
-//! Logical-device feature requests and sampler policy.
+//! Logical-device feature requests, extension lists, format cache, and sampler policy.
 use crate::Error;
 use ash::vk;
+use std::{collections::HashMap, sync::Mutex};
 
 pub(super) fn fsr(
     loaded: &super::Loaded,
@@ -161,4 +162,199 @@ pub(super) fn anisotropy(
         "vk: sampler anisotropy floor={sampler_anisotropy_floor}x requested={requested_anisotropy}x enabled_device_feature={sampler_anisotropy}; normalized non-comparison linear filters with a mip range only; higher guest requests preserved, TOTK_ANISO=0 opts out"
     );
     Ok(sampler_anisotropy_floor)
+}
+
+pub(super) mod extensions {
+    //! Enabled extension names are one immutable device-creation product.
+    pub(in crate::gpu::logical) struct Enabled {
+        pub dynamic_texture_offsets: bool,
+        pub maintenance10: bool,
+        pub fault_reporting: bool,
+        pub maintenance5_enabled: bool,
+        pub native_graphics: bool,
+        pub shader_stencil_export: bool,
+        pub capture: bool,
+        pub memory_budget: bool,
+        pub null_descriptor: bool,
+        pub attachment_feedback: bool,
+        pub index_type_uint8: bool,
+        pub cooperative_matrix: bool,
+        pub host_import: bool,
+        pub dma_buf_storage: bool,
+        pub calibrated_timestamps: bool,
+        pub provoking_last: bool,
+        pub mesh: bool,
+        pub conditional_rendering: bool,
+        pub depth_clip_control: bool,
+        pub view_2d: bool,
+        pub dynamic_vertex_input: bool,
+        pub shading_rate: bool,
+        pub generated_commands: bool,
+    }
+
+    impl Enabled {
+        pub(in crate::gpu::logical) fn names(self) -> Vec<*const std::ffi::c_char> {
+            [
+                (true, ash::khr::swapchain::NAME),
+                (self.dynamic_texture_offsets, crate::gpu::maintenance8::NAME),
+                (self.maintenance10, super::super::depth_copy::NAME),
+                (self.fault_reporting, crate::gpu::device_fault::NAME),
+                (
+                    self.maintenance5_enabled || self.native_graphics,
+                    ash::khr::maintenance5::NAME,
+                ),
+                (self.shader_stencil_export, c"VK_EXT_shader_stencil_export"),
+                (self.capture, ash::khr::pipeline_executable_properties::NAME),
+                (self.memory_budget, ash::ext::memory_budget::NAME),
+                (self.null_descriptor, ash::ext::robustness2::NAME),
+                (
+                    self.attachment_feedback,
+                    ash::ext::attachment_feedback_loop_layout::NAME,
+                ),
+                (self.index_type_uint8, ash::ext::index_type_uint8::NAME),
+                (self.cooperative_matrix, ash::khr::cooperative_matrix::NAME),
+                (self.host_import, ash::ext::external_memory_host::NAME),
+                (self.dma_buf_storage, ash::khr::external_memory_fd::NAME),
+                (
+                    self.dma_buf_storage,
+                    ash::ext::external_memory_dma_buf::NAME,
+                ),
+                (
+                    self.calibrated_timestamps,
+                    ash::ext::calibrated_timestamps::NAME,
+                ),
+                (self.provoking_last, ash::ext::provoking_vertex::NAME),
+                (self.mesh, ash::ext::mesh_shader::NAME),
+                (
+                    self.conditional_rendering,
+                    ash::ext::conditional_rendering::NAME,
+                ),
+                (self.depth_clip_control, ash::ext::depth_clip_control::NAME),
+                (self.view_2d, ash::ext::image_2d_view_of_3d::NAME),
+                (self.native_graphics, crate::gpu::descriptor_heap::NAME),
+                (
+                    self.dynamic_vertex_input,
+                    ash::ext::vertex_input_dynamic_state::NAME,
+                ),
+                (self.shading_rate, ash::khr::fragment_shading_rate::NAME),
+                (self.generated_commands, super::super::generated::NAME),
+            ]
+            .into_iter()
+            .filter_map(|(enabled, name)| enabled.then_some(name.as_ptr()))
+            .collect()
+        }
+    }
+
+    pub(in crate::gpu::logical) struct Available(Vec<ash::vk::ExtensionProperties>);
+    impl Available {
+        pub fn query(
+            instance: &ash::Instance,
+            physical: ash::vk::PhysicalDevice,
+        ) -> Result<Self, crate::Error> {
+            unsafe { instance.enumerate_device_extension_properties(physical) }
+                .map(Self)
+                .map_err(super::super::open_err)
+        }
+
+        pub fn has(&self, name: &std::ffi::CStr) -> bool {
+            self.0.iter().any(|extension| unsafe {
+                std::ffi::CStr::from_ptr(extension.extension_name.as_ptr()) == name
+            })
+        }
+    }
+}
+
+pub(in crate::gpu) mod formats {
+    //! Immutable physical-device capabilities, shared by admission and compilation.
+    use super::{HashMap, Mutex, vk};
+
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    struct ImageKey {
+        format: vk::Format,
+        kind: vk::ImageType,
+        tiling: vk::ImageTiling,
+        usage: vk::ImageUsageFlags,
+        flags: vk::ImageCreateFlags,
+    }
+
+    pub(in crate::gpu) struct Formats {
+        instance: ash::Instance,
+        physical: vk::PhysicalDevice,
+        formats: Mutex<HashMap<vk::Format, vk::FormatProperties>>,
+        optimal2: Mutex<HashMap<vk::Format, vk::FormatFeatureFlags2>>,
+        images: Mutex<HashMap<ImageKey, Result<vk::ImageFormatProperties, vk::Result>>>,
+    }
+
+    impl Formats {
+        pub(in crate::gpu::logical) fn new(
+            instance: &ash::Instance,
+            physical: vk::PhysicalDevice,
+        ) -> Self {
+            Self {
+                instance: instance.clone(),
+                physical,
+                formats: Mutex::new(HashMap::new()),
+                optimal2: Mutex::new(HashMap::new()),
+                images: Mutex::new(HashMap::new()),
+            }
+        }
+
+        pub(in crate::gpu) fn format(&self, format: vk::Format) -> vk::FormatProperties {
+            let mut cache = self.formats.lock().unwrap_or_else(|p| p.into_inner());
+            *cache.entry(format).or_insert_with(|| unsafe {
+                self.instance
+                    .get_physical_device_format_properties(self.physical, format)
+            })
+        }
+
+        pub(in crate::gpu) fn optimal_features2(&self, format: vk::Format) -> vk::FormatFeatureFlags2 {
+            let mut cache = self.optimal2.lock().unwrap_or_else(|p| p.into_inner());
+            *cache.entry(format).or_insert_with(|| {
+                let mut features = vk::FormatProperties3::default();
+                unsafe {
+                    self.instance.get_physical_device_format_properties2(
+                        self.physical,
+                        format,
+                        &mut vk::FormatProperties2::default().push_next(&mut features),
+                    );
+                }
+                features.optimal_tiling_features
+            })
+        }
+
+        pub(in crate::gpu) fn image(
+            &self,
+            format: vk::Format,
+            kind: vk::ImageType,
+            tiling: vk::ImageTiling,
+            usage: vk::ImageUsageFlags,
+            flags: vk::ImageCreateFlags,
+        ) -> Result<vk::ImageFormatProperties, vk::Result> {
+            let key = ImageKey {
+                format,
+                kind,
+                tiling,
+                usage,
+                flags,
+            };
+            let mut cache = self.images.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(result) = cache.get(&key) {
+                return *result;
+            }
+            let result = unsafe {
+                self.instance.get_physical_device_image_format_properties(
+                    self.physical,
+                    format,
+                    kind,
+                    tiling,
+                    usage,
+                    flags,
+                )
+            };
+            if result.is_ok() || matches!(result, Err(vk::Result::ERROR_FORMAT_NOT_SUPPORTED)) {
+                cache.insert(key, result);
+            }
+            result
+        }
+    }
 }

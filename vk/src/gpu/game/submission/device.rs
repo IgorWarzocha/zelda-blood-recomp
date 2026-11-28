@@ -2,13 +2,11 @@
 use crate::{
     Error,
     gpu::{
-        buffer::sparse::Statistics,
         fence::Timeline,
         game::{
             buffer_pool::BufferPool,
             graphics::{retained_heap::resident::ResidentHeap, texture::pool::Pool},
             memory_budget::CapacitySamples,
-            sparse,
         },
         instance::Loaded,
         logical::Logical,
@@ -32,9 +30,7 @@ pub(in crate::gpu::game) struct DeviceLifetime {
     pub(in crate::gpu::game) buffer_pool: Mutex<BufferPool>,
     pub(in crate::gpu::game) capacity_samples: Arc<CapacitySamples>,
     pub(in crate::gpu::game) image_pool: Arc<Mutex<Pool>>,
-    pub(in crate::gpu::game) sparse: Mutex<Option<sparse::Queue>>,
     pub(in crate::gpu::game) resident_descriptors: Mutex<std::sync::Weak<ResidentHeap>>,
-    pub(in crate::gpu::game) sparse_statistics: Arc<Statistics>,
 }
 impl DeviceLifetime {
     pub(in crate::gpu::game) fn check_device_faults(&self) -> Result<(), Error> {
@@ -71,9 +67,7 @@ impl DeviceLifetime {
             buffer_pool: Mutex::new(Default::default()),
             capacity_samples: Arc::default(),
             image_pool: Arc::new(Mutex::new(Default::default())),
-            sparse: Mutex::new(None),
             resident_descriptors: Mutex::new(std::sync::Weak::new()),
-            sparse_statistics: Arc::new(Default::default()),
         }
     }
     pub(in crate::gpu::game) fn presentation_peer(
@@ -110,8 +104,6 @@ impl DeviceLifetime {
         }
     }
 
-    /// Install `next` and return the previous non-null surface. The caller
-    /// destroys that handle after the swapchain that used it is gone.
     pub(in crate::gpu::game) fn exchange_surface(&self, next: vk::SurfaceKHR) -> vk::SurfaceKHR {
         let mut slot = self.surface.lock().unwrap_or_else(|p| p.into_inner());
         let old = match slot.take() {
@@ -129,10 +121,6 @@ impl Drop for DeviceLifetime {
         if !self.idle_proven.load(Ordering::Acquire)
             && unsafe { self.logical.device.device_wait_idle() }.is_err()
         {
-            // Pending sparse unbinds are not proven retired. Keep their VMA
-            // leases and the device dispatch table alive with the lost device.
-            let sparse = self.sparse.get_mut().unwrap_or_else(|p| p.into_inner());
-            std::mem::forget(sparse.take());
             let buffers = self
                 .buffer_pool
                 .get_mut()
@@ -153,14 +141,6 @@ impl Drop for DeviceLifetime {
                 .destroy(&self.logical.device);
         }
         self.timeline.destroy(&self.logical.device);
-        if let Some(sparse) = self
-            .sparse
-            .get_mut()
-            .unwrap_or_else(|p| p.into_inner())
-            .take()
-        {
-            sparse.destroy(&self.logical.device);
-        }
         self.destroy_surface();
         if self.parent.is_some() {
             return;

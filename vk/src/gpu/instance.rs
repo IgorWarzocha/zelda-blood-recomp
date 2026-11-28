@@ -24,17 +24,26 @@ pub(super) const API_VERSION: u32 = vk::make_api_version(0, 1, 4, 0);
 /// a later first call safe.
 pub unsafe fn reserve_shader_disk_cache() {
     static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| match std::env::var_os("MESA_SHADER_CACHE_MAX_SIZE") {
-        Some(value) => {
-            eprintln!("vk: MESA_SHADER_CACHE_MAX_SIZE={}", value.to_string_lossy());
+    ONCE.call_once(|| {
+        match std::env::var_os("MESA_SHADER_CACHE_MAX_SIZE") {
+            Some(value) => {
+                eprintln!("vk: MESA_SHADER_CACHE_MAX_SIZE={}", value.to_string_lossy());
+            }
+            None => {
+                // SAFETY: the caller promised no other thread can observe the
+                // environment yet. Nothing else writes this name.
+                unsafe { std::env::set_var("MESA_SHADER_CACHE_MAX_SIZE", "10G") };
+                eprintln!(
+                    "vk: MESA_SHADER_CACHE_MAX_SIZE=10G (unset; RADV evicts its shader disk cache past about 1 GB)"
+                );
+            }
         }
-        None => {
-            // SAFETY: the caller promised no other thread can observe the
-            // environment yet. Nothing else writes this name.
-            unsafe { std::env::set_var("MESA_SHADER_CACHE_MAX_SIZE", "10G") };
-            eprintln!(
-                "vk: MESA_SHADER_CACHE_MAX_SIZE=10G (unset; RADV evicts its shader disk cache past about 1 GB)"
-            );
+        // Stock RADV 26.3+ requires this opt-in to advertise VK_NV_cooperative_matrix2
+        // for RDNA4 FP8 FSR 4.1.2. Enable by default unless explicitly overridden.
+        if std::env::var_os("radv_cooperative_matrix2_nv").is_none() {
+            // SAFETY: single-threaded process startup before Vulkan ICD load.
+            unsafe { std::env::set_var("radv_cooperative_matrix2_nv", "true") };
+            eprintln!("vk: radv_cooperative_matrix2_nv=true (default for RDNA4 FP8 FSR)");
         }
     });
 }

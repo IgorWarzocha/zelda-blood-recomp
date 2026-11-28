@@ -72,22 +72,6 @@ pub(super) fn retry_batch<T: CreateFlags>(
     second
 }
 
-/// Caller-owned flags2 is active, so the cache left this failure untouched.
-pub(in crate::gpu) fn allow(
-    result: vk::Result,
-    flags: vk::PipelineCreateFlags,
-    flags2: vk::PipelineCreateFlags2KHR,
-) -> bool {
-    compiler_failure(result) && !blocked(u64::from(flags.as_raw()) | flags2.as_raw())
-}
-
-/// `flags2` replaces `info.flags` and the create info borrows that struct, so
-/// the bit is written through the pointer already linked into `p_next`.
-pub(in crate::gpu) fn mark_unoptimized(flags: &mut vk::PipelineCreateFlags, p_next: *const c_void) {
-    *flags |= DISABLE;
-    unsafe { disable_in_chain(p_next) };
-}
-
 pub(in crate::gpu) fn destroy(device: &ash::Device, pipelines: &[vk::Pipeline]) {
     for pipeline in pipelines {
         if *pipeline != vk::Pipeline::null() {
@@ -133,14 +117,6 @@ unsafe fn cache_can_retry(
 }
 
 unsafe fn chain_has_flags2(p_next: *const c_void) -> bool {
-    unsafe { walk_flags2(p_next, false) }
-}
-
-unsafe fn disable_in_chain(p_next: *const c_void) {
-    unsafe { walk_flags2(p_next, true) };
-}
-
-unsafe fn walk_flags2(p_next: *const c_void, disable: bool) -> bool {
     let marker = vk::PipelineCreateFlags2CreateInfoKHR::default().s_type;
     let mut cursor = p_next.cast::<vk::BaseInStructure<'_>>();
     while !cursor.is_null() {
@@ -149,12 +125,6 @@ unsafe fn walk_flags2(p_next: *const c_void, disable: bool) -> bool {
             (header.s_type, header.p_next)
         };
         if s_type == marker {
-            if disable {
-                let flags2 = cursor.cast::<vk::PipelineCreateFlags2CreateInfoKHR<'_>>();
-                unsafe {
-                    (*flags2.cast_mut()).flags |= vk::PipelineCreateFlags2KHR::DISABLE_OPTIMIZATION;
-                }
-            }
             return true;
         }
         cursor = next;

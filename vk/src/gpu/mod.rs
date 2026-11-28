@@ -20,27 +20,16 @@ mod memory;
 mod native_graphics;
 mod pipeline_cache;
 mod pipeline_capture;
-mod resource_identity;
 mod shader_module;
 mod shading_rate;
-
-mod session;
 
 pub use game::SceneSettings;
 pub use game::graphics;
 pub use game::install_host_overlay_hooks;
 pub use game::scene_runtime as scene;
 pub use game::{
-    BufferBinding, BufferPublication, BufferReadback, BufferReadbackCookie,
-    BufferReadbackCookieFacts, BufferReadbackEvidence, BufferReadbackSourceFacts,
-    BufferReadbackTicket, BufferUpload, Completed, CompletionWaiter, ComputeBinding,
-    ComputeBindingKind, ComputeCaps, CounterClock, CounterCommand, CounterResult, GameRenderer,
-    MAX_PRESENTS_IN_FLIGHT, NATIVE_ROOT_BYTES, NativeBufferUse, NativeCapabilities,
-    NativeComputeJob, NativeComputePreparation, NativeComputePreparationSession,
-    NativePipelineOptions, NativePreparationPermit, NativePreparationProgress, NativeRoots,
-    NativeStageSpecialization, PresentOutcome, PresentOverlay, PresentTimings, PresentUnavailable,
-    Recorded, RecordedBufferReadback, RecordedCounters, SealedBatch, Submitted, SubmittedBatch,
-    SubmittedCounters, anchor_gpu_operation_profile,
+    Completed, CompletionWaiter, GameRenderer, MAX_PRESENTS_IN_FLIGHT, PresentOutcome,
+    PresentOverlay, PresentTimings, PresentUnavailable, Recorded, SealedBatch, Submitted,
+    SubmittedBatch,
 };
 pub use memory::{DeviceAllocator, GpuAllocation, Request as GpuRequest};
-pub(crate) use session::Session;

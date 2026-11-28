@@ -156,7 +156,14 @@ impl Camera {
                     .size(336)],
             );
         }
-        super::barrier(&self.device, command);
+        super::barrier(
+            &self.device,
+            command,
+            vk::PipelineStageFlags2::COPY,
+            vk::AccessFlags2::TRANSFER_WRITE,
+            vk::PipelineStageFlags2::COMPUTE_SHADER,
+            vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_STORAGE_WRITE,
+        );
         let infos = [
             [vk::DescriptorBufferInfo::default()
                 .buffer(current)
@@ -211,7 +218,16 @@ impl Camera {
             );
             self.device.cmd_dispatch(command, 1, 1, 1);
         }
-        super::barrier(&self.device, command);
+        super::barrier(
+            &self.device,
+            command,
+            vk::PipelineStageFlags2::COMPUTE_SHADER,
+            vk::AccessFlags2::SHADER_STORAGE_WRITE,
+            vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::COPY,
+            vk::AccessFlags2::SHADER_STORAGE_READ
+                | vk::AccessFlags2::UNIFORM_READ
+                | vk::AccessFlags2::TRANSFER_READ,
+        );
     }
 }
 

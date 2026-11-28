@@ -14,54 +14,7 @@ impl Overlay {
         };
         let vertex = words(include_bytes!("../overlay.vert.spv"));
         let fragment = words(include_bytes!("../overlay.frag.spv"));
-        let stages = [
-            super::super::ShaderStage {
-                stage: vk::ShaderStageFlags::VERTEX,
-                spirv: &vertex,
-            },
-            super::super::ShaderStage {
-                stage: vk::ShaderStageFlags::FRAGMENT,
-                spirv: &fragment,
-            },
-        ];
-        let declarations = [super::super::DescriptorBinding {
-            binding: 0,
-            kind: vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
-            count: 1,
-            stages: vk::ShaderStageFlags::FRAGMENT,
-        }];
-        let colors = [super::super::ColorState {
-            format,
-            blend: vk::PipelineColorBlendAttachmentState::default()
-                .blend_enable(true)
-                .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
-                .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
-                .color_blend_op(vk::BlendOp::ADD)
-                .src_alpha_blend_factor(vk::BlendFactor::ONE)
-                .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
-                .alpha_blend_op(vk::BlendOp::ADD)
-                .color_write_mask(vk::ColorComponentFlags::RGBA),
-        }];
-        let pipeline = renderer.build_overlay_pipeline(&super::super::GraphicsPipeline {
-            native_shader_parts: false,
-            shading_rate: Default::default(),
-            sample_mask: u32::MAX,
-            alpha_to_coverage: false,
-            negative_one_to_one: false,
-            stages: &stages,
-            bindings: &declarations,
-            vertex_bindings: &[],
-            vertex_attributes: &[],
-            topology: vk::PrimitiveTopology::TRIANGLE_STRIP,
-            primitive_restart: false,
-            raster: super::super::RasterState::default(),
-            depth: super::super::DepthState::default(),
-            colors: &colors,
-            depth_format: vk::Format::UNDEFINED,
-            stencil_format: vk::Format::UNDEFINED,
-            logic_op: None,
-            blend_constants: [0.; 4],
-        })?;
+        let pipeline = build_overlay_pipeline(&renderer.logical.device, format, &vertex, &fragment)?;
         let mut out = Self {
             width,
             height,
@@ -182,4 +135,102 @@ impl Overlay {
         }
         Ok(out)
     }
+}
+
+fn build_overlay_pipeline(
+    device: &ash::Device,
+    format: vk::Format,
+    vertex: &[u32],
+    fragment: &[u32],
+) -> Result<OverlayPipeline, Error> {
+    let binding = [vk::DescriptorSetLayoutBinding::default()
+        .binding(0)
+        .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+        .descriptor_count(1)
+        .stage_flags(vk::ShaderStageFlags::FRAGMENT)];
+    let set_layout = unsafe {
+        device.create_descriptor_set_layout(
+            &vk::DescriptorSetLayoutCreateInfo::default().bindings(&binding),
+            None,
+        )
+    }
+    .map_err(|_| Error::Pipeline)?;
+    let layout = match unsafe {
+        device.create_pipeline_layout(
+            &vk::PipelineLayoutCreateInfo::default().set_layouts(&[set_layout]),
+            None,
+        )
+    } {
+        Ok(layout) => layout,
+        Err(_) => {
+            unsafe { device.destroy_descriptor_set_layout(set_layout, None) };
+            return Err(Error::Pipeline);
+        }
+    };
+    let colors = [super::super::ColorState {
+        format,
+        blend: vk::PipelineColorBlendAttachmentState::default()
+            .blend_enable(true)
+            .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
+            .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+            .color_blend_op(vk::BlendOp::ADD)
+            .src_alpha_blend_factor(vk::BlendFactor::ONE)
+            .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+            .alpha_blend_op(vk::BlendOp::ADD)
+            .color_write_mask(vk::ColorComponentFlags::RGBA),
+    }];
+    let recipe = super::super::GraphicsRecipe {
+        vertex_bindings: &[],
+        vertex_attributes: &[],
+        topology: vk::PrimitiveTopology::TRIANGLE_STRIP,
+        primitive_restart: false,
+        raster: super::super::RasterState::default(),
+        depth: super::super::DepthState::default(),
+        depth_bounds: None,
+        colors: &colors,
+        depth_format: vk::Format::UNDEFINED,
+        stencil_format: vk::Format::UNDEFINED,
+        logic_op: None,
+        blend_constants: [0.0; 4],
+        sample_mask: u32::MAX,
+        alpha_to_coverage: false,
+        negative_one_to_one: false,
+    };
+    let stages = [
+        super::super::DeviceShaderStage {
+            stage: vk::ShaderStageFlags::VERTEX,
+            spirv: vertex,
+            specialization: &[],
+            subgroup32: false,
+            full_subgroups: false,
+        },
+        super::super::DeviceShaderStage {
+            stage: vk::ShaderStageFlags::FRAGMENT,
+            spirv: fragment,
+            specialization: &[],
+            subgroup32: false,
+            full_subgroups: false,
+        },
+    ];
+    let options = super::super::DeviceGraphicsOptions {
+        layout,
+        ..Default::default()
+    };
+    let handle =
+        match unsafe { super::super::create_device_graphics(device, &recipe, &stages, &options, None) }
+        {
+            Ok(handle) => handle,
+            Err(_) => {
+                unsafe {
+                    device.destroy_pipeline_layout(layout, None);
+                    device.destroy_descriptor_set_layout(set_layout, None);
+                }
+                return Err(Error::Pipeline);
+            }
+        };
+    Ok(OverlayPipeline {
+        handle,
+        layout,
+        set_layout,
+    })
 }

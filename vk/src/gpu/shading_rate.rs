@@ -20,20 +20,6 @@ pub(super) fn extent(encoded: u32) -> vk::Extent2D {
     }
 }
 
-pub(super) fn combine(
-    primitive: u32,
-    attachment: u32,
-    op: vk::FragmentShadingRateCombinerOpKHR,
-) -> u32 {
-    let component = |a: u32, b: u32| match op {
-        vk::FragmentShadingRateCombinerOpKHR::MIN => a.min(b),
-        vk::FragmentShadingRateCombinerOpKHR::MAX => a.max(b),
-        vk::FragmentShadingRateCombinerOpKHR::KEEP => a,
-        _ => b, // Only KEEP/REPLACE/MIN/MAX pass pipeline validation.
-    };
-    (component(primitive >> 2, attachment >> 2) << 2) | component(primitive & 3, attachment & 3)
-}
-
 impl Capabilities {
     /// Keep supported rates exact; otherwise choose the largest native fragment
     /// that tiles the requested fragment. Never merge coverage or skip work.

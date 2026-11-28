@@ -1,6 +1,7 @@
 //! Share checked physical progress, never queue acceptance or CPU publication.
 use super::*;
 use crate::gpu::fence::Timeline;
+use std::sync::Arc;
 
 /// Hardware observation requires no renderer/replay/frontend mutex.
 #[derive(Clone)]
@@ -114,19 +115,5 @@ impl GameRenderer {
     /// already-finished submission; no retirement or visibility follows.
     pub fn graphics_has_unobserved_work(&self) -> bool {
         self.lifetime.observed.load(Ordering::Relaxed) < self.submissions.accepted
-    }
-
-    /// Reuse progress proved by the independent completion owner. With no new
-    /// proof, poll normally so retirement still advances without that worker.
-    pub(in crate::gpu::game::submission) fn observe_completed(&self) -> Result<u64, Error> {
-        let observed = self.lifetime.observed.load(Ordering::Acquire);
-        if observed > self.submissions.completed || observed >= self.submissions.accepted {
-            self.lifetime.check_device_faults()?;
-            return Ok(observed);
-        }
-        Ok(self
-            .completion_waiter()
-            .poll()?
-            .map_or(0, |done| done.value))
     }
 }

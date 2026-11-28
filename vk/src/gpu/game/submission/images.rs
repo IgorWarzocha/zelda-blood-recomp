@@ -67,15 +67,13 @@ impl GameRenderer {
             return Ok(());
         }
         let last = self.submissions.image_uses.get(&image).copied();
-        if last.is_some_and(|token| token.value() > self.submissions.progress_values().1) {
+        if last.is_some_and(|token| token.value() > self.submissions.completed) {
             if let Err(error) = self.poll_completed() {
                 self.defer_release(release);
                 return Err(error);
             }
         }
-        if let Some(last) =
-            last.filter(|token| token.value() > self.submissions.progress_values().1)
-        {
+        if let Some(last) = last.filter(|token| token.value() > self.submissions.completed) {
             let at = self
                 .submissions
                 .releases

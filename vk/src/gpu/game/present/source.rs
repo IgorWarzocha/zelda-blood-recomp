@@ -3,13 +3,6 @@ use super::*;
 use crate::gpu::game::graphics::{RetainedDevice, TextureSpec};
 
 impl GameRenderer {
-    pub fn capture_present_source(&mut self, source: u64, retained: u64) -> Result<bool, Error> {
-        let timing_valid = self.frame_timing.active_span_valid();
-        self.end_frame_timestamp()?;
-        self.copy_present_source(source, retained)?;
-        Ok(timing_valid)
-    }
-
     pub(super) fn copy_present_source(&mut self, source: u64, retained: u64) -> Result<(), Error> {
         let image = self.graphics.images.get(&source).ok_or(Error::Missing)?;
         if image.aspect != vk::ImageAspectFlags::COLOR
@@ -19,42 +12,60 @@ impl GameRenderer {
         {
             return Err(Error::Unsupported);
         }
-        let (format, extent, kind) = (image.format, image.extent, image.kind);
+        let (format, extent, kind, src_handle) =
+            (image.format, image.extent, image.kind, image.handle);
         let view_kind = match kind {
             vk::ImageType::TYPE_1D => vk::ImageViewType::TYPE_1D,
             vk::ImageType::TYPE_2D => vk::ImageViewType::TYPE_2D,
             vk::ImageType::TYPE_3D => vk::ImageViewType::TYPE_3D,
             _ => return Err(Error::Unsupported),
         };
-        let suspended = std::mem::replace(&mut self.frame_timing.suspended, true);
-        let result = (|| {
-            self.create_texture(
-                retained,
-                &TextureSpec {
-                    format,
-                    extent,
-                    levels: 1,
-                    layers: 1,
-                    kind,
-                    view_kind,
-                    usage: vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST,
-                    view_formats: &[format],
-                },
-            )?;
-            let subresource = vk::ImageSubresourceLayers::default()
-                .aspect_mask(vk::ImageAspectFlags::COLOR)
-                .layer_count(1);
-            self.copy_texture_image(
-                source,
-                retained,
-                vk::ImageCopy::default()
-                    .src_subresource(subresource)
-                    .dst_subresource(subresource)
-                    .extent(extent),
-            )
-        })();
-        self.frame_timing.suspended = suspended;
-        result
+        self.create_texture(
+            retained,
+            &TextureSpec {
+                format,
+                extent,
+                levels: 1,
+                layers: 1,
+                kind,
+                view_kind,
+                usage: vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST,
+                view_formats: &[format],
+            },
+        )?;
+        let dst_handle = self.graphics.images[&retained].handle;
+        let command = self.transfer_recording_command()?;
+        let color = vk::ImageAspectFlags::COLOR;
+        let accesses = vec![
+            self.texture_access(source, vk::PipelineStageFlags2::COPY, false),
+            self.texture_access(retained, vk::PipelineStageFlags2::COPY, true),
+        ];
+        self.order_accesses(command, accesses);
+        let sub = vk::ImageSubresourceLayers::default()
+            .aspect_mask(color)
+            .layer_count(1);
+        unsafe {
+            self.logical.device.cmd_copy_image(
+                command,
+                src_handle,
+                vk::ImageLayout::GENERAL,
+                dst_handle,
+                vk::ImageLayout::GENERAL,
+                &[vk::ImageCopy::default()
+                    .src_subresource(sub)
+                    .dst_subresource(sub)
+                    .extent(extent)],
+            );
+        }
+        self.note_image_uses(command, [src_handle, dst_handle]);
+        self.finish_graphics()?;
+        self.note_texture_write(retained)?;
+        self.graphics
+            .images
+            .get_mut(&retained)
+            .ok_or(Error::Missing)?
+            .initialized[0] = color;
+        Ok(())
     }
 }
 

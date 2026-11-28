@@ -1,9 +1,7 @@
 //! A complete immutable binding belongs to its original descriptor-array owner.
 //! Admission and targets stay with the current material. Published tables only
 //! retain descriptor bytes and the device allocations consumed by commands.
-use super::{
-    GraphicsHeapArray, HeapDescriptor, RetainedDevice, resident::ResidentHeap, stats::Work,
-};
+use super::{GraphicsHeapArray, HeapDescriptor, RetainedDevice, resident::ResidentHeap};
 use crate::Error;
 use ash::vk;
 use std::sync::{Arc, Mutex};
@@ -14,7 +12,6 @@ struct BindingArray {
     owner: u64,
     kind: vk::DescriptorType,
     rows: Box<[HeapDescriptor]>,
-    singleton: bool,
     complete: Mutex<Option<GraphicsHeapArray>>,
 }
 impl RetainedDevice {
@@ -24,7 +21,7 @@ impl RetainedDevice {
         &self,
         rows: Vec<HeapDescriptor>,
     ) -> Result<GraphicsHeapBindingArray, Error> {
-        self.binding_array(rows, false)
+        self.binding_array(rows)
     }
 
     /// Retain the one ordinal belonging to this original view or sampler.
@@ -32,13 +29,12 @@ impl RetainedDevice {
         &self,
         descriptor: &HeapDescriptor,
     ) -> Result<GraphicsHeapBindingArray, Error> {
-        self.binding_array(vec![descriptor.clone()], true)
+        self.binding_array(vec![descriptor.clone()])
     }
 
     fn binding_array(
         &self,
         rows: Vec<HeapDescriptor>,
-        singleton: bool,
     ) -> Result<GraphicsHeapBindingArray, Error> {
         let first = rows.first().ok_or(Error::Pipeline)?;
         if rows.len() > u32::MAX as usize
@@ -52,7 +48,6 @@ impl RetainedDevice {
             owner: self.owner.owner,
             kind: first.kind,
             rows: rows.into_boxed_slice(),
-            singleton,
             complete: Mutex::new(None),
         })))
     }
@@ -93,42 +88,17 @@ impl GraphicsHeapBindingArray {
         &self,
         device: &RetainedDevice,
         heap: &Arc<ResidentHeap>,
-        work: &mut Work,
     ) -> Result<Option<GraphicsHeapArray>, Error> {
         let mut complete = self.0.complete.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(array) = complete
             .as_ref()
             .filter(|array| Arc::ptr_eq(array.heap(), heap))
         {
-            if self.0.singleton {
-                work.singleton_lends += 1;
-            } else {
-                work.binding_array_lends += 1;
-                work.binding_array_rows_lent += u64::from(self.count());
-            }
-            // This original complete product proves every ordinal unchanged.
-            // No selected-row rediscovery or publication pass is required.
-            work.lent += u64::from(self.count());
-            super::stats::array_generation_lent();
             return Ok(Some(array.clone()));
         }
-        let Some((array, shared)) = GraphicsHeapArray::complete(device, heap, &self.0.rows, work)?
-        else {
+        let Some((array, _)) = GraphicsHeapArray::complete(device, heap, &self.0.rows)? else {
             return Ok(None);
         };
-        if self.0.singleton && shared {
-            work.singleton_lends += 1;
-        } else if self.0.singleton {
-            work.singleton_builds += 1;
-        } else if shared {
-            work.binding_array_lends += 1;
-            work.binding_array_rows_lent += u64::from(self.count());
-        } else {
-            work.binding_array_builds += 1;
-            work.binding_array_rows_built += u64::from(self.count());
-        }
-        // Cache only a complete successful immutable generation. Old command
-        // leases retain their own table if the device heap ever changes.
         *complete = Some(array.clone());
         Ok(Some(array))
     }

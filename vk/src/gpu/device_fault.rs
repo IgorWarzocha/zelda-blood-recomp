@@ -175,7 +175,6 @@ impl Monitor {
                 Ok(flags) if flags & amdgpu::INVALID_WRITES != 0 => {
                     let error = Error::DeviceReset { flags };
                     *fault = Some(error);
-                    super::buffer::address_ledger::persist_fault(device, None);
                     eprintln!(
                         "vk: AMDGPU GLOBAL RESET/VRAM LOSS flags={flags:#x}; driver may retire timeline fences without valid writes, refusing completion/publication/retirement. Observer submits no GPU jobs; this does not identify the guilty workload"
                     );
@@ -221,14 +220,6 @@ impl Monitor {
             flags: reports[0].flags,
         };
         *fault = Some(error);
-        super::buffer::address_ledger::persist_fault(
-            device,
-            reports
-                .iter()
-                .take((count as usize).min(reports.len()))
-                .find(|report| report.flags & 2 != 0)
-                .map(|report| report.fault_address.address),
-        );
         for report in reports.iter().take((count as usize).min(reports.len())) {
             eprintln!(
                 "vk: DEVICE FAULT masked={} device_lost={} watchdog_timeout={} flags={:#x} group={} description={}; GPU writes may be undefined, no completion/guest outputs will be published",

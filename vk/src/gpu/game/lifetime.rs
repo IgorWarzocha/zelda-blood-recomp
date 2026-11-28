@@ -23,15 +23,7 @@ impl Drop for GameRenderer {
             self.retain_failed_teardown();
             return;
         }
-        self.frame_timing.destroy(&self.logical.device);
-        self.counters.destroy(&self.logical.device);
         self.graphics.destroy(&self.logical.device);
-        for (_, program) in self.programs.drain() {
-            program.destroy(&self.logical.device);
-        }
-        for (_, buffer) in self.buffers.drain().chain(self.cached_copy_sources.drain()) {
-            buffer.destroy(&self.logical.device);
-        }
         if peer {
             unsafe {
                 self.logical

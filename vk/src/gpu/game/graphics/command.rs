@@ -53,21 +53,3 @@ pub(in super::super) fn image_barrier(
         )
     };
 }
-
-pub(in super::super) fn memory_barrier(device: &ash::Device, command: vk::CommandBuffer) {
-    let barrier = vk::MemoryBarrier2::default()
-        .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS | vk::PipelineStageFlags2::HOST)
-        .src_access_mask(vk::AccessFlags2::MEMORY_WRITE | vk::AccessFlags2::HOST_WRITE)
-        .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS | vk::PipelineStageFlags2::HOST)
-        .dst_access_mask(
-            vk::AccessFlags2::MEMORY_READ
-                | vk::AccessFlags2::MEMORY_WRITE
-                | vk::AccessFlags2::HOST_READ,
-        );
-    unsafe {
-        device.cmd_pipeline_barrier2(
-            command,
-            &vk::DependencyInfo::default().memory_barriers(&[barrier]),
-        )
-    };
-}
