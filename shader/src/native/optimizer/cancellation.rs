@@ -25,7 +25,7 @@ impl OptimizerCancellation {
         if self.stopped.swap(true, Ordering::AcqRel) {
             return;
         }
-        super::slots::wake_waiters();
+        super::wake_waiters();
         for fd in self.children.lock().unwrap().iter() {
             // The lane owns wait/reap. This only interrupts its exact child.
             if let Err(error) = fd.kill() {

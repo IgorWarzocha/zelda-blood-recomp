@@ -42,7 +42,6 @@ pub fn identity() -> String {
             "src/native/preparation/vertex.rs",
             "src/native/prepared.rs",
             "src/native/optimizer.rs",
-            "src/native/optimizer/slots.rs",
             "src/native/optimizer/cancellation.rs",
             "src/native/optimizer/process.rs",
             "src/native/optimizer/policy.rs",

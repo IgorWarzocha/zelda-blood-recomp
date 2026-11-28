@@ -5,12 +5,11 @@ pub(super) mod cancellation;
 pub(super) mod policy;
 pub use cancellation::OptimizerCancellation;
 mod process;
-mod slots;
 mod transform;
 use process::run;
 use std::{
     sync::{
-        OnceLock,
+        Condvar, Mutex, OnceLock, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
     time::Instant,
@@ -25,7 +24,7 @@ static COMPILE_MS: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn progress() -> super::OptimizerProgress {
     super::OptimizerProgress {
-        active: slots::active(),
+        active: active_slots(),
         completed: COMPILED.load(Ordering::Relaxed),
         cache_hits: CACHE_HITS.load(Ordering::Relaxed),
     }
@@ -46,7 +45,7 @@ pub(super) fn verify() -> Result<(), CompileFailure> {
                 return Err(format!("SPIRV-Tools input changed since build: {path}; rebuild shader"));
             }
         }
-        eprintln!("native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps={} per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled", slots::ACTIVE);
+        eprintln!("native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps={} per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled", ACTIVE);
         Ok(())
     }).clone().map_err(CompileFailure::Optimizer)
 }
@@ -63,7 +62,7 @@ pub(super) fn optimize(
     large_cfg: bool,
     dynamic_texture_offsets: bool,
 ) -> Result<(), CompileFailure> {
-    let _slot = slots::Slot::acquire()?;
+    let _slot = Slot::acquire()?;
     let started = Instant::now();
     if large_cfg {
         eprintln!(
@@ -94,5 +93,49 @@ pub(super) fn check_cancel() -> Result<(), CompileFailure> {
         ))
     } else {
         Ok(())
+    }
+}
+
+// Bound simultaneous external IR heaps, independently of source worker count.
+const ACTIVE: usize = 8;
+static RUNNING: Mutex<usize> = Mutex::new(0);
+static AVAILABLE: Condvar = Condvar::new();
+
+fn active_slots() -> usize {
+    *RUNNING.lock().expect("optimizer scheduling lock poisoned")
+}
+
+fn wake_waiters() {
+    // Serialize notification with the final check before a waiter releases
+    // RUNNING.
+    let _running = RUNNING.lock().unwrap_or_else(|error| error.into_inner());
+    AVAILABLE.notify_all();
+}
+
+fn poisoned<T>(_: PoisonError<T>) -> CompileFailure {
+    CompileFailure::Optimizer("optimizer scheduling lock poisoned".into())
+}
+
+struct Slot;
+
+impl Slot {
+    fn acquire() -> Result<Self, CompileFailure> {
+        let mut running = RUNNING.lock().map_err(poisoned)?;
+        loop {
+            check_cancel()?;
+            if *running < ACTIVE {
+                *running += 1;
+                return Ok(Self);
+            }
+            running = AVAILABLE.wait(running).map_err(poisoned)?;
+        }
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut running = RUNNING.lock().expect("optimizer scheduling lock poisoned");
+        *running = running.checked_sub(1).expect("optimizer slot ownership");
+        AVAILABLE.notify_one();
     }
 }

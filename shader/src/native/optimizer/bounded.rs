@@ -29,7 +29,7 @@ pub(in crate::native) fn optimize(
     artifact: &mut Artifact,
     dynamic_texture_offsets: bool,
 ) -> Result<(), CompileFailure> {
-    let _slot = super::slots::Slot::acquire()?;
+    let _slot = super::Slot::acquire()?;
     let input: Vec<_> = artifact
         .spirv
         .iter()
