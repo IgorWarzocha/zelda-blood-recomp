@@ -138,7 +138,7 @@ impl Condition {
 pub(super) struct Cursor {
     // The enclosing prefix retains this original point occurrence.
     metadata: Option<nvn::PredicateMetadata>,
-    owner: Option<(usize, Condition)>,
+    owner: Option<((usize, Option<usize>), Condition)>,
     first: Option<u64>,
     read: Option<nvn::Readback>,
     last_block: Option<u64>,
@@ -245,7 +245,7 @@ impl Cursor {
 
     pub fn observe(
         &mut self,
-        point: usize,
+        point: (usize, Option<usize>),
         test: Condition,
         gpu: &mut Gpu<'_>,
     ) -> Result<Result<bool, Block>, BootFault> {

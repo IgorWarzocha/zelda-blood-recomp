@@ -186,7 +186,7 @@ impl Cursor {
                         Ok(run)
                     } else {
                         flush(queue, gpu, native, "render-predicate")?;
-                        let decision = self.predicate.observe(self.point, *test, gpu)?;
+                        let decision = self.predicate.observe((self.point, None), *test, gpu)?;
                         self.predicate.trace_cpu(
                             queue.identity,
                             *test,

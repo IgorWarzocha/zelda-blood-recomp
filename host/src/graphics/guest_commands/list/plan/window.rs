@@ -6,8 +6,6 @@ use crate::graphics::guest_commands::predicate::Condition;
 use draw::{Captured, Conditional, ConditionalOutcome};
 use std::collections::VecDeque;
 
-const MAX_PENDING_GATES: usize = 32;
-
 #[derive(Default)]
 pub(super) struct Window {
     pub native: Native,
@@ -248,7 +246,6 @@ impl Window {
                 .pending
                 .as_ref()
                 .is_some_and(|r| r.native_commands() >= capacity.source_operations)
-                || self.pending_gates.len() >= MAX_PENDING_GATES
             {
                 self.operation_seals += 1;
                 self.seal(runtime)?;

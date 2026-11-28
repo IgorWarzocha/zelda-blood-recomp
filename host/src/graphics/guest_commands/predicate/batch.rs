@@ -67,7 +67,7 @@ impl BatchCursor {
                 .expect("pending batch CPU observation state");
             let idx = *active_idx;
             let test = gates[idx].1;
-            return match predicate.observe(point * 64 + idx, test, gpu)? {
+            return match predicate.observe((point, Some(idx)), test, gpu)? {
                 Ok(run) => {
                     vals[idx] = Some(run);
                     Ok(BatchStep::Retry)
@@ -138,7 +138,7 @@ impl BatchCursor {
                 } else {
                     entry.1 = index;
                 }
-                match predicate.observe(point * 64 + index, test, gpu)? {
+                match predicate.observe((point, Some(index)), test, gpu)? {
                     Ok(run) => {
                         entry.2[index] = Some(run);
                         Ok(BatchStep::Retry)
