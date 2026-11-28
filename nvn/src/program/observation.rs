@@ -59,6 +59,33 @@ impl Program {
     pub(crate) fn cached_observation_effects(&self) -> Option<&Effects> {
         self.0.observation.get()
     }
+
+    /// An unmodified fragment has no physical interleaving to reconstruct.
+    /// Linked fragments still visit the exact replacements, bridges and
+    /// predicate preludes from the command encoder.
+    pub(crate) fn visit_observation_buffers(&self, mut visit: impl FnMut(u64, u64, bool)) -> bool {
+        let mut op = |op: &crate::commands::Op| {
+            if !super::observation_supported(op) {
+                return None;
+            }
+            super::visit_buffers(op, |span, scope| {
+                let start = span.buffer.address + span.offset;
+                visit(start, start + span.len, scope.write);
+            });
+            Some(())
+        };
+        self.0
+            .streams()
+            .try_for_each(|stream| {
+                if stream.bridges.is_empty() && stream.launches.is_empty() && stream.gate.is_none()
+                {
+                    stream.source.ops.iter().try_for_each(&mut op)
+                } else {
+                    stream.ops().try_for_each(&mut op)
+                }
+            })
+            .is_some()
+    }
 }
 
 pub(crate) fn observation_supported(op: &crate::commands::Op) -> bool {

@@ -63,12 +63,6 @@ impl Cut {
     }
 }
 
-fn covers(ranges: &Ranges, start: u64, end: u64) -> bool {
-    let mut gap = false;
-    ranges.gaps(start, end, |_, _| gap = true);
-    !gap
-}
-
 /// A complete required fragment gets one cut after its last access. The
 /// original allocation survives with Source, excluding recycled-pointer keys.
 pub(in crate::program) fn nominations(
@@ -162,8 +156,16 @@ pub(in crate::program) fn qualify(
         }
         return;
     }
+    let mut demanded = Ranges::default();
+    for span in cuts.iter().flat_map(|cut| &cut.destinations) {
+        let start = span.buffer.address + span.offset;
+        demanded.insert(start, start + span.len);
+    }
+    let mut missing = Ranges::default();
+    for range in demanded.ranges() {
+        missing.insert(range.start, range.end);
+    }
     let mut later = Ranges::default();
-    let mut written = Ranges::default();
     let count = entries.len();
     let mut cut_index = cuts.len();
     for (index, entry) in entries.iter().enumerate().rev() {
@@ -176,18 +178,24 @@ pub(in crate::program) fn qualify(
                 index + 1 < count && !later.overlaps(start, start + span.len)
             });
         }
+        if cut_index == 0 && missing.is_empty() {
+            break;
+        }
         buffers::visit(entry.op, |span, scope| {
             let start = span.buffer.address + span.offset;
-            later.insert(start, start + span.len);
+            let end = start + span.len;
+            if cut_index != 0 {
+                demanded.intersections(start, end, |lo, hi| later.insert(lo, hi));
+            }
             if scope.write {
-                written.insert(start, start + span.len);
+                missing.remove(start, end);
             }
         });
     }
     for cut in cuts.iter_mut() {
         cut.destinations.retain(|span| {
             let start = span.buffer.address + span.offset;
-            covers(&written, start, start + span.len)
+            !missing.overlaps(start, start + span.len)
         });
         entries[cut.entry].report_cut = !cut.destinations.is_empty();
     }

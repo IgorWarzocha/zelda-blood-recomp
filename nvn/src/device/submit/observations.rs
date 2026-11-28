@@ -10,6 +10,8 @@ use crate::{
 use std::collections::BTreeMap;
 
 mod audit;
+mod demand;
+use demand::Demand;
 
 impl Device {
     /// Scheduling permission only. The accepted physical sequence and current
@@ -73,119 +75,49 @@ impl Device {
             return Ok((base_tail, Vec::new()));
         }
         let plan_begin = audit_enabled.then(platform::frame_trace::now_ns);
-        // Evaluate only intersections with the demanded raw slices instead of
-        // materializing a full Ranges tree for every unrelated buffer in lists.
-        let mut raw_min = u64::MAX;
-        let mut raw_max = 0u64;
-        for slice in raw {
-            let (start, end) = extent(slice);
-            raw_min = raw_min.min(start);
-            raw_max = raw_max.max(end);
-        }
-        let mut last_touch = vec![None::<usize>; raw.len()];
-        let mut last_writes: Vec<Ranges> = (0..raw.len()).map(|_| Ranges::default()).collect();
-        let mut all_writes = Ranges::default();
+        let mut demand = Demand::new(raw);
         for (prog_index, program) in lists.iter().enumerate() {
             if let Some(effect) = program.cached_observation_effects() {
                 if effect.support != PointSupport::Exact {
                     decline(raw, "effects");
                     return Ok((base_tail, Vec::new()));
                 }
-                for (i, slice) in raw.iter().enumerate() {
-                    let (start, end) = extent(slice);
-                    if effect.touches.overlaps(start, end) {
-                        last_touch[i] = Some(prog_index);
-                    }
-                }
-                effect
-                    .writes
-                    .intersections(raw_min, raw_max, |start, end| {
-                        all_writes.insert(start, end);
-                    });
+                demand.lend(prog_index, &effect.touches, &effect.writes);
                 continue;
             }
-            for op in program.0.ops() {
-                if !crate::program::observation_supported(op) {
-                    decline(raw, "effects");
-                    return Ok((base_tail, Vec::new()));
-                }
-                crate::program::visit_buffers(op, |span, scope| {
-                    let start = span.buffer.address + span.offset;
-                    let end = start + span.len;
-                    if end <= raw_min || start >= raw_max {
-                        return;
-                    }
-                    if scope.write {
-                        all_writes.insert(start, end);
-                    }
-                    for (i, slice) in raw.iter().enumerate() {
-                        let (lo, hi) = extent(slice);
-                        if start < hi && lo < end {
-                            if last_touch[i] != Some(prog_index) {
-                                last_touch[i] = Some(prog_index);
-                                last_writes[i] = Ranges::default();
-                            }
-                            if scope.write {
-                                last_writes[i].insert(start.max(lo), end.min(hi));
-                            }
-                        }
-                    }
-                });
+            if !program.visit_observation_buffers(|start, end, write| {
+                demand.observe(prog_index, start, end, write);
+            }) {
+                decline(raw, "effects");
+                return Ok((base_tail, Vec::new()));
             }
         }
-        let mut missing = Ranges::default();
-        let candidates = raw
-            .iter()
-            .enumerate()
-            .filter_map(|(i, slice)| {
-                let last = last_touch[i]?;
-                let encoding = encodings[last];
-                let (start, end) = extent(slice);
-                let command = encoding
-                    .report_cuts
-                    .iter()
-                    .find(|cut| cut.covers(slice) && cut.after_command < encoding.command_count())
-                    .map(|cut| Endpoint {
-                        command: cut.after_command,
-                        needs_coverage: false,
-                    })
-                    .or_else(|| {
-                        (last + 1 < encodings.len()).then(|| {
-                            let covered = lists[last]
-                                .cached_observation_effects()
-                                .map_or_else(
-                                    || last_writes[i].covers(start, end),
-                                    |effect| effect.writes.covers(start, end),
-                                );
-                            Endpoint {
-                                command: encoding.command_count(),
-                                needs_coverage: !covered,
-                            }
-                        })
-                    })?;
-                if command.needs_coverage {
-                    missing.insert(start, end);
-                }
-                Some((slice, last, command))
-            })
-            .collect::<Vec<_>>();
-        if let Some(bounds) = missing.bounds() {
-            all_writes.intersections(bounds.start, bounds.end, |start, end| {
-                missing.remove(start, end);
-            });
-        }
+        let mut uncovered = Ranges::default();
         // Both ordinals refer to the retained actual physical sequence, after
         // leading counter reductions and before the final host-release companion.
         let mut groups = BTreeMap::<(usize, usize), Vec<PhysicalSlice>>::new();
-        for (slice, last_touch, end) in candidates {
-            let (start, stop) = extent(slice);
-            if end.needs_coverage && missing.overlaps(start, stop) {
+        for (i, slice) in raw.iter().enumerate() {
+            let Some(last) = demand.last(i) else { continue };
+            let Some(end) = endpoint(encodings[last], slice, last + 1 < encodings.len()) else {
                 continue;
+            };
+            if end.needs_coverage {
+                // Coverage by the last programme implies coverage by the
+                // union. Earlier writers may supply only the missing pieces.
+                let (start, stop) = extent(slice);
+                if demand.missing().overlaps(start, stop) {
+                    if audit_enabled {
+                        demand
+                            .missing()
+                            .intersections(start, stop, |lo, hi| uncovered.insert(lo, hi));
+                    }
+                    continue;
+                }
             }
             // The recorded cut or complete original programme supplies the
             // exact prefix. Last touch excludes every later physical consumer.
             groups
-                .entry((last_touch + 1, end.command))
+                .entry((last + 1, end.command))
                 .or_default()
                 .push(slice.clone());
         }
@@ -198,7 +130,7 @@ impl Device {
                     encodings.len(),
                     raw.len(),
                     groups.len(),
-                    missing
+                    uncovered
                         .ranges()
                         .map(|range| range.end - range.start)
                         .sum::<u64>(),
@@ -288,6 +220,23 @@ fn extent(slice: &PhysicalSlice) -> (u64, u64) {
     (slice.address(), slice.address() + slice.size())
 }
 
+fn endpoint(encoding: &Encoding, slice: &PhysicalSlice, has_suffix: bool) -> Option<Endpoint> {
+    encoding
+        .report_cuts
+        .iter()
+        .find(|cut| cut.covers(slice) && cut.after_command < encoding.command_count())
+        .map(|cut| Endpoint {
+            command: cut.after_command,
+            needs_coverage: false,
+        })
+        .or_else(|| {
+            has_suffix.then(|| Endpoint {
+                command: encoding.command_count(),
+                needs_coverage: true,
+            })
+        })
+}
+
 impl<'a> Placement<'a> {
     fn new(encodings: &'a [&'a Encoding], effects: &'a [&'a ObservationEffects]) -> Self {
         Self { encodings, effects }
@@ -314,23 +263,7 @@ impl<'a> Placement<'a> {
             .effects
             .iter()
             .rposition(|effect| effect.touches.overlaps(start, end))?;
-        let encoding = self.encodings[last];
-        let command = encoding
-            .report_cuts
-            .iter()
-            .find(|cut| cut.covers(slice) && cut.after_command < encoding.command_count())
-            .map(|cut| Endpoint {
-                command: cut.after_command,
-                needs_coverage: false,
-            })
-            .or_else(|| {
-                // Release at the existing last touching programme's end
-                // only when there is a real suffix in the original call.
-                (last + 1 < self.encodings.len()).then(|| Endpoint {
-                    command: encoding.command_count(),
-                    needs_coverage: !self.effects[last].writes.covers(start, end),
-                })
-            });
+        let command = endpoint(self.encodings[last], slice, last + 1 < self.encodings.len());
         Some((last, command))
     }
 }
