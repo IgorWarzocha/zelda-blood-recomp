@@ -163,8 +163,24 @@ impl Image {
         access: vk::AccessFlags2,
         range: vk::ImageSubresourceRange,
     ) {
+        let barrier = [self.barrier_info(initial, dst, access, range)];
+        unsafe {
+            self.ctx.vk.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&barrier),
+            )
+        }
+    }
+
+    pub(crate) fn barrier_info(
+        &self,
+        initial: bool,
+        dst: vk::PipelineStageFlags2,
+        access: vk::AccessFlags2,
+        range: vk::ImageSubresourceRange,
+    ) -> vk::ImageMemoryBarrier2<'static> {
         use vk::{AccessFlags2 as A, ImageLayout as L, PipelineStageFlags2 as P};
-        let barrier = [vk::ImageMemoryBarrier2::default()
+        vk::ImageMemoryBarrier2::default()
             .image(self.handle)
             .subresource_range(range)
             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
@@ -178,13 +194,7 @@ impl Image {
                 A::MEMORY_WRITE | A::MEMORY_READ
             })
             .dst_stage_mask(dst)
-            .dst_access_mask(access)];
-        unsafe {
-            self.ctx.vk.cmd_pipeline_barrier2(
-                cmd,
-                &vk::DependencyInfo::default().image_memory_barriers(&barrier),
-            )
-        }
+            .dst_access_mask(access)
     }
 }
 fn payload_size(

@@ -1,6 +1,8 @@
 use crate::{
-    Error, PhysicalSlice, Recorder, Surface, TextureRegion, commands::Op, region::TransferRegions,
-    texture::block_geometry,
+    Error, PhysicalSlice, Recorder, Surface, TextureRegion,
+    commands::Op,
+    region::TransferRegions,
+    texture::{aspects, block_geometry},
 };
 use ash::vk;
 use std::sync::Arc;
@@ -284,32 +286,43 @@ impl ImageCopy {
             Command::Copy(_) | Command::Replica(_) => vk::PipelineStageFlags2::COPY,
             Command::Blit(_) => vk::PipelineStageFlags2::BLIT,
         };
-        for (image, region, access) in [
+        let [mut source, destination] = [
             (&self.src.0, self.from, vk::AccessFlags2::TRANSFER_READ),
             (&self.dst.0, self.to, vk::AccessFlags2::TRANSFER_WRITE),
-        ] {
-            if matches!(self.command, Command::Replica(_)) {
-                image.barrier_range(
-                    cmd,
-                    false,
-                    stage,
-                    access,
-                    vk::ImageSubresourceRange::default()
-                        .aspect_mask(region.aspects)
-                        .base_mip_level(region.level)
-                        .level_count(1)
-                        .base_array_layer(region.layer)
-                        .layer_count(1),
-                );
-            } else {
-                image.barrier(cmd, false, stage, access);
-            }
+        ]
+        .map(|(image, region, access)| {
+            image.barrier_info(
+                false,
+                stage,
+                access,
+                vk::ImageSubresourceRange::default()
+                    // Combined depth/stencil does not need separate layouts.
+                    .aspect_mask(aspects(image.format))
+                    .base_mip_level(region.level)
+                    .level_count(1)
+                    .base_array_layer(region.layer)
+                    .layer_count(1),
+            )
+        });
+        // The barriers precede one action. A disjoint self-copy can read and
+        // write the same subresource, which needs both destination accesses.
+        let same = source.image == destination.image
+            && self.from.level == self.to.level
+            && self.from.layer == self.to.layer;
+        if same {
+            source.dst_access_mask |= destination.dst_access_mask;
         }
+        let barriers = [source, destination];
+        let barriers = &barriers[..if same { 1 } else { 2 }];
         let src = self.src.0.handle;
         let dst = self.dst.0.handle;
         let gpu = &self.src.0.ctx.vk;
         let layout = vk::ImageLayout::GENERAL;
         unsafe {
+            gpu.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(barriers),
+            );
             match self.command {
                 Command::Blocks(_) => unreachable!(),
                 Command::Copy(r) | Command::Replica(r) => {
