@@ -25,11 +25,9 @@ mod table;
 mod vi;
 
 use crate::{active, fault::BootFault};
-use std::collections::BTreeMap;
 
+pub(crate) use procs::{Procedures, register_procs};
 pub(crate) use table::OVERRIDES;
-
-pub(crate) type Procedures = BTreeMap<&'static str, u64>;
 
 pub(crate) struct State {
     device: native_backend::SharedDevice,
@@ -72,25 +70,6 @@ impl State {
         ));
         Ok(())
     }
-}
-
-pub(crate) fn register_procs(registry: &host_cb::HostRegistry) -> Result<Procedures, BootFault> {
-    let mut table = BTreeMap::new();
-    for &(name, function) in procs::GROUPS.iter().flat_map(|group| group.iter()) {
-        let address = registry
-            .register(name, function)
-            .map_err(BootFault::Host)?
-            .get()
-            .get();
-        table.insert(name, address);
-    }
-    let address = registry
-        .register("nvn:nvnDeviceGetProcAddress", sdk::get_proc)
-        .map_err(BootFault::Host)?
-        .get()
-        .get();
-    table.insert("nvnDeviceGetProcAddress", address);
-    Ok(table)
 }
 
 pub(super) fn fault(detail: impl std::fmt::Debug) -> BootFault {

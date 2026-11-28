@@ -29,7 +29,7 @@ impl Operations {
         let mut policy_declines = 0;
         let mut identity_declines = 0;
         for (index, original) in calls.iter().enumerate() {
-            // register_procs installs each catalogue's original bare name.
+            // register_procs installs the catalogue's original bare names.
             // The bootstrap's separate prefixed name is not its namespace.
             let name = original.name();
             let Some(operation) = guest_commands::ScalarOperation::named(name) else {
@@ -42,11 +42,7 @@ impl Operations {
             }
             // The name chooses a candidate only. The actual immutable callback
             // must be the original SDK procedure, not an observer or redirect.
-            let Some(expected) = crate::graphics::procs::GROUPS
-                .iter()
-                .flat_map(|g| g.iter())
-                .find_map(|(n, f)| (*n == name).then_some(*f))
-            else {
+            let Some(expected) = crate::graphics::procs::original_callback(name) else {
                 identity_declines += 1;
                 continue;
             };
