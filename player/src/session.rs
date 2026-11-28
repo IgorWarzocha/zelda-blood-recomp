@@ -1,7 +1,6 @@
 //! One player session. The window thread calls [`Session::tick`]. The present
 //! path calls [`Session::presented`]. Neither call creates an FSR device.
 
-mod audio;
 mod controls;
 mod pixels;
 
@@ -217,6 +216,10 @@ impl Session {
             height: self.menu.height,
             rgba: self.pixels.snapshot(),
         }))
+    }
+
+    pub(crate) fn mirror_audio(&self) -> Result<(), Error> {
+        audio::set_master_volume(self.settings.double("TOTK_VOLUME")? as f32).map_err(Error::Audio)
     }
 
     pub(crate) fn mirror_input(&self, initial: bool) -> Result<(), Error> {
