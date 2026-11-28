@@ -36,7 +36,7 @@ impl Native {
         match scene {
             Some(render::SceneDraw::Before { marker, draw }) => {
                 self.flush(owner, pending)?;
-                self.point(self.programs.len(), &Point::Scene(marker));
+                self.point(self.span.programs.len(), &Point::Scene(marker));
                 let ready = matches!(draw.pipelines_ready(), Ok(true));
                 *pending = Some(draw);
                 if !ready {
@@ -45,14 +45,14 @@ impl Native {
             }
             Some(render::SceneDraw::After(marker)) => {
                 self.flush(owner, pending)?;
-                self.point(self.programs.len(), &Point::Scene(marker));
+                self.point(self.span.programs.len(), &Point::Scene(marker));
             }
             Some(render::SceneDraw::Deferred { draw, after }) => {
                 self.flush_ready(owner.device, pending)?;
                 *pending = Some(draw);
                 self.flush(owner, pending)?;
                 if let Some(marker) = after {
-                    self.point(self.programs.len(), &Point::Scene(marker));
+                    self.point(self.span.programs.len(), &Point::Scene(marker));
                 }
             }
             None => {}
@@ -62,11 +62,11 @@ impl Native {
 
     pub(super) fn append(&mut self, child: &Self) -> Result<(), BootFault> {
         self.unstable |= child.unstable;
-        let offset = self.programs.len();
-        for (at, point) in &child.points {
+        let offset = self.span.programs.len();
+        for (at, point) in &child.span.points {
             self.point(at + offset, point);
         }
-        self.programs.extend_from_slice(&child.programs);
+        self.span.programs.extend_from_slice(&child.span.programs);
         self.requirements.include(&child.requirements)
     }
 
@@ -82,7 +82,7 @@ impl Native {
             }
             self.engine = Some(*engine);
         }
-        self.points.push((at, point.clone()));
+        self.span.push_point(at, point.clone());
     }
 
     pub(super) fn flush(
@@ -134,7 +134,7 @@ impl Native {
             && pending.native_commands() != 0
         {
             self.requirements.mappings(pending.mapping_witnesses());
-            self.programs.push(finish(pending).map_err(fault)?);
+            self.span.programs.push(finish(pending).map_err(fault)?);
         }
         Ok(())
     }

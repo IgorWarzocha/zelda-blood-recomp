@@ -11,9 +11,9 @@ use std::{
 };
 mod actor;
 pub(in crate::graphics) use actor::{PREFERRED_QUEUE, PreparationActor};
-mod fragments;
+mod reservation;
 mod stream;
-pub(super) use fragments::{Published, Reservation};
+pub(super) use reservation::{IssueSpan, Published, ReadyRun, Reservation};
 pub(in crate::graphics) use stream::{Accepted, Cancellation};
 
 pub(super) struct Queue {

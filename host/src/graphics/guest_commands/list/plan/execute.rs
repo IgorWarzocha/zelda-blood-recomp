@@ -58,7 +58,7 @@ impl ExecutionPlan {
                         }
                         let boundary = boundary?;
                         if reference && operands.graphics().render_enable() == Some(false) {
-                            window.native.point(window.native.programs.len(), &Point::SceneWindowDisabled);
+                            window.native.point(window.native.span.programs.len(), &Point::SceneWindowDisabled);
                         }
                         let condition = operands.graphics().condition().flatten().filter(|_| sources.active);
                         source_inputs::join(sources.analysis(), &mut window, runtime, output).await?;
@@ -98,7 +98,7 @@ impl ExecutionPlan {
                         window.advance(runtime, output, true).await?;
                         window.seal(runtime)?;
                         window.native.requirements.mappings(program.mapping_witnesses());
-                        window.native.programs.push(program.clone());
+                        window.native.span.programs.push(program.clone());
                     }
                     Step::Point(point) => {
                         if matches!(point, Point::Engine(engine) if window.native.engine == Some(*engine)) {
@@ -106,7 +106,7 @@ impl ExecutionPlan {
                         }
                         window.advance(runtime, output, true).await?;
                         window.seal(runtime)?;
-                        window.native.point(window.native.programs.len(), point);
+                        window.native.point(window.native.span.programs.len(), point);
                     }
                     Step::StateBoundary { engine } => {
                         if engine.is_some_and(|engine| window.native.engine != Some(engine)) {
@@ -198,11 +198,11 @@ fn encode_other(
         }
         native.requirements.contextual();
         native.point(
-            native.programs.len(),
+            native.span.programs.len(),
             &Point::Conditional {
                 test,
-                programs: body.programs.len(),
-                points: body.points.len(),
+                programs: body.span.programs.len(),
+                points: body.span.points.len(),
                 scene_window_reference: false,
                 input_plan: None,
             },

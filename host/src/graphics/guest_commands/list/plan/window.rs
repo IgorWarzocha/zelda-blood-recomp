@@ -306,7 +306,7 @@ impl Window {
                 )?;
                 if let Some(marker) = marker {
                     native.flush(owner, recording)?;
-                    native.point(native.programs.len(), &Point::Scene(marker));
+                    native.point(native.span.programs.len(), &Point::Scene(marker));
                 }
                 self.recorded += 1;
             }
@@ -322,7 +322,7 @@ impl Window {
             }
             Entry::Barrier(barrier, standalone) => {
                 if recording.is_none() && standalone {
-                    native.programs.push(
+                    native.span.programs.push(
                         owner
                             .device
                             .barrier_program_scoped(barrier)

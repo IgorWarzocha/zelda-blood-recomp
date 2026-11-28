@@ -14,11 +14,17 @@ impl PoolIssue {
 }
 
 #[derive(Default)]
-pub(super) struct Cuts(BTreeMap<usize, Issue>);
+pub(in crate::graphics::guest_commands) struct Cuts(Option<Box<BTreeMap<usize, Issue>>>);
 
 impl Cuts {
-    fn arm(&mut self, at: usize) -> PoolIssue {
-        PoolIssue(self.0.entry(at).or_insert_with(Issue::pending).clone())
+    fn arm_at(&mut self, at: usize) -> PoolIssue {
+        PoolIssue(
+            self.0
+                .get_or_insert_with(Box::default)
+                .entry(at)
+                .or_insert_with(Issue::pending)
+                .clone(),
+        )
     }
 
     pub(super) fn publish(
@@ -28,9 +34,12 @@ impl Cuts {
         gpu: &mut Gpu<'_>,
         native: &mut Ready,
     ) -> Result<(), BootFault> {
-        while self.0.first_key_value().is_some_and(|(&at, _)| at <= point) {
+        let Some(cuts) = &mut self.0 else {
+            return Ok(());
+        };
+        while cuts.first_key_value().is_some_and(|(&at, _)| at <= point) {
             flush(queue, gpu, native, "pool-retirement")?;
-            let (_, issue) = self.0.pop_first().unwrap();
+            let (_, issue) = cuts.pop_first().unwrap();
             gpu.publish(&issue, queue.tail.clone())?;
         }
         Ok(())
@@ -48,12 +57,17 @@ impl Point {
     }
 }
 
-fn last_use(list: &Native, program: usize, point: usize, query: &PoolUse<'_>) -> Option<usize> {
+fn last_use(
+    list: Commands<'_>,
+    program: usize,
+    point: usize,
+    query: &PoolUse<'_>,
+) -> Option<usize> {
     let last_program = list.programs[program..]
         .iter()
         .rposition(|p| p.refers_to(query))
         .map(|offset| {
-            let position = program + offset;
+            let position = list.program_base + program + offset;
             point + list.points[point..].partition_point(|(at, _)| *at <= position)
         });
     for (position, (_, operation)) in list.points[point..].iter().enumerate().rev() {
@@ -70,10 +84,12 @@ fn last_use(list: &Native, program: usize, point: usize, query: &PoolUse<'_>) ->
 
 /// Inspect only after the original admission query has already rejected this
 /// list. Keep the last-consumer order and print typed positions, never addresses.
-fn failure_context(list: &Native, query: &PoolUse<'_>) -> String {
+fn failure_context(list: Commands<'_>, query: &PoolUse<'_>) -> String {
     let program = list.programs.iter().rposition(|p| p.refers_to(query));
-    let program_cut =
-        program.map(|position| list.points.partition_point(|(at, _)| *at <= position));
+    let program_cut = program.map(|position| {
+        list.points
+            .partition_point(|(at, _)| *at <= list.program_base + position)
+    });
     for (index, (_, operation)) in list.points.iter().enumerate().rev() {
         if program_cut.is_some_and(|cut| cut >= index + 1) {
             break;
@@ -107,16 +123,19 @@ fn failure_context(list: &Native, query: &PoolUse<'_>) -> String {
     )
 }
 
-impl Prefix {
-    pub(in crate::graphics::guest_commands) fn cut(
+impl Cuts {
+    pub(in crate::graphics::guest_commands) fn arm(
         &mut self,
+        commands: Commands<'_>,
+        program: usize,
+        point: usize,
         query: &PoolUse<'_>,
     ) -> Option<PoolIssue> {
-        last_use(&self.native, self.program, self.point, query).map(|end| self.retiring.arm(end))
+        last_use(commands, program, point, query).map(|end| self.arm_at(end))
     }
 
     pub(in crate::graphics::guest_commands) fn check_new(
-        native: &Native,
+        native: Commands<'_>,
         resources: &Resources,
     ) -> Result<(), BootFault> {
         resources.for_closing(|query| {

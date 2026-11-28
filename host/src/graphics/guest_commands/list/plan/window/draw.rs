@@ -122,8 +122,8 @@ impl Conditional {
             .and_then(|()| {
                 if !self.reference
                     && owner.device.caps().conditional_rendering
-                    && self.body.programs.is_empty()
-                    && self.body.points.is_empty()
+                    && self.body.span.programs.is_empty()
+                    && self.body.span.points.is_empty()
                 {
                     self.body.flush_conditional(owner, &mut pending)
                 } else {
@@ -143,11 +143,11 @@ impl Conditional {
         // No part of it is published before its point/count boundary is known.
         native.requirements.contextual();
         native.point(
-            native.programs.len(),
+            native.span.programs.len(),
             &Point::Conditional {
                 test: self.test,
-                programs: self.body.programs.len(),
-                points: self.body.points.len(),
+                programs: self.body.span.programs.len(),
+                points: self.body.span.points.len(),
                 scene_window_reference: self.reference,
                 input_plan,
             },

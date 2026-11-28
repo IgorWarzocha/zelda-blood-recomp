@@ -1,11 +1,10 @@
 //! Original queue positions and their externally observable logical ends.
 use super::super::{
     prefix_trace,
-    queue::{Published, Reservation},
+    queue::{Published, ReadyRun, Reservation},
 };
 use super::*;
 use crate::graphics::{guest_memory::PoolUse, native_window::PresentJob};
-use std::sync::Arc;
 
 pub(in crate::graphics::guest_commands) enum Work {
     Wait {
@@ -30,13 +29,15 @@ impl Work {
 
 pub(in crate::graphics::guest_commands) struct ReservedWork {
     reservation: Arc<Reservation>,
-    active: Option<Prefix>,
+    run: ReadyRun,
+    active: Option<Cursor>,
 }
 
 impl ReservedWork {
     pub fn new(reservation: Arc<Reservation>) -> Self {
         Self {
             reservation,
+            run: ReadyRun::default(),
             active: None,
         }
     }
@@ -48,9 +49,18 @@ impl ReservedWork {
         ready: &mut Ready,
     ) -> Result<Advance, BootFault> {
         loop {
-            if self.active.is_none() {
-                let prefix = match self.reservation.next()? {
-                    Published::Prefix(prefix) => prefix,
+            if self.run.is_empty() {
+                match self.reservation.take_ready(&mut self.run)? {
+                    Published::Ready => {
+                        if prefix_trace::issue(queue.identity) {
+                            prefix_trace::event(format_args!(
+                                "edge=ready-run queue_identity={} reservation={} spans={}",
+                                queue.identity,
+                                self.reservation.end.trace_key(),
+                                self.run.span_count(),
+                            ));
+                        }
+                    }
                     Published::Closed => {
                         ready.reservation_end(&self.reservation.end, queue, gpu)?;
                         return Ok(Advance::Complete);
@@ -74,20 +84,28 @@ impl ReservedWork {
                             self.reservation.end.trace_key() as u64,
                         )));
                     }
-                };
+                }
+            }
+            let span = self.run.front();
+            let reservation = self.reservation.end.trace_key();
+            let active = self.active.get_or_insert_with(|| {
                 if prefix_trace::issue(queue.identity) {
                     prefix_trace::event(format_args!(
                         "edge=fifo queue_identity={} reservation={} fragment={}",
-                        queue.identity, prefix.reservation, prefix.ordinal,
+                        queue.identity, reservation, span.ordinal,
                     ));
                 }
-                self.active = Some(prefix);
-            }
-            let advance = self.active.as_mut().unwrap().drive(queue, gpu, ready)?;
+                Cursor {
+                    remaining_syncs: span.sync_count,
+                    ..Cursor::default()
+                }
+            });
+            let advance = active.drive(span, reservation, queue, gpu, ready)?;
             if !matches!(advance, Advance::Complete) {
                 return Ok(advance);
             }
-            ready.completed(self.active.take().unwrap().native, queue, gpu)?;
+            let active = self.active.take().unwrap();
+            ready.completed(&mut self.run, active.remaining_syncs, queue, gpu)?;
             if gpu.completed_cut(ready) {
                 return Ok(Advance::Runnable);
             }
@@ -95,10 +113,15 @@ impl ReservedWork {
     }
 
     pub(super) fn cut(&mut self, query: &PoolUse<'_>) -> Result<Option<PoolIssue>, BootFault> {
-        // Still-published prefixes are later than the active issue cursor.
+        // The producer inbox follows the locally acquired run. Only its front
+        // can have partially issued programmes or an observation in progress.
         if let Some(issue) = self.reservation.cut(query)? {
             return Ok(Some(issue));
         }
-        Ok(self.active.as_mut().and_then(|prefix| prefix.cut(query)))
+        let cursor = self
+            .active
+            .as_ref()
+            .map_or((0, 0), |c| (c.program, c.point));
+        Ok(self.run.cut(query, cursor))
     }
 }

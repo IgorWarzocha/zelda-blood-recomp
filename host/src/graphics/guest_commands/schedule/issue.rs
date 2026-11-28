@@ -1,6 +1,7 @@
 //! Keep immediately ready Native prefixes together until a real issue cut.
 //! Original completion identities and admitted owners remain with this prefix.
 use super::*;
+use crate::graphics::guest_commands::{list::Native, queue::ReadyRun};
 use crate::graphics::guest_memory::{BoundGate, IssuePreparation, PredicatePrefix, PreparedIssue};
 
 #[derive(Default)]
@@ -8,8 +9,11 @@ pub(super) struct Ready {
     pub programs: Vec<nvn::Program>,
     pub prefix: PredicatePrefix,
     ends: Vec<Issue>,
-    owners: Vec<Arc<Native>>,
-    owned_programs: usize,
+    retained: Vec<Arc<Native>>,
+    owned_programs: Vec<nvn::Program>,
+    owned_points: Vec<(usize, Point)>,
+    completed_programs: usize,
+    completed_spans: usize,
     gpu_gates: usize,
     producer: Option<nvn::Submission>,
     event_edges: Vec<super::events::Edge>,
@@ -33,7 +37,7 @@ impl Ready {
     }
 
     fn prefixes_full(&self) -> bool {
-        self.owners.len() + self.ends.len() >= nvn::CommandCapacity::current().ready_prefixes
+        self.completed_spans + self.ends.len() >= nvn::CommandCapacity::current().ready_prefixes
     }
 
     pub fn push(&mut self, program: nvn::Program) {
@@ -117,12 +121,18 @@ impl Ready {
 
     pub fn completed(
         &mut self,
-        owner: Arc<Native>,
+        run: &mut ReadyRun,
+        remaining_syncs: usize,
         queue: &mut Queue,
         gpu: &mut Gpu<'_>,
     ) -> Result<(), BootFault> {
-        self.owned_programs += owner.programs.len();
-        self.owners.push(owner);
+        self.completed_programs += run.consume(
+            remaining_syncs,
+            &mut self.owned_programs,
+            &mut self.owned_points,
+            &mut self.retained,
+        );
+        self.completed_spans += 1;
         if self.full() || self.prefixes_full() {
             flush(queue, gpu, self, "ready-limit")?;
         }
@@ -159,17 +169,22 @@ impl Ready {
 
     pub fn retire_owners(&mut self, gpu: &Gpu<'_>) {
         debug_assert!(self.is_empty() && self.ends.is_empty());
-        if !self.owners.is_empty() {
+        if self.completed_spans != 0 {
+            self.completed_spans = 0;
             gpu.device.release_issue_owners(
-                std::mem::take(&mut self.owned_programs),
-                std::mem::take(&mut self.owners),
+                std::mem::take(&mut self.completed_programs),
+                (
+                    std::mem::take(&mut self.owned_programs),
+                    std::mem::take(&mut self.owned_points),
+                    std::mem::take(&mut self.retained),
+                ),
             );
         }
     }
 }
 
 pub(super) fn ready_prefix(
-    list: &Native,
+    list: Commands<'_>,
     program: &mut usize,
     end: usize,
     batch: &mut Ready,
@@ -257,12 +272,14 @@ pub(super) fn flush(
             receipt.value(),
             batch.programs.len(),
             batch.ends.len(),
-            batch.owners.len(),
+            batch.completed_spans,
             batch.gpu_gates,
             producer.as_ref().map(nvn::Submission::value),
             batch.programs.capacity() * size_of::<nvn::Program>()
                 + batch.ends.capacity() * size_of::<Issue>()
-                + batch.owners.capacity() * size_of::<Arc<Native>>(),
+                + batch.retained.capacity() * size_of::<Arc<Native>>()
+                + batch.owned_programs.capacity() * size_of::<nvn::Program>()
+                + batch.owned_points.capacity() * size_of::<(usize, Point)>(),
         ),
     );
     queue.tail = Some(receipt);

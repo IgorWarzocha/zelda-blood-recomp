@@ -2,8 +2,8 @@
 //! Keep the cursor over sealed Vulkan programs and sparse ordering points.
 use super::{
     BootFault, Point, State, fault,
-    list::Native,
-    queue::Queue,
+    list::Commands,
+    queue::{IssueSpan, Queue},
     sync::{Issue, SyncAction},
 };
 use crate::graphics::{
@@ -11,7 +11,7 @@ use crate::graphics::{
     native_scene::{self, Materialize},
 };
 use crate::map::SharedSpace;
-use std::{collections::VecDeque, sync::Arc};
+use std::sync::Arc;
 mod event_demands;
 pub(super) use event_demands::EventDemands;
 mod events;
@@ -22,6 +22,7 @@ mod pump;
 pub(super) use pump::pump_one;
 mod present;
 mod retirement;
+pub(super) use retirement::Cuts;
 pub(in crate::graphics) use retirement::PoolIssue;
 mod work;
 pub(super) use work::{ReservedWork, Work};
@@ -52,46 +53,30 @@ impl Block {
     }
 }
 
-pub(super) struct Prefix {
+#[derive(Default)]
+struct Cursor {
     predicate: super::predicate::Cursor,
-    native: Arc<Native>,
-    syncs: VecDeque<SyncAction>,
     point: usize,
     program: usize,
-    reservation: usize,
-    ordinal: usize,
-    retiring: retirement::Cuts,
+    remaining_syncs: usize,
 }
 
-impl Prefix {
-    pub fn new(
-        native: Arc<Native>,
-        plan: &mut super::sync::SyncPlan,
-        reservation: usize,
-        ordinal: usize,
-    ) -> Result<Self, BootFault> {
-        // Logical fence Issues already belong to this accepted producer.
-        // Qualify the whole fragment before consuming its ordered occurrences.
-        let syncs = plan.bind(native.points.iter().map(|(_, point)| point))?;
-        Ok(Self {
-            predicate: Default::default(),
-            native,
-            syncs,
-            point: 0,
-            program: 0,
-            reservation,
-            ordinal,
-            retiring: retirement::Cuts::default(),
-        })
-    }
-
+impl Cursor {
     fn drive(
         &mut self,
+        span: IssueSpan<'_>,
+        reservation: usize,
         queue: &mut Queue,
         gpu: &mut Gpu<'_>,
         native: &mut Ready,
     ) -> Result<Advance, BootFault> {
-        let list = &self.native;
+        let IssueSpan {
+            commands: list,
+            ordinal,
+            syncs,
+            retiring,
+            ..
+        } = span;
         while let Some((end, point)) = list.points.get(self.point) {
             if let Some(advance) = ready_prefix(list, &mut self.program, *end, native, queue, gpu)?
             {
@@ -100,7 +85,7 @@ impl Prefix {
             if let (Point::Scene(marker), Some(scene)) = (point, gpu.scene.as_mut()) {
                 marker.nominate_lineage(scene, gpu.device, gpu.resources);
             }
-            self.retiring.publish(self.point, queue, gpu, native)?;
+            retiring.publish(self.point, queue, gpu, native)?;
             let pending = match point {
                 Point::Conditional {
                     test,
@@ -112,7 +97,7 @@ impl Prefix {
                     if let Some(program) = self.predicate.metadata_dependency(
                         queue.identity,
                         self.point,
-                        self.ordinal,
+                        ordinal,
                         *test,
                     ) {
                         debug_assert!(native.is_empty());
@@ -163,7 +148,7 @@ impl Prefix {
                                             "queue={} point={} fragment={} test={test:?} prefix={}",
                                             queue.identity,
                                             self.point,
-                                            self.ordinal,
+                                            ordinal,
                                             native.programs.len()
                                         ),
                                     );
@@ -179,7 +164,7 @@ impl Prefix {
                                         "nvn_predicate_device",
                                         format_args!(
                                             "phase=metadata-wait queue={} point={} fragment={} program={program} test={test:?}",
-                                            queue.identity, self.point, self.ordinal
+                                            queue.identity, self.point, ordinal
                                         ),
                                     );
                                     // A pending body does not hold an earlier
@@ -213,7 +198,7 @@ impl Prefix {
                         Ok(run) => {
                             gpu.device.scene_window_gate(run, format_args!(
                                     "fragment={} point={} reference={} program_count={programs} {test:?}",
-                                    self.ordinal, self.point, scene_window_reference
+                                    ordinal, self.point, scene_window_reference
                                 ));
                             if !run {
                                 self.program += programs;
@@ -236,20 +221,23 @@ impl Prefix {
                         false,
                         format_args!(
                             "fragment={} point={} reference=true static_render_disable=true",
-                            self.ordinal, self.point,
+                            ordinal, self.point,
                         ),
                     );
                     None
                 }
                 Point::Fence(_) => {
-                    let Some(SyncAction::Fence(receipt)) = self.syncs.pop_front() else {
+                    assert!(self.remaining_syncs != 0, "unlinked NVN fence");
+                    let Some(SyncAction::Fence(receipt)) = syncs.pop_front() else {
                         unreachable!("linked NVN fence");
                     };
+                    self.remaining_syncs -= 1;
                     native.reservation_end(&receipt, queue, gpu)?;
                     None
                 }
                 Point::Wait(_) => {
-                    let Some(SyncAction::Wait(receipt)) = self.syncs.front() else {
+                    assert!(self.remaining_syncs != 0, "unlinked NVN wait");
+                    let Some(SyncAction::Wait(receipt)) = syncs.front() else {
                         unreachable!("linked NVN wait");
                     };
                     let ready = if let Some(receipt) = receipt {
@@ -258,12 +246,11 @@ impl Prefix {
                         true
                     };
                     if ready {
-                        self.syncs.pop_front();
-                    }
-                    if ready {
+                        syncs.pop_front();
+                        self.remaining_syncs -= 1;
                         None
                     } else {
-                        let Some(SyncAction::Wait(Some(receipt))) = self.syncs.front() else {
+                        let Some(SyncAction::Wait(Some(receipt))) = syncs.front() else {
                             unreachable!("blocked NVN sync wait");
                         };
                         Some(Block::Issue("embedded-sync", receipt.trace_key() as u64))
@@ -278,8 +265,8 @@ impl Prefix {
                 }
                 Point::Event(action) => {
                     let origin = events::Origin {
-                        reservation: self.reservation,
-                        fragment: self.ordinal,
+                        reservation,
+                        fragment: ordinal,
                         point: self.point,
                     };
                     events::advance(action, queue, gpu, native, origin)?
@@ -337,7 +324,7 @@ impl Prefix {
         )? {
             return Ok(advance);
         }
-        self.retiring.publish(self.point, queue, gpu, native)?;
+        retiring.publish(self.point, queue, gpu, native)?;
         Ok(Advance::Complete)
     }
 }

@@ -1,8 +1,8 @@
 //! Publish retained native prefixes through the queue reservation while their
 //! suffix is prepared without the shared GuestDevice owner or a virtual core.
 use super::super::{
-    list::{Native, Publisher, Realization, yield_owner},
-    schedule::{Prefix, ReservedWork},
+    list::{Publication, Publisher, Realization, yield_owner},
+    schedule::{Cuts, ReservedWork},
     sync::SyncPlan,
 };
 use super::*;
@@ -28,34 +28,43 @@ impl Publisher for Stream {
         self.reservation.wants_prefix()
     }
 
-    fn publish(&mut self, native: Arc<Native>) -> Result<(), BootFault> {
+    fn publish(&mut self, span: Publication<'_>) -> Result<(), BootFault> {
+        let commands = span.commands();
         // The accepted job owns a metadata read lease. An empty closing set at
         // admission stays empty until this producer finishes; no full device
         // access is required to check an empty set. Existing closing pools keep
         // the original exact resource query before any fence publication.
         if self.check_closing {
             let guest = lock_preparation_device(&self.owner, "prepare_closing")?;
-            Prefix::check_new(&native, &guest.resources)?;
+            Cuts::check_new(commands, &guest.resources)?;
         }
-        let programs = native.programs.len();
-        let points = native.points.len();
+        let programs = commands.programs.len();
+        let points = commands.points.len();
+        let storage =
+            platform::frame_trace::event_enabled("nvn_prefix_accepted").then(|| match &span {
+                Publication::Produced(_) => "moved",
+                Publication::Borrowed { .. } => "borrowed",
+                Publication::Retained(_) => "retained",
+            });
         let fragment = self.fragments + 1;
         let (queued, woke_issuer, published_ns) = self.reservation.publish(
-            native,
+            span,
             &mut self.syncs,
             fragment,
             super::super::prefix_trace::issue(self.identity),
         )?;
         self.fragments = fragment;
         self.native_programs += programs;
-        let reservation = self.reservation.end.trace_key();
-        platform::frame_trace::event(
-            "nvn_prefix_accepted",
-            format_args!(
-                "queue={} queue_identity={} reservation={reservation} fragment={fragment} ordinal={fragment} programs={programs} points={points} publication=inbox queued_fragments={queued} woke_issuer={woke_issuer} published_ns={published_ns:?}",
-                self.address, self.identity,
-            ),
-        );
+        if let Some(storage) = storage {
+            let reservation = self.reservation.end.trace_key();
+            platform::frame_trace::event(
+                "nvn_prefix_accepted",
+                format_args!(
+                    "queue={} queue_identity={} reservation={reservation} fragment={fragment} ordinal={fragment} programs={programs} points={points} publication=inbox storage={storage} queued_fragments={queued} woke_issuer={woke_issuer} published_ns={published_ns:?}",
+                    self.address, self.identity,
+                ),
+            );
+        }
         Ok(())
     }
 }

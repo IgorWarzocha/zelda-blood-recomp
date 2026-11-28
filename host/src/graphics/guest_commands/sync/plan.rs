@@ -20,8 +20,7 @@ struct Entry {
 
 enum Action {
     FenceReserved(Reservation),
-    Fence(Issue),
-    Wait(Option<Issue>),
+    Bound(SyncAction),
 }
 
 pub(in crate::graphics::guest_commands) enum SyncAction {
@@ -46,7 +45,7 @@ impl SyncPlan {
                             Some(issue) => point.check_live().map(|()| Some(issue.clone())),
                             None => point.issue(),
                         };
-                        issue.map(Action::Wait)
+                        issue.map(|issue| Action::Bound(SyncAction::Wait(issue)))
                     }
                 };
                 // A later invalid sync cannot veto an earlier useful native
@@ -68,9 +67,11 @@ impl SyncPlan {
     pub fn accept(&mut self) {
         for entry in &mut self.pending {
             let accepted = match &entry.action {
-                Ok(Action::FenceReserved(reservation)) => {
-                    Some(reservation.publish().map(Action::Fence))
-                }
+                Ok(Action::FenceReserved(reservation)) => Some(
+                    reservation
+                        .publish()
+                        .map(|issue| Action::Bound(SyncAction::Fence(issue))),
+                ),
                 _ => None,
             };
             // The accepted Issue is the sole authority from this cut on.
@@ -88,14 +89,15 @@ impl SyncPlan {
     pub fn bind<'a>(
         &mut self,
         points: impl Iterator<Item = &'a Point>,
-    ) -> Result<VecDeque<SyncAction>, BootFault> {
-        let mut syncs = VecDeque::new();
+        ready: &mut VecDeque<SyncAction>,
+    ) -> Result<(), BootFault> {
+        let mut count = 0;
         let mut pending = self.pending.iter();
         for point in points {
             let (kind, point) = match point {
                 Point::Fence(point) => (Kind::Fence, point),
                 Point::Wait(point) => (Kind::Wait, point),
-                _ => continue,
+                _ => unreachable!("sealed span sync position"),
             };
             let entry = pending
                 .next()
@@ -103,16 +105,18 @@ impl SyncPlan {
             if entry.kind != kind || entry.point.identity() != point.identity() {
                 return Err(fault("NVN sync plan operation order mismatch"));
             }
-            syncs.push_back(match entry.action.as_ref().map_err(Clone::clone)? {
-                Action::Fence(issue) => SyncAction::Fence(issue.clone()),
-                Action::Wait(issue) => SyncAction::Wait(issue.clone()),
+            match entry.action.as_ref().map_err(Clone::clone)? {
+                Action::Bound(_) => count += 1,
                 Action::FenceReserved(_) => {
                     return Err(fault("NVN sync plan consumed before acceptance"));
                 }
-            });
+            }
         }
-        self.pending.drain(..syncs.len());
-        Ok(syncs)
+        ready.extend(self.pending.drain(..count).map(|entry| match entry.action {
+            Ok(Action::Bound(action)) => action,
+            _ => unreachable!("validated sync occurrence"),
+        }));
+        Ok(())
     }
 
     pub fn is_empty(&self) -> bool {

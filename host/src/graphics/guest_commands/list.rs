@@ -33,7 +33,8 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
 };
-pub(super) use stream::Publisher;
+use stream::SpanBody;
+pub(super) use stream::{Commands, Publication, Publisher};
 use stream::{Cursor, Output};
 
 #[derive(Clone)]
@@ -187,7 +188,7 @@ impl Variant {
                         "list={} previous={previous} revision={revision} current={current} owners={} programs={}",
                         list as *const List as usize,
                         self.native.requirements.mapping_count(),
-                        self.native.programs.len(),
+                        self.native.span.programs.len(),
                     ),
                 );
                 if !current {
@@ -201,11 +202,16 @@ impl Variant {
 
 #[derive(Default)]
 pub(super) struct Native {
-    pub programs: Vec<nvn::Program>,
-    pub points: Vec<(usize, Point)>,
+    span: SpanBody,
     requirements: Requirements,
     engine: Option<u8>,
     unstable: bool,
+}
+
+impl Native {
+    pub(super) fn span(&self) -> &SpanBody {
+        &self.span
+    }
 }
 
 pub(super) struct Realize<'a> {
