@@ -1,15 +1,23 @@
 //! Authoritative permission runs within one owned reservation.
 use super::{ST_READ, ST_RW};
-use std::{collections::BTreeMap, ops::Bound};
+
+const CHUNK_SHIFT: usize = 12;
+const CHUNK_PAGES: usize = 1 << CHUNK_SHIFT;
 
 pub(super) struct PageStates {
     pages: usize,
     runs: Runs,
 }
 
+#[derive(Clone)]
+enum Chunk {
+    Uniform(u8),
+    Pages(Box<[u8; CHUNK_PAGES]>),
+}
+
 enum Runs {
     Uniform(u8),
-    Split(BTreeMap<usize, u8>),
+    Chunks(Vec<Chunk>),
 }
 
 impl PageStates {
@@ -22,7 +30,7 @@ impl PageStates {
     }
 
     /// Change exactly these pages after the corresponding host operation has
-    /// succeeded. Adjacent equal runs merge, including both edge fragments.
+    /// succeeded. Adjacent equal runs stay coalesced per chunk.
     pub(super) fn set(&mut self, first: usize, count: usize, state: u8) {
         let end = first.checked_add(count).expect("permission span overflow");
         assert!(count != 0 && end <= self.pages);
@@ -30,43 +38,50 @@ impl PageStates {
             self.runs = Runs::Uniform(state);
             return;
         }
-        match &mut self.runs {
-            Runs::Uniform(previous) => {
-                if *previous == state {
-                    return;
-                }
-                let mut runs = BTreeMap::from([(0, *previous)]);
-                runs.insert(first, state);
-                if end < self.pages {
-                    runs.insert(end, *previous);
-                }
-                self.runs = Runs::Split(runs);
+        if let Runs::Uniform(previous) = self.runs {
+            if previous == state {
+                return;
             }
-            Runs::Split(runs) => {
-                let after = (end < self.pages).then(|| state_at(runs, end));
-                let before = runs.range(..first).next_back().map(|(_, &s)| s);
-                let removed: Vec<_> = runs.range(first..end).map(|(&at, _)| at).collect();
-                for at in removed {
-                    runs.remove(&at);
+            self.runs = Runs::Chunks(vec![
+                Chunk::Uniform(previous);
+                self.pages.div_ceil(CHUNK_PAGES)
+            ]);
+        }
+        let Runs::Chunks(chunks) = &mut self.runs else {
+            unreachable!();
+        };
+        let first_chunk = first >> CHUNK_SHIFT;
+        let last_chunk = (end - 1) >> CHUNK_SHIFT;
+        for c in first_chunk..=last_chunk {
+            let base = c << CHUNK_SHIFT;
+            let len = (self.pages - base).min(CHUNK_PAGES);
+            let lo = first.saturating_sub(base);
+            let hi = (end - base).min(len);
+            if lo == 0 && hi == len {
+                chunks[c] = Chunk::Uniform(state);
+                continue;
+            }
+            match &mut chunks[c] {
+                Chunk::Uniform(previous) if *previous == state => {}
+                chunk @ Chunk::Uniform(_) => {
+                    let Chunk::Uniform(previous) = *chunk else {
+                        unreachable!()
+                    };
+                    let mut pages = Box::new([previous; CHUNK_PAGES]);
+                    pages[lo..hi].fill(state);
+                    *chunk = Chunk::Pages(pages);
                 }
-                if before != Some(state) {
-                    runs.insert(first, state);
-                }
-                if let Some(after) = after {
-                    if after == state {
-                        runs.remove(&end);
-                    } else {
-                        runs.insert(end, after);
+                Chunk::Pages(pages) => {
+                    pages[lo..hi].fill(state);
+                    if pages[..len].iter().all(|&s| s == state) {
+                        chunks[c] = Chunk::Uniform(state);
                     }
-                }
-                if runs.len() == 1 {
-                    let state = *runs.first_key_value().expect("initial permission run").1;
-                    self.runs = Runs::Uniform(state);
                 }
             }
         }
     }
 
+    #[inline]
     pub(super) fn allow(&self, first: usize, count: usize, write: bool) -> bool {
         let Some(end) = first.checked_add(count).filter(|&end| end <= self.pages) else {
             return false;
@@ -77,11 +92,28 @@ impl PageStates {
         let allowed = |state| state == ST_RW || (!write && state == ST_READ);
         match &self.runs {
             Runs::Uniform(state) => allowed(*state),
-            Runs::Split(runs) => {
-                allowed(state_at(runs, first))
-                    && runs
-                        .range((Bound::Excluded(first), Bound::Excluded(end)))
-                        .all(|(_, &state)| allowed(state))
+            Runs::Chunks(chunks) => {
+                let first_chunk = first >> CHUNK_SHIFT;
+                let last_chunk = (end - 1) >> CHUNK_SHIFT;
+                for c in first_chunk..=last_chunk {
+                    let base = c << CHUNK_SHIFT;
+                    let len = (self.pages - base).min(CHUNK_PAGES);
+                    let lo = first.saturating_sub(base);
+                    let hi = (end - base).min(len);
+                    match &chunks[c] {
+                        Chunk::Uniform(state) => {
+                            if !allowed(*state) {
+                                return false;
+                            }
+                        }
+                        Chunk::Pages(pages) => {
+                            if !pages[lo..hi].iter().all(|&s| allowed(s)) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                true
             }
         }
     }
@@ -90,21 +122,29 @@ impl PageStates {
         assert!(page < self.pages);
         match &self.runs {
             Runs::Uniform(state) => (*state, self.pages),
-            Runs::Split(runs) => {
-                let end = runs
-                    .range((Bound::Excluded(page), Bound::Unbounded))
-                    .next()
-                    .map_or(self.pages, |(&at, _)| at);
-                (state_at(runs, page), end)
+            Runs::Chunks(chunks) => {
+                let c0 = page >> CHUNK_SHIFT;
+                let off = page & (CHUNK_PAGES - 1);
+                let state = match &chunks[c0] {
+                    Chunk::Uniform(s) => *s,
+                    Chunk::Pages(pages) => pages[off],
+                };
+                for (c, chunk) in chunks.iter().enumerate().skip(c0) {
+                    let base = c << CHUNK_SHIFT;
+                    let len = (self.pages - base).min(CHUNK_PAGES);
+                    let start = if c == c0 { off } else { 0 };
+                    match chunk {
+                        Chunk::Uniform(s) if *s == state => continue,
+                        Chunk::Uniform(_) => return (state, base),
+                        Chunk::Pages(pages) => {
+                            if let Some(pos) = pages[start..len].iter().position(|&s| s != state) {
+                                return (state, base + start + pos);
+                            }
+                        }
+                    }
+                }
+                (state, self.pages)
             }
         }
     }
-}
-
-fn state_at(runs: &BTreeMap<usize, u8>, page: usize) -> u8 {
-    *runs
-        .range(..=page)
-        .next_back()
-        .expect("initial permission run")
-        .1
 }

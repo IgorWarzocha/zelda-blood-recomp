@@ -2,9 +2,13 @@ use crate::{Device, Error, Preparation, context::Context};
 use ash::vk;
 use native_vk::graphics::{GraphicsHeapBindingArray, HeapDescriptor, RetainedSampler};
 pub use native_vk::graphics::{SamplerOptions, SamplerViewRequirements};
+use platform::fast_hash::FastHashMap;
 use std::{
     collections::VecDeque,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
 };
 
 #[derive(Clone)]
@@ -28,18 +32,19 @@ type Key = ([u32; 15], SamplerOptions);
 
 #[derive(Default)]
 pub(crate) struct Cache {
-    live: VecDeque<(Key, Sampler)>,
-    floor_reported: bool,
+    live: FastHashMap<Key, Sampler>,
+    order: VecDeque<Key>,
+    floor_reported: AtomicBool,
 }
 
 impl Cache {
     fn report_floor(
-        &mut self,
+        &self,
         guest: &vk::SamplerCreateInfo<'_>,
         native: &vk::SamplerCreateInfo<'_>,
         heap: bool,
     ) {
-        if self.floor_reported {
+        if self.floor_reported.load(Relaxed) {
             return;
         }
         let guest_aniso = if guest.anisotropy_enable == 0 {
@@ -47,8 +52,7 @@ impl Cache {
         } else {
             guest.max_anisotropy
         };
-        if native.max_anisotropy > guest_aniso {
-            self.floor_reported = true;
+        if native.max_anisotropy > guest_aniso && !self.floor_reported.swap(true, Relaxed) {
             eprintln!(
                 "nvn: sampler floor reached guest={}x native={}x heap={heap} lod={}..{} bias={}",
                 guest_aniso,
@@ -155,17 +159,17 @@ impl Preparation {
             .map_err(|_| Error::Invalid("sampler parameters or enabled device features"))?;
         let info = spec.info();
         let key = key(info, spec.options());
-        let mut cache = self
-            .0
-            .samplers
-            .lock()
-            .map_err(|_| Error::Invalid("sampler cache poisoned"))?;
-        if let Some(index) = cache.live.iter().position(|(other, _)| *other == key) {
-            let entry = cache.live.remove(index).unwrap();
-            let sampler = entry.1.clone();
-            cache.live.push_front(entry);
-            cache.report_floor(guest, &info, sampler.0.heap.is_some());
-            return Ok(sampler);
+        {
+            let cache = self
+                .0
+                .samplers
+                .read()
+                .map_err(|_| Error::Invalid("sampler cache poisoned"))?;
+            if let Some(sampler) = cache.live.get(&key) {
+                let sampler = sampler.clone();
+                cache.report_floor(guest, &info, sampler.0.heap.is_some());
+                return Ok(sampler);
+            }
         }
         let native = ctx
             .renderer
@@ -173,7 +177,6 @@ impl Preparation {
             .map_err(|_| Error::Invalid("native sampler creation or custom border capacity"))?;
         let heap = native.heap().cloned();
         let handle = native.handle();
-        cache.report_floor(guest, &info, heap.is_some());
         let sampler = Sampler(Arc::new(SampleState {
             ctx: ctx.clone(),
             handle,
@@ -181,12 +184,27 @@ impl Preparation {
             heap_singleton: Default::default(),
             _native: native,
         }));
-        cache.live.push_front((key, sampler.clone()));
-        let retired = if cache.live.len() > CACHE_ENTRIES {
-            cache.live.pop_back()
-        } else {
-            None
-        };
+        let mut cache = self
+            .0
+            .samplers
+            .write()
+            .map_err(|_| Error::Invalid("sampler cache poisoned"))?;
+        if let Some(existing) = cache.live.get(&key) {
+            let existing = existing.clone();
+            cache.report_floor(guest, &info, existing.0.heap.is_some());
+            drop(cache);
+            drop(sampler);
+            return Ok(existing);
+        }
+        cache.report_floor(guest, &info, sampler.0.heap.is_some());
+        cache.live.insert(key, sampler.clone());
+        cache.order.push_back(key);
+        let mut retired = None;
+        if cache.live.len() > CACHE_ENTRIES
+            && let Some(evict) = cache.order.pop_front()
+        {
+            retired = cache.live.remove(&evict);
+        }
         drop(cache);
         drop(retired);
         Ok(sampler)

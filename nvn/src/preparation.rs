@@ -7,7 +7,7 @@ use crate::{
     map::{Epoch, Maps},
 };
 use std::sync::{
-    Arc, Mutex, OnceLock,
+    Arc, Mutex, OnceLock, RwLock,
     atomic::{AtomicU64, Ordering},
 };
 
@@ -34,7 +34,7 @@ pub(crate) struct Shared {
     pub publications: Arc<crate::publication::Store>,
     pub fault: Arc<Bank>,
     pub null_pipeline: Mutex<Option<crate::Pipeline>>,
-    pub samplers: Mutex<crate::descriptor::sampler::Cache>,
+    pub samplers: RwLock<crate::descriptor::sampler::Cache>,
     pub rates: Mutex<crate::rate::Rates>,
     pub tiling: crate::tiling::Cache,
     pub seeds: crate::device::texture_producer::Seeds,

@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, atomic::AtomicU64};
 const RESOURCE_BYTES: u64 = 60 * 1024 * 1024;
 const SAMPLER_BYTES: u64 = 4 * 1024 * 1024;
 pub(super) const ARRAY_BYTES: u64 = 64 * 1024 * 1024;
+const ARRAY_SLAB_BYTES: u64 = 8 * 1024 * 1024;
 const SLAB_MIN_SHIFT: u32 = 4;
 const SLAB_MAX_SHIFT: u32 = 20;
 const SLAB_CLASSES: usize = (SLAB_MAX_SHIFT - SLAB_MIN_SHIFT + 1) as usize;
@@ -130,7 +131,7 @@ impl ResidentHeap {
         let array_slab = if shared {
             let buf = device
                 .owner
-                .descriptor_heap_buffer(device.physical, ARRAY_BYTES)?;
+                .descriptor_heap_buffer(device.physical, ARRAY_SLAB_BYTES)?;
             let raw = buf.device_address(device.device());
             let address = align(raw, 4)?;
             if raw == 0 {
@@ -138,7 +139,10 @@ impl ResidentHeap {
                 return Err(Error::Memory);
             }
             let base_offset = address - raw;
-            let end = buf.allocation_size.saturating_sub(base_offset).min(ARRAY_BYTES);
+            let end = buf
+                .allocation_size
+                .saturating_sub(base_offset)
+                .min(ARRAY_SLAB_BYTES);
             super::stats::heap_storage(buf.allocation_size, true, true);
             Some(ArraySlab {
                 buffer: Some(buf),

@@ -33,18 +33,24 @@ unsafe extern "C" fn cg_native_leaf_admit(pc: u64) -> i32 {
     {
         return 0;
     }
-    let Some(now) = monotonic_ns() else {
-        (*frame).leaf_clock_failed = true;
-        return 0;
-    };
     #[cfg(feature = "original-call-observer")]
     if crate::observation::contains(pc) {
         return 0;
     }
-    if now >= (*frame).checkpoint_after_ns || reserved_leaf(pc) || overridden_in(frame, pc) {
+    if reserved_leaf(pc) || overridden_in(frame, pc) {
         return 0;
     }
-    (*frame).counters.requested += 1;
+    let req = (*frame).counters.requested;
+    (*frame).counters.requested = req + 1;
+    if (req & 63) == 0 {
+        let Some(now) = monotonic_ns() else {
+            (*frame).leaf_clock_failed = true;
+            return 0;
+        };
+        if now >= (*frame).checkpoint_after_ns {
+            return 0;
+        }
+    }
     1
 }
 
@@ -87,11 +93,22 @@ pub unsafe fn try_service(cpu: *mut Cpu, imm: u32) -> Step<bool> {
 
 /// True when control entered the host and prior frame-local facts are stale.
 pub unsafe fn checkpoint(cpu: *mut Cpu) -> Step<bool> {
-    let (due, start) = checkpoint_clock()?;
-    if !due {
+    stop_check()?;
+    let frame = current();
+    let req = (*frame).counters.requested;
+    (*frame).counters.requested = req + 1;
+    if !(*frame).leaf_clock_failed && (*frame).checkpoint_after_ns != 0 && (req & 31) != 0 {
         return Ok(false);
     }
-    let frame = current();
+    if (*frame).leaf_clock_failed {
+        return Err(fault(format_args!("cooperative checkpoint clock failed")));
+    }
+    let Some(start) = monotonic_ns() else {
+        return Err(fault(format_args!("cooperative checkpoint clock failed")));
+    };
+    if start < (*frame).checkpoint_after_ns {
+        return Ok(false);
+    }
     (*frame).counters.actual += 1;
     let snapshot = take(&mut (*frame).counters);
     let remaining = callback(
