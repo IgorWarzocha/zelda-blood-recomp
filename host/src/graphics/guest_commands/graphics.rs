@@ -5,10 +5,134 @@ use crate::graphics::guest_memory::{Resources, TextureBinding};
 use crate::graphics::guest_shaders::Range;
 use std::sync::{Arc, OnceLock};
 
-mod read;
+mod read {
+    //! Read only the fields consumed by a draw, directly from its original owners.
+    use super::{Graphics, Range, RateImage, RenderMode, Stream, Targets, TextureBinding};
+    use std::sync::Arc;
+
+    macro_rules! graphics_read {
+    ($($name:ident: $kind:ty),* $(,)?) => {
+        pub(in crate::graphics::guest_commands) trait GraphicsRead: Send + Sync {
+            $(fn $name(&self) -> Option<$kind>;)*
+            fn targets(&self) -> Option<&Arc<Targets>>;
+            fn rate_image(&self) -> Option<&Option<RateImage>>;
+            fn palette(&self, index: usize) -> Option<u64>;
+            fn blend(&self, index: usize) -> Option<u64>;
+            fn vertex(&self, index: usize) -> Option<Range>;
+            fn stencil(&self, face: usize) -> [Option<u32>; 3];
+
+            fn render_disabled(&self) -> bool {
+                self.render_mode() == Some(RenderMode::Disabled)
+            }
+
+            fn rate_source(&self) -> Option<&TextureBinding> {
+                self.rate_image()?.as_ref().map(RateImage::source)
+            }
+        }
+
+        impl GraphicsRead for Graphics {
+            $(fn $name(&self) -> Option<$kind> { self.$name })*
+            fn targets(&self) -> Option<&Arc<Targets>> { self.targets.as_ref() }
+            fn rate_image(&self) -> Option<&Option<RateImage>> { self.rate_image.as_ref() }
+            fn palette(&self, index: usize) -> Option<u64> { self.palettes[index] }
+            fn blend(&self, index: usize) -> Option<u64> { self.blend[index] }
+            fn vertex(&self, index: usize) -> Option<Range> { self.vertices[index] }
+            fn stencil(&self, face: usize) -> [Option<u32>; 3] { self.stencil[face] }
+        }
+
+        impl<T: GraphicsRead + ?Sized> GraphicsRead for Arc<T> {
+            $(fn $name(&self) -> Option<$kind> { self.as_ref().$name() })*
+            fn targets(&self) -> Option<&Arc<Targets>> { self.as_ref().targets() }
+            fn rate_image(&self) -> Option<&Option<RateImage>> { self.as_ref().rate_image() }
+            fn palette(&self, index: usize) -> Option<u64> { self.as_ref().palette(index) }
+            fn blend(&self, index: usize) -> Option<u64> { self.as_ref().blend(index) }
+            fn vertex(&self, index: usize) -> Option<Range> { self.as_ref().vertex(index) }
+            fn stencil(&self, face: usize) -> [Option<u32>; 3] { self.as_ref().stencil(face) }
+        }
+    };
+}
+
+    graphics_read! {
+        viewport: [f32; 4],
+        scissor: [i32; 4],
+        depth_range: [f32; 2],
+        depth_bounds: Option<[u32; 2]>,
+        rate_viewport: bool,
+        render_mode: RenderMode,
+        raster_discard: bool,
+        depth_clamp: bool,
+        restart: Option<u32>,
+        geometry_mode: u32,
+        color: u32,
+        channel_mask: u32,
+        polygon: u32,
+        depth: u64,
+        alpha_to_coverage: bool,
+        blend_color: [f32; 4],
+        sample_mask: u32,
+        alpha_ref: f32,
+        line_width: f32,
+        depth_bias: [f32; 3],
+        attributes: [u32; 16],
+        streams: [Stream; 16],
+    }
+}
 pub(super) mod scalar;
 pub(super) use read::GraphicsRead;
-pub(super) mod shading_rate;
+pub(super) mod shading_rate {
+    //! Palette writes are independent of the texture binding and take effect at draw.
+    use super::*;
+
+    const FULL: u64 = 0x5555_5555_5555_5555;
+
+    #[derive(Clone)]
+    pub(crate) struct RateImage(Arc<TextureBinding>);
+
+    impl RateImage {
+        pub(in crate::graphics::guest_commands) fn source(&self) -> &TextureBinding {
+            self.0.as_ref()
+        }
+    }
+
+    impl PartialEq for RateImage {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    impl Graphics {
+        pub(in crate::graphics::guest_commands) fn set_rate_image(
+            &mut self,
+            resources: &Resources,
+            call: &Call<'_>,
+        ) -> Result<(), BootFault> {
+            let x = &call.cpu.x;
+            self.rate_image =
+                Some(attachment(resources, x[1], x[2])?.map(|image| RateImage(Arc::new(image))));
+            Ok(())
+        }
+
+        pub(super) fn set_palette(&mut self, call: &Call<'_>) -> Result<(), BootFault> {
+            let x = &call.cpu.x;
+            let index = count(x[1] as u32 as u64, 15)?;
+            let mut word = FULL;
+            if x[3] != 0 {
+                let entries = count(x[2] as u32 as u64, 16)?;
+                if entries > 0 {
+                    for (i, raw) in call.read(x[3], entries * 4)?.chunks_exact(4).enumerate() {
+                        let rate = u32::from_le_bytes(raw.try_into().unwrap());
+                        if rate > 11 {
+                            return Err(fault(("invalid NVN shading rate", rate)));
+                        }
+                        word = (word & !(15 << (4 * i))) | (u64::from(rate) << (4 * i));
+                    }
+                }
+            }
+            self.palettes[index] = Some(word);
+            Ok(())
+        }
+    }
+}
 use shading_rate::RateImage;
 
 pub(super) struct Targets {

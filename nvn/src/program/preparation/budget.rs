@@ -34,7 +34,11 @@ impl Budget {
 
     fn refresh(&self) {
         let spare = self.owner.runtime_speculation_headroom();
-        let jobs = if spare == Some(0) { self.lanes } else { MAX_WORK_JOBS };
+        let jobs = if spare == Some(0) {
+            self.lanes
+        } else {
+            MAX_WORK_JOBS
+        };
         // Reserve most of the measured spare for original required work.
         // Unknown headroom retains a finite policy limit, not a claimed grant.
         let uploads = spare.map_or(MAX_UPLOAD_BYTES, |n| (n / 4).min(MAX_UPLOAD_BYTES));
@@ -55,23 +59,36 @@ impl Budget {
     pub(super) fn acquire(self: &Arc<Self>, bytes: u64) -> Option<Credit> {
         // Most acquisitions remain lock-free. The shared sample itself is
         // rate-limited across NVN, renderer and host submission admission.
-        if self.attempts.fetch_add(1, Ordering::Relaxed).is_multiple_of(64) {
+        if self
+            .attempts
+            .fetch_add(1, Ordering::Relaxed)
+            .is_multiple_of(64)
+        {
             self.refresh();
         }
         let jobs = self.job_limit.load(Ordering::Acquire);
-        self.live.try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-            (n < jobs).then_some(n + 1)
-        }).ok()?;
+        self.live
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < jobs).then_some(n + 1)
+            })
+            .ok()?;
         if bytes != 0 {
             let cap = self.upload_limit.load(Ordering::Acquire);
-            if self.upload_bytes.try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                n.checked_add(bytes).filter(|&total| total <= cap)
-            }).is_err() {
+            if self
+                .upload_bytes
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                    n.checked_add(bytes).filter(|&total| total <= cap)
+                })
+                .is_err()
+            {
                 self.live.fetch_sub(1, Ordering::Release);
                 return None;
             }
         }
-        Some(Credit { owner: self.clone(), bytes })
+        Some(Credit {
+            owner: self.clone(),
+            bytes,
+        })
     }
 }
 
@@ -83,7 +100,9 @@ pub(in crate::program) struct Credit {
 impl Drop for Credit {
     fn drop(&mut self) {
         if self.bytes != 0 {
-            self.owner.upload_bytes.fetch_sub(self.bytes, Ordering::Release);
+            self.owner
+                .upload_bytes
+                .fetch_sub(self.bytes, Ordering::Release);
         }
         self.owner.live.fetch_sub(1, Ordering::Release);
     }

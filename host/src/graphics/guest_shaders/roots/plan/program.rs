@@ -14,11 +14,7 @@ struct Root {
     extent: ExtentPlan,
 }
 
-fn compile_extent(
-    root: &n::IndexedGlobalRoot,
-    immutable_banks: u32,
-    compute: bool,
-) -> ExtentPlan {
+fn compile_extent(root: &n::IndexedGlobalRoot, immutable_banks: u32, compute: bool) -> ExtentPlan {
     let Some(displacement) = root.extent.displacement.as_ref() else {
         return ExtentPlan::Fail;
     };
@@ -142,16 +138,13 @@ impl Program {
                     .map(|i| Bound::Storage(i, access)),
             )
             .collect();
-        let immutable_banks = banks
-            .iter()
-            .enumerate()
-            .fold(0u32, |mask, (slot, shape)| {
-                if matches!(shape, Shape::Immutable(_)) {
-                    mask | (1u32 << slot)
-                } else {
-                    mask
-                }
-            });
+        let immutable_banks = banks.iter().enumerate().fold(0u32, |mask, (slot, shape)| {
+            if matches!(shape, Shape::Immutable(_)) {
+                mask | (1u32 << slot)
+            } else {
+                mask
+            }
+        });
         let compute = analysis.program.stage == n::Stage::Compute;
         let mut represented = analysis.unresolved_global_access & ACCESS;
         let mut roots: Vec<_> = analysis

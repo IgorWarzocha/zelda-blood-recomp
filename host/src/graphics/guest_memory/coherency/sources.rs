@@ -16,9 +16,7 @@ impl PartialEq for Witness {
 }
 
 #[derive(Default)]
-pub(super) struct Sources(
-    platform::fast_hash::FastHashMap<u64, residency::Intervals<Witness>>,
-);
+pub(super) struct Sources(platform::fast_hash::FastHashMap<u64, residency::Intervals<Witness>>);
 
 pub(super) type Updates = Vec<(u64, Range<u64>, Option<Arc<CpuSourceStamp>>)>;
 

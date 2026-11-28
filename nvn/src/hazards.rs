@@ -1,7 +1,142 @@
 //! Exact byte unions for guest footprints and physical synchronization.
-pub(crate) mod access;
+pub(crate) mod access {
+    //! Original physical buffer consumers retain their exact spans and scopes.
+    use crate::allocation::Span;
+    use ash::vk;
+    use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
+
+    #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+    pub(crate) struct Scope {
+        pub(crate) stages: P,
+        pub(crate) access: A,
+        pub(crate) write: bool,
+    }
+
+    impl Scope {
+        pub(crate) fn new(stages: P, access: A, write: bool) -> Self {
+            Self {
+                stages,
+                access,
+                write,
+            }
+        }
+
+        pub(crate) fn join(&mut self, other: Self) {
+            self.stages |= other.stages;
+            self.access |= other.access;
+            self.write |= other.write;
+        }
+    }
+
+    #[derive(Clone)]
+    pub(crate) struct Use {
+        pub(crate) span: Span,
+        pub(crate) scope: Scope,
+    }
+
+    #[derive(Clone, Copy)]
+    pub(crate) struct UseRef<'a> {
+        pub(crate) span: &'a Span,
+        pub(crate) scope: Scope,
+    }
+    impl Use {
+        pub(crate) fn borrow(&self) -> UseRef<'_> {
+            UseRef {
+                span: &self.span,
+                scope: self.scope,
+            }
+        }
+    }
+
+    pub(crate) fn barrier(
+        handle: vk::Buffer,
+        a: u64,
+        b: u64,
+        src: Scope,
+        dst: Scope,
+    ) -> vk::BufferMemoryBarrier2<'static> {
+        vk::BufferMemoryBarrier2::default()
+            .buffer(handle)
+            .offset(a)
+            .size(b - a)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .src_stage_mask(src.stages)
+            .src_access_mask(src.access)
+            .dst_stage_mask(dst.stages)
+            .dst_access_mask(dst.access)
+    }
+}
 mod buffers;
-mod scope;
+mod scope {
+    //! Original admitted buffer consumers lend the entry dependency's scalar scope.
+    //! Exact spans remain with the operation for aliases and in-stream hazards.
+    use super::Scope;
+    use crate::{GpuCaps, allocation::Span};
+    use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
+
+    #[derive(Clone, Copy, Default, PartialEq, Eq)]
+    pub(crate) struct BufferScope {
+        pub scope: Scope,
+        pub conditional_write: bool,
+    }
+
+    impl BufferScope {
+        pub fn add(&mut self, span: &Span, scope: Scope) {
+            if span.len != 0 && !scope.stages.is_empty() {
+                self.scope.join(scope);
+                self.conditional_write |= scope.write && span.buffer.conditional;
+            }
+        }
+
+        pub fn join(&mut self, other: Self) {
+            self.scope.join(other.scope);
+            self.conditional_write |= other.conditional_write;
+        }
+
+        pub fn covers(self, current: Self) -> bool {
+            (current.scope.stages & !self.scope.stages).is_empty()
+                && (current.scope.access & !self.scope.access).is_empty()
+                && (!current.scope.write || self.scope.write)
+                && (!current.conditional_write || self.conditional_write)
+        }
+
+        pub fn entry(self, caps: &GpuCaps) -> Option<vk::MemoryBarrier2<'static>> {
+            if self.scope.stages.is_empty() {
+                return None;
+            }
+            let mut stages =
+                P::VERTEX_SHADER | P::FRAGMENT_SHADER | P::COMPUTE_SHADER | P::ALL_TRANSFER;
+            if caps.core.geometry_shader != 0 {
+                stages |= P::GEOMETRY_SHADER;
+            }
+            if caps.core.tessellation_shader != 0 {
+                stages |= P::TESSELLATION_CONTROL_SHADER | P::TESSELLATION_EVALUATION_SHADER;
+            }
+            if caps.mesh_shader {
+                stages |= P::MESH_SHADER_EXT;
+            }
+            if caps.task_shader {
+                stages |= P::TASK_SHADER_EXT;
+            }
+            let mut access = A::MEMORY_WRITE;
+            if self.scope.write {
+                stages |= P::VERTEX_ATTRIBUTE_INPUT | P::INDEX_INPUT | P::DRAW_INDIRECT;
+                access |= A::MEMORY_READ;
+            }
+            if self.conditional_write {
+                stages |= P::CONDITIONAL_RENDERING_EXT;
+            }
+            Some(
+                vk::MemoryBarrier2::default()
+                    .src_stage_mask(stages)
+                    .src_access_mask(access)
+                    .dst_stage_mask(self.scope.stages)
+                    .dst_access_mask(self.scope.access),
+            )
+        }
+    }
+}
 pub(crate) use access::{Scope, Use, UseRef};
 pub(crate) use buffers::Hazards;
 pub(crate) use scope::BufferScope;

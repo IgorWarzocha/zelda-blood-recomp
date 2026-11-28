@@ -47,7 +47,12 @@ impl StageSite {
         input: &resident::PacketInputs<'_>,
         device: &mut Preparation,
     ) -> Option<Arc<StagePacket>> {
-        let packet = self.0.publication.try_lock().ok()?.try_cached(input, device)?;
+        let packet = self
+            .0
+            .publication
+            .try_lock()
+            .ok()?
+            .try_cached(input, device)?;
         if self.0.registration_pending.load(Acquire) && device.has_dormant_input_room() {
             self.register(None, |owner, receipt, retry| {
                 Some(device.nominate_dormant_inputs(owner, receipt, retry))
@@ -226,9 +231,8 @@ impl StageSite {
     ) {
         let mut entries = self.0.material.lock().unwrap();
         let nominated = selected.nominate();
-        entries.retain(|prior| {
-            prior.product.strong_count() != 0 && !prior.product.ptr_eq(&nominated)
-        });
+        entries
+            .retain(|prior| prior.product.strong_count() != 0 && !prior.product.ptr_eq(&nominated));
         if entries.len() == 4 {
             entries.pop();
         }

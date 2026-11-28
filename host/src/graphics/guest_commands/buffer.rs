@@ -7,15 +7,191 @@ use super::{
     transfer::Transfer,
 };
 use std::sync::Arc;
-mod calls;
+mod calls {
+    //! List assembly and logical sealing stay on the original recorder and handle book.
+    use super::{Call, Part, Recorder, add, fault, handles, lifecycle};
+    use crate::{fault::BootFault, graphics::guest_commands::Recorders};
+    use std::sync::Mutex;
+
+    pub(super) fn local(
+        recorder: &mut Recorder,
+        book: &Mutex<Recorders>,
+        call: &mut Call<'_>,
+        name: &str,
+    ) -> Result<bool, BootFault> {
+        let called = match name {
+            "nvnCommandBufferCallCommands" | "nvnCommandBufferCopyCommands" => {
+                // Preserve child-handle errors before an invalid or tombstoned
+                // target, and retain exact immutable lists across registry release.
+                Some(
+                    call.with_owner(book, "NVN recorder registry", |state, call, waited| {
+                        state.note_registry(waited);
+                        handles(state, call)
+                    })?,
+                )
+            }
+            "nvnCommandBufferEndRecording" => None,
+            _ => return Ok(false),
+        };
+        let address = call.cpu.x[0];
+        let Recorder { buffer, counts } = recorder;
+        let buffer = buffer
+            .as_mut()
+            .ok_or_else(|| fault(("retired NVN command buffer", address)))?;
+        buffer.list()?;
+        if let Some(called) = called {
+            if !called.is_empty() {
+                let copy = name == "nvnCommandBufferCopyCommands";
+                let mut bytes = 0;
+                for list in &called {
+                    if !buffer.device.same_device(&list.device) {
+                        return Err(fault("NVN called command list belongs to another device"));
+                    }
+                    if copy {
+                        bytes = add(bytes, list.command_bytes)?;
+                    }
+                }
+                if copy {
+                    if !buffer.can_charge(bytes) {
+                        buffer.refill_command(call, bytes)?;
+                        return Ok(true);
+                    }
+                    buffer.charge(bytes)?;
+                }
+                buffer.seal_chunk()?;
+                buffer.settle_scalars();
+                for list in called {
+                    let draft = buffer.list()?;
+                    let prefix = draft.context.clone();
+                    draft.sources.extend(list.sources.iter().copied());
+                    draft.context = draft.context.apply(&list.patch);
+                    draft.has_draw |= list.has_draw();
+                    draft.parts.push(Part::Call { list, prefix });
+                }
+            }
+        } else {
+            if buffer.control_size == 0 && buffer.control_callback && buffer.callback != 0 {
+                call.defer_retry(buffer.callback, buffer.callback_args(address, true))?;
+                return Ok(true);
+            }
+            buffer.seal_chunk()?;
+            buffer.settle_scalars();
+            let id = lifecycle::finish(buffer, counts, book, call, address)?;
+            call.cpu.x[0] = id;
+        }
+        Ok(true)
+    }
+}
 mod launch;
 mod lifecycle;
 mod local;
 mod owner;
 mod resources;
 mod scalar;
-mod selection;
-mod settings;
+mod selection {
+    //! One current SDK recorder per host thread, qualified by its original book.
+    //! Weak identities retain neither the registry contents nor a recording graph.
+    use super::RecorderOwner;
+    use crate::graphics::guest_commands::Recorders;
+    use std::{
+        cell::RefCell,
+        sync::{Arc, Mutex, Weak},
+    };
+
+    struct Current {
+        book: Weak<Mutex<Recorders>>,
+        address: u64,
+        recorder: Weak<RecorderOwner>,
+    }
+
+    thread_local! {
+        static CURRENT: RefCell<Option<Current>> = const { RefCell::new(None) };
+    }
+
+    pub(in crate::graphics) fn cached_recorder(
+        book: &Arc<Mutex<Recorders>>,
+        address: u64,
+    ) -> Option<Arc<RecorderOwner>> {
+        CURRENT.with(|current| {
+            let current = current.borrow();
+            let current = current.as_ref()?;
+            // The weak book identity keeps its allocation from being reused, even
+            // after all registry values have gone. An equal address is insufficient.
+            if current.address != address || current.book.as_ptr() != Arc::as_ptr(book) {
+                return None;
+            }
+            let recorder = current.recorder.upgrade()?;
+            recorder.registered().then_some(recorder)
+        })
+    }
+
+    pub(in crate::graphics) fn retain_recorder(
+        book: &Arc<Mutex<Recorders>>,
+        address: u64,
+        recorder: &Arc<RecorderOwner>,
+    ) {
+        CURRENT.with(|current| {
+            *current.borrow_mut() = Some(Current {
+                book: Arc::downgrade(book),
+                address,
+                recorder: Arc::downgrade(recorder),
+            });
+        });
+    }
+}
+mod settings {
+    //! Recorder settings whose values need no live device or resource owner.
+    use super::{Buffer, Call, Part, Point, add, fault};
+    use crate::fault::BootFault;
+
+    pub(super) fn record(
+        buffer: &mut Buffer,
+        call: &mut Call<'_>,
+        name: &str,
+    ) -> Result<bool, BootFault> {
+        let x = &call.cpu.x;
+        let bytes = match name {
+            "nvnCommandBufferSetRecordingMode" => {
+                let engine = super::super::count(x[1], 4)? as u8;
+                call.write(add(x[0], 0x18)?, &u32::from(engine).to_le_bytes())?;
+                buffer.engine = engine;
+                if buffer.open.is_some() {
+                    buffer.seal_chunk()?;
+                    buffer
+                        .list()?
+                        .parts
+                        .push(Part::Point(Point::Engine(engine)));
+                }
+                return Ok(true);
+            }
+            "nvnCommandBufferSetComputeOverlapMode"
+            | "nvnCommandBufferSetComputeWorkloadPriority" => {
+                // Both guest engines use the same native queue and fixed priority.
+                8
+            }
+            "nvnCommandBufferSetConservativeRasterEnable"
+            | "nvnCommandBufferSetConservativeRasterDilate" => {
+                let ordinary = match name {
+                    "nvnCommandBufferSetConservativeRasterEnable" => x[1] as u8 == 0,
+                    _ => f32::from_bits(call.cpu.v[0] as u32) == 0.,
+                };
+                if !ordinary {
+                    return Err(fault(
+                        "NVN conservative rasterization is not enabled on the Vulkan device",
+                    ));
+                }
+                16
+            }
+            _ => return Ok(false),
+        };
+        if !buffer.can_charge(bytes) {
+            buffer.refill_command(call, bytes)?;
+        } else {
+            buffer.charge(bytes)?;
+        }
+        Ok(true)
+    }
+}
 pub(in crate::graphics) use lifecycle::initialize as initialize_native;
 pub(in crate::graphics) use local::record_local;
 pub(super) use owner::Counts;

@@ -137,7 +137,9 @@ impl Coherence {
                 && let Some(stamp) =
                     self.sources
                         .exact_seed(pending.sources(), pool.serial, &watched)
-                && space.reuse_cpu_source_first_write(&watched, stamp).is_some()
+                && space
+                    .reuse_cpu_source_first_write(&watched, stamp)
+                    .is_some()
             {
                 let bytes = watched.end - watched.start;
                 staged.reused_bytes += bytes;

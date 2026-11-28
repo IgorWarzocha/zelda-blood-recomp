@@ -1,6 +1,114 @@
 //! Host SDK entry for the native NVN device. This route cannot admit legacy commands.
-mod abi;
-mod buffers;
+mod abi {
+    //! Fixed NVN SDK device ABI. Builder fields live in guest RAM and survive copies.
+    use super::{BootFault, Call, fault};
+
+    pub(super) fn invoke(name: &str, call: &mut Call<'_>) -> Result<bool, BootFault> {
+        let [object, arg, arg2] = call.cpu.x[..3].try_into().unwrap();
+        let result = match name {
+            "nvnDeviceBuilderSetDefaults" => {
+                call.write(object, &0u32.to_le_bytes())?;
+                None
+            }
+            "nvnDeviceBuilderSetFlags" => {
+                call.write(object, &(arg as u32).to_le_bytes())?;
+                None
+            }
+            "nvnDeviceBuilderGetFlags" => {
+                Some(u64::from(u32::from_le_bytes(call.read_array(object)?)))
+            }
+            "nvnDeviceGetInteger" => {
+                // These logical-device properties also work before initialization.
+                let value = property(arg as u32).ok_or_else(|| {
+                    fault(format_args!(
+                        "unknown NVN device property {:#x}",
+                        arg as u32
+                    ))
+                })?;
+                call.write(arg2, &value.to_le_bytes())?;
+                None
+            }
+            "nvnDeviceGetCurrentTimestampInNanoseconds" | "nvnDeviceGetTimestampInNanoseconds" => {
+                let ticks = if name == "nvnDeviceGetCurrentTimestampInNanoseconds" {
+                    crate::ticks::now()
+                } else {
+                    let data = call.observe_timestamp(arg)?;
+                    u64::from_le_bytes(data[8..].try_into().unwrap())
+                };
+                Some(
+                    u64::try_from(u128::from(ticks) * 1_000_000_000 / u128::from(crate::ticks::HZ))
+                        .unwrap_or(u64::MAX),
+                )
+            }
+            "nvnDeviceIsExternalDebuggerAttached" => Some(0),
+            // NVN allows fast-clear registration to fail; the guest still issues
+            // ordinary clears and the native driver chooses its own compression state.
+            "nvnDeviceRegisterFastClearColor"
+            | "nvnDeviceRegisterFastClearColori"
+            | "nvnDeviceRegisterFastClearColorui"
+            | "nvnDeviceRegisterFastClearColorIndex"
+            | "nvnDeviceRegisterFastClearColoriIndex"
+            | "nvnDeviceRegisterFastClearColoruiIndex"
+            | "nvnDeviceRegisterFastClearDepth"
+            | "nvnDeviceRegisterFastClearStencil" => Some(0),
+            _ => return Ok(false),
+        };
+        if let Some(result) = result {
+            call.cpu.x[0] = result;
+        }
+        Ok(true)
+    }
+
+    fn property(selector: u32) -> Option<i32> {
+        // NVN 231 property IDs and values from the working game ABI. These describe
+        // its logical device, not the Vulkan implementation's numeric enums.
+        const VALUES: &[i32] = &[
+            231, 40, 14, 65536, 256, 8, 16, 4, 16, 32, 16, 4, 4, 4, 16, 32, 32, 256, 256, 4, 8,
+            512, 256, 2, 256, 4096, 131072, 16, 1536, 1024, 64, 1536, 65535, 65535, 65535, 8,
+            1048576, 4096, 16, 4096, 1, 1, 1, 262144, 15, 2048, 1, 1, 14, 5, 1, 8, 8, 4, 32, 128,
+            32, 128, 65536, 1, 4, 16384, 134217728, 2048, 16384, 16384, 1, 1, 1, 1, 5, 1, 1, 1, 1,
+            1, 1, 16, 1024, 32, 4096, 65536, 65536, 256, 16384, 262144, 4096, 1, 4, 2, 0, 4096,
+            16384, 4096, 128,
+        ];
+        if selector == 0x67 {
+            Some(256)
+        } else {
+            VALUES.get(selector as usize).copied()
+        }
+    }
+}
+mod buffers {
+    //! Buffer wrappers mutate their original directory, independently of queue issue.
+    use super::{Deferred, Owners, admit};
+    use crate::{active, fault::BootFault};
+
+    pub(super) fn invoke(
+        cpu: &mut cpu::Cpu,
+        owners: &Owners,
+        name: &str,
+        can_retry: bool,
+    ) -> Result<Option<Deferred>, BootFault> {
+        crate::native_threads::with_host_owners(cpu, |cpu| {
+            // Pool retirement/remapping retains the original writer. Keep this short
+            // read lease through the wrapper transaction, including owner acquisition.
+            // A contended writer or directory releases the original vCPU grant.
+            let _metadata = match owners.metadata.try_read()? {
+                Some(read) => read,
+                None => {
+                    let workers = active::with_rest(|rest| rest.workers.clone());
+                    workers.wait_host_once(cpu, || owners.metadata.read())?
+                }
+            };
+            admit(
+                cpu,
+                owners.buffers.owner(),
+                "NVN buffer directory",
+                can_retry,
+                |directory, call| owners.buffers.invoke(directory, call, name),
+            )
+        })
+    }
+}
 mod cpu_inputs;
 pub(crate) use cpu_inputs::{
     admit_cpu_ranges, admit_cpu_write_ranges, admit_host_cpu_ranges, admit_svc_cpu_ranges,
@@ -8,14 +116,124 @@ pub(crate) use cpu_inputs::{
 };
 mod devices;
 mod operand;
-mod ownership;
+mod ownership {
+    //! SDK guards drop before any nested wait can restore guest execution.
+    use super::GuestDevice;
+    use crate::{active, fault::BootFault};
+    use std::sync::{Mutex, TryLockError};
+
+    pub(super) fn with_owner<T, S>(
+        cpu: &mut cpu::Cpu,
+        device: &Mutex<S>,
+        what: &'static str,
+        body: impl FnOnce(&mut S, &mut cpu::Cpu) -> Result<T, BootFault>,
+    ) -> Result<T, BootFault> {
+        with_owner_marked(cpu, device, what, |state, cpu, _| body(state, cpu))
+    }
+
+    pub(super) fn with_owner_marked<T, S>(
+        cpu: &mut cpu::Cpu,
+        device: &Mutex<S>,
+        what: &'static str,
+        body: impl FnOnce(&mut S, &mut cpu::Cpu, bool) -> Result<T, BootFault>,
+    ) -> Result<T, BootFault> {
+        crate::native_threads::with_host_owners(cpu, |cpu| {
+            let poisoned = BootFault::Poisoned { what };
+            match device.try_lock() {
+                Ok(mut device) => return body(&mut device, cpu, false),
+                Err(TryLockError::Poisoned(_)) => return Err(poisoned),
+                Err(TryLockError::WouldBlock) => {}
+            }
+            // Drop the vCPU grant before blocking on the actual SDK owner.
+            let mut registers = cpu::Cpu::new();
+            registers.x = cpu.x;
+            registers.v = cpu.v;
+            let workers = active::with_rest(|rest| rest.workers.clone());
+            let result = workers.wait_host_once(cpu, || {
+                let mut device = device.lock().map_err(|_| poisoned)?;
+                body(&mut device, &mut registers, true)
+            });
+            cpu.x = registers.x;
+            cpu.v = registers.v;
+            result
+        })
+    }
+
+    /// Admit both native and exact SDK owners without holding GuestDevice across
+    /// contention. Call without another SDK guard. The callback runs exactly once,
+    /// after both owners are held, so byte observations and effects are not replayed.
+    pub(super) fn with_native_owner<T, S>(
+        cpu: &mut cpu::Cpu,
+        gpu: &Mutex<GuestDevice>,
+        owner: &Mutex<S>,
+        what: &'static str,
+        body: impl FnOnce(&mut GuestDevice, &mut S, &mut cpu::Cpu, bool) -> Result<T, BootFault>,
+    ) -> Result<T, BootFault> {
+        let mut body = Some(body);
+        let mut waited = false;
+        loop {
+            let completed = with_owner_marked(cpu, gpu, "native NVN device", |gpu, cpu, _| {
+                let mut state = match owner.try_lock() {
+                    Ok(state) => state,
+                    Err(TryLockError::WouldBlock) => return Ok(None),
+                    Err(TryLockError::Poisoned(_)) => return Err(BootFault::Poisoned { what }),
+                };
+                body.take().expect("one admitted native callback")(gpu, &mut state, cpu, waited)
+                    .map(Some)
+            })?;
+            if let Some(completed) = completed {
+                return Ok(completed);
+            }
+            // Nothing in the callback has run. Keep its original owner identity,
+            // release the device, and wait without an enclosing SDK guard.
+            with_owner_marked(cpu, owner, what, |_, _, _| Ok(()))?;
+            waited = true;
+        }
+    }
+}
 use ownership::{with_owner, with_owner_marked};
 mod preparation;
 pub(in crate::graphics) use preparation::{Counts as PreparationCounts, Preparation};
 mod metadata;
 mod mutation;
 mod submission;
-mod texture_initialization;
+mod texture_initialization {
+    //! Texture object lookup ends at command recording or descriptor registration.
+    //! Existing consumers own their TextureBinding incarnation. Only packaged
+    //! initialization can publish bytes or upload work and needs the metadata lease.
+    use super::*;
+
+    pub(super) fn invoke(
+        cpu: &mut cpu::Cpu,
+        device: &SharedDevice,
+        can_retry: bool,
+    ) -> Result<Option<Deferred>, BootFault> {
+        let builder = guest_memory::UnpackagedTexture::capture(&Call {
+            cpu,
+            deferred: None,
+            can_retry,
+        })?;
+        let Some(builder) = builder else {
+            return mutation::invoke(
+                cpu,
+                device,
+                Owner::Resource,
+                "nvnTextureInitialize",
+                can_retry,
+            );
+        };
+        // Consume the exact builder whose missing package was established above.
+        // Pool selection, liveness, layout validation and object publication remain
+        // under GuestDevice, while older commands retain their original bindings.
+        admit(
+            cpu,
+            &device.gpu,
+            "native NVN device",
+            can_retry,
+            |gpu, call| builder.initialize(&mut gpu.resources, &mut gpu.device, call),
+        )
+    }
+}
 pub(super) use operand::try_lock_publication;
 pub(crate) use operand::try_zero_pair;
 pub(crate) use submission::Worker as SubmissionWorker;

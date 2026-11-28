@@ -106,11 +106,17 @@ impl Replicas {
 
     #[inline]
     fn may_overlap_extents(&self, range: &Range<u64>) -> bool {
-        if range.is_empty() || self.classes_mask == 0 || range.end <= self.min_start || range.start >= self.max_end {
+        if range.is_empty()
+            || self.classes_mask == 0
+            || range.end <= self.min_start
+            || range.start >= self.max_end
+        {
             return false;
         }
         let idx = self.extents.partition_point(|ext| ext.end <= range.start);
-        self.extents.get(idx).is_some_and(|ext| ext.start < range.end)
+        self.extents
+            .get(idx)
+            .is_some_and(|ext| ext.start < range.end)
     }
 
     fn insert_extent(&mut self, range: Range<u64>) {

@@ -30,7 +30,9 @@ impl Kind {
         Some(match name.as_bytes() {
             b"nvnCommandBufferBindUniformBuffer" => Self::Uniform,
             b"nvnCommandBufferBindStorageBuffer" => Self::Storage,
-            b"nvnCommandBufferBindTexture" | b"nvnCommandBufferBindSeparateTexture" => Self::Texture,
+            b"nvnCommandBufferBindTexture" | b"nvnCommandBufferBindSeparateTexture" => {
+                Self::Texture
+            }
             b"nvnCommandBufferBindSeparateSampler" => Self::Sampler,
             b"nvnCommandBufferBindImage" => Self::Image,
             _ => return None,

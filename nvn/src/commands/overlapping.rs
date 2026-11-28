@@ -40,11 +40,14 @@ fn hazardous(src: &[Span], dst: &[Span]) -> Coverage {
 impl Recorder<'_> {
     pub(super) fn copy_overlapping(&mut self, src: &[Span], dst: &[Span]) -> Result<(), Error> {
         let coverage = hazardous(src, dst);
-        let size = coverage.values().try_fold(0u64, |sum, (_, ranges)| {
-            ranges.ranges().try_fold(sum, |sum, range| {
-                sum.checked_add(range.end - range.start)
+        let size = coverage
+            .values()
+            .try_fold(0u64, |sum, (_, ranges)| {
+                ranges
+                    .ranges()
+                    .try_fold(sum, |sum, range| sum.checked_add(range.end - range.start))
             })
-        }).ok_or(Error::Invalid("overlapping copy snapshot size"))?;
+            .ok_or(Error::Invalid("overlapping copy snapshot size"))?;
         if size == 0 {
             return Err(Error::Invalid("missing overlapping copy source"));
         }
@@ -61,7 +64,11 @@ impl Recorder<'_> {
             let mut rows = Vec::new();
             for range in ranges.ranges() {
                 let len = range.end - range.start;
-                let source = Span { buffer: buffer.clone(), offset: range.start, len };
+                let source = Span {
+                    buffer: buffer.clone(),
+                    offset: range.start,
+                    len,
+                };
                 let target = scratch.slice(offset, len);
                 self.copy_spans(&[source], &[target], CopyOrigin::Guest);
                 rows.push((range, offset));

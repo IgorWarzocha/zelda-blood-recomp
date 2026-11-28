@@ -3,9 +3,174 @@
 use super::*;
 use nvn::abi as vk;
 mod banks;
-mod lookup;
-mod proof;
-mod qualifier;
+mod lookup {
+    //! Native lookup ownership follows the currently selected original material.
+    use super::*;
+
+    #[derive(Default)]
+    pub(super) struct Lookup {
+        owner: std::sync::Weak<Material>,
+        runtime: bool,
+        image: (u64, u32),
+        uses: nvn::PhysicalInputs,
+        checks: Arc<[nvn::NullCheck]>,
+        proof: MappingProof,
+    }
+    impl Lookup {
+        pub fn mappings_current(&mut self, device: &Device) -> bool {
+            self.proof
+                .current(device, self.uses.iter(), &self.checks, &[])
+        }
+        pub fn bind(
+            &mut self,
+            input: &PacketInputs<'_>,
+            cache: &NativeCache,
+            device: &mut Device,
+        ) -> Result<((u64, u32), &nvn::PhysicalInputs, &Arc<[nvn::NullCheck]>), BootFault> {
+            if self.owner.as_ptr() != Arc::as_ptr(input.material)
+                || self.runtime != input.runtime_directory
+                || !self.mappings_current(device)
+            {
+                let proof = MappingProof::capture(device);
+                let mut uses = Vec::new();
+                let mut checks = Vec::new();
+                let image = input.material.lookup(
+                    input.runtime_directory,
+                    &cache.directories,
+                    device,
+                    &mut uses,
+                    &mut checks,
+                )?;
+                self.image = image;
+                self.uses = uses.into();
+                self.proof = proof;
+                self.checks = checks.into();
+                self.owner = Arc::downgrade(input.material);
+                self.runtime = input.runtime_directory;
+            }
+            Ok((self.image, &self.uses, &self.checks))
+        }
+    }
+}
+mod proof {
+    //! Reopen only revoked mappings. An insertion can fill a vacancy without
+    //! advancing the mapping removal revision.
+    use super::*;
+
+    #[derive(Default)]
+    pub(super) struct MappingProof {
+        cut: (u64, u64),
+        checked_revision: u64,
+    }
+
+    impl MappingProof {
+        pub fn capture(device: &Device) -> Self {
+            let cut = device.mapping_cut();
+            Self {
+                cut,
+                checked_revision: cut.0,
+            }
+        }
+
+        pub fn current<'a>(
+            &mut self,
+            device: &Device,
+            uses: impl Iterator<Item = &'a PhysicalUse>,
+            checks: &[nvn::NullCheck],
+            holes: &[nvn::MapVacancy],
+        ) -> bool {
+            self.current_with(device, holes, || {
+                uses.into_iter().all(|usage| usage.range.mappings_current())
+                    && checks.iter().all(nvn::NullCheck::mappings_current)
+            })
+        }
+
+        pub fn current_with(
+            &mut self,
+            device: &Device,
+            holes: &[nvn::MapVacancy],
+            mappings_current: impl FnOnce() -> bool,
+        ) -> bool {
+            let cut = device.mapping_cut();
+            if self.cut.0 > cut.0 || self.cut.1 > cut.1 {
+                return false;
+            }
+            let revision = device.mapping_revision();
+            if (self.checked_revision == revision || mappings_current())
+                && holes.iter().all(nvn::MapVacancy::current)
+            {
+                self.checked_revision = revision;
+                true
+            } else {
+                false
+            }
+        }
+    }
+}
+mod qualifier {
+    //! Bind late byte selection once per consumed bank and affine-directory version.
+    use super::*;
+
+    #[derive(Default)]
+    pub(super) struct Qualifier {
+        selector: std::sync::Weak<qualification::Selector>,
+        source: std::sync::Weak<n::Source>,
+        spans: std::sync::Weak<std::sync::OnceLock<Arc<[n::MemorySpan]>>>,
+        banks: Vec<(usize, Bank, [u64; 3])>,
+        driver_patch: Option<(u64, u64)>,
+        bound: Option<Arc<dyn nvn::TextureQualifier>>,
+    }
+    impl Qualifier {
+        pub fn bind(
+            &mut self,
+            selector: Option<&Arc<qualification::Selector>>,
+            input: &PacketInputs<'_>,
+            constants: &[n::ConstantBank; n::CBUF_COUNT],
+            spans: &root_data::Spans,
+        ) -> Option<Arc<dyn nvn::TextureQualifier>> {
+            let Some(selector) = selector else {
+                *self = Self::default();
+                return None;
+            };
+            let constant = |slot: usize| {
+                let value = constants[slot];
+                [
+                    value.address,
+                    u64::from(value.bytes),
+                    u64::from(value.flags),
+                ]
+            };
+            if self.selector.as_ptr() == Arc::as_ptr(selector)
+                && self.source.as_ptr() == Arc::as_ptr(input.source)
+                && self.spans.as_ptr() == Arc::as_ptr(spans)
+                && self.driver_patch == input.driver_patch
+                && self.banks.iter().all(|(slot, bank, physical)| {
+                    bank.same_owner(&input.operands.banks.banks[*slot])
+                        && *physical == constant(*slot)
+                })
+            {
+                return self.bound.clone();
+            }
+            let mut mask = selector.bank_mask();
+            self.banks.clear();
+            while mask != 0 {
+                let slot = mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                self.banks.push((
+                    slot,
+                    input.operands.banks.banks[slot].clone(),
+                    constant(slot),
+                ));
+            }
+            self.bound = selector.bind(input, constants, spans.clone());
+            self.selector = Arc::downgrade(selector);
+            self.source = Arc::downgrade(input.source);
+            self.spans = Arc::downgrade(spans);
+            self.driver_patch = input.driver_patch;
+            self.bound.clone()
+        }
+    }
+}
 mod windows;
 use proof::MappingProof;
 
@@ -51,7 +216,10 @@ impl CachedPacket {
             || !self.packet.layout.same_owner(input.layout)
             || self.packet.graphics_request() != input.graphics_request
             || self.packet.rate_selector != input.rate_selector
-            || !std::ptr::eq(self.packet.descriptor_witnesses().as_ptr(), input.witnesses.as_ptr())
+            || !std::ptr::eq(
+                self.packet.descriptor_witnesses().as_ptr(),
+                input.witnesses.as_ptr(),
+            )
             || self.packet.descriptor_witnesses().len() != input.witnesses.len()
         {
             return false;

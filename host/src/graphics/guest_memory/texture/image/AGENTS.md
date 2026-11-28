@@ -1,3 +1,0 @@
-- A texture incarnation owns its geometry and native surface/view eligibility, not its wrapper or consumers. Live device-qualified views retain the original surface through physical use.
-- Seed bytes come from the original packed capture or a complete retained pre-write CPU generation. Never realise a dormant seed from newer RAM. Guarded CPU sources import at the original ordered cut. Mapping/registration change invalidates only affected loans.
-- Seed/installed surface and sampled-view hits grant no alias or CPU visibility authority. Preserve original import and view faults. Unused alternatives need no realisation.

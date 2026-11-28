@@ -1,13 +1,215 @@
 //! Guest command-buffer and queue lifetimes. Finished handles own native work;
 //! the queue never walks guest draw/state commands.
-mod arguments;
+mod arguments {
+    //! Integer argument qualification shared by ordinary and retained SDK routes.
+    use super::{BootFault, fault};
+    use crate::graphics::guest_shaders::Range;
+
+    #[derive(Clone, Copy)]
+    pub(super) enum Invalid {
+        Count(u64, usize),
+        Overflow,
+        UniformSize,
+        BufferSlot,
+        DescriptorSlot,
+        VertexSlot,
+        PatchSize,
+    }
+
+    impl Invalid {
+        pub(super) fn fault(self) -> BootFault {
+            match self {
+                Self::Count(raw, max) => fault(("invalid NVN entry count", raw, max)),
+                Self::Overflow => fault("NVN address overflow"),
+                Self::UniformSize => fault("NVN uniform buffer exceeds the 64 KiB limit"),
+                Self::BufferSlot => fault("invalid NVN buffer slot"),
+                Self::DescriptorSlot => fault("invalid NVN descriptor slot"),
+                Self::VertexSlot => fault("invalid NVN vertex buffer slot"),
+                Self::PatchSize => fault("NVN tessellation patch must contain vertices"),
+            }
+        }
+    }
+
+    pub(super) fn count(raw: u64, max: usize) -> Result<usize, Invalid> {
+        usize::try_from(raw as i32)
+            .ok()
+            .filter(|&n| n <= max)
+            .ok_or(Invalid::Count(raw, max))
+    }
+
+    pub(super) fn add(address: u64, offset: u64) -> Result<u64, Invalid> {
+        address.checked_add(offset).ok_or(Invalid::Overflow)
+    }
+
+    pub(super) fn buffer(address: u64, size: u64, uniform: bool) -> Result<Range, Invalid> {
+        let size = if uniform {
+            let size = add(size, 255)? & !255;
+            if size > 65536 {
+                return Err(Invalid::UniformSize);
+            }
+            size
+        } else {
+            size
+        };
+        add(address, size)?;
+        Ok(Range { address, size })
+    }
+}
 mod attachments;
 mod bindings;
 mod buffer;
 mod clear;
 mod compute;
-mod context_inputs;
-mod counter;
+mod context_inputs {
+    //! Inherited operands qualifying native variants of draw-free lists.
+    use super::{
+        bindings::{ComputeNeeds, Registers},
+        graphics::Graphics,
+        list::Context,
+        texture_copy::Strides,
+    };
+    use std::sync::Arc;
+
+    #[derive(Default)]
+    pub(super) struct Inputs {
+        clear: ClearNeeds,
+        compute: ComputeNeeds,
+        rows: bool,
+        images: bool,
+    }
+
+    impl Inputs {
+        pub fn note_strides(&mut self, local: Strides) {
+            self.rows |= local.row.is_none();
+            self.images |= local.image.is_none();
+        }
+
+        pub fn note_clear(&mut self, local: &Graphics) {
+            self.clear.0 |= ClearNeeds::ALL.without(local).0;
+        }
+
+        pub fn note_compute(&mut self, local: &Registers) {
+            self.compute.note(&local.patch);
+        }
+
+        pub fn include(&mut self, child: &Self, prefix: &Context) {
+            self.clear.0 |= child.clear.without(&prefix.graphics).0;
+            self.compute
+                .include(&child.compute, &prefix.registers.patch);
+            self.rows |= child.rows && prefix.strides.row.is_none();
+            self.images |= child.images && prefix.strides.image.is_none();
+        }
+
+        pub fn equal(&self, a: &Context, b: &Context) -> bool {
+            (!self.rows || a.strides.row == b.strides.row)
+                && (!self.images || a.strides.image == b.strides.image)
+                && (Arc::ptr_eq(&a.graphics, &b.graphics)
+                    || self.clear.equal(&a.graphics, &b.graphics))
+                && (Arc::ptr_eq(&a.registers, &b.registers)
+                    || self.compute.equal(&a.registers, &b.registers))
+        }
+    }
+
+    #[derive(Default, Clone, Copy)]
+    struct ClearNeeds(u8);
+
+    impl ClearNeeds {
+        const SCISSOR: u8 = 1;
+        const RENDER: u8 = 2;
+        const TARGETS: u8 = 4;
+        const ALL: Self = Self(Self::SCISSOR | Self::RENDER | Self::TARGETS);
+
+        fn without(self, local: &Graphics) -> Self {
+            let overwritten = u8::from(local.scissor.is_some()) * Self::SCISSOR
+                | u8::from(local.render_mode.is_some()) * Self::RENDER
+                | u8::from(local.targets.is_some()) * Self::TARGETS;
+            Self(self.0 & !overwritten)
+        }
+
+        fn equal(self, a: &Graphics, b: &Graphics) -> bool {
+            let target = |state: &Graphics| state.targets.as_ref().map(Arc::as_ptr);
+            (self.0 & Self::SCISSOR == 0 || a.scissor == b.scissor)
+                && (self.0 & Self::RENDER == 0 || a.render_mode == b.render_mode)
+                && (self.0 & Self::TARGETS == 0 || target(a) == target(b))
+        }
+    }
+}
+mod counter {
+    //! NVN timestamp selectors are GPU execution markers in the guest counter
+    //! domain. Timestamp resets do not reset or sample the device clock.
+    use super::{BootFault, Call, fault};
+    use nvn::{Device, Recording};
+
+    pub(super) enum Counter {
+        Samples(Option<u64>),
+        ResetTimestamp,
+        Timestamp { address: u64, top: bool },
+    }
+
+    impl Counter {
+        pub fn command_bytes(&self) -> u64 {
+            match self {
+                Self::ResetTimestamp | Self::Samples(None) => 16,
+                Self::Timestamp { .. } | Self::Samples(Some(_)) => 24,
+            }
+        }
+
+        pub fn decode(call: &Call<'_>, name: &str) -> Result<Option<Self>, BootFault> {
+            let [_, selector, address, ..] = call.cpu.x;
+            let selector = selector as u32;
+            Ok(Some(match name {
+                "nvnCommandBufferResetCounter" => match selector {
+                    0 | 16 => Self::ResetTimestamp,
+                    1 => Self::Samples(None),
+                    _ => {
+                        return Err(fault((
+                            "NVN graphics counter reset is not qualified",
+                            selector,
+                        )));
+                    }
+                },
+                "nvnCommandBufferReportCounter" => {
+                    if !matches!(selector, 0 | 1 | 16) {
+                        return Err(fault((
+                            "NVN graphics counter report is not qualified",
+                            selector,
+                        )));
+                    }
+                    if address % 16 != 0 {
+                        return Err(fault(("unaligned NVN timestamp report", address)));
+                    }
+                    if selector == 1 {
+                        Self::Samples(Some(address))
+                    } else {
+                        Self::Timestamp {
+                            address,
+                            top: selector == 16,
+                        }
+                    }
+                }
+                _ => return Ok(None),
+            }))
+        }
+
+        pub fn record(
+            self,
+            device: &Device,
+            list: &mut Option<Recording>,
+        ) -> Result<(), BootFault> {
+            if matches!(self, Self::Samples(_)) {
+                return Err(fault("sample counter requires logical queue"));
+            }
+            if let Self::Timestamp { address, top } = self {
+                let target = device.binding(address, 16).map_err(fault)?;
+                let list = list.get_or_insert_with(|| device.begin_recording());
+                device
+                    .record(list, |recorder| recorder.report_timestamp(&target, top))
+                    .map_err(fault)?;
+            }
+            Ok(())
+        }
+    }
+}
 mod draw_args;
 mod events;
 mod graphics;
@@ -24,7 +226,80 @@ mod sync;
 pub(super) use sync::Issue as QueueIssue;
 mod texture_clear;
 mod texture_copy;
-mod transfer;
+mod transfer {
+    //! Transfer operands become native list inputs, not guest pointers to reread.
+    use super::{BootFault, Call, add, fault};
+
+    pub(super) enum Transfer {
+        Copy {
+            source: u64,
+            destination: u64,
+            size: u64,
+        },
+        Fill {
+            destination: u64,
+            size: u64,
+            word: u32,
+        },
+        Upload {
+            destination: u64,
+            bytes: Vec<u8>,
+        },
+    }
+
+    impl Transfer {
+        pub(super) fn decode(call: &Call<'_>, name: &str) -> Result<Option<Self>, BootFault> {
+            let x = call.cpu.x;
+            Ok(Some(match name {
+                "nvnCommandBufferCopyBufferToBuffer" => Self::Copy {
+                    source: x[1],
+                    destination: x[2],
+                    size: x[3],
+                },
+                "nvnCommandBufferClearBuffer" => Self::Fill {
+                    destination: x[1],
+                    size: x[2],
+                    word: x[3] as u32,
+                },
+                "nvnCommandBufferReportValue" => Self::Fill {
+                    destination: x[2],
+                    size: 4,
+                    word: x[1] as u32,
+                },
+                "nvnCommandBufferUpdateUniformBuffer" => {
+                    if x[4] > (16 << 20) || add(x[3], x[4])? > x[2] {
+                        return Err(fault("invalid uniform buffer update range"));
+                    }
+                    Self::Upload {
+                        destination: add(x[1], x[3])?,
+                        bytes: if x[4] == 0 {
+                            Vec::new()
+                        } else {
+                            call.read(x[5], x[4] as usize)?
+                        },
+                    }
+                }
+                _ => return Ok(None),
+            }))
+        }
+
+        pub(super) fn encode(&self, recorder: &mut nvn::Recorder<'_>) -> Result<(), nvn::Error> {
+            match self {
+                &Self::Copy {
+                    source,
+                    destination,
+                    size,
+                } => recorder.copy_buffer(source, destination, size),
+                &Self::Fill {
+                    destination,
+                    size,
+                    word,
+                } => recorder.clear_buffer(destination, size, word),
+                Self::Upload { destination, bytes } => recorder.upload(*destination, bytes),
+            }
+        }
+    }
+}
 mod vertices;
 pub(super) use vertices::vertex_format;
 mod worker;

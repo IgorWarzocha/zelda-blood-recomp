@@ -34,7 +34,8 @@ pub(super) fn qualify(
     let row_length = (region.stride / b.bytes).checked_mul(b.width)?;
     let make_copy = |rect: TextureRegion| {
         let prepared = rect.prepare(image).ok()?;
-        let offset = g.base
+        let offset = g
+            .base
             .checked_add(u64::from(rect.offset[1] / b.height).checked_mul(pitch)?)?
             .checked_add(u64::from(rect.offset[0] / b.width).checked_mul(block_bytes)?)?;
         let mut copy = prepared.copy;
@@ -77,7 +78,9 @@ pub(super) fn qualify(
                     return None;
                 }
                 if let Some(last) = rects.last_mut()
-                    && last[0] == x && last[1] == right && last[3] == y
+                    && last[0] == x
+                    && last[1] == right
+                    && last[3] == y
                 {
                     last[3] = y + 1;
                 } else {
@@ -91,25 +94,33 @@ pub(super) fn qualify(
         }
         let right = region.image.offset[0].checked_add(region.image.extent[0])?;
         let bottom = region.image.offset[1].checked_add(region.image.extent[1])?;
-        rects.into_iter().map(|[x0, x1, y0, y1]| {
-            let x = x0.checked_mul(b.width)?;
-            let y = y0.checked_mul(b.height)?;
-            let w = x1.checked_mul(b.width)?.min(right).checked_sub(x)?;
-            let h = y1.checked_mul(b.height)?.min(bottom).checked_sub(y)?;
-            make_copy(TextureRegion {
-                offset: [x, y, 0],
-                extent: [w, h, 1],
-                ..region.image
+        rects
+            .into_iter()
+            .map(|[x0, x1, y0, y1]| {
+                let x = x0.checked_mul(b.width)?;
+                let y = y0.checked_mul(b.height)?;
+                let w = x1.checked_mul(b.width)?.min(right).checked_sub(x)?;
+                let h = y1.checked_mul(b.height)?.min(bottom).checked_sub(y)?;
+                make_copy(TextureRegion {
+                    offset: [x, y, 0],
+                    extent: [w, h, 1],
+                    ..region.image
+                })
             })
-        }).collect::<Option<Vec<_>>>()?
+            .collect::<Option<Vec<_>>>()?
     };
     let start = exact.first()?.start;
     let end = exact.last()?.end;
     Some(TransferRegions {
         image: image.clone(),
         buffer: raw.slice(start, end - start).ok()?.span,
-        ranges: if exact.len() == 1 { Vec::new() } else {
-            exact.iter().map(|r| r.start - start..r.end - start).collect()
+        ranges: if exact.len() == 1 {
+            Vec::new()
+        } else {
+            exact
+                .iter()
+                .map(|r| r.start - start..r.end - start)
+                .collect()
         },
         read: reverse,
         regions,

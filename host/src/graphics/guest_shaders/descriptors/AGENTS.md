@@ -1,2 +1,0 @@
-- Resident directory version/prefix and binding headers are distinct from row storage. Root count covers only prefix and headers. Check exact pointer/count/ordinal bounds and retain original table allocation through consumption. Layout is not registration, authority or upload completion.
-- Sampler/view projections express only device/format obligations, including Dref when source compares. Union only members already admitted by original selection. Reopen changed device, requirements or descriptor generation. Failed qualification grants no loan.

@@ -2,9 +2,204 @@
 mod command;
 mod compares;
 pub(super) mod data;
-mod draws;
-mod facts;
-mod gates;
+mod draws {
+    //! Admit each exact action shape once to the private whole-tape arena.
+    use super::super::stream::Entry;
+    use super::identity::{Identity, Kind};
+    use crate::{Error, context::Context, generated::TapeActions};
+    use std::sync::Arc;
+
+    pub(super) struct Draws {
+        pub actions: Option<TapeActions>,
+        pub publication: [u64; 2],
+        pub root_work: [u64; 6],
+    }
+
+    impl Draws {
+        pub fn new(
+            ctx: &Arc<Context>,
+            entries: &[Entry<'_>],
+            input: &Identity,
+        ) -> Result<Option<Self>, Error> {
+            if input.draws.is_empty() {
+                return Ok(Some(Self {
+                    actions: None,
+                    publication: [0; 2],
+                    root_work: [0; 6],
+                }));
+            }
+            let inputs = input.draws.iter().enumerate().map(|(i, &at)| {
+                let launch = input.launch(entries, i);
+                let Kind::Draw { count, gate, .. } = input.kinds[at] else {
+                    unreachable!()
+                };
+                (launch, gate.is_none(), count)
+            });
+            let Some(mut actions) = TapeActions::new(ctx, input.regions, inputs)? else {
+                return Ok(None);
+            };
+            let mut root_work = [0; 6];
+            let (publication, _) = actions.publish(
+                (0..input.draws.len()).map(|i| input.launch(entries, i)),
+                None,
+                &mut root_work,
+            )?;
+            Ok(Some(Self {
+                actions: Some(actions),
+                publication,
+                root_work,
+            }))
+        }
+    }
+}
+mod facts {
+    //! Immutable private query effects and weak publication targets accompany replay.
+    use super::super::{outputs, rendering::Cuts, stream::Recorded};
+    use crate::{
+        WeakSurface,
+        samples::Effects,
+        surface::{Image, Surface},
+    };
+    use std::sync::{Arc, Weak};
+
+    pub(super) struct Facts {
+        pub samples: Arc<Effects>,
+        pub rendering: [u64; super::super::rendering::WORK],
+        pub cuts: Cuts,
+        pub query: outputs::Work,
+        pub reports: outputs::ReportWork,
+        pub dependencies: [u64; 12],
+        pub copies: [u64; 5],
+        pub buffers: [u64; 4],
+        pub published_reads: u64,
+        pub writes: Vec<Weak<Image>>,
+        // Initializers belong to new image incarnations. Admission can consume an
+        // armed seed but never rearm it, so matched fixed owners lend this one list.
+        pub seeds: Box<[WeakSurface]>,
+    }
+
+    impl Facts {
+        pub fn recorded(&self, input: &super::identity::Identity, reused: bool) -> Recorded {
+            let draws = input.draws.len() as u64;
+            let mut native = [0; 10];
+            native[usize::from(reused)] = 1;
+            native[8] = self.samples.slots.len() as u64;
+            Recorded {
+                samples: self.samples.clone(),
+                tapes: Vec::new(),
+                generated_work: [
+                    draws,
+                    input.regions,
+                    draws,
+                    input.record_bytes,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    input.regions,
+                ],
+                generated_refusals: [0; 9],
+                native_work: native,
+                rendering_work: self.rendering,
+                rendering_cuts: self.cuts,
+                draw_commands_removed: [0; 6],
+                query_work: self.query,
+                report_work: self.reports,
+                reports: Vec::new(),
+                report_cuts: Vec::new(),
+                dependency_work: self.dependencies,
+                copy_work: self.copies,
+                detile_work: Default::default(),
+                depth_route_ids: Box::default(),
+                buffer_work: self.buffers,
+                writes: self
+                    .writes
+                    .iter()
+                    .map(|image| Surface(image.upgrade().expect("matched tape target")))
+                    .collect(),
+                seed_images: self
+                    .seeds
+                    .iter()
+                    .filter_map(WeakSurface::upgrade)
+                    .filter(|surface| surface.pending_seed().is_some())
+                    .collect(),
+                has_shaders: true,
+                scene: Vec::new(),
+                published_reads: self.published_reads,
+                reader_releases: self.writes.len() as u64,
+            }
+        }
+    }
+}
+mod gates {
+    //! Qualify the invocation's real gate equivalence once. Tape candidates lend
+    //! their recorded positions, never the old invocation's private result leases.
+    use super::super::stream::Entry;
+    use crate::commands::Op;
+    use std::collections::HashMap;
+
+    const NONE: u32 = u32::MAX;
+
+    #[derive(Default)]
+    pub(super) struct Gates {
+        pub(super) first: Vec<usize>,
+        slots: Vec<u32>,
+    }
+
+    impl Gates {
+        pub(super) fn slot(&self, at: usize) -> Option<u32> {
+            self.slots.get(at).copied().filter(|&slot| slot != NONE)
+        }
+    }
+
+    pub(super) struct Capture {
+        gates: Gates,
+        identities: Option<HashMap<usize, u32>>,
+        len: usize,
+    }
+
+    impl Capture {
+        pub(super) fn new(len: usize) -> Self {
+            Self {
+                gates: Gates::default(),
+                identities: None,
+                len,
+            }
+        }
+
+        pub(super) fn observe(&mut self, at: usize, entry: Entry<'_>) {
+            let key = match entry.op {
+                Op::Compare(compare) => Some(compare.gate_identity()),
+                Op::Launch(_) => entry.gate.map(|gate| gate as *const _ as usize),
+                _ => None,
+            };
+            if let Some(key) = key {
+                if self.gates.slots.is_empty() {
+                    self.gates.slots = Vec::with_capacity(self.len);
+                    self.gates.slots.resize(at, NONE);
+                }
+                let slot = *self
+                    .identities
+                    .get_or_insert_with(HashMap::new)
+                    .entry(key)
+                    .or_insert_with(|| {
+                        let slot =
+                            u32::try_from(self.gates.first.len()).expect("tape gate ordinal");
+                        self.gates.first.push(at);
+                        slot
+                    });
+                self.gates.slots.push(slot);
+            } else if !self.gates.slots.is_empty() {
+                self.gates.slots.push(NONE);
+            }
+        }
+
+        pub(super) fn finish(self) -> Gates {
+            self.gates
+        }
+    }
+}
 mod identity;
 mod idle;
 mod matching;
@@ -12,7 +207,61 @@ mod native;
 mod prepare;
 mod queries;
 mod record;
-mod returns;
+mod returns {
+    //! Publish completed, exclusive loans before lookup. A rejected or displaced
+    //! executable leaves the directory here, but its destructor belongs to the
+    //! physical retirement cohort, never the next caller of the tape index.
+    use super::{Cache, Lease, Template};
+    use std::sync::Arc;
+
+    #[derive(Default)]
+    pub(crate) struct Returns(Vec<(Arc<Cache>, Vec<Template>)>);
+
+    pub(crate) struct Discarded {
+        _owners: Vec<Template>,
+        pub(crate) owners: usize,
+        pub(crate) tape_bytes: u64,
+    }
+
+    impl Returns {
+        pub(in crate::program) fn collect(&mut self, loan: &mut Lease) {
+            let Some(mut template) = loan.template.take() else {
+                return;
+            };
+            template.physically_retired = true;
+            template.preprocessed = true;
+            template.protected |= loan.reused;
+            match self.0.last_mut() {
+                Some((cache, templates)) if Arc::ptr_eq(cache, &loan.cache) => {
+                    templates.push(template);
+                }
+                _ => self.0.push((loan.cache.clone(), vec![template])),
+            }
+        }
+
+        pub(crate) fn publish(self) -> Discarded {
+            let mut discarded = Vec::new();
+            for (cache, templates) in self.0 {
+                match cache.idle.lock() {
+                    Ok(mut idle) => {
+                        for template in templates {
+                            discarded.extend(idle.give(template));
+                        }
+                    }
+                    // A poisoned cache cannot lend a new executable. Preserve
+                    // the ordinary decline and retire these original owners.
+                    Err(_) => discarded.extend(templates),
+                };
+            }
+            let tape_bytes = discarded.iter().map(Template::total_bytes).sum();
+            Discarded {
+                owners: discarded.len(),
+                tape_bytes,
+                _owners: discarded,
+            }
+        }
+    }
+}
 use super::{
     outputs::COHORT_WORK,
     stream::{Recorded, Stream},

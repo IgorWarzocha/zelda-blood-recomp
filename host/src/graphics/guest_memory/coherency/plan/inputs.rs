@@ -73,10 +73,7 @@ impl OperationInput {
     }
 
     pub(super) fn alias_input(&mut self) -> (&[residency::AliasPoint], Vec<nvn::PhysicalSlice>) {
-        (
-            &self.plan.aliases,
-            std::mem::take(&mut self.report_demands),
-        )
+        (&self.plan.aliases, std::mem::take(&mut self.report_demands))
     }
 
     pub(in crate::graphics::guest_memory) fn seeds(&self) -> &[SeedRange] {

@@ -10,8 +10,130 @@ use std::{
     time::{Duration, Instant},
 };
 
-mod aux_commands;
-mod host_timestamps;
+mod aux_commands {
+    //! Private commands never escape their original queue's completion owner.
+    use crate::{Error, context::Context};
+    use ash::vk;
+    use std::sync::Arc;
+
+    pub(super) struct Commands {
+        ctx: Arc<Context>,
+        pool: vk::CommandPool,
+        idle: Vec<vk::CommandBuffer>,
+    }
+
+    impl Commands {
+        pub(super) fn new(ctx: &Arc<Context>, family: u32) -> Result<Self, Error> {
+            let pool = unsafe {
+                ctx.vk.create_command_pool(
+                    &vk::CommandPoolCreateInfo::default()
+                        .queue_family_index(family)
+                        .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER),
+                    None,
+                )
+            }?;
+            Ok(Self {
+                ctx: ctx.clone(),
+                pool,
+                idle: Vec::new(),
+            })
+        }
+
+        pub(super) fn record(
+            &mut self,
+            write: impl FnOnce(vk::CommandBuffer) -> Result<(), Error>,
+        ) -> Result<vk::CommandBuffer, Error> {
+            let d = &self.ctx.vk;
+            let cmd = if let Some(cmd) = self.idle.pop() {
+                unsafe { d.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty()) }?;
+                cmd
+            } else {
+                unsafe {
+                    d.allocate_command_buffers(
+                        &vk::CommandBufferAllocateInfo::default()
+                            .command_pool(self.pool)
+                            .level(vk::CommandBufferLevel::PRIMARY)
+                            .command_buffer_count(1),
+                    )
+                }?[0]
+            };
+            let result = (|| {
+                unsafe {
+                    d.begin_command_buffer(
+                        cmd,
+                        &vk::CommandBufferBeginInfo::default()
+                            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                    )?;
+                }
+                write(cmd)?;
+                unsafe { d.end_command_buffer(cmd) }?;
+                Ok(cmd)
+            })();
+            if result.is_err() {
+                self.recycle(cmd);
+            }
+            result
+        }
+
+        /// Call only for an unsubmitted recording or a completed physical command.
+        pub(super) fn recycle(&mut self, cmd: vk::CommandBuffer) {
+            self.idle.push(cmd);
+        }
+    }
+
+    impl Drop for Commands {
+        fn drop(&mut self) {
+            unsafe { self.ctx.vk.destroy_command_pool(self.pool, None) };
+        }
+    }
+}
+mod host_timestamps {
+    //! Retain demand from a real timestamp reader, not visibility from an old
+    //! writer. A fresh, exact typed report can release that storage in its batch.
+    use crate::{
+        PhysicalSlice, Program,
+        allocation::{Buffer, Span},
+    };
+    use std::sync::{Arc, Weak};
+
+    #[derive(Default)]
+    pub(super) struct Demand(Vec<(Weak<Buffer>, u64)>);
+
+    impl Demand {
+        pub(super) fn observed(&mut self, slice: &PhysicalSlice) {
+            let span = &slice.span;
+            if span.len != 16 || !slice.has_raw_host_mapping() || self.contains(span) {
+                return;
+            }
+            self.0.retain(|(owner, _)| owner.strong_count() != 0);
+            if self.0.len() < 32 {
+                self.0.push((Arc::downgrade(&span.buffer), span.offset));
+            }
+        }
+
+        pub(super) fn destinations<'a>(&self, programs: &'a [Program]) -> Vec<&'a Span> {
+            let mut spans: Vec<&Span> = Vec::new();
+            if self.0.is_empty() {
+                return spans;
+            }
+            for span in programs.iter().flat_map(Program::timestamp_destinations) {
+                if span.len == 16
+                    && self.contains(span)
+                    && !spans.iter().any(|prior| prior.overlaps(span))
+                {
+                    spans.push(span);
+                }
+            }
+            spans
+        }
+
+        fn contains(&self, span: &Span) -> bool {
+            self.0.iter().any(|(allocation, offset)| {
+                allocation.as_ptr() == Arc::as_ptr(&span.buffer) && *offset == span.offset
+            })
+        }
+    }
+}
 mod mapped_uploads;
 mod raw_host_release;
 pub(crate) use raw_host_release::trace as trace_raw_host_release;

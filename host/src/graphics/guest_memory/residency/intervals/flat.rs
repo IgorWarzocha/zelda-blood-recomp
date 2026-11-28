@@ -1,8 +1,5 @@
 //! L1-resident sorted disjoint interval vector for small per-cut overlays.
-use std::{
-    iter::FusedIterator,
-    ops::Range,
-};
+use std::{iter::FusedIterator, ops::Range};
 
 pub(super) fn at<T>(v: &[(Range<u64>, T)], addr: u64) -> Option<&T> {
     let idx = v.partition_point(|(r, _)| r.end <= addr);
@@ -77,7 +74,10 @@ pub(super) fn covers_disjoint<T: PartialEq>(
     let end = ranges.last().unwrap().end;
     let mut existing = overlapping(v, first.start..end).iter().peekable();
     for range in ranges {
-        while existing.next_if(|(old, _)| old.end <= range.start).is_some() {}
+        while existing
+            .next_if(|(old, _)| old.end <= range.start)
+            .is_some()
+        {}
         if !existing.peek().is_some_and(|(old, owner)| {
             old.start <= range.start && range.end <= old.end && owner == value
         }) {
@@ -157,11 +157,7 @@ pub(super) fn set_disjoint<T: Clone + PartialEq>(
                     push_coalesced(&mut out, finished.0, finished.1);
                     cur_old = old_iter.next();
                 } else {
-                    push_coalesced(
-                        &mut out,
-                        old_entry.0.start..inc.start,
-                        old_entry.1.clone(),
-                    );
+                    push_coalesced(&mut out, old_entry.0.start..inc.start, old_entry.1.clone());
                     old_entry.0.start = inc.end;
                     break;
                 }
@@ -190,11 +186,7 @@ pub(super) fn set_disjoint<T: Clone + PartialEq>(
     *v = out;
 }
 
-pub(super) fn set<T: Clone + PartialEq>(
-    v: &mut Vec<(Range<u64>, T)>,
-    range: Range<u64>,
-    value: T,
-) {
+pub(super) fn set<T: Clone + PartialEq>(v: &mut Vec<(Range<u64>, T)>, range: Range<u64>, value: T) {
     let mut lo = v.partition_point(|(r, _)| r.end < range.start);
     let mut hi = lo + v[lo..].partition_point(|(r, _)| r.start <= range.end);
     if lo < hi && v[lo].0.end == range.start && v[lo].1 != value {

@@ -3,14 +3,146 @@
 //! variant under exactly the inherited operands and resource proofs it used.
 mod native;
 mod plan;
-mod realization;
+mod realization {
+    //! One queue incarnation owns the live operands. Only a runnable action
+    //! borrows the shared caches; its continuation never carries that loan.
+    use super::super::queue::PreparationActor;
+    use super::*;
+    use crate::graphics::native_backend::Preparation;
+
+    pub(in crate::graphics) struct Caches {
+        pub render: render::Cache,
+        pub shaders: guest_shaders::State,
+    }
+
+    pub(in crate::graphics::guest_commands) struct Realization<'a> {
+        pub queue: u32,
+        pub reservation: usize,
+        pub samples: Option<&'a nvn::Samples>,
+        pub values: &'a BTreeMap<u64, u64>,
+        pub device: &'a mut Preparation,
+        pub resources: &'a ReadResources,
+        pub actor: &'a PreparationActor,
+        pub recording_pool: &'a Arc<nvn::RecordingPool>,
+        pub modes: DeviceModes,
+        pub scene_enabled: bool,
+    }
+
+    impl Realization<'_> {
+        pub(super) fn shader_lead(&self) -> guest_shaders::ShaderLead {
+            self.actor.caches.borrow().shaders.shader_lead()
+        }
+
+        /// A shutdown checkpoint retains this continuation's cursor and inputs.
+        /// It does not seal, submit, sample or release any guest operation.
+        pub(in crate::graphics::guest_commands) fn frozen(&self) -> bool {
+            self.actor.frozen()
+        }
+
+        pub(super) fn wait_reservation(&self) -> Option<usize> {
+            None
+        }
+
+        pub(in crate::graphics::guest_commands) fn run<T>(
+            &mut self,
+            run: impl FnOnce(&mut Realize<'_>) -> T,
+        ) -> T {
+            let mut caches = self.actor.caches.borrow_mut();
+            let Caches { render, shaders } = &mut *caches;
+            run(&mut Realize {
+                queue: self.queue,
+                samples: self.samples,
+                values: self.values,
+                device: self.device,
+                resources: self.resources,
+                shaders,
+                render,
+                recording_pool: self.recording_pool,
+                modes: self.modes,
+                scene_enabled: self.scene_enabled,
+            })
+        }
+    }
+
+    pub(in crate::graphics::guest_commands) async fn yield_owner() {
+        let mut yielded = false;
+        std::future::poll_fn(|cx| {
+            if std::mem::replace(&mut yielded, true) {
+                std::task::Poll::Ready(())
+            } else {
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            }
+        })
+        .await;
+    }
+}
 pub(super) use realization::{Caches, Realization, yield_owner};
 pub(super) mod procedures;
 pub(in crate::graphics::guest_commands) use plan::{
     LaunchOperands, LocalOwners, OwnedGraphicsProjection,
 };
 mod stream;
-mod syncs;
+mod syncs {
+    //! Immutable sync-only call structure. Admission visits no draws, bindings,
+    //! native command arrays or cached variants while reserving sync instances.
+    use super::{List, Part};
+    use crate::graphics::guest_commands::{
+        BootFault, Point,
+        sync::{Kind, SyncPoint},
+    };
+    use std::sync::Arc;
+
+    #[derive(Clone)]
+    pub(super) struct Sequence(Option<Arc<[Entry]>>);
+
+    enum Entry {
+        Fence(SyncPoint),
+        Wait(SyncPoint),
+        Call(Arc<[Entry]>),
+    }
+
+    #[derive(Default)]
+    pub(super) struct Builder(Vec<Entry>);
+
+    impl Builder {
+        pub(super) fn append(&mut self, part: &Part) {
+            self.0.extend(match part {
+                Part::Point(Point::Fence(point)) => Some(Entry::Fence(point.clone())),
+                Part::Point(Point::Wait(point)) => Some(Entry::Wait(point.clone())),
+                Part::Call { list, .. } => list.syncs.0.clone().map(Entry::Call),
+                _ => None,
+            });
+        }
+
+        pub(super) fn finish(self) -> Sequence {
+            Sequence((!self.0.is_empty()).then(|| self.0.into()))
+        }
+    }
+
+    impl List {
+        pub(in crate::graphics::guest_commands) fn visit_syncs(
+            &self,
+            visit: &mut impl FnMut(Kind, &SyncPoint) -> Result<(), BootFault>,
+        ) -> Result<(), BootFault> {
+            let Some(sequence) = &self.syncs.0 else {
+                return Ok(());
+            };
+            let mut levels = vec![sequence.iter()];
+            while let Some(parts) = levels.last_mut() {
+                match parts.next() {
+                    Some(Entry::Fence(point)) => visit(Kind::Fence, point)?,
+                    Some(Entry::Wait(point)) => visit(Kind::Wait, point)?,
+                    Some(Entry::Call(sequence)) => levels.push(sequence.iter()),
+                    None => {
+                        levels.pop();
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+}
 mod variants;
 use super::{
     BootFault, DeviceModes, DeviceRef, Point,

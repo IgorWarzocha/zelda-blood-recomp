@@ -93,16 +93,24 @@ impl Action {
         // Liveness and current logical permission are admission facts even when
         // the immutable command lends its original native program.
         let storage = word.signal_storage(device, space)?;
-        let mut cached = native.lock().map_err(|_| fault("poisoned NVN event programme"))?;
+        let mut cached = native
+            .lock()
+            .map_err(|_| fault("poisoned NVN event programme"))?;
         if let Some(prior) = cached.as_ref()
             && prior.storage.mappings_current()
-            && prior.storage.mapping_witnesses().map(|row| row.identity())
+            && prior
+                .storage
+                .mapping_witnesses()
+                .map(|row| row.identity())
                 .eq(storage.mapping_witnesses().map(|row| row.identity()))
         {
             return Ok(prior.program.clone());
         }
         let program = device.event_signal(&storage, *add, *value).map_err(fault)?;
-        *cached = Some(SignalProgram { storage, program: program.clone() });
+        *cached = Some(SignalProgram {
+            storage,
+            program: program.clone(),
+        });
         Ok(program)
     }
 }
@@ -157,8 +165,10 @@ impl CpuEvent {
                         "nvn_cpu_event_observed",
                         format_args!(
                             "word={} physical={} backing={} producer={} value={value}",
-                            word.address(), word.physical_address(),
-                            word.backing_serial(), receipt.value(),
+                            word.address(),
+                            word.physical_address(),
+                            word.backing_serial(),
+                            receipt.value(),
                         ),
                     );
                     return Ok(CpuStep::Done(Some(u64::from(value))));
@@ -173,16 +183,22 @@ impl CpuEvent {
                         "nvn_cpu_signal",
                         format_args!(
                             "word={} value={value} mode={} object={object}",
-                            word.address(), u64::from(add),
+                            word.address(),
+                            u64::from(add),
                         ),
                     );
                     return Ok(CpuStep::Done(None));
                 }
             }
         }
-        let GuestDevice { resources, device, .. } = guest;
+        let GuestDevice {
+            resources, device, ..
+        } = guest;
         Ok(CpuStep::Publish(resources.begin_cpu_range(
-            device, space, word.address(), 4,
+            device,
+            space,
+            word.address(),
+            4,
         )?))
     }
 
@@ -302,7 +318,8 @@ pub(super) fn invoke(
                 add: mode(x[1])?,
                 value: x[2] as u32,
                 object: x[0],
-            }.invoke(guest, call, &space, word);
+            }
+            .invoke(guest, call, &space, word);
         }
         _ => return Ok(false),
     }

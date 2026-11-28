@@ -14,7 +14,10 @@ struct Prehashed(u64);
 impl Hasher for Prehashed {
     fn write(&mut self, bytes: &[u8]) {
         for &b in bytes {
-            self.0 = self.0.wrapping_mul(0x517cc1b727220a95).wrapping_add(u64::from(b));
+            self.0 = self
+                .0
+                .wrapping_mul(0x517cc1b727220a95)
+                .wrapping_add(u64::from(b));
         }
     }
     fn write_u64(&mut self, i: u64) {

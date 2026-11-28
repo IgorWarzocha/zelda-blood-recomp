@@ -201,7 +201,8 @@ impl Ordered {
                 )
             })
         });
-        self.pending.push_back(Output::Encoding { job, publication });
+        self.pending
+            .push_back(Output::Encoding { job, publication });
         self.outstanding += 1;
         Ok(())
     }

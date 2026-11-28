@@ -273,9 +273,7 @@ impl AliasPrefix {
                 } else {
                     let slots = cut.select(point, physical, loan);
                     loan.finish_operation();
-                    slots
-                        .map(|s| point.link(s, device, images))
-                        .transpose()?
+                    slots.map(|s| point.link(s, device, images)).transpose()?
                 };
                 let producer = program.raw_producer(point.index);
                 let event_value = producer.as_ref().and_then(|producer| {

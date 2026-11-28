@@ -1,7 +1,10 @@
 //! Reuse the recorded partition and native operands. Changed physical ranges
 //! still prove every deferred-output dependency at its original operation.
 use super::super::{buffers, outputs::Writes, stream::Entry};
-use super::{gates::Gates, identity::{Identity, Kind}};
+use super::{
+    gates::Gates,
+    identity::{Identity, Kind},
+};
 use crate::{commands::Op, execute::GeneratedIdentity, hazards::BufferScope, samples::Boundary};
 use ash::vk::Handle;
 use std::sync::Arc;
@@ -200,11 +203,7 @@ impl Identity {
                         && flush_or_disjoint(&mut pending, *flush, op)
                 }
                 (
-                    Kind::DynamicCopy {
-                        len,
-                        flush,
-                        origin,
-                    },
+                    Kind::DynamicCopy { len, flush, origin },
                     Op::Copy {
                         src,
                         dst,
@@ -215,8 +214,7 @@ impl Identity {
                         && *origin == current.stat_index()
                         && src.len == *len
                         && dst.len == *len
-                        && ((src.buffer.address + src.offset)
-                            | (dst.buffer.address + dst.offset))
+                        && ((src.buffer.address + src.offset) | (dst.buffer.address + dst.offset))
                             .is_multiple_of(4)
                         && !src.overlaps(dst)
                         && flush_or_disjoint(&mut pending, *flush, op)

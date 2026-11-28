@@ -1,5 +1,61 @@
 //! Guest builder bytes are copyable; live allocations and incarnations are not.
-mod abi;
+mod abi {
+    //! CPU-resident SDK object fields are guest memory, not mutable GPU state.
+    use super::*;
+
+    pub(in crate::graphics) fn invoke(call: &mut Call<'_>, name: &str) -> Result<bool, BootFault> {
+        if let Some(op) = name.strip_prefix("nvnTextureView") {
+            texture::view::sdk(call, op)?;
+            return Ok(true);
+        }
+        if let Some(op) = name.strip_prefix("nvnTextureBuilder") {
+            texture::builder::sdk(call, op)?;
+            return Ok(true);
+        }
+        let x = call.cpu.x;
+        let obj = x[0];
+        let result = match name {
+            "nvnMemoryPoolBuilderSetDefaults" | "nvnBufferBuilderSetDefaults" => {
+                call.write(obj, &[0; 32])?;
+                None
+            }
+            "nvnMemoryPoolBuilderSetDevice" | "nvnBufferBuilderSetDevice" => {
+                call.write(obj, &x[1].to_le_bytes())?;
+                None
+            }
+            "nvnMemoryPoolBuilderSetFlags" => {
+                call.write(add(obj, 24)?, &(x[1] as u32).to_le_bytes())?;
+                None
+            }
+            "nvnMemoryPoolBuilderSetStorage" | "nvnBufferBuilderSetStorage" => {
+                let n = if name.starts_with("nvnBuffer") { 4 } else { 3 };
+                let bytes: Vec<_> = x[1..n].iter().flat_map(|v| v.to_le_bytes()).collect();
+                call.write(add(obj, 8)?, &bytes)?;
+                None
+            }
+            "nvnMemoryPoolBuilderGetDevice" | "nvnBufferBuilderGetDevice" => {
+                Some(u64_at(&call.read(obj, 8)?, 0))
+            }
+            "nvnMemoryPoolBuilderGetMemory"
+            | "nvnBufferBuilderGetMemoryPool"
+            | "nvnMemoryPoolGetBufferAddress" => Some(u64_at(&call.read(add(obj, 8)?, 8)?, 0)),
+            "nvnMemoryPoolBuilderGetSize"
+            | "nvnBufferBuilderGetMemoryOffset"
+            | "nvnMemoryPoolGetSize" => Some(u64_at(&call.read(add(obj, 16)?, 8)?, 0)),
+            "nvnBufferBuilderGetSize" => Some(u64_at(&call.read(add(obj, 24)?, 8)?, 0)),
+            "nvnMemoryPoolBuilderGetFlags" | "nvnMemoryPoolGetFlags" => {
+                let offset = if name.contains("Builder") { 24 } else { 4 };
+                Some(u64::from(u32_at(&call.read(add(obj, offset)?, 4)?, 0)))
+            }
+
+            _ => return Ok(false),
+        };
+        if let Some(value) = result {
+            call.cpu.x[0] = value;
+        }
+        Ok(true)
+    }
+}
 pub(super) use abi::invoke as invoke_abi;
 mod coherency;
 mod descriptor;
@@ -8,7 +64,35 @@ mod pool;
 mod predicate;
 mod preparation;
 mod raw_words;
-mod read_owner;
+mod read_owner {
+    //! Only the actual read-proof owner participates in these short acquisitions.
+    use super::*;
+    use std::sync::{Mutex, MutexGuard, TryLockError};
+
+    pub(super) fn lock<'a, T>(
+        owner: &'a Mutex<T>,
+        role: &'static str,
+    ) -> Result<MutexGuard<'a, T>, BootFault> {
+        if !platform::frame_trace::event_enabled("nvn_preparation_owner_wait") {
+            return owner
+                .lock()
+                .map_err(|_| fault(("NVN read owner poisoned", role)));
+        }
+        match owner.try_lock() {
+            Ok(owner) => Ok(owner),
+            Err(TryLockError::Poisoned(_)) => Err(fault(("NVN read owner poisoned", role))),
+            Err(TryLockError::WouldBlock) => {
+                let _span = platform::frame_trace::Span::begin(
+                    "nvn_preparation_owner_wait",
+                    format_args!("role={role}"),
+                );
+                owner
+                    .lock()
+                    .map_err(|_| fault(("NVN read owner poisoned", role)))
+            }
+        }
+    }
+}
 pub(super) use pointers::{PointerHistory, PointerWitness};
 pub(super) use predicate::{DeviceWords, Operand, Ordered as OrderedPredicate, PredicatePrefix};
 pub(in crate::graphics) use preparation::{PointerRange, ReadResources};

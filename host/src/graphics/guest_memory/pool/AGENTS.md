@@ -1,3 +1,0 @@
-- Pool incarnation owns addresses, not wrapper metadata. Keep guest ABI publication and wrapper eligibility atomic. Admitted books survive replacement. Remap and retirement revoke mapped rows/aliases while original backing is still identifiable.
-- Buffer pointer selection preserves exact positive and negative choices. Overlap precedence is descending base, ascending size, then object order. Old liveness or pool-wide version doesn't prove precedence or current membership.
-- Publish reserved allocation membership only on successful SDK pool registration. Revoke at physical range removal, regardless of lingering snapshots. Keep native physical-to-virtual alias membership accurate on failed replacement too.

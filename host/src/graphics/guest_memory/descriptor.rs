@@ -5,8 +5,155 @@ mod book;
 mod cache;
 mod pages;
 mod receipt;
-mod retirement;
-mod texture;
+mod retirement {
+    //! Live descriptor membership changes with registration, not each retiring pool.
+    //! Admitted books keep their original slots and resource owners independently.
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[derive(Default)]
+    pub(super) struct Index {
+        dependents: BTreeMap<u64, BTreeSet<Slot>>,
+        slots: usize,
+    }
+
+    impl Index {
+        fn dependencies(slot: Slot, value: &Registered) -> impl Iterator<Item = u64> {
+            let texture = match value {
+                Registered::Texture(texture) => Some(texture.backing_serial()),
+                Registered::Sampler(_) => None,
+            };
+            std::iter::once(slot.0).chain(texture.filter(|&serial| serial != slot.0))
+        }
+
+        pub(super) fn insert(&mut self, slot: Slot, value: &Registered) {
+            for serial in Self::dependencies(slot, value) {
+                self.dependents.entry(serial).or_default().insert(slot);
+            }
+            self.slots += 1;
+        }
+
+        pub(super) fn remove(&mut self, slot: Slot, value: &Registered) {
+            for serial in Self::dependencies(slot, value) {
+                if let Some(slots) = self.dependents.get_mut(&serial) {
+                    slots.remove(&slot);
+                    if slots.is_empty() {
+                        self.dependents.remove(&serial);
+                    }
+                }
+            }
+            self.slots -= 1;
+        }
+    }
+
+    impl Descriptors {
+        pub fn retire(&mut self, serial: u64) -> Result<(), BootFault> {
+            self.physical.remove(&serial);
+            let next = add(self.virtual_slots.number(), 1)?;
+            let registered = self.retiring.slots;
+            let removed = self.retiring.dependents.remove(&serial).unwrap_or_default();
+            let mut external = 0;
+            for &slot in &removed {
+                let entry = self
+                    .book
+                    .slots
+                    .get(&slot)
+                    .expect("live descriptor membership");
+                entry.generation.revoke_shared();
+                if slot.0 != serial {
+                    self.physical.get_mut(&slot.0).unwrap().advance(next);
+                    external += 1;
+                }
+                self.retiring.remove(slot, &entry.value);
+            }
+            if !removed.is_empty() {
+                self.virtual_slots.advance(next);
+            }
+            let book = Arc::make_mut(&mut self.book);
+            book.physical.remove(&serial);
+            book.virtual_slots = self.virtual_slots.stamp();
+            let candidates = removed.len();
+            for slot in removed {
+                book.slots.remove(slot);
+                if let Some(generation) = self.physical.get(&slot.0) {
+                    book.physical.insert(slot.0, generation.stamp());
+                }
+            }
+            eprintln!(
+                "nvn.pool_retire_index kind=descriptors pool={serial} candidates={candidates} registered={registered} external={external}"
+            );
+            Ok(())
+        }
+    }
+}
+mod texture {
+    //! A registered slot owns immutable view metadata across admitted book revisions.
+    //! These cells retain successful construction; generation/scope grants use.
+    use super::*;
+    use std::sync::OnceLock;
+
+    #[derive(Default)]
+    pub(super) struct Views {
+        sampled: OnceLock<Arc<PreparedTextureView>>,
+        array: OnceLock<Option<Arc<PreparedTextureView>>>,
+        storage: OnceLock<Arc<PreparedTextureView>>,
+    }
+
+    #[derive(Clone)]
+    pub(in crate::graphics) struct DescriptorTexture(Arc<RegisteredSlot>);
+
+    impl std::ops::Deref for DescriptorTexture {
+        type Target = TextureBinding;
+
+        fn deref(&self) -> &TextureBinding {
+            let Registered::Texture(binding) = &self.0.value else {
+                unreachable!("texture receipt names a registered texture");
+            };
+            binding
+        }
+    }
+
+    impl DescriptorTexture {
+        pub(super) fn from_slot(slot: &Arc<RegisteredSlot>) -> Option<Self> {
+            matches!(&slot.value, Registered::Texture(_)).then(|| Self(slot.clone()))
+        }
+
+        pub(in crate::graphics) fn prepare_view(
+            &self,
+            usage: TextureUsage,
+        ) -> Result<Arc<PreparedTextureView>, BootFault> {
+            let cell = match usage {
+                TextureUsage::Sampled => &self.0.views.sampled,
+                TextureUsage::Storage => &self.0.views.storage,
+                _ => return Ok(Arc::new(TextureBinding::prepare_view(self, usage)?)),
+            };
+            if let Some(view) = cell.get() {
+                return Ok(view.clone());
+            }
+            // Pure format/subresource validation occurs at its original first use.
+            // Failures are returned and never installed in the immutable cell.
+            let view = Arc::new(TextureBinding::prepare_view(self, usage)?);
+            Ok(cell.get_or_init(|| view).clone())
+        }
+
+        pub(in crate::graphics) fn sampled_array_view(
+            &self,
+        ) -> Result<Option<Arc<PreparedTextureView>>, BootFault> {
+            let cell = &self.0.views.array;
+            if let Some(view) = cell.get() {
+                return Ok(view.clone());
+            }
+            let sampled = self.prepare_view(TextureUsage::Sampled)?;
+            let view = if sampled.info().kind == nvn::abi::ImageViewType::TYPE_2D {
+                sampled.sampled_array_view().map(Arc::new)
+            } else {
+                Some(sampled)
+            };
+            // None is a proven incompatible array shape, not a cached failure.
+            Ok(cell.get_or_init(|| view).clone())
+        }
+    }
+}
 pub(in crate::graphics) use cache::{Cached, Scope};
 pub(super) use cache::{Generation, Stamp as GenerationStamp};
 pub(in crate::graphics) use pages::{TexturePage, TexturePageKey, TexturePageSource};

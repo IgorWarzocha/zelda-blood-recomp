@@ -1,2 +1,0 @@
-- A filesystem read loan can cover positional reads and metadata queries, not cursor movement or mutation. Drop it before guest memory publication or scheduling.
-- Admit reached bytes only. Short I/O and NUL termination leave unused capacity unobserved. Preserve first fault and partial output without replaying backend work.

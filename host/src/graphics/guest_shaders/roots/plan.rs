@@ -64,7 +64,10 @@ enum TermPlan {
 }
 
 enum ExtentPlan {
-    Static { extent: n::OffsetRange, opaque: bool },
+    Static {
+        extent: n::OffsetRange,
+        opaque: bool,
+    },
     Fail,
     Dynamic(Box<[TermPlan]>),
 }

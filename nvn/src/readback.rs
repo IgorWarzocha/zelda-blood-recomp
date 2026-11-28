@@ -69,7 +69,9 @@ impl PhysicalSlice {
         std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
         #[cfg(target_arch = "x86_64")]
         // SAFETY: SSE2 is baseline on x86_64.
-        unsafe { std::arch::x86_64::_mm_lfence() };
+        unsafe {
+            std::arch::x86_64::_mm_lfence()
+        };
         unsafe {
             copy_from_wc(
                 (ptr as *const u8).add(self.span.offset as usize),

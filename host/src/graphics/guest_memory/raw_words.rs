@@ -11,12 +11,224 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
-mod events;
+mod events {
+    //! Optional exact values of accepted device event producers. They authorize
+    //! queue ordering and completed SDK scalar reads only; guest RAM visibility
+    //! still belongs to canonical publication.
+    use super::*;
+    use std::sync::OnceLock;
+
+    pub(super) struct EventProof {
+        address: u64,
+        value: Option<u32>,
+        receipt: OnceLock<nvn::Submission>,
+    }
+    impl EventProof {
+        pub fn new(address: u64, value: Option<u32>) -> Self {
+            Self {
+                address,
+                value,
+                receipt: OnceLock::new(),
+            }
+        }
+        pub fn accepted(&self, receipt: &nvn::Submission) {
+            // A batch can contain unrelated work after the atomic. A missing
+            // physical event point is not authority to lend its whole-tail value.
+            if let Some(exact) = receipt.event_receipt(self.address) {
+                self.receipt.get_or_init(|| exact.clone());
+            }
+        }
+    }
+    impl Words {
+        pub fn changes_event(&self, address: u64) -> bool {
+            self.0.overlaps(address..address + 4).next().is_some()
+        }
+
+        pub fn event_result(
+            &self,
+            pending: &Self,
+            loan: &mut WordLoan<'_>,
+            producer: &RawProducer,
+        ) -> Option<u32> {
+            let RawProducer::Event { dst, add, value } = producer else {
+                return None;
+            };
+            if *add {
+                self.read_checked(pending, loan, dst.start)
+                    .ok()
+                    .map(|(prior, _)| prior.wrapping_add(*value))
+            } else {
+                Some(*value)
+            }
+        }
+        fn event_at(&self, address: u64) -> Option<&EventProof> {
+            let end = address.checked_add(4)?;
+            let (range, view) = self.0.overlaps(address..end).next()?;
+            if range != (address..end) {
+                return None;
+            }
+            let event = view.as_ref()?.event.as_deref()?;
+            (event.address == address).then_some(event)
+        }
+
+        /// Nomination from the unsubmitted overlay only. A pending value is not
+        /// a queue-wait receipt and grants neither visibility nor completion.
+        pub fn pending_event_value(&self, address: u64) -> Option<u32> {
+            let event = self.event_at(address)?;
+            if event.receipt.get().is_none() {
+                event.value
+            } else {
+                None
+            }
+        }
+
+        pub fn event_producer(&self, address: u64) -> Option<(u32, nvn::Submission)> {
+            let event = self.event_at(address)?;
+            Some((event.value?, event.receipt.get()?.clone()))
+        }
+
+        pub fn event_observation(&self, address: u64) -> Option<(Option<u32>, nvn::Submission)> {
+            let event = self.event_at(address)?;
+            Some((event.value, event.receipt.get()?.clone()))
+        }
+    }
+}
 use events::EventProof;
 mod loan;
-mod memo;
+mod memo {
+    //! Immutable source fragments already observed by the ordered qualifier.
+    use super::*;
+
+    const SLOTS: usize = 8192;
+
+    struct Entry {
+        source: Weak<Source>,
+        offset: u64,
+        len: u8,
+        bytes: [u8; 4],
+    }
+
+    #[derive(Default)]
+    pub(super) struct Memo(Box<[Option<Entry>]>);
+
+    impl Memo {
+        fn slot(source: &Arc<Source>, offset: u64, len: usize) -> usize {
+            let address = Arc::as_ptr(source) as usize as u64;
+            let hash =
+                (address.rotate_left(32) ^ offset ^ len as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            (hash >> (64 - SLOTS.trailing_zeros())) as usize
+        }
+
+        pub(super) fn read(&self, source: &Arc<Source>, offset: u64, out: &mut [u8]) -> bool {
+            let Some(Some(entry)) = self.0.get(Self::slot(source, offset, out.len())) else {
+                return false;
+            };
+            if !std::ptr::eq(entry.source.as_ptr(), Arc::as_ptr(source))
+                || entry.offset != offset
+                || usize::from(entry.len) != out.len()
+            {
+                return false;
+            }
+            out.copy_from_slice(&entry.bytes[..out.len()]);
+            true
+        }
+
+        pub(super) fn remember(&mut self, source: &Arc<Source>, offset: u64, value: &[u8]) {
+            if self.0.is_empty() {
+                self.0 = std::iter::repeat_with(|| None).take(SLOTS).collect();
+            }
+            let mut bytes = [0; 4];
+            bytes[..value.len()].copy_from_slice(value);
+            self.0[Self::slot(source, offset, value.len())] = Some(Entry {
+                source: Arc::downgrade(source),
+                offset,
+                len: value.len() as u8,
+                bytes,
+            });
+        }
+    }
+}
 mod producer;
-mod small;
+mod small {
+    //! Optional inline upload snapshots live only as long as exact ordered
+    //! physical provenance names them, including surviving copies.
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    };
+
+    const CLASS_MAX: usize = 4 * 1024;
+    const LIVE_LIMIT: usize = 32 << 20;
+
+    #[derive(Default)]
+    pub(in crate::graphics::guest_memory) struct SmallSeeds(Arc<Budget>);
+
+    #[derive(Default)]
+    struct Budget {
+        live: AtomicUsize,
+    }
+
+    #[derive(Clone)]
+    pub(in crate::graphics::guest_memory) enum SmallSeed {
+        NotSmall,
+        BudgetFull,
+        Kept(Arc<Payload>),
+    }
+
+    pub(in crate::graphics::guest_memory) struct Payload {
+        data: Vec<u8>,
+        budget: Arc<Budget>,
+    }
+
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            self.budget.live.fetch_sub(self.data.capacity(), Relaxed);
+        }
+    }
+
+    impl SmallSeeds {
+        pub fn retain(&self, data: Vec<u8>) -> SmallSeed {
+            let bytes = data.capacity();
+            if bytes > CLASS_MAX {
+                return SmallSeed::NotSmall;
+            }
+            let room = self.0.live.try_update(Relaxed, Relaxed, |live| {
+                (live + bytes <= LIVE_LIMIT).then_some(live + bytes)
+            });
+            if room.is_err() {
+                return SmallSeed::BudgetFull;
+            }
+            SmallSeed::Kept(Arc::new(Payload {
+                data,
+                budget: self.0.clone(),
+            }))
+        }
+    }
+
+    impl SmallSeed {
+        pub(super) fn read(&self, offset: u64, out: &mut [u8]) -> Option<()> {
+            let Self::Kept(payload) = self else {
+                return None;
+            };
+            let start = usize::try_from(offset).ok()?;
+            let bytes = payload.data.get(start..start.checked_add(out.len())?)?;
+            out.copy_from_slice(bytes);
+            Some(())
+        }
+
+        pub(super) fn status(&self) -> &'static str {
+            match self {
+                Self::NotSmall => "outside_class",
+                Self::BudgetFull => "budget_full",
+                Self::Kept(_) => "outside_capture",
+            }
+        }
+
+        pub(super) fn present(&self) -> bool {
+            matches!(self, Self::Kept(_))
+        }
+    }
+}
 pub(in crate::graphics::guest_memory) use loan::WordLoan;
 use memo::Memo;
 pub(in crate::graphics::guest_memory) use small::{SmallSeed, SmallSeeds};

@@ -47,12 +47,9 @@ impl Publisher for Stream {
                 Publication::Retained(_) => "retained",
             });
         let fragment = self.fragments + 1;
-        let (queued, woke_issuer, published_ns) = self.reservation.publish(
-            span,
-            &mut self.syncs,
-            fragment,
-            false,
-        )?;
+        let (queued, woke_issuer, published_ns) =
+            self.reservation
+                .publish(span, &mut self.syncs, fragment, false)?;
         self.fragments = fragment;
         self.native_programs += programs;
         if let Some(storage) = storage {

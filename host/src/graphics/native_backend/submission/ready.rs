@@ -108,7 +108,11 @@ pub(super) fn drive(
                 Ok(Message::Prepare(job)) => {
                     let identity = job.accepted.queue();
                     if !failed.contains(&identity) {
-                        queues.entry(identity).or_default().successors.push_back(job);
+                        queues
+                            .entry(identity)
+                            .or_default()
+                            .successors
+                            .push_back(job);
                     }
                 }
                 Ok(Message::Cancel) => return cancel(actor, queues),

@@ -20,7 +20,12 @@ pub(super) struct Bank {
     ignored: [u32; 3],
 }
 impl Bank {
-    pub fn sparse(data: &SparseData, prefix: usize, fixed: Option<&Arc<[Range<u32>]>>, ignored: [u32; 3]) -> Result<Self, Error> {
+    pub fn sparse(
+        data: &SparseData,
+        prefix: usize,
+        fixed: Option<&Arc<[Range<u32>]>>,
+        ignored: [u32; 3],
+    ) -> Result<Self, Error> {
         if data.len() == 0 {
             return Err(Error::Invalid("empty resident bank"));
         }
@@ -35,7 +40,12 @@ impl Bank {
             ignored,
         })
     }
-    pub fn dense(data: &Arc<[u8]>, prefix: usize, fixed: Option<&Arc<[Range<u32>]>>, ignored: [u32; 3]) -> Result<Self, Error> {
+    pub fn dense(
+        data: &Arc<[u8]>,
+        prefix: usize,
+        fixed: Option<&Arc<[Range<u32>]>>,
+        ignored: [u32; 3],
+    ) -> Result<Self, Error> {
         bounds(data.len())?;
         let prefix = prefix.min(data.len());
         Ok(Self {
@@ -46,14 +56,26 @@ impl Bank {
             ignored,
         })
     }
-    pub fn is_sparse(&self, data: &SparseData, prefix: usize, fixed: Option<&Arc<[Range<u32>]>>, ignored: [u32; 3]) -> bool {
+    pub fn is_sparse(
+        &self,
+        data: &SparseData,
+        prefix: usize,
+        fixed: Option<&Arc<[Range<u32>]>>,
+        ignored: [u32; 3],
+    ) -> bool {
         self.prefix == prefix.min(data.len())
             && self.ignored == ignored
             && same_fixed(self.fixed.as_ref(), fixed)
             && matches!(&self.source, Source::Sparse(owner) if owner.same_owner(data))
     }
 
-    pub fn is_dense(&self, data: &Arc<[u8]>, prefix: usize, fixed: Option<&Arc<[Range<u32>]>>, ignored: [u32; 3]) -> bool {
+    pub fn is_dense(
+        &self,
+        data: &Arc<[u8]>,
+        prefix: usize,
+        fixed: Option<&Arc<[Range<u32>]>>,
+        ignored: [u32; 3],
+    ) -> bool {
         self.prefix == prefix.min(data.len())
             && self.ignored == ignored
             && same_fixed(self.fixed.as_ref(), fixed)
@@ -66,7 +88,11 @@ impl Bank {
         }
     }
     fn words(&self) -> Words<'_> {
-        Words { bank: self, at: 0, range: 0 }
+        Words {
+            bank: self,
+            at: 0,
+            range: 0,
+        }
     }
     fn same(&self, other: &Self) -> bool {
         let same_owner = match (&self.source, &other.source) {
@@ -74,7 +100,9 @@ impl Bank {
             (Source::Dense(a), Source::Dense(b)) => Arc::ptr_eq(a, b),
             _ => false,
         };
-        (same_owner && self.end == other.end && self.ignored == other.ignored
+        (same_owner
+            && self.end == other.end
+            && self.ignored == other.ignored
             && same_fixed(self.fixed.as_ref(), other.fixed.as_ref()))
             || self.words().eq(other.words())
     }

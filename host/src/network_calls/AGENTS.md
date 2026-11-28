@@ -1,2 +1,0 @@
-- Keep offline eventfd, poll and resolver semantics independent of host sockets. Capacity checks do not observe input/output bytes. Preserve EFAULT and partial output without replaying event transfer or poll effects.
-- Per-fibre errno lookup may reenter the guest. Never hold an owner lock across it.

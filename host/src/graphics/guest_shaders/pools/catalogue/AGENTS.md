@@ -1,2 +1,0 @@
-- Classify the original immutable descriptor pages with exact logical window placement and physical clips. Independent metadata work cannot observe CPU bytes. Keep page/slot fault order and first accepted row's auxiliary format.
-- Complete array binding retains all actually bound views and read effects. Optional selected rows keep original input acquisition and alias/completion checks. Captured CPU bytes don't prove selection. Compile-only lookahead can borrow an admitted catalogue, not create or realise one.

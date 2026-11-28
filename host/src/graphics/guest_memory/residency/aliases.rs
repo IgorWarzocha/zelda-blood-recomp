@@ -17,11 +17,189 @@ pub(super) use material::MaterialPlans;
 mod prefix;
 mod replicas;
 mod selection;
-mod state;
+mod state {
+    //! Owned ordered effects survive prefix publication without borrowing Resources.
+    use super::*;
+
+    #[derive(Default)]
+    pub(super) struct CutState {
+        pub(super) pending: Pending,
+        // Planner-local knowledge of which image representations can be reused
+        // by the next operation. Not an accepted range/word or CPU-owner delta.
+        pub(super) replicas: replicas::Replicas,
+    }
+
+    pub(super) struct Cut<'a> {
+        pub(super) accepted: &'a Aliases,
+        pub(super) state: &'a mut CutState,
+    }
+
+    impl<'a> Cut<'a> {
+        pub(super) fn new(accepted: &'a Aliases, state: &'a mut CutState) -> Self {
+            Self { accepted, state }
+        }
+    }
+
+    impl CutState {
+        pub(super) fn finish(mut self) -> (Pending, replicas::Replicas) {
+            self.pending.raw_writes.seal();
+            (self.pending, self.replicas)
+        }
+    }
+}
 pub(in crate::graphics::guest_memory) use prefix::{AliasPrefix, Choices};
 use state::{Cut, CutState};
-mod writer_ranges;
-mod writes;
+mod writer_ranges {
+    //! Selector safety uses immutable writer geometry, never current byte authority.
+    //! Retain image geometry once and nominate only exact intersecting writers.
+    use super::*;
+    use std::collections::HashSet;
+
+    #[derive(Default)]
+    pub(super) struct ImageWriters(Box<[Entry]>);
+
+    struct Entry {
+        geometry: Arc<AliasGeometry>,
+        start: u64,
+        end: u64,
+        prefix_end: u64,
+    }
+
+    impl ImageWriters {
+        pub(super) fn new<'a>(accesses: impl Iterator<Item = &'a Access>) -> Self {
+            let mut seen = HashSet::new();
+            let mut entries: Vec<_> = accesses
+                .filter(|access| access.write)
+                .filter_map(|access| {
+                    let geometry = &access.image.geometry;
+                    if !seen.insert(Arc::as_ptr(geometry) as usize) {
+                        return None;
+                    }
+                    Some(Entry {
+                        geometry: geometry.clone(),
+                        start: geometry.ranges.first()?.start,
+                        end: geometry.ranges.last()?.end,
+                        prefix_end: 0,
+                    })
+                })
+                .collect();
+            entries.sort_unstable_by_key(|entry| entry.start);
+            let mut end = 0;
+            for entry in &mut entries {
+                end = end.max(entry.end);
+                entry.prefix_end = end;
+            }
+            Self(entries.into_boxed_slice())
+        }
+
+        pub(super) fn blocks(&self, at: u64) -> bool {
+            let Some(end) = at.checked_add(4) else {
+                return true;
+            };
+            let last = self.0.partition_point(|entry| entry.start < end);
+            let first = self.0[..last].partition_point(|entry| entry.prefix_end <= at);
+            self.0[first..last].iter().any(|entry| {
+                entry.end > at && replicas::geometry_intersects(&entry.geometry, &(at..end))
+            })
+        }
+    }
+
+    /// The immutable physical writer superset can only deny optional selection.
+    /// Actual alias operations still qualify current guest registration per row.
+    pub(super) struct RawWriters(Box<[Range<u64>]>);
+
+    impl RawWriters {
+        pub(super) fn new(raw: impl Iterator<Item = nvn::PhysicalAccess>) -> Self {
+            let mut ranges = raw
+                .map(|access| access.address..access.address + access.size)
+                .collect();
+            writes::coalesce(&mut ranges);
+            Self(ranges.into_boxed_slice())
+        }
+
+        pub(super) fn blocks(&self, at: u64) -> bool {
+            let Some(end) = at.checked_add(4) else {
+                return true;
+            };
+            let first = self.0.partition_point(|range| range.end <= at);
+            self.0.get(first).is_some_and(|range| range.start < end)
+        }
+    }
+}
+mod writes {
+    //! Content changes remain observable when an image's producer plane is unchanged.
+    //! Retain one exact geometry per cut instead of reinserting its runs per draw.
+    use super::*;
+
+    #[derive(Default)]
+    pub(super) struct Journal(HashMap<usize, Arc<AliasGeometry>>);
+
+    impl Journal {
+        pub(super) fn record(&mut self, geometry: &Arc<AliasGeometry>) {
+            self.0
+                .entry(Arc::as_ptr(geometry) as usize)
+                .or_insert_with(|| geometry.clone());
+        }
+
+        pub(super) fn len(&self) -> usize {
+            self.0.len()
+        }
+
+        pub(super) fn invalidate(&self, releases: &mut Intervals<HostVisible>) {
+            for geometry in self.0.values() {
+                if !releases.any() {
+                    continue;
+                }
+                releases.remove_disjoint(&geometry.ranges);
+            }
+        }
+    }
+
+    /// Actual writes whose accepted raw owner did not need an overlay mutation.
+    /// Sealed once after ordered preparation, before any submission observer uses it.
+    #[derive(Default)]
+    pub(super) struct RawJournal(Vec<Range<u64>>);
+
+    impl RawJournal {
+        pub(super) fn record(&mut self, range: Range<u64>) {
+            if let Some(last) = self.0.last_mut()
+                && last.start <= range.end
+                && range.start <= last.end
+            {
+                last.start = last.start.min(range.start);
+                last.end = last.end.max(range.end);
+            } else {
+                self.0.push(range);
+            }
+        }
+
+        pub(super) fn len(&self) -> usize {
+            self.0.len()
+        }
+
+        pub(super) fn seal(&mut self) {
+            coalesce(&mut self.0);
+        }
+
+        pub(super) fn invalidate(&self, releases: &mut Intervals<HostVisible>) {
+            releases.remove_disjoint(&self.0);
+        }
+    }
+
+    pub(super) fn coalesce(ranges: &mut Vec<Range<u64>>) {
+        ranges.sort_unstable_by_key(|range| range.start);
+        let mut count = 0;
+        for index in 0..ranges.len() {
+            if count != 0 && ranges[index].start <= ranges[count - 1].end {
+                ranges[count - 1].end = ranges[count - 1].end.max(ranges[index].end);
+            } else {
+                ranges.swap(count, index);
+                count += 1;
+            }
+        }
+        ranges.truncate(count);
+    }
+}
 pub(in crate::graphics::guest_memory) use selection::{AliasPoint, LinkImages};
 use writer_ranges::{ImageWriters, RawWriters};
 

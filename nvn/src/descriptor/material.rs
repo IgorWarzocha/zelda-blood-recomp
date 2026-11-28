@@ -9,9 +9,145 @@ use std::{
     sync::{Arc, Mutex},
 };
 mod arrays;
-mod charge;
+mod charge {
+    //! Logical material metadata only. Selected native products have their own
+    //! existing process-wide byte budget; catalogue arrays belong to their owner.
+    use super::*;
+    use crate::metadata::{arc, tree};
+    use std::mem::{size_of, size_of_val};
+
+    pub(super) struct Measurement {
+        private: usize,
+        retained: usize,
+    }
+    impl DescriptorMaterial {
+        fn measurement(&self) -> &Measurement {
+            self.0.measurement.get_or_init(|| {
+                let private = private(&self.0);
+                Measurement {
+                    private,
+                    retained: private
+                        + self
+                            .shared_texture_effects()
+                            .map(|effects| effects.retained_metadata_bytes())
+                            .sum::<usize>(),
+                }
+            })
+        }
+        pub fn retained_metadata_bytes(&self) -> usize {
+            self.measurement().retained
+        }
+        pub fn private_metadata_bytes(&self) -> usize {
+            self.measurement().private
+        }
+    }
+    fn private(m: &Arc<Material>) -> usize {
+        let mut bytes = arc(m)
+            + size_of_val(m.descriptors.as_ref())
+            + size_of_val(m.binding_ids.as_ref())
+            + size_of_val(m.samplers.as_ref())
+            + size_of_val(m.arrays.as_ref())
+            + size_of_val(m.heap_arrays.as_ref())
+            + m.textures.private_bytes()
+            + arc(&m.surfaces)
+            + m.buffers.metadata_bytes()
+            + tree::<u32, ()>(m.sparse.len())
+            + m.ordinals.as_ref().map_or(0, |a| size_of_val(a.as_ref()));
+        if let Some(o) = &m.ordered {
+            bytes += size_of::<Ordered>()
+                + (o.slots.capacity() + o.mandatory.capacity()) * size_of::<usize>()
+                + tree::<u32, usize>(o.counts.len())
+                + size_of_val(o.groups.as_ref())
+                + arc(&o.mandatory_surfaces)
+                + o.groups
+                    .iter()
+                    .map(SampledGroup::private_bytes)
+                    .sum::<usize>();
+        }
+        bytes
+    }
+}
 mod effects;
-mod heap;
+mod heap {
+    //! Physical ordinal arrays belong to original catalogues, independently of
+    //! current selected effects and descriptor-book admission.
+    use super::*;
+    use native_vk::graphics::{
+        GraphicsHeapArray, GraphicsHeapArrayOwner, GraphicsHeapPlan, RetainedDevice,
+    };
+    /// One resource-free scalar catalogue nominates its current ordinal table.
+    #[derive(Default)]
+    pub struct SampledArrayOwner {
+        owner: std::sync::OnceLock<Arc<GraphicsHeapArrayOwner>>,
+    }
+    impl SampledArrayOwner {
+        pub(super) fn lend(&self, count: u32) -> Arc<GraphicsHeapArrayOwner> {
+            let owner = self
+                .owner
+                .get_or_init(|| Arc::new(GraphicsHeapArrayOwner::new(count)));
+            if owner.count() == count {
+                owner.clone()
+            } else {
+                // A foreign count cannot acquire this scalar owner's ordinal proof.
+                Arc::new(GraphicsHeapArrayOwner::new(count))
+            }
+        }
+    }
+    pub(super) type Arrays = Arc<Owners>;
+    #[derive(Default)]
+    pub(super) struct Owners {
+        bindings: Mutex<Vec<(u32, Arc<GraphicsHeapArrayOwner>)>>,
+    }
+    pub(super) fn collect(groups: &[SampledGroup]) -> Arrays {
+        let mut bindings = Vec::with_capacity(groups.len());
+        for group in groups {
+            match bindings.binary_search_by_key(
+                &group.binding(),
+                |v: &(u32, Arc<GraphicsHeapArrayOwner>)| v.0,
+            ) {
+                Ok(at) if Arc::ptr_eq(&bindings[at].1, group.heap_owner()) => {}
+                Ok(at) => {
+                    bindings[at].1 = Arc::new(GraphicsHeapArrayOwner::new(
+                        bindings[at].1.count().max(group.heap_count()),
+                    ));
+                }
+                Err(at) => bindings.insert(at, (group.binding(), group.heap_owner().clone())),
+            }
+        }
+        Arc::new(Owners {
+            bindings: Mutex::new(bindings),
+        })
+    }
+    impl DescriptorMaterial {
+        pub(crate) fn heap_array(
+            &self,
+            binding: u32,
+            count: u32,
+            device: &RetainedDevice,
+            plan: &GraphicsHeapPlan,
+        ) -> Result<Option<GraphicsHeapArray>, Error> {
+            // The schema already established this exact live count. Publish one
+            // small binding owner lazily, without another descriptor/catalogue scan.
+            let owner =
+                {
+                    let mut bindings =
+                        self.0.heap_arrays.bindings.lock().map_err(|_| {
+                            Error::Invalid("resident material array owner poisoned")
+                        })?;
+                    match bindings.binary_search_by_key(&binding, |v| v.0) {
+                        Ok(at) if bindings[at].1.count() >= count => bindings[at].1.clone(),
+                        Ok(_) => return Ok(None),
+                        Err(at) => {
+                            let owner = Arc::new(GraphicsHeapArrayOwner::new(count));
+                            bindings.insert(at, (binding, owner.clone()));
+                            owner
+                        }
+                    }
+                };
+            owner.lend(device, plan).map_err(super::super::heap::error)
+        }
+    }
+}
 mod inputs;
 mod plan;
 pub(super) mod products;

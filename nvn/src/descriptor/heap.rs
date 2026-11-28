@@ -66,7 +66,8 @@ impl HeapPlans {
         {
             return Ok(cached.clone());
         }
-        let encoded = unsafe { ctx.renderer.encode_heap_buffer(kind, address, size) }.map_err(error)?;
+        let encoded =
+            unsafe { ctx.renderer.encode_heap_buffer(kind, address, size) }.map_err(error)?;
         let mut cache = self
             .buffers
             .lock()
@@ -328,9 +329,9 @@ impl HeapPlan {
                 if !std::ptr::eq(ctx, slice.span.buffer.ctx.as_ref()) {
                     return Err(Error::WrongDevice);
                 }
-                let bytes = ctx
-                    .heap_plans
-                    .buffer_descriptor(ctx, kind, slice.address(), slice.size())?;
+                let bytes =
+                    ctx.heap_plans
+                        .buffer_descriptor(ctx, kind, slice.address(), slice.size())?;
                 return Ok(Encoded::Owned(bytes));
             }
             _ => {

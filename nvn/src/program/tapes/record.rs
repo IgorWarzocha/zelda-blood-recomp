@@ -349,7 +349,14 @@ pub(super) fn record(
             }
             Kind::DynamicCopy { len, flush, origin } => {
                 if *flush {
-                    outputs.flush_retained(ctx, cmd, &mut rendering, &mut buffers, Cause::Transfer, None)?;
+                    outputs.flush_retained(
+                        ctx,
+                        cmd,
+                        &mut rendering,
+                        &mut buffers,
+                        Cause::Transfer,
+                        None,
+                    )?;
                 }
                 dependencies.before(op, ctx, cmd, &mut rendering);
                 rendering.end(ctx, cmd, Cut::Command(CommandCut::BufferTransfer));
@@ -368,7 +375,14 @@ pub(super) fn record(
             }
             Kind::Copy { flush, .. } | Kind::Fill { flush, .. } => {
                 if *flush {
-                    outputs.flush_retained(ctx, cmd, &mut rendering, &mut buffers, Cause::Transfer, None)?;
+                    outputs.flush_retained(
+                        ctx,
+                        cmd,
+                        &mut rendering,
+                        &mut buffers,
+                        Cause::Transfer,
+                        None,
+                    )?;
                 }
                 dependencies.before(op, ctx, cmd, &mut rendering);
                 rendering.end(ctx, cmd, Cut::Command(CommandCut::BufferTransfer));

@@ -192,7 +192,8 @@ impl Recorder<'_> {
             .maps
             .ok_or(Error::Invalid("guest address needs live NVN map"))?;
         let spans = maps.resolve(va, n, self.used)?;
-        self.footprint.use_operand(va, va + n, read, write, overwrite);
+        self.footprint
+            .use_operand(va, va + n, read, write, overwrite);
         Ok(spans)
     }
 

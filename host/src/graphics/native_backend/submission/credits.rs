@@ -4,7 +4,10 @@ use super::fault;
 use crate::fault::BootFault;
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::{Arc, Condvar, Mutex, atomic::{AtomicUsize, Ordering}},
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -34,9 +37,7 @@ impl State {
             .waiters
             .iter()
             .take_while(|(id, _)| Some(*id) != ticket)
-            .any(|&(_, waiting)| {
-                waiting == queue || (!head && self.jobs.contains_key(&waiting))
-            })
+            .any(|&(_, waiting)| waiting == queue || (!head && self.jobs.contains_key(&waiting)))
     }
 
     fn trace(&self, edge: &str, queue: u32, ticket: Option<u64>) {
@@ -62,7 +63,10 @@ impl State {
     }
 
     fn release(&mut self, queue: u32) {
-        let count = self.jobs.get_mut(&queue).expect("original preparation credit");
+        let count = self
+            .jobs
+            .get_mut(&queue)
+            .expect("original preparation credit");
         *count -= 1;
         if *count == 0 {
             self.jobs.remove(&queue);
@@ -85,11 +89,15 @@ pub(super) struct Credits {
 impl Credits {
     pub(super) fn new(renderer: vk::graphics::RetainedDevice) -> Self {
         Self {
-            state: Mutex::new(State { shared_limit: MAX_SHARED_JOBS, ..State::default() }),
+            state: Mutex::new(State {
+                shared_limit: MAX_SHARED_JOBS,
+                ..State::default()
+            }),
             changed: Condvar::new(),
             renderer,
             pressure_limit: std::thread::available_parallelism()
-                .map_or(1, usize::from).min(MAX_SHARED_JOBS),
+                .map_or(1, usize::from)
+                .min(MAX_SHARED_JOBS),
             attempts: AtomicUsize::new(0),
         }
     }
@@ -97,7 +105,11 @@ impl Credits {
     /// Sample outside GuestDevice, metadata and the credit state lock.
     /// A tight reserve reduces speculative successors, never a queue head.
     pub(super) fn refresh_if_due(&self) -> Result<(), BootFault> {
-        if self.attempts.fetch_add(1, Ordering::Relaxed).is_multiple_of(16) {
+        if self
+            .attempts
+            .fetch_add(1, Ordering::Relaxed)
+            .is_multiple_of(16)
+        {
             self.refresh()?;
         }
         Ok(())
@@ -105,7 +117,11 @@ impl Credits {
 
     fn refresh(&self) -> Result<(), BootFault> {
         let spare = self.renderer.runtime_speculation_headroom();
-        let limit = if spare == Some(0) { self.pressure_limit } else { MAX_SHARED_JOBS };
+        let limit = if spare == Some(0) {
+            self.pressure_limit
+        } else {
+            MAX_SHARED_JOBS
+        };
         let mut state = self.state.lock().map_err(fault)?;
         if state.shared_limit != limit {
             state.shared_limit = limit;
@@ -113,7 +129,8 @@ impl Credits {
                 "nvn_submit_credit",
                 format_args!(
                     "edge=limit shared_limit={limit} shared_jobs={} heads={} reserve_spare={spare:?}",
-                    state.shared, state.jobs.len()
+                    state.shared,
+                    state.jobs.len()
                 ),
             );
             drop(state);
@@ -128,7 +145,10 @@ impl Credits {
         queue: u32,
         mut previous: Option<Waiter>,
     ) -> Result<Result<Credit, Waiter>, BootFault> {
-        if previous.as_ref().is_some_and(|waiter| waiter.queue != queue) {
+        if previous
+            .as_ref()
+            .is_some_and(|waiter| waiter.queue != queue)
+        {
             return Err(fault("NVN queue replaced while awaiting admission"));
         }
         let mut state = self.state.lock().map_err(fault)?;
@@ -209,7 +229,9 @@ impl Waiter {
             if state.shared_limit < MAX_SHARED_JOBS {
                 // Actual external memory pressure may recede without a job
                 // retiring. Only this pressure-limited case needs a recheck.
-                let (next, timeout) = owner.changed.wait_timeout(state, Duration::from_millis(250))
+                let (next, timeout) = owner
+                    .changed
+                    .wait_timeout(state, Duration::from_millis(250))
                     .map_err(fault)?;
                 state = next;
                 if timeout.timed_out() {

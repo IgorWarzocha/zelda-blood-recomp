@@ -96,9 +96,7 @@ impl RecordingPool {
             if rows.is_empty() {
                 break;
             }
-            let credit = (lane + 1 < lanes)
-                .then(|| self.budget.acquire(0))
-                .flatten();
+            let credit = (lane + 1 < lanes).then(|| self.budget.acquire(0)).flatten();
             let asynchronous = credit.is_some();
             let prepare = prepare.clone();
             let running = running.clone();

@@ -44,7 +44,12 @@ impl Cut<'_> {
         self.write_raw_plane_inner(range, plane, true);
     }
 
-    fn write_raw_plane_inner(&mut self, range: Range<u64>, plane: OwnerPlane, invalidate_words: bool) {
+    fn write_raw_plane_inner(
+        &mut self,
+        range: Range<u64>,
+        plane: OwnerPlane,
+        invalidate_words: bool,
+    ) {
         if range.is_empty() {
             return;
         }

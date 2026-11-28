@@ -91,11 +91,9 @@ impl Native {
         pending: &mut Option<nvn::Recording>,
     ) -> Result<(), BootFault> {
         self.finish_prefix(pending, |recording| {
-            owner.device.finish_retained_planned(
-                recording,
-                owner.recording_pool,
-                owner.resources,
-            )
+            owner
+                .device
+                .finish_retained_planned(recording, owner.recording_pool, owner.resources)
         })
     }
 

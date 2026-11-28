@@ -33,10 +33,7 @@ struct Selection {
 }
 
 impl Encodings {
-    pub(super) fn key(
-        launches: &[LaunchMaterials],
-        report_cuts: Box<[ReportSelection]>,
-    ) -> Key {
+    pub(super) fn key(launches: &[LaunchMaterials], report_cuts: Box<[ReportSelection]>) -> Key {
         let materials = launches
             .iter()
             .flat_map(|launch| {

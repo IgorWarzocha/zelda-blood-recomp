@@ -12,8 +12,8 @@ use binding::{Interface, Ready};
 pub(crate) mod lifetime;
 mod local;
 mod retention;
-pub(crate) use retention::Cache;
 pub(crate) use local::Local;
+pub(crate) use retention::Cache;
 
 #[derive(Clone, Default)]
 pub struct LaunchPlan(Arc<Mutex<State>>);

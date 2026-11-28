@@ -151,10 +151,7 @@ impl<'a> Watch<'a> {
         Some(flags.into_boxed_slice())
     }
 
-    pub(super) fn register(
-        mut self,
-        revoke: &Arc<dyn Fn() + Send + Sync>,
-    ) -> Option<Vec<Lease>> {
+    pub(super) fn register(mut self, revoke: &Arc<dyn Fn() + Send + Sync>) -> Option<Vec<Lease>> {
         self.dedup();
         self.owners
             .iter()

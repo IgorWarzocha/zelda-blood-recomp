@@ -13,8 +13,163 @@ use std::sync::{
 };
 mod binding;
 pub(crate) mod diagnostic;
-pub(crate) mod transfer;
-mod values;
+pub(crate) mod transfer {
+    //! Exact buffer actions implemented by a conditional compute dispatch.
+    //! Vulkan copy/fill commands themselves ignore conditional rendering.
+    use super::{Gate, Span};
+    use crate::commands::{CopyOrigin, Op};
+    use ash::vk;
+
+    const COPY: u32 = 16;
+    const FILL: u32 = 32;
+    const LANES: u32 = 32;
+
+    /// DrawOperand is a private preparation copy qualified by its sole consuming
+    /// indirect draw. It remains unconditional, including in retained tapes.
+    pub(crate) fn is_action(op: &Op) -> bool {
+        match op {
+            Op::Copy { origin, .. } => !matches!(origin, CopyOrigin::DrawOperand),
+            Op::Fill { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// Retain exact 32-bit accesses. No widened loads, read/modify/write edges or
+    /// new alignment requirements are imposed on bodies left to the CPU path.
+    pub(crate) fn supported(op: &Op) -> bool {
+        match op {
+            Op::Copy { src, dst, .. } if is_action(op) => {
+                word_span(src) && word_span(dst) && src.len == dst.len && !src.overlaps(dst)
+            }
+            Op::Fill { dst, .. } => word_span(dst),
+            _ => false,
+        }
+    }
+
+    fn word_span(span: &Span) -> bool {
+        span.len != 0 && span.len % 4 == 0 && (span.buffer.address + span.offset) % 4 == 0
+    }
+
+    impl Gate {
+        /// Admission has already qualified these immutable spans. Every invocation
+        /// keeps their original owners and the private verdict alive through issue.
+        pub(crate) fn transfer(&self, cmd: vk::CommandBuffer, op: &Op) -> bool {
+            let (source, dst, mode) = match op {
+                Op::Copy { src, dst, .. } if is_action(op) => {
+                    (src.buffer.address + src.offset, dst, COPY)
+                }
+                Op::Fill { dst, word } => (u64::from(*word), dst, FILL),
+                _ => return false,
+            };
+            debug_assert!(supported(op));
+            let groups =
+                self.engine.ctx.caps.limits.max_compute_work_group_count[0].min(u32::MAX / LANES);
+            let max_words = u64::from(groups) * u64::from(LANES);
+            let mut offset = 0;
+            while offset < dst.len {
+                let words = ((dst.len - offset) / 4).min(max_words);
+                let source = if mode == COPY {
+                    source + offset
+                } else {
+                    source
+                };
+                self.engine.bind(
+                    cmd,
+                    [source, words, dst.buffer.address + dst.offset + offset],
+                    mode,
+                );
+                self.execute(cmd, || unsafe {
+                    self.engine
+                        .ctx
+                        .vk
+                        .cmd_dispatch(cmd, (words as u32).div_ceil(LANES), 1, 1);
+                });
+                offset += words * 4;
+            }
+            true
+        }
+    }
+}
+mod values {
+    //! Bounded page retention for distinct original conditional result words.
+    use crate::{
+        Error,
+        allocation::{Buffer, Span},
+        context::Context,
+    };
+    use std::{collections::VecDeque, sync::Arc};
+
+    const PAGE_BYTES: u64 = 64 << 10;
+    const RETAINED_PAGES: usize = 16;
+
+    struct Page {
+        buffer: Arc<Buffer>,
+        used: u64,
+    }
+
+    #[derive(Default)]
+    pub(super) struct Arena {
+        current: Option<Page>,
+        retired: VecDeque<Arc<Buffer>>,
+        requests: u64,
+        created: u64,
+        reused: u64,
+    }
+
+    impl Arena {
+        pub(super) fn lease(&mut self, ctx: &Arc<Context>) -> Result<Span, Error> {
+            if let Some(page) = &mut self.current
+                && Arc::strong_count(&page.buffer) == 1
+            {
+                // Every comparison, gate, recording and in-flight submission owns
+                // this same Buffer strongly. No weak value lease can revive a word.
+                page.used = 0;
+                self.reused += 1;
+            }
+            let replace = self.current.as_ref().is_none_or(|p| p.used == PAGE_BYTES);
+            if replace {
+                let available = self.retired.iter().position(|b| Arc::strong_count(b) == 1);
+                let buffer = if let Some(index) = available {
+                    self.reused += 1;
+                    self.retired.remove(index).unwrap()
+                } else {
+                    let buffer = Buffer::predicate(ctx, PAGE_BYTES)?;
+                    self.created += 1;
+                    buffer
+                };
+                if let Some(previous) = self.current.replace(Page { buffer, used: 0 }) {
+                    while self.retired.len() >= RETAINED_PAGES {
+                        self.retired.pop_front();
+                    }
+                    self.retired.push_back(previous.buffer);
+                }
+            }
+            let page = self.current.as_mut().unwrap();
+            let span = Span {
+                buffer: page.buffer.clone(),
+                offset: page.used,
+                len: 4,
+            };
+            page.used += 4;
+            self.requests += 1;
+            if replace || self.requests.is_multiple_of(1024) {
+                platform::frame_trace::event(
+                    "nvn_predicate_values",
+                    format_args!(
+                        "values={} pages_created={} page_reuses={} words_per_page={} cached_pages={} cached_page_bytes={}",
+                        self.requests,
+                        self.created,
+                        self.reused,
+                        PAGE_BYTES / 4,
+                        self.retired.len() + 1,
+                        (self.retired.len() as u64 + 1) * PAGE_BYTES,
+                    ),
+                );
+            }
+            Ok(span)
+        }
+    }
+}
 pub(crate) use binding::{Binding, Gates};
 
 pub enum OpPredicate {
@@ -260,7 +415,12 @@ impl Engine {
     }
 
     pub(crate) fn record_copy_table(&self, cmd: vk::CommandBuffer, entry_bda: u64, words: u32) {
-        self.dispatch(cmd, [entry_bda, u64::from(words), 0], 64, words.div_ceil(32));
+        self.dispatch(
+            cmd,
+            [entry_bda, u64::from(words), 0],
+            64,
+            words.div_ceil(32),
+        );
     }
 
     fn new(ctx: &Arc<Context>, tracing: bool) -> Result<Self, Error> {

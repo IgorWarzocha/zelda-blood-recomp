@@ -88,7 +88,8 @@ impl Marker {
             // The preceding fault copy and exact HOST releases are in this
             // same command buffer; the qualified RADV EOP orders the event.
             ctx.vk.cmd_set_event2(
-                command, self.event,
+                command,
+                self.event,
                 &vk::DependencyInfo::default().memory_barriers(&event_scope),
             );
         }
@@ -108,21 +109,25 @@ impl Drop for Marker {
 /// An explicit availability/visibility release before either the qualified
 /// event or an ALL_COMMANDS timeline signal observed by the host.
 pub(super) fn release(ctx: &Context, command: vk::CommandBuffer, spans: &[PhysicalSlice]) {
-    let barriers = spans.iter().map(|slice| {
-        vk::BufferMemoryBarrier2::default()
-            .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-            .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
-            .dst_stage_mask(vk::PipelineStageFlags2::HOST)
-            .dst_access_mask(vk::AccessFlags2::HOST_READ)
-            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .buffer(slice.span.buffer.handle)
-            .offset(slice.span.offset)
-            .size(slice.span.len)
-    }).collect::<Vec<_>>();
+    let barriers = spans
+        .iter()
+        .map(|slice| {
+            vk::BufferMemoryBarrier2::default()
+                .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
+                .dst_stage_mask(vk::PipelineStageFlags2::HOST)
+                .dst_access_mask(vk::AccessFlags2::HOST_READ)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .buffer(slice.span.buffer.handle)
+                .offset(slice.span.offset)
+                .size(slice.span.len)
+        })
+        .collect::<Vec<_>>();
     unsafe {
         ctx.vk.cmd_pipeline_barrier2(
-            command, &vk::DependencyInfo::default().buffer_memory_barriers(&barriers),
+            command,
+            &vk::DependencyInfo::default().buffer_memory_barriers(&barriers),
         );
     }
 }

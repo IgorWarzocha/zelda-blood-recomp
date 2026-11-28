@@ -11,51 +11,34 @@
 #[allow(unsafe_code)]
 mod active;
 mod args;
-mod bindings;
 mod boot;
-mod callbacks;
-mod content;
-#[allow(unsafe_code)]
-mod copy_calls;
-#[allow(unsafe_code)]
-mod ctors;
 mod enter;
 mod error;
-mod exefs;
 mod fault;
 #[allow(unsafe_code)]
 mod fs_calls;
 #[allow(unsafe_code)]
 mod graphics;
-mod ipc_svc;
-mod map;
+mod loader;
 #[allow(unsafe_code)]
 mod media_calls;
-mod memory_svc;
 #[allow(unsafe_code)]
 mod native;
 #[allow(unsafe_code)]
 mod native_fibers;
-#[allow(unsafe_code)]
-mod native_load;
 mod native_threads;
 #[allow(unsafe_code)]
 mod network_calls;
-mod npdm;
-mod place;
-mod plan;
 mod presentation;
-mod profile_owner;
-#[allow(unsafe_code)]
-mod query_svc;
-mod report;
 mod resolution;
-mod schedule;
 #[allow(unsafe_code)]
 mod svc;
 #[allow(unsafe_code)]
 mod system_calls;
-mod ticks;
+
+pub(crate) use boot::{bindings, callbacks, copy_calls, profile_owner, report, schedule, ticks};
+pub(crate) use loader::{content, ctors, exefs, map, native_load, npdm, place, plan};
+pub(crate) use svc::{ipc_svc, memory_svc, query_svc};
 
 use std::io::{self, Write};
 use std::path::Path;

@@ -12,16 +12,173 @@ use crate::graphics::{
 };
 use crate::map::SharedSpace;
 use std::sync::Arc;
-mod event_demands;
+mod event_demands {
+    //! An original blocked consumer can nominate a submit cut, never satisfy a wait.
+    use super::super::events::matches_wait;
+    use crate::graphics::guest_memory::EventWord;
+    use std::collections::BTreeMap;
+
+    #[derive(Default)]
+    pub(in crate::graphics::guest_commands) struct EventDemands {
+        blocked: BTreeMap<u32, Wait>,
+    }
+
+    struct Wait {
+        address: u64,
+        physical: u64,
+        backing: u64,
+        expected: u32,
+        wrap: bool,
+    }
+
+    impl EventDemands {
+        pub fn blocked(&mut self, queue: u32, word: &EventWord, expected: u32, wrap: bool) {
+            // pump_one retires the previous condition before advancing this exact
+            // queue incarnation. Keep only its current blocked word and comparison.
+            self.blocked.insert(
+                queue,
+                Wait {
+                    address: word.address(),
+                    physical: word.physical_address(),
+                    backing: word.backing_serial(),
+                    expected,
+                    wrap,
+                },
+            );
+        }
+
+        pub fn clear(&mut self, queue: u32) {
+            if !self.blocked.is_empty() {
+                self.blocked.remove(&queue);
+            }
+        }
+
+        /// None means an ADD result is unknown, not that its wait is satisfied.
+        /// Publish a potentially releasing producer rather than hold it behind a
+        /// suffix. Only the consumer's live observation can decide the wait.
+        pub fn needs_signal(&self, producer: u32, word: &EventWord, result: Option<u32>) -> bool {
+            self.blocked.iter().any(|(&queue, demand)| {
+                queue != producer
+                    && demand.address == word.address()
+                    && demand.physical == word.physical_address()
+                    && demand.backing == word.backing_serial()
+                    && result.is_none_or(|value| matches_wait(value, demand.expected, demand.wrap))
+            })
+        }
+    }
+}
 pub(super) use event_demands::EventDemands;
 mod events;
 pub(super) use events::DelayedWait;
 mod issue;
-pub(super) use issue::{Ready, flush};
 use issue::ready_prefix;
-mod pump;
+pub(super) use issue::{Ready, flush};
+mod pump {
+    //! Requalify the queue and publish its latest readiness under SDK ownership.
+    use super::super::GuestDevice;
+    use super::*;
+
+    pub(in crate::graphics::guest_commands) fn pump_one(
+        guest: &mut GuestDevice,
+        space: &SharedSpace,
+        progress: &crate::graphics::Progress,
+        address: u64,
+    ) -> Result<Advance, BootFault> {
+        let _fault_cut = guest.resources.native_fault_cut_window();
+        let State {
+            queues,
+            pending,
+            wake,
+            render_demand,
+            recording_pool,
+            event_demands,
+            ..
+        } = &mut guest.commands;
+        let queue = queues
+            .get_mut(&address)
+            .ok_or_else(|| fault(("invalid NVN queue", address)))?;
+        // Only the current blocked operation can nominate a producer cut.
+        event_demands.clear(queue.identity);
+        let advance = Gpu {
+            demand: render_demand,
+            device: &mut guest.device,
+            renderer: &mut guest.renderer,
+            window: &mut guest.window,
+            resources: &mut guest.resources,
+            scene: &mut guest.scene,
+            space,
+            progress,
+            wake,
+            recording_pool: recording_pool.as_ref(),
+            event_demands,
+            accepted_submission: false,
+        }
+        .advance(queue)?;
+        if matches!(&advance, Advance::Complete) {
+            pending.remove(&address);
+        }
+        Ok(advance)
+    }
+}
 pub(super) use pump::pump_one;
-mod present;
+mod present {
+    //! Queue ownership ends at the real texture-copy receipt, not a display count.
+    use super::*;
+    use crate::graphics::native_window::PresentJob;
+
+    impl Gpu<'_> {
+        pub(super) fn issue_present(
+            &mut self,
+            queue: &mut Queue,
+            job: &mut Option<Box<PresentJob>>,
+            end: &Issue,
+        ) -> Result<Advance, BootFault> {
+            // The predecessor prefix was flushed by the caller. A cancelled
+            // present stays an unresolved queue position until process teardown.
+            // Its slot, sync and later work cannot observe an invented copy.
+            let Some(job) = job.take() else {
+                return Ok(present_closed(end));
+            };
+            let Some(copy) = job.issue(
+                self.device,
+                self.renderer,
+                self.scene,
+                self.resources,
+                self.window,
+            )?
+            else {
+                platform::frame_trace::event(
+                    "nvn_queued_present",
+                    format_args!(
+                        "edge=cancelled-close queue_identity={} issue={}",
+                        queue.identity,
+                        end.trace_key()
+                    ),
+                );
+                return Ok(present_closed(end));
+            };
+            let predecessor = queue.tail.as_ref().map(nvn::Submission::value);
+            platform::frame_trace::event(
+                "nvn_queued_present",
+                format_args!(
+                    "edge=accepted queue_identity={} issue={} predecessor={predecessor:?} copy={}",
+                    queue.identity,
+                    end.trace_key(),
+                    copy.value()
+                ),
+            );
+            self.accepted_submission = true;
+            self.publish(end, Some(copy.clone()))?;
+            queue.tail = Some(copy);
+            self.resources.report_sampled_history();
+            Ok(Advance::Complete)
+        }
+    }
+
+    fn present_closed(end: &Issue) -> Advance {
+        Advance::Blocked(Block::Issue("present-closed", end.trace_key() as u64))
+    }
+}
 mod retirement;
 pub(super) use retirement::Cuts;
 pub(in crate::graphics) use retirement::PoolIssue;

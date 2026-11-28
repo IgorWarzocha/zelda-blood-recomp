@@ -3,11 +3,11 @@
 mod credits;
 mod ready;
 use super::*;
-use credits::{Credit, Credits};
 use crate::{
     active::{self, Boot},
     native_threads::Wake,
 };
+use credits::{Credit, Credits};
 use std::sync::{
     OnceLock,
     atomic::{AtomicBool, Ordering},
@@ -118,7 +118,11 @@ impl Worker {
     /// After all guest threads return, stop new continuation polls. Existing
     /// pipeline and recording owners stay live until the issuer has joined.
     pub(crate) fn freeze(&self) {
-        let _admitting = self.owner.admitting.lock().unwrap_or_else(|e| e.into_inner());
+        let _admitting = self
+            .owner
+            .admitting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         self.inbox.frozen.store(true, Ordering::Release);
         self.inbox.credits.close();
         self.inbox.wake.notify();
@@ -136,7 +140,11 @@ impl Worker {
         };
         {
             // Preserve reservation acceptance and inbox publication order.
-            let _admitting = self.owner.admitting.lock().unwrap_or_else(|e| e.into_inner());
+            let _admitting = self
+                .owner
+                .admitting
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             self.inbox.credits.close();
             if !cancel {
                 // Error/unwind fallback keeps the original drain contract while
