@@ -105,13 +105,6 @@ impl PredicatePieces {
             .all(|mapping| mapping.current())
     }
 
-    pub(crate) fn writes_raw(&self, start: u64, end: u64) -> bool {
-        self.0.iter().flat_map(|piece| &piece.physical).any(|row| {
-            let a = row.access;
-            a.write && a.address < end && start < a.address + a.size
-        })
-    }
-
     pub(crate) fn project(
         &self,
         ops: &[Op],

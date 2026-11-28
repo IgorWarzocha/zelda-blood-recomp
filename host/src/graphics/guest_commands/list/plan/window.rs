@@ -29,6 +29,7 @@ enum Entry {
     Draw(Captured),
     Conditional(Conditional),
     Dispatch(compute::CapturedDispatch),
+    SetRenderCondition(Condition),
     Samples(nvn::Samples, Option<nvn::PhysicalSlice>),
     Barrier(nvn::Barrier, bool),
 }
@@ -47,7 +48,7 @@ impl Entry {
             Self::Draw(draw) => Some(draw.packets()),
             Self::Conditional(body) => body.packets(),
             Self::Dispatch(body) => Some(&mut body.packets),
-            Self::Samples(..) | Self::Barrier(..) => None,
+            Self::Samples(..) | Self::Barrier(..) | Self::SetRenderCondition(_) => None,
         }
     }
 
@@ -152,6 +153,10 @@ impl Window {
 
     pub(super) fn barrier(&mut self, barrier: nvn::Barrier, standalone: bool) {
         self.push(Entry::Barrier(barrier, standalone));
+    }
+
+    pub(super) fn condition(&mut self, test: Condition) {
+        self.push(Entry::SetRenderCondition(test));
     }
 
     pub(super) fn mark_unconditional(&mut self) {
@@ -322,6 +327,13 @@ impl Window {
 
     fn record(&mut self, entry: Entry, owner: &mut Realize<'_>) -> Result<(), BootFault> {
         match entry {
+            Entry::SetRenderCondition(test) => {
+                self.flush_pending_with(owner)?;
+                self.native.point(
+                    self.native.span.programs.len(),
+                    &Point::SetRenderCondition(test),
+                );
+            }
             Entry::Draw(draw) => {
                 if !self.pending_gates.is_empty() {
                     self.flush_pending_with(owner)?;

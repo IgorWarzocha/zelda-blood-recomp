@@ -192,7 +192,7 @@ impl<'a> Validation<'a> {
 
 fn comparison(op: &Op) -> Option<&Comparison> {
     match op {
-        Op::Compare(compare) if compare.batchable() => Some(compare),
+        Op::Compare(compare) => Some(compare),
         _ => None,
     }
 }

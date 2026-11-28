@@ -137,12 +137,8 @@ impl Identity {
                     Kind::Compare {
                         gate: id, flush, ..
                     },
-                    Op::Compare(comparison),
-                ) => {
-                    comparison.batchable()
-                        && gates.slot(at) == Some(*id)
-                        && flush_or_disjoint(&mut pending, *flush, op)
-                }
+                    Op::Compare(_),
+                ) => gates.slot(at) == Some(*id) && flush_or_disjoint(&mut pending, *flush, op),
                 (Kind::Timestamp(position), Op::Timestamp(report)) => {
                     pending.record(op);
                     *position == report.position()
@@ -200,11 +196,7 @@ impl Identity {
                         && flush_or_disjoint(&mut pending, *flush, op)
                 }
                 (
-                    Kind::DynamicCopy {
-                        len,
-                        flush,
-                        origin,
-                    },
+                    Kind::DynamicCopy { len, flush, origin },
                     Op::Copy {
                         src,
                         dst,
@@ -215,8 +207,7 @@ impl Identity {
                         && *origin == current.stat_index()
                         && src.len == *len
                         && dst.len == *len
-                        && ((src.buffer.address + src.offset)
-                            | (dst.buffer.address + dst.offset))
+                        && ((src.buffer.address + src.offset) | (dst.buffer.address + dst.offset))
                             .is_multiple_of(4)
                         && !src.overlaps(dst)
                         && flush_or_disjoint(&mut pending, *flush, op)

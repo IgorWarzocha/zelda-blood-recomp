@@ -208,11 +208,6 @@ impl Graphics {
                 ]);
             }
 
-            "nvnCommandBufferSetRenderEnableConditional" => {
-                self.render_mode =
-                    Some(RenderMode::Conditional(Condition::new(x[1] as u32, x[2])?));
-            }
-
             "nvnCommandBufferShadingRateImagePalette" => self.set_palette(call)?,
             "nvnCommandBufferSetDepthBounds" => {
                 self.depth_bounds = Some(if x[1] as u8 != 0 {

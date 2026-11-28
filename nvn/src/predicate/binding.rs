@@ -1,14 +1,45 @@
-//! A physical stream either borrows a separately issued verdict or produces
-//! it at its head. Both keep the same private result until device retirement.
-use super::{Comparison, Gate};
-use crate::{PhysicalSlice, commands::Op};
+//! A physical stream borrows the verdict of the original ordered setter.
+use super::Gate;
 use std::{ops::Range, sync::Arc};
 
-#[derive(Clone)]
-pub(crate) enum Binding {
-    Separate(Arc<Gate>),
-    Inline(Arc<Op>),
+impl super::PredicateVerdict {
+    pub fn gate(&self, draw: super::PredicateDraw) -> Result<crate::Program, crate::Error> {
+        self.check_draw(&draw)?;
+        Ok(draw.with_gpu_gate(self.0.clone()))
+    }
+
+    pub fn gate_ranges(
+        &self,
+        draw: super::PredicateDraw,
+        ranges: impl IntoIterator<Item = Range<usize>>,
+    ) -> Result<crate::Program, crate::Error> {
+        self.check_draw(&draw)?;
+        let mut prior_end = 0;
+        let mut gates = Vec::new();
+        for range in ranges {
+            if range.is_empty()
+                || range.start < prior_end
+                || range.end > draw.original.native_commands()
+            {
+                return Err(crate::Error::Invalid(
+                    "invalid operation-local predicate ranges",
+                ));
+            }
+            prior_end = range.end;
+            gates.push((range, self.0.clone()));
+        }
+        Ok(draw.with_gpu_gates(Gates::Ops(Arc::from(gates))))
+    }
+
+    fn check_draw(&self, draw: &super::PredicateDraw) -> Result<(), crate::Error> {
+        if !Arc::ptr_eq(&self.0.engine.ctx, &draw.original.0.ctx) {
+            return Err(crate::Error::WrongDevice);
+        }
+        Ok(())
+    }
 }
+
+pub(crate) type Binding = Arc<Gate>;
 
 /// Either no gate, one gate covering the entire source, or sorted disjoint
 /// per-operation ranges inside one multi-draw source.
@@ -32,26 +63,6 @@ impl Gates {
     }
 
     #[inline]
-    pub(crate) fn whole_prelude(&self) -> Option<&Op> {
-        match self {
-            Self::Whole(binding) => binding.prelude(),
-            Self::None | Self::Ops(_) => None,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn prelude_count(&self) -> usize {
-        match self {
-            Self::None => 0,
-            Self::Whole(binding) => usize::from(binding.prelude().is_some()),
-            Self::Ops(rows) => rows
-                .iter()
-                .filter(|(_, binding)| binding.prelude().is_some())
-                .count(),
-        }
-    }
-
-    #[inline]
     pub(crate) fn is_predicated(&self, op_index: usize) -> bool {
         self.gate_for(op_index).is_some()
     }
@@ -59,7 +70,7 @@ impl Gates {
     #[inline]
     pub(crate) fn whole_gate(&self) -> Option<&Gate> {
         match self {
-            Self::Whole(binding) => Some(binding.gate()),
+            Self::Whole(binding) => Some(binding.as_ref()),
             Self::None | Self::Ops(_) => None,
         }
     }
@@ -77,125 +88,8 @@ impl Gates {
         let rows = self.operations();
         let i = rows.partition_point(|(r, _)| r.end <= op_index);
         match rows.get(i) {
-            Some((r, binding)) if r.contains(&op_index) => Some(binding.gate()),
+            Some((r, binding)) if r.contains(&op_index) => Some(binding.as_ref()),
             _ => self.whole_gate(),
         }
-    }
-
-    pub(crate) fn reads(&self) -> impl Iterator<Item = &PhysicalSlice> {
-        let whole = match self {
-            Self::Whole(binding) => Some(binding),
-            _ => None,
-        };
-        whole.into_iter().flat_map(Binding::reads).chain(
-            self.operations()
-                .iter()
-                .map(|(_, binding)| binding)
-                .flat_map(Binding::reads),
-        )
-    }
-}
-
-impl Binding {
-    pub(crate) fn inline(comparison: Arc<Comparison>) -> Self {
-        Self::Inline(Arc::new(Op::Compare(comparison)))
-    }
-
-    pub(crate) fn gate(&self) -> &Gate {
-        match self {
-            Self::Separate(gate) => gate,
-            Self::Inline(op) => comparison(op).gate(),
-        }
-    }
-
-    pub(crate) fn prelude(&self) -> Option<&Op> {
-        match self {
-            Self::Separate(_) => None,
-            Self::Inline(op) => Some(op),
-        }
-    }
-
-    pub(crate) fn reads(&self) -> impl Iterator<Item = &PhysicalSlice> {
-        self.prelude()
-            .into_iter()
-            .flat_map(|op| comparison(op).reads.iter().flatten())
-    }
-}
-
-fn comparison(op: &Op) -> &Comparison {
-    let Op::Compare(comparison) = op else {
-        unreachable!("predicate binding owns a comparison")
-    };
-    comparison
-}
-
-impl crate::Device {
-    /// Attach per-op predicates to an already selected and qualified source.
-    pub fn predicate_program_batch(
-        &mut self,
-        draw: super::PredicateDraw,
-        entries: Vec<(Range<usize>, super::OpPredicate)>,
-        mut lineage: impl FnMut(u64) -> super::PredicateLineage,
-    ) -> Result<(crate::Program, Vec<crate::Program>), crate::Error> {
-        let mut op_gates = Vec::with_capacity(entries.len());
-        let mut preludes = Vec::new();
-        let mut prior_end = 0;
-        for (range, pred) in entries {
-            if range.is_empty()
-                || range.start < prior_end
-                || range.end > draw.original.native_commands()
-            {
-                return Err(crate::Error::Invalid(
-                    "invalid operation-local predicate ranges",
-                ));
-            }
-            prior_end = range.end;
-            match pred {
-                super::OpPredicate::Run => {}
-                super::OpPredicate::Device {
-                    operands,
-                    not_equal,
-                    guest_address,
-                    inline,
-                } => {
-                    let comparison = self.draw_comparison(
-                        &draw,
-                        operands,
-                        not_equal,
-                        guest_address,
-                        || lineage(guest_address),
-                        inline,
-                    )?;
-                    if inline {
-                        op_gates.push((range, Binding::inline(comparison)));
-                    } else {
-                        let mut recording = self.begin_recording();
-                        self.record(&mut recording, |r| {
-                            let result = PhysicalSlice::private(comparison.result().clone(), true);
-                            r.attach(&result, false, true, false)?;
-                            for read in comparison.reads.iter().flatten() {
-                                r.attach(read, true, false, false)?;
-                            }
-                            r.ops.push(Op::Compare(comparison.clone()));
-                            Ok(())
-                        })?;
-                        preludes.push(self.finish_linkable(recording)?);
-                        let super::ResultOwner::Split(gate) = &comparison.gate else {
-                            unreachable!("standalone compare must retain an independent gate")
-                        };
-                        op_gates.push((range, Binding::Separate(gate.clone())));
-                    }
-                }
-            }
-        }
-        if op_gates.is_empty() && draw.launches.is_empty() {
-            return Ok((draw.original, preludes));
-        }
-        let gates = if op_gates.is_empty() {
-            Gates::None
-        } else {
-            Gates::Ops(Arc::from(op_gates))
-        };
-        Ok((draw.with_gpu_gates(gates), preludes))
     }
 }

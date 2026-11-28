@@ -5,7 +5,6 @@ use crate::{
     commands::{CopyOrigin, Op},
 };
 use std::sync::Arc;
-mod diagnostic;
 
 pub enum PredicatePreparation {
     Ready(PredicateSource),
@@ -32,23 +31,6 @@ impl PredicateMetadata {
 }
 
 impl Program {
-    /// Classify the condition before qualifying any source it may suppress.
-    /// An unsealed window keeps its original, unmerged byte operands.
-    pub fn writes_predicate_operand(&self, start: u64, end: u64) -> bool {
-        let source = &self.0.source;
-        if let Some(meta) = source.sealed_metadata() {
-            return meta.publication.raw_writers.overlaps(start, end);
-        }
-        source.predicate_pieces.writes_raw(start, end)
-            || source.ops.iter().any(|op| {
-                let Op::Launch(launch) = op else { return false };
-                launch
-                    .physical_accesses()
-                    .potential_writers()
-                    .any(|a| a.address < end && start < a.address + a.size)
-            })
-    }
-
     /// Produce a fresh source key and exact input footprint before any live
     /// qualification or writer authority is lent to the remaining operations.
     pub fn without_cpu_skips(

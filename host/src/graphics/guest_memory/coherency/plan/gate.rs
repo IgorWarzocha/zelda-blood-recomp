@@ -6,8 +6,6 @@ use super::*;
 use residency::{AliasPrefix, Choices, LinkImages};
 
 mod authority_trace;
-mod resident;
-pub(in crate::graphics) use resident::ResidentCompare;
 
 /// Flat, L1-hot coalesced set of physical byte ranges touched in the current chunk.
 #[derive(Default)]
@@ -145,49 +143,21 @@ pub(in crate::graphics) struct GateCandidate {
 
 pub(in crate::graphics) struct BoundGate {
     body: nvn::Program,
-    compares: Vec<nvn::Program>,
-    residents: Vec<ResidentCompare>,
     inputs: GateInputs,
 }
 
 impl GateCandidate {
-    pub(in crate::graphics) fn bind(
+    pub(in crate::graphics) fn bind_verdict(
         self,
-        device: &mut nvn::Device,
-        operands: [nvn::PredicateOperand; 2],
-        not_equal: bool,
-        address: u64,
-        resident: Option<ResidentCompare>,
-        lineage: impl FnOnce() -> nvn::PredicateLineage,
+        verdict: &nvn::PredicateVerdict,
+        ranges: Option<impl IntoIterator<Item = Range<usize>>>,
     ) -> Result<BoundGate, nvn::Error> {
-        let (body, compare) = device.predicate_program(
-            self.draw,
-            operands,
-            not_equal,
-            address,
-            resident.is_some(),
-            lineage,
-        )?;
+        let body = match ranges {
+            Some(ranges) => verdict.gate_ranges(self.draw, ranges)?,
+            None => verdict.gate(self.draw)?,
+        };
         Ok(BoundGate {
             body,
-            compares: compare.into_iter().collect(),
-            residents: resident.into_iter().collect(),
-            inputs: self.inputs,
-        })
-    }
-
-    pub(in crate::graphics) fn bind_batch(
-        self,
-        device: &mut nvn::Device,
-        entries: Vec<(Range<usize>, nvn::OpPredicate)>,
-        residents: Vec<ResidentCompare>,
-        lineage: impl FnMut(u64) -> nvn::PredicateLineage,
-    ) -> Result<BoundGate, nvn::Error> {
-        let (body, compares) = device.predicate_program_batch(self.draw, entries, lineage)?;
-        Ok(BoundGate {
-            body,
-            compares,
-            residents,
             inputs: self.inputs,
         })
     }
@@ -308,29 +278,9 @@ impl Resources {
         preparation: &mut IssuePreparation,
         bound: BoundGate,
     ) -> Result<nvn::Program, BootFault> {
-        let BoundGate {
-            body,
-            compares,
-            residents,
-            inputs,
-        } = bound;
-        let _trace = platform::frame_trace::Span::begin(
-            "nvn_issue",
-            format_args!(
-                "conditional_accept=1 compare_inline={}",
-                u8::from(compares.is_empty()),
-            ),
-        );
-        for comparison in compares {
-            let (input, loan) = self.capture_issue_input(
-                device,
-                space,
-                &comparison,
-                &preparation.inputs,
-                Some(&mut preparation.observation),
-            )?;
-            self.append_issue_input(device, loan, preparation, &comparison, input)?;
-        }
+        let BoundGate { body, inputs } = bound;
+        let _trace =
+            platform::frame_trace::Span::begin("nvn_issue", format_args!("conditional_accept=1"));
         let extra = inputs.extra.map(|(seed, program)| {
             for s in &seed.physical {
                 preparation.chunk_touched.insert(s.range.clone());
@@ -353,9 +303,6 @@ impl Resources {
             inputs.input,
             Some(inputs.chosen),
         )?;
-        for proof in residents {
-            preparation.inputs.admit_inline_compare(proof);
-        }
         preparation
             .inputs
             .admit_preservation(inputs.protection, extra, inputs.predecessors);
@@ -439,9 +386,6 @@ impl Resources {
             if let Some(phys) = write.pool.cpu_physical_range(&write.range) {
                 preparation.chunk_touched.insert(phys);
             }
-        }
-        for range in program.predicate_read_ranges() {
-            preparation.chunk_touched.insert(range);
         }
         let (points, report_demands, image_trace) = input.alias_input();
         aliases.append(

@@ -1,7 +1,9 @@
 //! These calls use their original SDK recorder. Control-memory reuse also
 //! retires handles in the book; an already submitted list keeps its own Arc.
 use super::*;
-use crate::graphics::guest_commands::{Recorders, bindings};
+use crate::graphics::guest_commands::{
+    Recorders, bindings, graphics::RenderMode, predicate::Condition,
+};
 
 impl Buffer {
     fn ordered_barrier(&mut self, barrier: nvn::Barrier) -> Result<(), BootFault> {
@@ -57,6 +59,23 @@ pub(in crate::graphics) fn record_local(
         return Ok(());
     }
     let result = match name {
+        "nvnCommandBufferSetRenderEnableConditional" => {
+            buffer.settle_scalars();
+            buffer.list()?;
+            let condition = Condition::new(x[1] as u32, x[2])?;
+            if !buffer.can_charge(16) {
+                return buffer.refill_command(call, 16);
+            }
+            buffer.charge(16)?;
+            buffer.seal_chunk()?;
+            let draft = buffer.list()?;
+            draft
+                .parts
+                .push(Part::Point(Point::SetRenderCondition(condition)));
+            Arc::make_mut(&mut draft.context.graphics).render_mode =
+                Some(RenderMode::Conditional(condition));
+            None
+        }
         "nvnCommandBufferClearColor"
         | "nvnCommandBufferClearColori"
         | "nvnCommandBufferClearColorui"

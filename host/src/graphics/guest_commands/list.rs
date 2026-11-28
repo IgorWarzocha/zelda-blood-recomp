@@ -255,7 +255,8 @@ impl Draft {
             match part {
                 Part::Launch { .. } => has_launch = true,
                 Part::Call { list, .. } if list.inline_launches => has_launch = true,
-                Part::Point(Point::Engine(_)) | Part::Barrier(_) => {}
+                Part::Point(Point::Engine(_) | Point::SetRenderCondition(_)) | Part::Barrier(_) => {
+                }
                 Part::Call { list, .. } if list.state_only.is_some() => {}
                 _ => straight_line = false,
             }

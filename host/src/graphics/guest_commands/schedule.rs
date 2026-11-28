@@ -7,7 +7,7 @@ use super::{
     sync::{Issue, SyncAction},
 };
 use crate::graphics::{
-    guest_memory::{OrderedPredicate, Resources},
+    guest_memory::Resources,
     native_scene::{self, Materialize},
 };
 use crate::map::SharedSpace;
@@ -17,8 +17,8 @@ pub(super) use event_demands::EventDemands;
 mod events;
 pub(super) use events::DelayedWait;
 mod issue;
-pub(super) use issue::{Ready, flush};
 use issue::ready_prefix;
+pub(super) use issue::{Ready, flush};
 mod pump;
 pub(super) use pump::pump_one;
 mod present;
@@ -44,20 +44,9 @@ pub(super) enum Block {
     Publish(u64),
 }
 
-impl Block {
-    pub(super) fn wait_trace(&self) -> Option<(u64, &'static str)> {
-        match self {
-            Self::Physical(receipt, origin) => Some((receipt.value(), *origin)),
-            Self::Observation(receipt, origin) => Some((receipt.value(), *origin)),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Default)]
 struct Cursor {
     predicate: super::predicate::Cursor,
-    batch_cpu: super::predicate::BatchCursor,
     point: usize,
     program: usize,
     remaining_syncs: usize,
@@ -89,6 +78,9 @@ impl Cursor {
             }
             retiring.publish(self.point, queue, gpu, native)?;
             let pending = match point {
+                Point::SetRenderCondition(test) => self
+                    .predicate
+                    .install(self.point, *test, queue, gpu, native)?,
                 Point::Conditional {
                     test,
                     programs,
@@ -96,112 +88,32 @@ impl Cursor {
                     scene_window_reference,
                     input_plan,
                 } => {
-                    if let Some(program) = self.predicate.metadata_dependency(
-                        queue.identity,
-                        self.point,
-                        ordinal,
-                        *test,
-                    ) {
-                        debug_assert!(native.is_empty());
-                        return Ok(Advance::Blocked(Block::Issue(
-                            "predicate-metadata",
-                            program,
-                        )));
+                    use super::predicate::{Body, Decision};
+                    if *programs == 0 && *points == 0 && !scene_window_reference {
+                        self.point += 1;
+                        continue;
                     }
-                    // Fresh predicates can join even an empty prefix. An
-                    // interrupted CPU observation must finish its original
-                    // operand pair instead of being replaced by a new preview.
-                    let operands = if self.predicate.pending() {
-                        None
-                    } else {
-                        // Prepare earlier unconditional work once before
-                        // optional admission, preserving its first fault.
-                        if !native.prepare(gpu)? {
-                            flush(queue, gpu, native, "guarded-image-import")?;
-                            continue;
+                    let body =
+                        (*programs == 1 && *points == 0 && !scene_window_reference).then(|| Body {
+                            program: &list.programs[self.program],
+                            ranges: None,
+                            input_plan: input_plan.as_ref(),
+                        });
+                    match self.predicate.decide(*test, body, queue, gpu, native)? {
+                        Decision::Gated => {
+                            self.program += 1;
+                            None
                         }
-                        native.prefix.classify(
-                            gpu.resources,
-                            gpu.space,
-                            test.address(),
-                            queue.tail.as_ref().map(nvn::Submission::value),
-                            &native.programs,
-                        )
-                    };
-                    let run = match operands {
-                        Some(OrderedPredicate::Cpu([a, b])) => Some(test.compare(a, b)),
-                        Some(OrderedPredicate::Device(words))
-                            if *programs == 1 && *points == 0 && !scene_window_reference =>
-                        {
-                            use super::predicate::DeviceGate;
-                            match test.try_device(
-                                gpu,
-                                words,
-                                &list.programs[self.program],
-                                &native.programs,
-                                queue.tail.as_ref().map(nvn::Submission::value),
-                                &mut native.preparation,
-                                input_plan.as_ref(),
-                            ) {
-                                DeviceGate::Ready(gated) => {
-                                    platform::frame_trace::event(
-                                        "nvn_predicate_device",
-                                        format_args!(
-                                            "queue={} point={} fragment={} test={test:?} prefix={}",
-                                            queue.identity,
-                                            self.point,
-                                            ordinal,
-                                            native.programs.len()
-                                        ),
-                                    );
-                                    native.push_gate(gated, gpu)?;
-                                    self.program += 1;
-                                    self.point += 1;
-                                    continue;
-                                }
-                                DeviceGate::Metadata(wait) => {
-                                    let program = wait.identity();
-                                    self.predicate.wait_for_metadata(wait);
-                                    platform::frame_trace::event(
-                                        "nvn_predicate_device",
-                                        format_args!(
-                                            "phase=metadata-wait queue={} point={} fragment={} program={program} test={test:?}",
-                                            queue.identity, self.point, ordinal
-                                        ),
-                                    );
-                                    // A pending body does not hold an earlier
-                                    // ready prefix or create a host observer.
-                                    flush(queue, gpu, native, "predicate-metadata")?;
-                                    return Ok(Advance::Blocked(Block::Issue(
-                                        "predicate-metadata",
-                                        program,
-                                    )));
-                                }
-                                DeviceGate::Declined => None,
-                            }
-                        }
-                        _ => None,
-                    };
-                    let decision = if let Some(run) = run {
-                        Ok(run)
-                    } else {
-                        flush(queue, gpu, native, "render-predicate")?;
-                        let decision = self.predicate.observe((self.point, None), *test, gpu)?;
-                        self.predicate.trace_cpu(
-                            queue.identity,
-                            *test,
-                            &decision,
-                            &list.programs[self.program..self.program + programs],
-                            *points,
-                        );
-                        decision
-                    };
-                    match decision {
-                        Ok(run) => {
-                            gpu.device.scene_window_gate(run, format_args!(
+                        Decision::Retry => continue,
+                        Decision::Blocked(block) => Some(block),
+                        Decision::Host(run) => {
+                            gpu.device.scene_window_gate(
+                                run,
+                                format_args!(
                                     "fragment={} point={} reference={} program_count={programs} {test:?}",
                                     ordinal, self.point, scene_window_reference
-                                ));
+                                ),
+                            );
                             if !run {
                                 self.program += programs;
                                 self.point += points;
@@ -211,29 +123,42 @@ impl Cursor {
                             }
                             None
                         }
-                        Err(block) => Some(block),
                     }
                 }
                 Point::ConditionalBatch { gates, input_plan } => {
-                    match self.batch_cpu.drive(
-                        &mut self.predicate,
-                        self.point,
-                        ordinal,
-                        gates,
-                        &list.programs[self.program],
-                        input_plan.as_ref(),
-                        queue,
-                        gpu,
-                        native,
-                    )? {
-                        super::predicate::BatchStep::AdvanceProgram => {
+                    use super::predicate::{Body, Decision};
+                    let test = gates[0].1;
+                    if gates.iter().any(|(_, other)| *other != test) {
+                        return Err(fault("conditional body crossed its setter boundary"));
+                    }
+                    let ranges: Vec<_> = gates.iter().map(|(range, _)| range.clone()).collect();
+                    let original = &list.programs[self.program];
+                    let body = Body {
+                        program: original,
+                        ranges: Some(&ranges),
+                        input_plan: input_plan.as_ref(),
+                    };
+                    match self
+                        .predicate
+                        .decide(test, Some(body), queue, gpu, native)?
+                    {
+                        Decision::Gated => {
                             self.program += 1;
-                            self.point += 1;
-                            continue;
+                            None
                         }
-                        super::predicate::BatchStep::Retry => continue,
-                        super::predicate::BatchStep::Return(advance) => return Ok(advance),
-                        super::predicate::BatchStep::Block(block) => Some(block),
+                        Decision::Retry => continue,
+                        Decision::Blocked(block) => Some(block),
+                        Decision::Host(true) => None,
+                        Decision::Host(false) => {
+                            if let Some(live) = original
+                                .without_cpu_skips(gpu.device, &ranges)
+                                .map_err(fault)?
+                            {
+                                native.push(live);
+                            }
+                            self.program += 1;
+                            None
+                        }
                     }
                 }
                 Point::Failure(error) => {

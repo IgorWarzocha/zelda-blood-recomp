@@ -243,49 +243,27 @@ impl<'a> Prepared<'a> {
 }
 
 impl<'a> Stream<'a> {
-    pub fn predicate_reads(self) -> impl Iterator<Item = &'a crate::PhysicalSlice> {
-        self.gate.reads()
-    }
-
     pub fn positioned(self) -> impl Iterator<Item = Positioned<'a>> {
-        // The comparison precedes even the first unconditional body bridge.
-        // It observes no body gate or source-relative report selection.
         let whole = self.gate.whole_gate();
         let mut rows = self.gate.operations().iter().peekable();
-        self.gate
-            .whole_prelude()
-            .into_iter()
-            .map(Positioned::unmasked)
-            .chain(
-                ordered::interleaved_positions(self.source, self.bridges, self.launches).flat_map(
-                    move |(op, original, index)| {
-                        let (prelude, main) = if !original {
-                            (None, Some(Positioned::unmasked(op)))
-                        } else {
-                            // The same ordered cursor provides the skip, prelude
-                            // and draw verdict. Bridges never advance it.
-                            while rows.next_if(|(range, _)| range.end <= index).is_some() {}
-                            let mut main = Positioned {
-                                op,
-                                original: Some(index),
-                                gate: whole,
-                            };
-                            match rows.peek().filter(|(range, _)| range.contains(&index)) {
-                                Some((range, binding)) => {
-                                    main.gate = Some(binding.gate());
-                                    let prelude = (range.start == index)
-                                        .then(|| binding.prelude())
-                                        .flatten()
-                                        .map(Positioned::unmasked);
-                                    (prelude, Some(main))
-                                }
-                                None => (None, Some(main)),
-                            }
-                        };
-                        prelude.into_iter().chain(main)
-                    },
-                ),
-            )
+        ordered::interleaved_positions(self.source, self.bridges, self.launches).map(
+            move |(op, original, index)| {
+                if !original {
+                    return Positioned::unmasked(op);
+                }
+                // Bridges never advance the original operation cursor.
+                while rows.next_if(|(range, _)| range.end <= index).is_some() {}
+                let gate = rows
+                    .peek()
+                    .filter(|(range, _)| range.contains(&index))
+                    .map_or(whole, |(_, gate)| Some(gate.as_ref()));
+                Positioned {
+                    op,
+                    original: Some(index),
+                    gate,
+                }
+            },
+        )
     }
 
     pub fn ops(self) -> impl Iterator<Item = &'a Op> {

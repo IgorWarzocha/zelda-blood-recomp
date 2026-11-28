@@ -88,6 +88,7 @@ enum Point {
     Event(events::Action),
     Scene(Arc<super::native_scene::Marker>),
     SceneWindowDisabled,
+    SetRenderCondition(predicate::Condition),
     Conditional {
         test: predicate::Condition,
         programs: usize,
