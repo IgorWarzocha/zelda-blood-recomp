@@ -3,15 +3,12 @@ use super::{Epilogue, ExitTails, Inst, Island, IslandBody, Node};
 use crate::blocks::{Call, edges::Edges};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-mod epilogue;
+mod exit;
 mod indirect;
 mod region;
 mod terminal;
 use region::region;
 mod participation;
-mod shared_tail;
-mod tails;
-use shared_tail::ScalarTail;
 type Bodies = BTreeMap<(usize, usize), Arc<Vec<Node>>>;
 
 struct Control<'a> {

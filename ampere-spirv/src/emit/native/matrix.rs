@@ -8,7 +8,6 @@ use rspirv2::core::operands::{BuiltIn, Capability, Decoration, StorageClass};
 use rspirv2::operand::{IdMemorySemantics, IdScope};
 mod effects;
 mod operands;
-mod pair;
 mod region;
 mod tiles;
 
@@ -78,7 +77,8 @@ impl State {
             .checked_mul(4)?
             .checked_add(quartet_bytes)?
             <= 32768;
-        let groups = if quartet_fits && guest.words.windows(4).any(|w| pair::quartet(w).is_some()) {
+        let groups = if quartet_fits && guest.words.windows(4).any(|w| region::quartet(w).is_some())
+        {
             2
         } else {
             1

@@ -1,14 +1,11 @@
 //! Native image-use eligibility and the typed descriptor specialization contract.
-use super::Scalar;
+use super::{GlobalRoot, Scalar, ScalarExpr};
+use std::sync::Arc;
 
 mod generic;
 pub use generic::{GenericImageRejection, SingleSampledImage};
-mod handles;
-pub use handles::{ImageHandleLoad, ImageHandleSource, ImageHandleValue};
 mod runtime;
-mod samplers;
 pub use runtime::{ImageMapGroup, ImageMapSlice, MAX_RUNTIME_SAMPLER_COUNT, RUNTIME_SAMPLED_COUNT};
-pub use samplers::SamplerNumeric;
 
 /// Compatible extension of the 16-byte handle-map record. Exact sampler
 /// tables ignore this word; runtime-map policy is explicit in the compiled
@@ -183,5 +180,84 @@ impl SamplerBinding {
             bits | (u32::from(matches!(mode, 0 | 2)) << (16 + axis))
                 | (u32::from(mode == 4) << (20 + axis))
         })
+    }
+}
+
+// Register-handle producers are source facts, never queued-value authority.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ImageHandleValue {
+    /// A complete value domain, which may vary between invocations. Runtime
+    /// resolves a bounded candidate set from the current queued inputs.
+    Scalar(ScalarExpr),
+    /// Complete may-producers across source control flow. Runtime must resolve
+    /// every candidate through its actual queued owner or keep the handle opaque.
+    Loaded(Arc<[ImageHandleLoad]>),
+}
+
+impl ImageHandleValue {
+    pub fn loads(&self) -> &[ImageHandleLoad] {
+        match self {
+            Self::Loaded(cases) => cases,
+            Self::Scalar(_) => &[],
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ImageHandleLoad {
+    pub root: GlobalRoot,
+    /// Original loaded register word within the full load.
+    pub word_offset: u32,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ImageHandleSource {
+    /// Original image instruction; register names alone do not identify values.
+    pub instruction: u32,
+    pub value: ImageHandleValue,
+}
+
+/// The guest's raw border words take their numeric kind from each sampled image.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SamplerNumeric {
+    Float = 0,
+    Integer = 1,
+    Mixed = 2,
+}
+
+impl SamplerNumeric {
+    pub fn for_images<'a>(images: impl IntoIterator<Item = &'a ImageBinding>) -> Self {
+        let mask = images
+            .into_iter()
+            .filter(|image| {
+                image.kind == ImageKind::Sampled
+                    && image.shape != ImageShape::Buffer
+                    && !image.multisampled
+            })
+            .fold(0, |mask, image| {
+                mask | if image.component == Scalar::Float {
+                    1
+                } else {
+                    2
+                }
+            });
+        match mask {
+            2 => Self::Integer,
+            3 => Self::Mixed,
+            _ => Self::Float,
+        }
+    }
+
+    /// Interleaved physical variants. Directory ordinals remain guest samplers.
+    pub fn variants(self) -> &'static [bool] {
+        match self {
+            Self::Float => &[false],
+            Self::Integer => &[true],
+            Self::Mixed => &[false, true],
+        }
+    }
+
+    pub fn physical_count(self, logical: u32) -> u32 {
+        logical.saturating_mul(self.variants().len() as u32)
     }
 }

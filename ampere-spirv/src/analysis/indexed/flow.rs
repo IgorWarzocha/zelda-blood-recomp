@@ -2,9 +2,9 @@
 //! Joins retain possible producers from every incoming edge; resource expressions
 //! remain candidates, not proof of executed accesses or complete coverage.
 use super::*;
+use crate::interface::Rebinding;
 use std::collections::VecDeque;
 mod graph;
-mod values;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct State {
@@ -35,10 +35,10 @@ impl State {
             let mut value = *a;
             value.merge(b).then_some(value)
         });
-        changed |= values::merge(&mut self.origins, &other.origins, &mut incoming);
-        changed |= values::merge(&mut self.uniform, &other.uniform, &mut incoming);
+        changed |= merge_origins(&mut self.origins, &other.origins, &mut incoming);
+        changed |= merge_origins(&mut self.uniform, &other.uniform, &mut incoming);
         for (a, b) in self.carries.iter_mut().zip(&other.carries) {
-            changed |= values::merge(a, b, &mut incoming);
+            changed |= merge_origins(a, b, &mut incoming);
         }
         changed
     }
@@ -237,6 +237,58 @@ fn run(
             state.merge(&before);
             let rebinding = state.scalars.forget_modified_ranges(&before.scalars);
             state.rebind_origins(rebinding);
+        }
+    }
+}
+
+// Carried pointer offsets follow the same current-value names as path facts.
+fn rebound(origins: &Origins, rebinding: &mut Rebinding) -> Option<Origins> {
+    if rebinding.is_empty() {
+        return None;
+    }
+    let mut result: Option<Origins> = None;
+    for (origin_index, origin) in origins.0.iter().enumerate() {
+        if let Some(delta) = &origin.delta {
+            for (term_index, term) in delta.terms.iter().enumerate() {
+                if term.contains_range()
+                    && let Some(rebound) = rebinding.apply(term)
+                    && rebound.runtime_identity() != term.runtime_identity()
+                {
+                    let changed = result.get_or_insert_with(|| origins.clone());
+                    changed.0[origin_index]
+                        .delta
+                        .as_mut()
+                        .unwrap()
+                        .terms
+                        .replace(term_index, rebound);
+                }
+            }
+        }
+    }
+    result
+}
+
+fn merge_origins<const PAGES: usize, const WORDS: usize>(
+    bank: &mut Bank<Origins, PAGES, WORDS>,
+    incoming: &Bank<Origins, PAGES, WORDS>,
+    rebinding: &mut Rebinding,
+) -> bool {
+    bank.merge(incoming, rebinding.is_empty(), |a, b| {
+        a.joined(rebound(b, rebinding).as_ref().unwrap_or(b))
+    })
+}
+
+impl State {
+    fn rebind_origins(&mut self, mut rebinding: Rebinding) {
+        if rebinding.is_empty() {
+            return;
+        }
+        self.origins
+            .update(|_, origins| rebound(origins, &mut rebinding));
+        self.uniform
+            .update(|_, origins| rebound(origins, &mut rebinding));
+        for bank in &mut self.carries {
+            bank.update(|_, origins| rebound(origins, &mut rebinding));
         }
     }
 }

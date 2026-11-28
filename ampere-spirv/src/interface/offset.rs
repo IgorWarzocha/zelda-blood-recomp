@@ -1,13 +1,11 @@
 //! Bounded U32 displacement expressions over authoritative queued scalar inputs.
-use std::sync::Arc;
+use std::{collections::HashSet, mem::size_of, sync::Arc};
 mod domain;
 mod evaluate;
-mod queued;
 pub use evaluate::{ScalarDomainWork, ScalarEvaluator, ScalarProgram, ScalarProgramWork};
 mod range;
 mod rebind;
 pub(crate) use rebind::Rebinding;
-mod retained;
 mod storage;
 use storage::Storage;
 
@@ -432,5 +430,100 @@ fn bounds(op: ScalarOp, a: (u32, u32), b: (u32, u32)) -> (u32, u32) {
         Sar if a.1 <= i32::MAX as u32 => (exact(Sar, a.0, b.1), exact(Sar, a.1, b.0)),
         Sar if a.0 > i32::MAX as u32 => (exact(Sar, a.0, b.0), exact(Sar, a.1, b.1)),
         _ => full,
+    }
+}
+
+// Exact singleton evaluation without inventing an invocation domain.
+impl ScalarExpr {
+    /// Visits the immutable CB coordinates of a device-wide uniform value.
+    /// Even a workgroup-uniform builtin is not a single value per launch.
+    pub fn queued_words(&self, visit: &mut impl FnMut(u8, u32)) -> bool {
+        match &*self.node() {
+            Node::Constant(_) => true,
+            Node::Cbuf { bank, byte } => {
+                visit(*bank, *byte);
+                true
+            }
+            Node::Binary(_, a, b) | Node::Compare { a, b, .. } => {
+                a.queued_words(visit) && b.queued_words(visit)
+            }
+            Node::Float(_, value) => value.queued_words(visit),
+            Node::Conditional { condition, yes, no } => {
+                condition.queued_words(visit) && yes.queued_words(visit) && no.queued_words(visit)
+            }
+            Node::Builtin(_) | Node::Range(_) | Node::FirstActive { .. } | Node::Select { .. } => {
+                false
+            }
+        }
+    }
+
+    /// Read live words from the original command's authority; no launch shape
+    /// is substituted for a builtin or other varying source.
+    pub fn eval_queued_uniform(
+        &self,
+        read: &mut impl FnMut(u8, u32) -> Option<u32>,
+    ) -> Option<u32> {
+        match &*self.node() {
+            Node::Constant(value) => Some(*value),
+            Node::Cbuf { bank, byte } => read(*bank, *byte),
+            Node::Binary(op, a, b) => Some(exact(
+                *op,
+                a.eval_queued_uniform(read)?,
+                b.eval_queued_uniform(read)?,
+            )),
+            Node::Float(op, value) => evaluate::unary(*op, value.eval_queued_uniform(read)?),
+            Node::Compare { cmp, signed, a, b } => Some(comparison(
+                *cmp,
+                *signed,
+                a.eval_queued_uniform(read)?,
+                b.eval_queued_uniform(read)?,
+            )),
+            Node::Conditional { condition, yes, no } => {
+                let selected = if condition.eval_queued_uniform(read)? != 0 {
+                    yes
+                } else {
+                    no
+                };
+                selected.eval_queued_uniform(read)
+            }
+            Node::Builtin(_) | Node::Range(_) | Node::FirstActive { .. } | Node::Select { .. } => {
+                None
+            }
+        }
+    }
+}
+
+// Account immutable DAG ownership without counting shared subexpressions twice.
+impl ScalarExpr {
+    pub(crate) fn retained_bytes(&self, visited: &mut HashSet<usize>) -> usize {
+        if !visited.insert(self.runtime_identity()) {
+            return 0;
+        }
+        let mut pending = vec![self];
+        let mut bytes = 0usize;
+        // Requested allocation sizes plus Arc counters, not process RSS or
+        // allocator bookkeeping. Inline domains occupy their owner's storage.
+        while let Some(expression) = pending.pop() {
+            let Storage::Shared(node) = &expression.node else {
+                continue;
+            };
+            bytes = bytes.saturating_add(size_of::<Node>() + 2 * size_of::<usize>());
+            let children = match &**node {
+                Node::Range(range) => [range.source.as_ref(), None, None],
+                Node::Binary(_, a, b) | Node::Compare { a, b, .. } => [Some(a), Some(b), None],
+                Node::Float(_, source) | Node::FirstActive { source, .. } => {
+                    [Some(source), None, None]
+                }
+                Node::Select { yes, no, .. } => [Some(yes), Some(no), None],
+                Node::Conditional { condition, yes, no } => [Some(condition), Some(yes), Some(no)],
+                Node::Constant(_) | Node::Cbuf { .. } | Node::Builtin(_) => [None; 3],
+            };
+            for child in children.into_iter().flatten() {
+                if visited.insert(child.runtime_identity()) {
+                    pending.push(child);
+                }
+            }
+        }
+        bytes
     }
 }

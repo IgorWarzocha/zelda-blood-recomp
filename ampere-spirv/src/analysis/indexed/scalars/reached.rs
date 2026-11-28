@@ -11,11 +11,7 @@ impl State {
         }
     }
 
-    pub(super) fn rebindings_from(
-        &self,
-        registers: &banks::Bank<16>,
-        uniforms: &banks::Bank<4>,
-    ) -> Rebinding {
+    pub(super) fn rebindings_from(&self, registers: &Bank<16>, uniforms: &Bank<4>) -> Rebinding {
         rebindings(registers, uniforms, &self.registers, &self.uniforms)
     }
 
@@ -124,10 +120,10 @@ fn rebound_facts(facts: &[ScalarExpr], rebinding: &mut Rebinding) -> Vec<ScalarE
 }
 
 fn rebindings(
-    old_registers: &banks::Bank<16>,
-    old_uniforms: &banks::Bank<4>,
-    registers: &banks::Bank<16>,
-    uniforms: &banks::Bank<4>,
+    old_registers: &Bank<16>,
+    old_uniforms: &Bank<4>,
+    registers: &Bank<16>,
+    uniforms: &Bank<4>,
 ) -> Rebinding {
     let mut candidates = BTreeMap::<usize, Candidate>::new();
     for (old, new) in old_registers

@@ -105,3 +105,20 @@ impl Gen {
         self.module.select(self.uint_ty, present, bytes, self.zero)
     }
 }
+
+// The runtime keys exact immutable root shape, never guest buffer contents.
+impl Gen {
+    fn native_specialize_root32(&mut self, word: u32, raw: u32) -> u32 {
+        if !STATE_SPECIALIZATION_WORDS.contains(&word) {
+            return raw;
+        }
+        let enabled = self
+            .module
+            .spec_constant(self.uint_ty, 0, STATE_SPECIALIZATION_ENABLE);
+        let value = self
+            .module
+            .spec_constant(self.uint_ty, 0, STATE_SPECIALIZATION_BASE + word);
+        let enabled = spv_binary!(self.module, OpINotEqual, self.bool_ty, enabled, self.zero);
+        self.module.select(self.uint_ty, enabled, value, raw)
+    }
+}

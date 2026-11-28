@@ -4,27 +4,41 @@ use crate::{
     decode::{Alu, ConversionRound, Dest, Inst, Operand, Val},
     instruction::Word,
 };
-mod banks;
 mod handles;
 mod native;
 mod predicates;
 mod ranges;
 mod reached;
-mod sampled;
 
 type Value = Option<ScalarExpr>;
 
+// Scalar writes preserve exact value names, not merely equal expression trees.
+type Bank<const PAGES: usize> = super::banks::Bank<Value, PAGES>;
+
+impl<const PAGES: usize> Bank<PAGES> {
+    fn set(&mut self, index: usize, value: Value) {
+        let identical = match (&self[index], &value) {
+            (None, None) => true,
+            (Some(old), Some(new)) => old.runtime_identity() == new.runtime_identity(),
+            _ => false,
+        };
+        if !identical {
+            self[index] = value;
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Snapshot {
-    registers: banks::Bank<16>,
-    uniforms: banks::Bank<4>,
+    registers: Bank<16>,
+    uniforms: Bank<4>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct State {
-    registers: banks::Bank<16>,
-    uniforms: banks::Bank<4>,
-    sampled: sampled::Sampled,
+    registers: Bank<16>,
+    uniforms: Bank<4>,
+    sampled: Sampled,
     predicates: [[Value; 7]; 2],
     reached: Vec<ScalarExpr>,
     image_sources: Option<handles::Sources>,
@@ -33,9 +47,9 @@ pub(super) struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            registers: banks::Bank::default(),
-            uniforms: banks::Bank::default(),
-            sampled: sampled::Sampled::default(),
+            registers: Bank::default(),
+            uniforms: Bank::default(),
+            sampled: Sampled::default(),
             predicates: std::array::from_fn(|_| std::array::from_fn(|_| None)),
             reached: Vec::new(),
             image_sources: None,
@@ -378,5 +392,37 @@ impl State {
                 }
             }
         }
+    }
+}
+
+// Exact instruction membership copied with each scalar CFG state.
+// Instruction indices share one immutable source's dense index domain.
+// Insert/union always leave the last word nonzero, so vector equality is set
+// equality; padding never creates a spurious fixed-point change.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Sampled(Vec<u64>);
+
+impl Sampled {
+    fn insert(&mut self, instruction: usize) -> bool {
+        let word = instruction / 64;
+        let mask = 1u64 << (instruction % 64);
+        if word >= self.0.len() {
+            self.0.resize(word + 1, 0);
+        }
+        let fresh = self.0[word] & mask == 0;
+        self.0[word] |= mask;
+        fresh
+    }
+
+    fn merge(&mut self, other: &Self) -> bool {
+        let mut changed = self.0.len() < other.0.len();
+        if changed {
+            self.0.resize(other.0.len(), 0);
+        }
+        for (left, right) in self.0.iter_mut().zip(&other.0) {
+            changed |= *left & *right != *right;
+            *left |= *right;
+        }
+        changed
     }
 }

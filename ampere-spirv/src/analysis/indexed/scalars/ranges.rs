@@ -95,14 +95,14 @@ impl State {
     }
 }
 
-fn pin<const PAGES: usize>(values: &mut banks::Bank<PAGES>, bounds: &banks::Bank<PAGES>) {
+fn pin<const PAGES: usize>(values: &mut Bank<PAGES>, bounds: &Bank<PAGES>) {
     values.update(|index, _| {
         let (min, max) = bounds[index].as_ref()?.bounded_value()?;
         (min != max && (min, max) != (0, u32::MAX)).then(|| Some(ScalarExpr::bounded(min, max)))
     });
 }
 
-fn forget<const PAGES: usize>(values: &mut banks::Bank<PAGES>, before: &banks::Bank<PAGES>) {
+fn forget<const PAGES: usize>(values: &mut Bank<PAGES>, before: &Bank<PAGES>) {
     values.update_pairs(before, |value, old| {
         (value != old && value.as_ref().is_some_and(ScalarExpr::contains_range))
             .then(|| independent(value))

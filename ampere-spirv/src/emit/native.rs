@@ -11,8 +11,6 @@ mod atomic;
 mod coherence;
 mod constants;
 mod copy;
-mod fault_capture;
-mod fault_report;
 mod faults;
 mod float_controls;
 mod global_access;
@@ -34,7 +32,6 @@ mod root_snapshot;
 mod span_policy;
 mod spans;
 mod stages;
-mod state_specialization;
 mod texture_sampling;
 mod uniform_broadcast;
 mod vertex_stages;
@@ -105,8 +102,8 @@ pub(super) struct State {
     images: Vec<images::Declaration>,
     samplers: Vec<images::Sampler>,
     image_cache: images::Cache,
-    fault_capture: Option<fault_capture::Writer>,
-    fault_report: Option<fault_report::Reporter>,
+    fault_capture: Option<faults::Writer>,
+    fault_report: Option<faults::Reporter>,
     dynamic_texture_offsets: bool,
 }
 
@@ -285,7 +282,7 @@ impl State {
             palette,
             fault_capture: spec
                 .fault_capture
-                .then(|| fault_capture::declare(module, uint, uint64)),
+                .then(|| faults::declare_capture(module, uint, uint64)),
             fault_report: None,
             dynamic_texture_offsets: spec.dynamic_texture_offsets,
         })

@@ -1,8 +1,6 @@
 //! Executed constant-bank accesses retain per-load alignment and extent guards.
 use super::*;
 use rspirv2::operand::IdRef;
-mod bounds;
-mod immutable;
 mod load;
 mod outlined;
 mod qualified;
@@ -146,5 +144,145 @@ impl Gen {
         } else {
             word
         }
+    }
+}
+
+// A valid user-uniform descriptor separates its readable extent from faults.
+struct Bounds {
+    pub valid: u32,
+    aligned: u32,
+}
+
+impl Gen {
+    fn native_cbuf_bounds(&mut self, size: u32, byte: u32, bytes: u32) -> Bounds {
+        if let Some(offset) = self.uint_literal(byte) {
+            let aligned = if offset % bytes == 0 {
+                self.true_id
+            } else {
+                self.false_id
+            };
+            let valid = match offset.checked_add(bytes) {
+                Some(end) if aligned == self.true_id => {
+                    let end = self.uconst(end);
+                    spv_binary!(self.module, OpUGreaterThanEqual, self.bool_ty, size, end)
+                }
+                _ => self.false_id,
+            };
+            return Bounds { valid, aligned };
+        }
+        let end = self.uint_offset(byte, bytes);
+        let no_wrap = spv_binary!(self.module, OpUGreaterThanEqual, self.bool_ty, end, byte);
+        let in_bounds = spv_binary!(self.module, OpULessThanEqual, self.bool_ty, end, size);
+        let extent = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, no_wrap, in_bounds);
+        let mask = self.uconst(bytes - 1);
+        let low = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, byte, mask);
+        let aligned = spv_binary!(self.module, OpIEqual, self.bool_ty, low, self.zero);
+        let valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, extent, aligned);
+        Bounds { valid, aligned }
+    }
+
+    /// Called only after full read qualification failed. Compatibility zero is
+    /// therefore an extent failure of a present, aligned user uniform; missing
+    /// owners, empty descriptors and driver/source banks retain their fault.
+    fn native_cbuf_zero_bound(&mut self, bank: u32, size: u32, bounds: &Bounds) -> u32 {
+        let end = self.native.as_ref().unwrap().user_cbuf_end;
+        if end <= 3 || bounds.aligned == self.false_id {
+            return self.false_id;
+        }
+        if let Some(bank) = self.uint_literal(bank) {
+            if !(3..end).contains(&bank) {
+                return self.false_id;
+            }
+            let present = spv_binary!(self.module, OpINotEqual, self.bool_ty, size, self.zero);
+            return if bounds.aligned == self.true_id {
+                present
+            } else {
+                spv_binary!(
+                    self.module,
+                    OpLogicalAnd,
+                    self.bool_ty,
+                    present,
+                    bounds.aligned
+                )
+            };
+        }
+        let first = self.uconst(3);
+        let end = self.uconst(end);
+        let lower = spv_binary!(self.module, OpUGreaterThanEqual, self.bool_ty, bank, first);
+        let upper = spv_binary!(self.module, OpULessThan, self.bool_ty, bank, end);
+        let user = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, lower, upper);
+        let nonempty = spv_binary!(self.module, OpINotEqual, self.bool_ty, size, self.zero);
+        let user = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, user, nonempty);
+        spv_binary!(
+            self.module,
+            OpLogicalAnd,
+            self.bool_ty,
+            user,
+            bounds.aligned
+        )
+    }
+}
+
+// The selected executable retains the host's admitted private-bank policy.
+// Actual loads keep their original bounds, fault order and alias semantics.
+impl Gen {
+    fn native_cbuf_readonly(&self, bank: u32) -> Option<bool> {
+        let all = (1u32 << CBUF_COUNT) - 1;
+        let mask = self.native.as_ref().unwrap().readonly_constant_banks & all;
+        if mask == 0 || mask == all {
+            return Some(mask != 0);
+        }
+        self.uint_literal(bank)
+            .filter(|&bank| bank < CBUF_COUNT as u32)
+            .map(|literal| mask & (1 << literal) != 0)
+    }
+
+    fn native_cbuf_memory_read(
+        &mut self,
+        ty: u32,
+        pointer: u32,
+        address: u32,
+        bytes: u32,
+        readonly: bool,
+    ) -> u32 {
+        if readonly {
+            self.native_readonly_data(ty, address, bytes)
+        } else {
+            let pointer = spv_result!(self.module, OpConvertUToPtr, pointer, integer_value: IdRef::from(address));
+            self.native_global_load(ty, pointer, bytes, None)
+        }
+    }
+
+    fn native_cbuf_read(
+        &mut self,
+        bank: u32,
+        ty: u32,
+        pointer: u32,
+        address: u32,
+        bytes: u32,
+    ) -> u32 {
+        if let Some(readonly) = self.native_cbuf_readonly(bank) {
+            return self.native_cbuf_memory_read(ty, pointer, address, bytes, readonly);
+        }
+        // The original executed bank guard dominates this dynamic selection.
+        // Select from the executable's policy; never reload root-bank flags.
+        let mask = self.uconst(self.native.as_ref().unwrap().readonly_constant_banks);
+        let shifted = spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, mask, bank);
+        let one = self.uconst(1);
+        let bits = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, shifted, one);
+        let immutable = spv_binary!(self.module, OpINotEqual, self.bool_ty, bits, self.zero);
+        let readonly = self.module.id();
+        let mutable = self.module.id();
+        let done = self.module.id();
+        self.module.selection_merge(done);
+        self.module.branch_cond(immutable, readonly, mutable);
+        self.module.label_id(readonly);
+        let fixed = self.native_cbuf_memory_read(ty, pointer, address, bytes, true);
+        self.module.branch(done);
+        self.module.label_id(mutable);
+        let current = self.native_cbuf_memory_read(ty, pointer, address, bytes, false);
+        self.module.branch(done);
+        self.module.label_id(done);
+        spv_result!(self.module, OpPhi, ty, pair_id_ref_id_ref: [(IdRef::from(fixed), IdRef::from(readonly)), (IdRef::from(current), IdRef::from(mutable))].into_iter().collect())
     }
 }
