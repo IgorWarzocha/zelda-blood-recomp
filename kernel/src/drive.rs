@@ -7,6 +7,27 @@ use crate::id::{Fault, KernelError, ThreadId};
 use crate::phase::{After, Finish, Phase, Ready};
 use crate::step::{Exec, Stop, SvcStep};
 use crate::svc::{Registers, SvcHandled};
+use std::collections::BTreeSet;
+
+/// Exact continuations that can advance through the scheduler.
+#[derive(Debug, Default)]
+pub(crate) struct ProgressQueue(BTreeSet<u64>);
+
+impl ProgressQueue {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn remove(&mut self, id: ThreadId) {
+        self.0.remove(&id.raw());
+    }
+
+    pub(crate) fn batch(&self) -> Vec<ThreadId> {
+        // IDs preserve the dense thread vector's creation order, including
+        // after reaping. A batch cannot pull newly eligible work forward.
+        self.0.iter().copied().map(ThreadId::from_raw).collect()
+    }
+}
 
 impl crate::Kernel {
     pub fn poll(&mut self, id: ThreadId, regs: &mut Registers) -> Result<SvcStep, KernelError> {
@@ -25,6 +46,19 @@ impl crate::Kernel {
         self.expire_waits()?;
         self.wake_sleeps()?;
         self.settle()
+    }
+
+    pub(crate) fn refresh_progress(&mut self, id: ThreadId) {
+        let ready = self.threads.get(id).is_some_and(|thread| {
+            thread.phase == Phase::NeedsCore
+                || (thread.phase == Phase::CoreWait && thread.current_core.is_some())
+                || (thread.phase == Phase::Sleeping && thread.sleep_until <= self.now_ns)
+        });
+        if ready {
+            self.progress.0.insert(id.raw());
+        } else {
+            self.progress.remove(id);
+        }
     }
 
     pub(crate) fn settle(&mut self) -> Result<(), KernelError> {

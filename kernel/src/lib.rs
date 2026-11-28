@@ -8,7 +8,6 @@
 
 mod address;
 mod address_queue;
-mod away;
 mod buffer;
 mod close;
 pub mod core;
@@ -34,13 +33,11 @@ mod return_ticket;
 pub use return_ticket::{NativeReturn, NativeReturnState};
 mod preempt;
 mod priorities;
-mod progress;
 mod query;
 mod spawn;
 mod step;
 pub mod svc;
 mod svc_owner;
-mod sync_queue;
 mod syncwait;
 pub mod thread;
 mod thread_svc;
@@ -85,8 +82,8 @@ pub struct Kernel {
     pub(crate) address_waiters: address_queue::AddressQueue,
     pub(crate) lock_waiters: lock_queue::LockQueue,
     pub(crate) condvar_waiters: address_queue::AddressQueue,
-    pub(crate) sync_waiters: sync_queue::SyncQueue,
-    pub(crate) progress: progress::ProgressQueue,
+    pub(crate) sync_waiters: syncwait::SyncQueue,
+    pub(crate) progress: drive::ProgressQueue,
     pub(crate) seq: u64,
     pub(crate) acting: Option<ThreadId>,
     pub(crate) events: std::collections::HashMap<EventId, event::EventRec>,
@@ -116,8 +113,8 @@ impl Kernel {
             address_waiters: address_queue::AddressQueue::default(),
             lock_waiters: lock_queue::LockQueue::default(),
             condvar_waiters: address_queue::AddressQueue::default(),
-            sync_waiters: sync_queue::SyncQueue::default(),
-            progress: progress::ProgressQueue::default(),
+            sync_waiters: syncwait::SyncQueue::default(),
+            progress: drive::ProgressQueue::default(),
             seq: 0,
             acting: None,
             events: std::collections::HashMap::new(),
