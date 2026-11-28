@@ -169,9 +169,6 @@ impl BindingRead for BindingProjection<'_> {
     fn image(&self, slot: usize) -> Result<u64, BootFault> {
         self.handle(Slot::Image(slot))
     }
-    fn root(&self, bank: usize, word: usize) -> Result<u32, BootFault> {
-        Ok(self.owner(Slot::Constant(bank, word)).bindings.roots[bank][word])
-    }
 }
 
 /// Compile the final explicit writes once; queue-state publication runs only

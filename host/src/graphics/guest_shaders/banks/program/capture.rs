@@ -202,15 +202,52 @@ impl Bytes {
         mut trace: Option<&mut BankTrace>,
     ) -> Result<(Option<Payload>, bool), BootFault> {
         let sparse = self.sparse && input.sparse_tables();
+        let prior = match previous {
+            Some(Bank::Bytes(Payload::Sparse(prior))) if sparse => Some(prior.words()),
+            _ => None,
+        };
+        let allocate = || {
+            if sparse {
+                Output::Sparse(Vec::with_capacity(prior.map_or(64, |p| p.len().max(32))))
+            } else {
+                Output::Dense(vec![0; self.len])
+            }
+        };
+        let mut out = (previous.is_none() || !same_launch).then(allocate);
         // At most eight root tables and four resource tables in a compute
         // driver bank. Each bit qualifies an entire prefix of up to 128 slots.
         let mut changed = 0u16;
         for (i, (run, proof)) in self.runs.iter().zip(proofs).enumerate() {
             let sources = run.sources(input, sparse);
-            if !sources.qualify(proof, |visit| {
+            let same = sources.qualify(proof, |visit| {
                 input.deferred_words(run.input, run.count, visit)
-            }) {
+            });
+            if !same {
                 changed |= 1 << i;
+                if out.is_none() {
+                    let mut rebuilt = allocate();
+                    for unchanged in &self.runs[..i] {
+                        if let Some(prior) = prior {
+                            unchanged.copy_sparse(&mut rebuilt, prior, &mut trace);
+                        } else {
+                            // Overlapping dense destinations must replay the
+                            // prefix; each run cannot borrow its own words.
+                            unchanged.write(
+                                &mut rebuilt,
+                                input,
+                                &unchanged.sources(input, sparse),
+                            )?;
+                        }
+                    }
+                    out = Some(rebuilt);
+                }
+            }
+            if let Some(out) = &mut out {
+                if same && let Some(prior) = prior {
+                    run.copy_sparse(out, prior, &mut trace);
+                } else {
+                    run.write(out, input, &sources)?;
+                }
             }
         }
         if let Some(trace) = &mut trace {
@@ -218,38 +255,9 @@ impl Bytes {
             trace.launch_changed = !same_launch;
         }
         let data_changed = previous.is_none() || changed != 0;
-        if !data_changed && same_launch {
+        let Some(mut out) = out else {
             return Ok((None, false));
-        }
-        let prior = match previous {
-            Some(Bank::Bytes(Payload::Sparse(prior))) if sparse => Some(prior.words()),
-            _ => None,
         };
-        let mut out = if sparse {
-            Output::Sparse(Vec::with_capacity(prior.map_or(64, |p| p.len().max(32))))
-        } else {
-            Output::Dense(vec![0; self.len])
-        };
-        for (i, run) in self.runs.iter().enumerate() {
-            if changed & (1 << i) == 0
-                && let Some(prior) = prior
-                && let Output::Sparse(words) = &mut out
-            {
-                // Sparse programs prove disjoint runs and literal/launch
-                // destinations. Keep only the old words of this exact run.
-                let end = run.at + usize::from(run.count) * usize::from(run.stride);
-                let first = prior.partition_point(|&(at, _)| usize::from(at) < run.at);
-                let rest = &prior[first..];
-                let borrowed = &rest[..rest.partition_point(|&(at, _)| usize::from(at) < end)];
-                words.extend_from_slice(borrowed);
-                if let Some(trace) = &mut trace {
-                    trace.copied_runs += 1;
-                    trace.copied_words += borrowed.len();
-                }
-            } else {
-                run.write(&mut out, input, run.sources(input, sparse).active())?;
-            }
-        }
         if self.driver_literal {
             out.word(0x610, 2047f32.to_bits());
         }
@@ -270,6 +278,27 @@ impl Bytes {
 }
 
 impl Run {
+    fn copy_sparse(
+        &self,
+        out: &mut Output,
+        prior: &[(u16, u32)],
+        trace: &mut Option<&mut BankTrace>,
+    ) {
+        let Output::Sparse(words) = out else {
+            unreachable!()
+        };
+        // The compiled sparse layout proves run and literal/launch disjointness.
+        let end = self.at + usize::from(self.count) * usize::from(self.stride);
+        let first = prior.partition_point(|&(at, _)| usize::from(at) < self.at);
+        let rest = &prior[first..];
+        let borrowed = &rest[..rest.partition_point(|&(at, _)| usize::from(at) < end)];
+        words.extend_from_slice(borrowed);
+        if let Some(trace) = trace {
+            trace.copied_runs += 1;
+            trace.copied_words += borrowed.len();
+        }
+    }
+
     fn sources<'a>(&self, input: &'a dyn BindingRead, sparse: bool) -> TableSources<'a> {
         input.table_sources(self.input, u128::MAX >> (128 - self.count), sparse)
     }

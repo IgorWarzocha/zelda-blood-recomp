@@ -32,22 +32,34 @@ impl Run {
         &self,
         out: &mut Output,
         input: &dyn BindingRead,
-        mut active: u128,
+        sources: &TableSources<'_>,
     ) -> Result<(), BootFault> {
-        while active != 0 {
-            let i = active.trailing_zeros() as usize;
-            active &= active - 1;
-            let at = self.at + i * usize::from(self.stride);
-            match self.input {
-                BindingTable::Uniform => out.range(at, input.uniform(i)?)?,
-                BindingTable::Storage => out.range(at, input.storage(i)?)?,
-                BindingTable::Texture => out.long(at, input.texture(i)?),
-                BindingTable::Sampler => out.long(at, input.sampler(i)?),
-                BindingTable::Image => out.long(at, input.image(i)?),
-                BindingTable::Root(bank) => out.word(at, input.root(bank, i)?),
+        let at = |i| self.at + i * usize::from(self.stride);
+        match self.input {
+            BindingTable::Uniform => {
+                sources.visit(|i, bindings, _| out.range(at(i), bindings.ubo[i]))
             }
+            BindingTable::Storage => {
+                sources.visit(|i, bindings, _| out.range(at(i), bindings.ssbo[i]))
+            }
+            BindingTable::Root(bank) => sources.visit(|i, bindings, _| {
+                out.word(at(i), bindings.roots[bank][i]);
+                Ok(())
+            }),
+            table => sources.visit(|i, bindings, deferred| {
+                let word = match table {
+                    BindingTable::Texture if deferred => input.texture(i)?,
+                    BindingTable::Texture => bindings.textures[i],
+                    BindingTable::Sampler if deferred => input.sampler(i)?,
+                    BindingTable::Sampler => bindings.samplers[i],
+                    BindingTable::Image if deferred => input.image(i)?,
+                    BindingTable::Image => bindings.images[i],
+                    _ => unreachable!(),
+                };
+                out.long(at(i), word);
+                Ok(())
+            }),
         }
-        Ok(())
     }
 }
 

@@ -40,8 +40,14 @@ impl BindingTable {
 
 #[derive(Default)]
 pub(in crate::graphics) struct TableSources<'a> {
-    parts: SmallVec<[(u128, &'a Arc<()>); 3]>,
-    deferred: bool,
+    parts: SmallVec<[Part<'a>; 3]>,
+    deferred: u128,
+}
+
+struct Part<'a> {
+    mask: u128,
+    bindings: &'a Bindings,
+    version: &'a Arc<()>,
 }
 
 impl<'a> TableSources<'a> {
@@ -53,13 +59,46 @@ impl<'a> TableSources<'a> {
         deferred: bool,
     ) {
         if mask != 0 {
-            self.parts.push((mask, table.table(bindings)));
-            self.deferred |= deferred;
+            self.parts.push(Part {
+                mask,
+                bindings,
+                version: table.table(bindings),
+            });
+            if deferred {
+                self.deferred |= mask;
+            }
         }
     }
 
-    pub(super) fn active(&self) -> u128 {
-        self.parts.iter().fold(0, |mask, (part, _)| mask | part)
+    /// Consume the original table owners in SDK slot order. The common
+    /// single-owner case needs no owner search per word.
+    pub(super) fn visit(
+        &self,
+        mut read: impl FnMut(usize, &Bindings, bool) -> Result<(), BootFault>,
+    ) -> Result<(), BootFault> {
+        match self.parts.as_slice() {
+            [] => {}
+            [part] => {
+                let deferred = self.deferred != 0;
+                let mut mask = part.mask;
+                while mask != 0 {
+                    let slot = mask.trailing_zeros() as usize;
+                    mask &= mask - 1;
+                    read(slot, part.bindings, deferred)?;
+                }
+            }
+            parts => {
+                let mut mask = parts.iter().fold(0, |mask, p| mask | p.mask);
+                while mask != 0 {
+                    let slot = mask.trailing_zeros() as usize;
+                    let bit = 1 << slot;
+                    mask ^= bit;
+                    let part = parts.iter().find(|p| p.mask & bit != 0).unwrap();
+                    read(slot, part.bindings, self.deferred & bit != 0)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn same(&self, proof: &OwnerProof) -> bool {
@@ -68,15 +107,15 @@ impl<'a> TableSources<'a> {
                 .parts
                 .iter()
                 .zip(proof)
-                .all(|((mask, table), (old_mask, owner))| {
-                    mask == old_mask && Arc::as_ptr(table) == owner.as_ptr()
+                .all(|(part, (old_mask, owner))| {
+                    part.mask == *old_mask && Arc::as_ptr(part.version) == owner.as_ptr()
                 })
     }
 
     pub(super) fn retain(&self) -> OwnerProof {
         self.parts
             .iter()
-            .map(|(mask, table)| (*mask, Arc::downgrade(table)))
+            .map(|part| (part.mask, Arc::downgrade(part.version)))
             .collect()
     }
 
@@ -85,32 +124,37 @@ impl<'a> TableSources<'a> {
     pub(super) fn qualify(
         &self,
         prior: &mut Option<TableProof>,
-        mut observe: impl FnMut(&mut dyn FnMut(usize, Option<u64>)),
+        observe: impl FnOnce(&mut dyn FnMut(usize, Option<u64>)),
     ) -> bool {
-        if let Some(proof) = prior
-            && self.same(&proof.parts)
-        {
-            let mut next = proof.symbols.iter();
-            let mut same = true;
-            if self.deferred {
-                observe(&mut |slot, word| {
-                    same &= next.next().is_some_and(|&(old_slot, old_word)| {
-                        slot == old_slot && word == Some(old_word)
-                    });
-                });
-            }
-            if same && next.next().is_none() {
-                return true;
-            }
-        }
-        let mut symbols = Vec::new();
-        if self.deferred {
+        let old = prior
+            .as_ref()
+            .filter(|proof| self.same(&proof.parts))
+            .map(|proof| proof.symbols.as_ref());
+        let mut matched = 0;
+        let mut replacement = None;
+        if self.deferred != 0 {
             observe(&mut |slot, word| {
+                if replacement.is_none()
+                    && let Some(&(old_slot, old_word)) = old.and_then(|a| a.get(matched))
+                    && slot == old_slot
+                    && word == Some(old_word)
+                {
+                    matched += 1;
+                    return;
+                }
+                let symbols = replacement.get_or_insert_with(|| {
+                    old.map_or_else(Vec::new, |old| old[..matched].to_vec())
+                });
                 if let Some(word) = word {
                     symbols.push((slot, word));
                 }
             });
         }
+        if replacement.is_none() && old.is_some_and(|old| matched == old.len()) {
+            return true;
+        }
+        let symbols =
+            replacement.unwrap_or_else(|| old.map_or_else(Vec::new, |old| old[..matched].to_vec()));
         *prior = Some(TableProof {
             parts: self.retain(),
             symbols: symbols.into_boxed_slice(),

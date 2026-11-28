@@ -63,7 +63,6 @@ pub(in crate::graphics) trait BindingRead {
     fn texture(&self, slot: usize) -> Result<u64, BootFault>;
     fn sampler(&self, slot: usize) -> Result<u64, BootFault>;
     fn image(&self, slot: usize) -> Result<u64, BootFault>;
-    fn root(&self, bank: usize, word: usize) -> Result<u32, BootFault>;
 }
 
 impl BindingRead for Bindings {
@@ -87,8 +86,5 @@ impl BindingRead for Bindings {
     }
     fn image(&self, slot: usize) -> Result<u64, BootFault> {
         Ok(self.images[slot])
-    }
-    fn root(&self, bank: usize, word: usize) -> Result<u32, BootFault> {
-        Ok(self.roots[bank][word])
     }
 }
