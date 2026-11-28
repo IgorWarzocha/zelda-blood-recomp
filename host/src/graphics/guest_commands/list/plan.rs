@@ -45,7 +45,7 @@ enum Step {
     Native(nvn::Program),
     Point(Point),
     StateBoundary {
-        engine: Option<u8>,
+        engine: u8,
     },
     // Real observation boundaries retain the existing child-list transaction.
     Call {

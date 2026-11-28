@@ -118,8 +118,12 @@ impl Compiler {
                         let local = self.local(base, prefix);
                         self.append(child, Some(&local));
                     } else if let Some(engine) = child.state_only {
-                        self.steps.push(Step::StateBoundary { engine });
-                        self.append(child, base);
+                        // Sealing proved that this entire subtree contains
+                        // only setters and same-engine points. The recorder
+                        // already folded its state writes into later prefixes.
+                        if let Some(engine) = engine {
+                            self.steps.push(Step::StateBoundary { engine });
+                        }
                     } else {
                         // These calls contain genuine points or opaque native work.
                         // Their boundary still drains before resolving the caller.

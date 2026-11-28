@@ -109,10 +109,13 @@ impl ExecutionPlan {
                         window.native.point(window.native.span.programs.len(), point);
                     }
                     Step::StateBoundary { engine } => {
-                        if engine.is_some_and(|engine| window.native.engine != Some(engine)) {
+                        if window.native.engine != Some(*engine) {
                             window.advance(runtime, output, true).await?;
                             window.seal(runtime)?;
+                            // Keep the caller's prefix and its failure ahead
+                            // of the first real engine point in the child.
                             window.publish(output)?;
+                            window.native.point(window.native.span.programs.len(), &Point::Engine(*engine));
                         }
                     }
                     Step::Call { list, patch } => {
