@@ -1,16 +1,84 @@
 //! Record the original ordered stream into its physical command chain.
-use super::*;
+use super::{Prepared, Recorded, Stream, commands, commands::Chain, tapes, tiling};
+use crate::{
+    Error,
+    commands::Op,
+    context::Context,
+    hazards::{BufferScope, Hazards},
+    program::{
+        buffers, compare_batch, dependencies,
+        encode::record_op,
+        images::Images,
+        outputs,
+        probe::Marks,
+        rendering::{Command, Cut, Rendering},
+        timestamps::Batches,
+        window_trace,
+    },
+};
+use ash::vk;
+use std::sync::Arc;
+
+pub(in crate::program) fn record<'a>(
+    ctx: &Context,
+    streams: impl Iterator<Item = Stream<'a>> + Clone,
+    cmd: vk::CommandBuffer,
+    timestamps: &Batches,
+    marks: Option<Marks>,
+    query_slots: Option<&[crate::samples::query::Query]>,
+    allow_generated: bool,
+) -> Result<Recorded, Error> {
+    if allow_generated {
+        return Err(Error::Invalid(
+            "borrowed command cannot contain generated regions",
+        ));
+    }
+    let prepared = Prepared::new(streams.clone(), false);
+    let mut chain = Chain::new(ctx, Some(cmd), vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+    record_prepared(
+        ctx,
+        streams,
+        &mut chain,
+        timestamps,
+        marks,
+        query_slots,
+        prepared,
+    )
+}
+
+pub(in crate::program) fn record_owned<'a>(
+    ctx: &Arc<Context>,
+    streams: impl Iterator<Item = Stream<'a>> + Clone,
+    mut prepared: Prepared<'a>,
+    timestamps: &Batches,
+    cache: Option<&Arc<tapes::Cache>>,
+    tape_work: &mut [u64; tapes::WORK],
+) -> Result<(commands::Commands, Recorded), Error> {
+    if let Some(cache) = cache {
+        prepared.retain(ctx, cache, tape_work)?;
+    }
+    let flags = if prepared.one_time {
+        vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT
+    } else if prepared.native.is_empty() {
+        vk::CommandBufferUsageFlags::SIMULTANEOUS_USE
+    } else {
+        vk::CommandBufferUsageFlags::empty()
+    };
+    let mut chain = Chain::new(ctx, None, flags);
+    let recorded = record_prepared(ctx, streams, &mut chain, timestamps, None, None, prepared)?;
+    Ok((chain.finish(), recorded))
+}
 
 enum Boundary {
     Retained,
     Report(super::super::observation::PlannedReport),
 }
 
-pub(super) fn record_prepared<'a>(
+fn record_prepared<'a>(
     ctx: &Context,
     streams: impl Iterator<Item = Stream<'a>> + Clone,
     chain: &mut Chain<'_>,
-    timestamps: &crate::program::timestamps::Batches,
+    timestamps: &Batches,
     marks: Option<Marks>,
     query_slots: Option<&[crate::samples::query::Query]>,
     prepared: Prepared<'a>,

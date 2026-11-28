@@ -1,28 +1,13 @@
 //! The sealed command encoder is shared by ordinary and sampled commands.
-use super::{
-    Source, buffers, compare_batch, dependencies,
-    encode::record_op,
-    images::Images,
-    ordered, outputs,
-    probe::Marks,
-    rendering::{Command, Cut, Cuts, Rendering},
-    tapes, window_trace,
-};
+use super::{Source, images::Images, ordered, outputs, rendering::Cuts, tapes, window_trace};
 use crate::{
-    Error,
-    commands::Op,
-    context::Context,
-    hazards::{BufferScope, Hazards},
-    predicate::Gate,
-    surface::Surface,
+    Error, commands::Op, context::Context, hazards::Hazards, predicate::Gate, surface::Surface,
 };
-use ash::vk;
 use std::sync::Arc;
 pub(super) mod commands;
-use commands::Chain;
 mod recording;
+pub(super) use recording::{record, record_owned};
 mod tiling;
-use recording::record_prepared;
 
 #[derive(Clone, Copy)]
 pub(super) struct Entry<'a> {
@@ -83,56 +68,6 @@ pub(super) struct Recorded {
     pub window_writes: window_trace::Writes,
     pub published_reads: u64,
     pub reader_releases: u64,
-}
-
-pub(super) fn record<'a>(
-    ctx: &Context,
-    streams: impl Iterator<Item = Stream<'a>> + Clone,
-    cmd: vk::CommandBuffer,
-    timestamps: &super::timestamps::Batches,
-    marks: Option<Marks>,
-    query_slots: Option<&[crate::samples::query::Query]>,
-    allow_generated: bool,
-) -> Result<Recorded, Error> {
-    if allow_generated {
-        return Err(Error::Invalid(
-            "borrowed command cannot contain generated regions",
-        ));
-    }
-    let prepared = Prepared::new(streams.clone(), false);
-    let mut chain = Chain::new(ctx, Some(cmd), vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
-    record_prepared(
-        ctx,
-        streams,
-        &mut chain,
-        timestamps,
-        marks,
-        query_slots,
-        prepared,
-    )
-}
-
-pub(super) fn record_owned<'a>(
-    ctx: &Arc<Context>,
-    streams: impl Iterator<Item = Stream<'a>> + Clone,
-    mut prepared: Prepared<'a>,
-    timestamps: &super::timestamps::Batches,
-    cache: Option<&Arc<tapes::Cache>>,
-    tape_work: &mut [u64; tapes::WORK],
-) -> Result<(commands::Commands, Recorded), Error> {
-    if let Some(cache) = cache {
-        prepared.retain(ctx, cache, tape_work)?;
-    }
-    let flags = if prepared.one_time {
-        vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT
-    } else if prepared.native.is_empty() {
-        vk::CommandBufferUsageFlags::SIMULTANEOUS_USE
-    } else {
-        vk::CommandBufferUsageFlags::empty()
-    };
-    let mut chain = Chain::new(ctx, None, flags);
-    let recorded = record_prepared(ctx, streams, &mut chain, timestamps, None, None, prepared)?;
-    Ok((chain.finish(), recorded))
 }
 
 pub(super) struct Prepared<'a> {

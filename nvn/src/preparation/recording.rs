@@ -1,7 +1,5 @@
 use super::Preparation;
-use crate::{
-    Error, Program, Recorder, Recording, commands::LogicalUse, map::Maps, program::RecordingMode,
-};
+use crate::{Error, Program, Recorder, Recording, commands::LogicalUse, map::Maps};
 
 impl Preparation {
     /// The queue-wide dependency has no guest addresses or mapping owner.
@@ -145,20 +143,6 @@ impl Preparation {
             (false, None) => {}
         }
         result
-    }
-
-    pub fn finish(&self, owned: Recording) -> Result<Program, Error> {
-        self.finish_mode(owned, RecordingMode::Immediate)
-    }
-
-    /// Seal immutable sources for ordered queue linking without an eager
-    /// command buffer. Explicit standalone sources retain immediate encoding.
-    pub fn finish_linkable(&self, owned: Recording) -> Result<Program, Error> {
-        self.finish_mode(owned, RecordingMode::Ordered)
-    }
-
-    fn finish_mode(&self, owned: Recording, mode: RecordingMode) -> Result<Program, Error> {
-        super::sealing::finish(&self.0, owned, mode)
     }
 
     pub fn compile(

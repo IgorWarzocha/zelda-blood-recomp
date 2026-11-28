@@ -15,6 +15,16 @@ impl Preparation {
     pub fn sealing(&self) -> Sealing {
         Sealing(self.0.clone())
     }
+
+    pub fn finish(&self, owned: Recording) -> Result<Program, Error> {
+        finish(&self.0, owned, RecordingMode::Immediate)
+    }
+
+    /// Seal immutable sources for ordered queue linking without an eager
+    /// command buffer. Explicit standalone sources retain immediate encoding.
+    pub fn finish_linkable(&self, owned: Recording) -> Result<Program, Error> {
+        finish(&self.0, owned, RecordingMode::Ordered)
+    }
 }
 
 impl Sealing {
@@ -25,11 +35,7 @@ impl Sealing {
     }
 }
 
-pub(super) fn finish(
-    owner: &Shared,
-    mut owned: Recording,
-    mode: RecordingMode,
-) -> Result<Program, Error> {
+fn finish(owner: &Shared, mut owned: Recording, mode: RecordingMode) -> Result<Program, Error> {
     let admission = owned.validate(&owner.ctx, &owner.mappings);
     let (ready, admission_error) = if matches!(mode, RecordingMode::Immediate) {
         admission?;
