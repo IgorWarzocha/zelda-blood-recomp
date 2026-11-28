@@ -289,7 +289,7 @@ async fn submit(
         };
         async {
             for list in &prepared.lists {
-                if runtime.preempt() {
+                if runtime.frozen() {
                     yield_owner().await;
                 }
                 let (_, outgoing) = list.realize(&context, &mut runtime, &mut output).await?;

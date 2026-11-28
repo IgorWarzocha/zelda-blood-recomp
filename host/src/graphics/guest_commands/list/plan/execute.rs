@@ -40,7 +40,7 @@ impl ExecutionPlan {
             };
             let mut plan_all_ready = !lead_live && previewed == 0;
             for (at, step) in self.steps.iter().enumerate() {
-                if runtime.preempt() {
+                if runtime.frozen() {
                     yield_owner().await;
                 } else if at != 0 && at % 128 == 0 {
                     // Lend completed work before yielding the actor to

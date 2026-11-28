@@ -27,17 +27,10 @@ impl Realization<'_> {
         self.actor.caches.borrow().shaders.shader_lead()
     }
 
-    /// A checkpoint owns only this continuation's cursor and retained inputs.
+    /// A shutdown checkpoint retains this continuation's cursor and inputs.
     /// It does not seal, submit, sample or release any guest operation.
-    pub(in crate::graphics::guest_commands) fn preempt(&self) -> bool {
-        let preempt = self.actor.preempt(self.queue);
-        if preempt && prefix_trace::issue(self.queue) {
-            prefix_trace::event(format_args!(
-                "edge=admission-preempt queue_identity={} reservation={}",
-                self.queue, self.reservation,
-            ));
-        }
-        preempt
+    pub(in crate::graphics::guest_commands) fn frozen(&self) -> bool {
+        self.actor.frozen()
     }
 
     pub(super) fn wait_reservation(&self) -> Option<usize> {

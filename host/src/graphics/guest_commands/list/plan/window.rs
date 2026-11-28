@@ -255,7 +255,7 @@ impl Window {
             let Some(head) = self.entries.front_mut() else {
                 break;
             };
-            if runtime.preempt() {
+            if runtime.frozen() {
                 yield_owner().await;
             }
             if !head
@@ -442,7 +442,7 @@ impl Window {
 
     pub(super) async fn finish_unrecorded(&mut self, runtime: &mut Realization<'_>) {
         while let Some(mut entry) = self.entries.pop_front() {
-            if runtime.preempt() {
+            if runtime.frozen() {
                 yield_owner().await;
             }
             entry

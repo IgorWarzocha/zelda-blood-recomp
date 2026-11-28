@@ -10,7 +10,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 mod actor;
-pub(in crate::graphics) use actor::{PREFERRED_QUEUE, PreparationActor};
+pub(in crate::graphics) use actor::PreparationActor;
 mod reservation;
 mod stream;
 pub(super) use reservation::{IssueSpan, Published, ReadyRun, Reservation};

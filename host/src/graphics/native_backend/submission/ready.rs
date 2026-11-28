@@ -128,9 +128,6 @@ pub(super) fn drive(
     let mut stopping = false;
     loop {
         let observed = wake.snapshot();
-        // This snapshot precedes the inbox drain: an admission arriving after
-        // it can interrupt a lower head, even if that head is in a long poll.
-        actor.observe_arrivals();
         while !stopping {
             match receiver.try_recv() {
                 Ok(Message::Prepare(job)) => {
@@ -171,7 +168,7 @@ pub(super) fn drive(
         let mut empty = Vec::new();
         let mut park_reservation = None;
         for (&identity, queue) in &mut queues {
-            if actor.preempt(identity) {
+            if actor.frozen() {
                 break;
             }
             if queue.head.is_none() {
@@ -200,9 +197,6 @@ pub(super) fn drive(
         }
         for identity in empty {
             queues.remove(&identity);
-        }
-        if actor.has_arrival() {
-            continue;
         }
         if !advanced {
             if let Some(reservation) = park_reservation {

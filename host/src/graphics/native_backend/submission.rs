@@ -10,7 +10,7 @@ use crate::{
 };
 use std::sync::{
     OnceLock,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, Ordering},
     mpsc::{self, Receiver, Sender},
 };
 use std::thread::JoinHandle;
@@ -33,20 +33,11 @@ pub(super) struct Inbox {
     frozen: Arc<AtomicBool>,
     wake: Arc<Wake>,
     credits: Arc<Credits>,
-    priority_arrival: Option<Arc<AtomicU64>>,
 }
 
 impl Inbox {
     fn send(&self, message: Message) -> Result<(), BootFault> {
-        let preferred = self.priority_arrival.as_ref().filter(|_| {
-            matches!(&message, Message::Prepare(job)
-                if job.accepted.queue() == guest_commands::PREFERRED_QUEUE)
-        });
         self.sender.send(message).map_err(fault)?;
-        if let Some(arrival) = preferred {
-            // The job is already readable before requesting a fresh sweep.
-            arrival.fetch_add(1, Ordering::Release);
-        }
         self.wake.notify();
         Ok(())
     }
@@ -85,10 +76,6 @@ impl Worker {
         let owner_wake = wake.clone();
         let frozen = Arc::<AtomicBool>::default();
         let owner_frozen = frozen.clone();
-        let priority_arrival = (std::env::var("ZELDA_NVN_READY_PREEMPT_QUEUE1").as_deref()
-            == Ok("1"))
-        .then(Arc::<AtomicU64>::default);
-        let owner_arrival = priority_arrival.clone();
         let renderer = lock_device(&device)?.renderer.retained_device();
         let credits = Arc::new(Credits::new(renderer));
         let thread_credits = credits.clone();
@@ -100,14 +87,7 @@ impl Worker {
             .name("nvn-prepare".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    drive(
-                        boot,
-                        owner,
-                        receiver,
-                        owner_wake,
-                        owner_arrival,
-                        owner_frozen,
-                    )
+                    drive(boot, owner, receiver, owner_wake, owner_frozen)
                 }))
                 .unwrap_or_else(|_| Err(fault("native NVN preparation worker panicked")));
                 thread_credits.close();
@@ -124,7 +104,6 @@ impl Worker {
                 frozen,
                 wake,
                 credits,
-                priority_arrival,
             },
             join: Some(join),
             failure,
@@ -237,10 +216,9 @@ fn drive(
     device: SharedDevice,
     receiver: Receiver<Message>,
     wake: Arc<Wake>,
-    priority_arrival: Option<Arc<AtomicU64>>,
     frozen: Arc<AtomicBool>,
 ) -> Result<(), BootFault> {
     let _active = active::install(&mut boot);
-    let actor = guest_commands::PreparationActor::new(&device, priority_arrival, frozen)?;
+    let actor = guest_commands::PreparationActor::new(&device, frozen)?;
     ready::drive(&actor, &device, receiver, &wake)
 }
