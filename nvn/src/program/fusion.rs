@@ -349,8 +349,30 @@ impl LinkedBatch {
         raw: &[crate::PhysicalSlice],
         blocked: usize,
     ) -> Result<Submission, Error> {
-        let receipt =
-            device.submit_after_releasing(&self.programs, producer, &self.waits, raw, blocked)?;
+        self.submit_after_releasing_seeded(device, producer, raw, blocked, None)
+    }
+
+    pub fn submit_after_releasing_seeded(
+        &self,
+        device: &mut Device,
+        producer: Option<&Submission>,
+        raw: &[crate::PhysicalSlice],
+        blocked: usize,
+        leading_seed: Option<Program>,
+    ) -> Result<Submission, Error> {
+        let receipt = if let Some(seed) = leading_seed {
+            let mut programs = Vec::with_capacity(self.programs.len() + 1);
+            programs.push(seed);
+            programs.extend_from_slice(&self.programs);
+            let waits: Vec<_> = self
+                .waits
+                .iter()
+                .map(|(index, sub)| (*index + 1, sub.clone()))
+                .collect();
+            device.submit_after_releasing(&programs, producer, &waits, raw, blocked)?
+        } else {
+            device.submit_after_releasing(&self.programs, producer, &self.waits, raw, blocked)?
+        };
         self.accepted(&receipt);
         Ok(receipt)
     }

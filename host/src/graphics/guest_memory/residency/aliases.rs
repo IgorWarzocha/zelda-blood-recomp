@@ -105,10 +105,22 @@ impl AliasBatch {
         raw: &[nvn::PhysicalSlice],
         blocked: usize,
     ) -> Result<nvn::Submission, BootFault> {
+        self.submit_after_releasing_seeded(aliases, device, producer, raw, blocked, None)
+    }
+
+    pub fn submit_after_releasing_seeded(
+        &self,
+        aliases: &Aliases,
+        device: &mut nvn::Device,
+        producer: Option<&nvn::Submission>,
+        raw: &[nvn::PhysicalSlice],
+        blocked: usize,
+        leading_seed: Option<nvn::Program>,
+    ) -> Result<nvn::Submission, BootFault> {
         aliases.revoke_writers(&self.pending);
         let receipt = self
             .programs
-            .submit_after_releasing(device, producer, raw, blocked)
+            .submit_after_releasing_seeded(device, producer, raw, blocked, leading_seed)
             .map_err(fault)?;
         if self.direct != 0 {
             platform::frame_trace::event(
@@ -159,6 +171,21 @@ impl Resources {
 }
 
 impl Aliases {
+    pub(in crate::graphics::guest_memory) fn may_have_image(&self, range: &Range<u64>) -> bool {
+        self.current.may_have_image(range)
+    }
+
+    pub(in crate::graphics::guest_memory) fn replicas_overlap(
+        &self,
+        prefix: Option<&AliasPrefix>,
+        range: &Range<u64>,
+    ) -> bool {
+        match prefix {
+            Some(prefix) => prefix.replicas_overlap(self, range),
+            None => self.replicas.overlaps(range),
+        }
+    }
+
     pub fn commit(
         &mut self,
         batch: AliasBatch,

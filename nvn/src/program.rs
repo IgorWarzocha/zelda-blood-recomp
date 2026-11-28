@@ -252,6 +252,14 @@ impl Program {
         }
     }
 
+    pub fn predicate_read_ranges(&self) -> impl Iterator<Item = std::ops::Range<u64>> + '_ {
+        self.0
+            .gate
+            .iter()
+            .flat_map(crate::predicate::Binding::reads)
+            .map(|slice| slice.address()..slice.address() + slice.size())
+    }
+
     pub(crate) fn submission_diagnostics(&self, out: &mut Vec<crate::predicate::diagnostic::Item>) {
         use crate::{predicate::diagnostic::Item, readback::Release};
         for op in self.0.ops() {

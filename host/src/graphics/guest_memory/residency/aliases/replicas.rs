@@ -100,6 +100,36 @@ impl Replicas {
             .is_some_and(|r| r.producer != Producer::None)
     }
 
+    /// Conservative O(1)-filtered check for whether any live image replica
+    /// overlaps `range`, used to prove hoisted CPU seeds cannot race image reads.
+    pub(super) fn overlaps(&self, range: &Range<u64>) -> bool {
+        if range.is_empty()
+            || self.classes_mask == 0
+            || range.end <= self.min_start
+            || range.start >= self.max_end
+        {
+            return false;
+        }
+        let mut mask = self.classes_mask;
+        while mask != 0 {
+            let power = mask.trailing_zeros();
+            mask &= mask - 1;
+            let bucket = self.classes[power as usize].as_ref().unwrap();
+            if range.end <= bucket.min_start || range.start >= bucket.max_end {
+                continue;
+            }
+            let max = 1u64.checked_shl(power).unwrap_or(u64::MAX);
+            let first = range.start.saturating_sub(max - 1);
+            for &(_, id) in bucket.starts.range((first, 0)..(range.end, 0)) {
+                let r = self.ready.get(&id).unwrap();
+                if overlap(&r.bounds, range) && !matches!(r.damage, Damage::Full) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Old replicas are invalidated even if the canonical owner can remain in
     /// place. An exclusive producer has already invalidated every foreign reader.
     pub(super) fn begin_write(&mut self, image: &Image) -> bool {

@@ -139,6 +139,11 @@ impl Resources {
             );
             prefix.seal(device)?
         };
+        let leading_seeds = std::mem::take(&mut preparation.leading_seeds);
+        preparation.chunk_touched = residency::Intervals::default();
+        let leading_seed = (!leading_seeds.is_empty())
+            .then(|| seed::Seed::record_ranges(device, &leading_seeds))
+            .transpose()?;
         let inputs = match std::mem::take(&mut preparation.inputs).seal() {
             Ok(inputs) => inputs,
             Err(error) => {
@@ -147,6 +152,6 @@ impl Resources {
                 return Err(error);
             }
         };
-        self.submit_captured_on(device, space, inputs, aliases, producer)
+        self.submit_captured_on(device, space, inputs, aliases, producer, leading_seed)
     }
 }

@@ -172,6 +172,16 @@ impl Device {
         self.record(&mut owned, record)?;
         self.finish(owned)
     }
+
+    /// Compile an unencoded source that can fuse cleanly into OrderedBatch.
+    pub fn compile_linkable(
+        &self,
+        record: impl FnOnce(&mut Recorder<'_>) -> Result<(), Error>,
+    ) -> Result<Program, Error> {
+        let mut owned = self.begin_recording();
+        self.record(&mut owned, record)?;
+        self.preparation.finish_linkable(owned)
+    }
     pub fn barrier_program(&mut self) -> Result<Program, Error> {
         self.preparation.barrier_program()
     }

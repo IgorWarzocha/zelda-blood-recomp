@@ -8,8 +8,8 @@ use std::{
 };
 
 const MIB: u64 = 1 << 20;
-const BASE: u64 = 512 * MIB;
-const STEP: u64 = 128 * MIB;
+const BASE: u64 = 320 * MIB;
+const STEP: u64 = 64 * MIB;
 const GROWTH_SAMPLES: u8 = 2;
 const HOST_RESERVE: u64 = 2 << 30;
 

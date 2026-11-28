@@ -68,6 +68,30 @@ impl AliasPrefix {
         self.encoding.logical
     }
 
+    pub(in crate::graphics::guest_memory) fn has_waits(&self) -> bool {
+        self.encoding.has_waits()
+    }
+
+    pub(in crate::graphics::guest_memory) fn pending_may_have_image(
+        &self,
+        range: &Range<u64>,
+    ) -> bool {
+        self.state.pending.current.may_have_image(range)
+    }
+
+    pub(in crate::graphics::guest_memory) fn replicas_overlap(
+        &self,
+        accepted: &Aliases,
+        range: &Range<u64>,
+    ) -> bool {
+        let replicas = if self.initialized {
+            &self.state.replicas
+        } else {
+            &accepted.replicas
+        };
+        replicas.overlaps(range)
+    }
+
     pub(in crate::graphics::guest_memory) fn wait_before_suffix(
         &mut self,
         receipt: nvn::Submission,

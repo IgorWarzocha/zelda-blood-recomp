@@ -15,6 +15,8 @@ pub(in crate::graphics) struct IssuePreparation {
     pub(super) aliases: Option<AliasPrefix>,
     pub(super) workers: Option<Arc<nvn::RecordingPool>>,
     pub(super) observation: memory::CpuWriteObservation,
+    pub(super) leading_seeds: Vec<(nvn::PhysicalSlice, nvn::PhysicalSlice)>,
+    pub(super) chunk_touched: residency::Intervals<()>,
     pub(super) prepared: usize,
 }
 
@@ -32,9 +34,11 @@ impl IssuePreparation {
     }
 
     pub(in crate::graphics) fn is_empty(&self) -> bool {
-        self.aliases
-            .as_ref()
-            .is_none_or(|prefix| prefix.programs() == 0)
+        self.leading_seeds.is_empty()
+            && self
+                .aliases
+                .as_ref()
+                .is_none_or(|prefix| prefix.programs() == 0)
     }
 
     pub(in crate::graphics) fn changes_event(&self, address: u64) -> bool {
@@ -248,6 +252,9 @@ impl Resources {
             self.append_issue_input(device, loan, preparation, &comparison, input)?;
         }
         let extra = inputs.extra.map(|(seed, program)| {
+            for s in &seed.physical {
+                preparation.chunk_touched.set(s.range.clone(), ());
+            }
             preparation.aliases.as_mut().unwrap().push_seed(
                 &mut self.aliases,
                 program,
@@ -282,11 +289,36 @@ impl Resources {
         preparation: &mut IssuePreparation,
         mut input: OperationInput,
     ) -> Result<SeedAdmitted, BootFault> {
-        if let Some(seed) = input.record_seed(device)? {
+        if input.has_seed() {
+            let can_hoist = preparation
+                .aliases
+                .as_ref()
+                .is_none_or(|a| !a.has_waits())
+                && input.seeds().iter().all(|s| {
+                    !preparation.chunk_touched.any_overlap(s.range.clone())
+                        && !self.aliases.may_have_image(&s.range)
+                        && preparation
+                            .aliases
+                            .as_ref()
+                            .is_none_or(|a| !a.pending_may_have_image(&s.range))
+                        && !self
+                            .aliases
+                            .replicas_overlap(preparation.aliases.as_ref(), &s.range)
+                });
             let aliases = preparation
                 .aliases
                 .get_or_insert_with(|| self.aliases.prefix(preparation.workers.clone()));
-            aliases.push_seed(&mut self.aliases, seed, input.seeds());
+            for s in input.seeds() {
+                preparation.chunk_touched.set(s.range.clone(), ());
+            }
+            if can_hoist {
+                if let Some(ranges) = input.take_seed_ranges() {
+                    preparation.leading_seeds.extend(ranges);
+                }
+                aliases.seed(&mut self.aliases, input.seeds());
+            } else if let Some(seed) = input.record_seed(device)? {
+                aliases.push_seed(&mut self.aliases, seed, input.seeds());
+            }
         }
         preparation.inputs.admit_seed(&mut input);
         Ok(SeedAdmitted(input))
@@ -321,6 +353,19 @@ impl Resources {
             .get_or_insert_with(|| self.aliases.prefix(preparation.workers.clone()));
         let _trace =
             platform::frame_trace::Span::begin("nvn_issue_aliases", format_args!("programs=1"));
+        for (pool, range) in &input.plan.buffers.reads {
+            if let Some(phys) = pool.cpu_physical_range(range) {
+                preparation.chunk_touched.set(phys, ());
+            }
+        }
+        for write in input.plan.buffers.writes.iter() {
+            if let Some(phys) = write.pool.cpu_physical_range(&write.range) {
+                preparation.chunk_touched.set(phys, ());
+            }
+        }
+        for range in program.predicate_read_ranges() {
+            preparation.chunk_touched.set(range, ());
+        }
         let (points, report_demands, image_trace) = input.alias_input();
         aliases.append(
             &mut self.aliases,

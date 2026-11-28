@@ -123,6 +123,17 @@ impl Pool {
             .ok_or_else(|| fault(("NVN pool has no CPU storage", self.serial)))?;
         self.physical(start - base, size)
     }
+
+    pub(super) fn cpu_physical_range(
+        &self,
+        range: &std::ops::Range<u64>,
+    ) -> Option<std::ops::Range<u64>> {
+        let base = self.source?;
+        let phys = self.native.as_ref()?.address();
+        let start = phys + (range.start - base);
+        let end = phys + (range.end - base);
+        Some(start..end)
+    }
 }
 
 #[derive(Default)]

@@ -24,6 +24,10 @@ impl Encoding {
         }
     }
 
+    pub(super) fn has_waits(&self) -> bool {
+        !self.waits.is_empty()
+    }
+
     pub(super) fn wait_before_suffix(&mut self, producer: nvn::Submission) {
         self.waits.push_back((self.logical, producer));
     }

@@ -30,6 +30,10 @@ impl Pool {
     }
 }
 impl Pool {
+    pub fn address(&self) -> u64 {
+        self.0.address
+    }
+
     pub fn size(&self) -> u64 {
         self.0.size
     }

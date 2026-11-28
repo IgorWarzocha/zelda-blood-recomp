@@ -105,13 +105,23 @@ impl OperationInput {
         self.original.lifetime_key().0 == program.lifetime_key().0
     }
 
+    pub(in crate::graphics) fn has_seed(&self) -> bool {
+        self.seed.is_some()
+    }
+
+    pub(in crate::graphics) fn take_seed_ranges(
+        &mut self,
+    ) -> Option<Vec<(nvn::PhysicalSlice, nvn::PhysicalSlice)>> {
+        self.seed.as_mut().map(seed::Seed::take_ranges)
+    }
+
     pub(in crate::graphics) fn record_seed(
         &self,
         device: &nvn::Device,
     ) -> Result<Option<nvn::Program>, BootFault> {
         self.seed
             .as_ref()
-            .map(|seed| seed.record(device))
+            .map(|seed| seed.record_linkable(device))
             .transpose()
     }
 }
@@ -300,6 +310,7 @@ impl Resources {
         inputs: CapturedInputs,
         aliases: residency::AliasBatch<nvn::BatchRecording>,
         producer: Option<&nvn::Submission>,
+        leading_seed: Option<nvn::Program>,
     ) -> Result<nvn::Submission, BootFault> {
         let _issue = platform::frame_trace::Span::begin(
             "nvn_issue",
@@ -383,7 +394,14 @@ impl Resources {
             Ok(())
         })();
         let receipt = match prepare.and_then(|()| {
-            aliases.submit_after_releasing(&self.aliases, device, producer, &releases, blocked)
+            aliases.submit_after_releasing_seeded(
+                &self.aliases,
+                device,
+                producer,
+                &releases,
+                blocked,
+                leading_seed,
+            )
         }) {
             Ok(receipt) => receipt,
             Err(error) => {

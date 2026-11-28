@@ -30,9 +30,38 @@ impl Seed {
         );
     }
 
+    pub(super) fn take_ranges(&mut self) -> Vec<(nvn::PhysicalSlice, nvn::PhysicalSlice)> {
+        std::mem::take(&mut self.ranges)
+    }
+
+    pub(super) fn record_ranges(
+        device: &nvn::Device,
+        ranges: &[(nvn::PhysicalSlice, nvn::PhysicalSlice)],
+    ) -> Result<nvn::Program, BootFault> {
+        device
+            .compile(|r| {
+                for (source, destination) in ranges {
+                    r.copy_physical(source, destination, source.size())?;
+                }
+                Ok(())
+            })
+            .map_err(fault)
+    }
+
     pub(super) fn record(&self, device: &nvn::Device) -> Result<nvn::Program, BootFault> {
         device
             .compile(|r| {
+                for (source, destination) in &self.ranges {
+                    r.copy_physical(source, destination, source.size())?;
+                }
+                Ok(())
+            })
+            .map_err(fault)
+    }
+
+    pub(super) fn record_linkable(&self, device: &nvn::Device) -> Result<nvn::Program, BootFault> {
+        device
+            .compile_linkable(|r| {
                 for (source, destination) in &self.ranges {
                     r.copy_physical(source, destination, source.size())?;
                 }

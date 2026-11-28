@@ -6,8 +6,31 @@ mod history;
 pub(super) use history::summary as history_summary;
 use std::{
     collections::{BTreeSet, HashMap},
+    hash::{BuildHasherDefault, Hasher},
     sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering::Relaxed},
 };
+
+#[derive(Default)]
+struct Prehashed(u64);
+
+impl Hasher for Prehashed {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.wrapping_mul(0x517cc1b727220a95).wrapping_add(u64::from(b));
+        }
+    }
+    fn write_u64(&mut self, i: u64) {
+        self.0 = i;
+    }
+    fn write_usize(&mut self, i: usize) {
+        self.0 = (i as u64).wrapping_mul(0x517cc1b727220a95);
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<Prehashed>>;
 
 const SHARDS: usize = 8;
 const ALL_SHARDS: u8 = ((1u16 << SHARDS) - 1) as u8;
@@ -58,7 +81,7 @@ struct Shard {
     backing_order: BTreeSet<(u64, u64)>,
     tables_order: BTreeSet<(u64, u64)>,
     history: Option<Box<history::History>>,
-    rows: HashMap<u64, Entry>,
+    rows: FastMap<u64, Entry>,
     host: usize,
     heap: u64,
 }
