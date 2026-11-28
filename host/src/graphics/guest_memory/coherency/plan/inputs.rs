@@ -4,7 +4,6 @@ use super::preservation::Protection;
 use super::*;
 use crate::graphics::guest_memory::raw_words::SeedRange;
 mod live;
-mod projection;
 pub(super) use live::InputFailure;
 
 #[derive(Default)]

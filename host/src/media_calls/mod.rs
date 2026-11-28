@@ -6,7 +6,6 @@ mod video;
 mod video_audit;
 mod video_codec;
 mod video_events;
-mod video_lifecycle;
 mod video_output;
 mod video_pool;
 mod video_progress;

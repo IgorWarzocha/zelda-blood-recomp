@@ -1,6 +1,5 @@
 //! One versioned catalogue supplies a read-only group to multiple materials.
 use super::*;
-mod charge;
 mod packed;
 mod pages;
 mod samplers;

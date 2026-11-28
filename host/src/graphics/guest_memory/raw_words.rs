@@ -16,7 +16,6 @@ use events::EventProof;
 mod loan;
 mod memo;
 mod producer;
-mod projection;
 mod small;
 pub(in crate::graphics::guest_memory) use loan::WordLoan;
 use memo::Memo;

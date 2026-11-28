@@ -1,7 +1,7 @@
 use audio::codec::{Kind, NOT_READY, Packet, Registry};
 use std::time::Instant;
 
-use super::video::{arg, blocking, fault, read, result, run, state, write};
+use super::video::{Movie, arg, blocking, fault, read, result, run, state, write};
 use super::video_audit::{self, CodecObservation, Phase};
 use super::video_events::{event_for, signal, wake_ready};
 
@@ -52,9 +52,7 @@ pub(super) extern "C" fn initialize_av1(cpu: *mut cpu::Cpu) {
                 if let Some(movie) = state.movies.get_mut(&key) {
                     movie.transition(player::MovieState::Closed);
                 }
-                state
-                    .movies
-                    .insert(key, super::video_lifecycle::Movie::new());
+                state.movies.insert(key, Movie::new());
                 state.pictures.remove(&key);
                 let token = state.decoders.get(key).map_err(fault)?.fence(0);
                 state

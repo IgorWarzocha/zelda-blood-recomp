@@ -1,8 +1,5 @@
 //! Startup and live drawing install the same device-local graphics executable.
-mod diagnostic;
 mod live;
-mod retained;
-pub(super) use retained::Retained;
 mod startup;
 pub(in crate::graphics::guest_commands) use live::Demand;
 
@@ -147,6 +144,33 @@ struct Installed {
     prepared: bool,
 }
 
+/// A draw procedure retains its original installed executable directly.
+#[derive(Default)]
+pub(super) struct Retained {
+    last: Option<(Key, Installed)>,
+}
+
+impl Retained {
+    fn get(&self, key: &Key) -> Option<&Installed> {
+        let (old, installed) = self.last.as_ref()?;
+        (old.stages == key.stages
+            && old.fixed == key.fixed
+            && (Arc::ptr_eq(&old.descriptors, &key.descriptors)
+                || old.descriptors == key.descriptors)
+            && (Arc::ptr_eq(&old.colors, &key.colors) || old.colors == key.colors)
+            && match (&old.fetch, &key.fetch) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+                (None, None) => true,
+                _ => false,
+            })
+        .then_some(installed)
+    }
+
+    fn install(&mut self, key: Key, installed: Installed) {
+        self.last = Some((key, installed));
+    }
+}
+
 pub(super) struct DrawPipeline {
     pub original: Pipeline,
     pub composite: Option<Effects>,
@@ -161,6 +185,38 @@ struct Executable<'a> {
 }
 
 impl Key {
+    /// Original artifact/recipe names for opt-in GPU or driver diagnostics.
+    fn diagnostic(&self, recipe: Option<[u8; 32]>) -> Option<nvn::GraphicsIdentity> {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*ENABLED.get_or_init(|| {
+            std::env::var("ZELDA_GPU_OPERATION_PROFILE_CAUSAL").as_deref() == Ok("1")
+                || std::env::var_os("ZELDA_NATIVE_PIPELINE_CAPTURE_RECIPES").is_some()
+                || std::env::var_os("ZELDA_RGP_PIPELINE_MAP").is_some()
+                || std::env::var("ZELDA_VERTEX_ISSUE").as_deref() == Ok("1")
+        }) {
+            return None;
+        }
+        let stages = [
+            vk::ShaderStageFlags::VERTEX,
+            vk::ShaderStageFlags::FRAGMENT,
+            vk::ShaderStageFlags::TASK_EXT,
+            vk::ShaderStageFlags::MESH_EXT,
+        ];
+        Some(nvn::GraphicsIdentity::new(
+            stages
+                .into_iter()
+                .zip(self.stages)
+                .filter_map(|(stage, fingerprint)| fingerprint.map(|id| (stage, id))),
+            recipe,
+        ))
+    }
+
+    fn capture_shader_identities(&self, pipeline: &Pipeline) {
+        if let Some(identity) = self.diagnostic(None) {
+            pipeline.retain_graphics_identity(identity);
+        }
+    }
+
     fn trace_id(&self) -> u64 {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut hash = DefaultHasher::new();

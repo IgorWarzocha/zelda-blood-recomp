@@ -6,10 +6,8 @@ use crate::graphics::guest_memory::{
     PointerHistory, PointerRange, PointerWitness, ReadResources as Resources,
 };
 use crate::graphics::guest_shaders::banks::Bank;
-mod captures;
 mod plan;
 mod wide_trace;
-use captures::Captures;
 pub(in crate::graphics::guest_shaders) use plan::{Program, Tables};
 type Extent = Option<(i64, i64)>; // inclusive start and exclusive end
 type Consumers = Vec<(Arc<[i32]>, u32, Extent)>;
@@ -18,6 +16,45 @@ type Consumers = Vec<(Arc<[i32]>, u32, Extent)>;
 pub(in crate::graphics::guest_shaders) struct Expansion {
     pub witness: Option<Arc<PointerWitness>>,
     pub windows: Vec<Window>,
+}
+
+/// Reuse the exact admitted bytes and their original CPU observation witness.
+/// Batched direct rows and guarded chained hops never perform extra reads.
+#[derive(Default)]
+struct Captures(BTreeMap<(u64, usize), Option<Vec<u8>>>);
+
+impl Captures {
+    fn read(
+        &mut self,
+        resources: &Resources,
+        address: u64,
+        size: usize,
+        witness: &mut PointerWitness,
+    ) -> Result<Option<&[u8]>, BootFault> {
+        let data = match self.0.entry((address, size)) {
+            std::collections::btree_map::Entry::Vacant(e) => {
+                e.insert(resources.pointer_capture(address, size, witness)?)
+            }
+            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+        };
+        Ok(data.as_deref())
+    }
+
+    fn word(
+        &mut self,
+        resources: &Resources,
+        history: &mut PointerHistory,
+        address: u64,
+        size: usize,
+        at: usize,
+        witness: &mut PointerWitness,
+    ) -> Result<Option<(u64, bool)>, BootFault> {
+        let fresh = self
+            .read(resources, address, size, witness)?
+            .and_then(|d| d.get(at..at + 8))
+            .map(|p| u64::from_le_bytes(p.try_into().unwrap()));
+        resources.select_pointer(history, address + at as u64, fresh)
+    }
 }
 
 pub(in crate::graphics::guest_shaders) fn append(
