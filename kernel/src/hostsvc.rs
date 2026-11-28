@@ -3,9 +3,9 @@
 //! Memory and IPC calls are routed. Named gaps and unknown immediates stop, as `svc_fatal`.
 //! `ExitProcess` records code 0. The host flushes saves and pipelines when it sees that stop.
 
+use crate::entry::{Exec, Stop};
 use crate::id::ThreadId;
 use crate::id::{Fault, KernelError, KernelResult};
-use crate::step::{Exec, Stop};
 use crate::svc::{Registers, SvcHandled};
 
 const PROGRAM_ID: u64 = 0x0400_4860_24de_c000;

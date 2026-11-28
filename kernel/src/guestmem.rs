@@ -132,6 +132,14 @@ impl GuestWords {
 }
 
 impl crate::Kernel {
+    pub(crate) fn kalloc(&mut self, size: u64, align: u64) -> Result<u64> {
+        self.words.alloc(size, align)
+    }
+
+    pub fn read_bytes(&self, addr: u64, len: usize) -> Result<Vec<u8>> {
+        self.words.read_bytes(addr, len)
+    }
+
     pub fn write_u32(&mut self, addr: u64, value: u32) -> Result<()> {
         self.words.write_u32(addr, value)
     }

@@ -1,8 +1,8 @@
 //! Events. Signalling wakes only waiters referencing that readable object.
 
+use crate::entry::Exec;
 use crate::handle::{EventEnd, Handle, HandleObject};
 use crate::id::{EventId, KernelError, KernelResult};
-use crate::step::Exec;
 use crate::svc::{Registers, SvcHandled};
 
 #[derive(Clone, Debug)]

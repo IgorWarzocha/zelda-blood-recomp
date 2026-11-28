@@ -1,10 +1,10 @@
 //! Thread priority, core mask, id, and preemption-synchronize SVCs.
 
 use crate::core::{CoreMaskUpdate, IdealCoreArg};
+use crate::entry::Exec;
 use crate::handle::Handle;
 use crate::id::{AffinityMask, CoreId, Fault, KernelError, KernelResult, Priority, ThreadId};
 use crate::phase::Finish;
-use crate::step::Exec;
 use crate::svc::{Registers, SvcHandled};
 
 impl crate::Kernel {

@@ -19,9 +19,9 @@ pub enum AddressSignal {
     ModifyByWaiters = 2,
 }
 
+use crate::entry::Exec;
 use crate::id::WaitKind;
 use crate::id::{KernelError, KernelResult, ThreadId};
-use crate::step::Exec;
 use crate::svc::{Registers, SvcHandled};
 use crate::wait::WaitStart;
 

@@ -1,6 +1,10 @@
 //! Handle table. Slots start at 1. A handle is `0x1000 + slot`, matching `h_new`.
 
-use crate::id::{EventId, Fault, HANDLE_CAP, KernelError, SessionId, ThreadId, TransferMemoryId};
+use crate::entry::Exec;
+use crate::id::{
+    EventId, Fault, HANDLE_CAP, KernelError, KernelResult, SessionId, ThreadId, TransferMemoryId,
+};
+use crate::svc::{Registers, SvcHandled};
 
 /// A table entry or Horizon's current-thread/current-process pseudo-handle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -114,5 +118,42 @@ impl HandleTable {
 impl Default for HandleTable {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+// CloseHandle effects follow the retained object, not the reused slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IpcClosed {
+    Session(crate::id::SessionId),
+    Transfer(crate::id::TransferMemoryId),
+}
+
+impl crate::Kernel {
+    pub fn close_handle(&mut self, handle: Handle) -> u32 {
+        let Some(object) = self.handles.take(handle) else {
+            return KernelResult::BadHandle.code();
+        };
+        match object {
+            HandleObject::Thread(id) => {
+                if let Some(thread) = self.threads.get_mut(id) {
+                    thread.closed = true;
+                }
+                self.reap(id);
+            }
+            HandleObject::Event { id, .. } => self.decref_event(id),
+            HandleObject::Session(id) => self.ipc_closed.push(IpcClosed::Session(id)),
+            HandleObject::TransferMemory(id) => self.ipc_closed.push(IpcClosed::Transfer(id)),
+        }
+        KernelResult::Ok.code()
+    }
+
+    pub fn take_ipc_closed(&mut self) -> Vec<IpcClosed> {
+        std::mem::take(&mut self.ipc_closed)
+    }
+
+    pub(crate) fn svc_close(&mut self, regs: &mut Registers) -> Result<Exec, KernelError> {
+        let result = self.close_handle(Handle::from_raw(regs.x[0] as u32));
+        regs.x[0] = u64::from(result);
+        Ok(Exec::Done(SvcHandled::Kernel))
     }
 }

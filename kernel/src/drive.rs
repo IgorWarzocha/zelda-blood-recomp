@@ -3,9 +3,9 @@
 //! That is the single-threaded form of the C kernel lock: a waiter does not run its
 //! continuation until the waker's SVC returns or itself waits.
 
+use crate::entry::{Exec, Stop, SvcStep};
 use crate::id::{Fault, KernelError, ThreadId};
 use crate::phase::{After, Finish, Phase, Ready};
-use crate::step::{Exec, Stop, SvcStep};
 use crate::svc::{Registers, SvcHandled};
 use std::collections::BTreeSet;
 

@@ -7,14 +7,9 @@
 #![forbid(unsafe_code)]
 
 mod address;
-mod address_queue;
-mod buffer;
-mod close;
 pub mod core;
 mod coresched;
 mod drive;
-mod dispatch_lease;
-pub use dispatch_lease::DispatchLease;
 mod entry;
 mod event;
 mod fiber;
@@ -24,20 +19,14 @@ mod hostsvc;
 pub mod id;
 mod life;
 mod lock;
-mod lock_queue;
-mod lookup;
 mod native;
-mod object_id;
 mod phase;
 mod return_ticket;
 pub use return_ticket::{NativeReturn, NativeReturnState};
 mod preempt;
 mod priorities;
 mod query;
-mod spawn;
-mod step;
 pub mod svc;
-mod svc_owner;
 mod syncwait;
 pub mod thread;
 mod thread_svc;
@@ -45,18 +34,17 @@ mod timers;
 mod wait;
 
 pub use crate::core::{CoreMaskUpdate, CoreStats, IdealCoreArg, VirtualCores};
-pub use close::IpcClosed;
-pub use fiber::{Fiber, FiberInit, FiberState, FiberTable};
-pub use handle::{EventEnd, Handle, HandleKind, HandleObject, HandleTable};
+pub use entry::{Stop, SvcStep};
+pub use fiber::{Fiber, FiberInit, FiberRegs, FiberState, FiberTable};
+pub use handle::{EventEnd, Handle, HandleKind, HandleObject, HandleTable, IpcClosed};
 pub use id::{
     AffinityMask, CORE_COUNT, CORE_MASK, CoreId, CreateCore, EventId, FIRST_THREAD_ID, Fault,
     FiberId, HANDLE_CAP, KernelError, KernelResult, PRIORITY_MASK, PRIORITY_MAX, PRIORITY_MIN,
     Priority, SessionId, ThreadId, TransferMemoryId, WAITERS_BIT, WaitKind,
 };
-pub use phase::FiberRegs;
+pub use native::DispatchLease;
 pub use phase::Phase;
 pub use query::{QueryView, clip_main_stack, overlaps_main_stack};
-pub use step::{Stop, SvcStep};
 pub use svc::{Registers, Svc, SvcHandled, SvcOwner, classify, known};
 pub use thread::{
     AddressSignal, AddressWait, CreateThreadArgs, GuestSpan, GuestThread, HOST_STACK_BYTES,
@@ -79,9 +67,9 @@ pub struct Kernel {
     native_horizon: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub(crate) native_wakes: Vec<ThreadId>,
     pub(crate) timers: timers::Timers,
-    pub(crate) address_waiters: address_queue::AddressQueue,
-    pub(crate) lock_waiters: lock_queue::LockQueue,
-    pub(crate) condvar_waiters: address_queue::AddressQueue,
+    pub(crate) address_waiters: wait::AddressQueue,
+    pub(crate) lock_waiters: lock::LockQueue,
+    pub(crate) condvar_waiters: wait::AddressQueue,
     pub(crate) sync_waiters: syncwait::SyncQueue,
     pub(crate) progress: drive::ProgressQueue,
     pub(crate) seq: u64,
@@ -92,7 +80,7 @@ pub struct Kernel {
     pub(crate) entropy: u64,
     pub(crate) exception_page: Option<u64>,
     pub(crate) debug_text: Vec<Vec<u8>>,
-    pub(crate) ipc_closed: Vec<close::IpcClosed>,
+    pub(crate) ipc_closed: Vec<IpcClosed>,
     pub(crate) last_break: Option<(u64, u32)>,
 }
 
@@ -110,9 +98,9 @@ impl Kernel {
             native_horizon: Default::default(),
             native_wakes: Vec::new(),
             timers: timers::Timers::default(),
-            address_waiters: address_queue::AddressQueue::default(),
-            lock_waiters: lock_queue::LockQueue::default(),
-            condvar_waiters: address_queue::AddressQueue::default(),
+            address_waiters: wait::AddressQueue::default(),
+            lock_waiters: lock::LockQueue::default(),
+            condvar_waiters: wait::AddressQueue::default(),
             sync_waiters: syncwait::SyncQueue::default(),
             progress: drive::ProgressQueue::default(),
             seq: 0,

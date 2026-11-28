@@ -6,15 +6,21 @@
 //! Admission records the readable object. A signal walks that bucket and rechecks
 //! the live handle, so a duplicate still matches and a recycled slot does not.
 
+use crate::entry::Exec;
 use crate::handle::{EventEnd, Handle, HandleObject};
 use crate::id::WaitKind;
 use crate::id::{EventId, KernelError, KernelResult, ThreadId};
-use crate::phase::SyncWait;
-use crate::step::Exec;
 use crate::svc::{Registers, SvcHandled};
 use crate::thread::WAIT_SYNC_MAX;
 use crate::wait::WaitStart;
 use std::collections::HashMap;
+
+#[derive(Clone, Debug)]
+pub(crate) struct SyncWait {
+    pub handles: Vec<u32>,
+    pub timeout: i64,
+    pub start: u64,
+}
 
 enum Signal {
     Yes,

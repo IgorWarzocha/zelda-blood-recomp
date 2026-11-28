@@ -3,15 +3,18 @@
 //! No host thread is spawned. `StartThread` marks the thread ready; `settle` admits it
 //! onto a core. `ExitThread` releases the core and wakes synchronization waiters.
 
-use crate::handle::Handle;
+use crate::entry::Exec;
+use crate::fiber::FiberRegs;
+use crate::handle::{Handle, HandleObject};
 use crate::id::{
     AffinityMask, CoreId, CreateCore, Fault, KernelError, KernelResult, Priority, ThreadId,
 };
 use crate::phase::{After, Finish, Phase};
-use crate::spawn::NewThread;
-use crate::step::Exec;
 use crate::svc::{Registers, SvcHandled};
-use crate::thread::{MAIN_STACK_BYTES, SchedState};
+use crate::thread::{
+    GuestSpan, GuestThread, MAIN_STACK_BYTES, SchedState, THREAD_OBJECT_BYTES, TLR_BYTES,
+    TLR_HANDLE, TLR_THREAD_OBJECT, TLS_BYTES, ThreadPrefix, Wait,
+};
 
 impl crate::Kernel {
     pub fn spawn_main(
@@ -26,7 +29,7 @@ impl crate::Kernel {
             return Err(KernelError::Fatal(Fault::MainStack));
         }
         let base = region_base + region_size - MAIN_STACK_BYTES;
-        self.threads.main_stack = Some(crate::thread::GuestSpan {
+        self.threads.main_stack = Some(GuestSpan {
             base,
             size: MAIN_STACK_BYTES,
         });
@@ -115,10 +118,10 @@ impl crate::Kernel {
             self.thread_mut(id)?.exit_pending = true;
             let ctx = self.thread(id)?.ctx;
             let _ = self.switch_fiber(id, 0, ctx)?;
-            return Ok(Exec::Stop(crate::step::Stop::Thread));
+            return Ok(Exec::Stop(crate::entry::Stop::Thread));
         }
         self.thread_finish(id)?;
-        Ok(Exec::Stop(crate::step::Stop::Thread))
+        Ok(Exec::Stop(crate::entry::Stop::Thread))
     }
 
     fn svc_sleep(&mut self, id: ThreadId, regs: &mut Registers) -> Result<Exec, KernelError> {
@@ -198,6 +201,19 @@ impl crate::Kernel {
         Ok(())
     }
 
+    pub(crate) fn reap(&mut self, id: ThreadId) {
+        let remove = self
+            .threads
+            .get(id)
+            .is_some_and(|thread| thread.exited && thread.closed);
+        if remove {
+            self.timers.cancel(id);
+            self.cores.dequeue(id);
+            self.progress.remove(id);
+            self.threads.remove(id);
+        }
+    }
+
     pub(crate) fn thread_finish(&mut self, id: ThreadId) -> Result<(), KernelError> {
         self.clear_wait_membership(id)?;
         self.timers.cancel(id);
@@ -217,5 +233,79 @@ impl crate::Kernel {
         self.wake_sync_object(crate::HandleObject::Thread(id))?;
         self.reap(id);
         Ok(())
+    }
+}
+
+pub(crate) struct NewThread {
+    pub entry: u64,
+    pub arg: u64,
+    pub stack_top: u64,
+    pub priority: Priority,
+    pub ideal: i32,
+    pub affinity: AffinityMask,
+    pub started: bool,
+    pub is_main: bool,
+}
+
+impl crate::Kernel {
+    pub(crate) fn insert_thread(&mut self, spec: NewThread) -> Result<ThreadId, KernelError> {
+        let tlr = self.kalloc(TLR_BYTES + THREAD_OBJECT_BYTES, TLR_BYTES)?;
+        let tls = self.kalloc(TLS_BYTES, 16)?;
+        let id = self.threads.next_id;
+        self.threads.next_id = ThreadId::from_raw(id.raw() + 1);
+        let handle = self.handles.insert(HandleObject::Thread(id))?;
+        self.words.write_u32(tlr + TLR_HANDLE, handle.raw())?;
+        self.words
+            .write_u64(tlr + TLR_THREAD_OBJECT, tlr + TLR_BYTES)?;
+        self.threads.insert(GuestThread {
+            prefix: ThreadPrefix::default(),
+            handle,
+            id,
+            entry: spec.entry,
+            arg: spec.arg,
+            stack_top: spec.stack_top,
+            priority: spec.priority,
+            ideal_core: spec.ideal,
+            affinity: spec.affinity,
+            started: spec.started,
+            exited: false,
+            closed: false,
+            cancel_sync: false,
+            is_main: spec.is_main,
+            wait: Wait::default(),
+            sched: SchedState::Off,
+            current_core: None,
+            affinity_handoff: false,
+            core_seq: 0,
+            tlr,
+            tls,
+            fiber: None,
+            exit_pending: false,
+            phase: Phase::Created,
+            ctx: FiberRegs {
+                sp: spec.stack_top,
+                tpidr: tls,
+                tpidrro: tlr,
+                fpcr: 0,
+                fpsr: 0,
+            },
+            after: After::None,
+            ready: None,
+            native_return: None,
+            native_return_armed: false,
+            native_owner: None,
+            inflight: None,
+            sync: None,
+            deadline: None,
+            woke: false,
+            waker: 0,
+            target: None,
+            sleep_until: 0,
+            in_svc: false,
+            sw_head: 0,
+            sw_t0: 0,
+            sw_last: 0,
+        });
+        Ok(id)
     }
 }

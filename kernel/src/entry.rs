@@ -2,8 +2,7 @@
 
 use crate::id::{Fault, KernelError, ThreadId};
 use crate::phase::{After, Phase};
-use crate::step::{Exec, Stop, SvcStep};
-use crate::svc::Registers;
+use crate::svc::{Registers, SvcHandled};
 
 impl crate::Kernel {
     pub fn call_svc(
@@ -91,12 +90,41 @@ impl crate::Kernel {
         thread.prefix.host_depth -= 1;
         thread.in_svc = false;
         if thread.prefix.host_depth == 0 && thread.prefix.preempt != 0 {
-            let waiters: Vec<_> = self.cores.wait.iter().copied()
-                .filter(|waiter| self.threads.get(*waiter).is_some_and(|t| t.target == Some(id)))
+            let waiters: Vec<_> = self
+                .cores
+                .wait
+                .iter()
+                .copied()
+                .filter(|waiter| {
+                    self.threads
+                        .get(*waiter)
+                        .is_some_and(|t| t.target == Some(id))
+                })
                 .collect();
             for waiter in waiters {
                 self.native_wake(waiter);
             }
         }
     }
+}
+
+// Results of one supervisor call after the scheduler lock is released.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    Thread,
+    Process(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SvcStep {
+    Returned(SvcHandled),
+    Parked,
+    Stopped(Stop),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Exec {
+    Done(SvcHandled),
+    Parked,
+    Stop(Stop),
 }

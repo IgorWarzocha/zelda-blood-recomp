@@ -4,8 +4,16 @@
 //! at the top of its guest stack. The host clears the exclusive monitor.
 
 use crate::id::{Fault, FiberId, KernelError};
-use crate::phase::FiberRegs;
 use crate::thread::GuestThread;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FiberRegs {
+    pub sp: u64,
+    pub tpidr: u64,
+    pub tpidrro: u64,
+    pub fpcr: u64,
+    pub fpsr: u64,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FiberState {

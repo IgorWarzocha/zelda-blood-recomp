@@ -56,22 +56,6 @@ pub(crate) enum After {
     },
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct SyncWait {
-    pub handles: Vec<u32>,
-    pub timeout: i64,
-    pub start: u64,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct FiberRegs {
-    pub sp: u64,
-    pub tpidr: u64,
-    pub tpidrro: u64,
-    pub fpcr: u64,
-    pub fpsr: u64,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Ready {
     pub handled: SvcHandled,
