@@ -29,8 +29,7 @@ from run_input_route import InputRoute, button
 from run_video_capture import VideoCapture
 from run_window_capture import WindowCapture
 from run_owned_process import HostProcess, identity, stop_launch
-from run_visual import VisualGate
-from run_visual_observation import Observation
+from run_visual import Observation, VisualGate
 from diagnostics._amdgpu import Sampler as GpuTelemetry
 from run_gpu_dpm import Comparison as GpuDpmComparison
 from run_retention import prune

@@ -13,9 +13,9 @@ import tempfile
 import threading
 import time
 
+from server_preparation import SetupObsolete
 from server_preparation_desktop import Desktop
 from server_preparation_packet import CONTROL, CONTROL_BYTES, INPUT, MAX_BYTES, MAX_FILES
-from server_preparation_setup import SetupObsolete, open_producer
 from server_preparation_transport import HEX, atomic_text, publish_files, remote_command, safe_destination
 from server_producer import ensure
 from server_verified_files import VerifiedFiles
@@ -326,7 +326,7 @@ class Selected:
         session = self.session
         if node == "server":
             try:
-                identity, revision, source, base = open_producer(session, self.request, self.setup)
+                identity, revision, source, base = session._open_remote(self.request, self.setup)
                 ensure(session, identity, revision, source, base, self.setup, self.await_server_work)
                 with self.ready:
                     self.server_verified = True

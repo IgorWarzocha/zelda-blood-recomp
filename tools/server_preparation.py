@@ -15,13 +15,17 @@ import uuid
 from server_preparation_transport import (
     HEX, atomic_text, parse_request, publish_header, remote_command,
 )
-from server_preparation_setup import SetupObsolete, capped_command
+from server_preparation_setup import capped_command, mirror
 from offline_preparation_progress import phase_meaning
 import cpu_envelope
 
 
 class Cancelled(Exception):
     pass
+
+
+class SetupObsolete(Exception):
+    """The desktop exhausted the plan before the server acquired any work."""
 
 
 class Session:
@@ -168,6 +172,29 @@ class Session:
         script = remote_command([*args, command])
         return ["ssh", *self.ssh_options, self.server,
                 capped_command(script, self.cpu_limit, self.remote_slice)]
+
+    def _open_remote(self, request, setup):
+        identity = request["compiler"]
+        base = self.remote_root + "/" + identity
+        self.remote = base + "/runs/" + self.token
+        self.remote_cache = self.remote + "/selected"
+        selected = self.producer_revision or "HEAD"
+        revision = subprocess.check_output(["git", "-C", str(self.root), "rev-parse", "--verify",
+                                            selected + "^{commit}"], text=True).strip()
+        if not re.fullmatch(r"[0-9a-f]{40,64}", revision):
+            raise ValueError("invalid canonical source revision")
+        source = base + "/source-" + revision
+        atomic_text(self.directory / "source-revision", revision + "\n")
+        self.ssh("mkdir -p " + remote_command([self.remote, source]), setup=setup)
+        helper = Path(__file__).with_name("server_preparation_remote.py")
+        mirror(self, [str(helper.with_name("cpu_envelope.py")), self.server + ":" + self.remote + "/cpu_envelope.py"],
+               setup=setup)
+        mirror(self, [str(helper), self.server + ":" + self.remote + "/helper.py"], setup=setup)
+        mirror(self, [str(helper.with_name("server_preparation_packet.py")),
+                         self.server + ":" + self.remote + "/packet.py"], setup=setup)
+        self._acquire_lease(setup=setup)
+        self.ssh(remote_command(["python3", self.remote + "/packet.py", self.remote, "--check"]), setup=setup)
+        return identity, revision, source, base
 
     def _acquire_lease(self, *, setup=None):
         script = remote_command(["python3", self.remote + "/helper.py", "control", self.remote_root,
