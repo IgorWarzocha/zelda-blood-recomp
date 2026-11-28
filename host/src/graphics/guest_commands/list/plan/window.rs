@@ -3,13 +3,17 @@
 mod draw;
 use super::*;
 use crate::graphics::guest_commands::predicate::Condition;
-use draw::{Captured, Conditional};
+use draw::{Captured, Conditional, ConditionalOutcome};
 use std::collections::VecDeque;
+
+const MAX_PENDING_GATES: usize = 32;
 
 #[derive(Default)]
 pub(super) struct Window {
     pub native: Native,
     pub pending: Option<nvn::Recording>,
+    pending_gates: Vec<(std::ops::Range<usize>, Condition)>,
+    pending_has_unconditional: bool,
     retention: Option<Cursor>,
     entries: VecDeque<Entry>,
     launches: usize,
@@ -152,8 +156,54 @@ impl Window {
         self.push(Entry::Barrier(barrier, standalone));
     }
 
+    pub(super) fn mark_unconditional(&mut self) {
+        self.pending_has_unconditional = true;
+    }
+
+    fn flush_pending_with(&mut self, owner: &Realize<'_>) -> Result<(), BootFault> {
+        self.pending_has_unconditional = false;
+        if self.pending_gates.is_empty() {
+            return self.native.flush(owner, &mut self.pending);
+        }
+        let gates: Arc<[(std::ops::Range<usize>, Condition)]> =
+            std::mem::take(&mut self.pending_gates).into();
+        let at = self.native.span.programs.len();
+        let input_plan = self.native.flush_conditional(owner, &mut self.pending)?;
+        if self.native.span.programs.len() > at {
+            self.native.requirements.contextual();
+            self.native
+                .point(at, &Point::ConditionalBatch { gates, input_plan });
+        }
+        Ok(())
+    }
+
+    fn flush_pending_ready(
+        &mut self,
+        device: &crate::graphics::native_backend::Preparation,
+    ) -> Result<(), BootFault> {
+        self.pending_has_unconditional = false;
+        if self.pending_gates.is_empty() {
+            return self.native.flush_ready(device, &mut self.pending);
+        }
+        let gates: Arc<[(std::ops::Range<usize>, Condition)]> =
+            std::mem::take(&mut self.pending_gates).into();
+        let at = self.native.span.programs.len();
+        self.native.flush_ready(device, &mut self.pending)?;
+        if self.native.span.programs.len() > at {
+            self.native.requirements.contextual();
+            self.native.point(
+                at,
+                &Point::ConditionalBatch {
+                    gates,
+                    input_plan: None,
+                },
+            );
+        }
+        Ok(())
+    }
+
     pub(super) fn seal(&mut self, runtime: &mut Realization<'_>) -> Result<(), BootFault> {
-        runtime.run(|owner| self.native.flush(owner, &mut self.pending))
+        runtime.run(|owner| self.flush_pending_with(owner))
     }
 
     pub(super) fn publish(&mut self, output: &mut Output<'_>) -> Result<(), BootFault> {
@@ -174,7 +224,7 @@ impl Window {
             .as_ref()
             .is_some_and(|recording| recording.native_commands() != 0);
         if has_work && output.wants_prefix() {
-            self.native.flush_ready(runtime.device, &mut self.pending)?;
+            self.flush_pending_ready(runtime.device)?;
             self.publish(output)?;
         }
         Ok(())
@@ -192,6 +242,7 @@ impl Window {
                 .pending
                 .as_ref()
                 .is_some_and(|r| r.native_commands() >= capacity.source_operations)
+                || self.pending_gates.len() >= MAX_PENDING_GATES
             {
                 self.operation_seals += 1;
                 self.seal(runtime)?;
@@ -223,7 +274,7 @@ impl Window {
                     0
                 };
                 if prefix_ops != 0 {
-                    self.native.flush_ready(runtime.device, &mut self.pending)?;
+                    self.flush_pending_ready(runtime.device)?;
                 }
                 self.publish(output)?;
                 if let Some(serial) = started {
@@ -258,9 +309,6 @@ impl Window {
                     .wait_ready(runtime.recording_pool, runtime.wait_reservation())
                     .await;
             }
-            if matches!(self.entries.front(), Some(Entry::Conditional(_))) {
-                self.seal(runtime)?;
-            }
             self.publish(output)?;
             let head = self.entries.pop_front().unwrap();
             self.launches -= usize::from(head.launch());
@@ -270,16 +318,57 @@ impl Window {
     }
 
     fn record(&mut self, entry: Entry, owner: &mut Realize<'_>) -> Result<(), BootFault> {
-        let recording = &mut self.pending;
-        let native = &mut self.native;
         match entry {
             Entry::Draw(draw) => {
-                draw.record(owner, native, recording)?;
+                if !self.pending_gates.is_empty() {
+                    self.flush_pending_with(owner)?;
+                }
+                let scene = draw.record(owner, &mut self.native, &mut self.pending)?;
+                if self.pending.is_some() {
+                    self.pending_has_unconditional = true;
+                }
+                if let Some(scene) = scene {
+                    match scene {
+                        render::SceneDraw::After(marker) => {
+                            self.flush_pending_with(owner)?;
+                            self.native
+                                .point(self.native.span.programs.len(), &Point::Scene(marker));
+                        }
+                        other => {
+                            self.flush_pending_with(owner)?;
+                            self.native
+                                .after_draw(Some(other), owner, &mut self.pending)?;
+                        }
+                    }
+                }
                 self.recorded += 1;
             }
             Entry::Conditional(body) => {
-                let (recorded, _) = body.record(owner, native)?;
-                self.recorded += usize::from(recorded);
+                if self.pending_gates.is_empty() && self.pending_has_unconditional {
+                    self.flush_pending_with(owner)?;
+                }
+                match body.try_record_inline(
+                    owner,
+                    &mut self.native,
+                    &mut self.pending,
+                    &mut self.pending_gates,
+                )? {
+                    ConditionalOutcome::Inlined(recorded) => {
+                        self.recorded += usize::from(recorded);
+                    }
+                    ConditionalOutcome::InlinedAfterScene(marker) => {
+                        self.flush_pending_with(owner)?;
+                        self.native
+                            .point(self.native.span.programs.len(), &Point::Scene(marker));
+                        self.recorded += 1;
+                    }
+                    ConditionalOutcome::Fallback(body, pre_stages) => {
+                        self.flush_pending_with(owner)?;
+                        let (recorded, _) =
+                            body.record_fallback(pre_stages, owner, &mut self.native)?;
+                        self.recorded += usize::from(recorded);
+                    }
+                }
             }
             Entry::Dispatch(compute::CapturedDispatch {
                 dispatch,
@@ -287,6 +376,9 @@ impl Window {
                 plan,
                 argument_probe,
             }) => {
+                if !self.pending_gates.is_empty() {
+                    self.flush_pending_with(owner)?;
+                }
                 // Only StagePacket preparation moved ahead. Binding the live
                 // indirect slice, driver words and dispatch stay at this cut.
                 let [Some(packet), None, None, None] =
@@ -294,24 +386,31 @@ impl Window {
                 else {
                     unreachable!("one stage packet per captured dispatch");
                 };
+                let recording = self
+                    .pending
+                    .get_or_insert_with(|| owner.device.begin_recording());
                 let marker = dispatch.record_prepared(
                     &plan,
                     packet,
                     owner.shaders,
                     owner.device,
-                    recording.get_or_insert_with(|| owner.device.begin_recording()),
-                    &mut native.requirements,
+                    recording,
+                    &mut self.native.requirements,
                     owner.scene_enabled,
                     argument_probe.as_ref(),
                 )?;
+                self.pending_has_unconditional = true;
                 if let Some(marker) = marker {
-                    native.flush(owner, recording)?;
-                    native.point(native.span.programs.len(), &Point::Scene(marker));
+                    self.flush_pending_with(owner)?;
+                    self.native
+                        .point(self.native.span.programs.len(), &Point::Scene(marker));
                 }
                 self.recorded += 1;
             }
             Entry::Samples(samples, destination) => {
-                let recording = recording.get_or_insert_with(|| owner.device.begin_recording());
+                let recording = self
+                    .pending
+                    .get_or_insert_with(|| owner.device.begin_recording());
                 owner
                     .device
                     .record(recording, |r| match &destination {
@@ -321,15 +420,15 @@ impl Window {
                     .map_err(fault)?;
             }
             Entry::Barrier(barrier, standalone) => {
-                if recording.is_none() && standalone {
-                    native.span.programs.push(
+                if self.pending.is_none() && standalone {
+                    self.native.span.programs.push(
                         owner
                             .device
                             .barrier_program_scoped(barrier)
                             .map_err(fault)?,
                     );
                 } else {
-                    recording
+                    self.pending
                         .get_or_insert_with(|| owner.device.begin_recording())
                         .barrier_scoped(barrier);
                 }

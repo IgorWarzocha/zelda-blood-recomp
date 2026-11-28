@@ -67,6 +67,10 @@ enum Work {
 pub(in crate::graphics) struct StagePackets(Work);
 
 impl StagePackets {
+    pub(in crate::graphics) fn empty() -> Self {
+        Self(Work::Empty)
+    }
+
     /// Move admitted work, whether complete or not, to its original head.
     pub(in crate::graphics) fn ready(&mut self) -> bool {
         if let Work::Waiting(activation) = &self.0

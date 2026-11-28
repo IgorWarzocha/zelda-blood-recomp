@@ -17,7 +17,8 @@ pub(super) use event_demands::EventDemands;
 mod events;
 pub(super) use events::DelayedWait;
 mod issue;
-use issue::{Ready, flush, ready_prefix};
+pub(super) use issue::{Ready, flush};
+use issue::ready_prefix;
 mod pump;
 pub(super) use pump::pump_one;
 mod present;
@@ -56,6 +57,7 @@ impl Block {
 #[derive(Default)]
 struct Cursor {
     predicate: super::predicate::Cursor,
+    batch_cpu: super::predicate::BatchCursor,
     point: usize,
     program: usize,
     remaining_syncs: usize,
@@ -210,6 +212,28 @@ impl Cursor {
                             None
                         }
                         Err(block) => Some(block),
+                    }
+                }
+                Point::ConditionalBatch { gates, input_plan } => {
+                    match self.batch_cpu.drive(
+                        &mut self.predicate,
+                        self.point,
+                        ordinal,
+                        gates,
+                        &list.programs[self.program],
+                        input_plan.as_ref(),
+                        queue,
+                        gpu,
+                        native,
+                    )? {
+                        super::predicate::BatchStep::AdvanceProgram => {
+                            self.program += 1;
+                            self.point += 1;
+                            continue;
+                        }
+                        super::predicate::BatchStep::Retry => continue,
+                        super::predicate::BatchStep::Return(advance) => return Ok(advance),
+                        super::predicate::BatchStep::Block(block) => Some(block),
                     }
                 }
                 Point::Failure(error) => {

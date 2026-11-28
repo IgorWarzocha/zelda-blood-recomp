@@ -39,7 +39,7 @@ impl Resources {
         program: &nvn::Program,
         pending: &IssueInputs,
         plan: Arc<Plan>,
-        gated: Option<&AliasPrefix>,
+        gated: Option<(&AliasPrefix, bool)>,
         observation: Option<&mut memory::CpuWriteObservation>,
     ) -> Result<(OperationInput, WordLoan<'a>, Option<PreservedInput>), InputFailure> {
         let mut staged = Staging::new(device);
@@ -73,7 +73,14 @@ impl Resources {
                     &plan.images,
                 )?;
                 let wanted = gated
-                    .map(|prefix| Wanted::select(&self.aliases, &state, &plan, pending, prefix))
+                    .map(|(prefix, preserve_raw)| {
+                        let writes: &[CpuSpan] = if preserve_raw {
+                            &plan.writes
+                        } else {
+                            &plan.image_raw_writes
+                        };
+                        Wanted::select(&self.aliases, &state, writes, pending, prefix)
+                    })
                     .transpose()
                     .map_err(InputFailure::Preservation)?;
                 pending.prepare_holes(&state, reads, &mut staged, &mut holes);

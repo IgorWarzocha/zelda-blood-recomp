@@ -16,7 +16,7 @@ impl Wanted {
     pub(super) fn select(
         aliases: &residency::Aliases,
         state: &State,
-        plan: &Plan,
+        writes: &[CpuSpan],
         pending: &IssueInputs,
         prefix: &AliasPrefix,
     ) -> Result<Self, &'static str> {
@@ -24,10 +24,10 @@ impl Wanted {
             holes: Vec::new(),
             predecessors: 0,
         };
-        if plan.writes.is_empty() {
+        if writes.is_empty() {
             return Ok(wanted);
         }
-        for write in plan.writes.iter() {
+        for write in writes.iter() {
             let owner = Backing(write.pool.clone());
             // Live CPU pool imports cannot overlap. A different backing at
             // this address is stale evidence, never an old-byte source.

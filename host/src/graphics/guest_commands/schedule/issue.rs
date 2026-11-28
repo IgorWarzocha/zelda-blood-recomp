@@ -5,7 +5,7 @@ use crate::graphics::guest_commands::{list::Native, queue::ReadyRun};
 use crate::graphics::guest_memory::{BoundGate, IssuePreparation, PredicatePrefix, PreparedIssue};
 
 #[derive(Default)]
-pub(super) struct Ready {
+pub(in crate::graphics::guest_commands) struct Ready {
     pub programs: Vec<nvn::Program>,
     pub prefix: PredicatePrefix,
     ends: Vec<Issue>,
@@ -44,7 +44,7 @@ impl Ready {
         self.programs.push(program);
     }
 
-    pub fn mark_event(&mut self, edge: super::events::Edge) {
+    pub(super) fn mark_event(&mut self, edge: super::events::Edge) {
         self.event_edges.push(edge);
     }
 
@@ -234,7 +234,7 @@ pub(super) fn ready_prefix(
     Ok(None)
 }
 
-pub(super) fn flush(
+pub(in crate::graphics::guest_commands) fn flush(
     queue: &mut Queue,
     gpu: &mut Gpu<'_>,
     batch: &mut Ready,

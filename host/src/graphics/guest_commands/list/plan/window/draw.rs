@@ -44,11 +44,22 @@ impl Captured {
         owner: &mut Realize<'_>,
         native: &mut Native,
         pending: &mut Option<nvn::Recording>,
-    ) -> Result<(), BootFault> {
-        let stages = self.packets.results(owner.shaders, owner.device)?;
+    ) -> Result<Option<render::SceneDraw>, BootFault> {
+        let Self { invocation, packets } = self;
+        let stages = packets.results(owner.shaders, owner.device)?;
+        Self::record_invocation(invocation, stages, owner, native, pending)
+    }
+
+    pub(super) fn record_invocation(
+        invocation: render::DrawInvocation,
+        stages: [Option<Arc<guest_shaders::StagePacket>>; 4],
+        owner: &mut Realize<'_>,
+        native: &mut Native,
+        pending: &mut Option<nvn::Recording>,
+    ) -> Result<Option<render::SceneDraw>, BootFault> {
         let recording = pending.get_or_insert_with(|| owner.device.begin_recording());
-        let scene = owner.render.record_invocation(
-            self.invocation,
+        owner.render.record_invocation(
+            invocation,
             stages,
             owner.modes,
             owner.resources,
@@ -57,13 +68,18 @@ impl Captured {
             &mut native.requirements,
             owner.scene_enabled,
             owner.samples,
-        )?;
-        native.after_draw(scene, owner, pending)
+        )
     }
 
     pub(super) fn finish(self, owner: &mut Realize<'_>) {
         let _ = self.packets.finish(owner.shaders, owner.device);
     }
+}
+
+pub(super) enum ConditionalOutcome {
+    Inlined(bool),
+    InlinedAfterScene(Arc<crate::graphics::native_scene::Marker>),
+    Fallback(Conditional, Option<[Option<Arc<guest_shaders::StagePacket>>; 4]>),
 }
 
 pub(super) struct Conditional {
@@ -106,18 +122,117 @@ impl Conditional {
         self.draw.as_mut().map(Captured::packets)
     }
 
-    pub(super) fn record(
+    /// Try to record this conditional draw inline into the shared pending
+    /// Recording so consecutive sample ops and conditional draws share one Program.
+    pub(super) fn try_record_inline(
         mut self,
         owner: &mut Realize<'_>,
         native: &mut Native,
+        pending: &mut Option<nvn::Recording>,
+        gates: &mut Vec<(std::ops::Range<usize>, Condition)>,
+    ) -> Result<ConditionalOutcome, BootFault> {
+        if self.reference
+            || !owner.device.caps().conditional_rendering
+            || !self.body.span.programs.is_empty()
+            || !self.body.span.points.is_empty()
+        {
+            return Ok(ConditionalOutcome::Fallback(self, None));
+        }
+        let Some(draw) = self.draw.take() else {
+            return Ok(ConditionalOutcome::Fallback(self, None));
+        };
+        let stages = match draw.packets.results(owner.shaders, owner.device) {
+            Ok(stages) => stages,
+            Err(error) => {
+                self.body = failure(error);
+                return Ok(ConditionalOutcome::Fallback(self, None));
+            }
+        };
+        if !draw
+            .invocation
+            .can_inline_conditional(&stages, owner.scene_enabled)
+        {
+            self.draw = Some(Captured {
+                invocation: draw.invocation,
+                packets: guest_shaders::StagePackets::empty(),
+            });
+            return Ok(ConditionalOutcome::Fallback(self, Some(stages)));
+        }
+        let recording = pending.get_or_insert_with(|| owner.device.begin_recording());
+        let start = recording.native_commands();
+        match owner.render.record_invocation(
+            draw.invocation,
+            stages,
+            owner.modes,
+            owner.resources,
+            owner.device,
+            recording,
+            &mut native.requirements,
+            owner.scene_enabled,
+            owner.samples,
+        ) {
+            Ok(None) => {
+                let end = recording.native_commands();
+                if end > start {
+                    gates.push((start..end, self.test));
+                }
+                native.requirements.include(&self.body.requirements)?;
+                native.requirements.contextual();
+                Ok(ConditionalOutcome::Inlined(true))
+            }
+            Ok(Some(render::SceneDraw::After(marker))) => {
+                let end = recording.native_commands();
+                if end > start {
+                    gates.push((start..end, self.test));
+                }
+                native.requirements.include(&self.body.requirements)?;
+                native.requirements.contextual();
+                Ok(ConditionalOutcome::InlinedAfterScene(marker))
+            }
+            Ok(Some(scene)) => {
+                // Before/Deferred recorded into a separate split Recording;
+                // `pending` was untouched. Finish this single draw on its fallback path.
+                let mut local_pending = None;
+                let result = self
+                    .body
+                    .after_draw(Some(scene), owner, &mut local_pending)
+                    .and_then(|()| {
+                        if self.body.span.programs.is_empty() && self.body.span.points.is_empty() {
+                            self.body.flush_conditional(owner, &mut local_pending)
+                        } else {
+                            self.body.flush(owner, &mut local_pending).map(|()| None)
+                        }
+                    });
+                if let Err(error) = result {
+                    self.body = failure(error);
+                }
+                Ok(ConditionalOutcome::Fallback(self, None))
+            }
+            Err(error) => {
+                self.body = failure(error);
+                Ok(ConditionalOutcome::Fallback(self, None))
+            }
+        }
+    }
+
+    pub(super) fn record_fallback(
+        mut self,
+        pre_stages: Option<[Option<Arc<guest_shaders::StagePacket>>; 4]>,
+        owner: &mut Realize<'_>,
+        native: &mut Native,
     ) -> Result<(bool, bool), BootFault> {
-        let admitted = self.draw.is_some();
+        let admitted = self.draw.is_some() || !self.body.span.programs.is_empty();
         let mut pending = None;
         let result = self
             .draw
             .take()
             .map_or(Ok(()), |draw| {
-                draw.record(owner, &mut self.body, &mut pending)
+                let scene = if let Some(stages) = pre_stages {
+                    Captured::record_invocation(draw.invocation, stages, owner, &mut self.body, &mut pending)?
+                } else {
+                    draw.record(owner, &mut self.body, &mut pending)?
+                };
+                self.body.after_draw(scene, owner, &mut pending)
             })
             .and_then(|()| {
                 if !self.reference

@@ -190,6 +190,7 @@ impl AliasPrefix {
     pub(in crate::graphics::guest_memory) fn select_ready(
         &mut self,
         accepted: &Aliases,
+        device: &mut nvn::Device,
         program: &nvn::Program,
         points: &AliasPoints,
         images: &mut LinkImages<'_>,
@@ -220,7 +221,7 @@ impl AliasPrefix {
         loan.finish_operation();
         for (point, slots) in points.iter().zip(single.into_iter().chain(multiple)) {
             let mut prepared = if let Some(slots) = slots {
-                match point.link_ready(slots, images, &mut chosen.selection)? {
+                match point.link_ready(slots, device, images, &mut chosen.selection)? {
                     Ok(prepared) => Some(prepared),
                     Err(reason) => return Ok(Err(reason)),
                 }
@@ -344,7 +345,7 @@ impl AliasPrefix {
                         operation::Raw::Program(physical),
                         &mut self.raw_writes,
                         operands,
-                        program.predicates_image_writes(),
+                        program.op_is_predicated(point.index),
                         point.writers.as_ref(),
                         &mut audit.source_visits,
                     )?
@@ -353,7 +354,7 @@ impl AliasPrefix {
                         operation::Raw::Program(physical),
                         &mut self.raw_writes,
                         operands,
-                        program.predicates_image_writes(),
+                        program.op_is_predicated(point.index),
                         point.writers.as_ref(),
                         &mut [0; 4],
                     )?

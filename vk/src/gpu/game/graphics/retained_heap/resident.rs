@@ -20,6 +20,8 @@ pub(in crate::gpu::game) struct ResidentHeap {
     pub(super) owner: Arc<DeviceLifetime>,
     buffers: [Option<Buffer>; 2],
     pub(super) ranges: [AddressRange; 2],
+    // Byte offset of each aligned range inside its backing buffer.
+    bases: [u64; 2],
     pub(super) empty_indices: u64,
     arenas: Mutex<[Arena; 2]>,
     pub(super) arrays: AtomicU64,
@@ -115,6 +117,7 @@ impl ResidentHeap {
                 address: 0,
                 size: 0,
             }; 2],
+            bases: [0; 2],
             empty_indices: 0,
             arenas: Mutex::new(std::array::from_fn(|_| Arena {
                 next: 0,
@@ -155,6 +158,7 @@ impl ResidentHeap {
                 return Err(Error::Memory);
             }
             heap.ranges[i] = AddressRange { address, size };
+            heap.bases[i] = address - raw;
             let first = if i == 0 {
                 // A proven-unconsumed binding still has a valid one-word
                 // uniform index range, matching the old sparse extent of one.
@@ -244,14 +248,13 @@ impl ResidentHeap {
             arena.next = end;
             offset
         };
+        // The slot is exclusively ours once popped; write it without the lock.
+        drop(arenas);
         let buffer = self.buffers[i].as_ref().unwrap();
-        let at = self.ranges[i].address - buffer.device_address(&self.owner.logical.device)
-            + u64::from(offset);
-        if let Err(error) = buffer.upload(at, descriptor.bytes.as_slice()) {
-            arena.free.push(offset);
+        if let Err(error) = buffer.upload(self.bases[i] + u64::from(offset), descriptor.bytes.as_slice()) {
+            self.arenas.lock().unwrap_or_else(|p| p.into_inner())[i].free.push(offset);
             return Err(error);
         }
-        drop(arenas);
         super::stats::cell_published(self.shared);
         let cell = Arc::new(Cell {
             heap: self.clone(),

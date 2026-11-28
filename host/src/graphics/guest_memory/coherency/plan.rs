@@ -29,6 +29,7 @@ struct Plan {
     lifetime: Weak<dyn Send + Sync>,
     buffers: Arc<buffers::Buffers>,
     writes: Arc<[CpuSpan]>,
+    image_raw_writes: Arc<[CpuSpan]>,
     images: ImageWrites,
     aliases: residency::AliasPoints,
     map_revision: Option<AtomicU64>,
@@ -162,6 +163,7 @@ impl Plan {
             lifetime,
             buffers,
             writes: Arc::default(),
+            image_raw_writes: Arc::default(),
             images: BTreeMap::new(),
             aliases: Default::default(),
             map_revision: None,
@@ -186,6 +188,8 @@ impl Plan {
             .mapping
             .has_dependencies()
             .then(|| AtomicU64::new(pools.revision));
+        coalesce(&mut image_writes);
+        plan.image_raw_writes = Arc::from(image_writes.as_slice());
         plan.writes = plan.buffers.with_image_writes(image_writes);
         plan.pools.sort_unstable();
         plan.pools.dedup();

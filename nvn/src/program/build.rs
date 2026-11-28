@@ -49,7 +49,7 @@ impl Compiled {
             _bridges: Vec::new(),
             _launches: LaunchOps::default(),
             _report_cuts: Box::default(),
-            gate: None,
+            gate: crate::predicate::Gates::None,
             gate_original: None,
             tail: Box::default(),
             product,
@@ -73,7 +73,7 @@ impl Compiled {
                 source,
                 bridges,
                 launches: LaunchOps::Ordered(replacements),
-                gate: None,
+                gate: crate::predicate::Gates::None,
                 report_cuts: Box::default(),
             },
             Box::default(),
@@ -102,7 +102,7 @@ impl Compiled {
             source: &source,
             bridges: &bridges,
             launches: &replacements,
-            gate: gate.as_ref(),
+            gate: &gate,
             report_cuts: &report_cuts,
         };
         let streams = std::iter::once(stream).chain(tail.iter().map(|f| f.stream()));

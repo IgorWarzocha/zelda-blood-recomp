@@ -152,11 +152,15 @@ impl ExecutionPlan {
                     }
                     Step::Launch { source, index, local } => {
                         window.advance(runtime, output, true).await?;
+                        window.seal(runtime)?;
                         let Part::Launch { operation, .. } = &source[*index] else {
                             unreachable!("compiled non-draw launch")
                         };
                         let operands = LaunchOperands::new(local, incoming, runtime.values);
                         runtime.run(|owner| encode_other(operation, &operands, owner, &mut window.native, &mut window.pending))?;
+                        if window.pending.is_some() {
+                            window.mark_unconditional();
+                        }
                     }
                 }
                 window.advance(runtime, output, false).await?;

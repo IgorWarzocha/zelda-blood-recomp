@@ -359,6 +359,28 @@ impl Words {
     }
 
     pub fn seed(&mut self, seed: &SeedRange) {
+        if let [(cpu, stamp)] = seed.proofs.as_slice() {
+            let start = seed.range.start + (cpu.start - seed.start);
+            let end = start + (cpu.end - cpu.start);
+            if start == seed.range.start && end == seed.range.end {
+                self.0.set(
+                    start..end,
+                    Some(View::new(
+                        Source::Bytes {
+                            upload: seed.upload.clone(),
+                            small: seed.small.clone(),
+                            original: Some(CpuSeed {
+                                space: seed.space.clone(),
+                                start: seed.start,
+                                stamp: stamp.clone(),
+                            }),
+                        },
+                        seed.range.start,
+                    )),
+                );
+                return;
+            }
+        }
         self.0.set(
             seed.range.clone(),
             (seed.upload.is_some() || seed.small.present()).then(|| {

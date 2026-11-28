@@ -38,7 +38,7 @@ impl WeakPlan {
 #[derive(Default)]
 struct State {
     generated: VecDeque<Weak<super::GeneratedIdentity>>,
-    binding: Weak<Ready>,
+    bindings: VecDeque<Weak<Ready>>,
     local: Weak<Local>,
 }
 
@@ -201,21 +201,35 @@ impl LaunchPlan {
         let layouts = action.binding_layouts();
         // The working set or an admitted invocation owns this binding. Current
         // material, layout, targets and device schema still qualify the loan.
-        let current = {
-            let site = self.0.lock().unwrap();
-            let current = site.binding.upgrade();
-            if current.is_none()
+        let candidates: [Option<Arc<Ready>>; 4] = {
+            let mut site = self.0.lock().unwrap();
+            let mut out: [Option<Arc<Ready>>; 4] = Default::default();
+            let mut count = 0;
+            let mut had_expired = false;
+            site.bindings.retain(|weak| {
+                if let Some(binding) = weak.upgrade() {
+                    if count < out.len() {
+                        out[count] = Some(binding);
+                        count += 1;
+                    }
+                    true
+                } else {
+                    had_expired = true;
+                    false
+                }
+            });
+            if count == 0
                 && let Some(visit) = visit.as_deref_mut()
             {
-                visit.fast = if Weak::ptr_eq(&site.binding, &Weak::new()) {
-                    provenance::Check::Absent
-                } else {
+                visit.fast = if had_expired {
                     provenance::Check::ExpiredWrapper
+                } else {
+                    provenance::Check::Absent
                 };
             }
-            current
+            out
         };
-        if let Some(binding) = current {
+        for binding in candidates.into_iter().flatten() {
             let outcome = admission.matches(&binding.product);
             if let Some(visit) = visit.as_deref_mut() {
                 visit.fast.observed(&binding.product, 0, outcome);
@@ -228,7 +242,29 @@ impl LaunchPlan {
                 return Ok(binding);
             }
         }
-        let mut key = std::hash::DefaultHasher::new();
+        #[derive(Default)]
+        struct FastHash(u64);
+        impl std::hash::Hasher for FastHash {
+            #[inline]
+            fn write(&mut self, bytes: &[u8]) {
+                for &b in bytes {
+                    self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+                }
+            }
+            #[inline]
+            fn write_u64(&mut self, i: u64) {
+                self.0 = (self.0 ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
+            }
+            #[inline]
+            fn write_usize(&mut self, i: usize) {
+                self.write_u64(i as u64);
+            }
+            #[inline]
+            fn finish(&self) -> u64 {
+                self.0 ^ (self.0 >> 32)
+            }
+        }
+        let mut key = FastHash::default();
         use std::hash::{Hash, Hasher};
         (
             Local::key(p, action),
@@ -241,7 +277,13 @@ impl LaunchPlan {
         }
         let binding = cache.binding(key.finish(), admission, visit)?;
         let mut site = self.0.lock().unwrap();
-        site.binding = Arc::downgrade(&binding);
+        let weak = Arc::downgrade(&binding);
+        site.bindings
+            .retain(|old| old.strong_count() != 0 && !old.ptr_eq(&weak));
+        if site.bindings.len() == 4 {
+            site.bindings.pop_back();
+        }
+        site.bindings.push_front(weak);
         site.local = Arc::downgrade(&binding.product.local);
         Ok(binding)
     }

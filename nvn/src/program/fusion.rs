@@ -10,7 +10,7 @@ pub(super) struct Fragment {
     pub source: Arc<Source>,
     pub bridges: Vec<(usize, Vec<Op>)>,
     pub launches: LaunchOps,
-    pub gate: Option<crate::predicate::Binding>,
+    pub gate: crate::predicate::Gates,
     pub report_cuts: Box<[super::observation::ReportSelection]>,
 }
 
@@ -20,18 +20,14 @@ impl Fragment {
             source: &self.source,
             bridges: &self.bridges,
             launches: &self.launches,
-            gate: self.gate.as_ref(),
+            gate: &self.gate,
             report_cuts: &self.report_cuts,
         }
     }
 
     fn op_count(&self) -> usize {
         self.source.ops.len()
-            + usize::from(
-                self.gate
-                    .as_ref()
-                    .is_some_and(|gate| gate.prelude().is_some()),
-            )
+            + self.gate.prelude_count()
             + self.bridges.iter().map(|(_, ops)| ops.len()).sum::<usize>()
     }
 

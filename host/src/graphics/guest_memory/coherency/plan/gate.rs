@@ -143,8 +143,8 @@ pub(in crate::graphics) struct GateCandidate {
 
 pub(in crate::graphics) struct BoundGate {
     body: nvn::Program,
-    compare: Option<nvn::Program>,
-    resident: Option<ResidentCompare>,
+    compares: Vec<nvn::Program>,
+    residents: Vec<ResidentCompare>,
     inputs: GateInputs,
 }
 
@@ -168,8 +168,24 @@ impl GateCandidate {
         )?;
         Ok(BoundGate {
             body,
-            compare,
-            resident,
+            compares: compare.into_iter().collect(),
+            residents: resident.into_iter().collect(),
+            inputs: self.inputs,
+        })
+    }
+
+    pub(in crate::graphics) fn bind_batch(
+        self,
+        device: &mut nvn::Device,
+        entries: Vec<(Range<usize>, nvn::OpPredicate)>,
+        residents: Vec<ResidentCompare>,
+        lineage: impl FnMut(u64) -> nvn::PredicateLineage,
+    ) -> Result<BoundGate, nvn::Error> {
+        let (body, compares) = device.predicate_program_batch(self.draw, entries, lineage)?;
+        Ok(BoundGate {
+            body,
+            compares,
+            residents,
             inputs: self.inputs,
         })
     }
@@ -184,13 +200,42 @@ impl Resources {
         preparation: &mut IssuePreparation,
         projected: Option<&IssuePlan>,
     ) -> Result<GateCandidate, &'static str> {
+        self.qualify_gpu_gated_inner(device, space, source, preparation, projected, true)
+    }
+
+    pub(in crate::graphics) fn qualify_gpu_gated_batch(
+        &mut self,
+        device: &mut nvn::Device,
+        space: &SharedSpace,
+        source: nvn::PredicateSource,
+        preparation: &mut IssuePreparation,
+        projected: Option<&IssuePlan>,
+    ) -> Result<GateCandidate, &'static str> {
+        self.qualify_gpu_gated_inner(device, space, source, preparation, projected, false)
+    }
+
+    fn qualify_gpu_gated_inner(
+        &mut self,
+        device: &mut nvn::Device,
+        space: &SharedSpace,
+        source: nvn::PredicateSource,
+        preparation: &mut IssuePreparation,
+        projected: Option<&IssuePlan>,
+        preserve_raw: bool,
+    ) -> Result<GateCandidate, &'static str> {
         let _trace = platform::frame_trace::Span::begin(
             "nvn_issue",
             format_args!("conditional_admission=1"),
         );
         let program = source.program();
         if self.has_pending_image_import(program) {
-            return Err("guarded-image-import");
+            if !preparation.is_empty() {
+                return Err("guarded-image-import");
+            }
+            preparation.aliases = None;
+            self.import_guarded_images(device, program.texture_import_candidates())
+                .map_err(|_| "guarded-image-import")?;
+            preparation.observation = memory::CpuWriteObservation::default();
         }
         let plan = self
             .select_issue_plan(program, source.cpu_inputs(), projected)
@@ -210,7 +255,7 @@ impl Resources {
             program,
             &preparation.inputs,
             plan.clone(),
-            Some(aliases),
+            Some((aliases, preserve_raw)),
             Some(&mut preparation.observation),
         ) {
             Ok((input, loan, Some(preserved))) => (input, loan, preserved),
@@ -234,6 +279,7 @@ impl Resources {
             .get_or_insert_with(|| self.aliases.prefix(preparation.workers.clone()))
             .select_ready(
                 &self.aliases,
+                device,
                 program,
                 input.0.aliases(),
                 &mut LinkImages::new(&self.images, &self.pools),
@@ -293,18 +339,18 @@ impl Resources {
     ) -> Result<nvn::Program, BootFault> {
         let BoundGate {
             body,
-            compare,
-            resident,
+            compares,
+            residents,
             inputs,
         } = bound;
         let _trace = platform::frame_trace::Span::begin(
             "nvn_issue",
             format_args!(
                 "conditional_accept=1 compare_inline={}",
-                u8::from(compare.is_none()),
+                u8::from(compares.is_empty()),
             ),
         );
-        if let Some(comparison) = compare {
+        for comparison in compares {
             let (input, loan) = self.capture_issue_input(
                 device,
                 space,
@@ -336,7 +382,7 @@ impl Resources {
             inputs.input,
             Some(inputs.chosen),
         )?;
-        if let Some(proof) = resident {
+        for proof in residents {
             preparation.inputs.admit_inline_compare(proof);
         }
         preparation

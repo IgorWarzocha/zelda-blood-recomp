@@ -38,6 +38,36 @@ impl Program {
         self.0.source.predicate_shape().is_ok()
     }
 
+    pub fn prepare_predicate_batch(
+        &self,
+        device: &Device,
+        ranges: &[std::ops::Range<usize>],
+    ) -> PredicatePreparation {
+        use PredicatePreparation as P;
+        if !device.caps().conditional_rendering {
+            return P::Declined("capability");
+        }
+        match self.poll_preparation(None) {
+            Ok(PreparationPoll::Ready(body)) => match shape_ranges(&body, device, ranges) {
+                Ok(()) => P::Ready(PredicateSource(body)),
+                Err(reason) => P::Declined(reason),
+            },
+            Ok(PreparationPoll::Recording) => {
+                if ranges_shape(&self.0.source, ranges).is_err() {
+                    return P::Declined("draw-preparation-unsupported");
+                }
+                match self.0.source.uploads_ready() {
+                    Ok(true) => P::Metadata(PredicateMetadata(self.clone())),
+                    Ok(false) => P::Declined("draw-upload-pending"),
+                    Err(_) => P::Declined("draw-preparation-error"),
+                }
+            }
+            Ok(PreparationPoll::Pipeline) => P::Declined("draw-pipeline-pending"),
+            Ok(PreparationPoll::Upload) => P::Declined("draw-upload-pending"),
+            Err(_) => P::Declined("draw-preparation-error"),
+        }
+    }
+
     pub fn prepare_predicate(&self, device: &Device) -> PredicatePreparation {
         use PredicatePreparation as P;
         if !device.caps().conditional_rendering {
@@ -112,6 +142,45 @@ impl PredicateSource {
     }
 }
 
+fn shape_ranges(
+    program: &Program,
+    device: &Device,
+    ranges: &[std::ops::Range<usize>],
+) -> Result<(), &'static str> {
+    let body = &program.0;
+    if !Arc::ptr_eq(&body.ctx, device.context()) || body.validate(&device.maps).is_err() {
+        return Err("draw-mapping");
+    }
+    if !body._bridges.is_empty() || !body._launches.is_empty() || !body.tail.is_empty() {
+        return Err("draw-linked");
+    }
+    if body.gate.is_some() {
+        return Err("draw-nested-gate");
+    }
+    ranges_shape(&body.source, ranges)?;
+    if program
+        .texture_writes()
+        .iter()
+        .any(|access| !access.surface.has_contents())
+    {
+        return Err("uninitialized-target");
+    }
+    Ok(())
+}
+
+fn ranges_shape(source: &Source, ranges: &[std::ops::Range<usize>]) -> Result<(), &'static str> {
+    if source.window_extent.is_some() {
+        return Err("draw-grouping");
+    }
+    for range in ranges {
+        if range.is_empty() || range.end > source.ops.len() {
+            return Err("draw-empty");
+        }
+        ops_shape(&source.ops[range.clone()])?;
+    }
+    Ok(())
+}
+
 fn shape(program: &Program, device: &Device) -> Result<(), &'static str> {
     let body = &program.0;
     if !Arc::ptr_eq(&body.ctx, device.context()) || body.validate(&device.maps).is_err() {
@@ -151,11 +220,14 @@ fn source_shape(source: &Source) -> Result<(), &'static str> {
     if source.window_extent.is_some() {
         return Err("draw-grouping");
     }
-    if source.ops.is_empty() {
+    ops_shape(&source.ops)
+}
+
+fn ops_shape(ops: &[Op]) -> Result<(), &'static str> {
+    if ops.is_empty() {
         return Err("draw-empty");
     }
-    let setup_draw = source
-        .ops
+    let setup_draw = ops
         .last()
         .and_then(|op| {
             let Op::Launch(launch) = op else { return None };
@@ -167,7 +239,7 @@ fn source_shape(source: &Source) -> Result<(), &'static str> {
             .then_some(launch)
         })
         .filter(|_| {
-            source.ops[..source.ops.len() - 1].iter().all(|op| {
+            ops[..ops.len() - 1].iter().all(|op| {
                 matches!(
                     op,
                     Op::Copy {
@@ -177,7 +249,7 @@ fn source_shape(source: &Source) -> Result<(), &'static str> {
                 )
             })
         });
-    for op in &source.ops {
+    for op in ops {
         match op {
             // Clear::encode uses LOAD plus gated ClearAttachments, never an
             // unconditional load-op clear. Launch::encode gates the actual
@@ -247,6 +319,10 @@ fn unsupported(op: &Op) -> &'static str {
 
 impl crate::PredicateDraw {
     pub(crate) fn with_gpu_gate(self, gate: crate::predicate::Binding) -> Program {
+        self.with_gpu_gates(crate::predicate::Gates::Whole(gate))
+    }
+
+    pub(crate) fn with_gpu_gates(self, gate: crate::predicate::Gates) -> Program {
         let original = self.original;
         if platform::frame_trace::event_enabled("nvn_predicate_private_setup")
             && matches!(
@@ -277,7 +353,7 @@ impl crate::PredicateDraw {
         );
         let product = Arc::get_mut(&mut gated.0).unwrap();
         product._launches = super::LaunchOps::gate(self.launches);
-        product.gate = Some(gate);
+        product.gate = gate;
         product.gate_original = Some(original);
         gated
     }

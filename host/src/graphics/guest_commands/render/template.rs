@@ -225,6 +225,44 @@ impl DrawTemplate {
     }
 }
 
+impl DrawInvocation {
+    pub(in crate::graphics::guest_commands) fn can_inline_conditional(
+        &self,
+        stages: &[Option<Arc<StagePacket>>; 4],
+        scene_enabled: bool,
+    ) -> bool {
+        if self.origin.is_some() {
+            return false;
+        }
+        let att = &self.geometry.attachments;
+        if att
+            .colors
+            .iter()
+            .flatten()
+            .any(|view| !view.surface().has_contents())
+            || att
+                .depth
+                .as_ref()
+                .is_some_and(|view| !view.surface().has_contents())
+            || att
+                .stencil
+                .as_ref()
+                .is_some_and(|view| !view.surface().has_contents())
+        {
+            return false;
+        }
+        for stage in stages.iter().flatten() {
+            if stage.has_scene()
+                || (scene_enabled && stage.scene_origin_reader())
+                || stage.uses.iter().any(|u| u.write)
+            {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 impl Cache {
     pub(in crate::graphics::guest_commands) fn record_invocation(
         &mut self,

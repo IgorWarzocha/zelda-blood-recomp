@@ -64,12 +64,12 @@ pub(crate) struct RetiredProgram {
 impl Program {
     pub(crate) fn scene_lineage_operations(&self, mut visit: impl FnMut(u64, usize, &Op, bool)) {
         for stream in self.0.streams() {
-            for (at, (command, original, _)) in stream.positioned().enumerate() {
+            for (at, (command, original, index)) in stream.positioned().enumerate() {
                 visit(
                     stream.source.identity,
                     at,
                     command,
-                    original && stream.gate.is_some(),
+                    original && stream.gate.is_predicated(index),
                 );
             }
         }
@@ -255,8 +255,7 @@ impl Program {
     pub fn predicate_read_ranges(&self) -> impl Iterator<Item = std::ops::Range<u64>> + '_ {
         self.0
             .gate
-            .iter()
-            .flat_map(crate::predicate::Binding::reads)
+            .reads()
             .map(|slice| slice.address()..slice.address() + slice.size())
     }
 
@@ -303,6 +302,9 @@ impl Program {
     pub fn predicates_image_writes(&self) -> bool {
         self.0.gate.is_some()
     }
+    pub fn op_is_predicated(&self, op_index: usize) -> bool {
+        self.0.gate.is_predicated(op_index)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -316,7 +318,7 @@ pub(crate) struct Compiled {
     _bridges: Vec<(usize, Vec<Op>)>,
     _launches: LaunchOps,
     _report_cuts: Box<[observation::ReportSelection]>,
-    gate: Option<crate::predicate::Binding>,
+    gate: crate::predicate::Gates,
     gate_original: Option<Program>,
     tail: Box<[fusion::Fragment]>,
     product: Product,
@@ -482,7 +484,7 @@ impl Compiled {
             source: &self.source,
             bridges: &self._bridges,
             launches: &self._launches,
-            gate: self.gate.as_ref(),
+            gate: &self.gate,
             report_cuts: &self._report_cuts,
         })
         .chain(self.tail.iter().map(|fragment| fragment.stream()))

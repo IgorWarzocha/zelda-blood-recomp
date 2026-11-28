@@ -15,7 +15,18 @@ mod binding;
 pub(crate) mod diagnostic;
 pub(crate) mod transfer;
 mod values;
-pub(crate) use binding::Binding;
+pub(crate) use binding::{Binding, Gates};
+
+pub enum OpPredicate {
+    Run,
+    Skip,
+    Device {
+        operands: [PredicateOperand; 2],
+        not_equal: bool,
+        guest_address: u64,
+        inline: bool,
+    },
+}
 
 #[derive(Debug, Default)]
 pub struct PredicateLineage {

@@ -2,6 +2,8 @@ use super::{
     BootFault, add, fault,
     schedule::{Block, Gpu},
 };
+mod batch;
+pub(super) use batch::{BatchCursor, BatchStep};
 use crate::graphics::guest_memory::{BoundGate, DeviceWords, IssuePlan, IssuePreparation, Operand};
 
 #[derive(Clone, Copy, Debug, PartialEq)]

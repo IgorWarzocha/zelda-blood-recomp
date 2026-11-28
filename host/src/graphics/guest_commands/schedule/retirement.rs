@@ -52,6 +52,9 @@ impl Point {
             Self::Event(action) => action.word().backing_serial() == query.serial(),
             Self::Scene(marker) => marker.refers_to(query),
             Self::Conditional { test, .. } => test.refers_to(query),
+            Self::ConditionalBatch { gates, .. } => {
+                gates.iter().any(|(_, test)| test.refers_to(query))
+            }
             _ => false,
         }
     }
@@ -99,7 +102,9 @@ fn failure_context(list: Commands<'_>, query: &PoolUse<'_>) -> String {
         }
         return match operation {
             Point::Event(_) => format!("point={index} kind=event"),
-            Point::Conditional { .. } => format!("point={index} kind=predicate"),
+            Point::Conditional { .. } | Point::ConditionalBatch { .. } => {
+                format!("point={index} kind=predicate")
+            }
             Point::Scene(marker) => {
                 let kind = match &**marker {
                     native_scene::Marker::WorldDepth(_) => "scene_world_depth_probe",

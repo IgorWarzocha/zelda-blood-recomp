@@ -97,6 +97,10 @@ enum Point {
         scene_window_reference: bool,
         input_plan: Option<super::guest_memory::IssuePlan>,
     },
+    ConditionalBatch {
+        gates: Arc<[(std::ops::Range<usize>, predicate::Condition)]>,
+        input_plan: Option<super::guest_memory::IssuePlan>,
+    },
     Failure(Arc<BootFault>),
 }
 

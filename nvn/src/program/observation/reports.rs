@@ -136,7 +136,7 @@ pub(in crate::program) fn entries<'a>(
                 source,
                 op,
                 gate: if original {
-                    stream.gate.map(crate::predicate::Binding::gate)
+                    stream.gate.gate_for(index)
                 } else {
                     None
                 },

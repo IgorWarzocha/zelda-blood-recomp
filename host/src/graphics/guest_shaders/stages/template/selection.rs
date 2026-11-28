@@ -11,7 +11,7 @@ pub(in crate::graphics) struct StageSite(Arc<Site>);
 
 #[derive(Default)]
 struct Site {
-    material: Mutex<Option<Prior>>,
+    material: Mutex<Vec<Prior>>,
     publication: Mutex<resident::Publication>,
     retirement: Mutex<Retirement>,
     registration_pending: AtomicBool,
@@ -183,29 +183,39 @@ impl StageSite {
         null_descriptor: bool,
         scope: &Arc<DescriptorScope>,
     ) -> Option<materials::Selected> {
-        let mut owner = self.0.material.lock().unwrap();
-        let prior = owner.as_mut()?;
-        // The current submission has already admitted this exact descriptor
-        // book/mapping. A changed book re-enters exact slot qualification, even
-        // when the handle words and directory object IDs happen to be equal.
-        let product = prior.product.upgrade()?;
-        let key = &product.cache_key;
-        if key.directories != directories || key.null_descriptor != null_descriptor {
-            return None;
-        }
-        if !std::ptr::eq(prior.words.as_ptr(), Arc::as_ptr(words)) {
-            if !Arc::ptr_eq(&key.words, words) && key.words != *words {
-                return None;
+        let mut entries = self.0.material.lock().unwrap();
+        let mut index = 0;
+        while index < entries.len() {
+            let Some(product) = entries[index].product.upgrade() else {
+                entries.swap_remove(index);
+                continue;
+            };
+            let key = &product.cache_key;
+            if key.directories != directories || key.null_descriptor != null_descriptor {
+                index += 1;
+                continue;
             }
-            prior.words = Arc::downgrade(words);
-        }
-        if !product.witnesses.is_empty() && prior.scope.as_ptr() != Arc::as_ptr(scope) {
-            if !scope.qualifies_witnesses(&product.witnesses) {
-                return None;
+            if !std::ptr::eq(entries[index].words.as_ptr(), Arc::as_ptr(words)) {
+                if !Arc::ptr_eq(&key.words, words) && key.words != *words {
+                    index += 1;
+                    continue;
+                }
+                entries[index].words = Arc::downgrade(words);
             }
-            prior.scope = Arc::downgrade(scope);
+            if !product.witnesses.is_empty() && entries[index].scope.as_ptr() != Arc::as_ptr(scope)
+            {
+                if !scope.qualifies_witnesses(&product.witnesses) {
+                    entries.swap_remove(index);
+                    return None;
+                }
+                entries[index].scope = Arc::downgrade(scope);
+            }
+            if index != 0 {
+                entries.swap(0, index);
+            }
+            return Some(materials::Selected::loan(product));
         }
-        Some(materials::Selected::loan(product))
+        None
     }
 
     pub(super) fn remember(
@@ -214,11 +224,22 @@ impl StageSite {
         scope: &Arc<DescriptorScope>,
         words: &Arc<[Option<u32>]>,
     ) {
-        *self.0.material.lock().unwrap() = Some(Prior {
-            product: selected.nominate(),
-            scope: Arc::downgrade(scope),
-            words: Arc::downgrade(words),
+        let mut entries = self.0.material.lock().unwrap();
+        let nominated = selected.nominate();
+        entries.retain(|prior| {
+            prior.product.strong_count() != 0 && !prior.product.ptr_eq(&nominated)
         });
+        if entries.len() == 4 {
+            entries.pop();
+        }
+        entries.insert(
+            0,
+            Prior {
+                product: nominated,
+                scope: Arc::downgrade(scope),
+                words: Arc::downgrade(words),
+            },
+        );
     }
 }
 

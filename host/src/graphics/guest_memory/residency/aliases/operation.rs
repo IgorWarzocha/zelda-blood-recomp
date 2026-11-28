@@ -35,12 +35,16 @@ impl Raw<'_> {
 impl Cut<'_> {
     pub(super) fn apply_cpu_seeds(&mut self, seeds: &[SeedRange]) {
         for seed in seeds {
-            self.write_raw_plane(seed.range.clone(), OwnerPlane::CpuSeed);
+            self.write_raw_plane_inner(seed.range.clone(), OwnerPlane::CpuSeed, false);
             self.state.pending.words.seed(seed);
         }
     }
 
     fn write_raw_plane(&mut self, range: Range<u64>, plane: OwnerPlane) {
+        self.write_raw_plane_inner(range, plane, true);
+    }
+
+    fn write_raw_plane_inner(&mut self, range: Range<u64>, plane: OwnerPlane, invalidate_words: bool) {
         if range.is_empty() {
             return;
         }
@@ -51,7 +55,9 @@ impl Cut<'_> {
         let retained = !self.state.pending.current.any_overlap(range.clone())
             && self.accepted.current.covers(&range, &plane);
         self.state.raw_work_wall_ns[0] += phase.lap();
-        self.state.pending.words.invalidate(range.clone());
+        if invalidate_words {
+            self.state.pending.words.invalidate(range.clone());
+        }
         self.state.replicas.invalidate(&range, None);
         self.state.raw_work_wall_ns[1] += phase.lap();
         if retained {

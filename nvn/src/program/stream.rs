@@ -36,7 +36,7 @@ pub(super) struct Stream<'a> {
     pub source: &'a Source,
     pub bridges: &'a [(usize, Vec<Op>)],
     pub launches: &'a [Op],
-    pub gate: Option<&'a crate::predicate::Binding>,
+    pub gate: &'a crate::predicate::Gates,
     pub report_cuts: &'a [super::observation::ReportSelection],
 }
 
@@ -226,23 +226,30 @@ impl<'a> Prepared<'a> {
 
 impl<'a> Stream<'a> {
     pub fn predicate_reads(self) -> impl Iterator<Item = &'a crate::PhysicalSlice> {
-        self.gate
-            .into_iter()
-            .flat_map(crate::predicate::Binding::reads)
+        self.gate.reads()
     }
 
     pub fn positioned(self) -> impl Iterator<Item = (&'a Op, bool, usize)> {
         // The comparison precedes even the first unconditional body bridge.
         // It observes no body gate or source-relative report selection.
-        self.gate
-            .and_then(crate::predicate::Binding::prelude)
+        let gate = self.gate;
+        gate.whole_prelude()
             .into_iter()
             .map(|op| (op, false, 0))
-            .chain(ordered::interleaved_positions(
-                self.source,
-                self.bridges,
-                self.launches,
-            ))
+            .chain(
+                ordered::interleaved_positions(self.source, self.bridges, self.launches).flat_map(
+                    move |(op, original, index)| {
+                        let skip = original && gate.is_skipped(index);
+                        let prelude = if original && !skip {
+                            gate.op_prelude(index).map(|p| (p, false, index))
+                        } else {
+                            None
+                        };
+                        let main = (!skip).then_some((op, original, index));
+                        prelude.into_iter().chain(main)
+                    },
+                ),
+            )
     }
 
     pub fn ops(self) -> impl Iterator<Item = &'a Op> {

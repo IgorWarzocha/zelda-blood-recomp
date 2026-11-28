@@ -16,22 +16,27 @@ impl AliasPoint {
         .ok_or_else(|| fault("required ordered material is unavailable"))
     }
 
-    /// Only original successful view loans may enter this optional product.
-    /// A cold selected row leaves the original CPU condition and fault owner.
+    /// A cold selected row is realized at this ordered point, the same work
+    /// an unconditional body performs. A realization error stays with the
+    /// original CPU condition and fault owner, never with the gated body.
     pub(in crate::graphics::guest_memory::residency::aliases) fn link_ready(
         &self,
         selected: Vec<Option<Vec<usize>>>,
+        device: &mut nvn::Device,
         images: &mut LinkImages<'_>,
         stats: &mut Stats,
     ) -> Result<Result<Prepared, &'static str>, BootFault> {
         let mut prepared = Stats::default();
         let mut unavailable = "selected-material-cold";
         let result = self.link_with(selected, images, &mut prepared, |material, selected| {
-            let binding = material.resolve_ready(selected).map_err(fault)?;
-            if binding.is_none() && selected.is_none() {
-                unavailable = "selected-input-unavailable";
+            if let Some(binding) = material.resolve_ready(selected).map_err(fault)? {
+                return Ok(Some(binding));
             }
-            Ok(binding)
+            if selected.is_none() {
+                unavailable = "selected-input-unavailable";
+                return Ok(None);
+            }
+            Ok(material.resolve(device, selected).ok())
         })?;
         if result.is_some() {
             stats.selected += prepared.selected;
