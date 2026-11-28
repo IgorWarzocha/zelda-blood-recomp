@@ -8,10 +8,11 @@
 //! `size` is the caller's NSO image size in bytes, including bss. `layout.h`
 //! and `layout.json` remain outputs of the generator.
 
-mod addr;
 mod name;
 mod place;
 
-pub use addr::{ADDRESS_LIMIT, ALIGN, FIRST_BASE, GuestAddr, align_up};
 pub use name::ModuleName;
-pub use place::{LayoutEntry, LayoutError, ModuleLayout, PresentModule, place};
+pub use place::{
+    ADDRESS_LIMIT, ALIGN, FIRST_BASE, GuestAddr, LayoutEntry, LayoutError, ModuleLayout,
+    PresentModule, align_up, place,
+};
