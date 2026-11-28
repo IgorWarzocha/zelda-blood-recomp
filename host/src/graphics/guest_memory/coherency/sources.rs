@@ -16,28 +16,8 @@ impl PartialEq for Witness {
 }
 
 #[derive(Default)]
-struct FastHash(u64);
-
-impl std::hash::Hasher for FastHash {
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
-        }
-    }
-    #[inline]
-    fn write_u64(&mut self, i: u64) {
-        self.0 = (self.0 ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0 ^ (self.0 >> 32)
-    }
-}
-
-#[derive(Default)]
 pub(super) struct Sources(
-    std::collections::HashMap<u64, residency::Intervals<Witness>, std::hash::BuildHasherDefault<FastHash>>,
+    platform::fast_hash::FastHashMap<u64, residency::Intervals<Witness>>,
 );
 
 pub(super) type Updates = Vec<(u64, Range<u64>, Option<Arc<CpuSourceStamp>>)>;

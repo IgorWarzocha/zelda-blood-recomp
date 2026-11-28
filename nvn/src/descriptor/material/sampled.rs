@@ -38,7 +38,7 @@ impl SampledRows {
         lookup: Arc<dyn crate::metadata::ScalarOwner>,
         arrays: &SampledArrayOwner,
     ) -> Self {
-        let mut surfaces = HashMap::new();
+        let mut surfaces = platform::fast_hash::FastHashMap::default();
         let mut deferred = 0;
         for row in &rows {
             match row {

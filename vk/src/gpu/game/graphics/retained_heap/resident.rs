@@ -15,6 +15,22 @@ use std::sync::{Arc, Mutex, atomic::AtomicU64};
 const RESOURCE_BYTES: u64 = 60 * 1024 * 1024;
 const SAMPLER_BYTES: u64 = 4 * 1024 * 1024;
 pub(super) const ARRAY_BYTES: u64 = 64 * 1024 * 1024;
+const SLAB_MIN_SHIFT: u32 = 4;
+const SLAB_MAX_SHIFT: u32 = 20;
+const SLAB_CLASSES: usize = (SLAB_MAX_SHIFT - SLAB_MIN_SHIFT + 1) as usize;
+
+struct ArraySlab {
+    buffer: Option<Buffer>,
+    base_offset: u64,
+    base_address: u64,
+    arena: Mutex<SlabArena>,
+}
+
+struct SlabArena {
+    next: u64,
+    end: u64,
+    free: [Vec<u64>; SLAB_CLASSES],
+}
 
 pub(in crate::gpu::game) struct ResidentHeap {
     pub(super) owner: Arc<DeviceLifetime>,
@@ -24,6 +40,7 @@ pub(in crate::gpu::game) struct ResidentHeap {
     bases: [u64; 2],
     pub(super) empty_indices: u64,
     arenas: Mutex<[Arena; 2]>,
+    array_slab: Option<ArraySlab>,
     pub(super) arrays: AtomicU64,
     pub(super) shared: bool,
 }
@@ -110,6 +127,32 @@ impl ResidentHeap {
         ];
         let reserved = [p.resource_reserved, p.sampler_reserved];
         let alignments = [p.resource_alignment, p.sampler_alignment];
+        let array_slab = if shared {
+            let buf = device
+                .owner
+                .descriptor_heap_buffer(device.physical, ARRAY_BYTES)?;
+            let raw = buf.device_address(device.device());
+            let address = align(raw, 4)?;
+            if raw == 0 {
+                device.owner.recycle_buffer(Kind::DescriptorHeap, buf);
+                return Err(Error::Memory);
+            }
+            let base_offset = address - raw;
+            let end = buf.allocation_size.saturating_sub(base_offset).min(ARRAY_BYTES);
+            super::stats::heap_storage(buf.allocation_size, true, true);
+            Some(ArraySlab {
+                buffer: Some(buf),
+                base_offset,
+                base_address: address,
+                arena: Mutex::new(SlabArena {
+                    next: 0,
+                    end,
+                    free: std::array::from_fn(|_| Vec::new()),
+                }),
+            })
+        } else {
+            None
+        };
         let mut heap = Self {
             owner: device.owner.clone(),
             buffers: [None, None],
@@ -125,6 +168,7 @@ impl ResidentHeap {
                 end: 0,
                 free: Vec::new(),
             })),
+            array_slab,
             arrays: AtomicU64::new(0),
             shared,
         };
@@ -215,7 +259,50 @@ impl ResidentHeap {
             .iter()
             .flatten()
             .map(|b| b.allocation_size)
-            .sum()
+            .sum::<u64>()
+            + self
+                .array_slab
+                .as_ref()
+                .and_then(|s| s.buffer.as_ref())
+                .map_or(0, |b| b.allocation_size)
+    }
+
+    pub(super) fn alloc_array(&self, size: u64) -> Option<(u64, u64, usize, u64)> {
+        let slab = self.array_slab.as_ref()?;
+        let block_bytes = size.max(1 << SLAB_MIN_SHIFT).next_power_of_two();
+        if block_bytes > (1 << SLAB_MAX_SHIFT) {
+            return None;
+        }
+        let class = (block_bytes.trailing_zeros() - SLAB_MIN_SHIFT) as usize;
+        let mut arena = slab.arena.lock().unwrap_or_else(|p| p.into_inner());
+        let offset = if let Some(offset) = arena.free[class].pop() {
+            offset
+        } else if arena.next.checked_add(block_bytes)? <= arena.end {
+            let offset = arena.next;
+            arena.next += block_bytes;
+            offset
+        } else {
+            return None;
+        };
+        Some((offset, block_bytes, class, slab.base_address + offset))
+    }
+
+    pub(super) fn free_array(&self, offset: u64, class: usize) {
+        if let Some(slab) = self.array_slab.as_ref() {
+            slab.arena
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .free[class]
+                .push(offset);
+        }
+    }
+
+    pub(super) fn upload_array(&self, offset: u64, bytes: &[u8]) -> Result<(), Error> {
+        let slab = self.array_slab.as_ref().expect("slab array backing");
+        slab.buffer
+            .as_ref()
+            .unwrap()
+            .upload(slab.base_offset + offset, bytes)
     }
     #[inline]
     pub(super) fn cell(
@@ -275,6 +362,12 @@ impl ResidentHeap {
 }
 impl Drop for ResidentHeap {
     fn drop(&mut self) {
+        if let Some(slab) = self.array_slab.as_mut()
+            && let Some(buffer) = slab.buffer.take()
+        {
+            super::stats::heap_storage(buffer.allocation_size, false, self.shared);
+            self.owner.recycle_buffer(Kind::DescriptorHeap, buffer);
+        }
         for buffer in &mut self.buffers {
             if let Some(buffer) = buffer.take() {
                 super::stats::heap_storage(buffer.allocation_size, false, self.shared);

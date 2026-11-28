@@ -73,116 +73,124 @@ pub(super) fn windows(
 
     // One row-major texel mask per GOB. Whole GOBs need one assignment;
     // only the ends of authority intervals touch the 16-byte sector inverse.
+    thread_local! {
+        static GRID: std::cell::RefCell<Vec<u128>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
     let pitch = u64::from(g.row_bytes.div_ceil(64));
     let block = 1u64 << g.tile_h;
     let tile_shift = 9 + g.tile_h;
     let tile_bytes = 1u64 << tile_shift;
-    let mut grid = vec![0u128; cells];
-    let mut selected = 0;
-    for r in exact {
-        let mut at = r.start.checked_sub(g.base).ok_or("outside_window")?;
-        let end = r.end.checked_sub(g.base).ok_or("outside_window")?;
-        if (at | end) & 3 != 0 {
-            return Err("partial_texel");
-        }
-        selected += end - at;
-        while at < end {
-            let gob = at / 512;
-            let tile = gob / block;
-            // Consecutive complete tiles in one physical tile row form
-            // one rectangle. Fill its row slices rather than inverting
-            // every 512-byte GOB separately. Never span a pitch wrap.
-            let whole = (end - at) >> tile_shift;
-            if at & (tile_bytes - 1) == 0 && whole != 0 {
-                let x = tile % pitch;
-                let cols = whole.min(pitch - x);
-                let y = tile / pitch * block;
-                if x < u64::from(left)
-                    || x + cols > u64::from(right)
-                    || y < u64::from(top)
-                    || y + block > u64::from(bottom)
-                {
+    GRID.with(|cell| {
+        let mut grid = cell.borrow_mut();
+        grid.clear();
+        grid.resize(cells, 0);
+        let mut selected = 0;
+        for r in exact {
+            let mut at = r.start.checked_sub(g.base).ok_or("outside_window")?;
+            let end = r.end.checked_sub(g.base).ok_or("outside_window")?;
+            if (at | end) & 3 != 0 {
+                return Err("partial_texel");
+            }
+            selected += end - at;
+            while at < end {
+                let gob = at / 512;
+                let tile = gob / block;
+                // Consecutive complete tiles in one physical tile row form
+                // one rectangle. Fill its row slices rather than inverting
+                // every 512-byte GOB separately. Never span a pitch wrap.
+                let whole = (end - at) >> tile_shift;
+                if at & (tile_bytes - 1) == 0 && whole != 0 {
+                    let x = tile % pitch;
+                    let cols = whole.min(pitch - x);
+                    let y = tile / pitch * block;
+                    if x < u64::from(left)
+                        || x + cols > u64::from(right)
+                        || y < u64::from(top)
+                        || y + block > u64::from(bottom)
+                    {
+                        return Err("outside_window");
+                    }
+                    let offset =
+                        (y - u64::from(top)) as usize * width + (x - u64::from(left)) as usize;
+                    for row in 0..block as usize {
+                        let first = offset + row * width;
+                        grid[first..first + cols as usize].fill(u128::MAX);
+                    }
+                    at += cols * tile_bytes;
+                    continue;
+                }
+                let col = (tile % pitch)
+                    .checked_sub(u64::from(left))
+                    .ok_or("outside_window")? as usize;
+                let row = (tile / pitch * block + gob % block)
+                    .checked_sub(u64::from(top))
+                    .ok_or("outside_window")? as usize;
+                if col >= width || row >= height {
                     return Err("outside_window");
                 }
-                let offset = (y - u64::from(top)) as usize * width + (x - u64::from(left)) as usize;
-                for row in 0..block as usize {
-                    let first = offset + row * width;
-                    grid[first..first + cols as usize].fill(u128::MAX);
+                let lo = (at % 512) as u32;
+                let bytes = (end - at).min(u64::from(512 - lo)) as u32;
+                let bits = &mut grid[row * width + col];
+                if bytes == 512 {
+                    *bits = u128::MAX;
+                } else {
+                    *bits |= lanes(lo, lo + bytes);
                 }
-                at += cols * tile_bytes;
-                continue;
+                at += u64::from(bytes);
             }
-            let col = (tile % pitch)
-                .checked_sub(u64::from(left))
-                .ok_or("outside_window")? as usize;
-            let row = (tile / pitch * block + gob % block)
-                .checked_sub(u64::from(top))
-                .ok_or("outside_window")? as usize;
-            if col >= width || row >= height {
-                return Err("outside_window");
-            }
-            let lo = (at % 512) as u32;
-            let bytes = (end - at).min(u64::from(512 - lo)) as u32;
-            let bits = &mut grid[row * width + col];
-            if bytes == 512 {
-                *bits = u128::MAX;
+        }
+
+        let limit = if partial { TEXEL_RECTS } else { GOB_RECTS };
+        let mut rects = Vec::new();
+        for (band, gobs) in grid.chunks_exact(width).enumerate() {
+            let y = (top + band as u32) * 8;
+            if !partial || gobs.iter().all(|g| *g == ALL_ROWS * u128::from(*g as u16)) {
+                sweep(gobs, 0, y..y + 8, left, limit, &mut rects).ok_or("rectangle_limit")?;
             } else {
-                *bits |= lanes(lo, lo + bytes);
-            }
-            at += u64::from(bytes);
-        }
-    }
-
-    let limit = if partial { TEXEL_RECTS } else { GOB_RECTS };
-    let mut rects = Vec::new();
-    for (band, gobs) in grid.chunks_exact(width).enumerate() {
-        let y = (top + band as u32) * 8;
-        if !partial || gobs.iter().all(|g| *g == ALL_ROWS * u128::from(*g as u16)) {
-            sweep(gobs, 0, y..y + 8, left, limit, &mut rects).ok_or("rectangle_limit")?;
-        } else {
-            for lane in 0..8 {
-                sweep(
-                    gobs,
-                    lane * 16,
-                    y + lane..y + lane + 1,
-                    left,
-                    limit,
-                    &mut rects,
-                )
-                .ok_or("rectangle_limit")?;
+                for lane in 0..8 {
+                    sweep(
+                        gobs,
+                        lane * 16,
+                        y + lane..y + lane + 1,
+                        left,
+                        limit,
+                        &mut rects,
+                    )
+                    .ok_or("rectangle_limit")?;
+                }
             }
         }
-    }
 
-    let windows = rects
-        .into_iter()
-        .map(|r| {
-            let bx = r.x.start * 4;
-            let by = r.y.start;
-            let row = (r.x.end - r.x.start) * 4;
-            let rows = r.y.end - by;
-            if bx < x || by < y || bx + row > x + old.row || by + rows > y + old.rows {
-                return None;
-            }
-            let mut image = old.image;
-            image.offset[0] += (bx - x) / 4;
-            image.offset[1] += by - y;
-            image.extent = [row / 4, rows, 1];
-            Some(Window {
-                image,
-                origin: [bx, by, 0],
-                row,
-                rows,
-                size: row * rows,
+        let windows = rects
+            .into_iter()
+            .map(|r| {
+                let bx = r.x.start * 4;
+                let by = r.y.start;
+                let row = (r.x.end - r.x.start) * 4;
+                let rows = r.y.end - by;
+                if bx < x || by < y || bx + row > x + old.row || by + rows > y + old.rows {
+                    return None;
+                }
+                let mut image = old.image;
+                image.offset[0] += (bx - x) / 4;
+                image.offset[1] += by - y;
+                image.extent = [row / 4, rows, 1];
+                Some(Window {
+                    image,
+                    origin: [bx, by, 0],
+                    row,
+                    rows,
+                    size: row * rows,
+                })
             })
-        })
-        .collect::<Option<Vec<_>>>()
-        .ok_or("outside_window")?;
-    // All emitted pixels are selected by the inverse above. Equal byte
-    // cardinality proves that there is no uncovered selected lane either.
-    (windows.iter().map(|w| u64::from(w.size)).sum::<u64>() == selected)
-        .then_some(windows)
-        .ok_or("incomplete_cover")
+            .collect::<Option<Vec<_>>>()
+            .ok_or("outside_window")?;
+        // All emitted pixels are selected by the inverse above. Equal byte
+        // cardinality proves that there is no uncovered selected lane either.
+        (windows.iter().map(|w| u64::from(w.size)).sum::<u64>() == selected)
+            .then_some(windows)
+            .ok_or("incomplete_cover")
+    })
 }
 
 fn lanes(at: u32, end: u32) -> u128 {

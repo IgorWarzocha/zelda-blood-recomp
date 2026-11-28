@@ -27,11 +27,16 @@ pub(super) enum Publication {
     Full,
 }
 
+enum Storage {
+    Slab { offset: u64, class: usize },
+    Owned(Option<Buffer>),
+}
+
 #[derive(Clone)]
 pub struct GraphicsHeapArray(Arc<Array>, Weak<GraphicsHeapArrayOwner>);
 struct Array {
     heap: Arc<ResidentHeap>,
-    buffer: Option<Buffer>,
+    storage: Storage,
     address: u64,
     count: u32,
     // Only published ordinals need CPU metadata. No full catalogue copy or scan.
@@ -52,32 +57,40 @@ impl GraphicsHeapArray {
             return Err(Error::Pipeline);
         }
         let size = u64::from(count).checked_mul(4).ok_or(Error::Memory)?;
-        let estimate = size.max(256).next_power_of_two();
-        if retained && heap.arrays.load(Ordering::Relaxed).saturating_add(estimate) > ARRAY_BYTES {
-            return Ok(None);
-        }
-        let buffer = device.owner.descriptor_heap_buffer(device.physical, size)?;
-        let bytes = buffer.allocation_size;
-        if retained
-            && heap
-                .arrays
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                    n.checked_add(bytes).filter(|v| *v <= ARRAY_BYTES)
-                })
-                .is_err()
+        let (storage, address, bytes) = if retained
+            && let Some((offset, bytes, class, address)) = heap.alloc_array(size)
         {
-            device.owner.recycle_buffer(Kind::DescriptorHeap, buffer);
-            super::stats::array_refused();
-            return Ok(None);
-        }
-        let address = buffer.device_address(device.device());
-        if address == 0 || address % 4 != 0 {
-            if retained {
-                heap.arrays.fetch_sub(bytes, Ordering::Relaxed);
+            heap.arrays.fetch_add(bytes, Ordering::Relaxed);
+            (Storage::Slab { offset, class }, address, bytes)
+        } else {
+            let estimate = size.max(256).next_power_of_two();
+            if retained && heap.arrays.load(Ordering::Relaxed).saturating_add(estimate) > ARRAY_BYTES {
+                return Ok(None);
             }
-            device.owner.recycle_buffer(Kind::DescriptorHeap, buffer);
-            return Err(Error::Memory);
-        }
+            let buffer = device.owner.descriptor_heap_buffer(device.physical, size)?;
+            let bytes = buffer.allocation_size;
+            if retained
+                && heap
+                    .arrays
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                        n.checked_add(bytes).filter(|v| *v <= ARRAY_BYTES)
+                    })
+                    .is_err()
+            {
+                device.owner.recycle_buffer(Kind::DescriptorHeap, buffer);
+                super::stats::array_refused();
+                return Ok(None);
+            }
+            let address = buffer.device_address(device.device());
+            if address == 0 || address % 4 != 0 {
+                if retained {
+                    heap.arrays.fetch_sub(bytes, Ordering::Relaxed);
+                }
+                device.owner.recycle_buffer(Kind::DescriptorHeap, buffer);
+                return Err(Error::Memory);
+            }
+            (Storage::Owned(Some(buffer)), address, bytes)
+        };
         super::stats::arrays(bytes, true);
         if retained {
             super::stats::array_generation();
@@ -87,7 +100,7 @@ impl GraphicsHeapArray {
         Ok(Some(Self(
             Arc::new(Array {
                 heap,
-                buffer: Some(buffer),
+                storage,
                 address,
                 count,
                 cells: Mutex::new(Cells::default()),
@@ -200,7 +213,6 @@ impl GraphicsHeapArray {
         }
         // Indexed admission supplies sorted unique rows. Batch only adjacent
         // unpublished words, never an old word or an untouched sparse hole.
-        let buffer = self.0.buffer.as_ref().unwrap();
         let mut begin = 0;
         let mut words = Vec::new();
         while begin < missing.len() {
@@ -214,7 +226,11 @@ impl GraphicsHeapArray {
                     .iter()
                     .flat_map(|(_, cell)| cell.offset.to_ne_bytes()),
             );
-            buffer.upload(u64::from(missing[begin].0) * 4, &words)?;
+            let write_offset = u64::from(missing[begin].0) * 4;
+            match &self.0.storage {
+                Storage::Slab { offset, .. } => self.0.heap.upload_array(*offset + write_offset, &words)?,
+                Storage::Owned(buffer) => buffer.as_ref().unwrap().upload(write_offset, &words)?,
+            }
             work.write_batches += 1;
             begin = end;
         }
@@ -235,8 +251,13 @@ impl Drop for Array {
         }
         super::stats::arrays(self.bytes, false);
         super::stats::array_metadata(self.metadata.load(Ordering::Relaxed), false);
-        if let Some(buffer) = self.buffer.take() {
-            self.heap.owner.recycle_buffer(Kind::DescriptorHeap, buffer);
+        match &mut self.storage {
+            Storage::Slab { offset, class } => self.heap.free_array(*offset, *class),
+            Storage::Owned(buffer) => {
+                if let Some(buffer) = buffer.take() {
+                    self.heap.owner.recycle_buffer(Kind::DescriptorHeap, buffer);
+                }
+            }
         }
     }
 }

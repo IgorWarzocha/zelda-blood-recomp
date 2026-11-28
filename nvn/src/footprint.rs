@@ -1,10 +1,8 @@
 //! Logical bytes requiring prior contents, and bytes possibly written, at list sealing.
 use crate::hazards::Ranges;
 use crate::physical::InputGroup;
-use std::{
-    collections::HashMap,
-    sync::{Arc, Weak},
-};
+use platform::fast_hash::FastHashMap;
+use std::sync::{Arc, Weak};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BufferAccess {
@@ -54,12 +52,12 @@ pub(crate) struct Footprint {
     writes: Ranges,
     overwritten: Ranges,
     trace: InputReads,
-    groups: HashMap<usize, Weak<InputGroup>>,
+    groups: FastHashMap<usize, Weak<InputGroup>>,
 }
 impl Footprint {
     pub(crate) fn into_piece(mut self) -> Self {
         // This receipt will not admit another invocation.
-        self.groups = HashMap::new();
+        self.groups = FastHashMap::default();
         self
     }
 

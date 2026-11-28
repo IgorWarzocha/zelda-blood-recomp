@@ -347,6 +347,7 @@ impl Cut<'_> {
                     &physical
                 };
                 let mut available = Runs::default();
+                let mut req_cursor = 0usize;
                 self.accepted.current.visible_ranges(
                     &self.state.pending.current,
                     ranges,
@@ -355,8 +356,15 @@ impl Cut<'_> {
                         // required acquisition already nominated its export.
                         // Same-surface images and authority holes contribute none.
                         OwnerPlane::Image(_) => {
-                            let first = required.partition_point(|r| r.end <= part.start);
-                            for r in required[first..].iter().take_while(|r| r.start < part.end) {
+                            while req_cursor < required.len()
+                                && required[req_cursor].end <= part.start
+                            {
+                                req_cursor += 1;
+                            }
+                            for r in required[req_cursor..]
+                                .iter()
+                                .take_while(|r| r.start < part.end)
+                            {
                                 available.push(
                                     r.start.max(part.start) - base..r.end.min(part.end) - base,
                                     false,

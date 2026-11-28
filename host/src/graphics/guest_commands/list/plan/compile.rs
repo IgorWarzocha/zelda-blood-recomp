@@ -4,7 +4,7 @@ use super::*;
 #[derive(Default)]
 struct Compiler {
     steps: Vec<Step>,
-    locals: HashMap<(usize, ContextKey), Arc<LocalOwners>>,
+    locals: platform::fast_hash::FastHashMap<(usize, ContextKey), Arc<LocalOwners>>,
     draws: usize,
     other_launches: usize,
     sample_operations: usize,

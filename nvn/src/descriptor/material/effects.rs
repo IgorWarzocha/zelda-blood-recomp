@@ -48,7 +48,7 @@ impl Views {
 #[derive(Default)]
 pub(super) struct Builder {
     groups: Vec<Views>,
-    indices: HashMap<u64, usize>,
+    indices: platform::fast_hash::FastHashMap<u64, usize>,
     views: usize,
 }
 impl Builder {

@@ -56,18 +56,19 @@ impl Region {
         required: Vec<Range<u64>>,
         available: impl FnOnce(&[Range<u64>]) -> Vec<Range<u64>>,
     ) -> Option<DepthRepair> {
+        let full = required == self.ranges();
         if !self.supports_alias_repair()
             || image.0.info.format != vk::Format::D32_SFLOAT
             || image.0.astc.is_some()
             || required.is_empty()
             || !valid_ranges(&required)
             || required.last()?.end > raw.size()
-            || !contains(self.ranges(), &required)
+            || (!full && !contains(self.ranges(), &required))
         {
             return None;
         }
         let aligned = (raw.span.offset + self.geometry.base).is_multiple_of(4);
-        let sparse = Windows::select(self, &required, required != self.ranges(), true, aligned);
+        let sparse = Windows::select(self, &required, !full, true, aligned);
         let sparse_decline = sparse.decline;
         let mut result = DepthRepair {
             image: image.clone(),
@@ -201,7 +202,12 @@ fn contains(available: &[Range<u64>], needed: &[Range<u64>]) -> bool {
     for r in needed {
         let mut at = r.start;
         while at < r.end {
-            cursor += available[cursor..].partition_point(|a| a.end <= at);
+            if available.get(cursor).is_some_and(|a| a.end <= at) {
+                cursor += 1;
+                if available.get(cursor).is_some_and(|a| a.end <= at) {
+                    cursor += available[cursor..].partition_point(|a| a.end <= at);
+                }
+            }
             let Some(a) = available.get(cursor).filter(|a| a.start <= at) else {
                 return false;
             };

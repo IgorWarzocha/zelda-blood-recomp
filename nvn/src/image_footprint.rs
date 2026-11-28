@@ -1,6 +1,6 @@
 use crate::{Surface, TextureRegion, TextureView, commands::Op, surface::Transfer};
 use ash::vk;
-use std::collections::HashMap;
+use platform::fast_hash::FastHashMap;
 #[derive(Clone)]
 pub struct TextureAccess {
     pub surface: Surface,
@@ -44,7 +44,7 @@ impl Surface {
 #[derive(Default)]
 pub(crate) struct ImageFootprint {
     rows: Vec<TextureAccess>,
-    index: HashMap<(u64, u32, u32, u32, [u32; 3], [u32; 3]), usize>,
+    index: FastHashMap<(u64, u32, u32, u32, [u32; 3], [u32; 3]), usize>,
 }
 impl ImageFootprint {
     pub fn take(&mut self) -> Vec<TextureAccess> {

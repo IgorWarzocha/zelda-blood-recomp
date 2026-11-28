@@ -5,7 +5,7 @@ use crate::{
     output::{AttachmentSlot, AttachmentStores},
 };
 use ash::vk;
-use std::collections::HashMap;
+use platform::fast_hash::FastHashMap;
 use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
 
 pub(crate) struct ImageUse {
@@ -67,7 +67,7 @@ impl ImageUse {
 
 #[derive(Default)]
 struct Uses {
-    indices: HashMap<vk::Image, usize>,
+    indices: FastHashMap<vk::Image, usize>,
     rows: Vec<ImageUse>,
 }
 

@@ -1,9 +1,8 @@
 //! First physical consumer of deferred report bytes. Count only cuts which
 //! actually close rendering; general operation tracing is not needed.
-use std::collections::HashMap;
-
 use crate::{allocation::Span, commands::Op, hazards::Ranges};
 use ash::vk;
+use platform::fast_hash::FastHashMap;
 
 #[derive(Clone, Copy)]
 pub(in crate::program) enum Cause {
@@ -32,7 +31,7 @@ pub(in crate::program) fn flush(work: &mut Work, cause: Cause, rendering: bool) 
 /// Same physical buffer and exact range, including aliases to the same
 /// allocation. Image representation transitions retain their own ordered cut.
 #[derive(Default)]
-pub(in crate::program) struct Writes(HashMap<vk::Buffer, Ranges>);
+pub(in crate::program) struct Writes(FastHashMap<vk::Buffer, Ranges>);
 
 impl Writes {
     pub fn record(&mut self, op: &Op) {

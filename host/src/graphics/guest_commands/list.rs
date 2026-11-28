@@ -30,7 +30,7 @@ use crate::graphics::{
     guest_shaders,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
     sync::{Arc, Mutex},
 };
 use stream::SpanBody;
