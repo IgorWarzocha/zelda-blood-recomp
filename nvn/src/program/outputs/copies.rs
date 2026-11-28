@@ -1,4 +1,5 @@
 //! Copy only issued query slots. Adjacent slots may share one WAIT copy.
+use super::super::encode::synchronize_buffers_with;
 use crate::{allocation::Span, context::Context};
 use ash::vk::{self, Handle};
 use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
@@ -14,6 +15,8 @@ pub(in crate::program) fn record(
     ctx: &Context,
     cmd: vk::CommandBuffer,
     mut copies: Vec<Copy>,
+    mut acquire: Vec<vk::BufferMemoryBarrier2<'_>>,
+    retained: Option<vk::MemoryBarrier2<'_>>,
     buffer_work: &mut [u64; 4],
 ) -> (u64, u64, u64) {
     copies.sort_unstable_by_key(|row| (row.pool.as_raw(), row.slot));
@@ -38,21 +41,20 @@ pub(in crate::program) fn record(
             false
         }
     });
-    // A retained physical encoding may execute again. Its original result
-    // storage cannot be overwritten until every earlier shader reader finishes.
-    let mut barriers = copies
-        .iter()
-        .map(|run| {
-            barrier(
-                &run.raw,
-                P::COMPUTE_SHADER,
-                A::SHADER_STORAGE_READ,
-                P::COPY,
-                A::TRANSFER_WRITE,
-            )
-        })
-        .collect::<Vec<_>>();
-    super::synchronize_buffers(ctx, cmd, &barriers, buffer_work);
+    if retained.is_none() && !copies.is_empty() {
+        // Ordinary encodings and ledger companions can reuse result words
+        // without physical retirement. The private inputs only need WAR
+        // execution order here; the earlier copy's release made its writes
+        // available. The precise COPY -> COMPUTE edges stay below.
+        let war = vk::MemoryBarrier2::default()
+            .src_stage_mask(P::COMPUTE_SHADER)
+            .dst_stage_mask(P::COPY);
+        synchronize_buffers_with(ctx, cmd, &[], std::slice::from_ref(&war), buffer_work);
+    }
+    // A tape's owned query slots are used at most once by its report rows
+    // per execution. Trailing queries alone go to the issue ledger, and
+    // tape replay requires physically retired execution.
+    acquire.reserve(copies.len());
     let mut timestamp_calls = 0;
     for run in &copies {
         timestamp_calls += u64::from(run.timestamp);
@@ -68,30 +70,21 @@ pub(in crate::program) fn record(
                 vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
             );
         }
+        acquire.push(
+            vk::BufferMemoryBarrier2::default()
+                .buffer(run.raw.buffer.handle)
+                .offset(run.raw.offset)
+                .size(run.raw.len)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .src_stage_mask(P::COPY)
+                .src_access_mask(A::TRANSFER_WRITE)
+                .dst_stage_mask(P::COMPUTE_SHADER)
+                .dst_access_mask(A::SHADER_STORAGE_READ),
+        );
     }
-    for barrier in &mut barriers {
-        std::mem::swap(&mut barrier.src_stage_mask, &mut barrier.dst_stage_mask);
-        std::mem::swap(&mut barrier.src_access_mask, &mut barrier.dst_access_mask);
-    }
-    super::synchronize_buffers(ctx, cmd, &barriers, buffer_work);
+    // Query copies touch only private results, so report guest/counter
+    // dependencies can share this acquire without delaying the copies.
+    synchronize_buffers_with(ctx, cmd, &acquire, retained.as_slice(), buffer_work);
     (copies.len() as u64, values, timestamp_calls)
-}
-
-fn barrier(
-    raw: &Span,
-    src_stage: P,
-    src_access: A,
-    dst_stage: P,
-    dst_access: A,
-) -> vk::BufferMemoryBarrier2<'static> {
-    vk::BufferMemoryBarrier2::default()
-        .buffer(raw.buffer.handle)
-        .offset(raw.offset)
-        .size(raw.len)
-        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-        .src_stage_mask(src_stage)
-        .src_access_mask(src_access)
-        .dst_stage_mask(dst_stage)
-        .dst_access_mask(dst_access)
 }

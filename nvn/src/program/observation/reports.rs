@@ -1,7 +1,7 @@
 //! Retain the complete blocked publication interval at its last raw consumer.
 //! Original source indices carry immutable allocation identity through caching.
 use super::super::{
-    Compiled, Program, Source, buffers,
+    Compiled, Program, Source, buffers, outputs,
     stream::{Entry, Stream},
 };
 use super::outputs::Outputs;
@@ -36,6 +36,10 @@ pub(in crate::program) struct Pending {
 }
 
 impl Pending {
+    pub fn observes(&self, outputs: &outputs::Pending) -> bool {
+        outputs.observes(&self.destinations)
+    }
+
     pub fn recorded(self, after_command: usize) -> Cut {
         Cut {
             after_command,

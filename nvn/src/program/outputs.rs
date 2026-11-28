@@ -1,8 +1,8 @@
 //! Query samples stay at their source positions. Their private resolve/copy
 //! implementations execute before the first overlapping buffer consumer, alias
 //! or opaque effect, or physical completion. Disjoint buffer transfers and known
-//! dependency domains do not observe them. Queue/host observations are physical
-//! cuts, so no unresolved guest output escapes a recording.
+//! dependency domains do not observe them. An exact host point acquires only
+//! its demanded bytes. No unresolved output escapes the final recording tail.
 mod batch;
 mod capture;
 pub(super) mod cohort;
@@ -106,6 +106,10 @@ impl Pending {
             .buffer_uses()
             .any(|u| self.writes.overlaps(&u.span))
             .then_some(Cause::Draw)
+    }
+
+    pub fn observes(&self, spans: &[crate::allocation::Span]) -> bool {
+        self.items != 0 && spans.iter().any(|span| self.writes.overlaps(span))
     }
 
     pub fn flush(

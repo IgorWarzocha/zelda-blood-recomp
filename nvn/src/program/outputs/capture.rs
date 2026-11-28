@@ -174,7 +174,9 @@ impl Pending {
                 }
                 (report.dst.buffer.address + report.dst.offset, epoch, tick)
             });
-            let first = batch.pointers.len();
+            // One precise value fits in the row itself. Only a genuine
+            // multi-query observation needs an address list.
+            let mut first_result = batch.pointers.len() as u64;
             let mut dense = batch.words.is_empty() && report.is_none();
             for (at, query) in chunk.iter().enumerate() {
                 let (pool, slot, raw) = query.result();
@@ -183,7 +185,12 @@ impl Pending {
                     dense = Arc::ptr_eq(&raw.buffer, &base.buffer)
                         && raw.offset == base.offset + at as u64 * 8;
                 }
-                batch.pointers.push(raw.buffer.address + raw.offset);
+                let address = raw.buffer.address + raw.offset;
+                if chunk.len() == 1 {
+                    first_result = address;
+                } else {
+                    batch.pointers.push(address);
+                }
                 batch.copies.push(Copy {
                     pool,
                     slot,
@@ -198,7 +205,7 @@ impl Pending {
                 dst,
                 epoch,
                 tick,
-                first as u64,
+                first_result,
                 chunk.len() as u64,
                 0,
             ]);

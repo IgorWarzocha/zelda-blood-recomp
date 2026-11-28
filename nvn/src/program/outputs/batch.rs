@@ -38,34 +38,35 @@ pub(super) enum Target<'a> {
 }
 
 impl Target<'_> {
-    fn compute(
+    fn resolve_queries(
         &mut self,
         ctx: &Context,
         cmd: vk::CommandBuffer,
         uses: &[Use],
+        queries: Vec<copies::Copy>,
         buffer_work: &mut [u64; 4],
-    ) {
-        match self {
-            Self::Ordinary(seen) => {
-                let dependencies = seen.access(|visit| {
+    ) -> (u64, u64, u64) {
+        let (acquire, retained) = match self {
+            Self::Ordinary(seen) => (
+                seen.access(|visit| {
                     for use_ in uses {
                         visit(&use_.span, use_.scope);
                     }
-                });
-                synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
-            }
-            Self::Retained(_, stages) => {
-                data::memory(
-                    ctx,
-                    cmd,
-                    *stages,
-                    A::MEMORY_WRITE,
-                    P::COMPUTE_SHADER,
-                    A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE,
-                );
-                buffer_work[1] += 1;
-            }
-        }
+                }),
+                None,
+            ),
+            Self::Retained(_, stages) => (
+                Vec::new(),
+                Some(
+                    vk::MemoryBarrier2::default()
+                        .src_stage_mask(*stages)
+                        .src_access_mask(A::MEMORY_WRITE)
+                        .dst_stage_mask(P::COMPUTE_SHADER)
+                        .dst_access_mask(A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE),
+                ),
+            ),
+        };
+        copies::record(ctx, cmd, queries, acquire, retained, buffer_work)
     }
 }
 
@@ -147,12 +148,16 @@ impl Batch {
             // Original query pages already provide dense storage. The fixed
             // counter and query owners survive this recording and tape replay;
             // guest report destinations and fused comparisons keep their tables.
-            target.compute(ctx, cmd, &self.uses, buffer_work);
-            let (copy_calls, query_values, _) = copies::record(ctx, cmd, self.copies, buffer_work);
+            let (copy_calls, query_values, _) =
+                target.resolve_queries(ctx, cmd, &self.uses, self.copies, buffer_work);
             engine.sum_commands(
                 cmd,
                 self.words[1],
-                self.pointers[0],
+                if self.words[6] == 1 {
+                    self.words[5]
+                } else {
+                    self.pointers[0]
+                },
                 self.words[6] as u32,
                 self.words[0] == 0,
             );
@@ -166,7 +171,9 @@ impl Batch {
         let compared = comparison.is_some();
         let count = self.count() + usize::from(compared);
         for row in self.words.chunks_exact_mut(8) {
-            row[5] += count as u64 * 8;
+            if row[6] > 1 {
+                row[5] += count as u64 * 8;
+            }
         }
         if let Some(comparison) = comparison {
             let words = match comparison {
@@ -209,9 +216,8 @@ impl Batch {
         // Admit all rows together before replacing any prior writer history.
         // Retained guest addresses stay patched shader operands, so only their
         // admitted access domains belong to the reusable native dependency.
-        target.compute(ctx, cmd, &self.uses, buffer_work);
         let (copy_calls, query_values, timestamp_copies) =
-            copies::record(ctx, cmd, self.copies, buffer_work);
+            target.resolve_queries(ctx, cmd, &self.uses, self.copies, buffer_work);
         engine.report_commands_address(cmd, address, count as u32);
         pending.report_work[0] += 1;
         pending.report_work[1] += copy_calls;

@@ -3,7 +3,7 @@ use super::*;
 
 enum Boundary {
     Retained,
-    Report(usize),
+    Report(super::super::observation::PlannedReport),
 }
 
 pub(super) fn record_prepared<'a>(
@@ -315,20 +315,26 @@ pub(super) fn record_prepared<'a>(
                     dependencies.record(op);
                 }
                 if entry.report_cut {
-                    // Resolve every original prefix output before its fault
-                    // snapshot and host release, including deferred reports.
-                    outputs.flush(
-                        ctx,
-                        cmd,
-                        &mut seen,
-                        &mut rendering,
-                        &mut buffer_work,
-                        outputs::Cause::Observation,
-                        None,
+                    let cut = planned.next_if(|cut| cut.entry == entry_index - 1).ok_or(
+                        Error::Invalid("recorded observation lost its whole publication interval"),
                     )?;
+                    // The host point publishes only these demanded spans.
+                    // Disjoint reports keep their original samples, owners
+                    // and hazards for the next consumer or final tail.
+                    if cut.observes(&outputs) {
+                        outputs.flush(
+                            ctx,
+                            cmd,
+                            &mut seen,
+                            &mut rendering,
+                            &mut buffer_work,
+                            outputs::Cause::Observation,
+                            None,
+                        )?;
+                    }
                     dependencies.finish(ctx, cmd, &mut rendering);
                     rendering.end(ctx, cmd, Cut::Command(Command::Observation));
-                    return Ok(Some(Boundary::Report(entry_index - 1)));
+                    return Ok(Some(Boundary::Report(cut)));
                 }
                 if let Some(marks) = marks {
                     marks.end(ctx, cmd, mark_index);
@@ -366,14 +372,8 @@ pub(super) fn record_prepared<'a>(
         })?;
         match boundary {
             None => break,
-            Some(Boundary::Report(index)) => {
-                let cut = planned
-                    .next_if(|cut| cut.entry == index)
-                    .ok_or(Error::Invalid(
-                        "recorded observation lost its whole publication interval",
-                    ))?
-                    .recorded(chain.command_count());
-                report_cuts.push(cut);
+            Some(Boundary::Report(cut)) => {
+                report_cuts.push(cut.recorded(chain.command_count()));
                 continue;
             }
             Some(Boundary::Retained) => {}

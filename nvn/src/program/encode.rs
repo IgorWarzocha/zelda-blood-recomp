@@ -214,7 +214,17 @@ pub(super) fn synchronize_buffers(
     dependencies: &[vk::BufferMemoryBarrier2<'_>],
     work: &mut [u64; 4],
 ) {
-    if dependencies.is_empty() {
+    synchronize_buffers_with(ctx, cmd, dependencies, &[], work);
+}
+
+pub(super) fn synchronize_buffers_with(
+    ctx: &Context,
+    cmd: vk::CommandBuffer,
+    dependencies: &[vk::BufferMemoryBarrier2<'_>],
+    memory: &[vk::MemoryBarrier2<'_>],
+    work: &mut [u64; 4],
+) {
+    if dependencies.is_empty() && memory.is_empty() {
         return;
     }
     work[1] += 1;
@@ -223,7 +233,9 @@ pub(super) fn synchronize_buffers(
     unsafe {
         ctx.vk.cmd_pipeline_barrier2(
             cmd,
-            &vk::DependencyInfo::default().buffer_memory_barriers(dependencies),
+            &vk::DependencyInfo::default()
+                .buffer_memory_barriers(dependencies)
+                .memory_barriers(memory),
         );
     }
 }

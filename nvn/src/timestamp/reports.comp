@@ -34,10 +34,12 @@ layout(push_constant) uniform Params {
 } p;
 
 uint64_t sum(uint at, uint64_t total) {
-    uint first = uint(p.table.words[at + 5]);
     uint count = uint(p.table.words[at + 6]);
+    if (count == 0) return total;
+    uint64_t source = p.table.words[at + 5];
+    if (count == 1) return total + Value(source).word;
     for (uint q = 0; q < count; ++q)
-        total += Value(p.table.words[first + q]).word;
+        total += Value(p.table.words[uint(source) + q]).word;
     return total;
 }
 
@@ -117,6 +119,6 @@ void main() {
             if (p.table.words[at + 2] != 0ul) report(at, total);
 #endif
         }
-        memoryBarrierBuffer();
+        if (i + 1 < p.count) memoryBarrierBuffer();
     }
 }
