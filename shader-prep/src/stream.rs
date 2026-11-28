@@ -1,8 +1,7 @@
 //! Per-product publication from the normal complete production work list.
 use super::*;
-use crate::work::work_identity;
 use publication::*;
-use std::{io::Write, time::Instant};
+use std::{collections::HashSet, io::Write, time::Instant};
 mod candidates;
 mod coverage;
 mod graphics;
@@ -201,4 +200,36 @@ fn check_input(index: usize, source: &[u8; 32], digests: &[[u8; 32]]) -> Result<
 
 pub(super) fn failure(detail: impl Into<String>) -> Error {
     detail.into()
+}
+
+fn archive_digests(root: &Path) -> Result<Vec<[u8; 32]>, Error> {
+    let inventory = shader::archive::SourceInventory::load_native(root)
+        .map_err(|error| format!("native source inventory: {error:?}"))?;
+    let unique: HashSet<_> = inventory
+        .programs
+        .iter()
+        .flat_map(|program| program.stages.iter().map(|stage| stage.source))
+        .collect();
+    let mut digests: Vec<_> = unique.into_iter().collect();
+    digests.sort_unstable();
+    Ok(digests)
+}
+
+// Bind preparation receipts to the exact ordered source and typed work list.
+fn work_identity(digests: &[[u8; 32]], recipes: &[Recipe]) -> Result<String, Error> {
+    let mut bytes = b"NVN-PREPARATION-WORK-1".to_vec();
+    bytes.extend_from_slice(&(digests.len() as u64).to_le_bytes());
+    for digest in digests {
+        bytes.extend_from_slice(digest);
+    }
+    bytes.extend_from_slice(&(recipes.len() as u64).to_le_bytes());
+    for recipe in recipes {
+        let payload = recipe.payload()?;
+        bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&payload);
+    }
+    Ok(n::preparation_digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
