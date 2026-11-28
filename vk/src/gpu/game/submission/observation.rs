@@ -1,5 +1,6 @@
 //! Share checked physical progress, never queue acceptance or CPU publication.
 use super::*;
+use crate::gpu::fence::Timeline;
 
 /// Hardware observation requires no renderer/replay/frontend mutex.
 #[derive(Clone)]

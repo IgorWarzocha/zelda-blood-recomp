@@ -1,14 +1,12 @@
 //! GPU ordinal indirection consumes original resident descriptor cells.
 use super::{
     GraphicsHeapArray, GraphicsHeapBindingArray, GraphicsHeapPlan, HeapDescriptor,
-    NATIVE_HEAP_BASE, OrdinalOperand, RetainedDevice, TAPE_ORDINAL_END, ordinal::TAPE_SELECTED,
+    NATIVE_HEAP_BASE, OrdinalOperand, RetainedDevice, TAPE_ORDINAL_END, TAPE_SELECTED,
     resident::ResidentHeap, stats::Work,
 };
 use crate::Error;
 use ash::vk;
 use std::{collections::BTreeMap, sync::Arc};
-
-mod inputs;
 
 pub(super) struct Indexed {
     heap: Arc<ResidentHeap>,
@@ -27,10 +25,10 @@ impl Indexed {
         owners: &[(u32, GraphicsHeapArray)],
         complete: &[(u32, &GraphicsHeapBindingArray)],
     ) -> Result<Self, Error> {
-        let inputs::Inputs {
+        let Inputs {
             mut groups,
             original,
-        } = inputs::Inputs::new(device, plan, extents, rows, complete)?;
+        } = Inputs::new(device, plan, extents, rows, complete)?;
         let heap = plan.0.resident.as_ref().ok_or(Error::Phase)?.clone();
         let mut work = Work::default();
         if let Some(snapshot) =
@@ -159,7 +157,7 @@ impl Indexed {
         let Some(heap) = plan.0.resident.clone() else {
             return Ok(None);
         };
-        let input = inputs::Inputs::new(device, plan, extents, rows, complete)?;
+        let input = Inputs::new(device, plan, extents, rows, complete)?;
         let mut work = Work::default();
         let built = Self::build(
             device,
@@ -315,5 +313,57 @@ impl Indexed {
             heap.push_data(command, 0, bda_roots);
             heap.push_data(command, NATIVE_HEAP_BASE, &self.roots);
         }
+    }
+}
+
+/// One original publication validates its exact row groups before lending tables.
+struct Inputs<'a> {
+    groups: BTreeMap<u32, (u32, Vec<(u32, &'a HeapDescriptor)>)>,
+    original: BTreeMap<u32, &'a GraphicsHeapBindingArray>,
+}
+impl<'a> Inputs<'a> {
+    fn new(
+        device: &RetainedDevice,
+        plan: &GraphicsHeapPlan,
+        extents: &[(u32, u32)],
+        rows: &[(u32, u32, &'a HeapDescriptor)],
+        complete: &[(u32, &'a GraphicsHeapBindingArray)],
+    ) -> Result<Self, Error> {
+        let mut groups = BTreeMap::<u32, (u32, Vec<(u32, &HeapDescriptor)>)>::new();
+        for &(binding, end) in extents {
+            if end == 0
+                || !plan.0.bindings.contains_key(&binding)
+                || groups.insert(binding, (end, Vec::new())).is_some()
+            {
+                return Err(Error::Pipeline);
+            }
+        }
+        for &(binding, element, descriptor) in rows {
+            let (end, group) = groups.get_mut(&binding).ok_or(Error::Missing)?;
+            if element >= *end
+                || descriptor.owner != device.owner.owner
+                || descriptor.kind != plan.0.bindings[&binding].kind
+            {
+                return Err(Error::Pipeline);
+            }
+            group.push((element, descriptor));
+        }
+        let mut original = BTreeMap::new();
+        for &(binding, array) in complete {
+            let (end, selected) = groups.get(&binding).ok_or(Error::Missing)?;
+            if !selected.is_empty()
+                || !array.qualifies(device, plan.0.bindings[&binding].kind, *end)
+                || original.insert(binding, array).is_some()
+            {
+                return Err(Error::Pipeline);
+            }
+        }
+        for (_, rows) in groups.values_mut() {
+            rows.sort_unstable_by_key(|row| row.0);
+            if rows.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+                return Err(Error::Pipeline);
+            }
+        }
+        Ok(Self { groups, original })
     }
 }

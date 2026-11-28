@@ -1,6 +1,5 @@
 mod copy;
 mod create;
-mod format_support;
 mod lifetime;
 pub(in crate::gpu::game) mod pool;
 pub(super) mod sampler;
@@ -124,10 +123,7 @@ fn block_view_compatible(base: vk::Format, view: vk::Format) -> bool {
     }
 }
 impl GameRenderer {
-    pub(in crate::gpu::game::graphics) fn note_texture_write(
-        &mut self,
-        id: u64,
-    ) -> Result<(), Error> {
+    pub(in crate::gpu::game) fn note_texture_write(&mut self, id: u64) -> Result<(), Error> {
         let generation = self
             .graphics
             .texture_generation

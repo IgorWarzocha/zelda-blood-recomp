@@ -7,7 +7,6 @@ mod mapped;
 mod mirror;
 mod progress;
 pub(in crate::gpu) mod retry;
-mod staging;
 use std::{
     path::Path,
     sync::{

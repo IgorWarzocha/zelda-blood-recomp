@@ -2,7 +2,6 @@
 mod acquire;
 mod blit;
 mod host;
-mod slots;
 mod source;
 mod swapchain;
 use super::{GameRenderer, PresentOverlay, PresentTimings, graphics::command::image_barrier};

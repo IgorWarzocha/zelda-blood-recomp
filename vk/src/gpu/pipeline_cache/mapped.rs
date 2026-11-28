@@ -5,12 +5,13 @@
 use super::{ENVELOPE_BYTES, MAGIC, MAX_BLOB, fingerprint};
 use ash::vk;
 use std::{
-    ffi::c_void,
-    fs::File,
+    ffi::{CString, c_void},
+    fs::{self, File, OpenOptions},
     io,
-    os::unix::io::AsRawFd,
+    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawFd},
     path::{Path, PathBuf},
     ptr::NonNull,
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 unsafe extern "C" {
@@ -151,7 +152,7 @@ fn device_header(payload: &[u8], properties: &vk::PhysicalDeviceProperties) -> b
 }
 
 pub(super) struct Snapshot {
-    staging: super::staging::Staging,
+    staging: Staging,
     path: PathBuf,
     mapping: Option<NonNull<u8>>,
     mapped_length: usize,
@@ -187,7 +188,7 @@ impl Snapshot {
             .checked_add(ENVELOPE_BYTES as usize)
             .ok_or_else(|| io::Error::other("cache mapping length overflow"))?;
         let mut snapshot = Self {
-            staging: super::staging::Staging::new(path, mapped_length)?,
+            staging: Staging::new(path, mapped_length)?,
             path: path.to_owned(),
             mapping: None,
             mapped_length,
@@ -277,6 +278,72 @@ impl Drop for Snapshot {
     fn drop(&mut self) {
         if let Err(error) = self.unmap() {
             eprintln!("vk.pipeline_cache cleanup unmap failed: {error}");
+        }
+    }
+}
+
+// Keep an unfinished, possibly multi-GiB snapshot unnamed until publication.
+struct Staging {
+    file: File,
+    link: PathBuf,
+    linked: bool,
+}
+
+impl Staging {
+    fn new(path: &Path, length: usize) -> io::Result<Self> {
+        let directory = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::create_dir_all(directory)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .custom_flags(libc::O_TMPFILE)
+            .open(directory)?;
+        // Sparse set_len can SIGBUS in vkGetPipelineCacheData on a full disk.
+        // Fail the optional snapshot before the driver touches its mapping.
+        if unsafe { libc::fallocate(file.as_raw_fd(), 0, 0, length as i64) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+        let link = path.with_extension(format!("{}-{serial}.tmp", std::process::id()));
+        Ok(Self {
+            file,
+            link,
+            linked: false,
+        })
+    }
+
+    fn publish(&mut self, path: &Path) -> io::Result<()> {
+        let target = CString::new(self.link.as_os_str().as_bytes())?;
+        // Follow our proc fd link: unlike AT_EMPTY_PATH this needs no capability.
+        let fd = CString::new(format!("/proc/self/fd/{}", self.file.as_raw_fd())).unwrap();
+        if unsafe {
+            libc::linkat(
+                libc::AT_FDCWD,
+                fd.as_ptr(),
+                libc::AT_FDCWD,
+                target.as_ptr(),
+                libc::AT_SYMLINK_FOLLOW,
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        self.linked = true;
+        fs::rename(&self.link, path)?;
+        self.linked = false;
+        Ok(())
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        if self.linked {
+            let _ = fs::remove_file(&self.link);
         }
     }
 }

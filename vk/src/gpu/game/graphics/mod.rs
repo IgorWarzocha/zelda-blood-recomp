@@ -9,7 +9,6 @@ pub use crate::gpu::logical::samplers::SamplerCapabilities;
 pub use crate::gpu::logical::vertex_input::VertexDivisorCaps;
 pub use samplers::{QualifiedSampler, RetainedSampler, SamplerOptions, SamplerViewRequirements};
 pub(in crate::gpu::game) mod retained_heap;
-mod retained_present;
 pub use crate::gpu::logical::dma_buf::GraphicsStorageImport;
 #[cfg(target_os = "linux")]
 pub use crate::gpu::logical::dma_buf::{SealedStorage, StorageExporter};
@@ -72,7 +71,6 @@ mod upload;
 mod vertex;
 mod vertex_format;
 pub use vertex_format::vertex_format_bytes;
-mod view_owners;
 
 pub use super::{PresentOverlay, PresentTimings};
 pub use ash::vk as api;
@@ -92,9 +90,9 @@ pub struct Graphics {
     detiler: detile::Detiler,
     pub(super) images: HashMap<u64, texture::Texture>,
     views: HashMap<u64, texture::View>,
-    image_view_owners: view_owners::ViewOwners,
+    image_view_owners: ViewOwners,
     texels: HashMap<u64, texel::View>,
-    texel_view_owners: view_owners::ViewOwners,
+    texel_view_owners: ViewOwners,
     samplers: HashMap<u64, texture::sampler::Sampler>,
     pipelines: HashMap<u64, pipeline::Pipeline>,
     overlays: [Option<overlay::Overlay>; super::present::PRESENT_SLOTS],
@@ -102,6 +100,32 @@ pub struct Graphics {
     /// Acquire fences whose swapchain was retired while the presentation
     /// engine still held the image. Destroyed only after they signal.
     pub(super) wsi_fences: Vec<vk::Fence>,
+}
+
+// Logical view counts preserve parent destruction guards without global scans.
+#[derive(Default)]
+struct ViewOwners(HashMap<u64, usize>);
+
+impl ViewOwners {
+    fn insert(&mut self, owner: u64) {
+        *self.0.entry(owner).or_default() += 1;
+    }
+
+    fn remove(&mut self, owner: u64) {
+        let count = self.0.get_mut(&owner).expect("removed view has an owner");
+        *count -= 1;
+        if *count == 0 {
+            self.0.remove(&owner);
+        }
+    }
+
+    fn contains(&self, owner: u64) -> bool {
+        self.0.contains_key(&owner)
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
 }
 
 impl Graphics {

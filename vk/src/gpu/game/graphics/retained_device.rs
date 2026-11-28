@@ -275,7 +275,7 @@ impl RetainedDevice {
     pub fn trace_clock(&self) {
         self.owner.trace_calibrate(self.physical);
     }
-    pub(super) fn belongs_to(&self, renderer: &GameRenderer) -> bool {
+    pub(in crate::gpu::game) fn belongs_to(&self, renderer: &GameRenderer) -> bool {
         Arc::ptr_eq(&self.owner, &renderer.lifetime)
     }
     pub fn device(&self) -> &ash::Device {

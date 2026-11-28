@@ -72,6 +72,52 @@ impl GuestAcquireTrace {
 }
 
 impl GameRenderer {
+    // Acquire/overlay storage is independent of swapchain image ownership.
+    fn available_present_slot(&mut self) -> Result<usize, Error> {
+        let completed = self.poll_completed()?;
+        let present = self.graphics.present.as_mut().ok_or(Error::Surface)?;
+        for offset in 0..present.slots.len() {
+            let index = (present.next_slot + offset) % present.slots.len();
+            let slot = &mut present.slots[index];
+            if slot
+                .submitted
+                .is_none_or(|ticket| completed.is_some_and(|done| done.covers(ticket)))
+            {
+                slot.submitted = None;
+                return Ok(index);
+            }
+        }
+        if present.slots.len() < MAX_PRESENTS_IN_FLIGHT {
+            let index = present.slots.len();
+            present.slots.push(PresentSlot { submitted: None });
+            eprintln!(
+                "vk: present ring grew slots={} limit={MAX_PRESENTS_IN_FLIGHT}; physical tickets retained, per-image WSI ready semaphores unchanged",
+                present.slots.len()
+            );
+            return Ok(index);
+        }
+        // Every slot is busy. Wait for the earliest actual ticket, not the
+        // cyclic cursor (reuse can change that order). All tickets belong to
+        // this presentation timeline; no unrelated later frontier is needed.
+        let (index, ticket) = present
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(index, slot)| slot.submitted.map(|ticket| (index, ticket)))
+            .min_by_key(|(_, ticket)| ticket.value())
+            .ok_or(Error::Phase)?;
+        let _wait = platform::frame_trace::Span::begin(
+            "present_slot_wait",
+            format_args!(
+                "slots={} slot={index} ticket={ticket:?}",
+                present.slots.len()
+            ),
+        );
+        self.wait_submitted(ticket)?;
+        self.graphics.present.as_mut().ok_or(Error::Surface)?.slots[index].submitted = None;
+        Ok(index)
+    }
+
     pub(super) fn acquire_swapchain_image(
         &mut self,
         id: u64,

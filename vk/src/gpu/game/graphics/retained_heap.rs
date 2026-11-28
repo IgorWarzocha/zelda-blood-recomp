@@ -3,9 +3,7 @@ mod array;
 mod binding_array;
 mod encode;
 mod indexed;
-mod ordinal;
 mod product;
-pub use ordinal::{OrdinalOperand, TAPE_ORDINAL_END};
 pub use product::GraphicsHeapBindingProduct;
 pub(in crate::gpu::game) mod resident;
 mod snapshot;
@@ -198,3 +196,15 @@ fn descriptor_geometry(props: &Properties, kind: vk::DescriptorType) -> Result<(
     }
     Ok((size, alignment))
 }
+
+/// Exact CPU ordinal words, nominated by native admission. The current
+/// snapshot still owns table/cell lifetimes and its material owns all targets.
+#[derive(Default, Clone)]
+pub struct OrdinalOperand {
+    pub address: u64,
+    pub values: Option<Arc<[(u32, u32)]>>,
+}
+
+const TAPE_COMPLETE: usize = 256;
+const TAPE_SELECTED: usize = 64;
+pub const TAPE_ORDINAL_END: u32 = 2048;
