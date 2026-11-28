@@ -5,15 +5,24 @@
 //! each frame the way the C does without a device. The caller drives [`Mixer::render`]
 //! and [`Mixer::pace`]. Pace's `now_ns` is [`crate::monotonic_ns`] once a device is open.
 
+mod fx_guest;
+mod fx_limit;
+mod fx_run;
+pub(crate) mod fx_state;
+mod mix_fold;
+pub(crate) mod mix_pass;
+mod mix_sink;
+mod mix_voice;
+pub(crate) mod route;
+
 use crate::Error;
 use crate::audren::{EffectIn, MixIn, Parameter};
-use crate::fx_state::EffectSlot;
-use crate::fx_update;
-use crate::mix_pass::{MixBuffers, MixPass};
-use crate::mix_sink::SinkCursor;
 use crate::playback;
-use crate::route::{self, SplitDest, SplitInfo};
 use crate::voice::MAX_FRAME;
+use fx_state::EffectSlot;
+use mix_pass::{MixBuffers, MixPass};
+use mix_sink::SinkCursor;
+use route::{SplitDest, SplitInfo};
 
 pub const RING_FRAMES: usize = 16384;
 /// Name returned for the television output device.
@@ -233,7 +242,7 @@ impl Mixer {
         route::update_splitters(revision, splitters, &mut self.split, &mut self.dest)
     }
 
-    pub fn effect_slot(&self, id: usize) -> Option<&crate::fx_state::EffectSlot> {
+    pub fn effect_slot(&self, id: usize) -> Option<&EffectSlot> {
         self.slots.get(id)
     }
 
@@ -241,7 +250,7 @@ impl Mixer {
         if self.phase != MixerPhase::Open {
             return Err(Error::Rejected("audio mixer is closed"));
         }
-        fx_update::update(revision, effects, &mut self.slots)
+        fx_state::update(revision, effects, &mut self.slots)
     }
 
     pub fn sink_written(&self, id: i32) -> Result<u32, Error> {
@@ -257,7 +266,7 @@ impl Mixer {
         if self.phase != MixerPhase::Open {
             return Ok(());
         }
-        let output = crate::mix_pass::run(
+        let output = mix_pass::run(
             &mut MixBuffers {
                 buf: &mut self.buf,
                 frame: self.frame as usize,

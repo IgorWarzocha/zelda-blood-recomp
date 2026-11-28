@@ -1,6 +1,6 @@
 //! Parameter updates happen once per SDK update; histories persist across render frames.
 use super::{CompressorParam, DelayParam, EffectDsp, ReverbParam};
-use crate::{Error, audren::EffectIn, fx_state::EffectSlot, wire_copy::read_wire};
+use crate::{Error, audren::EffectIn, mixer::fx_state::EffectSlot, wire_copy::read_wire};
 
 pub(crate) fn update(effect: &EffectIn, slot: &mut EffectSlot, revision: u32) -> Result<(), Error> {
     match effect.kind {

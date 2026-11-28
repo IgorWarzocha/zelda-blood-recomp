@@ -1,7 +1,7 @@
 //! Configure, start, stop, reset, and flush. `ov_configure` through `ov_flush`.
 
+use super::{INPUT_BUFFERS, Movie, OUTPUT_BUFFERS, Phase, Status};
 use crate::Error;
-use crate::movie::{INPUT_BUFFERS, Movie, OUTPUT_BUFFERS, Phase, Status};
 
 const INPUT_CAP: usize = 2 << 20;
 
@@ -72,7 +72,7 @@ impl Movie {
         Ok(Status::Ok)
     }
 
-    pub(crate) fn reset_queues(&mut self) {
+    fn reset_queues(&mut self) {
         self.free_inputs = (0..INPUT_BUFFERS as i32).collect();
         self.held.fill(false);
         self.pending.clear();
@@ -94,7 +94,7 @@ impl Movie {
     }
 }
 
-pub fn frame_bytes(width: i32, height: i32) -> usize {
+fn frame_bytes(width: i32, height: i32) -> usize {
     let width = width.max(0) as usize;
     let height = height.max(0) as usize;
     width * height + (width / 2) * (height / 2) * 2

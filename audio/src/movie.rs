@@ -4,6 +4,14 @@
 //! and present pacing follow `ov_movie.c`. [`Movie::show`] supplies the I420
 //! picture libvpx would return.
 
+mod host;
+mod io;
+mod life;
+mod pace;
+mod worker;
+
+pub use host::MovieHost;
+
 pub const ENTRIES: usize = 20;
 pub const MAX_MOVIES: usize = 16;
 pub const INPUT_BUFFERS: usize = 4;
@@ -200,5 +208,3 @@ impl Movie {
         self.staged.push_back(picture);
     }
 }
-
-pub use crate::movie_host::MovieHost;

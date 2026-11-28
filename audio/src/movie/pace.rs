@@ -4,15 +4,15 @@
 //! presentation time that runs backwards, or jumps by more than a second, is a
 //! seek or a loop that did not flush: the clock starts again at that frame.
 
+use super::worker;
+use super::{FLAG_EOS, Movie, MovieHost, Ready, Stats};
 use crate::Error;
-use crate::movie::{FLAG_EOS, Movie, MovieHost, Ready, Stats};
-use crate::movie_worker;
 
 impl MovieHost {
     pub fn tick(&mut self, now_ns: u64) -> Result<(), Error> {
         let pace = self.pacing();
         for movie in self.movies_mut() {
-            movie_worker::pump(movie)?;
+            worker::pump(movie)?;
             if movie.started {
                 release_due(movie, now_ns, pace);
             }

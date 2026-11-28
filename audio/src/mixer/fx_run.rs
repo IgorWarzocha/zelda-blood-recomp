@@ -2,10 +2,10 @@
 //! frame; each mix walks its slice. Inline kinds follow `mix_effects` in
 //! `audio_mixer.c`.
 
+use super::fx_limit;
+use super::fx_state::EffectSlot;
 use crate::Error;
 use crate::audren::{EffectIn, MIX_BUSES, MixIn};
-use crate::fx_limit;
-use crate::fx_state::EffectSlot;
 use crate::guest::GuestMemory;
 use crate::wire_read::f32_at;
 
@@ -95,7 +95,7 @@ fn dispatch(
             crate::audren::revision_number(revision),
         ),
         7 => fx_limit::process(buf, frame, offset, mix_id, mixes, effect, slot),
-        2 | 8 => crate::fx_guest::apply(buf, frame, offset, mix_id, mixes, effect, memory),
+        2 | 8 => super::fx_guest::apply(buf, frame, offset, mix_id, mixes, effect, memory),
         kind => {
             if effect.enabled != 0 && kind < 32 {
                 *reported |= 1 << kind;

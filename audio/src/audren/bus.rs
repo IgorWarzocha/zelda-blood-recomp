@@ -195,3 +195,12 @@ impl Default for EffectIn {
         }
     }
 }
+
+// Wire layout from runtime/audren.h.
+const _: () = {
+    assert!(std::mem::size_of::<MixIn>() == 0x930);
+    assert!(std::mem::size_of::<SinkIn>() == 0x140);
+    assert!(std::mem::size_of::<EffectIn>() == 0xc0);
+    assert!(std::mem::size_of::<LimiterParam>() == 68);
+    assert!(std::mem::offset_of!(AuxParam, send_info) == 64);
+};

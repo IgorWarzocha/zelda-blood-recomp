@@ -1,8 +1,8 @@
 //! Final-mix limiter. `mix_limiter` in `runtime/audio_mixer.c`.
 
+use super::fx_state::EffectSlot;
 use crate::Error;
 use crate::audren::{EffectIn, LimiterParam, MixIn};
-use crate::fx_state::EffectSlot;
 use crate::wire_copy::read_wire;
 
 pub fn process(

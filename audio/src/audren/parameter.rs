@@ -83,3 +83,9 @@ pub struct PoolOut {
     pub state: u32,
     pub pad: [u32; 3],
 }
+
+// Wire layout from runtime/audren.h.
+const _: () = {
+    assert!(std::mem::size_of::<Parameter>() == 0x34);
+    assert!(std::mem::size_of::<UpdateHeader>() == 0x40);
+};

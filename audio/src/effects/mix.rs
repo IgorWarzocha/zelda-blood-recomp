@@ -2,7 +2,7 @@
 use crate::{
     Error,
     audren::{EffectIn, MixIn},
-    fx_state::EffectSlot,
+    mixer::fx_state::EffectSlot,
     wire_read::u16_at,
 };
 

@@ -5,10 +5,10 @@ use std::mem::size_of;
 use super::{
     BEHAVIOR_OUT_BYTES, BiquadFloat, ChannelIn, EffectIn, PoolIn, PoolOut, PoolState,
     RENDER_INFO_OUT_BYTES, Renderer, SinkIn, SinkOut, UpdateHeader, VoiceIn, VoiceOut, revision,
-    revision_number, voice_apply,
+    revision_number, voice,
 };
 use crate::Error;
-use crate::fx_result;
+use crate::mixer::fx_state::EffectSlot;
 use crate::wire_copy::{read_wire, write_wire};
 
 const BEHAVIOR_IN: usize = 0x10;
@@ -109,7 +109,7 @@ pub fn apply(
     let effects = renderer.effects.clone();
     renderer.mixer.update_effects(revision, &effects)?;
     renderer.mixer.load_splitters(revision, splitter_bytes)?;
-    crate::route::update_mixes(mix_bytes, &mut renderer.mixes, mixes)?;
+    crate::mixer::route::update_mixes(mix_bytes, &mut renderer.mixes, mixes)?;
     apply_sinks(renderer, sink_bytes)?;
     write_output(renderer, pool_bytes, output)
 }
@@ -156,7 +156,7 @@ fn apply_voices(
             return Err(Error::Rejected("voice id out of range"));
         }
         let slot = &mut renderer.voices[voice.id as usize];
-        voice_apply::apply(slot, voice)?;
+        voice::apply(slot, voice)?;
         slot.use_float_biquads = float_voices;
         if float_voices {
             slot.float_biquads = biquads;
@@ -290,7 +290,7 @@ fn write_output(
     for (index, flag) in enabled.iter().enumerate() {
         output[at] = if *flag != 0 { 3 } else { 4 };
         if effect_out > 16 {
-            fx_result::write(
+            write_effect_statistics(
                 renderer.mixer.effect_slot(index),
                 &mut output[at + 16..at + effect_out as usize],
             );
@@ -335,5 +335,26 @@ fn zero_header() -> UpdateHeader {
         render_info: 0,
         reserved: [0; 4],
         total: 0,
+    }
+}
+
+// Copy limiter and compressor statistics to the SDK effect status record.
+fn write_effect_statistics(slot: Option<&EffectSlot>, output: &mut [u8]) {
+    let Some(slot) = slot else { return };
+    if slot.kind == 9 {
+        if let Some(dsp) = &slot.dsp {
+            dsp.statistics(output);
+        }
+        return;
+    }
+    if slot.kind != 7 || output.len() < 48 {
+        return;
+    }
+    for (index, value) in slot.peak.iter().enumerate() {
+        output[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    for (index, value) in slot.minimum.iter().enumerate() {
+        let at = 24 + index * 4;
+        output[at..at + 4].copy_from_slice(&value.to_le_bytes());
     }
 }

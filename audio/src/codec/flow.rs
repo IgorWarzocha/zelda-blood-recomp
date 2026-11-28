@@ -1,8 +1,7 @@
 //! Submit, acquire, and flush. `ov_vp9_submit`, `ov_vp9_acquire`, `decode_into`.
 
+use super::{Packet, QUEUED, Slot, SlotState, VideoDecoder, fence_token};
 use crate::Error;
-use crate::codec::{Packet, QUEUED, Slot, SlotState, VideoDecoder, fence_token};
-use crate::codec_nv12;
 use crate::picture::{I420, i420_to_nv12};
 
 impl VideoDecoder {
@@ -146,32 +145,6 @@ impl VideoDecoder {
             .ok_or(Error::Rejected("codec slot"))?;
         slot.state = SlotState::Free;
         Ok(())
-    }
-
-    pub fn read_nv12(
-        &self,
-        slot: usize,
-        x: u16,
-        y: u16,
-        width: u16,
-        height: u16,
-        luma: &mut [u8],
-        luma_pitch: usize,
-        chroma: &mut [u8],
-        chroma_pitch: usize,
-    ) -> Result<(), Error> {
-        codec_nv12::read(
-            self,
-            slot,
-            x,
-            y,
-            width,
-            height,
-            luma,
-            luma_pitch,
-            chroma,
-            chroma_pitch,
-        )
     }
 }
 

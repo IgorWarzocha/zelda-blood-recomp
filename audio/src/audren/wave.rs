@@ -102,3 +102,10 @@ impl SampleFormat {
         }
     }
 }
+
+// Wire layout from runtime/audren.h.
+const _: () = {
+    assert!(std::mem::size_of::<ChannelIn>() == 0x70);
+    assert!(std::mem::size_of::<BiquadFloat>() == 0x18);
+    assert!(std::mem::size_of::<WaveBuffer>() == 0x38);
+};

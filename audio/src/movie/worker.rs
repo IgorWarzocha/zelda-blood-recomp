@@ -1,11 +1,11 @@
 //! Decode queued inputs into NV12 output slots. The `worker` in `ov_movie.c`.
 
+use super::io::eos;
+use super::{FLAG_EOS, Movie, Ready};
 use crate::Error;
-use crate::movie::{FLAG_EOS, Movie, Ready};
-use crate::movie_io::eos;
 use crate::picture::i420_to_nv12_even;
 
-pub fn pump(movie: &mut Movie) -> Result<(), Error> {
+pub(super) fn pump(movie: &mut Movie) -> Result<(), Error> {
     while movie.started && !movie.pending.is_empty() && can_take(movie) {
         decode_one(movie)?;
     }

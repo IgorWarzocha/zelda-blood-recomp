@@ -1,12 +1,12 @@
 //! Submix order and the fold into each destination. `mix_order` in `audio_mixer.c`.
 
+use super::fx_run;
+use super::fx_state::EffectSlot;
+use super::mix_voice::{accumulate, route_ok};
+use super::route::{self, SplitDest, SplitInfo, UNUSED};
 use crate::Error;
 use crate::audren::{EffectIn, MIX_BUSES, MixIn};
-use crate::fx_run;
-use crate::fx_state::EffectSlot;
 use crate::guest::GuestMemory;
-use crate::mix_voice::{accumulate, route_ok};
-use crate::route::{self, SplitDest, SplitInfo, UNUSED};
 
 pub fn fold(
     buf: &mut [f32],

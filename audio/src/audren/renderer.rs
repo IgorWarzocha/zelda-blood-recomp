@@ -4,8 +4,8 @@ use super::{ChannelIn, EffectIn, MixIn, Parameter, PoolIn, ServerVoice, SinkIn};
 use crate::Error;
 use crate::clock;
 use crate::guest::GuestMemory;
-use crate::mix_pass::MixPass;
 use crate::mixer::Mixer;
+use crate::mixer::mix_pass::MixPass;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum RendererPhase {

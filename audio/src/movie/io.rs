@@ -1,7 +1,7 @@
 //! Input and output buffer indexes. `ov_acquire_input` through `ov_release_output`.
 
+use super::{FLAG_EOS, INPUT_BUFFERS, Movie, OUTPUT_BUFFERS, Pending, Status};
 use crate::Error;
-use crate::movie::{FLAG_EOS, INPUT_BUFFERS, Movie, OUTPUT_BUFFERS, Pending, Status};
 
 pub struct InputGrant {
     pub status: Status,
@@ -122,6 +122,6 @@ impl Movie {
     }
 }
 
-pub fn eos(flags: u32) -> bool {
+pub(super) fn eos(flags: u32) -> bool {
     flags & FLAG_EOS != 0
 }

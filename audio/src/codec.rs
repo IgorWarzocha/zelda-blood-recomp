@@ -4,7 +4,12 @@
 //! and NV12 reads follow `ov_codec.c`. VP9 pictures come from libvpx. AV1
 //! pictures come from libavcodec.
 
-pub use crate::codec_pixels::Pixels;
+mod flow;
+mod nv12;
+
+use std::sync::Arc;
+
+use crate::Error;
 
 pub const SLOTS: usize = 16;
 pub const DECODERS: usize = 4;
@@ -131,10 +136,110 @@ pub struct Registry {
     pub decoders: [Option<VideoDecoder>; DECODERS],
 }
 
+// Stable decoder slots supply the decoder component of guest fence tokens.
 impl Registry {
     pub fn new() -> Self {
         Self {
             decoders: std::array::from_fn(|_| None),
         }
     }
+
+    pub fn initialize(
+        &mut self,
+        key: u64,
+        kind: Kind,
+        width: u16,
+        height: u16,
+    ) -> Result<(), Error> {
+        if key == 0 {
+            return Err(Error::InvalidArgument);
+        }
+        let index = self
+            .decoders
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(|decoder| decoder.key == key))
+            .or_else(|| self.decoders.iter().position(Option::is_none))
+            .ok_or(Error::Rejected("codec: more than four live video decoders"))?;
+        let mut decoder = VideoDecoder::new(key, kind);
+        decoder.index = index as u8;
+        decoder.init(width, height)?;
+        self.decoders[index] = Some(decoder);
+        Ok(())
+    }
+
+    pub fn get(&self, key: u64) -> Result<&VideoDecoder, Error> {
+        self.decoders
+            .iter()
+            .flatten()
+            .find(|decoder| decoder.key == key)
+            .ok_or(Error::Rejected("codec: unknown decoder"))
+    }
+
+    pub fn get_mut(&mut self, key: u64) -> Result<&mut VideoDecoder, Error> {
+        self.decoders
+            .iter_mut()
+            .flatten()
+            .find(|decoder| decoder.key == key)
+            .ok_or(Error::Rejected("codec: unknown decoder"))
+    }
+
+    pub fn finalize(&mut self, key: u64) -> Result<(), Error> {
+        let index = self
+            .decoders
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(|decoder| decoder.key == key))
+            .ok_or(Error::Rejected("codec: unknown decoder"))?;
+        self.decoders[index] = None;
+        Ok(())
+    }
 }
+
+// Immutable picture ownership across worker, guest slot and unlocked readers.
+enum Storage {
+    Owned(Vec<u8>),
+    Mapped(crate::av1_ffmpeg::PublishedBuffer),
+}
+
+#[derive(Clone)]
+pub struct Pixels(Arc<Storage>);
+
+impl Pixels {
+    pub fn as_slice(&self) -> &[u8] {
+        match &*self.0 {
+            Storage::Owned(bytes) => bytes,
+            Storage::Mapped(lease) => lease.as_slice(),
+        }
+    }
+
+    pub(crate) fn mapped(lease: crate::av1_ffmpeg::PublishedBuffer) -> Self {
+        Self(Arc::new(Storage::Mapped(lease)))
+    }
+}
+
+impl From<Vec<u8>> for Pixels {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(Arc::new(Storage::Owned(bytes)))
+    }
+}
+
+impl std::ops::Deref for Pixels {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl std::fmt::Debug for Pixels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pixels")
+            .field("bytes", &self.len())
+            .finish()
+    }
+}
+
+impl PartialEq for Pixels {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.as_slice() == other.as_slice()
+    }
+}
+impl Eq for Pixels {}

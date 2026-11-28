@@ -1,7 +1,7 @@
 //! The process-wide list of host movie decoders.
 
+use super::{GuestFns, MAX_MOVIES, Movie};
 use crate::Error;
-use crate::movie::{GuestFns, MAX_MOVIES, Movie};
 
 /// Presenting guest supplies `now_ns` to [`MovieHost::tick`].
 #[derive(Debug)]
@@ -48,13 +48,13 @@ impl MovieHost {
         self.movies.iter_mut().find(|movie| movie.guest == guest)
     }
 
-    pub(crate) fn movies_mut(&mut self) -> &mut [Movie] {
+    pub(super) fn movies_mut(&mut self) -> &mut [Movie] {
         &mut self.movies
     }
-    pub(crate) fn movies(&self) -> &[Movie] {
+    pub(super) fn movies(&self) -> &[Movie] {
         &self.movies
     }
-    pub(crate) fn pacing(&self) -> bool {
+    pub(super) fn pacing(&self) -> bool {
         self.pace
     }
 }
