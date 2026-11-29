@@ -64,6 +64,7 @@ struct Owner {
 pub(crate) struct Group {
     pub rows: Box<[PhysicalUse]>,
     plan: Option<Box<Plan>>,
+    guest_span: Option<(Range<u64>, bool)>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -174,7 +175,13 @@ impl Group {
     pub(crate) fn guest_write_rows(
         &self,
     ) -> impl Iterator<Item = &crate::allocation::Span> + Clone {
-        let may_write = self.plan.as_deref().is_none_or(|plan| plan.guest_writes);
+        let may_write = if let Some(plan) = self.plan.as_deref() {
+            plan.guest_writes
+        } else if self.rows.len() == 1 {
+            self.guest_span.as_ref().is_some_and(|(_, write)| *write)
+        } else {
+            true
+        };
         may_write
             .then(|| self.effect_rows())
             .into_iter()
@@ -192,20 +199,67 @@ impl Group {
         mut visit: impl FnMut(&crate::allocation::Span, bool, bool),
     ) {
         if let Some(plan) = self.plan.as_deref() {
-            let Some(bounds) = &plan.guest_bounds else {
+            let spans = plan.guest_spans.as_ref();
+            if spans.is_empty() {
                 return;
-            };
-            let bridge = may_bridge(bounds.clone());
-            if !bridge && !plan.guest_writes {
+            }
+            if spans.len() == 1 {
+                let bridge = may_bridge(spans[0].clone());
+                if !bridge && !plan.guest_writes {
+                    return;
+                }
+                for effect in &plan.effects {
+                    if effect.guest_span != u32::MAX && (bridge || effect.write) {
+                        visit(&effect.span, effect.write, bridge);
+                    }
+                }
+                return;
+            }
+            let mut any_bridge = false;
+            let mut mask = 0u64;
+            let mut overflow = Vec::new();
+            if spans.len() <= 64 {
+                for (i, span) in spans.iter().enumerate() {
+                    if may_bridge(span.clone()) {
+                        mask |= 1u64 << i;
+                        any_bridge = true;
+                    }
+                }
+            } else {
+                overflow.resize(spans.len(), false);
+                for (i, span) in spans.iter().enumerate() {
+                    if may_bridge(span.clone()) {
+                        overflow[i] = true;
+                        any_bridge = true;
+                    }
+                }
+            }
+            if !any_bridge && !plan.guest_writes {
                 return;
             }
             for effect in &plan.effects {
+                let idx = effect.guest_span as usize;
+                if idx == u32::MAX as usize {
+                    continue;
+                }
+                let bridge = if overflow.is_empty() {
+                    (mask & (1u64 << idx)) != 0
+                } else {
+                    overflow[idx]
+                };
                 if bridge || effect.write {
                     visit(&effect.span, effect.write, bridge);
                 }
             }
+        } else if let [row] = self.rows.as_ref() {
+            if let Some((span, write)) = &self.guest_span {
+                let bridge = may_bridge(span.clone());
+                if bridge || *write {
+                    visit(&row.range.span, *write, bridge);
+                }
+            }
         } else {
-            // Inline, diagnostic and rejected plans keep the exact visit.
+            // Diagnostic and rejected multi-row plans keep the exact visit.
             for row in &self.rows {
                 if plan::effect(row) {
                     visit(&row.range.span, row.write, true);
@@ -224,7 +278,21 @@ impl From<Vec<PhysicalUse>> for PhysicalInputs {
         let plan = (rows.len() > 1)
             .then(|| Plan::new(&rows).map(Box::new))
             .flatten();
-        Self(Inputs::One(Arc::new(Group { rows, plan })))
+        let guest_span = if plan.is_none()
+            && let [row] = rows.as_ref()
+            && plan::effect(row)
+            && row.range.span.buffer.guest_origin.get().is_some()
+        {
+            let start = row.range.address();
+            Some((start..start + row.range.size(), row.write))
+        } else {
+            None
+        };
+        Self(Inputs::One(Arc::new(Group {
+            rows,
+            plan,
+            guest_span,
+        })))
     }
 }
 

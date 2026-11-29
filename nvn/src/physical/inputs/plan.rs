@@ -12,6 +12,7 @@ use std::{ops::Range, sync::Arc};
 pub(super) struct Effect {
     pub span: Span,
     pub write: bool,
+    pub guest_span: u32,
 }
 
 pub(crate) struct Plan {
@@ -20,7 +21,7 @@ pub(crate) struct Plan {
     uploads: Box<[Arc<crate::program::shader_data::Receipt>]>,
     pub(super) logical: Box<[BufferAccess]>,
     pub(super) effects: Box<[Effect]>,
-    pub(super) guest_bounds: Option<Range<u64>>,
+    pub(super) guest_spans: Box<[Range<u64>]>,
     pub(super) guest_writes: bool,
     pub scope: Effects,
 }
@@ -49,7 +50,6 @@ impl Plan {
         };
         let mut logical = crate::footprint::Footprint::default();
         let mut effects = Vec::with_capacity(rows.len());
-        let mut guest_bounds: Option<Range<u64>> = None;
         let mut guest_writes = false;
         let mut scope = Effects::default();
         for input in rows {
@@ -88,15 +88,12 @@ impl Plan {
             scope.join(current);
             if current.present {
                 if slice.span.buffer.guest_origin.get().is_some() {
-                    let span = slice.address()..slice.address() + slice.size();
-                    let bounds = guest_bounds.get_or_insert_with(|| span.clone());
-                    bounds.start = bounds.start.min(span.start);
-                    bounds.end = bounds.end.max(span.end);
                     guest_writes |= input.write;
                 }
                 effects.push(Effect {
                     span: slice.span.clone(),
                     write: input.write,
+                    guest_span: u32::MAX,
                 });
             }
         }
@@ -123,13 +120,43 @@ impl Plan {
             previous.span.len = end - previous.span.offset;
             true
         });
+        // Build coalesced per-buffer guest spans (no cross-pool gap bridging)
+        // and link each guest-backed effect to its compact envelope index.
+        const SPAN_MERGE_GAP: u64 = 4096;
+        let mut guest_rows: Vec<(u64, u64, u64, usize)> = effects
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, effect)| {
+                effect.span.buffer.guest_origin.get()?;
+                let start = effect.span.buffer.address + effect.span.offset;
+                let end = start + effect.span.len;
+                Some((effect.span.buffer.handle.as_raw(), start, end, idx))
+            })
+            .collect();
+        guest_rows.sort_unstable_by_key(|&(handle, start, end, _)| (handle, start, end));
+        let mut guest_spans: Vec<Range<u64>> = Vec::new();
+        let mut cur_handle = 0u64;
+        for (handle, start, end, idx) in guest_rows {
+            if let Some(last) = guest_spans.last_mut()
+                && handle == cur_handle
+                && start <= last.end.saturating_add(SPAN_MERGE_GAP)
+            {
+                last.end = last.end.max(end);
+                effects[idx].guest_span = (guest_spans.len() - 1) as u32;
+            } else {
+                cur_handle = handle;
+                let span_idx = guest_spans.len() as u32;
+                guest_spans.push(start..end);
+                effects[idx].guest_span = span_idx;
+            }
+        }
         Some(Self {
             context,
             mappings: mappings.into_boxed_slice(),
             uploads: uploads.into_boxed_slice(),
             logical: logical.freeze_group(),
             effects: effects.into_boxed_slice(),
-            guest_bounds,
+            guest_spans: guest_spans.into_boxed_slice(),
             guest_writes,
             scope,
         })
@@ -153,6 +180,7 @@ impl Plan {
             + rows.len()
                 * (2 * std::mem::size_of::<BufferAccess>()
                     + std::mem::size_of::<Effect>()
+                    + std::mem::size_of::<Range<u64>>()
                     + std::mem::size_of::<Arc<crate::program::shader_data::Receipt>>())
             + rows
                 .iter()

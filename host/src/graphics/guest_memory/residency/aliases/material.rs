@@ -164,6 +164,27 @@ impl Entries {
         Ok(product)
     }
 
+    pub(super) fn effect_only(
+        &mut self,
+        pools: GeometryPools<'_>,
+        source: nvn::TextureEffectRows<'_>,
+        writers_only: bool,
+    ) -> Result<Arc<Effect>, BootFault> {
+        let key = (source.identity(), writers_only);
+        if let Some(known) = self.materials.effects.entries.get_mut(&key)
+            && known
+                .map
+                .is_none_or(|r| r == pools.revision || known.product.mapping.current())
+            && known.missing_at.is_none_or(|n| n == self.installs)
+            && (known.checked_owner == self.installs || known.product.mapping.current())
+        {
+            known.checked_owner = self.installs;
+            known.map = known.map.map(|_| pools.revision);
+            return Ok(known.product.effect.clone());
+        }
+        Ok(self.effect_rows(pools, source, writers_only)?.effect)
+    }
+
     pub(super) fn effect_rows(
         &mut self,
         pools: GeometryPools<'_>,

@@ -64,11 +64,12 @@ mod materials {
                     let Some(binding) = resolve(&group.material, selected.as_deref())? else {
                         return Ok(None);
                     };
-                    let replacement = images.resolve(binding.material())?;
                     let surfaces = binding.selected_surfaces();
+                    let (replacement, filtered) =
+                        images.resolve(binding.material(), surfaces.as_deref())?;
                     groups.push(Operands::Ordered {
                         replacement,
-                        surfaces,
+                        surfaces: (!filtered).then_some(surfaces).flatten(),
                     });
                     bindings.push(binding);
                     continue;
@@ -111,6 +112,7 @@ pub(in crate::graphics::guest_memory) struct LinkImages<'a> {
     registry: &'a Registry,
     pools: &'a Pools,
     effects: platform::fast_hash::FastHashMap<usize, Arc<[Arc<Effect>]>>,
+    segments: platform::fast_hash::FastHashMap<(usize, bool), Option<Arc<Effect>>>,
 }
 
 impl<'a> LinkImages<'a> {
@@ -119,21 +121,63 @@ impl<'a> LinkImages<'a> {
             registry,
             pools,
             effects: platform::fast_hash::FastHashMap::default(),
+            segments: platform::fast_hash::FastHashMap::default(),
         }
     }
 
     fn resolve(
         &mut self,
         material: &nvn::DescriptorMaterial,
-    ) -> Result<Arc<[Arc<Effect>]>, BootFault> {
-        use std::collections::hash_map::Entry;
-        match self.effects.entry(material.identity()) {
-            Entry::Occupied(rows) => Ok(rows.get().clone()),
-            Entry::Vacant(slot) => {
-                let mut entries = self.registry.0.lock().map_err(fault)?;
-                let product = entries.material(self.pools.geometry(), material)?;
-                Ok(slot.insert(product.effects).clone())
+        selected_surfaces: Option<&[u64]>,
+    ) -> Result<(Arc<[Arc<Effect>]>, bool), BootFault> {
+        if selected_surfaces == Some(&[]) {
+            return Ok((Arc::from([]), true));
+        }
+        if let Some(full) = self.effects.get(&material.identity()) {
+            return Ok((full.clone(), false));
+        }
+        let writers_only = material.ordered_count() != 0;
+        let mut matched = Vec::new();
+        let mut missing = Vec::new();
+        for source_effect in material.texture_effects() {
+            if let Some(surfaces) = selected_surfaces {
+                let Some(first) = source_effect.accesses().first() else {
+                    continue;
+                };
+                if surfaces.binary_search(&first.surface.identity()).is_err() {
+                    continue;
+                }
             }
+            let key = (
+                nvn::TextureEffectRows::from(source_effect).identity(),
+                writers_only,
+            );
+            if let Some(cached) = self.segments.get(&key) {
+                if let Some(effect) = cached {
+                    matched.push(effect.clone());
+                }
+            } else {
+                missing.push((key, source_effect));
+            }
+        }
+        if !missing.is_empty() {
+            let mut entries = self.registry.0.lock().map_err(fault)?;
+            let pools = self.pools.geometry();
+            for (key, source_effect) in missing {
+                let effect = entries.effect_only(pools, source_effect.into(), writers_only)?;
+                let stored = (effect.len() != 0).then_some(effect);
+                if let Some(effect) = &stored {
+                    matched.push(effect.clone());
+                }
+                self.segments.insert(key, stored);
+            }
+        }
+        let result = rows::material(matched);
+        if selected_surfaces.is_none() {
+            self.effects.insert(material.identity(), result.clone());
+            Ok((result, false))
+        } else {
+            Ok((result, true))
         }
     }
 }

@@ -30,10 +30,19 @@ impl std::ops::Deref for Planes {
     }
 }
 
+const MERGE_GAP: u64 = 4096;
+const STALE_REFRESH_THRESHOLD: u32 = 512;
+
 impl Planes {
     /// Negative nomination only: the overlay may mask an accepted hit.
+    #[inline]
     pub fn may_have_image(&self, range: &Range<u64>) -> bool {
-        if range.is_empty() || self.image_extents.is_empty() {
+        if self.image_extents.is_empty() || range.is_empty() {
+            return false;
+        }
+        if range.end <= self.image_extents[0].start
+            || range.start >= self.image_extents[self.image_extents.len() - 1].end
+        {
             return false;
         }
         let idx = self
@@ -48,7 +57,6 @@ impl Planes {
         if range.is_empty() {
             return;
         }
-        const MERGE_GAP: u64 = 65536;
         let idx = self
             .image_extents
             .partition_point(|ext| ext.end.saturating_add(MERGE_GAP) < range.start);
@@ -78,7 +86,7 @@ impl Planes {
         if !self.all.any() {
             self.image_extents.clear();
             self.stale_removes = 0;
-        } else if self.stale_removes >= 32768 {
+        } else if self.stale_removes >= STALE_REFRESH_THRESHOLD {
             self.refresh_image_extents();
         }
     }
@@ -92,7 +100,6 @@ impl Planes {
         if !self.all.any() {
             return;
         }
-        const MERGE_GAP: u64 = 65536;
         for (range, owner) in self.all.ranges() {
             if !matches!(owner, OwnerPlane::Image(_)) {
                 continue;
@@ -120,7 +127,6 @@ impl Planes {
         if matches!(value, OwnerPlane::Image(_)) {
             if let Some(first) = ranges.first() {
                 // Tiled images arrive in sorted order; merge coalesced spans.
-                const MERGE_GAP: u64 = 65536;
                 let mut cur = first.clone();
                 for r in &ranges[1..] {
                     if r.start <= cur.end.saturating_add(MERGE_GAP) {
@@ -152,7 +158,7 @@ impl Planes {
             // The overlay already describes the accepted state; no prior
             // coverage needs to survive.
             *self = overlay;
-            if self.stale_removes >= 32768 {
+            if self.stale_removes >= STALE_REFRESH_THRESHOLD {
                 self.refresh_image_extents();
             }
             return;

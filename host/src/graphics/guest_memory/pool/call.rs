@@ -78,13 +78,8 @@ impl Resources {
             | "nvnMemoryPoolInvalidateMappedRange" => {
                 let buffer = name.starts_with("nvnBuffer");
                 let (pool, offset, size) = if buffer {
-                    let (object, pool_serial, offset, size) = {
-                        let directory = self.pools.buffers.lock()?;
-                        let b = directory
-                            .buffer(obj)
-                            .ok_or_else(|| fault(("unknown NVN buffer", obj)))?;
-                        (b.object, b.pool.serial, b.offset, b.size)
-                    };
+                    let (object, pool_serial, offset, size) =
+                        self.pools.buffers.lookup(None, obj)?;
                     let live = self.pools.get(object)?;
                     if live.serial != pool_serial {
                         return Err(fault(("NVN buffer backing has been replaced", obj)));

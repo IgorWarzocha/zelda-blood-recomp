@@ -350,6 +350,15 @@ impl<T: Clone + PartialEq> Chunked<T> {
         }
     }
 
+    pub(super) fn overlapping_chunks(&self, start: u64, end: u64) -> &[Flat<T>] {
+        if start >= end || self.chunks.is_empty() {
+            return &[];
+        }
+        let lo = self.ends.partition_point(|&e| e <= start);
+        let hi = flat::hi_lt(&self.starts, lo, end);
+        &self.chunks[lo..hi]
+    }
+
     pub(super) fn overlaps(&self, range: Range<u64>) -> Overlaps<'_, T> {
         if range.is_empty() || self.chunks.is_empty() {
             return Overlaps {

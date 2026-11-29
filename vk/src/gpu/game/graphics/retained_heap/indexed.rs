@@ -88,6 +88,20 @@ impl Indexed {
             if rows.is_empty() {
                 continue;
             }
+            if rows.len() == 1 && rows[0].0 == 0 && *end == 1 {
+                let Some(cell) = heap.cell(rows[0].1)? else {
+                    return Ok(None);
+                };
+                let array = GraphicsHeapArray::singleton(device, cell)?;
+                let at = (plan.0.bindings[&binding].push - NATIVE_HEAP_BASE) as usize;
+                snapshot.roots[at..at + 8].copy_from_slice(&array.address().to_ne_bytes());
+                snapshot.operands[at / 8] = OrdinalOperand {
+                    address: array.address(),
+                    values: array.complete_words(),
+                };
+                snapshot._arrays.push(array);
+                continue;
+            }
             let shared = owners
                 .iter()
                 .find(|(b, a)| *b == binding && a.count() >= *end && Arc::ptr_eq(a.heap(), &heap))
@@ -106,7 +120,10 @@ impl Indexed {
                 projected = None;
                 let array = GraphicsHeapArray::new(device, heap.clone(), *end, false)?
                     .ok_or(Error::Memory)?;
-                if !matches!(array.publish(rows)?, super::array::Publication::Ready) {
+                if !matches!(
+                    array.publish_fresh(rows, &mut None)?,
+                    super::array::Publication::Ready
+                ) {
                     return Ok(None);
                 }
                 snapshot.private_bytes += array.allocation_bytes();
@@ -178,6 +195,9 @@ impl Indexed {
         };
         let mut used = vec![false; plan.0.bindings.len()];
         let mut roots = vec![0; plan.0.bindings.len() * 8].into_boxed_slice();
+        for root in roots.chunks_exact_mut(8) {
+            root.copy_from_slice(&heap.empty_indices.to_ne_bytes());
+        }
         let mut operands =
             vec![OrdinalOperand::default(); plan.0.bindings.len()].into_boxed_slice();
         for product in products {
@@ -204,9 +224,8 @@ impl Indexed {
                 operands[at / 8] = row.operand.clone();
             }
         }
-        if used.iter().any(|used| !used) {
-            return Ok(None);
-        }
+        // Any remaining unset binding was validated as sparse-empty by the
+        // caller; its root already points at `heap.empty_indices`.
         Ok(Some(Self {
             heap: heap.clone(),
             _arrays: Vec::new(),

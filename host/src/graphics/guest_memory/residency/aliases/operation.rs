@@ -93,7 +93,7 @@ impl Cut<'_> {
             },
             |bytes, bridge| {
                 let span = bytes.address..bytes.address + bytes.size;
-                if bytes.write {
+                if bytes.write && bytes.size != 0 {
                     raw_writes.push(span.clone());
                 }
                 // The condition may skip even a full overwrite. Acquire the old
@@ -110,6 +110,7 @@ impl Cut<'_> {
                 }
             },
         );
+        coalesce_raw_writes(raw_writes);
         // A group_ready group is read-only and stays ready across work.seal()
         // and represented_elsewhere(). Collect only unready groups in one pass
         // and drive writer checks, acquisition, admission and writes from them.
@@ -203,7 +204,7 @@ impl Cut<'_> {
                 self.state.replicas.admit_group(group);
             }
         }
-        for range in raw_writes {
+        for range in raw_writes.iter() {
             self.write_raw_plane(range.clone(), OwnerPlane::Raw);
         }
         for access in unready.iter().copied().flat_map(rows::Group::writes) {
@@ -267,4 +268,40 @@ impl Cut<'_> {
         }
         Some((src, copy))
     }
+}
+
+fn coalesce_raw_writes(ranges: &mut Vec<Range<u64>>) {
+    if ranges.len() <= 1 {
+        return;
+    }
+    let mut sorted = true;
+    let mut disjoint = true;
+    for i in 1..ranges.len() {
+        let prev = &ranges[i - 1];
+        let curr = &ranges[i];
+        if curr.start < prev.start {
+            sorted = false;
+            break;
+        }
+        if curr.start <= prev.end {
+            disjoint = false;
+        }
+    }
+    if sorted && disjoint {
+        return;
+    }
+    if !sorted {
+        ranges.sort_unstable_by_key(|r| r.start);
+    }
+    let mut out = 0usize;
+    for i in 1..ranges.len() {
+        let next = ranges[i].clone();
+        if next.start <= ranges[out].end {
+            ranges[out].end = ranges[out].end.max(next.end);
+        } else {
+            out += 1;
+            ranges[out] = next;
+        }
+    }
+    ranges.truncate(out + 1);
 }

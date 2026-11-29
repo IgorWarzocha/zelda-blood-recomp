@@ -1,6 +1,6 @@
 //! Disjoint authority intervals. Adjacent equal owners stay one range.
 //! Small cuts live inline in sorted SoA flat vectors; large cuts use chunked sorted vectors.
-use std::{iter::Peekable, ops::Range};
+use std::ops::Range;
 mod chunked;
 mod flat;
 mod iter;
@@ -438,38 +438,57 @@ impl<T: Clone + PartialEq> Intervals<T> {
             return Ok(());
         };
         let envelope = first.start..ranges.last().unwrap().end;
-        if overlay.outside(envelope.start, envelope.end) {
-            if self.outside(envelope.start, envelope.end) {
+        let overlay_out = overlay.outside(envelope.start, envelope.end);
+        let self_out = self.outside(envelope.start, envelope.end);
+        if overlay_out {
+            if self_out {
                 return Ok(());
             }
-            let mut original = self.overlaps(envelope).peekable();
+            return try_visit_single(self, ranges, &envelope, visit);
+        }
+        if self_out {
+            return try_visit_single(overlay, ranges, &envelope, visit);
+        }
+        if let (Backing::Flat(orig_flat), Backing::Flat(pend_flat)) =
+            (&self.backing, &overlay.backing)
+        {
+            let mut orig = FlatCursor::new(orig_flat, &envelope);
+            let mut pend = FlatCursor::new(pend_flat, &envelope);
             for range in ranges {
                 let mut at = range.start;
-                while at < range.end {
-                    let (end, prior) = plane_at(&mut original, at, range.end);
-                    if let Some(owner) = prior {
-                        visit(at..end, owner)?;
+                let end = range.end;
+                while at < end {
+                    let (next, replacement) = pend.step(at, end);
+                    if let Some(owner) = replacement {
+                        visit(at..next, owner)?;
+                        at = next;
+                    } else {
+                        let (step_end, prior) = orig.step(at, next);
+                        if let Some(owner) = prior {
+                            visit(at..step_end, owner)?;
+                        }
+                        at = step_end;
                     }
-                    at = end;
                 }
             }
             return Ok(());
         }
-        let mut original = self.overlaps(envelope.clone()).peekable();
-        let mut pending = overlay.overlaps(envelope).peekable();
+        let mut orig = PlaneCursor::new(self, &envelope);
+        let mut pend = PlaneCursor::new(overlay, &envelope);
         for range in ranges {
             let mut at = range.start;
-            while at < range.end {
-                let (next, replacement) = plane_at(&mut pending, at, range.end);
+            let end = range.end;
+            while at < end {
+                let (next, replacement) = pend.step(at, end);
                 if let Some(owner) = replacement {
                     visit(at..next, owner)?;
                     at = next;
                 } else {
-                    let (end, prior) = plane_at(&mut original, at, next);
+                    let (step_end, prior) = orig.step(at, next);
                     if let Some(owner) = prior {
-                        visit(at..end, owner)?;
+                        visit(at..step_end, owner)?;
                     }
-                    at = end;
+                    at = step_end;
                 }
             }
         }
@@ -483,15 +502,193 @@ fn clip(stored: &Range<u64>, query: &Range<u64>) -> Option<Range<u64>> {
     (!range.is_empty()).then_some(range)
 }
 
-fn plane_at<'a, T>(
-    plane: &mut Peekable<impl Iterator<Item = (Range<u64>, &'a T)>>,
-    at: u64,
-    limit: u64,
-) -> (u64, Option<&'a T>) {
-    while plane.next_if(|(range, _)| range.end <= at).is_some() {}
-    match plane.peek() {
-        Some((range, value)) if range.start <= at => (range.end.min(limit), Some(*value)),
-        Some((range, _)) => (range.start.min(limit), None),
-        None => (limit, None),
+#[inline]
+fn try_visit_single<T: Clone + PartialEq, E>(
+    plane: &Intervals<T>,
+    ranges: &[Range<u64>],
+    envelope: &Range<u64>,
+    mut visit: impl FnMut(Range<u64>, &T) -> Result<(), E>,
+) -> Result<(), E> {
+    match &plane.backing {
+        Backing::Flat(v) => {
+            let mut cur = v.ends.partition_point(|&e| e <= envelope.start);
+            let hi = flat::hi_lt(&v.starts, cur, envelope.end);
+            if cur == hi {
+                return Ok(());
+            }
+            let starts = &v.starts[..hi];
+            let ends = &v.ends[..hi];
+            let values = &v.values[..hi];
+            for range in ranges {
+                let mut at = range.start;
+                let end = range.end;
+                if at >= end {
+                    continue;
+                }
+                while cur < hi && ends[cur] <= at {
+                    cur += 1;
+                }
+                while cur < hi && starts[cur] < end {
+                    let s = starts[cur].max(at);
+                    let e = ends[cur].min(end);
+                    visit(s..e, &values[cur])?;
+                    at = e;
+                    if ends[cur] <= end {
+                        cur += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            Ok(())
+        }
+        Backing::Chunked(c) => {
+            let mut cursor = PlaneCursor::from_chunked(c, envelope);
+            for range in ranges {
+                let mut at = range.start;
+                let end = range.end;
+                while at < end {
+                    let (step_end, owner) = cursor.step(at, end);
+                    if let Some(owner) = owner {
+                        visit(at..step_end, owner)?;
+                    }
+                    at = step_end;
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+struct FlatCursor<'a, T> {
+    starts: &'a [u64],
+    ends: &'a [u64],
+    values: &'a [T],
+    cur: usize,
+}
+
+impl<'a, T> FlatCursor<'a, T> {
+    #[inline]
+    fn new(v: &'a flat::Flat<T>, envelope: &Range<u64>) -> Self {
+        let lo = v.ends.partition_point(|&e| e <= envelope.start);
+        let hi = flat::hi_lt(&v.starts, lo, envelope.end);
+        Self {
+            starts: &v.starts[lo..hi],
+            ends: &v.ends[lo..hi],
+            values: &v.values[lo..hi],
+            cur: 0,
+        }
+    }
+
+    #[inline(always)]
+    fn step(&mut self, at: u64, limit: u64) -> (u64, Option<&'a T>) {
+        while self.cur < self.starts.len() && self.ends[self.cur] <= at {
+            self.cur += 1;
+        }
+        if self.cur >= self.starts.len() {
+            return (limit, None);
+        }
+        let start = self.starts[self.cur];
+        if start <= at {
+            (self.ends[self.cur].min(limit), Some(&self.values[self.cur]))
+        } else {
+            (start.min(limit), None)
+        }
+    }
+}
+
+struct PlaneCursor<'a, T> {
+    starts: &'a [u64],
+    ends: &'a [u64],
+    values: &'a [T],
+    cur: usize,
+    rest: &'a [flat::Flat<T>],
+}
+
+impl<'a, T: Clone + PartialEq> PlaneCursor<'a, T> {
+    #[inline]
+    fn new(plane: &'a Intervals<T>, envelope: &Range<u64>) -> Self {
+        match &plane.backing {
+            Backing::Flat(v) => {
+                let lo = v.ends.partition_point(|&e| e <= envelope.start);
+                let hi = flat::hi_lt(&v.starts, lo, envelope.end);
+                Self {
+                    starts: &v.starts[lo..hi],
+                    ends: &v.ends[lo..hi],
+                    values: &v.values[lo..hi],
+                    cur: 0,
+                    rest: &[],
+                }
+            }
+            Backing::Chunked(c) => Self::from_chunked(c, envelope),
+        }
+    }
+
+    #[inline]
+    fn from_chunked(c: &'a chunked::Chunked<T>, envelope: &Range<u64>) -> Self {
+        let chunks = c.overlapping_chunks(envelope.start, envelope.end);
+        let Some((first, rest)) = chunks.split_first() else {
+            return Self {
+                starts: &[],
+                ends: &[],
+                values: &[],
+                cur: 0,
+                rest: &[],
+            };
+        };
+        let lo = first.ends.partition_point(|&e| e <= envelope.start);
+        let hi = if rest.is_empty() {
+            flat::hi_lt(&first.starts, lo, envelope.end)
+        } else {
+            first.starts.len()
+        };
+        Self {
+            starts: &first.starts[lo..hi],
+            ends: &first.ends[lo..hi],
+            values: &first.values[lo..hi],
+            cur: 0,
+            rest,
+        }
+    }
+
+    #[cold]
+    fn next_chunk_for(&mut self, at: u64) -> bool {
+        while let Some((chunk, rest)) = self.rest.split_first() {
+            self.rest = rest;
+            if chunk.is_empty() || chunk.last_end() <= at {
+                continue;
+            }
+            let lo = if chunk.first_start() > at {
+                0
+            } else {
+                chunk.ends.partition_point(|&e| e <= at)
+            };
+            self.starts = &chunk.starts[lo..];
+            self.ends = &chunk.ends[lo..];
+            self.values = &chunk.values[lo..];
+            self.cur = 0;
+            return !self.starts.is_empty();
+        }
+        false
+    }
+
+    #[inline(always)]
+    fn step(&mut self, at: u64, limit: u64) -> (u64, Option<&'a T>) {
+        loop {
+            while self.cur < self.starts.len() && self.ends[self.cur] <= at {
+                self.cur += 1;
+            }
+            if self.cur < self.starts.len() {
+                let start = self.starts[self.cur];
+                return if start <= at {
+                    (self.ends[self.cur].min(limit), Some(&self.values[self.cur]))
+                } else {
+                    (start.min(limit), None)
+                };
+            }
+            if !self.next_chunk_for(at) {
+                return (limit, None);
+            }
+        }
     }
 }

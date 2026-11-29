@@ -12,6 +12,8 @@ use std::{
     sync::Weak,
 };
 
+const PRODUCT_LRU: usize = 4;
+
 struct Entry {
     context: Weak<Context>,
     bindings: Box<[BindingLayout]>,
@@ -22,7 +24,7 @@ struct Current {
     live: Weak<Qualified>,
 }
 #[derive(Default)]
-pub(super) struct Products(Mutex<Option<Current>>);
+pub(super) struct Products(Mutex<[Option<Current>; PRODUCT_LRU]>);
 
 impl DescriptorMaterial {
     pub(in crate::descriptor) fn binding_ids(&self) -> &[u32] {
@@ -36,34 +38,40 @@ impl DescriptorMaterial {
         schema: &BTreeMap<u32, BindingLayout>,
         live: &Arc<Qualified>,
     ) -> Result<Option<GraphicsHeapBindingProduct>, Error> {
-        let mut current = self
+        let mut slots = self
             .0
             .products
             .0
             .lock()
             .map_err(|_| Error::Invalid("material binding publication poisoned"))?;
-        if let Some(prior) = current.as_mut()
-            && prior
-                .entry
-                .context
-                .upgrade()
-                .is_some_and(|owner| Arc::ptr_eq(&owner, ctx))
-        {
-            let same = prior
-                .live
-                .upgrade()
-                .is_some_and(|old| Arc::ptr_eq(&old, live));
-            if same
-                || prior
+        for i in 0..PRODUCT_LRU {
+            if let Some(prior) = slots[i].as_mut()
+                && prior
                     .entry
-                    .bindings
-                    .iter()
-                    .all(|binding| live.bindings.get(&binding.binding) == Some(binding))
+                    .context
+                    .upgrade()
+                    .is_some_and(|owner| Arc::ptr_eq(&owner, ctx))
             {
-                if !same {
-                    prior.live = Arc::downgrade(live);
+                let same = prior
+                    .live
+                    .upgrade()
+                    .is_some_and(|old| Arc::ptr_eq(&old, live));
+                if same
+                    || prior
+                        .entry
+                        .bindings
+                        .iter()
+                        .all(|binding| live.bindings.get(&binding.binding) == Some(binding))
+                {
+                    if !same {
+                        prior.live = Arc::downgrade(live);
+                    }
+                    let native = prior.entry.native.clone();
+                    if i != 0 {
+                        slots[..=i].rotate_right(1);
+                    }
+                    return Ok(Some(native));
                 }
-                return Ok(Some(prior.entry.native.clone()));
             }
         }
         // Membership belongs to construction, including currently empty sparse
@@ -83,11 +91,26 @@ impl DescriptorMaterial {
             return Ok(None);
         };
         let bytes = size_of::<Entry>() + 2 * size_of::<usize>() + size_of_val(bindings.as_ref());
-        // Retain one current product, not a history of changing operands.
-        // Existing composed snapshots own their successful product independently.
-        current.take();
+        // Drop dead context entries first so their retained budget is returned.
+        for slot in slots.iter_mut() {
+            if slot
+                .as_ref()
+                .is_some_and(|c| c.entry.context.strong_count() == 0)
+            {
+                slot.take();
+            }
+        }
+        // Retain up to 4 recent layout products in LRU order so multi-layout
+        // materials do not thrash. Existing composed snapshots own their
+        // successful product independently.
+        let victim = slots
+            .iter()
+            .position(Option::is_none)
+            .unwrap_or(PRODUCT_LRU - 1);
+        slots[victim].take();
         if native.retain(bytes) {
-            *current = Some(Current {
+            slots[..=victim].rotate_right(1);
+            slots[0] = Some(Current {
                 live: Arc::downgrade(live),
                 entry: Arc::new(Entry {
                     context: Arc::downgrade(ctx),

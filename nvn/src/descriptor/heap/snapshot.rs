@@ -261,8 +261,10 @@ impl HeapPlan {
             Vec::new()
         };
         if resident {
-            for &(binding, _, _, owner) in occupied.as_slice() {
-                if complete_bindings.as_slice().contains(&binding) {
+            for &(binding, written, end, owner) in occupied.as_slice() {
+                if complete_bindings.as_slice().contains(&binding)
+                    || (written == 1 && end == 1)
+                {
                     continue;
                 }
                 // A selected sparse product still follows its actual supplier.

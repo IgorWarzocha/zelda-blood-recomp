@@ -1,5 +1,4 @@
 use super::*;
-use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 mod damage;
 mod groups;
@@ -27,17 +26,17 @@ struct Ready {
 }
 
 struct SizeClass {
-    starts: BTreeSet<(u64, usize)>,
+    /// Sorted by `(start, id)`, storing `(start, end, id)` inline so
+    /// non-overlapping candidates are rejected before touching `ready`.
+    entries: Vec<(u64, u64, usize)>,
     min_start: u64,
     max_end: u64,
 }
 
 impl SizeClass {
     fn new(start: u64, end: u64, id: usize) -> Self {
-        let mut starts = BTreeSet::new();
-        starts.insert((start, id));
         Self {
-            starts,
+            entries: vec![(start, end, id)],
             min_start: start,
             max_end: end,
         }
@@ -133,7 +132,7 @@ impl Replicas {
         if range.is_empty() {
             return;
         }
-        const MERGE_GAP: u64 = 65536;
+        const MERGE_GAP: u64 = 4096;
         let idx = self
             .extents
             .partition_point(|ext| ext.end.saturating_add(MERGE_GAP) < range.start);
@@ -162,7 +161,7 @@ impl Replicas {
         self.stale_removes = 0;
         let mut spans: Vec<Range<u64>> = self.ready.values().map(|r| r.bounds.clone()).collect();
         spans.sort_unstable_by_key(|r| r.start);
-        const MERGE_GAP: u64 = 65536;
+        const MERGE_GAP: u64 = 4096;
         for range in spans {
             if let Some(last) = self.extents.last_mut()
                 && range.start <= last.end.saturating_add(MERGE_GAP)
@@ -171,6 +170,10 @@ impl Replicas {
             } else {
                 self.extents.push(range);
             }
+        }
+        if let (Some(first), Some(last)) = (self.extents.first(), self.extents.last()) {
+            self.min_start = first.start;
+            self.max_end = last.end;
         }
     }
 
@@ -190,9 +193,16 @@ impl Replicas {
             }
             let max = 1u64.checked_shl(power).unwrap_or(u64::MAX);
             let first = range.start.saturating_sub(max - 1);
-            for &(_, id) in bucket.starts.range((first, 0)..(range.end, 0)) {
+            let lo = bucket.entries.partition_point(|&(s, _, _)| s < first);
+            for &(s, e, id) in &bucket.entries[lo..] {
+                if s >= range.end {
+                    break;
+                }
+                if e <= range.start {
+                    continue;
+                }
                 let r = self.ready.get(&id).unwrap();
-                if overlap(&r.bounds, range) && !matches!(r.damage, Damage::Full) {
+                if !matches!(r.damage, Damage::Full) {
                     return true;
                 }
             }
@@ -233,7 +243,16 @@ impl Replicas {
         let span = bounds(image);
         let power = class(&span) as usize;
         if let Some(bucket) = &mut self.classes[power] {
-            bucket.starts.insert((span.start, id));
+            let pos = bucket
+                .entries
+                .partition_point(|&(s, _, eid)| (s, eid) < (span.start, id));
+            if bucket
+                .entries
+                .get(pos)
+                .is_none_or(|&(s, _, eid)| (s, eid) != (span.start, id))
+            {
+                bucket.entries.insert(pos, (span.start, span.end, id));
+            }
             bucket.min_start = bucket.min_start.min(span.start);
             bucket.max_end = bucket.max_end.max(span.end);
         } else {
@@ -301,14 +320,16 @@ impl Replicas {
             }
             let max = 1u64.checked_shl(power).unwrap_or(u64::MAX);
             let first = envelope.start.saturating_sub(max - 1);
-            for &(_, id) in bucket.starts.range((first, 0)..(envelope.end, 0)) {
-                let r = self.ready.get_mut(&id).unwrap();
-                if writing == Some((r.surface, id)) || !retire && matches!(r.damage, Damage::Full) {
+            let lo = bucket.entries.partition_point(|&(s, _, _)| s < first);
+            for &(s, e, id) in &bucket.entries[lo..] {
+                if s >= envelope.end {
+                    break;
+                }
+                if e <= envelope.start {
                     continue;
                 }
-                // The envelope only nominates candidates. Exact geometry runs
-                // preserve readiness and producer proofs in untouched holes.
-                if !overlap(&r.bounds, &envelope) {
+                let r = self.ready.get_mut(&id).unwrap();
+                if writing == Some((r.surface, id)) || !retire && matches!(r.damage, Damage::Full) {
                     continue;
                 }
                 let Some(geometry) = r.geometry.upgrade() else {
@@ -394,8 +415,13 @@ impl Replicas {
         let span = removed.bounds;
         let power = class(&span) as usize;
         let bucket = self.classes[power].as_mut().unwrap();
-        bucket.starts.remove(&(span.start, id));
-        if bucket.starts.is_empty() {
+        if let Ok(pos) = bucket
+            .entries
+            .binary_search_by_key(&(span.start, id), |&(s, _, eid)| (s, eid))
+        {
+            bucket.entries.remove(pos);
+        }
+        if bucket.entries.is_empty() {
             self.classes[power] = None;
             self.classes_mask &= !(1u64 << power);
             if self.classes_mask == 0 {
@@ -405,9 +431,11 @@ impl Replicas {
                 self.stale_removes = 0;
                 return;
             }
+        } else {
+            bucket.min_start = bucket.entries[0].0;
         }
         self.stale_removes = self.stale_removes.saturating_add(1);
-        if self.stale_removes >= 256 {
+        if self.stale_removes >= 64 {
             self.refresh_extents();
         }
     }

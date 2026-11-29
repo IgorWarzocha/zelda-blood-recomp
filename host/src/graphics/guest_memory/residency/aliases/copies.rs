@@ -3,7 +3,31 @@ use super::{BootFault, Bridge, BridgeMask, Cut, Image, OwnerPlane, unsupported, 
 use platform::fast_hash::{FastHashMap, FastHashSet};
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
-type RawCopies = BTreeMap<usize, (Image, Runs)>;
+#[derive(Default)]
+struct RawCopies {
+    entries: Vec<(usize, Image, Runs)>,
+    last_raw: Option<(usize, usize)>,
+}
+
+impl RawCopies {
+    #[inline]
+    fn group(&mut self, image: &Image) -> &mut Runs {
+        let key = Arc::as_ptr(&image.geometry) as usize;
+        if let Some((last_key, idx)) = self.last_raw
+            && last_key == key
+        {
+            return &mut self.entries[idx].2;
+        }
+        if let Some(idx) = self.entries.iter().position(|(k, _, _)| *k == key) {
+            self.last_raw = Some((key, idx));
+            return &mut self.entries[idx].2;
+        }
+        let idx = self.entries.len();
+        self.entries.push((key, image.clone(), Runs::default()));
+        self.last_raw = Some((key, idx));
+        &mut self.entries[idx].2
+    }
+}
 
 /// Plane cursors already visit each destination's bytes in order. Fold
 /// adjacent authority fragments at that boundary instead of sorting a second
@@ -53,7 +77,7 @@ pub(super) struct SourceRuns<'a> {
 
 impl SourceRuns<'_> {
     pub(super) fn raw(&mut self, image: &Image, range: Range<u64>) {
-        raw_group(self.to_raw, image).push(range);
+        self.to_raw.group(image).push(range);
     }
 
     pub(super) fn image(&mut self, range: Range<u64>) {
@@ -84,7 +108,7 @@ struct Import {
 
 impl Copies {
     pub fn raw(&mut self, image: &Image, range: Range<u64>) {
-        raw_group(&mut self.to_raw, image).push(range);
+        self.to_raw.group(image).push(range);
     }
 
     /// Stream one destination from the original pre-operation planes, then
@@ -136,7 +160,7 @@ impl Copies {
                 }
                 Target::Direct(entry) => {
                     let ranges = &entry.dst.geometry.ranges;
-                    let raw = raw_group(&mut self.to_raw, &entry.src);
+                    let raw = self.to_raw.group(&entry.src);
                     let mut runs = Runs::default();
                     for part in ranges {
                         raw.push(part.clone());
@@ -157,7 +181,10 @@ impl Copies {
                 repair,
             });
         }
-        for (_, runs) in self.to_raw.values_mut() {
+        if self.to_raw.entries.len() > 1 {
+            self.to_raw.entries.sort_unstable_by_key(|(key, _, _)| *key);
+        }
+        for (_, _, runs) in &mut self.to_raw.entries {
             runs.seal();
         }
         SealedCopies {
@@ -212,8 +239,9 @@ impl DirectConflicts {
 impl SealedCopies {
     pub fn groups(&self) -> impl Iterator<Item = (&Image, &[Range<u64>], bool)> {
         self.to_raw
-            .values()
-            .map(|(image, runs)| (image, runs.ranges.as_slice(), true))
+            .entries
+            .iter()
+            .map(|(_, image, runs)| (image, runs.ranges.as_slice(), true))
             .chain(
                 self.to_image
                     .iter()
@@ -227,11 +255,12 @@ impl SealedCopies {
     }
 
     pub fn append(self, index: usize, out: &mut Vec<Bridge>) -> Result<(), BootFault> {
-        let to_image = out.len() + self.to_raw.len();
+        let to_image = out.len() + self.to_raw.entries.len();
         for (to_raw, image, runs, repair) in self
             .to_raw
-            .into_values()
-            .map(|(image, runs)| (true, image, runs, None))
+            .entries
+            .into_iter()
+            .map(|(_, image, runs)| (true, image, runs, None))
             .chain(
                 self.to_image
                     .into_iter()
@@ -274,13 +303,6 @@ impl SealedCopies {
         }));
         Ok(())
     }
-}
-
-fn raw_group<'a>(groups: &'a mut RawCopies, image: &Image) -> &'a mut Runs {
-    &mut groups
-        .entry(Arc::as_ptr(&image.geometry) as usize)
-        .or_insert_with(|| (image.clone(), Runs::default()))
-        .1
 }
 
 impl Cut<'_> {

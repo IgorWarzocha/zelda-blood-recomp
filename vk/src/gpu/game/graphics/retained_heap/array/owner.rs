@@ -27,7 +27,7 @@ impl GraphicsHeapArrayOwner {
         };
         let mut current = self.array.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(array) = current.as_ref()
-            && Arc::ptr_eq(heap, &array.0.heap)
+            && Arc::ptr_eq(heap, array.heap())
         {
             return Ok(Some(array.clone()));
         }
@@ -80,8 +80,8 @@ impl GraphicsHeapArray {
         };
         let mut current = owner.array.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(array) = current.as_ref()
-            && !Arc::ptr_eq(&array.0, &self.0)
-            && Arc::ptr_eq(&array.0.heap, &self.0.heap)
+            && !array.same_table(self)
+            && Arc::ptr_eq(array.heap(), self.heap())
         {
             match array.publish_selected(rows, projected)? {
                 Publication::Ready => return Ok(Some(array.clone())),
@@ -89,14 +89,11 @@ impl GraphicsHeapArray {
                 Publication::Conflict => {}
             }
         }
-        let Some(mut array) = Self::new(device, self.0.heap.clone(), owner.count, true)? else {
+        let Some(mut array) = Self::new(device, self.heap().clone(), owner.count, true)? else {
             return Ok(None);
         };
         array.1 = Arc::downgrade(&owner);
-        if !matches!(
-            array.publish_selected(rows, projected)?,
-            Publication::Ready
-        ) {
+        if !matches!(array.publish_fresh(rows, projected)?, Publication::Ready) {
             return Ok(None);
         }
         *current = Some(array.clone());

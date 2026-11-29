@@ -170,6 +170,15 @@ pub(crate) struct Engine {
 impl Engine {
     pub fn load(device: &native_vk::graphics::RetainedDevice) -> Option<Self> {
         device.caps.generated_commands?;
+        if std::env::var_os("ZELDA_NVN_DGC").as_deref() != Some(std::ffi::OsStr::new("1")) {
+            static LOGGED: std::sync::Once = std::sync::Once::new();
+            LOGGED.call_once(|| {
+                eprintln!(
+                    "nvn.generated: DGC disabled by default on RADV (set ZELDA_NVN_DGC=1 to enable)"
+                );
+            });
+            return None;
+        }
         let Some(api) = abi::Api::load(device.instance(), device.device()) else {
             eprintln!(
                 "nvn: generated commands enabled but entry points unavailable; retaining ordered draws"

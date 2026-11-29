@@ -1,17 +1,26 @@
 //! The original live SDK pool map and buffer-wrapper transaction owners.
 use super::*;
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use platform::fast_hash::FastHashMap;
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 #[derive(Clone, Default)]
-pub(super) struct Entries(Arc<Mutex<BTreeMap<u64, Arc<Pool>>>>);
+pub(super) struct Entries(Arc<RwLock<FastHashMap<u64, Arc<Pool>>>>);
 
 impl Entries {
-    fn lock(&self) -> Result<MutexGuard<'_, BTreeMap<u64, Arc<Pool>>>, BootFault> {
-        super::super::read_owner::lock(&self.0, "pool_objects")
+    fn read(&self) -> Result<RwLockReadGuard<'_, FastHashMap<u64, Arc<Pool>>>, BootFault> {
+        self.0
+            .read()
+            .map_err(|_| fault(("NVN read owner poisoned", "pool_objects")))
+    }
+
+    fn write(&self) -> Result<RwLockWriteGuard<'_, FastHashMap<u64, Arc<Pool>>>, BootFault> {
+        self.0
+            .write()
+            .map_err(|_| fault(("NVN read owner poisoned", "pool_objects")))
     }
 
     pub(super) fn get(&self, object: u64) -> Result<Option<Arc<Pool>>, BootFault> {
-        Ok(self.lock()?.get(&object).cloned())
+        Ok(self.read()?.get(&object).cloned())
     }
 
     pub(super) fn require(&self, object: u64) -> Result<Arc<Pool>, BootFault> {
@@ -20,16 +29,16 @@ impl Entries {
     }
 
     pub(super) fn contains(&self, object: u64) -> Result<bool, BootFault> {
-        Ok(self.lock()?.contains_key(&object))
+        Ok(self.read()?.contains_key(&object))
     }
 
     pub(super) fn insert(&self, object: u64, pool: Arc<Pool>) -> Result<(), BootFault> {
-        self.lock()?.insert(object, pool);
+        self.write()?.insert(object, pool);
         Ok(())
     }
 
     pub(super) fn remove(&self, object: u64) -> Result<Option<Arc<Pool>>, BootFault> {
-        Ok(self.lock()?.remove(&object))
+        Ok(self.write()?.remove(&object))
     }
 }
 
@@ -42,27 +51,6 @@ pub(in crate::graphics) struct BufferObjects {
 }
 
 impl BufferObjects {
-    fn with_directory<T>(
-        &self,
-        cpu: &mut cpu::Cpu,
-        body: impl FnOnce(&mut Arc<BufferDirectory>) -> Result<T, BootFault>,
-    ) -> Result<T, BootFault> {
-        let owner = self.buffers.owner();
-        let poisoned = BootFault::Poisoned {
-            what: "NVN buffer directory",
-        };
-        match owner.try_lock() {
-            Ok(mut dir) => return body(&mut dir),
-            Err(TryLockError::Poisoned(_)) => return Err(poisoned),
-            Err(TryLockError::WouldBlock) => {}
-        }
-        let workers = crate::active::with_rest(|rest| rest.workers.clone());
-        workers.wait_host_once(cpu, || {
-            let mut dir = owner.lock().map_err(|_| poisoned)?;
-            body(&mut dir)
-        })
-    }
-
     pub(in crate::graphics) fn invoke(
         &self,
         call: &mut Call<'_>,
@@ -92,16 +80,12 @@ impl BufferObjects {
                     offset,
                     size,
                 };
-                self.with_directory(call.cpu, |directory| {
-                    buffers::Shared::install_in(directory, obj, buffer)
-                })?;
+                self.buffers.install(call.cpu, obj, buffer)?;
                 call.cpu.x[0] = 1;
             }
             "nvnBufferFinalize" => {
                 call.write(obj, &[0; 4])?;
-                self.with_directory(call.cpu, |directory| {
-                    buffers::Shared::remove_from(directory, obj)
-                })?;
+                self.buffers.remove(call.cpu, obj)?;
             }
             "nvnBufferGetAddress"
             | "nvnBufferMap"
@@ -110,12 +94,7 @@ impl BufferObjects {
             | "nvnBufferGetMemoryOffset"
             | "nvnBufferGetDebugID" => {
                 let (object, pool_serial, offset, size) =
-                    self.with_directory(call.cpu, |directory| {
-                        let b = directory
-                            .buffer(obj)
-                            .ok_or_else(|| fault(("unknown NVN buffer", obj)))?;
-                        Ok((b.object, b.pool.serial, b.offset, b.size))
-                    })?;
+                    self.buffers.lookup(Some(call.cpu), obj)?;
                 let live = self.pools.require(object)?;
                 if live.serial != pool_serial {
                     return Err(fault(("NVN buffer backing has been replaced", obj)));

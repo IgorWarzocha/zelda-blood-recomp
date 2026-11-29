@@ -1,7 +1,7 @@
 //! Snapshots share ordered pages; only a changed page copies its values.
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
-const MAX: usize = 128;
+const MAX: usize = 32;
 const MIN: usize = MAX / 4;
 
 pub(super) struct Pages<V> {
@@ -10,14 +10,7 @@ pub(super) struct Pages<V> {
 }
 
 #[derive(Clone)]
-struct Page<V>(BTreeMap<u64, V>);
-
-impl<V> std::ops::Deref for Page<V> {
-    type Target = BTreeMap<u64, V>;
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
+struct Page<V>(Vec<(u64, V)>);
 
 impl<V> Default for Pages<V> {
     fn default() -> Self {
@@ -51,15 +44,13 @@ impl<V> Pages<V> {
     }
 
     pub(super) fn get(&self, key: &u64) -> Option<&V> {
-        self.pages.get(self.index(*key)?)?.1.get(key)
+        let entries = &self.pages.get(self.index(*key)?)?.1.0;
+        let pos = entries.binary_search_by_key(key, |&(k, _)| k).ok()?;
+        Some(&entries[pos].1)
     }
 
     pub(super) fn contains_key(&self, key: &u64) -> bool {
         self.get(key).is_some()
-    }
-
-    pub(super) fn iter(&self) -> impl DoubleEndedIterator<Item = (&u64, &V)> {
-        self.pages.iter().flat_map(|(_, page)| page.iter())
     }
 
     pub(super) fn range(
@@ -69,40 +60,43 @@ impl<V> Pages<V> {
     ) -> impl DoubleEndedIterator<Item = (&u64, &V)> {
         let end = self.pages.partition_point(|(key, _)| *key <= last);
         let start = self.index(first).unwrap_or(0).min(end);
-        self.pages[start..end]
-            .iter()
-            .flat_map(move |(_, page)| page.range(first..=last))
+        self.pages[start..end].iter().flat_map(move |(_, page)| {
+            let entries = &page.0;
+            let lo = entries.partition_point(|&(k, _)| k < first);
+            let hi = lo + entries[lo..].partition_point(|&(k, _)| k <= last);
+            entries[lo..hi].iter().map(|(k, v)| (k, v))
+        })
     }
 }
 
 impl<V: Clone> Pages<V> {
-    fn writable(page: &mut Arc<Page<V>>) -> &mut BTreeMap<u64, V> {
+    fn writable(page: &mut Arc<Page<V>>) -> &mut Vec<(u64, V)> {
         &mut Arc::make_mut(page).0
     }
 
     pub(super) fn insert(&mut self, key: u64, value: V) -> Option<V> {
         if self.pages.is_empty() {
-            self.pages
-                .push((key, Arc::new(Page(BTreeMap::from([(key, value)])))));
+            self.pages.push((key, Arc::new(Page(vec![(key, value)]))));
             self.len = 1;
             return None;
         }
         let index = self.index(key).unwrap_or(0);
         self.pages[index].0 = self.pages[index].0.min(key);
         let page = Self::writable(&mut self.pages[index].1);
-        let old = page.insert(key, value);
-        if old.is_none() {
-            self.len += 1;
-            if page.len() > MAX {
-                let split = *page
-                    .keys()
-                    .nth(page.len() / 2)
-                    .expect("nonempty buffer page");
-                let right = page.split_off(&split);
-                self.pages.insert(index + 1, (split, Arc::new(Page(right))));
+        match page.binary_search_by_key(&key, |&(k, _)| k) {
+            Ok(pos) => Some(std::mem::replace(&mut page[pos].1, value)),
+            Err(pos) => {
+                page.insert(pos, (key, value));
+                self.len += 1;
+                if page.len() > MAX {
+                    let mid = page.len() / 2;
+                    let right = page.split_off(mid);
+                    let split = right[0].0;
+                    self.pages.insert(index + 1, (split, Arc::new(Page(right))));
+                }
+                None
             }
         }
-        old
     }
 
     pub(super) fn update_or_insert(
@@ -113,26 +107,22 @@ impl<V: Clone> Pages<V> {
     ) {
         if self.pages.is_empty() {
             self.pages
-                .push((key, Arc::new(Page(BTreeMap::from([(key, default())])))));
+                .push((key, Arc::new(Page(vec![(key, default())]))));
             self.len = 1;
             return;
         }
         let index = self.index(key).unwrap_or(0);
         self.pages[index].0 = self.pages[index].0.min(key);
         let page = Self::writable(&mut self.pages[index].1);
-        match page.entry(key) {
-            std::collections::btree_map::Entry::Occupied(mut slot) => {
-                update(slot.get_mut());
-            }
-            std::collections::btree_map::Entry::Vacant(slot) => {
-                slot.insert(default());
+        match page.binary_search_by_key(&key, |&(k, _)| k) {
+            Ok(pos) => update(&mut page[pos].1),
+            Err(pos) => {
+                page.insert(pos, (key, default()));
                 self.len += 1;
                 if page.len() > MAX {
-                    let split = *page
-                        .keys()
-                        .nth(page.len() / 2)
-                        .expect("nonempty buffer page");
-                    let right = page.split_off(&split);
+                    let mid = page.len() / 2;
+                    let right = page.split_off(mid);
+                    let split = right[0].0;
                     self.pages.insert(index + 1, (split, Arc::new(Page(right))));
                 }
             }
@@ -147,15 +137,16 @@ impl<V: Clone> Pages<V> {
         let Some(index) = self.index(*key) else {
             return false;
         };
-        if !self.pages[index].1.contains_key(key) {
-            return false;
-        }
-        let page = Self::writable(&mut self.pages[index].1);
-        let std::collections::btree_map::Entry::Occupied(mut slot) = page.entry(*key) else {
+        let Ok(pos) = self.pages[index]
+            .1
+            .0
+            .binary_search_by_key(key, |&(k, _)| k)
+        else {
             return false;
         };
-        if update(slot.get_mut()) {
-            slot.remove();
+        let page = Self::writable(&mut self.pages[index].1);
+        if update(&mut page[pos].1) {
+            page.remove(pos);
             self.len -= 1;
             if page.is_empty() {
                 self.pages.remove(index);
@@ -168,31 +159,33 @@ impl<V: Clone> Pages<V> {
 
     pub(super) fn remove(&mut self, key: &u64) -> Option<V> {
         let index = self.index(*key)?;
-        if !self.pages[index].1.contains_key(key) {
-            return None;
-        }
+        let pos = self.pages[index]
+            .1
+            .0
+            .binary_search_by_key(key, |&(k, _)| k)
+            .ok()?;
         let page = Self::writable(&mut self.pages[index].1);
-        let value = page.remove(key);
+        let (_, value) = page.remove(pos);
         self.len -= 1;
         if page.is_empty() {
             self.pages.remove(index);
         } else {
             self.coalesce(index);
         }
-        value
+        Some(value)
     }
 
     fn coalesce(&mut self, mut index: usize) {
-        while self.pages.len() > 1 && self.pages[index].1.len() < MIN {
+        while self.pages.len() > 1 && self.pages[index].1.0.len() < MIN {
             let neighbour = [
                 index.checked_sub(1),
                 (index + 1 < self.pages.len()).then_some(index + 1),
             ]
             .into_iter()
             .flatten()
-            .min_by_key(|&i| self.pages[i].1.len())
+            .min_by_key(|&i| self.pages[i].1.0.len())
             .unwrap();
-            if self.pages[index].1.len() + self.pages[neighbour].1.len() > MAX {
+            if self.pages[index].1.0.len() + self.pages[neighbour].1.0.len() > MAX {
                 break;
             }
             let left = index.min(neighbour);

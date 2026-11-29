@@ -51,52 +51,55 @@ impl Damage {
             return false;
         }
 
-        // Start from the smaller footprint. A long tiled writer can touch
-        // only a few runs of this replica or vice versa.
-        let (outer, inner) = if writes.len() <= geometry.len() {
-            (writes, geometry)
-        } else {
-            (geometry, writes)
-        };
-        let mut clips = outer.iter().flat_map(|span| {
-            let start = inner.partition_point(|run| run.end <= span.start);
-            inner[start..]
-                .iter()
-                .take_while(move |run| run.start < span.end)
-                .map(move |run| run.start.max(span.start)..run.end.min(span.end))
-        });
-        let Some(first) = clips.next() else {
+        let mut clips = Intersections::new(writes, geometry);
+        let Some(first) = clips.next_clip() else {
             return false;
         };
         if self.is_clean() {
-            *self = Self::Partial(Vec::new());
+            let mut dirty = Vec::new();
+            dirty.push(first);
+            while let Some(range) = clips.next_clip() {
+                push(&mut dirty, range);
+            }
+            *self = if dirty.as_slice() == geometry {
+                Self::Full
+            } else {
+                Self::Partial(dirty)
+            };
+            return true;
         }
         let Self::Partial(dirty) = self else {
             unreachable!()
         };
-        if let Some(second) = clips.next() {
-            let mut additions = [first, second].into_iter().chain(clips).peekable();
-            if dirty
-                .last()
-                .is_none_or(|last| last.end <= additions.peek().unwrap().start)
-            {
-                for range in additions {
+        if let Some(second) = clips.next_clip() {
+            if dirty.last().is_none_or(|last| last.end <= first.start) {
+                push(dirty, first);
+                push(dirty, second);
+                while let Some(range) = clips.next_clip() {
                     push(dirty, range);
                 }
             } else {
                 // Linear union for two interleaved tiled footprints, without
                 // moving the tail of the destination once per inserted run.
-                let mut old = std::mem::take(dirty).into_iter().peekable();
-                while let (Some(a), Some(b)) = (old.peek(), additions.peek()) {
-                    let next = if a.start <= b.start {
-                        old.next()
-                    } else {
-                        additions.next()
+                let old = std::mem::take(dirty);
+                dirty.reserve(old.len() + 2);
+                let mut oi = 0usize;
+                let mut next_add = Some(first);
+                let mut pending_second = Some(second);
+                while oi < old.len() || next_add.is_some() {
+                    let take_old = match (old.get(oi), &next_add) {
+                        (Some(a), Some(b)) => a.start <= b.start,
+                        (Some(_), None) => true,
+                        (None, Some(_)) => false,
+                        (None, None) => break,
                     };
-                    push(dirty, next.unwrap());
-                }
-                for range in old.chain(additions) {
-                    push(dirty, range);
+                    if take_old {
+                        push(dirty, old[oi].clone());
+                        oi += 1;
+                    } else {
+                        push(dirty, next_add.take().unwrap());
+                        next_add = pending_second.take().or_else(|| clips.next_clip());
+                    }
                 }
             }
         } else {
@@ -106,6 +109,74 @@ impl Damage {
             *self = Self::Full;
         }
         true
+    }
+}
+
+struct Intersections<'a> {
+    outer: &'a [Range<u64>],
+    inner: &'a [Range<u64>],
+    oi: usize,
+    ii: usize,
+    gallop: bool,
+}
+
+impl<'a> Intersections<'a> {
+    #[inline]
+    fn new(a: &'a [Range<u64>], b: &'a [Range<u64>]) -> Self {
+        let (outer, inner) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+        let gallop = inner.len() > outer.len().saturating_mul(8);
+        Self {
+            outer,
+            inner,
+            oi: 0,
+            ii: 0,
+            gallop,
+        }
+    }
+
+    #[inline]
+    fn next_clip(&mut self) -> Option<Range<u64>> {
+        while self.oi < self.outer.len() && self.ii < self.inner.len() {
+            let o = &self.outer[self.oi];
+            if self.gallop {
+                if self.inner[self.ii].end <= o.start {
+                    let rest = &self.inner[self.ii..];
+                    let mut step = 1usize;
+                    while step < rest.len() && rest[step].end <= o.start {
+                        step <<= 1;
+                    }
+                    let lo = step >> 1;
+                    let hi = step.min(rest.len());
+                    self.ii += lo + rest[lo..hi].partition_point(|r| r.end <= o.start);
+                    if self.ii >= self.inner.len() {
+                        return None;
+                    }
+                }
+            } else {
+                while self.ii < self.inner.len() && self.inner[self.ii].end <= o.start {
+                    self.ii += 1;
+                }
+                if self.ii >= self.inner.len() {
+                    return None;
+                }
+            }
+            let i = &self.inner[self.ii];
+            if i.start >= o.end {
+                self.oi += 1;
+                continue;
+            }
+            let clip = o.start.max(i.start)..o.end.min(i.end);
+            if i.end < o.end {
+                self.ii += 1;
+            } else if i.end > o.end {
+                self.oi += 1;
+            } else {
+                self.oi += 1;
+                self.ii += 1;
+            }
+            return Some(clip);
+        }
+        None
     }
 }
 

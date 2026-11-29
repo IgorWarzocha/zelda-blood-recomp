@@ -17,6 +17,12 @@ impl GraphicsHeapArray {
         heap: &Arc<ResidentHeap>,
         descriptors: &[HeapDescriptor],
     ) -> Result<Option<(Self, bool)>, Error> {
+        if let [single] = descriptors {
+            let Some(cell) = heap.cell(single)? else {
+                return Ok(None);
+            };
+            return Ok(Some((Self::singleton(device, cell)?, true)));
+        }
         if !heap.shared || descriptors.len() > COMPLETE_ROWS {
             let Some(array) = Self::new(device, heap.clone(), descriptors.len() as u32, true)?
             else {
@@ -27,9 +33,11 @@ impl GraphicsHeapArray {
                 .enumerate()
                 .map(|(i, d)| (i as u32, d))
                 .collect::<Vec<_>>();
-            return Ok(
-                matches!(array.publish(&rows)?, Publication::Ready).then_some((array, false))
-            );
+            return Ok(matches!(
+                array.publish_fresh(&rows, &mut None)?,
+                Publication::Ready
+            )
+            .then_some((array, false)));
         }
 
         let mut rows = Vec::with_capacity(descriptors.len());
@@ -58,12 +66,18 @@ impl GraphicsHeapArray {
         let Some(array) = candidate else {
             return Ok(None);
         };
-        array.commit(
-            &mut array.0.cells.lock().unwrap_or_else(|p| p.into_inner()),
-            rows,
-        )?;
+        let table = array.table();
+        array.upload_runs(table, &rows)?;
+        let added = table
+            .cells
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert_fresh(rows);
+        if added != 0 {
+            table.metadata.fetch_add(added as u64, Ordering::Relaxed);
+        }
         tables.rotate_right(1);
-        tables[0] = Arc::downgrade(&array.0);
+        tables[0] = Arc::downgrade(table);
         Ok(Some((array, false)))
     }
 }
@@ -80,5 +94,5 @@ fn exact(tables: &[Weak<Array>; NOMINATIONS], rows: &[(u32, Arc<Cell>)]) -> Opti
 }
 
 fn lend(array: Arc<Array>) -> (GraphicsHeapArray, bool) {
-    (GraphicsHeapArray(array, Weak::new()), true)
+    (GraphicsHeapArray(ArrayOwner::Table(array), Weak::new()), true)
 }

@@ -134,7 +134,15 @@ impl PhysicalAccesses {
                 group.visit_alias_rows(&mut may_bridge, &mut live);
             }
             for operand in launch.buffer_operands() {
-                live(&operand.span, operand.scope.write, true);
+                if let Some(origin) = operand.span.buffer.guest_origin.get() {
+                    let value = launch_access(&operand.span, operand.scope.write);
+                    if origin.contains(value.address, value.size) {
+                        let bridge = may_bridge(value.address..value.address + value.size);
+                        if bridge || value.write {
+                            visit(value, bridge);
+                        }
+                    }
+                }
             }
         } else {
             for row in self.rows() {
@@ -144,7 +152,10 @@ impl PhysicalAccesses {
                     .as_ref()
                     .is_some_and(|origin| origin.contains(value.address, value.size))
                 {
-                    visit(value, true);
+                    let bridge = may_bridge(value.address..value.address + value.size);
+                    if bridge || value.write {
+                        visit(value, bridge);
+                    }
                 }
             }
         }

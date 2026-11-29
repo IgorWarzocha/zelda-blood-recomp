@@ -61,16 +61,93 @@ pub(crate) struct HeapPlan {
     null_array: OnceLock<native_vk::graphics::GraphicsHeapBindingArray>,
 }
 
+const STRONG_RING_LIMIT: usize = 1024;
+const STRONG_RING_WORDS: usize = STRONG_RING_LIMIT / 64;
+const STRONG_RING_MAX_PRIVATE_BYTES: u64 = 64 * 1024;
+
+struct CacheEntry {
+    bound: Weak<Bound>,
+    ring_slot: u16,
+}
+
+struct RingSlot {
+    owners: [Option<WeakMaterial>; 8],
+    bound: Arc<Bound>,
+}
+
 struct Bindings {
-    live: FastMap<Key, Weak<Bound>>,
+    live: FastMap<Key, CacheEntry>,
+    ring: Vec<Option<RingSlot>>,
+    touched: [u64; STRONG_RING_WORDS],
+    hand: usize,
     prune_at: usize,
 }
 impl Default for Bindings {
     fn default() -> Self {
         Self {
             live: FastMap::default(),
+            ring: Vec::new(),
+            touched: [0; STRONG_RING_WORDS],
+            hand: 0,
             prune_at: 128,
         }
+    }
+}
+impl Bindings {
+    #[inline]
+    fn touch(&mut self, slot: u16, bound: &Arc<Bound>) {
+        let idx = slot as usize;
+        if let Some(Some(entry)) = self.ring.get(idx)
+            && Arc::ptr_eq(&entry.bound, bound)
+        {
+            self.touched[idx >> 6] |= 1u64 << (idx & 63);
+        }
+    }
+
+    fn retain_strong(&mut self, owners: [Option<WeakMaterial>; 8], bound: Arc<Bound>) -> u16 {
+        let slot = if self.ring.len() < STRONG_RING_LIMIT {
+            let idx = self.ring.len();
+            self.ring.push(Some(RingSlot { owners, bound }));
+            idx
+        } else {
+            let chosen = loop {
+                let idx = self.hand;
+                self.hand = (self.hand + 1) % STRONG_RING_LIMIT;
+                let dead = self.ring[idx]
+                    .as_ref()
+                    .is_none_or(|r| r.owners.iter().flatten().any(|m| !m.is_live()));
+                if dead {
+                    break idx;
+                }
+                let word = &mut self.touched[idx >> 6];
+                let bit = 1u64 << (idx & 63);
+                if (*word & bit) != 0 {
+                    *word &= !bit;
+                } else {
+                    break idx;
+                }
+            };
+            self.ring[chosen] = Some(RingSlot { owners, bound });
+            chosen
+        };
+        self.touched[slot >> 6] |= 1u64 << (slot & 63);
+        slot as u16
+    }
+
+    fn prune_dead(&mut self) {
+        for (idx, slot) in self.ring.iter_mut().enumerate() {
+            if slot
+                .as_ref()
+                .is_some_and(|r| r.owners.iter().flatten().any(|m| !m.is_live()))
+            {
+                *slot = None;
+                self.touched[idx >> 6] &= !(1u64 << (idx & 63));
+            }
+        }
+        self.live.retain(|key, entry| {
+            entry.bound.strong_count() != 0 && key.owners.iter().flatten().all(WeakMaterial::is_live)
+        });
+        self.prune_at = self.live.len().saturating_mul(2).max(128);
     }
 }
 
@@ -187,11 +264,17 @@ impl HeapPlan {
             layouts: layouts.clone(),
         };
         {
-            let cache = self
+            let mut cache = self
                 .cache
                 .lock()
                 .map_err(|_| Error::Invalid("heap material cache poisoned"))?;
-            if let Some(bound) = cache.live.get(&key).and_then(Weak::upgrade) {
+            if let Some(entry) = cache.live.get(&key)
+                && let Some(bound) = entry.bound.upgrade()
+            {
+                let slot = entry.ring_slot;
+                if slot != u16::MAX {
+                    cache.touch(slot, &bound);
+                }
                 return Ok(bound);
             }
         }
@@ -204,6 +287,7 @@ impl HeapPlan {
         } else {
             self.snapshot(ctx, schema, rows, &live)?
         };
+        let keep_strong = snapshot.allocation_bytes() <= STRONG_RING_MAX_PRIVATE_BYTES;
         // The native snapshot keeps the immutable heap/table storage. The
         // qualified Launch packet owns the exact descriptor targets.
         let bound = Arc::new(Bound::Heap(HeapBound { snapshot }));
@@ -212,15 +296,29 @@ impl HeapPlan {
             .lock()
             .map_err(|_| Error::Invalid("heap material cache poisoned"))?;
         // Reconcile a parallel publisher before retaining a duplicate wrapper.
-        if let Some(prior) = cache.live.get(&key).and_then(Weak::upgrade) {
+        if let Some(entry) = cache.live.get(&key)
+            && let Some(prior) = entry.bound.upgrade()
+        {
+            let slot = entry.ring_slot;
+            if slot != u16::MAX {
+                cache.touch(slot, &prior);
+            }
             return Ok(prior);
         }
-        cache.live.insert(key, Arc::downgrade(&bound));
+        let ring_slot = if keep_strong {
+            cache.retain_strong(key.owners.clone(), bound.clone())
+        } else {
+            u16::MAX
+        };
+        cache.live.insert(
+            key,
+            CacheEntry {
+                bound: Arc::downgrade(&bound),
+                ring_slot,
+            },
+        );
         if cache.live.len() >= cache.prune_at {
-            cache.live.retain(|key, entry| {
-                entry.strong_count() != 0 && key.owners.iter().flatten().all(WeakMaterial::is_live)
-            });
-            cache.prune_at = cache.live.len().saturating_mul(2).max(128);
+            cache.prune_dead();
         }
         Ok(bound)
     }
@@ -245,8 +343,25 @@ impl HeapPlan {
                 }
             }
         }
-        if supplied.len() != schema.len() || supplied.iter().any(|b| !schema.contains_key(b)) {
+        if supplied.iter().any(|b| !schema.contains_key(b)) {
             return Ok(None);
+        }
+        if supplied.len() != schema.len() {
+            // Missing bindings are valid only when every missing schema entry
+            // is a sparse-empty sampled runtime array (satisfied by empty_indices).
+            for (&binding, layout) in schema {
+                if supplied.contains(&binding) {
+                    continue;
+                }
+                let sparse = materials.clone().any(|m| m.sparse(binding));
+                let count = live.bindings.get(&binding).map_or(0, |b| b.count);
+                if !(layout.runtime
+                    && layout.kind == vk::DescriptorType::SAMPLED_IMAGE
+                    && (sparse || count == 0))
+                {
+                    return Ok(None);
+                }
+            }
         }
         let mut products = Vec::new();
         for material in materials {
