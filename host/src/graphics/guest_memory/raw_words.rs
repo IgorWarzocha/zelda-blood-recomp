@@ -418,6 +418,65 @@ mod direct_coherent {
         }
         ok
     }
+
+    pub(super) fn visit_direct_strided(
+        physical: u64,
+        step: u32,
+        count: u64,
+        accept: Option<&mut dyn FnMut(u32)>,
+    ) -> bool {
+        if count == 0 {
+            return true;
+        }
+        if POOL_COUNT.load(Ordering::Acquire) == 0 {
+            return false;
+        }
+        let Some(last_off) = (count - 1).checked_mul(u64::from(step)) else {
+            return false;
+        };
+        let Some(end) = physical.checked_add(last_off).and_then(|v| v.checked_add(4)) else {
+            return false;
+        };
+        let mut saw_completed = false;
+        let ok = {
+            let guard = registry().read().unwrap_or_else(|e| e.into_inner());
+            let Some((&start, pool)) = guard.pools.range(..=physical).next_back() else {
+                return false;
+            };
+            if end > pool.phys_end {
+                return false;
+            }
+            let base_off = physical - start;
+            if base_off
+                .checked_add(last_off)
+                .and_then(|v| v.checked_add(4))
+                .is_none_or(|v| v > pool.view.size())
+            {
+                return false;
+            }
+            if SHADOW_COUNT.load(Ordering::Acquire) != 0 {
+                let (is_shadowed, completed) = shadowed(&guard, physical..end);
+                saw_completed = completed;
+                if is_shadowed {
+                    return false;
+                }
+            }
+            if let Some(accept) = accept {
+                let step_u64 = u64::from(step);
+                for k in 0..count {
+                    let Some(word) = pool.view.read_u32(base_off + k * step_u64) else {
+                        return false;
+                    };
+                    accept(word);
+                }
+            }
+            true
+        };
+        if saw_completed && let Ok(mut guard) = registry().try_write() {
+            guard.prune_completed();
+        }
+        ok
+    }
 }
 pub(in crate::graphics) use direct_coherent::has_in_flight_direct_cpu_write;
 pub(in crate::graphics::guest_memory) use direct_coherent::{
@@ -945,6 +1004,33 @@ impl SeedRange {
 }
 
 impl Words {
+    /// Bulk fast path for contiguous strided reads in a direct-coherent pool
+    /// with no pending or in-flight/image shadows overlapping `physical..end`.
+    /// Returns `false` without invoking `accept` to fall back to `read_checked`.
+    pub fn visit_direct_strided(
+        &self,
+        pending: &Self,
+        physical: u64,
+        step: u32,
+        count: u64,
+        accept: Option<&mut dyn FnMut(u32)>,
+    ) -> bool {
+        if count == 0 {
+            return true;
+        }
+        let Some(end) = (count - 1)
+            .checked_mul(u64::from(step))
+            .and_then(|span| physical.checked_add(span))
+            .and_then(|v| v.checked_add(4))
+        else {
+            return false;
+        };
+        if pending.0.any_overlap(physical..end) {
+            return false;
+        }
+        direct_coherent::visit_direct_strided(physical, step, count, accept)
+    }
+
     pub fn read_checked(
         &self,
         pending: &Self,

@@ -245,7 +245,7 @@ pub use descriptor::{
     SampledArray, SampledArrayOwner, SampledBinding, SampledGroup, SampledImage, SampledPage,
     SampledRow, SampledRows, Sampler, SamplerArray, SamplerGroup, SamplerOptions,
     SamplerViewDevice, SamplerViewRequirements, ShaderPacket, TextureInput, TextureInputOrigin,
-    TextureQualifier,
+    TextureQualifier, TextureWordReader,
 };
 pub use texture_copy::ImageReplica;
 mod pipeline;

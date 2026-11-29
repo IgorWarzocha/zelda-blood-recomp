@@ -70,17 +70,38 @@ pub enum TextureInputOrigin {
     },
 }
 
+/// Reader supplying authoritative, operation-local physical words to a `TextureQualifier`.
+pub trait TextureWordReader {
+    fn read_word(&mut self, input: TextureInput) -> Option<u32>;
+    /// Optional bulk fast path for contiguous strided reads at
+    /// `physical + k * step` (`k in 0..count`, 4 bytes each). When `key_range`
+    /// is `Some((lo, hi, mask))`, only words with `(word & mask) in lo..=hi`
+    /// need be delivered to `accept`. Returns `true` only when the entire range
+    /// is proven unblocked and directly readable; returns `false` without
+    /// invoking `accept` to fall back to per-word `read_word`.
+    fn visit_strided(
+        &mut self,
+        _physical: u64,
+        _step: u32,
+        _count: u64,
+        _key_range: Option<(u32, u32, u32)>,
+        _accept: Option<&mut dyn FnMut(u32)>,
+    ) -> bool {
+        false
+    }
+}
+
 /// Optional proof over the original queued shader inputs. It never replaces
 /// an executed guest read or changes shader-visible descriptor ordinals.
 pub trait TextureQualifier: Send + Sync {
     fn material(&self) -> usize;
     fn source(&self) -> &[u8; 32];
     /// Visit candidate input words without resolving any descriptor rows.
-    fn project(&self, read: &mut dyn FnMut(TextureInput) -> Option<u32>);
-    /// The callback supplies an authoritative, operation-local physical word.
+    fn project(&self, reader: &mut dyn TextureWordReader);
+    /// The reader supplies authoritative, operation-local physical words.
     /// Returns sorted unique ordinals in the logical descriptor material, or
     /// `None` to consume its complete footprint.
-    fn select(&self, read: &mut dyn FnMut(TextureInput) -> Option<u32>) -> Option<Vec<usize>>;
+    fn select(&self, reader: &mut dyn TextureWordReader) -> Option<Vec<usize>>;
 }
 
 pub(crate) enum Bound {

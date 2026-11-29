@@ -278,6 +278,10 @@ enum Operands {
     Existing(Option<Vec<u64>>),
 }
 
+pub(super) type StridedCacheKey = (u64, u32, u64, u32, u32, u32);
+pub(super) type StridedCache =
+    platform::fast_hash::FastHashMap<StridedCacheKey, smallvec::SmallVec<[u32; 32]>>;
+
 impl AliasPoint {
     pub(in crate::graphics::guest_memory) fn touches(&self, surfaces: &HashSet<u64>) -> bool {
         self.images.iter().any(|effect| effect.touches(surfaces))
@@ -298,8 +302,15 @@ impl AliasPoint {
 
     pub(super) fn selected(
         &self,
-        blocked: impl Fn(u64) -> bool,
+        blocked: impl Fn(u64, u64) -> bool,
         mut read: impl FnMut(nvn::TextureInput) -> Option<u32>,
+        mut strided: impl FnMut(
+            u64,
+            u32,
+            u64,
+            Option<(u32, u32, u32)>,
+            Option<&mut dyn FnMut(u32)>,
+        ) -> bool,
         diag: Option<&mut diag::BridgeDiag>,
     ) -> Option<Vec<Option<Vec<usize>>>> {
         if !self.selection {
@@ -319,6 +330,65 @@ impl AliasPoint {
             }
             return None;
         }
+        struct Reader<'a, B, R, S> {
+            blocked: &'a B,
+            read: &'a mut R,
+            strided: &'a mut S,
+            fail: Option<&'a mut Option<diag::SelectMiss>>,
+        }
+        impl<B, R, S> nvn::TextureWordReader for Reader<'_, B, R, S>
+        where
+            B: Fn(u64, u64) -> bool,
+            R: FnMut(nvn::TextureInput) -> Option<u32>,
+            S: FnMut(u64, u32, u64, Option<(u32, u32, u32)>, Option<&mut dyn FnMut(u32)>) -> bool,
+        {
+            fn read_word(&mut self, input: nvn::TextureInput) -> Option<u32> {
+                let is_blocked = input
+                    .physical
+                    .checked_add(4)
+                    .is_none_or(|end| (self.blocked)(input.physical, end));
+                if is_blocked {
+                    if let Some(fail) = self.fail.as_deref_mut() {
+                        fail.get_or_insert(diag::SelectMiss::Blocked);
+                    }
+                    None
+                } else {
+                    match (self.read)(input) {
+                        Some(word) => Some(word),
+                        None => {
+                            if let Some(fail) = self.fail.as_deref_mut() {
+                                fail.get_or_insert(diag::SelectMiss::WordMiss);
+                            }
+                            None
+                        }
+                    }
+                }
+            }
+
+            fn visit_strided(
+                &mut self,
+                physical: u64,
+                step: u32,
+                count: u64,
+                key_range: Option<(u32, u32, u32)>,
+                accept: Option<&mut dyn FnMut(u32)>,
+            ) -> bool {
+                if count == 0 {
+                    return true;
+                }
+                let Some(end) = (count - 1)
+                    .checked_mul(u64::from(step))
+                    .and_then(|span| physical.checked_add(span))
+                    .and_then(|v| v.checked_add(4))
+                else {
+                    return false;
+                };
+                if (self.blocked)(physical, end) {
+                    return false;
+                }
+                (self.strided)(physical, step, count, key_range, accept)
+            }
+        }
         if let Some(diag) = diag {
             return Some(
                 self.materials
@@ -337,20 +407,13 @@ impl AliasPoint {
                             return None;
                         };
                         let mut fail = None;
-                        let chosen = qualifier.select(&mut |input| {
-                            if blocked(input.physical) {
-                                fail.get_or_insert(diag::SelectMiss::Blocked);
-                                None
-                            } else {
-                                match read(input) {
-                                    Some(word) => Some(word),
-                                    None => {
-                                        fail.get_or_insert(diag::SelectMiss::WordMiss);
-                                        None
-                                    }
-                                }
-                            }
-                        });
+                        let mut reader = Reader {
+                            blocked: &blocked,
+                            read: &mut read,
+                            strided: &mut strided,
+                            fail: Some(&mut fail),
+                        };
+                        let chosen = qualifier.select(&mut reader);
                         match &chosen {
                             Some(slots) => {
                                 if slots.is_empty() {
@@ -388,13 +451,13 @@ impl AliasPoint {
                         // A second invocation of this command could write the selector
                         // before the first invocation reads it. A pre-op value is not a
                         // proof in that case, even if the raw producer is known.
-                        qualifier.select(&mut |input| {
-                            if blocked(input.physical) {
-                                None
-                            } else {
-                                read(input)
-                            }
-                        })
+                        let mut reader = Reader {
+                            blocked: &blocked,
+                            read: &mut read,
+                            strided: &mut strided,
+                            fail: None,
+                        };
+                        qualifier.select(&mut reader)
                     })
                 })
                 .collect(),
@@ -438,28 +501,54 @@ impl Cut<'_> {
         // actual selector again against the ordered plane after each writer.
         let _trace =
             platform::frame_trace::Span::begin("nvn_project_queued_words", format_args!(""));
+        struct ProjectReader<'a, 'l> {
+            accepted: &'a crate::graphics::guest_memory::raw_words::Words,
+            pending: &'a crate::graphics::guest_memory::raw_words::Words,
+            loan: &'a mut WordLoan<'l>,
+            cache: &'a mut platform::fast_hash::FastHashMap<u64, u32>,
+        }
+        impl nvn::TextureWordReader for ProjectReader<'_, '_> {
+            fn read_word(&mut self, input: nvn::TextureInput) -> Option<u32> {
+                if let Some(&word) = self.cache.get(&input.physical) {
+                    return Some(word);
+                }
+                let word = self
+                    .accepted
+                    .read_checked(self.pending, self.loan, input.physical)
+                    .ok()
+                    .map(|(word, _)| word)?;
+                self.cache.insert(input.physical, word);
+                Some(word)
+            }
+
+            fn visit_strided(
+                &mut self,
+                physical: u64,
+                step: u32,
+                count: u64,
+                _key_range: Option<(u32, u32, u32)>,
+                accept: Option<&mut dyn FnMut(u32)>,
+            ) -> bool {
+                self.accepted
+                    .visit_direct_strided(self.pending, physical, step, count, accept)
+            }
+        }
+        let mut reader = ProjectReader {
+            accepted: &self.accepted.words,
+            pending: &self.state.pending.words,
+            loan,
+            cache,
+        };
         for qualifier in points.flat_map(|point| {
             point
                 .materials
                 .iter()
                 .filter_map(|group| group.qualifier.as_ref())
         }) {
-            if loan.projection_exhausted() {
+            if reader.loan.projection_exhausted() {
                 break;
             }
-            qualifier.project(&mut |input| {
-                if let Some(&word) = cache.get(&input.physical) {
-                    return Some(word);
-                }
-                let word = self
-                    .accepted
-                    .words
-                    .read_checked(&self.state.pending.words, loan, input.physical)
-                    .ok()
-                    .map(|(word, _)| word)?;
-                cache.insert(input.physical, word);
-                Some(word)
-            });
+            qualifier.project(&mut reader);
         }
         loan.finish_projection();
     }
@@ -470,18 +559,20 @@ impl Cut<'_> {
         physical: &nvn::PhysicalAccesses,
         loan: &mut WordLoan<'_>,
         cache: &mut platform::fast_hash::FastHashMap<u64, u32>,
+        strided_cache: &mut StridedCache,
     ) -> Option<Vec<Option<Vec<usize>>>> {
         self.select_blocked_cached(
             point,
             loan,
-            |at| {
+            |start, end| {
                 point
                     .raw_writers
                     .get_or_init(|| RawWriters::new(physical.potential_writers()))
-                    .blocks(at)
-                    || point.image_writers().blocks(at)
+                    .blocks_range(start, end)
+                    || point.image_writers().blocks_range(start, end)
             },
             cache,
+            strided_cache,
         )
     }
 
@@ -489,18 +580,31 @@ impl Cut<'_> {
         &mut self,
         point: &AliasPoint,
         loan: &mut WordLoan<'_>,
-        blocked: impl Fn(u64) -> bool,
+        blocked: impl Fn(u64, u64) -> bool,
+        strided_cache: &mut StridedCache,
     ) -> Option<Vec<Option<Vec<usize>>>> {
+        let accepted_words = &self.accepted.words;
         let pending_words = &self.state.pending.words;
         let diag = diag::active().then_some(&mut self.state.diag);
         point.selected(
             blocked,
             |input| {
-                self.accepted
-                    .words
+                accepted_words
                     .read_checked(pending_words, loan, input.physical)
                     .ok()
                     .map(|(word, _)| word)
+            },
+            |physical, step, count, key_range, accept| {
+                visit_strided_cached(
+                    accepted_words,
+                    pending_words,
+                    strided_cache,
+                    physical,
+                    step,
+                    count,
+                    key_range,
+                    accept,
+                )
             },
             diag,
         )
@@ -510,9 +614,11 @@ impl Cut<'_> {
         &mut self,
         point: &AliasPoint,
         loan: &mut WordLoan<'_>,
-        blocked: impl Fn(u64) -> bool,
+        blocked: impl Fn(u64, u64) -> bool,
         cache: &mut platform::fast_hash::FastHashMap<u64, u32>,
+        strided_cache: &mut StridedCache,
     ) -> Option<Vec<Option<Vec<usize>>>> {
+        let accepted_words = &self.accepted.words;
         let pending_words = &self.state.pending.words;
         let diag = diag::active().then_some(&mut self.state.diag);
         point.selected(
@@ -521,16 +627,74 @@ impl Cut<'_> {
                 if let Some(&word) = cache.get(&input.physical) {
                     return Some(word);
                 }
-                let word = self
-                    .accepted
-                    .words
+                let word = accepted_words
                     .read_checked(pending_words, loan, input.physical)
                     .ok()
                     .map(|(word, _)| word)?;
                 cache.insert(input.physical, word);
                 Some(word)
             },
+            |physical, step, count, key_range, accept| {
+                visit_strided_cached(
+                    accepted_words,
+                    pending_words,
+                    strided_cache,
+                    physical,
+                    step,
+                    count,
+                    key_range,
+                    accept,
+                )
+            },
             diag,
         )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn visit_strided_cached(
+    accepted_words: &crate::graphics::guest_memory::raw_words::Words,
+    pending_words: &crate::graphics::guest_memory::raw_words::Words,
+    strided_cache: &mut StridedCache,
+    physical: u64,
+    step: u32,
+    count: u64,
+    key_range: Option<(u32, u32, u32)>,
+    accept: Option<&mut dyn FnMut(u32)>,
+) -> bool {
+    match (key_range, accept) {
+        (Some((lo, hi, mask)), Some(accept)) => {
+            let key = (physical, step, count, lo, hi, mask);
+            if let Some(cached) = strided_cache.get(&key) {
+                for &word in cached {
+                    accept(word);
+                }
+                return true;
+            }
+            let mut filtered = smallvec::SmallVec::<[u32; 32]>::new();
+            let mut collect = |word: u32| {
+                let masked = word & mask;
+                if masked >= lo && masked <= hi {
+                    filtered.push(word);
+                }
+            };
+            if !accepted_words.visit_direct_strided(
+                pending_words,
+                physical,
+                step,
+                count,
+                Some(&mut collect),
+            ) {
+                return false;
+            }
+            for &word in &filtered {
+                accept(word);
+            }
+            strided_cache.insert(key, filtered);
+            true
+        }
+        (_, accept) => {
+            accepted_words.visit_direct_strided(pending_words, physical, step, count, accept)
+        }
     }
 }

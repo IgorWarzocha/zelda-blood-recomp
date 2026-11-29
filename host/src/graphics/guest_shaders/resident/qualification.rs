@@ -7,11 +7,17 @@ use nvn::{
 use std::collections::{BTreeMap, BTreeSet};
 mod strided_storage;
 use strided_storage::StridedLoad;
+pub(in crate::graphics::guest_shaders) use strided_storage::WrittenSsbos;
 
 #[derive(Clone, PartialEq)]
 enum PickSource {
     Handle(n::ImageHandleValue),
-    Strided(StridedLoad),
+    Strided {
+        load: StridedLoad,
+        /// `(c0_ssbo_byte, min_size_bytes)` for every proven written SSBO in
+        /// this shader; checked at runtime for bounds fit & non-aliasing.
+        written_bounds: Box<[(u32, u32)]>,
+    },
 }
 
 mod program {
@@ -22,7 +28,7 @@ mod program {
     pub(in crate::graphics::guest_shaders) struct Program {
         images: Box<[n::ImageUse]>,
         origins: Box<[Option<Origin>]>,
-        written_ssbo_mask: Option<u32>,
+        written_ssbos: Option<WrittenSsbos>,
     }
 
     impl Program {
@@ -56,10 +62,19 @@ mod program {
                     }
                 })
                 .collect();
-            let mut written_ssbo_mask = None;
+            let mut written_ssbos = None;
             if !unresolved.is_empty() {
                 let recovered = strided_storage::analyze(source, analysis, &unresolved);
-                written_ssbo_mask = recovered.written_ssbo_mask;
+                written_ssbos = recovered.written_ssbos;
+                let written_bounds: Box<[(u32, u32)]> = written_ssbos
+                    .as_ref()
+                    .map(|w| {
+                        w.bounds
+                            .iter()
+                            .map(|&(_, ssbo_byte, min_size)| (ssbo_byte, min_size))
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 if !recovered.loads.is_empty() {
                     for (usage, origin) in analysis.images.iter().zip(&mut origins) {
                         if origin.is_none()
@@ -67,10 +82,31 @@ mod program {
                             && let (Some(hi), Some(sz)) =
                                 (load.ssbo_byte.checked_add(4), load.ssbo_byte.checked_add(8))
                         {
-                            *origin = Some((
-                                PickSource::Strided(load),
-                                Box::new([(0, load.ssbo_byte), (0, hi), (0, sz)]),
-                            ));
+                            let mut deps = Vec::with_capacity(3 + written_bounds.len() * 3);
+                            deps.push((0, load.ssbo_byte));
+                            deps.push((0, hi));
+                            deps.push((0, sz));
+                            let mut ok = true;
+                            for &(w_byte, _) in &written_bounds {
+                                let (Some(w_hi), Some(w_sz)) =
+                                    (w_byte.checked_add(4), w_byte.checked_add(8))
+                                else {
+                                    ok = false;
+                                    break;
+                                };
+                                deps.push((0, w_byte));
+                                deps.push((0, w_hi));
+                                deps.push((0, w_sz));
+                            }
+                            if ok {
+                                *origin = Some((
+                                    PickSource::Strided {
+                                        load,
+                                        written_bounds: written_bounds.clone(),
+                                    },
+                                    deps.into_boxed_slice(),
+                                ));
+                            }
                         }
                     }
                 }
@@ -78,12 +114,12 @@ mod program {
             Self {
                 images: analysis.images.clone().into_boxed_slice(),
                 origins: origins.into_boxed_slice(),
-                written_ssbo_mask,
+                written_ssbos,
             }
         }
 
-        pub(in crate::graphics::guest_shaders) fn written_ssbo_mask(&self) -> Option<u32> {
-            self.written_ssbo_mask
+        pub(in crate::graphics::guest_shaders) fn written_ssbos(&self) -> Option<&WrittenSsbos> {
+            self.written_ssbos.as_ref()
         }
 
         pub(in crate::graphics::guest_shaders::resident) fn bind(
@@ -381,13 +417,13 @@ impl nvn::TextureQualifier for BoundSelector {
         &self.source
     }
 
-    fn project(&self, read: &mut dyn FnMut(TextureInput) -> Option<u32>) {
+    fn project(&self, reader: &mut dyn nvn::TextureWordReader) {
         for pick in &self.selector.plan.picks {
-            let _ = self.visit(&pick.source, read, |_| {});
+            let _ = self.visit(&pick.source, reader, None, None);
         }
     }
 
-    fn select(&self, read: &mut dyn FnMut(TextureInput) -> Option<u32>) -> Option<Vec<usize>> {
+    fn select(&self, reader: &mut dyn nvn::TextureWordReader) -> Option<Vec<usize>> {
         let mut selected = self.selector.fixed.clone();
         let mut widened = Vec::new();
         for pick in &self.selector.plan.picks {
@@ -396,21 +432,67 @@ impl nvn::TextureQualifier for BoundSelector {
             // handle absent from every group binds no row and faults in the
             // shader: an exact empty choice, not the material's whole footprint.
             let mut matched = 0usize;
-            let ok = self.visit(&pick.source, read, |word| {
-                let key = word & TIC_MASK;
+            let ok = if let &[index] = pick.groups.as_slice() {
+                let group = &self.selector.groups[index];
+                if let (Some(&lo), Some(&hi)) = (group.keys.first(), group.keys.last()) {
+                    let mut accept = |word: u32| {
+                        let key = word & TIC_MASK;
+                        if key >= lo
+                            && key <= hi
+                            && let Ok(pos) = group.keys.binary_search(&key)
+                        {
+                            selected.push(group.first + pos);
+                            matched += 1;
+                        }
+                    };
+                    self.visit(
+                        &pick.source,
+                        reader,
+                        Some((lo, hi, TIC_MASK)),
+                        Some(&mut accept),
+                    )
+                } else {
+                    self.visit(&pick.source, reader, None, None)
+                }
+            } else {
+                let mut bounds: Option<(u32, u32)> = None;
                 for &index in &pick.groups {
                     let group = &self.selector.groups[index];
-                    if let (Some(&lo), Some(&hi)) = (group.keys.first(), group.keys.last())
-                        && key >= lo
-                        && key <= hi
-                        && let Ok(pos) = group.keys.binary_search(&key)
-                    {
-                        selected.push(group.first + pos);
-                        matched += 1;
+                    if let (Some(&lo), Some(&hi)) = (group.keys.first(), group.keys.last()) {
+                        bounds = Some(match bounds {
+                            Some((a, b)) => (a.min(lo), b.max(hi)),
+                            None => (lo, hi),
+                        });
                     }
                 }
-            });
-            if let PickSource::Strided(load) = &pick.source {
+                if let Some((all_lo, all_hi)) = bounds {
+                    let mut accept = |word: u32| {
+                        let key = word & TIC_MASK;
+                        for &index in &pick.groups {
+                            let group = &self.selector.groups[index];
+                            if let (Some(&lo), Some(&hi)) = (group.keys.first(), group.keys.last())
+                                && key >= lo
+                                && key <= hi
+                                && let Ok(pos) = group.keys.binary_search(&key)
+                            {
+                                selected.push(group.first + pos);
+                                matched += 1;
+                            }
+                        }
+                    };
+                    self.visit(
+                        &pick.source,
+                        reader,
+                        Some((all_lo, all_hi, TIC_MASK)),
+                        Some(&mut accept),
+                    )
+                } else {
+                    self.visit(&pick.source, reader, None, None)
+                }
+            };
+            if let PickSource::Strided { load, .. } = &pick.source
+                && strided_diag_enabled()
+            {
                 strided_select_diag_log(load, ok.is_some(), matched);
             }
             if ok.is_none() {
@@ -454,25 +536,29 @@ impl BoundSelector {
         }
     }
 
-    fn visit(
+    fn visit<'a>(
         &self,
         source: &PickSource,
-        read: &mut dyn FnMut(TextureInput) -> Option<u32>,
-        mut accept: impl FnMut(u32),
+        reader: &mut dyn nvn::TextureWordReader,
+        key_range: Option<(u32, u32, u32)>,
+        mut accept: Option<&mut (dyn FnMut(u32) + 'a)>,
     ) -> Option<()> {
-        let cbuf = |bank, byte, read: &mut dyn FnMut(TextureInput) -> Option<u32>| match self
+        let cbuf = |bank, byte, reader: &mut dyn nvn::TextureWordReader| match self
             .lookup_word((bank, byte))?
         {
             Input::Constant(value) => Some(*value),
-            Input::Queued(address) => read(*address),
+            Input::Queued(address) => reader.read_word(*address),
         };
         match source {
             PickSource::Handle(n::ImageHandleValue::Scalar(expr)) => {
-                accept(expr.eval_queued_uniform(&mut |bank, byte| cbuf(bank, byte, read))?);
+                let word = expr.eval_queued_uniform(&mut |bank, byte| cbuf(bank, byte, reader))?;
+                if let Some(f) = accept.as_deref_mut() {
+                    f(word);
+                }
             }
             PickSource::Handle(n::ImageHandleValue::Loaded(loads)) => {
                 for load in loads.iter() {
-                    let mut cbuf = |bank, byte| cbuf(bank, byte, read);
+                    let mut cbuf = |bank, byte| cbuf(bank, byte, reader);
                     let root = &load.root;
                     let low = cbuf(root.bank, root.byte)?;
                     let high = cbuf(root.bank, root.byte.checked_add(4)?)?;
@@ -494,7 +580,7 @@ impl BoundSelector {
                         return None;
                     }
                     let word = u64::from(load.word_offset);
-                    accept(read(TextureInput {
+                    let value = reader.read_word(TextureInput {
                         physical: base.checked_add(word)?,
                         guest: guest.checked_add(word)?,
                         origin: TextureInputOrigin::GlobalLoad {
@@ -502,33 +588,52 @@ impl BoundSelector {
                             width: root.extent.bytes,
                             word_offset: load.word_offset,
                         },
-                    })?);
+                    })?;
+                    if let Some(f) = accept.as_deref_mut() {
+                        f(value);
+                    }
                 }
             }
-            PickSource::Strided(load) => {
+            PickSource::Strided {
+                load,
+                written_bounds,
+            } => {
+                // Scoped to the NVN-declared SSBO `(pointer, size)` window in
+                // `c[0][ssbo_byte..+12]` — the same declared storage-buffer
+                // window contract used by `roots::AccessProgram::capture_bounds`
+                // for all SSBO coherency, aliasing, and buffer hazard tracking.
+                // Null or undersized bindings fall back conservatively to `None`.
                 const MAX_STRIDED_SCAN: u64 = 4096;
-                let low = cbuf(0, load.ssbo_byte, read)?;
-                let high = cbuf(0, load.ssbo_byte.checked_add(4)?, read)?;
-                let size = cbuf(0, load.ssbo_byte.checked_add(8)?, read)?;
+                let low = cbuf(0, load.ssbo_byte, reader)?;
+                let high = cbuf(0, load.ssbo_byte.checked_add(4)?, reader)?;
+                let size = cbuf(0, load.ssbo_byte.checked_add(8)?, reader)?;
                 let pointer = u64::from(low) | (u64::from(high) << 32);
-                if pointer == 0 && size == 0 {
-                    return self
-                        .page_table
-                        .translate_host(0, 4, n::ACCESS_READ)
-                        .is_none()
-                        .then_some(());
-                }
-                if pointer == 0 || size == 0 {
+                let size_u64 = u64::from(size);
+                if pointer == 0 || size == 0 || size_u64 < u64::from(load.width) {
                     return None;
                 }
-                let size_u64 = u64::from(size);
+                let end_va = pointer.checked_add(size_u64)?;
                 let first = u64::from(load.start).checked_add(u64::from(load.word_offset))?;
                 if first.checked_add(4)? > size_u64 {
-                    return Some(());
+                    return None;
+                }
+                // Verify every proven global-store SSBO fits inside its declared
+                // window and does not alias this readonly handle SSBO range.
+                for &(w_byte, min_size) in written_bounds {
+                    let w_lo = cbuf(0, w_byte, reader)?;
+                    let w_hi = cbuf(0, w_byte.checked_add(4)?, reader)?;
+                    let w_sz = cbuf(0, w_byte.checked_add(8)?, reader)?;
+                    let w_ptr = u64::from(w_lo) | (u64::from(w_hi) << 32);
+                    let w_end = w_ptr.checked_add(u64::from(w_sz))?;
+                    if w_ptr == 0 || w_sz < min_size || (w_ptr < end_va && pointer < w_end) {
+                        return None;
+                    }
                 }
                 let count = (size_u64 - first - 4) / u64::from(load.step) + 1;
                 let admitted = count <= MAX_STRIDED_SCAN;
-                strided_diag_log(load, pointer, size, count, admitted);
+                if strided_diag_enabled() {
+                    strided_diag_log(load, pointer, size, count, admitted);
+                }
                 if !admitted {
                     return None;
                 }
@@ -540,6 +645,26 @@ impl BoundSelector {
                             && base.is_multiple_of(4)
                             && base.checked_add(size_u64).is_some()
                     });
+                if let Some(base) = contiguous {
+                    let fast = match accept.as_deref_mut() {
+                        Some(f) => {
+                            let mut forward = |w: u32| f(w);
+                            reader.visit_strided(
+                                base + first,
+                                load.step,
+                                count,
+                                key_range,
+                                Some(&mut forward),
+                            )
+                        }
+                        None => {
+                            reader.visit_strided(base + first, load.step, count, key_range, None)
+                        }
+                    };
+                    if fast {
+                        return Some(());
+                    }
+                }
                 for k in 0..count {
                     let off = first + k * u64::from(load.step);
                     let guest = pointer.checked_add(off)?;
@@ -552,7 +677,7 @@ impl BoundSelector {
                         }
                         p
                     };
-                    accept(read(TextureInput {
+                    let value = reader.read_word(TextureInput {
                         physical,
                         guest,
                         origin: TextureInputOrigin::GlobalLoad {
@@ -560,7 +685,10 @@ impl BoundSelector {
                             width: load.width,
                             word_offset: load.word_offset,
                         },
-                    })?);
+                    })?;
+                    if let Some(f) = accept.as_deref_mut() {
+                        f(value);
+                    }
                 }
             }
         }
@@ -568,13 +696,14 @@ impl BoundSelector {
     }
 }
 
-fn strided_select_diag_log(load: &StridedLoad, ok: bool, matched: usize) {
+#[inline]
+fn strided_diag_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ENABLED
-        .get_or_init(|| std::env::var_os("ZELDA_LOG_ALIAS_BRIDGES").is_some_and(|v| v == "1"))
-    {
-        return;
-    }
+    *ENABLED.get_or_init(|| std::env::var_os("ZELDA_LOG_ALIAS_BRIDGES").is_some_and(|v| v == "1"))
+}
+
+#[cold]
+fn strided_select_diag_log(load: &StridedLoad, ok: bool, matched: usize) {
     static SEEN: std::sync::OnceLock<
         std::sync::Mutex<platform::fast_hash::FastHashSet<(u32, bool, usize)>>,
     > = std::sync::OnceLock::new();
@@ -590,13 +719,8 @@ fn strided_select_diag_log(load: &StridedLoad, ok: bool, matched: usize) {
     }
 }
 
+#[cold]
 fn strided_diag_log(load: &StridedLoad, addr: u64, size: u32, count: u64, admitted: bool) {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ENABLED
-        .get_or_init(|| std::env::var_os("ZELDA_LOG_ALIAS_BRIDGES").is_some_and(|v| v == "1"))
-    {
-        return;
-    }
     static SEEN: std::sync::OnceLock<
         std::sync::Mutex<platform::fast_hash::FastHashSet<(u32, u32, u32, u64, bool)>>,
     > = std::sync::OnceLock::new();

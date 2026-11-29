@@ -1,6 +1,6 @@
 //! Declared buffer owners and root-table state for page-table-backed shaders.
 use super::*;
-use crate::graphics::guest_shaders::banks::BufferOwners;
+use crate::graphics::guest_shaders::{banks::BufferOwners, resident::WrittenSsbos};
 use std::sync::OnceLock;
 
 const ACCESS: u32 = n::ACCESS_READ | n::ACCESS_WRITE;
@@ -44,10 +44,11 @@ impl AccessBounds {
 pub(in crate::graphics::guest_shaders) struct AccessProgram {
     bounds: Box<[Bound]>,
     mask: u64,
+    written_ssbos: Option<WrittenSsbos>,
 }
 
 impl AccessProgram {
-    pub fn new(analysis: &n::Analysis, written_ssbo_mask: Option<u32>) -> Self {
+    pub fn new(analysis: &n::Analysis, written_ssbos: Option<&WrittenSsbos>) -> Self {
         let access = analysis.global_access & ACCESS;
         let bounds: Box<[_]> = (0..usize::from(analysis.program.driver.uniform_buffers))
             .filter(|_| access & n::ACCESS_READ != 0)
@@ -55,15 +56,7 @@ impl AccessProgram {
             .chain(
                 (0..usize::from(analysis.program.driver.storage_buffers))
                     .filter(|_| access != 0)
-                    .filter_map(|i| {
-                        let slot_access = match written_ssbo_mask {
-                            Some(mask) if i < 32 && (mask & (1u32 << i)) == 0 => {
-                                access & !n::ACCESS_WRITE
-                            }
-                            _ => access,
-                        };
-                        (slot_access != 0).then_some(Bound::Storage(i, slot_access))
-                    }),
+                    .map(|i| Bound::Storage(i, access)),
             )
             .collect();
         let mask = bounds.iter().fold(0, |mask, bound| {
@@ -72,7 +65,11 @@ impl AccessProgram {
                 Bound::Storage(i, _) => BufferOwners::storage_bit(i),
             }
         });
-        Self { bounds, mask }
+        Self {
+            bounds,
+            mask,
+            written_ssbos: written_ssbos.cloned(),
+        }
     }
 
     pub fn owner_mask(&self) -> u64 {
@@ -80,13 +77,32 @@ impl AccessProgram {
     }
 
     pub fn capture_bounds(&self, owners: &BufferOwners<'_>) -> AccessBounds {
+        // Only narrow `ACCESS_WRITE` off non-written SSBO slots when every
+        // proven global store fits inside its target slot's declared window.
+        let narrow_mask = self.written_ssbos.as_ref().and_then(|written| {
+            let all_fit = written.bounds.iter().all(|&(slot, _, min_size)| {
+                let r = owners.storage(usize::from(slot));
+                r.address != 0
+                    && r.size >= u64::from(min_size)
+                    && r.address.checked_add(r.size).is_some()
+            });
+            all_fit.then_some(written.mask)
+        });
         let mut windows = Vec::with_capacity(self.bounds.len());
         for bound in &self.bounds {
             let (range, access) = match *bound {
                 Bound::Uniform(i, access) => (owners.uniform(i), access),
-                Bound::Storage(i, access) => (owners.storage(i), access),
+                Bound::Storage(i, access) => {
+                    let effective = match narrow_mask {
+                        Some(mask) if i < 32 && (mask & (1u32 << i)) == 0 => {
+                            access & !n::ACCESS_WRITE
+                        }
+                        _ => access,
+                    };
+                    (owners.storage(i), effective)
+                }
             };
-            if range.address != 0 && range.size != 0 {
+            if access != 0 && range.address != 0 && range.size != 0 {
                 windows.push(Window { range, access });
             }
         }
@@ -96,7 +112,12 @@ impl AccessProgram {
     }
 
     pub fn retained_bytes(&self) -> usize {
-        std::mem::size_of_val(self) + std::mem::size_of_val(self.bounds.as_ref())
+        std::mem::size_of_val(self)
+            + std::mem::size_of_val(self.bounds.as_ref())
+            + self
+                .written_ssbos
+                .as_ref()
+                .map_or(0, |w| std::mem::size_of_val(w.bounds.as_ref()))
     }
 }
 

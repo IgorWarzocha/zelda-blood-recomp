@@ -9,6 +9,7 @@ pub(in crate::graphics::guest_memory) struct AliasPrefix {
     encoding: encoding::Encoding,
     raw_writes: Vec<Range<u64>>,
     word_cache: platform::fast_hash::FastHashMap<u64, u32>,
+    strided_cache: selection::StridedCache,
 }
 
 #[derive(Default)]
@@ -54,6 +55,7 @@ impl Aliases {
             encoding: encoding::Encoding::new(workers),
             raw_writes: Vec::new(),
             word_cache: platform::fast_hash::FastHashMap::default(),
+            strided_cache: selection::StridedCache::default(),
         }
     }
 }
@@ -197,15 +199,20 @@ impl AliasPrefix {
             launches: Vec::new(),
         };
         let mut cut = Cut::new(accepted, &mut self.state);
+        self.strided_cache.clear();
         // The gate has not executed the body and denies every selector
         // overlap with its possible writers. Consume the actual choices
         // directly under the original loan, no predictive selector replay.
         let mut select = |point: &AliasPoint| {
-            cut.select_blocked(point, loan, |at| {
-                at.checked_add(4)
-                    .is_none_or(|end| program.writes_raw(at, end))
-                    || points.image_writers().blocks(at)
-            })
+            cut.select_blocked(
+                point,
+                loan,
+                |start, end| {
+                    program.writes_raw(start, end)
+                        || points.image_writers().blocks_range(start, end)
+                },
+                &mut self.strided_cache,
+            )
         };
         let (single, multiple) = match &**points {
             [point] => (Some(select(point)), Vec::new()),
@@ -262,6 +269,7 @@ impl AliasPrefix {
             };
             let mut bridges = Vec::new();
             self.word_cache.clear();
+            self.strided_cache.clear();
             let mut word_cache_gen = cut.state.words_gen;
             // Earlier points can change the producer for a later consumer.
             // Preserve that path's fragment projection and fresh selection.
@@ -273,13 +281,20 @@ impl AliasPrefix {
             for point in points {
                 if cut.state.words_gen != word_cache_gen {
                     self.word_cache.clear();
+                    self.strided_cache.clear();
                     word_cache_gen = cut.state.words_gen;
                 }
                 let physical = &program.access_points()[point.source_point].physical;
                 let mut selected = if let Some(chosen) = &mut prepared {
                     chosen.next().unwrap()
                 } else {
-                    let slots = cut.select(point, physical, loan, &mut self.word_cache);
+                    let slots = cut.select(
+                        point,
+                        physical,
+                        loan,
+                        &mut self.word_cache,
+                        &mut self.strided_cache,
+                    );
                     loan.finish_operation();
                     slots.map(|s| point.link(s, device, images)).transpose()?
                 };

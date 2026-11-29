@@ -30,7 +30,7 @@ impl Program {
     ) -> Result<Self, BootFault> {
         let banks = BankProgram::new(&analysis)?;
         let qualification = resident::QualificationProgram::new(source, &analysis);
-        let windows = roots::AccessProgram::new(&analysis, qualification.written_ssbo_mask());
+        let windows = roots::AccessProgram::new(&analysis, qualification.written_ssbos());
         let handles: Box<[Handle]> = analysis
             .images
             .iter()

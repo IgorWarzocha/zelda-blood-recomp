@@ -179,7 +179,7 @@ mod mappings {
 }
 mod material;
 mod qualification;
-pub(super) use qualification::Program as QualificationProgram;
+pub(super) use qualification::{Program as QualificationProgram, WrittenSsbos};
 mod publication;
 pub(super) use material::Material;
 pub(super) use publication::Publication;

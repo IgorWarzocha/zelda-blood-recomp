@@ -341,10 +341,14 @@ mod writer_ranges {
             let Some(end) = at.checked_add(4) else {
                 return true;
             };
+            self.blocks_range(at, end)
+        }
+
+        pub(super) fn blocks_range(&self, start: u64, end: u64) -> bool {
             let last = self.0.partition_point(|entry| entry.start < end);
-            let first = self.0[..last].partition_point(|entry| entry.prefix_end <= at);
+            let first = self.0[..last].partition_point(|entry| entry.prefix_end <= start);
             self.0[first..last].iter().any(|entry| {
-                entry.end > at && replicas::geometry_intersects(&entry.geometry, &(at..end))
+                entry.end > start && replicas::geometry_intersects(&entry.geometry, &(start..end))
             })
         }
     }
@@ -366,7 +370,11 @@ mod writer_ranges {
             let Some(end) = at.checked_add(4) else {
                 return true;
             };
-            let first = self.0.partition_point(|range| range.end <= at);
+            self.blocks_range(at, end)
+        }
+
+        pub(super) fn blocks_range(&self, start: u64, end: u64) -> bool {
+            let first = self.0.partition_point(|range| range.end <= start);
             self.0.get(first).is_some_and(|range| range.start < end)
         }
     }

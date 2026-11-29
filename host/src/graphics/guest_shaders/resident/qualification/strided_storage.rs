@@ -28,13 +28,20 @@ pub(super) struct StridedLoad {
     pub instruction: u32,
 }
 
+/// Proven global-store SSBO write set with per-slot minimum declared byte
+/// extents (`(slot, c0_ssbo_byte, min_size_bytes)`). Only produced when every
+/// reachable global store/atomic targets a proven `c[0]` SSBO slot with
+/// `ra == RZ` and a non-negative immediate offset.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::graphics::guest_shaders) struct WrittenSsbos {
+    pub mask: u32,
+    pub bounds: Box<[(u8, u32, u32)]>,
+}
+
 #[derive(Default)]
 pub(super) struct AnalysisResult {
     pub loads: platform::fast_hash::FastHashMap<u32, StridedLoad>,
-    /// Bitmask of `c[0]` storage-buffer slots proven to be the complete set of
-    /// global-write targets in this shader (only `Some` when every reachable
-    /// global store/atomic is proven to target a `c[0]` SSBO slot with `ra=RZ`).
-    pub written_ssbo_mask: Option<u32>,
+    pub written_ssbos: Option<WrittenSsbos>,
 }
 
 #[derive(Clone, Copy)]
@@ -196,8 +203,10 @@ pub(super) fn analyze(
     };
 
     // Verify all reachable global stores/atomics (`0x986`/`0x98e`) target only
-    // proven `c[0]` SSBO slots (with `ra == 255` = RZ, pure `[UR:UR+1 + imm]`).
+    // proven `c[0]` SSBO slots (with `ra == 255` = RZ, pure `[UR:UR+1 + imm]`,
+    // non-negative `imm`, and known write width) and record max end offset/slot.
     let mut written_mask = 0u32;
+    let mut written_max_end = [0u32; 32];
     let has_any_store = words.iter().any(|w| matches!(w.opcode(), 0x986 | 0x98e));
     if has_any_store || analysis.global_access & n::ACCESS_WRITE != 0 {
         for (b, block) in cfg.blocks.iter().enumerate() {
@@ -209,6 +218,30 @@ pub(super) fn analyze(
                 let op = w.opcode();
                 if matches!(op, 0x986 | 0x98e) {
                     let ur = w.bits(64, 6);
+                    let kind = w.bits(73, 3);
+                    let write_bytes = match op {
+                        0x986 => match kind {
+                            0 | 1 => 1u32,
+                            2 | 3 => 2,
+                            4 => 4,
+                            5 => 8,
+                            6 => 16,
+                            _ => return result,
+                        },
+                        0x98e => match kind {
+                            0 | 1 | 3 => 4u32,
+                            2 | 5 => 8,
+                            _ => return result,
+                        },
+                        _ => return result,
+                    };
+                    let offset = (w.word(1) as i32) >> 8;
+                    if offset < 0 {
+                        return result;
+                    }
+                    let Some(end_byte) = (offset as u32).checked_add(write_bytes) else {
+                        return result;
+                    };
                     if w.bits(72, 1) != 1
                         || w.bits(76, 1) != 0
                         || w.bits(91, 1) != 1
@@ -230,6 +263,10 @@ pub(super) fn analyze(
                         return result;
                     }
                     written_mask |= 1u32 << slot;
+                    let entry = &mut written_max_end[slot as usize];
+                    if end_byte > *entry {
+                        *entry = end_byte;
+                    }
                 }
                 step_inst(&mut state, idx, w, storage_start, storage_count);
             }
@@ -282,7 +319,20 @@ pub(super) fn analyze(
         }
     }
     if has_any_store && !result.loads.is_empty() {
-        result.written_ssbo_mask = Some(written_mask);
+        let mut bounds = Vec::new();
+        for slot in 0..32u32 {
+            if written_mask & (1u32 << slot) != 0 {
+                let Some(ssbo_byte) = storage_start.checked_add(slot * 16) else {
+                    result.loads.clear();
+                    return result;
+                };
+                bounds.push((slot as u8, ssbo_byte, written_max_end[slot as usize]));
+            }
+        }
+        result.written_ssbos = Some(WrittenSsbos {
+            mask: written_mask,
+            bounds: bounds.into_boxed_slice(),
+        });
     }
     result
 }
@@ -441,12 +491,6 @@ fn prove_c1_indirect_targets(
     direct_targets: &BTreeSet<usize>,
 ) -> Option<platform::fast_hash::FastHashMap<usize, Vec<usize>>> {
     let len = words.len();
-    if words.iter().any(|w| {
-        w.opcode() == 0x944
-            && (w.word(0) & !0xf000 != 0x944 || w.word(2) & !0x3_ffff != 0x03c0_0000)
-    }) {
-        return None;
-    }
     let lo = info.constants_offset as usize;
     let hi = lo.checked_add(info.constants_bytes as usize)?;
     let constants = code.get(lo..hi)?;
@@ -491,7 +535,8 @@ fn prove_c1_indirect_targets(
                 && bw.is_unconditional()
                 && bw.bits(16, 8) == reg
                 && bw.bits(54, 5) == 1
-                && bw.bits(73, 3) <= 4
+                && bw.bits(73, 3) == 4
+                && bw.bits(78, 2) == 0
             {
                 load = Some(before);
                 break;
@@ -567,8 +612,8 @@ fn preserves_reg_and_fallthrough(w: Word, reg: u32) -> bool {
         | 0x89c | 0x804 | 0x3a1 | 0x322 | 0x324 | 0x924 | 0x9af | 0x234 | 0x434 | 0x634
         | 0x387 | 0x987 | 0x986 | 0x98e | 0xb9b | 0x59f | 0xfae | 0xab9 | 0xabb | 0x2a5
         | 0x8a5 | 0xc82 | 0x882 | 0x287 | 0x887 | 0x883 | 0x9c3 | 0x290 | 0x890 | 0x291
-        | 0x891 | 0x292 | 0x892 | 0x299 | 0x499 | 0x899 | 0x2a4 | 0x4a4 | 0x8a4 | 0x3c2
-        | 0x3c4 | 0x886 => true,
+        | 0x891 | 0x292 | 0x892 | 0x299 | 0x499 | 0x899 | 0x2a4 | 0x4a4 | 0x8a4
+        | 0x3c2 | 0x3c4 | 0x886 | 0x2bd | 0x2be | 0x2bf => true,
 
         // Multi-GPR writers.
         0x381 | 0x981 | 0x983 | 0x984 | 0xb82 => {
@@ -600,7 +645,7 @@ fn preserves_reg_and_fallthrough(w: Word, reg: u32) -> bool {
         | 0x213 | 0xa13 | 0xc13 | 0x819 | 0x219 | 0x419 | 0xa19 | 0xc19 | 0x245 | 0xa45
         | 0xc45 | 0x306 | 0xd06 | 0x305 | 0x905 | 0xb05 | 0xd05 | 0x307 | 0xb07 | 0x308
         | 0x908 | 0xb08 | 0xd08 | 0x816 | 0x589 | 0x989 | 0xf89 | 0x803 | 0x806 | 0x23e
-        | 0x300 | 0xd00 | 0x2bd | 0x309 | 0xd09 | 0x2bf | 0x2be | 0x301 | 0x243 | 0x23a
+        | 0x300 | 0xd00 | 0x309 | 0xd09 | 0x301 | 0x243 | 0x23a
         | 0x526 | 0x326 | 0x923 | 0x927 | 0x919 | 0x81a | 0x822 | 0x230 | 0x430 | 0x630
         | 0x231 | 0x431 | 0x631 | 0x831 | 0xa31 | 0x232 | 0x832 | 0xa32 | 0x240 | 0x840 => {
             dst != reg
@@ -645,6 +690,9 @@ fn build_cfg(words: &[Word], code: &[u8], info: n::ProgramInfo) -> Option<Cfg> {
                 direct_targets.insert(target);
             }
             0x944 => {
+                if w.word(0) & !0xf000 != 0x944 || w.word(2) & !0x3_ffff != 0x03c0_0000 {
+                    return None;
+                }
                 let target = relative_branch_target(i, w, 0x944, len)?;
                 direct_targets.insert(target);
             }
@@ -918,6 +966,7 @@ fn step_inst(state: &mut State, index: usize, w: Word, storage_start: u32, stora
         && w.bits(76, 1) == 0
         && w.bits(72, 1) == 1
         && w.bits(90, 1) == 0
+        && w.bits(91, 1) == 1
         && matches!(w.bits(73, 3), 4..=6)
     {
         let kind = w.bits(73, 3);
@@ -1006,8 +1055,8 @@ fn clobber(state: &mut State, w: Word) {
         }
         0x2a5 | 0x8a5 => state.clear_urs(w.bits(16, 6), 2),
         0xc82 | 0x882 | 0x287 | 0x887 | 0x883 | 0x9c3 | 0x290 | 0x890 | 0x291 | 0x891
-        | 0x292 | 0x892 | 0x299 | 0x499 | 0x899 | 0x2a4 | 0x4a4 | 0x8a4 | 0x3c2 | 0x3c4
-        | 0x886 => state.clear_urs(w.bits(16, 6), 1),
+        | 0x292 | 0x892 | 0x299 | 0x499 | 0x899 | 0x2a4 | 0x4a4 | 0x8a4 | 0x3c2
+        | 0x3c4 | 0x886 | 0x2bd | 0x2be | 0x2bf => state.clear_urs(w.bits(16, 6), 1),
 
         // Single-register GPR writers.
         0x202 | 0x802 | 0xa02 | 0xc02 | 0x220 | 0x820 | 0xa20 | 0xc20 | 0x221 | 0x421
@@ -1019,7 +1068,7 @@ fn clobber(state: &mut State, w: Word) {
         | 0x213 | 0xa13 | 0xc13 | 0x819 | 0x219 | 0x419 | 0xa19 | 0xc19 | 0x245 | 0xa45
         | 0xc45 | 0x306 | 0xd06 | 0x305 | 0x905 | 0xb05 | 0xd05 | 0x307 | 0xb07 | 0x308
         | 0x908 | 0xb08 | 0xd08 | 0x816 | 0x589 | 0x989 | 0xf89 | 0x803 | 0x806 | 0x23e
-        | 0x300 | 0xd00 | 0x2bd | 0x309 | 0xd09 | 0x2bf | 0x2be | 0x301 | 0x243 | 0x23a
+        | 0x300 | 0xd00 | 0x309 | 0xd09 | 0x301 | 0x243 | 0x23a
         | 0x526 | 0x326 | 0x923 | 0x927 | 0x919 | 0x81a | 0x822 | 0x230 | 0x430 | 0x630
         | 0x231 | 0x431 | 0x631 | 0x831 | 0xa31 | 0x232 | 0x832 | 0xa32 | 0x240 | 0x840 => {
             state.clear_regs(dst, 1);
