@@ -169,67 +169,99 @@ impl RetainedDevice {
         self.owner.logical.dma_buf_storage.as_ref()
     }
 
-    /// Required alignment (bytes) for `VK_EXT_external_memory_host` pointer imports,
-    /// or `None` if host pointer import or BDA is unavailable on this device.
+    /// Required alignment (bytes) for `/dev/udmabuf` + `VK_EXT_external_memory_dma_buf`
+    /// direct guest pool imports, or `None` if unavailable on this device.
     pub fn host_import_alignment(&self) -> Option<u64> {
         self.owner.logical.host_import_alignment
     }
 
-    /// Import a host-aligned `memfd` canonical memory range as one `VkDeviceMemory` BO.
+    /// Export a page-aligned `F_SEAL_SHRINK`-sealed `memfd` slice via `/dev/udmabuf`
+    /// and import the resulting `dma_buf` fd as one `VkDeviceMemory` BO.
     ///
     /// # Safety
-    /// `[ptr, ptr + size)` must stay mapped read-write and committed until `owner` drops
-    /// after `vkFreeMemory`.
+    /// `memfd` must remain open and `[ptr, ptr + size)` (at `file_offset` within `memfd`)
+    /// must stay mapped read-write and committed until `owner` drops after `vkFreeMemory`.
     pub unsafe fn import_host_memory(
         &self,
+        memfd: i32,
+        file_offset: u64,
         ptr: NonNull<u8>,
         size: u64,
         usage: vk::BufferUsageFlags,
         owner: Arc<dyn Any + Send + Sync>,
     ) -> Result<HostImportedMemory, vk::Result> {
-        let alignment = self
-            .owner
-            .logical
-            .host_import_alignment
-            .ok_or(vk::Result::ERROR_EXTENSION_NOT_PRESENT)?;
-        let ext = self
-            .owner
-            .logical
-            .external_memory_host
-            .as_ref()
-            .ok_or(vk::Result::ERROR_EXTENSION_NOT_PRESENT)?;
-        if size == 0
-            || (ptr.as_ptr() as u64) & (alignment - 1) != 0
-            || size & (alignment - 1) != 0
+        #[cfg(not(target_os = "linux"))]
         {
-            return Err(vk::Result::ERROR_INVALID_EXTERNAL_HANDLE);
+            let _ = (memfd, file_offset, ptr, size, usage, owner);
+            return Err(vk::Result::ERROR_EXTENSION_NOT_PRESENT);
         }
-        let mut external = vk::ExternalMemoryBufferCreateInfo::default()
-            .handle_types(vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT);
-        let buf_info = vk::BufferCreateInfo::default()
-            .size(size)
-            .usage(usage)
-            .sharing_mode(vk::SharingMode::EXCLUSIVE)
-            .push_next(&mut external);
-        let req_info = vk::DeviceBufferMemoryRequirements::default().create_info(&buf_info);
-        let mut reqs = vk::MemoryRequirements2::default();
-        unsafe {
-            self.device()
-                .get_device_buffer_memory_requirements(&req_info, &mut reqs);
-            self.allocator().import_host_memory(
-                self.device(),
-                ext,
-                ptr,
-                size,
-                reqs.memory_requirements.memory_type_bits,
-                owner,
-                self.allocation_owner(),
-            )
+        #[cfg(target_os = "linux")]
+        {
+            let alignment = self
+                .owner
+                .logical
+                .host_import_alignment
+                .ok_or(vk::Result::ERROR_EXTENSION_NOT_PRESENT)?;
+            let ext = self
+                .owner
+                .logical
+                .external_memory_fd
+                .as_ref()
+                .ok_or(vk::Result::ERROR_EXTENSION_NOT_PRESENT)?;
+            if size == 0
+                || (ptr.as_ptr() as u64) & (alignment - 1) != 0
+                || file_offset & (alignment - 1) != 0
+                || size & (alignment - 1) != 0
+            {
+                return Err(vk::Result::ERROR_INVALID_EXTERNAL_HANDLE);
+            }
+            let mut external = vk::ExternalMemoryBufferCreateInfo::default()
+                .handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+            let buf_info = vk::BufferCreateInfo::default()
+                .size(size)
+                .usage(usage)
+                .sharing_mode(vk::SharingMode::EXCLUSIVE)
+                .push_next(&mut external);
+            let req_info = vk::DeviceBufferMemoryRequirements::default().create_info(&buf_info);
+            let mut reqs = vk::MemoryRequirements2::default();
+            unsafe {
+                self.device()
+                    .get_device_buffer_memory_requirements(&req_info, &mut reqs);
+            }
+            if reqs.memory_requirements.size > size {
+                return Err(vk::Result::ERROR_INVALID_EXTERNAL_HANDLE);
+            }
+            let exporter = crate::gpu::logical::dma_buf::SealedStorage::exporter()
+                .map_err(|_| vk::Result::ERROR_EXTENSION_NOT_PRESENT)?;
+            let dma_buf_fd = exporter
+                .export_memfd_slice(memfd, file_offset, size)
+                .map_err(|error| {
+                    eprintln!(
+                        "vk host import (udmabuf): UDMABUF_CREATE failed offset={file_offset:#x} size={size}: {error}"
+                    );
+                    if error.raw_os_error() == Some(libc::ENOMEM) {
+                        vk::Result::ERROR_OUT_OF_HOST_MEMORY
+                    } else {
+                        vk::Result::ERROR_INVALID_EXTERNAL_HANDLE
+                    }
+                })?;
+            unsafe {
+                self.allocator().import_host_memory(
+                    self.device(),
+                    ext,
+                    dma_buf_fd,
+                    ptr,
+                    size,
+                    reqs.memory_requirements.memory_type_bits,
+                    owner,
+                    self.allocation_owner(),
+                )
+            }
         }
     }
 
     /// Create a `vk::Buffer` bound at `memory_offset` within a shared [`HostImportedMemory`].
-    /// Multiple pools inside one slab BO reuse the same `VkDeviceMemory` (1 `global_bo_list` entry).
+    /// Multiple pools inside one slab BO reuse the same `VkDeviceMemory`.
     pub fn bind_host_buffer(
         &self,
         memory: &HostImportedMemory,
@@ -261,19 +293,22 @@ impl RetainedDevice {
         Ok(handle)
     }
 
-    /// Import a single host pointer range and bind a `vk::Buffer` at offset 0.
+    /// Import a single `memfd` slice via `/dev/udmabuf` and bind a `vk::Buffer` at offset 0.
     ///
     /// # Safety
-    /// `[ptr, ptr + size)` must stay mapped read-write and committed until `owner` drops
-    /// after `vkFreeMemory`.
+    /// `memfd` must remain open and `[ptr, ptr + size)` must stay mapped read-write
+    /// and committed until `owner` drops after `vkFreeMemory`.
     pub unsafe fn import_host_buffer(
         &self,
+        memfd: i32,
+        file_offset: u64,
         ptr: NonNull<u8>,
         size: u64,
         usage: vk::BufferUsageFlags,
         owner: Arc<dyn Any + Send + Sync>,
     ) -> Result<(vk::Buffer, HostImportedMemory), vk::Result> {
-        let memory = unsafe { self.import_host_memory(ptr, size, usage, owner) }?;
+        let memory =
+            unsafe { self.import_host_memory(memfd, file_offset, ptr, size, usage, owner) }?;
         let handle = self.bind_host_buffer(&memory, 0, size, usage)?;
         Ok((handle, memory))
     }

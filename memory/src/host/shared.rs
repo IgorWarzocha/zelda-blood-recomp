@@ -12,9 +12,14 @@ use std::sync::{
 use super::{MAP_NORESERVE, PROT_READ, PROT_WRITE, exclude_from_core, mmap, mmap_failed, munmap};
 
 const MAP_SHARED: c_int = 1;
+const MFD_CLOEXEC: u32 = 1;
+const MFD_ALLOW_SEALING: u32 = 2;
+const F_ADD_SEALS: c_int = 1033;
+const F_SEAL_SHRINK: c_int = 2;
 unsafe extern "C" {
     fn memfd_create(name: *const u8, flags: u32) -> c_int;
     fn ftruncate(fd: c_int, length: i64) -> c_int;
+    fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
     fn fallocate(fd: c_int, mode: c_int, offset: i64, len: i64) -> c_int;
 }
 
@@ -22,6 +27,7 @@ pub(super) struct Shared {
     fd: File,
     canonical: u64,
     len: u64,
+    discard_epoch: AtomicU64,
     pin_count: AtomicUsize,
     next_pin: AtomicU64,
     pins: Mutex<Vec<(u64, u64, u64)>>,
@@ -52,12 +58,22 @@ impl Drop for SharedPinLease {
 impl Shared {
     pub fn new(len: u64) -> io::Result<Arc<Self>> {
         let size = i64::try_from(len).map_err(|_| io::Error::other("memfd length overflow"))?;
-        let fd = unsafe { memfd_create(c"guest-pages".as_ptr().cast(), 1) };
+        let fd = unsafe {
+            memfd_create(
+                c"guest-pages".as_ptr().cast(),
+                MFD_CLOEXEC | MFD_ALLOW_SEALING,
+            )
+        };
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
         let fd = unsafe { File::from_raw_fd(fd) };
         if unsafe { ftruncate(fd.as_raw_fd(), size) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // `/dev/udmabuf` requires `F_SEAL_SHRINK` on exported memfds. `F_SEAL_SHRINK`
+        // preserves writable `MAP_SHARED` mappings and `fallocate(PUNCH_HOLE | KEEP_SIZE)`.
+        if unsafe { fcntl(fd.as_raw_fd(), F_ADD_SEALS, F_SEAL_SHRINK) } != 0 {
             return Err(io::Error::last_os_error());
         }
         let view = unsafe {
@@ -81,6 +97,7 @@ impl Shared {
             fd,
             canonical: view as u64,
             len,
+            discard_epoch: AtomicU64::new(0),
             pin_count: AtomicUsize::new(0),
             next_pin: AtomicU64::new(1),
             pins: Mutex::new(Vec::new()),
@@ -89,6 +106,10 @@ impl Shared {
 
     pub fn fd(&self) -> c_int {
         self.fd.as_raw_fd()
+    }
+
+    pub fn discard_epoch(&self) -> u64 {
+        self.discard_epoch.load(Ordering::Acquire)
     }
 
     pub fn address(&self, offset: u64) -> u64 {
@@ -122,6 +143,7 @@ impl Shared {
     /// Shared mappings retain bytes after MADV_DONTNEED. Punching the backing
     /// object is required to preserve anonymous decommit/recommit zeroing.
     pub fn discard(&self, offset: u64, len: u64) -> io::Result<()> {
+        self.discard_epoch.fetch_add(1, Ordering::AcqRel);
         if unsafe { fallocate(self.fd(), 3, offset as i64, len as i64) } != 0 {
             return Err(io::Error::last_os_error());
         }

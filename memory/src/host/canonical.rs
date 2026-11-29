@@ -2,6 +2,7 @@
 use super::{Fail, HostMap};
 use crate::PAGE_SIZE;
 use std::any::Any;
+use std::os::fd::RawFd;
 use std::ptr::NonNull;
 use std::sync::{
     Arc,
@@ -75,6 +76,10 @@ pub struct HostImportLease {
     slab_ptr: NonNull<u8>,
     slab_size: u64,
     slab_offset: u64,
+    memfd: RawFd,
+    file_offset: u64,
+    slab_file_offset: u64,
+    discard_epoch: u64,
     slab_owner: Arc<dyn Any + Send + Sync>,
     pool_pin: Arc<dyn Any + Send + Sync>,
 }
@@ -101,6 +106,27 @@ impl HostImportLease {
 
     pub fn slab_offset(&self) -> u64 {
         self.slab_offset
+    }
+
+    /// Raw file descriptor of the `F_SEAL_SHRINK`-sealed `Shared` `memfd`.
+    /// Valid for as long as `slab_owner` (or this lease) stays alive.
+    pub fn memfd(&self) -> RawFd {
+        self.memfd
+    }
+
+    /// Page-aligned byte offset into `memfd` corresponding to `canonical_ptr`.
+    pub fn file_offset(&self) -> u64 {
+        self.file_offset
+    }
+
+    /// Page-aligned byte offset into `memfd` corresponding to `slab_ptr`.
+    pub fn slab_file_offset(&self) -> u64 {
+        self.slab_file_offset
+    }
+
+    /// Monotonic punch-hole epoch on this `Shared` `memfd` when `pool_pin` was acquired.
+    pub fn discard_epoch(&self) -> u64 {
+        self.discard_epoch
     }
 
     pub fn view(&self) -> CanonicalView {
@@ -387,18 +413,33 @@ impl HostMap {
         } else {
             (addr, end)
         };
+        let file_offset = addr - map_addr;
+        let slab_file_offset = slab_addr - map_addr;
+        let slab_len = slab_end - slab_addr;
+        if file_offset & (alignment - 1) != 0
+            || slab_file_offset & (alignment - 1) != 0
+            || slab_len & (alignment - 1) != 0
+        {
+            return None;
+        }
         let _ = self.preserve_cpu_generations(addr, len);
         self.invalidate_source_receipts_for(addr, end, "host-import-lease");
-        let canonical_ptr = NonNull::new(shared.address(addr - map_addr) as *mut u8)?;
-        let slab_ptr = NonNull::new(shared.address(slab_addr - map_addr) as *mut u8)?;
-        let pool_pin: Arc<dyn Any + Send + Sync> = Arc::new(shared.pin_range(addr - map_addr, len));
+        let canonical_ptr = NonNull::new(shared.address(file_offset) as *mut u8)?;
+        let slab_ptr = NonNull::new(shared.address(slab_file_offset) as *mut u8)?;
+        let memfd = shared.fd();
+        let pool_pin: Arc<dyn Any + Send + Sync> = Arc::new(shared.pin_range(file_offset, len));
+        let discard_epoch = shared.discard_epoch();
         let slab_owner: Arc<dyn Any + Send + Sync> = shared;
         Some(HostImportLease {
             canonical_ptr,
             size: len,
             slab_ptr,
-            slab_size: slab_end - slab_addr,
+            slab_size: slab_len,
             slab_offset: addr - slab_addr,
+            memfd,
+            file_offset,
+            slab_file_offset,
+            discard_epoch,
             slab_owner,
             pool_pin,
         })

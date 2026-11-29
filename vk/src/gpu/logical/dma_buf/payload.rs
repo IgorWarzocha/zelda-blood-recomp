@@ -2,7 +2,7 @@
 use std::{
     fs::{File, OpenOptions},
     io,
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
     ptr::NonNull,
     sync::OnceLock,
 };
@@ -31,13 +31,18 @@ pub struct SealedStorage {
 pub struct StorageExporter(&'static File);
 
 impl SealedStorage {
-    pub fn padded_len(len: u64) -> Option<u64> {
+    pub fn page_size() -> Option<u64> {
         static PAGE: OnceLock<Option<u64>> = OnceLock::new();
-        let page = *PAGE.get_or_init(|| {
+        *PAGE.get_or_init(|| {
             let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-            (page > 0).then_some(page as u64)
-        });
-        let page = page?;
+            (page > 0)
+                .then_some(page as u64)
+                .filter(|p| p.is_power_of_two())
+        })
+    }
+
+    pub fn padded_len(len: u64) -> Option<u64> {
+        let page = Self::page_size()?;
         if len == 0 {
             return None;
         }
@@ -67,6 +72,24 @@ impl SealedStorage {
 }
 
 impl StorageExporter {
+    /// Export an existing `F_SEAL_SHRINK`-sealed `memfd` slice `[offset, offset + size)`
+    /// as a Linux `dma_buf` fd via `/dev/udmabuf` (`UDMABUF_CREATE`).
+    /// Both `offset` and `size` must be host-page-aligned and `size > 0`.
+    pub fn export_memfd_slice(self, memfd: RawFd, offset: u64, size: u64) -> io::Result<OwnedFd> {
+        let memfd = u32::try_from(memfd).map_err(|_| io::Error::from_raw_os_error(libc::EBADF))?;
+        if size == 0 {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        }
+        let request = Create {
+            memfd,
+            flags: CLOEXEC,
+            offset,
+            size,
+        };
+        let raw = unsafe { libc::ioctl(self.0.as_raw_fd(), CREATE, &request) };
+        owned(raw)
+    }
+
     /// Fill the original pages once. The callback sees zero-initialized bytes;
     /// the private writable mapping is gone before the exporter pins them.
     pub fn create<E>(

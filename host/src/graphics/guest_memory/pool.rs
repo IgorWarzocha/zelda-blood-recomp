@@ -380,10 +380,25 @@ impl Pools {
                 .map_err(fault)?;
                 if let Some(lease) = lease {
                     let view = lease.view();
+                    let memfd = lease.memfd();
+                    let file_offset = lease.file_offset();
+                    let slab_file_offset = lease.slab_file_offset();
+                    let discard_epoch = lease.discard_epoch();
                     let (canon_ptr, len, slab_ptr, slab_size, _offset, slab_owner, pool_pin) =
                         lease.into_owners();
                     match device
-                        .pool_host_imported(canon_ptr, len, slab_ptr, slab_size, slab_owner, pool_pin)
+                        .pool_host_imported(
+                            canon_ptr,
+                            len,
+                            slab_ptr,
+                            slab_size,
+                            memfd,
+                            file_offset,
+                            slab_file_offset,
+                            discard_epoch,
+                            slab_owner,
+                            pool_pin,
+                        )
                         .map_err(fault)?
                     {
                         Some(pool) => {

@@ -1,9 +1,9 @@
-//! Direct-coherent guest pool imports via `VK_EXT_external_memory_host`.
+//! Direct-coherent guest pool imports via `/dev/udmabuf` + `VK_EXT_external_memory_dma_buf`.
 //!
-//! RADV marks every host-imported BO non-local and adds it to `ws->global_bo_list`,
-//! validated by AMDGPU on every `vkQueueSubmit2`. This manager bounds live userptr
-//! BOs strictly (`<= MAX_HOST_IMPORT_BOS`) by importing large pools (`>= 4 MiB`)
-//! directly and coalescing smaller pools into aligned 16 MiB committed canonical slabs.
+//! Exports `F_SEAL_SHRINK`-sealed `Shared` (`memfd`) slices as Linux `dma_buf` fds and
+//! imports them directly into Vulkan via `VkImportMemoryFdInfoKHR` (`DMA_BUF_BIT_EXT`).
+//! Bounds live imported BOs strictly (`<= MAX_HOST_IMPORT_BOS`) by importing large pools
+//! (`>= 4 MiB`) directly and coalescing smaller pools into aligned 16 MiB committed slabs.
 use super::{Buffer, GuestOrigin, Memory, Pool};
 use crate::{Device, Error, context::Context};
 use ash::vk;
@@ -17,11 +17,11 @@ use std::{
     },
 };
 
-/// Aligned slab size for coalescing small CPU-accessible pools into shared userptr BOs.
+/// Aligned slab size for coalescing small CPU-accessible pools into shared DMA-BUF BOs.
 pub const SLAB_SIZE: u64 = 16 << 20;
-/// Pools at or above this size get their own exact userptr BO unless already covered.
+/// Pools at or above this size get their own exact DMA-BUF BO unless already covered.
 pub const LARGE_POOL_THRESHOLD: u64 = 4 << 20;
-/// Hard ceiling on live userptr BOs to keep RADV `ws->global_bo_list` small.
+/// Hard ceiling on live imported DMA-BUF BOs to bound AMDGPU resident BO count.
 pub const MAX_HOST_IMPORT_BOS: usize = 64;
 
 static LIVE_BOS: AtomicUsize = AtomicUsize::new(0);
@@ -38,6 +38,8 @@ pub(super) struct HostImportSlab {
     memory: HostImportedMemory,
     canonical_start: u64,
     canonical_end: u64,
+    memfd: i32,
+    discard_epoch: u64,
     device_id: usize,
 }
 
@@ -74,9 +76,10 @@ fn raw_pool_usage() -> vk::BufferUsageFlags {
         | vk::BufferUsageFlags::INDEX_BUFFER
 }
 
-/// Acquire an existing live slab covering `[canonical_ptr, canonical_ptr + size)`,
-/// or allocate a new userptr BO (exact for large pools, committed slab for small pools)
-/// while strictly enforcing `MAX_HOST_IMPORT_BOS`.
+/// Acquire an existing live slab covering `[canonical_ptr, canonical_ptr + size)` from
+/// the same `memfd` and punch-hole `discard_epoch`, or export and import a new DMA-BUF BO
+/// (exact for large pools, committed slab for small pools) while enforcing `MAX_HOST_IMPORT_BOS`.
+#[allow(clippy::too_many_arguments)]
 fn acquire_or_import(
     ctx: &Arc<Context>,
     usage: vk::BufferUsageFlags,
@@ -84,6 +87,10 @@ fn acquire_or_import(
     size: u64,
     slab_ptr: NonNull<u8>,
     slab_size: u64,
+    memfd: i32,
+    file_offset: u64,
+    slab_file_offset: u64,
+    discard_epoch: u64,
     slab_owner: Arc<dyn Any + Send + Sync>,
 ) -> Result<Option<(Arc<HostImportSlab>, u64)>, Error> {
     let device_id = Arc::as_ptr(ctx) as usize;
@@ -101,6 +108,8 @@ fn acquire_or_import(
         };
         if found.is_none()
             && slab.device_id == device_id
+            && slab.memfd == memfd
+            && slab.discard_epoch == discard_epoch
             && slab.canonical_start <= pool_start
             && pool_end <= slab.canonical_end
         {
@@ -115,15 +124,15 @@ fn acquire_or_import(
     if guard.len() >= MAX_HOST_IMPORT_BOS {
         if !CAP_WARNED.swap(true, Ordering::Relaxed) {
             eprintln!(
-                "nvn.host_import: userptr BO cap ({MAX_HOST_IMPORT_BOS}) reached; new pools fall back to device/system allocation"
+                "nvn.host_import: dma-buf BO cap ({MAX_HOST_IMPORT_BOS}) reached; new pools fall back to device/system allocation"
             );
         }
         return Ok(None);
     }
-    let (import_ptr, import_size) = if size >= LARGE_POOL_THRESHOLD {
-        (canonical_ptr, size)
+    let (import_ptr, import_file_offset, import_size) = if size >= LARGE_POOL_THRESHOLD {
+        (canonical_ptr, file_offset, size)
     } else {
-        (slab_ptr, slab_size)
+        (slab_ptr, slab_file_offset, slab_size)
     };
     let import_start = import_ptr.as_ptr() as u64;
     let import_end = import_start
@@ -133,14 +142,20 @@ fn acquire_or_import(
         return Ok(None);
     }
     let memory = match unsafe {
-        ctx.renderer
-            .import_host_memory(import_ptr, import_size, usage, slab_owner)
+        ctx.renderer.import_host_memory(
+            memfd,
+            import_file_offset,
+            import_ptr,
+            import_size,
+            usage,
+            slab_owner,
+        )
     } {
         Ok(memory) => memory,
         Err(result) => {
-            if !DECLINE_WARNED.swap(true, Ordering::Relaxed) {
+            if !DECLINE_WARNED.swap(true, Ordering::Relaxed) || size >= LARGE_POOL_THRESHOLD {
                 eprintln!(
-                    "nvn.host_import: import_host_memory declined ({result:?}) bytes={import_size}; falling back to device/system allocation"
+                    "nvn.host_import: import_host_memory declined ({result:?}) pool_bytes={size} bo_bytes={import_size} file_offset={import_file_offset:#x}; falling back to device/system allocation"
                 );
             }
             return Ok(None);
@@ -151,14 +166,16 @@ fn acquire_or_import(
         memory,
         canonical_start: import_start,
         canonical_end: import_end,
+        memfd,
+        discard_epoch,
         device_id,
     });
     guard.push(Arc::downgrade(&slab));
     let live = LIVE_BOS.fetch_add(1, Ordering::Relaxed) + 1;
     let prev_peak = PEAK_BOS.fetch_max(live, Ordering::Relaxed);
-    if size >= LARGE_POOL_THRESHOLD || live <= 4 || live > prev_peak && live % 8 == 0 {
+    if size >= LARGE_POOL_THRESHOLD || live <= 4 || (live > prev_peak && live % 8 == 0) {
         eprintln!(
-            "nvn.host_import: placement=host-import pool_bytes={size} bo_bytes={import_size} memory_type={memory_type} live_userptr_bos={live}/{MAX_HOST_IMPORT_BOS}"
+            "nvn.host_import: placement=dmabuf-import pool_bytes={size} bo_bytes={import_size} file_offset={import_file_offset:#x} memory_type={memory_type} live_dmabuf_bos={live}/{MAX_HOST_IMPORT_BOS}"
         );
     }
     let offset = pool_start - import_start;
@@ -167,12 +184,17 @@ fn acquire_or_import(
 
 impl Buffer {
     #[track_caller]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn host_imported(
         ctx: &Arc<Context>,
         canonical_ptr: NonNull<u8>,
         size: u64,
         slab_ptr: NonNull<u8>,
         slab_size: u64,
+        memfd: i32,
+        file_offset: u64,
+        slab_file_offset: u64,
+        discard_epoch: u64,
         slab_owner: Arc<dyn Any + Send + Sync>,
         pool_pin: Arc<dyn Any + Send + Sync>,
     ) -> Result<Option<Arc<Self>>, Error> {
@@ -187,6 +209,10 @@ impl Buffer {
             size,
             slab_ptr,
             slab_size,
+            memfd,
+            file_offset,
+            slab_file_offset,
+            discard_epoch,
             slab_owner,
         )?
         else {
@@ -237,7 +263,7 @@ impl Buffer {
 }
 
 impl Device {
-    /// Minimum alignment required for direct-coherent host pointer imports, or `None`.
+    /// Minimum alignment required for direct-coherent DMA-BUF guest pool imports, or `None`.
     pub fn host_import_alignment(&self) -> Option<u64> {
         self.context().renderer.host_import_alignment()
     }
@@ -247,15 +273,21 @@ impl Device {
         SLAB_SIZE
     }
 
-    /// Create a direct-coherent pool backed by `shared.canonical` via `VK_EXT_external_memory_host`.
-    /// Returns `Ok(None)` when the 64-BO userptr cap or driver qualification declines import.
+    /// Create a direct-coherent pool backed by `shared.canonical` (`memfd` via `/dev/udmabuf`
+    /// and `VK_EXT_external_memory_dma_buf`). Returns `Ok(None)` when the BO cap or driver
+    /// qualification declines import.
     #[track_caller]
+    #[allow(clippy::too_many_arguments)]
     pub fn pool_host_imported(
         &self,
         canonical_ptr: NonNull<u8>,
         size: u64,
         slab_ptr: NonNull<u8>,
         slab_size: u64,
+        memfd: i32,
+        file_offset: u64,
+        slab_file_offset: u64,
+        discard_epoch: u64,
         slab_owner: Arc<dyn Any + Send + Sync>,
         pool_pin: Arc<dyn Any + Send + Sync>,
     ) -> Result<Option<Pool>, Error> {
@@ -265,6 +297,10 @@ impl Device {
             size,
             slab_ptr,
             slab_size,
+            memfd,
+            file_offset,
+            slab_file_offset,
+            discard_epoch,
             slab_owner,
             pool_pin,
         )?

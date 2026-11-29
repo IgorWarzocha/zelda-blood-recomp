@@ -88,12 +88,7 @@ impl Logical {
         let has_clip = has(ash::ext::depth_clip_control::NAME);
         let calibrated_timestamps = has(ash::ext::calibrated_timestamps::NAME);
         let memory_budget = has(ash::ext::memory_budget::NAME);
-        let host_import_alignment = properties::host_import_alignment(
-            loaded.instance(),
-            adapter.physical,
-            has(ash::ext::external_memory_host::NAME),
-        );
-        eprintln!("vk host import: alignment={host_import_alignment:?}");
+        let _ = properties::host_import_alignment(loaded.instance(), adapter.physical, false);
         query = policy::select(query, has_provoking, &mut provoking);
         query = policy::select(query, has_mesh, &mut mesh);
         query = policy::select(query, has_clip, &mut clip);
@@ -202,6 +197,7 @@ impl Logical {
                 "vk: native KHR shading-rate attachments unavailable; bound NVN shading-rate images will fail explicitly"
             );
         }
+        let dma_buf_extensions = dma_buf::extensions_available(has);
         let dma_buf_storage = dma_buf::enabled(has);
         let matrix_enabled = cooperative_matrix || (fsr_enabled && fsr_requirements.facts.fp8);
         let mut extensions = extensions::Enabled {
@@ -217,8 +213,8 @@ impl Logical {
             attachment_feedback,
             index_type_uint8,
             cooperative_matrix: matrix_enabled,
-            host_import: host_import_alignment.is_some(),
-            dma_buf_storage,
+            host_import: false,
+            dma_buf_storage: dma_buf_extensions,
             calibrated_timestamps,
             provoking_last,
             mesh: mesh_enabled,
@@ -379,9 +375,10 @@ impl Logical {
             .map(|request| super::pipeline_capture::Capture::new(request, loaded, &device))
             .transpose()?;
         let bda = timeline.buffer_device_address != 0 && supported.shader_int64 != 0;
-        let host_import_alignment = bda.then_some(host_import_alignment).flatten();
-        let external_memory_host = host_import_alignment
-            .map(|_| ash::ext::external_memory_host::Device::new(loaded.instance(), &device));
+        let host_import_alignment =
+            dma_buf::qualify_host_import(loaded, adapter, dma_buf_extensions, bda);
+        let external_memory_fd = dma_buf_extensions
+            .then(|| ash::khr::external_memory_fd::Device::new(loaded.instance(), &device));
         Ok(Self {
             fsr: fsr_enabled.then_some(fsr_requirements.facts),
             limits: adapter.limits,
@@ -428,7 +425,7 @@ impl Logical {
             memory_budget,
             dma_buf_storage: dma_buf::qualify(loaded, adapter, dma_buf_storage, bda),
             host_import_alignment,
-            external_memory_host,
+            external_memory_fd,
             cooperative_matrix,
             vulkan_memory_model: timeline.vulkan_memory_model != 0
                 && timeline.vulkan_memory_model_device_scope != 0,

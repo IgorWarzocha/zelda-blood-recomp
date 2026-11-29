@@ -12,7 +12,8 @@ use vk_mem::{Alloc, AllocationCreateFlags, AllocationCreateInfo, MemoryUsage};
 
 use crate::error::Error;
 
-/// Direct `vkAllocateMemory` import of a host pointer via `VK_EXT_external_memory_host`.
+/// Direct `vkAllocateMemory` import of a guest `memfd` slice exported via `/dev/udmabuf`
+/// and imported with `VK_EXT_external_memory_dma_buf`.
 ///
 /// `Drop` always runs `vkFreeMemory` BEFORE dropping `_owner` (the `memfd` canonical
 /// mapping lease) and `_device_owner` (keeping `VkDevice` alive).
@@ -282,63 +283,81 @@ impl DeviceAllocator {
         Ok(lease)
     }
 
-    /// Direct `vkAllocateMemory` host-pointer import (`VK_EXT_external_memory_host`).
+    /// Direct `vkAllocateMemory` DMA-BUF import (`VK_EXT_external_memory_dma_buf`)
+    /// from a `/dev/udmabuf` fd backed by a guest `Shared` (`memfd`) slice.
     ///
     /// # Safety
-    /// `[ptr, ptr + size)` must remain mapped read-write and valid until `_owner` drops
-    /// after `vkFreeMemory`, and both `ptr` and `size` must be aligned to
-    /// `minImportedHostPointerAlignment`.
+    /// `fd` must be a valid Linux `dma_buf` fd covering `[ptr, ptr + size)` of the
+    /// `Shared` canonical mapping, which must remain mapped read-write and valid
+    /// until `_owner` drops after `vkFreeMemory`.
+    #[cfg(target_os = "linux")]
     pub(in crate::gpu) unsafe fn import_host_memory(
         &self,
         device: &ash::Device,
-        ext: &ash::ext::external_memory_host::Device,
+        ext: &ash::khr::external_memory_fd::Device,
+        fd: std::os::fd::OwnedFd,
         ptr: NonNull<u8>,
         size: u64,
         required_type_bits: u32,
         owner: Arc<dyn Any + Send + Sync>,
         device_owner: Arc<dyn Send + Sync>,
     ) -> Result<HostImportedMemory, vk::Result> {
-        let mut host_props = vk::MemoryHostPointerPropertiesEXT::default();
+        use std::os::fd::{AsRawFd, IntoRawFd};
+
+        let mut fd_props = vk::MemoryFdPropertiesKHR::default();
         unsafe {
-            (ext.fp().get_memory_host_pointer_properties_ext)(
-                ext.device(),
-                vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT,
-                ptr.as_ptr().cast(),
-                &mut host_props,
+            ext.get_memory_fd_properties(
+                vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT,
+                fd.as_raw_fd(),
+                &mut fd_props,
             )
-        }
-        .result()?;
+        }?;
         let compatible = if required_type_bits != 0 {
-            host_props.memory_type_bits & required_type_bits
+            fd_props.memory_type_bits & required_type_bits
         } else {
-            host_props.memory_type_bits
+            fd_props.memory_type_bits
         };
         let coherent =
             vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
         let cached_coherent = coherent | vk::MemoryPropertyFlags::HOST_CACHED;
-        let pick = |required: vk::MemoryPropertyFlags| {
+        let pick_system = |required: vk::MemoryPropertyFlags| {
             (0..self.props.memory_type_count).find(|&index| {
+                let kind = self.props.memory_types[index as usize];
+                let heap = self.props.memory_heaps[kind.heap_index as usize];
                 compatible & (1 << index) != 0
-                    && self.props.memory_types[index as usize]
-                        .property_flags
-                        .contains(required)
+                    && kind.property_flags.contains(required)
+                    && !kind.property_flags.intersects(
+                        vk::MemoryPropertyFlags::PROTECTED
+                            | vk::MemoryPropertyFlags::DEVICE_COHERENT_AMD,
+                    )
+                    && !heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL)
             })
         };
-        let memory_type = pick(cached_coherent)
-            .or_else(|| pick(coherent))
+        let memory_type = pick_system(cached_coherent)
+            .or_else(|| pick_system(coherent))
+            .or_else(|| {
+                (0..self.props.memory_type_count).find(|&index| {
+                    compatible & (1 << index) != 0
+                        && self.props.memory_types[index as usize]
+                            .property_flags
+                            .contains(coherent)
+                })
+            })
             .ok_or(vk::Result::ERROR_FEATURE_NOT_PRESENT)?;
         let flags = self.props.memory_types[memory_type as usize].property_flags;
         let mut alloc_flags =
             vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
-        let mut import_info = vk::ImportMemoryHostPointerInfoEXT::default()
-            .handle_type(vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT)
-            .host_pointer(ptr.as_ptr().cast());
+        let mut import_info = vk::ImportMemoryFdInfoKHR::default()
+            .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT)
+            .fd(fd.as_raw_fd());
         let alloc_info = vk::MemoryAllocateInfo::default()
             .allocation_size(size)
             .memory_type_index(memory_type)
             .push_next(&mut alloc_flags)
             .push_next(&mut import_info);
+        // Vulkan takes ownership of `fd` ONLY on `Ok`. On `Err`, `OwnedFd` closes it on drop.
         let memory = unsafe { device.allocate_memory(&alloc_info, None) }?;
+        let _ = fd.into_raw_fd();
         Ok(HostImportedMemory {
             device: device.clone(),
             memory,
