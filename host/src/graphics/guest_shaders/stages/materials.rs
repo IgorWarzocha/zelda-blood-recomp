@@ -60,6 +60,10 @@ mod retired {
             }
         }
 
+        pub(super) fn has_pending(&self) -> bool {
+            self.0.pending.load(Ordering::Acquire)
+        }
+
         pub(super) fn drain_into(&self, empty: &mut Vec<Product>) {
             if !self.0.pending.load(Ordering::Acquire) {
                 return;
@@ -101,7 +105,7 @@ impl Key {
 struct Entry {
     material: DescriptorCached<Selected>,
     charge: Charge,
-    referenced: bool,
+    referenced: std::sync::atomic::AtomicBool,
     position: u64,
 }
 
@@ -196,46 +200,84 @@ impl std::hash::Hasher for FastHash {
 }
 type FastMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FastHash>>;
 
+const SHARDS: usize = 16;
+// Byte bounds affect optional ownership only, never required realization.
+const MAX_ENTRIES: usize = 65536;
+const SHARD_MAX_ENTRIES: usize = MAX_ENTRIES / SHARDS;
+const SHARD_METADATA_BYTES: usize = retention::METADATA_BYTES / SHARDS;
+const SHARD_STORAGE_BYTES: u64 = retention::STORAGE_BYTES / (SHARDS as u64);
+
+fn shard_index(key: &Key) -> usize {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = FastHash::default();
+    key.hash(&mut hasher);
+    (hasher.finish() as usize) & (SHARDS - 1)
+}
+
 #[derive(Default)]
-pub(super) struct Selections {
+struct Shard {
     entries: FastMap<Arc<Key>, Entry>,
     order: BTreeMap<u64, Arc<Key>>,
     next_position: u64,
     retained: Retention,
     retirements: retired::Inbox,
     retired: Vec<retired::Product>,
-    hits: u64,
+    hits: std::sync::atomic::AtomicU64,
     builds: u64,
     built_rows: u64,
     slot_receipts: u64,
     directory_receipts: u64,
-    exact_hits: u64,
-    directory_hits: u64,
+    exact_hits: std::sync::atomic::AtomicU64,
+    directory_hits: std::sync::atomic::AtomicU64,
     maintenance_ticks: u64,
+}
+
+pub(super) struct Selections {
+    shards: Box<[std::sync::RwLock<Shard>; SHARDS]>,
+}
+
+impl Default for Selections {
+    fn default() -> Self {
+        Self {
+            shards: Box::new(std::array::from_fn(|_| {
+                std::sync::RwLock::new(Shard::default())
+            })),
+        }
+    }
 }
 
 impl Selections {
     pub fn select(
-        &mut self,
+        &self,
         key: Key,
         scope: &DescriptorScope,
         build: impl FnOnce(
             &[Option<u32>],
         ) -> Result<(resident::Material, Vec<DescriptorWitness>), BootFault>,
     ) -> Result<Selected, BootFault> {
-        let hit = self
-            .entries
-            .get_mut(&key)
-            .and_then(|entry| entry.material.clone_in_scope(scope).map(|hit| (entry, hit)));
-        if let Some((entry, hit)) = hit {
-            entry.referenced = true;
-            self.hits += 1;
-            if !hit.witnesses.is_empty() {
-                self.exact_hits += u64::from(hit.exact);
-                self.directory_hits += u64::from(!hit.exact);
+        use std::sync::atomic::Ordering::Relaxed;
+        let shard_lock = &self.shards[shard_index(&key)];
+        {
+            let shard = shard_lock.read().unwrap();
+            if let Some(entry) = shard.entries.get(&key)
+                && let Some(hit) = entry.material.clone_for_metadata(scope)
+            {
+                if !entry.referenced.load(Relaxed) {
+                    entry.referenced.store(true, Relaxed);
+                }
+                shard.hits.fetch_add(1, Relaxed);
+                if !hit.witnesses.is_empty() {
+                    if hit.exact {
+                        shard.exact_hits.fetch_add(1, Relaxed);
+                    } else {
+                        shard.directory_hits.fetch_add(1, Relaxed);
+                    }
+                }
+                return Ok(hit);
             }
-            return Ok(hit);
         }
+        // Build outside the shard lock so concurrent draws on other shards
+        // or the same shard never stall on descriptor selection.
         let (material, witnesses) = build(&key.words)?;
         let exact = witnesses.iter().all(|witness| {
             matches!(
@@ -243,15 +285,6 @@ impl Selections {
                 crate::graphics::guest_memory::DescriptorIdentity::Slot { .. }
             )
         });
-        if exact {
-            self.slot_receipts += witnesses.len() as u64;
-        } else {
-            self.directory_receipts += witnesses.len() as u64;
-        }
-        let (key, position) = match self.entries.get_key_value(&key) {
-            Some((key, entry)) => (key.clone(), Some(entry.position)),
-            None => (Arc::new(key), None),
-        };
         let material = Arc::new(material);
         let descriptors = &material.descriptors;
         let rows = descriptors
@@ -263,8 +296,33 @@ impl Selections {
                 .samplers
                 .as_ref()
                 .map_or(0, |(_, rows)| rows.entries.len());
-        self.builds += 1;
-        self.built_rows += rows as u64;
+
+        let mut shard = shard_lock.write().unwrap();
+        if let Some(entry) = shard.entries.get_mut(&key)
+            && let Some(hit) = entry.material.clone_in_scope(scope)
+        {
+            entry.referenced.store(true, Relaxed);
+            shard.hits.fetch_add(1, Relaxed);
+            if !hit.witnesses.is_empty() {
+                if hit.exact {
+                    shard.exact_hits.fetch_add(1, Relaxed);
+                } else {
+                    shard.directory_hits.fetch_add(1, Relaxed);
+                }
+            }
+            return Ok(hit);
+        }
+        if exact {
+            shard.slot_receipts += witnesses.len() as u64;
+        } else {
+            shard.directory_receipts += witnesses.len() as u64;
+        }
+        let (key, position) = match shard.entries.get_key_value(&key) {
+            Some((key, entry)) => (key.clone(), Some(entry.position)),
+            None => (Arc::new(key), None),
+        };
+        shard.builds += 1;
+        shard.built_rows += rows as u64;
         let selected = Selected {
             product: Arc::new(Product {
                 cache_key: key.clone(),
@@ -276,7 +334,7 @@ impl Selections {
             _retirement: None,
         };
         let mut cached = selected.clone();
-        cached._retirement = Some(self.retirements.watch(&key, &selected.material));
+        cached._retirement = Some(shard.retirements.watch(&key, &selected.material));
         let cached = DescriptorCached::new(cached, &*selected.witnesses, scope);
         let charge = Charge::from_material(
             &selected.material,
@@ -285,52 +343,82 @@ impl Selections {
             cached.retained_metadata_bytes(),
         );
         selected.charged(charge.revision);
-        if charge.oversized() {
+        if charge.oversized_for(SHARD_METADATA_BYTES, SHARD_STORAGE_BYTES) {
             // An oversized material still executes, without cache ownership.
             return Ok(selected);
         }
         let entry = Entry {
             material: cached,
             charge,
-            referenced: true,
-            position: position.unwrap_or_else(|| self.place(key.clone())),
+            referenced: std::sync::atomic::AtomicBool::new(true),
+            position: position.unwrap_or_else(|| shard.place(key.clone())),
         };
-        self.retained.retain(&entry.charge);
-        if let Some(revoked) = self.entries.insert(key, entry) {
+        shard.retained.retain(&entry.charge);
+        if let Some(revoked) = shard.entries.insert(key, entry) {
             // Release product ownership before observing whether backing
             // storage remains live in another cache, allocator or pending job.
             drop(revoked.material);
-            self.retained.release(&revoked.charge);
+            shard.retained.release(&revoked.charge);
         }
-        self.maintenance_ticks = self.maintenance_ticks.wrapping_add(1);
-        if self.maintenance_ticks.is_multiple_of(64) || self.entries.len() > MAX_ENTRIES {
-            self.trim(scope);
+        shard.maintenance_ticks = shard.maintenance_ticks.wrapping_add(1);
+        if shard.maintenance_ticks.is_multiple_of(64) || shard.entries.len() > SHARD_MAX_ENTRIES {
+            shard.trim(scope);
         }
         Ok(selected)
     }
 
-    pub fn maintain_retention(&mut self) {
-        self.release_retired();
+    pub fn maintain_retention(&self) {
+        for shard_lock in self.shards.iter() {
+            let needs = {
+                let shard = shard_lock.read().unwrap();
+                shard.retirements.has_pending()
+            };
+            if needs {
+                shard_lock.write().unwrap().release_retired();
+            }
+        }
     }
 
     pub fn totals(&self) -> (u64, u64, u64) {
-        (self.hits, self.builds, self.built_rows)
+        use std::sync::atomic::Ordering::Relaxed;
+        let (mut hits, mut builds, mut rows) = (0, 0, 0);
+        for shard_lock in self.shards.iter() {
+            let shard = shard_lock.read().unwrap();
+            hits += shard.hits.load(Relaxed);
+            builds += shard.builds;
+            rows += shard.built_rows;
+        }
+        (hits, builds, rows)
     }
 
     pub fn receipt_totals(&self) -> (u64, u64, u64, u64) {
-        (
-            self.slot_receipts,
-            self.directory_receipts,
-            self.exact_hits,
-            self.directory_hits,
-        )
+        use std::sync::atomic::Ordering::Relaxed;
+        let (mut slot, mut dir, mut exact, mut dir_hits) = (0, 0, 0, 0);
+        for shard_lock in self.shards.iter() {
+            let shard = shard_lock.read().unwrap();
+            slot += shard.slot_receipts;
+            dir += shard.directory_receipts;
+            exact += shard.exact_hits.load(Relaxed);
+            dir_hits += shard.directory_hits.load(Relaxed);
+        }
+        (slot, dir, exact, dir_hits)
+    }
+
+    // Shared catalogue publication and per-material lazy allocations advance
+    // this cheap revision. Unchanged recipes need no allocation walk.
+    pub fn finish(
+        &self,
+        key: &Arc<Key>,
+        material: &Arc<resident::Material>,
+        scope: &DescriptorScope,
+    ) {
+        let shard_lock = &self.shards[shard_index(key)];
+        let mut shard = shard_lock.write().unwrap();
+        shard.finish(key, material, scope);
     }
 }
 
-// Byte bounds affect optional ownership only, never required realization.
-const MAX_ENTRIES: usize = 65536;
-
-impl Selections {
+impl Shard {
     fn place(&mut self, key: Arc<Key>) -> u64 {
         let position = self.next_position;
         self.next_position = position.checked_add(1).expect("material clock exhausted");
@@ -358,9 +446,7 @@ impl Selections {
         }
     }
 
-    // Shared catalogue publication and per-material lazy allocations advance
-    // this cheap revision. Unchanged recipes need no allocation walk.
-    pub fn finish(
+    fn finish(
         &mut self,
         key: &Arc<Key>,
         material: &Arc<resident::Material>,
@@ -411,9 +497,9 @@ impl Selections {
     }
 
     fn over_budget(&self) -> bool {
-        self.entries.len() > MAX_ENTRIES
-            || self.byte_totals().into_iter().sum::<usize>() > retention::METADATA_BYTES
-            || self.retained.storage_bytes() > retention::STORAGE_BYTES
+        self.entries.len() > SHARD_MAX_ENTRIES
+            || self.byte_totals().into_iter().sum::<usize>() > SHARD_METADATA_BYTES
+            || self.retained.storage_bytes() > SHARD_STORAGE_BYTES
     }
 
     fn trim(&mut self, scope: &DescriptorScope) {
@@ -429,7 +515,9 @@ impl Selections {
                 .entries
                 .get_mut(&key)
                 .expect("retained selection index");
-            let keep = std::mem::take(&mut entry.referenced)
+            let keep = entry
+                .referenced
+                .swap(false, std::sync::atomic::Ordering::Relaxed)
                 && entry.material.with_scope(scope, |_| ()).is_some();
             // A second chance can admit this exact scope too. Include any
             // resulting subscription capacity before the next budget check.

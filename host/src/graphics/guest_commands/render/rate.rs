@@ -25,7 +25,7 @@ struct Key {
     mask: bool,
 }
 #[derive(Default)]
-pub(super) struct Rates {
+pub(in crate::graphics::guest_commands) struct Rates {
     last: Option<(Key, Primitive, [u32; 16])>,
 }
 pub(super) fn selector(stages: &pipelines::StageSet<Arc<StagePacket>>) -> Selector {

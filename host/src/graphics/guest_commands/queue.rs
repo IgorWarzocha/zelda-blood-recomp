@@ -14,11 +14,11 @@ mod actor {
     use super::super::list::Caches;
     use super::*;
     use crate::graphics::native_backend::{SharedDevice, lock_preparation_device};
-    use std::cell::RefCell;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    #[derive(Clone)]
     pub(in crate::graphics) struct PreparationActor {
-        pub(in crate::graphics::guest_commands) caches: RefCell<Caches>,
+        pub(in crate::graphics::guest_commands) caches: Arc<Caches>,
         pub(super) records: Arc<nvn::RecordingPool>,
         pub(super) scene_enabled: bool,
         frozen: Arc<AtomicBool>,
@@ -45,7 +45,7 @@ mod actor {
             let render = std::mem::take(&mut state.render);
             let shaders = guest.shaders.take_preparation();
             Ok(Self {
-                caches: RefCell::new(Caches { render, shaders }),
+                caches: Arc::new(Caches { render, shaders }),
                 records,
                 scene_enabled,
                 frozen,
@@ -59,9 +59,8 @@ mod actor {
         /// Nonjoining close after native issue retires. Original owner drops join
         /// entered jobs after suspended continuations release their receipts.
         pub(in crate::graphics) fn cancel(&self) {
-            let mut caches = self.caches.borrow_mut();
-            caches.shaders.cancel_compilation();
-            caches.render.cancel_preparation();
+            self.caches.shaders.cancel_compilation();
+            self.caches.render.cancel_preparation();
         }
     }
 }

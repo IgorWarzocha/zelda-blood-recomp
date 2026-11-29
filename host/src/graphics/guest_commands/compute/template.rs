@@ -35,7 +35,7 @@ impl Template {
     fn program(
         &self,
         source: &Arc<Source>,
-        shaders: &mut guest_shaders::State,
+        shaders: &guest_shaders::State,
     ) -> Result<(Arc<StageTemplate>, StageSite, bool), BootFault> {
         if let Some(procedure) = self.procedure.lock().unwrap().lend(source, None) {
             return Ok((procedure.program.clone(), procedure.site.clone(), true));
@@ -93,5 +93,41 @@ impl Template {
             packets,
             plan: self.native.clone(),
         })
+    }
+
+    pub(in crate::graphics::guest_commands) fn capture_inline(
+        &self,
+        dispatch: Dispatch,
+        operands: &LaunchOperands<'_>,
+        device: &mut Device,
+        resources: &crate::graphics::guest_memory::ReadResources,
+        shaders: &guest_shaders::State,
+        recording_pool: &nvn::RecordingPool,
+    ) -> Result<(guest_shaders::StageInvocation, nvn::LaunchPlan), BootFault> {
+        let source = operands.source(5).ok_or_else(|| {
+            fault("NVN dispatch has no compute program in its resolved queue state")
+        })?;
+        let (program, site, retained) = self.program(source, shaders)?;
+        let bindings = operands.bindings(5);
+        let mut invocation = shaders.capture_template(
+            &program,
+            device,
+            resources,
+            StageInvocationRequest {
+                bindings: &bindings,
+                launch: dispatch.launch(),
+                site: &site,
+                words: RootWords::default(),
+                textures: operands.textures(),
+                samplers: operands.samplers(),
+            },
+            recording_pool,
+        )?;
+        invocation.admit_ordered_images_inline(device);
+        platform::frame_trace::event(
+            "nvn_projected_launch",
+            format_args!("kind=compute retained_program={retained}"),
+        );
+        Ok((invocation, self.native.clone()))
     }
 }

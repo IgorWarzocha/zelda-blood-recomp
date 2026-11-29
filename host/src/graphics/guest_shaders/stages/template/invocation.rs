@@ -57,6 +57,19 @@ impl StageInvocation {
         }
     }
 
+    pub(in crate::graphics) fn admit_ordered_images_inline(&mut self, device: &Preparation) {
+        if self.0.pointer_witness.is_ok()
+            && let Err(error) = self
+                .0
+                .material
+                .selected
+                .material
+                .admit_inputs_blocking(device)
+        {
+            self.0.pointer_witness = Err(error);
+        }
+    }
+
     pub(super) fn new(
         template: Arc<StageTemplate>,
         executable: Selection,
@@ -124,6 +137,7 @@ impl StageInvocation {
         &self,
         cache: &resident::NativeCache,
         device: &mut Preparation,
+        touch_epoch: u64,
     ) -> Result<Arc<StagePacket>, BootFault> {
         let values = &self.0;
         let (artifact, link, _) = match &values.executable {
@@ -133,9 +147,9 @@ impl StageInvocation {
                 values
                     .template
                     .executables
-                    .lock()
+                    .write()
                     .map_err(fault)?
-                    .promote(pending, &artifact, &link, receipt);
+                    .promote(pending, &artifact, &link, receipt, touch_epoch);
                 values.template.remember_material(
                     &values.material.selected.material,
                     values.constant_policy,
@@ -143,6 +157,7 @@ impl StageInvocation {
                     &artifact,
                     &link,
                     receipt,
+                    touch_epoch,
                 )?;
                 (artifact, link, receipt)
             }
@@ -195,7 +210,7 @@ impl StageInvocation {
             .map_err(Clone::clone)
     }
 
-    fn finish(lease: MaterialLease, cache: &mut Cache) {
+    fn finish(lease: MaterialLease, cache: &Cache) {
         if lease.selected.charge_current() {
             return;
         }

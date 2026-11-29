@@ -121,5 +121,6 @@ fn advance(state: &mut State, waker: &Waker) {
         batch.invocations,
         batch.native,
         batch.device,
+        batch.touch_epoch,
     ));
 }

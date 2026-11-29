@@ -3,7 +3,14 @@ use super::{
     compilation::{Pending, Selection},
     *,
 };
-use std::{collections::VecDeque, mem::size_of, sync::atomic::Ordering::Relaxed};
+use std::{
+    collections::VecDeque,
+    mem::size_of,
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+};
 
 struct Signature {
     images: Vec<n::ImageBinding>,
@@ -15,6 +22,7 @@ struct Variant {
     signature: Signature,
     caps: startup::ShaderCaps,
     product: Product,
+    touched_epoch: AtomicU64,
     bytes: usize,
 }
 
@@ -66,35 +74,52 @@ impl StageTemplate {
     pub(super) fn executable(
         &self,
         material: &resident::Material,
-        compilation: &mut Compilation,
+        compilation: &Mutex<Compilation>,
+        touch_epoch: &AtomicU64,
         constant_policy: (u32, bool),
         caps: &nvn::GpuCaps,
     ) -> Result<Selection, BootFault> {
         let (readonly, qualified) = constant_policy;
-        if let Some((artifact, link)) = material.cached_executable(
-            compilation,
+        let epoch = touch_epoch.load(Relaxed);
+        if let Some((artifact, link, touch)) = material.cached_executable(
             &self.source,
             self.graphics.as_ref(),
             readonly,
             qualified,
             caps,
+            epoch,
         )? {
-            compilation.material_link_hits += 1;
+            if let Some(receipt) = touch {
+                compilation
+                    .lock()
+                    .map_err(fault)?
+                    .compiler
+                    .touch_artifact(receipt, &artifact);
+            }
             self.counts.executable_hits.fetch_add(1, Relaxed);
             self.counts.executable_owner_hits.fetch_add(1, Relaxed);
             return Ok(Selection::Ready((artifact, link, None)));
         }
         let device = startup::ShaderCaps::from(caps);
-        let hit =
-            self.executables
-                .lock()
-                .map_err(fault)?
-                .lend(self, material, constant_policy, device);
-        let selected = if let Some(hit) = hit {
-            compilation.material_link_hits += 1;
+        let hit = {
+            let guard = self.executables.read().map_err(fault)?;
+            guard.lend(self, material, constant_policy, device, epoch)
+        };
+        let selected = if let Some((index, hit, needs_touch)) = hit {
+            if index != 0
+                && let Ok(mut guard) = self.executables.try_write()
+            {
+                guard.promote_index(material, constant_policy, device);
+            }
             self.counts.executable_hits.fetch_add(1, Relaxed);
-            if let Selection::Ready((artifact, _, Some(receipt))) = &hit {
-                compilation.compiler.touch_artifact(*receipt, artifact);
+            if needs_touch
+                && let Selection::Ready((artifact, _, Some(receipt))) = &hit
+            {
+                compilation
+                    .lock()
+                    .map_err(fault)?
+                    .compiler
+                    .touch_artifact(*receipt, artifact);
             }
             hit
         } else {
@@ -115,17 +140,30 @@ impl StageTemplate {
             let spec = device.specialize(&self.source, spec)?;
             // No procedure or material lock spans persistence, executor
             // admission, or a wait on someone else's exact generation.
-            let selected = compilation.request(&self.source, spec)?;
-            compilation.material_link_builds += 1;
+            let (selected, epoch) = {
+                let mut guard = compilation.lock().map_err(fault)?;
+                let selected = guard.request(&self.source, spec)?;
+                let epoch = touch_epoch.fetch_add(1, Relaxed) + 1;
+                (selected, epoch)
+            };
             self.counts.executable_builds.fetch_add(1, Relaxed);
             self.executables
-                .lock()
+                .write()
                 .map_err(fault)?
-                .insert(signature, device, &selected);
+                .insert(signature, device, &selected, epoch);
             selected
         };
         if let Selection::Ready((artifact, link, receipt)) = &selected {
-            self.remember_material(material, constant_policy, caps, artifact, link, *receipt)?;
+            let epoch = touch_epoch.load(Relaxed);
+            self.remember_material(
+                material,
+                constant_policy,
+                caps,
+                artifact,
+                link,
+                *receipt,
+                epoch,
+            )?;
         }
         Ok(selected)
     }
@@ -138,6 +176,7 @@ impl StageTemplate {
         artifact: &Arc<n::Artifact>,
         link: &Arc<StageLink>,
         receipt: Option<n::ArtifactUse>,
+        touch_epoch: u64,
     ) -> Result<(), BootFault> {
         material.remember_executable(
             &self.source,
@@ -148,19 +187,21 @@ impl StageTemplate {
             artifact,
             link,
             receipt,
+            touch_epoch,
         )
     }
 }
 
 impl Executables {
     fn lend(
-        &mut self,
+        &self,
         template: &StageTemplate,
         material: &resident::Material,
         constant_policy: (u32, bool),
         caps: startup::ShaderCaps,
-    ) -> Option<Selection> {
-        let (index, hit) = self.entries.iter().enumerate().find_map(|(i, entry)| {
+        touch_epoch: u64,
+    ) -> Option<(usize, Selection, bool)> {
+        self.entries.iter().enumerate().find_map(|(i, entry)| {
             if entry.caps != caps {
                 return None;
             }
@@ -168,15 +209,42 @@ impl Executables {
             entry
                 .signature
                 .matches(&material.descriptors, constant_policy)
-                .then(|| (i, entry.product.lend()))
-                .and_then(|(i, product)| Some((i, product?)))
-        })?;
-        let entry = self.entries.remove(index).unwrap();
-        self.entries.push_front(entry);
-        Some(hit)
+                .then(|| {
+                    let product = entry.product.lend()?;
+                    let needs_touch = matches!(product, Selection::Ready((_, _, Some(_))))
+                        && entry.touched_epoch.load(Relaxed) != touch_epoch
+                        && entry.touched_epoch.swap(touch_epoch, Relaxed) != touch_epoch;
+                    Some((i, product, needs_touch))
+                })
+                .flatten()
+        })
     }
 
-    fn insert(&mut self, signature: Signature, caps: startup::ShaderCaps, selected: &Selection) {
+    fn promote_index(
+        &mut self,
+        material: &resident::Material,
+        constant_policy: (u32, bool),
+        caps: startup::ShaderCaps,
+    ) {
+        if let Some(index) = self.entries.iter().position(|entry| {
+            entry.caps == caps
+                && entry
+                    .signature
+                    .matches(&material.descriptors, constant_policy)
+        }) && index != 0
+        {
+            let entry = self.entries.remove(index).unwrap();
+            self.entries.push_front(entry);
+        }
+    }
+
+    fn insert(
+        &mut self,
+        signature: Signature,
+        caps: startup::ShaderCaps,
+        selected: &Selection,
+        touch_epoch: u64,
+    ) {
         let product = match selected {
             Selection::Pending(pending) => Product::Pending(Arc::downgrade(pending)),
             Selection::Ready((artifact, link, receipt)) => Product::ready(artifact, link, *receipt),
@@ -186,6 +254,7 @@ impl Executables {
             signature,
             caps,
             product,
+            touched_epoch: AtomicU64::new(touch_epoch),
             bytes,
         });
     }
@@ -196,6 +265,7 @@ impl Executables {
         artifact: &Arc<n::Artifact>,
         link: &Arc<StageLink>,
         receipt: Option<n::ArtifactUse>,
+        touch_epoch: u64,
     ) {
         let Some(index) = self.entries.iter().position(|entry| {
             matches!(&entry.product, Product::Pending(owner) if owner.as_ptr() == Arc::as_ptr(pending))
@@ -203,6 +273,7 @@ impl Executables {
         let mut entry = self.entries.remove(index).unwrap();
         self.bytes -= entry.bytes;
         entry.product = Product::ready(artifact, link, receipt);
+        entry.touched_epoch.store(touch_epoch, Relaxed);
         self.retain(entry);
     }
 

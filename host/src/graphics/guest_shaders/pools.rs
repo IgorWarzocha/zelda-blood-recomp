@@ -226,7 +226,7 @@ impl<'a> Pools<'a> {
 
     fn catalogue(
         &self,
-        cache: &mut Catalogues,
+        cache: &Catalogues,
         witness: Option<&DescriptorWitness>,
     ) -> Result<Option<&Catalogue>, BootFault> {
         let Some((pool, witness)) = self.textures.zip(witness) else {
@@ -247,7 +247,7 @@ impl<'a> Pools<'a> {
 
     pub fn wide_sampled(
         &self,
-        cache: &mut Catalogues,
+        cache: &Catalogues,
         witness: Option<&DescriptorWitness>,
         request: ViewRequest,
     ) -> Result<Arc<[WideGroup]>, BootFault> {
@@ -263,7 +263,7 @@ impl<'a> Pools<'a> {
 
     pub fn image_ids(
         &self,
-        cache: &mut Catalogues,
+        cache: &Catalogues,
         witness: Option<&DescriptorWitness>,
     ) -> Result<Vec<u32>, BootFault> {
         if self.retained_only {
@@ -283,7 +283,7 @@ impl<'a> Pools<'a> {
 
     pub fn wide_samplers(
         &self,
-        cache: &mut Catalogues,
+        cache: &Catalogues,
         witness: Option<&DescriptorWitness>,
     ) -> Result<Option<Arc<SamplerRows>>, BootFault> {
         let Some((pool, witness)) = self.samplers.zip(witness) else {

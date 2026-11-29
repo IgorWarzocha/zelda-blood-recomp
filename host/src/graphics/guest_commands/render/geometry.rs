@@ -21,7 +21,7 @@ pub(super) struct OriginOperands<'a> {
 
 impl Cache {
     pub(super) fn geometry(
-        &mut self,
+        &self,
         next: Draw,
         graphics: &dyn GraphicsRead,
         device: &mut Device,
@@ -51,13 +51,14 @@ impl Cache {
         };
         let inputs = if let Some(inputs) = retained.filter(|input| input.key == key) {
             inputs.clone()
+        } else if let Some(inputs) = self.vertex_layouts.read().unwrap().get(&key).cloned() {
+            inputs
         } else {
+            let built = Arc::new(VertexLayout::new(key, device)?);
             use std::collections::hash_map::Entry;
-            match self.vertex_layouts.entry(key) {
+            match self.vertex_layouts.write().unwrap().entry(key) {
                 Entry::Occupied(row) => row.get().clone(),
-                Entry::Vacant(row) => row
-                    .insert(Arc::new(VertexLayout::new(key, device)?))
-                    .clone(),
+                Entry::Vacant(row) => row.insert(built).clone(),
             }
         };
         let mut mesh_words = None;

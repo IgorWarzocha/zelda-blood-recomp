@@ -271,7 +271,7 @@ impl State {
         let total = jobs.len();
         let caps = ShaderCaps::from(device.caps());
         let driver = device.pipeline_compiler();
-        let template = self.compilation.compiler.fork_worker();
+        let template = self.compilation.get_mut().unwrap().compiler.fork_worker();
         let workers = startup_workers(total);
         let claimed = Mutex::new(HashSet::new());
         let (mut cached, mut built, mut pipelines, mut shared) = (0, 0, 0, 0);
@@ -311,7 +311,7 @@ impl State {
                             if source.task().is_none() {
                                 qualified_sources.insert(source.identity());
                             }
-                            self.compilation.install_startup(
+                            self.compilation.get_mut().unwrap().install_startup(
                                 source.identity(),
                                 spec.clone(),
                                 Arc::clone(&artifact),
@@ -417,7 +417,7 @@ impl State {
             started.elapsed().as_millis(),
             n::compiler_identity()
         );
-        self.compilation.startup_compute.sources.enqueue(
+        self.compilation.get_mut().unwrap().startup_compute.sources.enqueue(
             jobs.into_iter()
                 .map(|(source, _, _, _)| source)
                 .filter(|source| qualified_sources.remove(&source.identity())),

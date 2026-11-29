@@ -42,7 +42,7 @@ impl Captures {
     fn word(
         &mut self,
         resources: &Resources,
-        history: &mut PointerHistory,
+        history: &PointerHistory,
         address: u64,
         size: usize,
         at: usize,
@@ -62,7 +62,7 @@ pub(in crate::graphics::guest_shaders) fn append(
     source: &n::Source,
     launch: Launch,
     resources: &Resources,
-    history: &mut PointerHistory,
+    history: &PointerHistory,
     windows: &[Window],
     trace: bool,
 ) -> Result<Expansion, BootFault> {
@@ -201,7 +201,7 @@ pub(in crate::graphics::guest_shaders) fn append(
 
 fn direct(
     resources: &Resources,
-    history: &mut PointerHistory,
+    history: &PointerHistory,
     rows: &[(u64, Option<u64>)],
     witness: &mut PointerWitness,
     consumers: &Consumers,

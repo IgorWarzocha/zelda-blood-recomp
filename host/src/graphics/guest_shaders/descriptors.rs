@@ -176,7 +176,7 @@ impl Descriptors<CheckedView> {
         analysis: &n::Analysis,
         words: &[Option<u32>],
         directory: &Pools<'_>,
-        catalogues: &mut Catalogues,
+        catalogues: &Catalogues,
         witnesses: &[Option<DescriptorWitness>; 2],
         null_supported: bool,
     ) -> Result<Self, BootFault> {

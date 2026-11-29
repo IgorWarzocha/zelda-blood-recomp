@@ -12,7 +12,7 @@ mod materials;
 mod scalars {
     //! Retain source-only scalar structure while any installed source remains live.
     use super::*;
-    use std::sync::Weak;
+    use std::sync::{RwLock, Weak};
 
     struct Entry {
         source: Weak<n::Source>,
@@ -20,28 +20,25 @@ mod scalars {
     }
 
     #[derive(Default)]
-    pub(super) struct Programs {
+    struct Inner {
         entries: HashMap<usize, Entry>,
         inserted: usize,
     }
 
+    #[derive(Default)]
+    pub(super) struct Programs(RwLock<Inner>);
+
     impl Programs {
         pub(super) fn get(
-            &mut self,
+            &self,
             source: &Arc<n::Source>,
             analysis: &n::Analysis,
         ) -> n::ScalarProgram {
             let identity = Arc::as_ptr(source) as usize;
             // The weak source keeps its allocation identity unrecyclable. The
             // program retains expression nodes, never queued words or geometry.
-            if let Some(entry) = self.entries.get(&identity) {
+            if let Some(entry) = self.0.read().unwrap().entries.get(&identity) {
                 return entry.program.clone();
-            }
-            self.inserted += 1;
-            if self.inserted >= 64 {
-                self.entries
-                    .retain(|_, entry| entry.source.strong_count() != 0);
-                self.inserted = 0;
             }
             let extents = analysis
                 .global_roots
@@ -70,7 +67,18 @@ mod scalars {
                     },
                 ));
             let program = n::ScalarProgram::new(expressions);
-            self.entries.insert(
+            let mut inner = self.0.write().unwrap();
+            if let Some(entry) = inner.entries.get(&identity) {
+                return entry.program.clone();
+            }
+            inner.inserted += 1;
+            if inner.inserted >= 64 {
+                inner
+                    .entries
+                    .retain(|_, entry| entry.source.strong_count() != 0);
+                inner.inserted = 0;
+            }
+            inner.entries.insert(
                 identity,
                 Entry {
                     source: Arc::downgrade(source),
@@ -101,13 +109,13 @@ pub(super) struct Cache {
     pointers: crate::graphics::guest_memory::PointerHistory,
     scalar_programs: scalars::Programs,
     templates: template::Registry,
-    requests: u64,
+    requests: std::sync::atomic::AtomicU64,
 }
 
 impl Cache {
     /// Descriptor admission is a resource-value layer, separate from executable structure.
     fn select_material(
-        &mut self,
+        &self,
         source: &Arc<n::Source>,
         analysis: &n::Analysis,
         descriptor_usage: [bool; 2],
@@ -122,7 +130,7 @@ impl Cache {
             words,
             null_descriptor: caps.null_descriptor,
         };
-        let catalogues = &mut self.catalogues;
+        let catalogues = &self.catalogues;
         self.selections
             .select(key, directory.resources.descriptor_scope(), |words| {
                 let witnesses = directory
@@ -147,13 +155,28 @@ impl Cache {
     }
 
     /// Bounded aggregate receipts for ordered stage preparation.
-    fn requested(
-        &mut self,
-        compilation: &Compilation,
-        stable: &StableCache,
-    ) -> Result<(), BootFault> {
-        self.requests += 1;
-        if self.requests % 1024 == 0 {
+    fn requested(&self, stable: &StableCache) -> Result<(), BootFault> {
+        thread_local! {
+            static LOCAL_REQUESTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        }
+        let batch = LOCAL_REQUESTS.with(|cell| {
+            let next = cell.get() + 1;
+            if next >= 64 {
+                cell.set(0);
+                next
+            } else {
+                cell.set(next);
+                0
+            }
+        });
+        if batch == 0 {
+            return Ok(());
+        }
+        let prev = self
+            .requests
+            .fetch_add(batch, std::sync::atomic::Ordering::Relaxed);
+        let total = prev + batch;
+        if total / 1024 != prev / 1024 {
             // Retired material charges remain maintenance at their original
             // cadence; constructing an inactive report is not that maintenance.
             self.selections.maintain_retention();
@@ -169,12 +192,14 @@ impl Cache {
             {
                 return Ok(());
             }
-            self.templates.report(self.requests - 1);
+            let previous = total - 1;
+            self.templates.report(previous);
             let (selections, builds, rows) = self.selections.totals();
             let (slot_receipts, directory_receipts, exact_material_hits, directory_material_hits) =
                 self.selections.receipt_totals();
             let (classified, lent) = self.catalogues.row_totals();
             let catalogue_products = self.catalogues.product_totals();
+            let (material_link_hits, material_link_builds) = self.templates.executable_totals();
             let (map_reused, map_bytes, resident_directories) = {
                 let directories = stable.native.directories.lock().map_err(fault)?;
                 let (reused, bytes) = directories.totals();
@@ -202,24 +227,17 @@ impl Cache {
             platform::frame_trace::event(
                 "nvn_scalar_preparation",
                 format_args!(
-                    "previous_requests={} scalar_activation_builds={scalar_builds} scalar_activation_hits={scalar_hits} scalar_built_nodes={scalar_built_nodes} scalar_lent_nodes={scalar_lent_nodes} scalar_retained_bytes={scalar_retained_bytes} scalar_retention_refused={scalar_refused} {scalar_continuations}",
-                    self.requests - 1,
+                    "previous_requests={previous} scalar_activation_builds={scalar_builds} scalar_activation_hits={scalar_hits} scalar_built_nodes={scalar_built_nodes} scalar_lent_nodes={scalar_lent_nodes} scalar_retained_bytes={scalar_retained_bytes} scalar_retention_refused={scalar_refused} {scalar_continuations}",
                 ),
             );
             platform::frame_trace::event(
                 "nvn_descriptor_residency",
-                format_args!(
-                    "previous_requests={} {resident_directories}",
-                    self.requests - 1,
-                ),
+                format_args!("previous_requests={previous} {resident_directories}",),
             );
             platform::frame_trace::event(
                 "nvn_stage_preparation",
                 format_args!(
-                    "previous_requests={} material_hits={selections} material_builds={builds} material_rows_built={rows} catalogue_classified_rows={classified} catalogue_lent_rows={lent} {catalogue_products} directory_reused={map_reused} directory_upload_bytes={map_bytes} native_catalogue_classified_rows={native_classified} native_catalogue_lent_rows={native_lent} native_material_expanded_rows={native_expanded} native_complete_pages={complete_pages} native_complete_page_rows={complete_page_rows} native_complete_builds={complete_builds} native_complete_rows={complete_rows} native_complete_lends={complete_lends} native_complete_lent_rows={complete_lent_rows} material_link_hits={} material_link_builds={} material_slot_receipts={slot_receipts} material_directory_receipts={directory_receipts} material_exact_hits={exact_material_hits} material_directory_hits={directory_material_hits}",
-                    self.requests - 1,
-                    compilation.material_link_hits,
-                    compilation.material_link_builds,
+                    "previous_requests={previous} material_hits={selections} material_builds={builds} material_rows_built={rows} catalogue_classified_rows={classified} catalogue_lent_rows={lent} {catalogue_products} directory_reused={map_reused} directory_upload_bytes={map_bytes} native_catalogue_classified_rows={native_classified} native_catalogue_lent_rows={native_lent} native_material_expanded_rows={native_expanded} native_complete_pages={complete_pages} native_complete_page_rows={complete_page_rows} native_complete_builds={complete_builds} native_complete_rows={complete_rows} native_complete_lends={complete_lends} native_complete_lent_rows={complete_lent_rows} material_link_hits={material_link_hits} material_link_builds={material_link_builds} material_slot_receipts={slot_receipts} material_directory_receipts={directory_receipts} material_exact_hits={exact_material_hits} material_directory_hits={directory_material_hits}",
                 ),
             );
         }

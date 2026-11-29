@@ -190,6 +190,19 @@ impl Material {
         Ok(())
     }
 
+    pub(in crate::graphics::guest_shaders) fn admit_inputs_blocking(
+        &self,
+        device: &Device,
+    ) -> Result<(), BootFault> {
+        if self.inputs.get().is_none() {
+            for input in self.input_steps(device.caps().partial_descriptors) {
+                input.admit(device)?;
+            }
+            let _ = self.inputs.set(());
+        }
+        Ok(())
+    }
+
     fn input_steps<'a>(&'a self, sparse: bool) -> impl Iterator<Item = Input<'a>> {
         self.descriptors
             .images

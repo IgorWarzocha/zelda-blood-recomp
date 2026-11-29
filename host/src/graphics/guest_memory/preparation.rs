@@ -1,12 +1,15 @@
 //! Preparation borrows admitted pool, descriptor and buffer choices without
 //! the renderer owner. Mutable CPU authority remains the original shared proof.
 use super::*;
-use std::{cell::Cell, sync::Arc};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 pub(in crate::graphics) struct ReadResources {
-    owner: ReadOwners,
+    owner: Arc<ReadOwners>,
     buffers: Arc<BufferDirectory>,
-    captures: Cell<usize>,
+    captures: AtomicUsize,
 }
 
 /// A nominated pointer and its original SDK buffer bounds. Retained candidates
@@ -21,10 +24,22 @@ pub(in crate::graphics) struct PointerRange {
 impl ReadResources {
     pub(in crate::graphics) fn new(owner: ReadOwners, buffers: Arc<BufferDirectory>) -> Self {
         Self {
-            owner,
+            owner: Arc::new(owner),
             buffers,
-            captures: Cell::new(0),
+            captures: AtomicUsize::new(0),
         }
+    }
+
+    pub(in crate::graphics) fn fork(&self) -> Self {
+        Self {
+            owner: self.owner.clone(),
+            buffers: self.buffers.clone(),
+            captures: AtomicUsize::new(0),
+        }
+    }
+
+    pub(in crate::graphics) fn include_captures(&self, count: usize) {
+        self.captures.fetch_add(count, Ordering::Relaxed);
     }
 
     pub(in crate::graphics) fn descriptor_scope(&self) -> &Arc<DescriptorScope> {
@@ -32,7 +47,7 @@ impl ReadResources {
     }
 
     pub(in crate::graphics) fn captures(&self) -> usize {
-        self.captures.get()
+        self.captures.load(Ordering::Relaxed)
     }
 
     pub(in crate::graphics) fn issue_plan(&self) -> PlanProjection {
@@ -43,7 +58,7 @@ impl ReadResources {
         &self,
         read: impl FnOnce(&ReadOwners) -> Result<T, BootFault>,
     ) -> Result<T, BootFault> {
-        self.captures.set(self.captures.get() + 1);
+        self.captures.fetch_add(1, Ordering::Relaxed);
         read(&self.owner)
     }
 
@@ -126,7 +141,7 @@ impl ReadResources {
 
     pub fn select_pointer(
         &self,
-        history: &mut PointerHistory,
+        history: &PointerHistory,
         at: u64,
         fresh: Option<u64>,
     ) -> Result<Option<(u64, bool)>, BootFault> {
@@ -137,7 +152,7 @@ impl ReadResources {
     /// the history between rows, so batching it would change FIFO semantics.
     pub fn direct_pointers(
         &self,
-        history: &mut PointerHistory,
+        history: &PointerHistory,
         rows: &[(u64, Option<u64>)],
         witness: &mut PointerWitness,
     ) -> Result<Vec<PointerRange>, BootFault> {

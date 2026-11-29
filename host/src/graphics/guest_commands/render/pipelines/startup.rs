@@ -159,7 +159,7 @@ impl State {
                     Ok(reply) => dispatch.receive(
                         reply,
                         shaders,
-                        &mut self.render.pipelines.installed,
+                        self.render.pipelines.installed.get_mut().unwrap(),
                         &mut residency,
                         device,
                     )?,

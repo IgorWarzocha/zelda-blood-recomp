@@ -85,7 +85,11 @@ mod startup_work {
 use super::native_backend::{Call, GuestDevice};
 use super::{BootFault, fault};
 use shader::native as n;
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{Arc, Mutex, RwLock, atomic::AtomicU64},
+};
 
 use banks::Banks;
 pub(super) use banks::{
@@ -110,10 +114,11 @@ pub(super) use startup_work::startup_workers;
 #[derive(Default)]
 pub(crate) struct State {
     programs: HashMap<u64, Arc<Program>>,
-    compilation: Compilation,
+    compilation: Mutex<Compilation>,
+    artifact_touch_epoch: AtomicU64,
     recipes: stages::Cache,
     stable: resident::StableCache,
-    mesh_pairs: HashMap<([u8; 32], [u8; 32]), Arc<n::Source>>,
+    mesh_pairs: RwLock<HashMap<([u8; 32], [u8; 32]), Arc<n::Source>>>,
     shader_lead: prediction::Nomination,
 }
 
@@ -127,8 +132,6 @@ struct Compilation {
     workers: Option<artifact_flights::Workers>,
     lead: Option<prediction::Worker>,
     cancelled: Arc<n::OptimizerCancellation>,
-    material_link_hits: u64,
-    material_link_builds: u64,
 }
 
 struct Product {
@@ -189,19 +192,20 @@ fn rate_selector(artifact: &n::Artifact) -> nvn::graphics::rate_palette::Selecto
 impl State {
     /// Stop admission without joining under the preparation or SDK owner.
     /// Normal destruction joins active compiler owners after borrowers retire.
-    pub(in crate::graphics) fn cancel_compilation(&mut self) {
-        self.compilation.cancelled.stop();
-        if let Some(workers) = &self.compilation.workers {
+    pub(in crate::graphics) fn cancel_compilation(&self) {
+        let compilation = self.compilation.lock().unwrap_or_else(|e| e.into_inner());
+        compilation.cancelled.stop();
+        if let Some(workers) = &compilation.workers {
             workers.cancel();
         }
-        if let Some(lead) = &self.compilation.lead {
+        if let Some(lead) = &compilation.lead {
             lead.close();
         }
     }
 
     pub(in crate::graphics) fn take_preparation(&mut self) -> Self {
-        // SDK source installation keeps its original book. Only the serial
-        // preparation actor consumes and mutates these compiled products.
+        // SDK source installation keeps its original book. Only the preparation
+        // actor consumes and shares these compiled products.
         let programs = std::mem::take(&mut self.programs);
         let preparation = std::mem::take(self);
         self.programs = programs;
@@ -210,7 +214,11 @@ impl State {
     }
 
     pub(crate) fn set_directory(&mut self, directory: &Path) {
-        self.compilation.compiler.set_directory(directory);
+        self.compilation
+            .get_mut()
+            .unwrap()
+            .compiler
+            .set_directory(directory);
     }
 
     pub(in crate::graphics) fn shader_lead(&self) -> ShaderLead {
@@ -225,21 +233,27 @@ impl State {
     }
 
     pub(super) fn pair_mesh(
-        &mut self,
+        &self,
         mesh: &Arc<n::Source>,
         task: Option<&Arc<n::Source>>,
     ) -> Arc<n::Source> {
         let Some(task) = task else {
             return Arc::clone(mesh);
         };
+        let key = (mesh.identity(), task.identity());
+        if let Some(hit) = self.mesh_pairs.read().unwrap().get(&key) {
+            return hit.clone();
+        }
         self.mesh_pairs
-            .entry((mesh.identity(), task.identity()))
+            .write()
+            .unwrap()
+            .entry(key)
             .or_insert_with(|| n::Source::shared_pair(mesh, Arc::clone(task)))
             .clone()
     }
 
     pub(super) fn compute_pipeline(
-        &mut self,
+        &self,
         device: &super::native_backend::Preparation,
         stage: &StagePacket,
     ) -> Result<nvn::Pipeline, BootFault> {

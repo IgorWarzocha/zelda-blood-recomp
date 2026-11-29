@@ -97,7 +97,7 @@ impl DrawTemplate {
         output: usize,
         source: &Arc<Source>,
         interface: &Arc<GraphicsInterface>,
-        shaders: &mut guest_shaders::State,
+        shaders: &guest_shaders::State,
     ) -> Result<Arc<StageProcedure>, BootFault> {
         if let Some(owner) = self.state.lock().unwrap().stages[output].lend(source, Some(interface))
         {
@@ -223,6 +223,87 @@ impl DrawTemplate {
             template: self.clone(),
         }))
     }
+
+    pub(in crate::graphics::guest_commands) fn capture_invocation_inline(
+        &self,
+        sources: DrawSources<'_>,
+        operands: &LaunchOperands<'_>,
+        device: &mut Device,
+        resources: &Resources,
+        render: &Cache,
+        shaders: &guest_shaders::State,
+        recording_pool: &nvn::RecordingPool,
+    ) -> Result<Option<DrawInvocation>, BootFault> {
+        let graphics = operands.graphics();
+        if !sources.active {
+            return Ok(None);
+        }
+        let next = sources.draw;
+        let mesh = next.topology.is_none();
+        if !mesh && (2..5).any(|slot| operands.source(slot).is_some()) {
+            return Err(fault(
+                "geometry/tessellation stage interface is not qualified for native NVN",
+            ));
+        }
+        let retained = self.state.lock().unwrap().inputs.clone();
+        let geometry = render.geometry(next, graphics, device, retained.as_ref())?;
+        self.state.lock().unwrap().inputs = Some(geometry.inputs.clone());
+        let mut stages: [Option<StageInvocation>; 4] = Default::default();
+        let mut origin = None;
+        let capture: Result<(), BootFault> = (|| {
+            for input in stages::inputs(sources, shaders).into_iter().flatten() {
+                let input = input?;
+                let interface = if input.output == 1 {
+                    render.fragment_interface(&geometry.attachments)
+                } else {
+                    &geometry.inputs.interface
+                };
+                let procedure = self.stage(input.output, &input.source, interface, shaders)?;
+                let bindings = operands.bindings(input.slot);
+                let mut stage = shaders.capture_template(
+                    &procedure.program,
+                    device,
+                    resources,
+                    StageInvocationRequest {
+                        bindings: &bindings,
+                        launch: input.launch,
+                        site: &procedure.site,
+                        words: RootWords {
+                            flags: (graphics.color().unwrap_or(COLOR) >> 12) & 15,
+                            alpha_reference: graphics.alpha_ref().unwrap_or_default().to_bits(),
+                            first_mesh_group: input.first_mesh_group,
+                        },
+                        textures: operands.textures(),
+                        samplers: operands.samplers(),
+                    },
+                    recording_pool,
+                )?;
+                stage.admit_ordered_images_inline(device);
+                stages[input.output] = Some(stage);
+                if input.output == 1 && procedure.program.scene_origin_reader() {
+                    origin = Some(Origin {
+                        texture: bindings.texture(10)?,
+                        camera: bindings.uniform(0)?,
+                        directory: operands.textures().cloned(),
+                    });
+                }
+            }
+            Ok(())
+        })();
+        let capture_error = match capture {
+            Err(error) if stages.iter().all(Option::is_none) => return Err(error),
+            result => result.err(),
+        };
+        Ok(Some(DrawInvocation {
+            stages,
+            capture_error,
+            geometry,
+            graphics: operands.owned_graphics(),
+            sources: [if mesh { 3 } else { 0 }, 1].map(|output| sources.original(output).cloned()),
+            origin,
+            template: self.clone(),
+        }))
+    }
 }
 
 impl DrawInvocation {
@@ -264,8 +345,9 @@ impl DrawInvocation {
 }
 
 impl Cache {
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::graphics::guest_commands) fn record_invocation(
-        &mut self,
+        &self,
         invocation: DrawInvocation,
         stages: [Option<Arc<StagePacket>>; 4],
         modes: DeviceModes,
@@ -275,6 +357,7 @@ impl Cache {
         requirements: &mut Requirements,
         scene_enabled: bool,
         samples: Option<&nvn::Samples>,
+        rates: &mut rate::Rates,
     ) -> Result<Option<SceneDraw>, BootFault> {
         let origin = invocation.origin.as_ref().map(|origin| OriginOperands {
             texture: origin.texture,
@@ -295,6 +378,7 @@ impl Cache {
             requirements,
             scene_enabled,
             samples,
+            rates,
         )
     }
 }

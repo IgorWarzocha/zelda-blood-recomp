@@ -10,6 +10,7 @@ pub(super) struct Window {
     pub pending: Option<nvn::Recording>,
     pending_gates: Vec<(std::ops::Range<usize>, Condition)>,
     pending_has_unconditional: bool,
+    rates: render::Rates,
     retention: Option<Cursor>,
     entries: VecDeque<Entry>,
     launches: usize,
@@ -208,6 +209,414 @@ impl Window {
         runtime.run(|owner| self.flush_pending_with(owner))
     }
 
+    pub(super) fn seal_with(&mut self, owner: &Realize<'_>) -> Result<(), BootFault> {
+        self.flush_pending_with(owner)
+    }
+
+    pub(super) fn publish_chunk(
+        &mut self,
+        chunk: &mut Native,
+        output: &mut Output<'_>,
+    ) -> Result<(), BootFault> {
+        self.native.engine = chunk.engine.or(self.native.engine);
+        self.native.unstable |= chunk.unstable;
+        self.native.requirements.include(&chunk.requirements)?;
+        output.move_prefix(chunk)
+    }
+
+    pub(super) fn merge_chunk_stats(
+        &mut self,
+        admitted: usize,
+        compute: usize,
+        recorded: usize,
+        operation_seals: usize,
+    ) {
+        self.admitted += admitted;
+        self.compute += compute;
+        self.recorded += recorded;
+        self.operation_seals += operation_seals;
+    }
+
+    pub(super) fn chunk_stats(&self) -> (usize, usize, usize, usize) {
+        (
+            self.admitted,
+            self.compute,
+            self.recorded,
+            self.operation_seals,
+        )
+    }
+
+    /// Execute one parallelizable step inline end-to-end on a chunk worker core,
+    /// bypassing micro-job dispatch to `RecordingPool`.
+    pub(super) fn execute_chunk_step(
+        &mut self,
+        step: &Step,
+        incoming: &Context,
+        owner: &mut Realize<'_>,
+    ) -> Result<(), BootFault> {
+        let capacity = nvn::CommandCapacity::current().source_operations;
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|r| r.native_commands() >= capacity)
+        {
+            self.operation_seals += 1;
+            self.flush_pending_with(owner)?;
+        }
+        match step {
+            Step::Draw { draw, site, local } => {
+                let operands = LaunchOperands::new(local, incoming, owner.values);
+                let sources = render::DrawSources::new(*draw, &operands);
+                for source in sources.analysis().into_iter().flatten() {
+                    if !source.analysis_result_ready() {
+                        source.nominate_ordered_analysis();
+                        let _ = source.prepared_analysis();
+                    }
+                }
+                if let Some(test) = sources.condition {
+                    self.execute_conditional_draw_inline(site, sources, &operands, test, owner)
+                } else {
+                    self.execute_draw_inline(site, sources, &operands, owner)
+                }
+            }
+            Step::Dispatch {
+                dispatch,
+                site,
+                local,
+            } => {
+                let operands = LaunchOperands::new(local, incoming, owner.values);
+                if let Some(source) = operands.source(5)
+                    && !source.analysis_result_ready()
+                {
+                    source.nominate_ordered_analysis();
+                    let _ = source.prepared_analysis();
+                }
+                self.native.requirements.contextual();
+                let (invocation, plan) = site.capture_inline(
+                    *dispatch,
+                    &operands,
+                    owner.device,
+                    owner.resources,
+                    owner.shaders,
+                    owner.recording_pool,
+                )?;
+                let inputs = [Some(invocation), None, None, None];
+                if guest_shaders::State::has_pending_stage(&inputs) {
+                    self.flush_pending_ready(owner.device)?;
+                }
+                let [Some(packet), None, None, None] =
+                    owner
+                        .shaders
+                        .resolve_invocations_inline(owner.device, inputs, None)?
+                else {
+                    unreachable!("one stage packet per captured dispatch");
+                };
+                if !self.pending_gates.is_empty() {
+                    self.flush_pending_with(owner)?;
+                }
+                let recording = self
+                    .pending
+                    .get_or_insert_with(|| owner.device.begin_recording());
+                let marker = dispatch.record_prepared(
+                    &plan,
+                    packet,
+                    owner.shaders,
+                    owner.device,
+                    recording,
+                    &mut self.native.requirements,
+                    owner.scene_enabled,
+                )?;
+                self.pending_has_unconditional = true;
+                if let Some(marker) = marker {
+                    self.flush_pending_with(owner)?;
+                    self.native
+                        .point(self.native.span.programs.len(), &Point::Scene(marker));
+                }
+                self.admitted += 1;
+                self.compute += 1;
+                self.recorded += 1;
+                Ok(())
+            }
+            Step::Samples { destination } => {
+                let Some(samples) = owner.samples else {
+                    return Err(fault("NVN samples passed needs precise occlusion queries"));
+                };
+                self.native.requirements.contextual();
+                let recording = self
+                    .pending
+                    .get_or_insert_with(|| owner.device.begin_recording());
+                owner
+                    .device
+                    .record(recording, |r| match destination {
+                        Some(destination) => samples.report(r, destination),
+                        None => samples.reset(r),
+                    })
+                    .map_err(fault)
+            }
+            Step::Barrier {
+                barrier,
+                standalone,
+            } => {
+                if self.pending.is_none() && *standalone {
+                    self.native.span.programs.push(
+                        owner
+                            .device
+                            .barrier_program_scoped(*barrier)
+                            .map_err(fault)?,
+                    );
+                } else {
+                    self.pending
+                        .get_or_insert_with(|| owner.device.begin_recording())
+                        .barrier_scoped(*barrier);
+                }
+                Ok(())
+            }
+            _ => unreachable!("non-parallel step in command chunk"),
+        }
+    }
+
+    fn execute_draw_inline(
+        &mut self,
+        site: &render::DrawTemplate,
+        sources: render::DrawSources<'_>,
+        operands: &LaunchOperands<'_>,
+        owner: &mut Realize<'_>,
+    ) -> Result<(), BootFault> {
+        self.native.requirements.contextual();
+        self.native.requirements.modes(owner.modes)?;
+        let Some(mut invocation) = site.capture_invocation_inline(
+            sources,
+            operands,
+            owner.device,
+            owner.resources,
+            owner.render,
+            owner.shaders,
+            owner.recording_pool,
+        )?
+        else {
+            return Ok(());
+        };
+        let inputs = std::mem::take(&mut invocation.stages);
+        let tail_fault = invocation.capture_error.take();
+        if guest_shaders::State::has_pending_stage(&inputs) {
+            self.flush_pending_ready(owner.device)?;
+        }
+        let stages =
+            owner
+                .shaders
+                .resolve_invocations_inline(owner.device, inputs, tail_fault)?;
+        if !self.pending_gates.is_empty() {
+            self.flush_pending_with(owner)?;
+        }
+        let scene = Captured::record_invocation(
+            invocation,
+            stages,
+            owner,
+            &mut self.native,
+            &mut self.pending,
+            &mut self.rates,
+        )?;
+        if self.pending.is_some() {
+            self.pending_has_unconditional = true;
+        }
+        if let Some(scene) = scene {
+            match scene {
+                render::SceneDraw::After(marker) => {
+                    self.flush_pending_with(owner)?;
+                    self.native
+                        .point(self.native.span.programs.len(), &Point::Scene(marker));
+                }
+                other => {
+                    self.flush_pending_with(owner)?;
+                    self.native
+                        .after_draw(Some(other), owner, &mut self.pending)?;
+                }
+            }
+        }
+        self.admitted += 1;
+        self.recorded += 1;
+        Ok(())
+    }
+
+    fn execute_conditional_draw_inline(
+        &mut self,
+        site: &render::DrawTemplate,
+        sources: render::DrawSources<'_>,
+        operands: &LaunchOperands<'_>,
+        test: Condition,
+        owner: &mut Realize<'_>,
+    ) -> Result<(), BootFault> {
+        let mut body = Native::default();
+        body.requirements.contextual();
+        let capture = body.requirements.modes(owner.modes).and_then(|()| {
+            site.capture_invocation_inline(
+                sources,
+                operands,
+                owner.device,
+                owner.resources,
+                owner.render,
+                owner.shaders,
+                owner.recording_pool,
+            )
+        });
+        let (invocation, stages) = match capture {
+            Ok(Some(mut invocation)) => {
+                let inputs = std::mem::take(&mut invocation.stages);
+                let tail_fault = invocation.capture_error.take();
+                if guest_shaders::State::has_pending_stage(&inputs) {
+                    self.flush_pending_ready(owner.device)?;
+                }
+                match owner
+                    .shaders
+                    .resolve_invocations_inline(owner.device, inputs, tail_fault)
+                {
+                    Ok(stages) => (Some(invocation), Some(stages)),
+                    Err(error) => {
+                        body = failure(error);
+                        (None, None)
+                    }
+                }
+            }
+            Ok(None) => (None, None),
+            Err(error) => {
+                body = failure(error);
+                (None, None)
+            }
+        };
+        if self.pending_gates.is_empty() && self.pending_has_unconditional {
+            self.flush_pending_with(owner)?;
+        }
+        if let (Some(invocation), Some(stages)) = (invocation, stages) {
+            self.admitted += 1;
+            if owner.device.caps().conditional_rendering
+                && body.span.programs.is_empty()
+                && body.span.points.is_empty()
+                && invocation.can_inline_conditional(&stages, owner.scene_enabled)
+            {
+                let recording = self
+                    .pending
+                    .get_or_insert_with(|| owner.device.begin_recording());
+                recording.cut_predicate_piece();
+                let start = recording.native_commands();
+                match owner.render.record_invocation(
+                    invocation,
+                    stages,
+                    owner.modes,
+                    owner.resources,
+                    owner.device,
+                    recording,
+                    &mut self.native.requirements,
+                    owner.scene_enabled,
+                    owner.samples,
+                    &mut self.rates,
+                ) {
+                    Ok(None) => {
+                        let end = recording.native_commands();
+                        if end > start {
+                            recording.cut_predicate_piece();
+                            self.pending_gates.push((start..end, test));
+                        }
+                        self.native.requirements.include(&body.requirements)?;
+                        self.native.requirements.contextual();
+                        self.recorded += 1;
+                        return Ok(());
+                    }
+                    Ok(Some(render::SceneDraw::After(marker))) => {
+                        let end = recording.native_commands();
+                        if end > start {
+                            recording.cut_predicate_piece();
+                            self.pending_gates.push((start..end, test));
+                        }
+                        self.native.requirements.include(&body.requirements)?;
+                        self.native.requirements.contextual();
+                        self.flush_pending_with(owner)?;
+                        self.native
+                            .point(self.native.span.programs.len(), &Point::Scene(marker));
+                        self.recorded += 1;
+                        return Ok(());
+                    }
+                    Ok(Some(scene)) => {
+                        let mut local_pending = None;
+                        let result = body
+                            .after_draw(Some(scene), owner, &mut local_pending)
+                            .and_then(|()| {
+                                if body.span.programs.is_empty() && body.span.points.is_empty() {
+                                    body.flush_conditional(owner, &mut local_pending)
+                                } else {
+                                    body.flush(owner, &mut local_pending).map(|()| None)
+                                }
+                            });
+                        if let Err(error) = result {
+                            body = failure(error);
+                        }
+                        self.flush_pending_with(owner)?;
+                        let conditional = Conditional {
+                            test,
+                            reference: false,
+                            body,
+                            draw: None,
+                        };
+                        let (recorded, _) = conditional.record_fallback(
+                            None,
+                            owner,
+                            &mut self.native,
+                            &mut self.rates,
+                        )?;
+                        self.recorded += usize::from(recorded);
+                        return Ok(());
+                    }
+                    Err(error) => {
+                        body = failure(error);
+                        self.flush_pending_with(owner)?;
+                        let conditional = Conditional {
+                            test,
+                            reference: false,
+                            body,
+                            draw: None,
+                        };
+                        let (recorded, _) = conditional.record_fallback(
+                            None,
+                            owner,
+                            &mut self.native,
+                            &mut self.rates,
+                        )?;
+                        self.recorded += usize::from(recorded);
+                        return Ok(());
+                    }
+                }
+            }
+            self.flush_pending_with(owner)?;
+            let conditional = Conditional {
+                test,
+                reference: false,
+                body,
+                draw: Some(Captured {
+                    invocation,
+                    packets: guest_shaders::StagePackets::empty(),
+                }),
+            };
+            let (recorded, _) = conditional.record_fallback(
+                Some(stages),
+                owner,
+                &mut self.native,
+                &mut self.rates,
+            )?;
+            self.recorded += usize::from(recorded);
+            return Ok(());
+        }
+        self.flush_pending_with(owner)?;
+        let conditional = Conditional {
+            test,
+            reference: false,
+            body,
+            draw: None,
+        };
+        let (recorded, _) =
+            conditional.record_fallback(None, owner, &mut self.native, &mut self.rates)?;
+        self.recorded += usize::from(recorded);
+        Ok(())
+    }
+
     pub(super) fn publish(&mut self, output: &mut Output<'_>) -> Result<(), BootFault> {
         if let Some(cursor) = &mut self.retention {
             output.lend_prefix(&self.native, cursor)
@@ -324,7 +733,8 @@ impl Window {
                 if !self.pending_gates.is_empty() {
                     self.flush_pending_with(owner)?;
                 }
-                let scene = draw.record(owner, &mut self.native, &mut self.pending)?;
+                let scene =
+                    draw.record(owner, &mut self.native, &mut self.pending, &mut self.rates)?;
                 if self.pending.is_some() {
                     self.pending_has_unconditional = true;
                 }
@@ -353,6 +763,7 @@ impl Window {
                     &mut self.native,
                     &mut self.pending,
                     &mut self.pending_gates,
+                    &mut self.rates,
                 )? {
                     ConditionalOutcome::Inlined(recorded) => {
                         self.recorded += usize::from(recorded);
@@ -365,8 +776,12 @@ impl Window {
                     }
                     ConditionalOutcome::Fallback(body, pre_stages) => {
                         self.flush_pending_with(owner)?;
-                        let (recorded, _) =
-                            body.record_fallback(pre_stages, owner, &mut self.native)?;
+                        let (recorded, _) = body.record_fallback(
+                            pre_stages,
+                            owner,
+                            &mut self.native,
+                            &mut self.rates,
+                        )?;
                         self.recorded += usize::from(recorded);
                     }
                 }
@@ -520,13 +935,14 @@ impl Captured {
         owner: &mut Realize<'_>,
         native: &mut Native,
         pending: &mut Option<nvn::Recording>,
+        rates: &mut render::Rates,
     ) -> Result<Option<render::SceneDraw>, BootFault> {
         let Self {
             invocation,
             packets,
         } = self;
         let stages = packets.results(owner.shaders, owner.device)?;
-        Self::record_invocation(invocation, stages, owner, native, pending)
+        Self::record_invocation(invocation, stages, owner, native, pending, rates)
     }
 
     fn record_invocation(
@@ -535,6 +951,7 @@ impl Captured {
         owner: &mut Realize<'_>,
         native: &mut Native,
         pending: &mut Option<nvn::Recording>,
+        rates: &mut render::Rates,
     ) -> Result<Option<render::SceneDraw>, BootFault> {
         let recording = pending.get_or_insert_with(|| owner.device.begin_recording());
         owner.render.record_invocation(
@@ -547,6 +964,7 @@ impl Captured {
             &mut native.requirements,
             owner.scene_enabled,
             owner.samples,
+            rates,
         )
     }
 
@@ -612,6 +1030,7 @@ impl Conditional {
         native: &mut Native,
         pending: &mut Option<nvn::Recording>,
         gates: &mut Vec<(std::ops::Range<usize>, Condition)>,
+        rates: &mut render::Rates,
     ) -> Result<ConditionalOutcome, BootFault> {
         if self.reference
             || !owner.device.caps().conditional_rendering
@@ -653,6 +1072,7 @@ impl Conditional {
             &mut native.requirements,
             owner.scene_enabled,
             owner.samples,
+            rates,
         ) {
             Ok(None) => {
                 let end = recording.native_commands();
@@ -705,6 +1125,7 @@ impl Conditional {
         pre_stages: Option<[Option<Arc<guest_shaders::StagePacket>>; 4]>,
         owner: &mut Realize<'_>,
         native: &mut Native,
+        rates: &mut render::Rates,
     ) -> Result<(bool, bool), BootFault> {
         let admitted = self.draw.is_some() || !self.body.span.programs.is_empty();
         let mut pending = None;
@@ -719,9 +1140,10 @@ impl Conditional {
                         owner,
                         &mut self.body,
                         &mut pending,
+                        rates,
                     )?
                 } else {
-                    draw.record(owner, &mut self.body, &mut pending)?
+                    draw.record(owner, &mut self.body, &mut pending, rates)?
                 };
                 self.body.after_draw(scene, owner, &mut pending)
             })

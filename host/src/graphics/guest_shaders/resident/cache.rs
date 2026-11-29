@@ -2,16 +2,21 @@
 use super::*;
 use crate::graphics::pipeline_work::{DriverWork, Job, Words};
 use std::sync::{
-    Mutex,
-    atomic::{AtomicU64, Ordering},
+    Mutex, RwLock,
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
+
+#[derive(Default)]
+struct ComputeCache {
+    compute: HashMap<[u8; 32], Vec<InstalledCompute>>,
+    installed_compute: VecDeque<([u8; 32], nvn::DescriptorLayout)>,
+}
 
 #[derive(Default)]
 pub(in crate::graphics::guest_shaders) struct StableCache {
     pub native: Arc<NativeCache>,
     pub(in crate::graphics::guest_shaders) driver: DriverWork,
-    compute: HashMap<[u8; 32], Vec<InstalledCompute>>,
-    installed_compute: VecDeque<([u8; 32], nvn::DescriptorLayout)>,
+    compute: RwLock<ComputeCache>,
 }
 
 #[derive(Default)]
@@ -88,30 +93,35 @@ impl NativeCache {
 struct InstalledCompute {
     layout: nvn::DescriptorLayout,
     pipeline: Pipeline,
-    startup: bool,
+    startup: AtomicBool,
 }
 
 impl StableCache {
     pub(in crate::graphics::guest_shaders) fn compute_pipeline(
-        &mut self,
+        &self,
         device: &Device,
         artifact: &Arc<n::Artifact>,
         stage_layout: &nvn::DescriptorLayout,
         stage: nvn::graphics::DeviceShaderStage<'_>,
     ) -> Result<Pipeline, BootFault> {
         let identity = artifact.fingerprint;
-        if let Some(installed) = self.compute.get_mut(&identity).and_then(|entries| {
-            entries.iter_mut().find(|entry| {
-                entry.layout.same_owner(stage_layout) || &entry.layout == stage_layout
-            })
-        }) {
-            if std::mem::take(&mut installed.startup) {
-                eprintln!(
-                    "native.startup compute PSO consumed artifact={}",
-                    super::startup::hex(identity)
-                );
+        {
+            let cache = self.compute.read().unwrap();
+            if let Some(installed) = cache.compute.get(&identity).and_then(|entries| {
+                entries.iter().find(|entry| {
+                    entry.layout.same_owner(stage_layout) || &entry.layout == stage_layout
+                })
+            }) {
+                if installed.startup.load(Ordering::Relaxed)
+                    && installed.startup.swap(false, Ordering::Relaxed)
+                {
+                    eprintln!(
+                        "native.startup compute PSO consumed artifact={}",
+                        super::startup::hex(identity)
+                    );
+                }
+                return Ok(installed.pipeline.clone());
             }
-            return Ok(installed.pipeline.clone());
         }
         let compiler = device.pipeline_compiler();
         let (pipeline, job) = compiler
@@ -143,28 +153,29 @@ impl StableCache {
     }
 
     pub(in crate::graphics::guest_shaders) fn publish_compute(
-        &mut self,
+        &self,
         identity: [u8; 32],
         layout: nvn::DescriptorLayout,
         pipeline: Pipeline,
         startup: bool,
     ) {
-        let entries = self.compute.entry(identity).or_default();
+        let mut cache = self.compute.write().unwrap();
+        let entries = cache.compute.entry(identity).or_default();
         if entries.iter().any(|entry| entry.layout == layout) {
             return;
         }
         entries.push(InstalledCompute {
             layout: layout.clone(),
             pipeline,
-            startup,
+            startup: AtomicBool::new(startup),
         });
-        self.installed_compute.push_back((identity, layout));
-        if self.installed_compute.len() > CACHE_ENTRIES {
-            let (identity, layout) = self.installed_compute.pop_front().unwrap();
-            let entries = self.compute.get_mut(&identity).unwrap();
+        cache.installed_compute.push_back((identity, layout));
+        if cache.installed_compute.len() > CACHE_ENTRIES {
+            let (identity, layout) = cache.installed_compute.pop_front().unwrap();
+            let entries = cache.compute.get_mut(&identity).unwrap();
             entries.retain(|entry| !entry.layout.same_owner(&layout));
             if entries.is_empty() {
-                self.compute.remove(&identity);
+                cache.compute.remove(&identity);
             }
         }
     }

@@ -1,10 +1,41 @@
 //! Run immutable projected steps and suspend only at an exact ordered cut.
 use super::*;
+use crate::graphics::guest_commands::predicate::Condition;
+use std::sync::atomic::{AtomicBool, Ordering};
 use window::Window;
+
+const PARALLEL_MIN_DRAWS: usize = 32;
+const CHUNK_TARGET_DRAWS: usize = 64;
+const CHUNK_MAX_DRAWS: usize = 128;
+
+struct ChunkOutput {
+    native: Native,
+    counters: crate::graphics::native_backend::PreparationCounts,
+    captures: usize,
+    admitted: usize,
+    compute: usize,
+    recorded: usize,
+    operation_seals: usize,
+    result: Result<(), BootFault>,
+}
+
+struct ChunkQueue {
+    cancelled: Arc<AtomicBool>,
+    in_flight: VecDeque<nvn::PreparedMetadata<ChunkOutput>>,
+}
+
+impl Drop for ChunkQueue {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+        while let Some(job) = self.in_flight.pop_front() {
+            job.cancel_deferred();
+        }
+    }
+}
 
 impl ExecutionPlan {
     pub(in crate::graphics::guest_commands::list) async fn execute(
-        &self,
+        self: &Arc<Self>,
         list: u64,
         incoming: &Context,
         runtime: &mut Realization<'_>,
@@ -15,7 +46,7 @@ impl ExecutionPlan {
             "nvn_execution_plan",
             format_args!(
                 "plan={} list={list} queue_identity={} reservation={} steps={} draws={} other_launches={} boundary_calls={} sample_operations={}",
-                self as *const Self as usize,
+                self.as_ref() as *const Self as usize,
                 runtime.queue,
                 runtime.reservation,
                 self.steps.len(),
@@ -29,17 +60,67 @@ impl ExecutionPlan {
         let shader_lead = runtime.shader_lead();
         let result = async {
             let lead_live = shader_lead.live();
-            let mut previewed = if !lead_live
-                && self
-                    .local_analysis_ready
-                    .load(std::sync::atomic::Ordering::Relaxed)
-            {
+            let mut previewed = if !lead_live && self.local_analysis_ready.load(Ordering::Relaxed) {
                 self.steps.len()
             } else {
                 0
             };
             let mut plan_all_ready = !lead_live && previewed == 0;
-            for (at, step) in self.steps.iter().enumerate() {
+            let mut at = 0usize;
+            let mut inline_until = 0usize;
+            while at < self.steps.len() {
+                if !retain
+                    && at >= inline_until
+                    && is_parallel_step(&self.steps[at], incoming, runtime)
+                {
+                    let mut end = at;
+                    let mut draws = 0usize;
+                    while end < self.steps.len()
+                        && is_parallel_step(&self.steps[end], incoming, runtime)
+                    {
+                        if matches!(self.steps[end], Step::Draw { .. }) {
+                            draws += 1;
+                        }
+                        end += 1;
+                    }
+                    if draws >= PARALLEL_MIN_DRAWS {
+                        let chunks = slice_chunks(&self.steps, at..end, incoming, runtime.values);
+                        if chunks.len() > 1 {
+                            while previewed < end {
+                                let step_end =
+                                    (previewed + source_inputs::LOOKAHEAD_STEPS).min(self.steps.len());
+                                let (stepped, ready) = source_inputs::nominate(
+                                    &self.steps[previewed..step_end],
+                                    incoming,
+                                    runtime,
+                                    &shader_lead,
+                                );
+                                previewed += stepped;
+                                plan_all_ready &= ready;
+                                if plan_all_ready
+                                    && previewed >= self.steps.len()
+                                    && self.self_contained_sources
+                                {
+                                    self.local_analysis_ready.store(true, Ordering::Relaxed);
+                                }
+                            }
+                            window.advance(runtime, output, true).await?;
+                            window.seal(runtime)?;
+                            window.publish(output)?;
+                            self.execute_parallel_chunks(
+                                &chunks,
+                                incoming,
+                                runtime,
+                                output,
+                                &mut window,
+                            )
+                            .await?;
+                            at = end;
+                            continue;
+                        }
+                    }
+                    inline_until = end;
+                }
                 if runtime.frozen() {
                     yield_owner().await;
                 } else if at != 0 && at % 128 == 0 {
@@ -63,10 +144,11 @@ impl ExecutionPlan {
                         && previewed >= self.steps.len()
                         && self.self_contained_sources
                     {
-                        self.local_analysis_ready
-                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                        self.local_analysis_ready.store(true, Ordering::Relaxed);
                     }
                 }
+                let step = &self.steps[at];
+                at += 1;
                 match step {
                     Step::Draw { draw, site, local } => {
                         let operands = LaunchOperands::new(local, incoming, runtime.values);
@@ -77,8 +159,12 @@ impl ExecutionPlan {
                         }
                         let boundary = boundary?;
                         let condition = sources.condition;
-                        source_inputs::join(sources.analysis(), &mut window, runtime, output).await?;
-                        if let Err(error) = window.capture_draw(site, sources, &operands, condition, false, runtime).await {
+                        source_inputs::join(sources.analysis(), &mut window, runtime, output)
+                            .await?;
+                        if let Err(error) = window
+                            .capture_draw(site, sources, &operands, condition, false, runtime)
+                            .await
+                        {
                             window.advance(runtime, output, true).await?;
                             return Err(error);
                         }
@@ -86,15 +172,28 @@ impl ExecutionPlan {
                             window.advance(runtime, output, true).await?;
                         }
                     }
-                    Step::Dispatch { dispatch, site, local } => {
+                    Step::Dispatch {
+                        dispatch,
+                        site,
+                        local,
+                    } => {
                         let operands = LaunchOperands::new(local, incoming, runtime.values);
                         let boundary = scene_boundary(operands.source(5), runtime.scene_enabled);
                         if !matches!(boundary, Ok(false)) {
                             window.advance(runtime, output, true).await?;
                         }
                         let boundary = boundary?;
-                        source_inputs::join(source_inputs::dispatch_inputs(&operands), &mut window, runtime, output).await?;
-                        if let Err(error) = window.capture_dispatch(site, *dispatch, &operands, runtime).await {
+                        source_inputs::join(
+                            source_inputs::dispatch_inputs(&operands),
+                            &mut window,
+                            runtime,
+                            output,
+                        )
+                        .await?;
+                        if let Err(error) = window
+                            .capture_dispatch(site, *dispatch, &operands, runtime)
+                            .await
+                        {
                             window.advance(runtime, output, true).await?;
                             return Err(error);
                         }
@@ -109,20 +208,29 @@ impl ExecutionPlan {
                         };
                         window.samples(samples, destination.clone());
                     }
-                    Step::Barrier { barrier, standalone } => window.barrier(*barrier, *standalone),
+                    Step::Barrier {
+                        barrier,
+                        standalone,
+                    } => window.barrier(*barrier, *standalone),
                     Step::Native(program) => {
                         window.advance(runtime, output, true).await?;
                         window.seal(runtime)?;
-                        window.native.requirements.mappings(program.mapping_witnesses());
+                        window
+                            .native
+                            .requirements
+                            .mappings(program.mapping_witnesses());
                         window.native.span.programs.push(program.clone());
                     }
                     Step::Point(point) => {
-                        if matches!(point, Point::Engine(engine) if window.native.engine == Some(*engine)) {
+                        if matches!(point, Point::Engine(engine) if window.native.engine == Some(*engine))
+                        {
                             continue;
                         }
                         window.advance(runtime, output, true).await?;
                         window.seal(runtime)?;
-                        window.native.point(window.native.span.programs.len(), point);
+                        window
+                            .native
+                            .point(window.native.span.programs.len(), point);
                     }
                     Step::StateBoundary { engine } => {
                         if window.native.engine != Some(*engine) {
@@ -131,7 +239,10 @@ impl ExecutionPlan {
                             // Keep the caller's prefix and its failure ahead
                             // of the first real engine point in the child.
                             window.publish(output)?;
-                            window.native.point(window.native.span.programs.len(), &Point::Engine(*engine));
+                            window.native.point(
+                                window.native.span.programs.len(),
+                                &Point::Engine(*engine),
+                            );
                         }
                     }
                     Step::Call { list, patch } => {
@@ -139,17 +250,30 @@ impl ExecutionPlan {
                         window.seal(runtime)?;
                         window.publish(output)?;
                         let context = incoming.applied(patch, runtime.values)?;
-                        let (child, _) = Box::pin(list.realize_to(&context, runtime, output)).await?;
+                        let (child, _) =
+                            Box::pin(list.realize_to(&context, runtime, output)).await?;
                         window.include_child(&child)?;
                     }
-                    Step::Launch { source, index, local } => {
+                    Step::Launch {
+                        source,
+                        index,
+                        local,
+                    } => {
                         window.advance(runtime, output, true).await?;
                         window.seal(runtime)?;
                         let Part::Launch { operation, .. } = &source[*index] else {
                             unreachable!("compiled non-draw launch")
                         };
                         let operands = LaunchOperands::new(local, incoming, runtime.values);
-                        runtime.run(|owner| encode_other(operation, &operands, owner, &mut window.native, &mut window.pending))?;
+                        runtime.run(|owner| {
+                            encode_other(
+                                operation,
+                                &operands,
+                                owner,
+                                &mut window.native,
+                                &mut window.pending,
+                            )
+                        })?;
                         if window.pending.is_some() {
                             window.mark_unconditional();
                         }
@@ -161,7 +285,8 @@ impl ExecutionPlan {
             window.seal(runtime)?;
             window.publish(output)?;
             self.outgoing.apply(incoming, runtime.values)
-        }.await;
+        }
+        .await;
         if result.is_err() {
             // Preserve the completed prefix before draining admitted suffix
             // jobs for accounting. Failed recording calls roll back their own
@@ -173,6 +298,235 @@ impl ExecutionPlan {
         window.report(runtime.queue);
         result.map(|outgoing| (Arc::new(window.native), outgoing))
     }
+
+    async fn execute_parallel_chunks(
+        self: &Arc<Self>,
+        chunks: &[(std::ops::Range<usize>, usize)],
+        incoming: &Context,
+        runtime: &mut Realization<'_>,
+        output: &mut Output<'_>,
+        window: &mut Window,
+    ) -> Result<(), BootFault> {
+        let max_in_flight = std::thread::available_parallelism()
+            .map_or(4, usize::from)
+            .clamp(2, 8);
+        let incoming = Arc::new(incoming.clone());
+        let values = Arc::new(runtime.values.clone());
+        let caches = runtime.caches().clone();
+        let samples = runtime.samples.cloned();
+        let recording_pool = runtime.recording_pool.clone();
+        let queue = runtime.queue;
+        let modes = runtime.modes;
+        let scene_enabled = runtime.scene_enabled;
+        let mut chunk_queue = ChunkQueue {
+            cancelled: Arc::new(AtomicBool::new(false)),
+            in_flight: VecDeque::with_capacity(max_in_flight),
+        };
+        let mut next = 0usize;
+
+        let dispatch = |range: std::ops::Range<usize>,
+                        draws: usize,
+                        cancelled: &Arc<AtomicBool>,
+                        runtime: &Realization<'_>|
+         -> nvn::PreparedMetadata<ChunkOutput> {
+            let plan = self.clone();
+            let incoming = incoming.clone();
+            let values = values.clone();
+            let caches = caches.clone();
+            let mut device = runtime.device.fork();
+            let resources = runtime.resources.fork();
+            let pool = recording_pool.clone();
+            let samples = samples.clone();
+            let cancelled = cancelled.clone();
+            runtime
+                .recording_pool
+                .prepare_owned("command_chunk", draws, move || {
+                    let mut chunk_window = Window::new(false);
+                    let mut owner = Realize {
+                        queue,
+                        samples: samples.as_ref(),
+                        values: &values,
+                        device: &mut device,
+                        resources: &resources,
+                        shaders: &caches.shaders,
+                        render: &caches.render,
+                        recording_pool: &pool,
+                        modes,
+                        scene_enabled,
+                    };
+                    let mut result = Ok(());
+                    for step in &plan.steps[range] {
+                        if cancelled.load(Ordering::Acquire) {
+                            break;
+                        }
+                        if let Err(error) =
+                            chunk_window.execute_chunk_step(step, &incoming, &mut owner)
+                        {
+                            result = Err(error);
+                            break;
+                        }
+                    }
+                    if !cancelled.load(Ordering::Acquire) {
+                        if let Err(error) = chunk_window.seal_with(&owner) {
+                            if result.is_ok() {
+                                result = Err(error);
+                            }
+                        }
+                    }
+                    let (admitted, compute, recorded, operation_seals) = chunk_window.chunk_stats();
+                    let counters = device.counters();
+                    let captures = resources.captures();
+                    ChunkOutput {
+                        native: chunk_window.native,
+                        counters,
+                        captures,
+                        admitted,
+                        compute,
+                        recorded,
+                        operation_seals,
+                        result,
+                    }
+                })
+        };
+
+        while next < chunks.len() && chunk_queue.in_flight.len() < max_in_flight {
+            if runtime.frozen() {
+                yield_owner().await;
+            }
+            let (range, draws) = chunks[next].clone();
+            chunk_queue
+                .in_flight
+                .push_back(dispatch(range, draws, &chunk_queue.cancelled, runtime));
+            next += 1;
+        }
+
+        while !chunk_queue.in_flight.is_empty() {
+            if runtime.frozen() {
+                yield_owner().await;
+            }
+            if !chunk_queue.in_flight.front().unwrap().ready() {
+                let head = chunk_queue.in_flight.front_mut().unwrap();
+                std::future::poll_fn(|cx| head.poll_ready(runtime.recording_pool, cx)).await;
+            }
+            let head = chunk_queue.in_flight.pop_front().unwrap();
+            let mut chunk = head.finish().map_err(fault)?;
+            runtime.device.include_counters(chunk.counters);
+            runtime.resources.include_captures(chunk.captures);
+            window.merge_chunk_stats(
+                chunk.admitted,
+                chunk.compute,
+                chunk.recorded,
+                chunk.operation_seals,
+            );
+            window.publish_chunk(&mut chunk.native, output)?;
+            if let Err(error) = chunk.result {
+                return Err(error);
+            }
+            if next < chunks.len() {
+                if runtime.frozen() {
+                    yield_owner().await;
+                }
+                let (range, draws) = chunks[next].clone();
+                chunk_queue
+                    .in_flight
+                    .push_back(dispatch(range, draws, &chunk_queue.cancelled, runtime));
+                next += 1;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn is_parallel_step(step: &Step, incoming: &Context, runtime: &Realization<'_>) -> bool {
+    match step {
+        Step::Draw { draw, local, .. } => {
+            if !runtime.scene_enabled {
+                return true;
+            }
+            let operands = LaunchOperands::new(local, incoming, runtime.values);
+            let sources = render::DrawSources::new(*draw, &operands);
+            matches!(scene_boundary(sources.original(1), true), Ok(false))
+        }
+        Step::Dispatch { local, .. } => {
+            if !runtime.scene_enabled {
+                return true;
+            }
+            let operands = LaunchOperands::new(local, incoming, runtime.values);
+            matches!(scene_boundary(operands.source(5), true), Ok(false))
+        }
+        Step::Samples { .. } | Step::Barrier { .. } => true,
+        Step::Native(_)
+        | Step::Point(_)
+        | Step::StateBoundary { .. }
+        | Step::Call { .. }
+        | Step::Launch { .. } => false,
+    }
+}
+
+/// Partition a parallelizable run into coarse ~64-draw chunks without ever
+/// splitting between a `Samples(None)` reset and its paired `Samples(Some)`
+/// report or splitting mid-conditional draw group.
+fn slice_chunks(
+    steps: &[Step],
+    run: std::ops::Range<usize>,
+    incoming: &Context,
+    values: &BTreeMap<u64, u64>,
+) -> Vec<(std::ops::Range<usize>, usize)> {
+    let mut chunks = Vec::new();
+    let mut chunk_start = run.start;
+    let mut chunk_draws = 0usize;
+    let mut samples_open = false;
+    let mut open_condition: Option<Condition> = None;
+
+    for idx in run.start..run.end {
+        let step_draw = match &steps[idx] {
+            Step::Draw { draw, local, .. } => {
+                let operands = LaunchOperands::new(local, incoming, values);
+                let sources = render::DrawSources::new(*draw, &operands);
+                Some((sources.active, sources.condition))
+            }
+            _ => None,
+        };
+        if matches!(step_draw, Some((false, _))) {
+            continue;
+        }
+        let step_condition = step_draw.and_then(|(_, condition)| condition);
+        if !samples_open
+            && chunk_draws >= CHUNK_TARGET_DRAWS
+            && (open_condition.is_none()
+                || step_condition != open_condition
+                || chunk_draws >= CHUNK_MAX_DRAWS)
+        {
+            chunks.push((chunk_start..idx, chunk_draws.max(1)));
+            chunk_start = idx;
+            chunk_draws = 0;
+            open_condition = None;
+        }
+        match &steps[idx] {
+            Step::Draw { .. } => {
+                chunk_draws += 1;
+                open_condition = step_condition;
+            }
+            Step::Samples { destination: None } => {
+                samples_open = true;
+                open_condition = None;
+            }
+            Step::Samples {
+                destination: Some(_),
+            } => {
+                samples_open = false;
+                open_condition = None;
+            }
+            Step::Dispatch { .. } | Step::Barrier { .. } => {
+                open_condition = None;
+            }
+            _ => {}
+        }
+    }
+    if chunk_start < run.end {
+        chunks.push((chunk_start..run.end, chunk_draws.max(1)));
+    }
+    chunks
 }
 
 fn scene_boundary(

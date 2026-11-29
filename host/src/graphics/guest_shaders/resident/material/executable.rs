@@ -1,10 +1,13 @@
 //! The immutable material lends its qualified executable directly. New
 //! material types can still use the procedure's cross-material type index.
 use super::*;
-use std::sync::{Mutex, Weak};
+use std::sync::{
+    RwLock, Weak,
+    atomic::{AtomicU64, Ordering::Relaxed},
+};
 
 #[derive(Default)]
-pub(super) struct Executables(Mutex<VecDeque<Executable>>);
+pub(super) struct Executables(RwLock<VecDeque<Executable>>);
 
 struct Executable {
     source: Arc<n::Source>,
@@ -14,6 +17,7 @@ struct Executable {
     qualified_constant_domain: bool,
     artifact: Weak<n::Artifact>,
     artifact_use: Option<n::ArtifactUse>,
+    touched_epoch: AtomicU64,
     link: Arc<StageLink>,
 }
 
@@ -40,19 +44,21 @@ impl Executable {
 }
 
 impl Material {
+    /// Returns `(artifact, link, touch_receipt)` where `touch_receipt` is `Some`
+    /// only if the compiler's retention epoch advanced since this entry was last touched.
     pub(in crate::graphics::guest_shaders) fn cached_executable(
         &self,
-        compilation: &mut Compilation,
         source: &Arc<n::Source>,
         graphics: Option<&Arc<GraphicsInterface>>,
         readonly_constant_banks: u32,
         qualified_constant_domain: bool,
         caps: &nvn::GpuCaps,
-    ) -> Result<Option<(Arc<n::Artifact>, Arc<StageLink>)>, BootFault> {
+        touch_epoch: u64,
+    ) -> Result<Option<(Arc<n::Artifact>, Arc<StageLink>, Option<n::ArtifactUse>)>, BootFault> {
         let stage = source.info().map_err(fault)?.stage;
         let caps = startup::ShaderCaps::from(caps);
-        let selected = {
-            let mut entries = self.executables.0.lock().map_err(fault)?;
+        let (index, artifact, link, touch) = {
+            let entries = self.executables.0.read().map_err(fault)?;
             let hit = entries.iter().enumerate().find_map(|(index, entry)| {
                 entry
                     .matches(
@@ -63,21 +69,40 @@ impl Material {
                         qualified_constant_domain,
                         caps,
                     )
-                    .then(|| entry.artifact.upgrade().map(|artifact| (index, artifact)))
+                    .then(|| {
+                        entry.artifact.upgrade().map(|artifact| {
+                            let touch = entry.artifact_use.filter(|_| {
+                                entry.touched_epoch.load(Relaxed) != touch_epoch
+                                    && entry.touched_epoch.swap(touch_epoch, Relaxed) != touch_epoch
+                            });
+                            (index, artifact, entry.link.clone(), touch)
+                        })
+                    })
                     .flatten()
             });
-            let Some((index, artifact)) = hit else {
+            let Some(hit) = hit else {
                 return Ok(None);
             };
-            let entry = entries.remove(index).unwrap();
-            let selected = (artifact, entry.link.clone(), entry.artifact_use);
-            entries.push_front(entry);
-            selected
+            hit
         };
-        if let Some(receipt) = selected.2 {
-            compilation.compiler.touch_artifact(receipt, &selected.0);
+        if index != 0
+            && let Ok(mut entries) = self.executables.0.try_write()
+            && let Some(pos) = entries.iter().position(|entry| {
+                entry.matches(
+                    source,
+                    graphics,
+                    stage,
+                    readonly_constant_banks,
+                    qualified_constant_domain,
+                    caps,
+                )
+            })
+            && pos != 0
+        {
+            let entry = entries.remove(pos).unwrap();
+            entries.push_front(entry);
         }
-        Ok(Some((selected.0, selected.1)))
+        Ok(Some((artifact, link, touch)))
     }
 
     /// The caller qualified the source/interface/type/constant-bank policy/caps
@@ -92,10 +117,11 @@ impl Material {
         artifact: &Arc<n::Artifact>,
         link: &Arc<StageLink>,
         artifact_use: Option<n::ArtifactUse>,
+        touch_epoch: u64,
     ) -> Result<(), BootFault> {
         let stage = source.info().map_err(fault)?.stage;
         let caps = startup::ShaderCaps::from(caps);
-        let mut entries = self.executables.0.lock().map_err(fault)?;
+        let mut entries = self.executables.0.write().map_err(fault)?;
         let capacity = entries.capacity();
         if let Some(index) = entries.iter().position(|entry| {
             entry.matches(
@@ -122,6 +148,7 @@ impl Material {
             qualified_constant_domain,
             artifact: Arc::downgrade(artifact),
             artifact_use,
+            touched_epoch: AtomicU64::new(touch_epoch),
             link: link.clone(),
         });
         if entries.capacity() != capacity {
@@ -133,6 +160,6 @@ impl Material {
 
 impl Executables {
     pub(super) fn capacity_bytes(&self) -> usize {
-        self.0.lock().unwrap().capacity() * std::mem::size_of::<Executable>()
+        self.0.read().unwrap().capacity() * std::mem::size_of::<Executable>()
     }
 }

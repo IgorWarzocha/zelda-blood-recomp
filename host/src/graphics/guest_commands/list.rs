@@ -30,7 +30,11 @@ mod realization {
 
     impl Realization<'_> {
         pub(super) fn shader_lead(&self) -> guest_shaders::ShaderLead {
-            self.actor.caches.borrow().shaders.shader_lead()
+            self.actor.caches.shaders.shader_lead()
+        }
+
+        pub(super) fn caches(&self) -> &Arc<Caches> {
+            &self.actor.caches
         }
 
         /// A shutdown checkpoint retains this continuation's cursor and inputs.
@@ -47,8 +51,7 @@ mod realization {
             &mut self,
             run: impl FnOnce(&mut Realize<'_>) -> T,
         ) -> T {
-            let mut caches = self.actor.caches.borrow_mut();
-            let Caches { render, shaders } = &mut *caches;
+            let Caches { render, shaders } = &*self.actor.caches;
             run(&mut Realize {
                 queue: self.queue,
                 samples: self.samples,
@@ -352,8 +355,8 @@ pub(super) struct Realize<'a> {
     pub values: &'a BTreeMap<u64, u64>,
     pub device: &'a mut crate::graphics::native_backend::Preparation,
     pub resources: &'a ReadResources,
-    pub shaders: &'a mut guest_shaders::State,
-    pub render: &'a mut render::Cache,
+    pub shaders: &'a guest_shaders::State,
+    pub render: &'a render::Cache,
     pub recording_pool: &'a Arc<nvn::RecordingPool>,
     pub modes: DeviceModes,
     pub scene_enabled: bool,

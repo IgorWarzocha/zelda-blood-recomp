@@ -45,7 +45,7 @@ impl Dispatch {
         self,
         plan: &nvn::LaunchPlan,
         prepared: Arc<StagePacket>,
-        shaders: &mut guest_shaders::State,
+        shaders: &guest_shaders::State,
         device: &mut Device,
         recording: &mut Recording,
         requirements: &mut Requirements,

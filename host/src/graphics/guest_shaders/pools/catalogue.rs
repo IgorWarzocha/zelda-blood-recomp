@@ -2,7 +2,13 @@
 use super::super::descriptors::SamplerRows;
 use super::*;
 use crate::graphics::guest_memory::{DescriptorCached, DescriptorWitness, TexturePage};
-use std::{collections::VecDeque, sync::OnceLock};
+use std::{
+    collections::VecDeque,
+    sync::{
+        OnceLock, RwLock,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+};
 
 mod pages;
 mod products;
@@ -66,13 +72,18 @@ impl Catalogue {
 }
 
 #[derive(Default)]
-pub(in crate::graphics::guest_shaders) struct Catalogues {
+struct CataloguesInner {
     entries: VecDeque<([u64; 3], DescriptorCached<Arc<Catalogue>>)>,
     samplers: VecDeque<([u64; 3], DescriptorCached<Arc<SamplerRows>>)>,
     products: products::Products,
     pages: pages::Pages,
     sampled_rows: u64,
-    lent_rows: u64,
+}
+
+#[derive(Default)]
+pub(in crate::graphics::guest_shaders) struct Catalogues {
+    inner: RwLock<CataloguesInner>,
+    lent_rows: AtomicU64,
 }
 
 impl Catalogues {
@@ -82,7 +93,8 @@ impl Catalogues {
         witness: &DescriptorWitness,
     ) -> Option<Arc<Catalogue>> {
         let key = witness.key();
-        self.entries.iter().find_map(|(candidate, entry)| {
+        let inner = self.inner.read().unwrap();
+        inner.entries.iter().find_map(|(candidate, entry)| {
             (*candidate == key)
                 .then(|| entry.clone_for_metadata(resources.descriptor_scope()))
                 .flatten()
@@ -104,7 +116,8 @@ impl Catalogues {
         witness: &DescriptorWitness,
     ) -> Option<Arc<SamplerRows>> {
         let key = witness.key();
-        self.samplers.iter().find_map(|(candidate, entry)| {
+        let inner = self.inner.read().unwrap();
+        inner.samplers.iter().find_map(|(candidate, entry)| {
             (*candidate == key)
                 .then(|| entry.clone_for_metadata(resources.descriptor_scope()))
                 .flatten()
@@ -112,29 +125,21 @@ impl Catalogues {
     }
 
     pub(super) fn get(
-        &mut self,
+        &self,
         resources: &Resources,
         pool: &DescriptorPool,
         witness: &DescriptorWitness,
     ) -> Result<Arc<Catalogue>, BootFault> {
         let key = witness.key();
-        if let Some((i, hit)) =
-            self.entries
-                .iter_mut()
-                .enumerate()
-                .find_map(|(i, (current, entry))| {
-                    (*current == key)
-                        .then(|| {
-                            entry.with_scope(resources.descriptor_scope(), |value| {
-                                (i, value.clone())
-                            })
-                        })
-                        .flatten()
-                })
         {
-            let entry = self.entries.remove(i).unwrap();
-            self.entries.push_front(entry);
-            return Ok(hit);
+            let inner = self.inner.read().unwrap();
+            if let Some(hit) = inner.entries.iter().find_map(|(current, entry)| {
+                (*current == key)
+                    .then(|| entry.clone_for_metadata(resources.descriptor_scope()))
+                    .flatten()
+            }) {
+                return Ok(hit);
+            }
         }
         let catalogue = Arc::new(Catalogue::new(resources, pool)?);
         if catalogue
@@ -146,69 +151,92 @@ impl Catalogues {
         {
             return Ok(catalogue);
         }
-        self.entries.retain(|(old, _)| old[0] != key[0]);
-        self.entries.push_front((
+        let mut inner = self.inner.write().unwrap();
+        if let Some(hit) = inner.entries.iter().find_map(|(current, entry)| {
+            (*current == key)
+                .then(|| entry.clone_for_metadata(resources.descriptor_scope()))
+                .flatten()
+        }) {
+            return Ok(hit);
+        }
+        inner.entries.retain(|(old, _)| old[0] != key[0]);
+        inner.entries.push_front((
             key,
             DescriptorCached::new(catalogue.clone(), [witness], resources.descriptor_scope()),
         ));
-        self.entries.truncate(4);
+        inner.entries.truncate(4);
         Ok(catalogue)
     }
 
     pub(super) fn wide(
-        &mut self,
+        &self,
         catalogue: &Catalogue,
         request: ViewRequest,
         records: &nvn::RecordingPool,
     ) -> Result<Arc<[WideGroup]>, BootFault> {
-        let (groups, checked) =
-            catalogue.wide(request, records, &mut self.products, &mut self.pages)?;
-        self.sampled_rows += checked as u64;
+        if let Some(groups) = Self::retained_wide(catalogue, request) {
+            return Ok(groups);
+        }
+        let mut inner = self.inner.write().unwrap();
+        let CataloguesInner {
+            products,
+            pages,
+            sampled_rows,
+            ..
+        } = &mut *inner;
+        let (groups, checked) = catalogue.wide(request, records, products, pages)?;
+        *sampled_rows += checked as u64;
         Ok(groups)
     }
 
     pub(super) fn samplers(
-        &mut self,
+        &self,
         resources: &Resources,
         pool: &DescriptorPool,
         witness: &DescriptorWitness,
     ) -> Result<Arc<SamplerRows>, BootFault> {
         let key = witness.key();
-        for (candidate, entry) in &mut self.samplers {
-            if *candidate == key
-                && let Some(rows) =
-                    entry.with_scope(resources.descriptor_scope(), |rows| rows.clone())
-            {
-                return Ok(rows);
+        {
+            let inner = self.inner.read().unwrap();
+            for (candidate, entry) in &inner.samplers {
+                if *candidate == key
+                    && let Some(rows) = entry.clone_for_metadata(resources.descriptor_scope())
+                {
+                    return Ok(rows);
+                }
             }
         }
         let rows = Arc::new(SamplerRows::retained(
             resources.sampler_descriptors(pool)?.into_iter().collect(),
         )?);
-        self.samplers.retain(|(old, _)| old[0] != key[0]);
-        self.samplers.push_front((
+        let mut inner = self.inner.write().unwrap();
+        for (candidate, entry) in &inner.samplers {
+            if *candidate == key
+                && let Some(existing) = entry.clone_for_metadata(resources.descriptor_scope())
+            {
+                return Ok(existing);
+            }
+        }
+        inner.samplers.retain(|(old, _)| old[0] != key[0]);
+        inner.samplers.push_front((
             key,
             DescriptorCached::new(rows.clone(), [witness], resources.descriptor_scope()),
         ));
-        self.samplers.truncate(4);
+        inner.samplers.truncate(4);
         Ok(rows)
     }
 
-    pub fn lend(&mut self, rows: usize) {
-        self.lent_rows += rows as u64;
+    pub fn lend(&self, rows: usize) {
+        self.lent_rows.fetch_add(rows as u64, Relaxed);
     }
 
-    pub fn product_totals(&self) -> impl std::fmt::Display + '_ {
-        struct Totals<'a>(&'a products::Products, &'a pages::Pages);
-        impl std::fmt::Display for Totals<'_> {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                write!(f, "{} {}", self.0, self.1)
-            }
-        }
-        Totals(&self.products, &self.pages)
+    pub fn product_totals(&self) -> String {
+        let inner = self.inner.read().unwrap();
+        format!("{} {}", inner.products, inner.pages)
     }
 
     pub fn row_totals(&self) -> (u64, u64) {
-        (self.sampled_rows, self.lent_rows)
+        let sampled = self.inner.read().unwrap().sampled_rows;
+        (sampled, self.lent_rows.load(Relaxed))
     }
 }

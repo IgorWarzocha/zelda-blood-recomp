@@ -48,9 +48,14 @@ struct Source {
     templates: Vec<Weak<StageTemplate>>,
 }
 #[derive(Default)]
-pub(in crate::graphics::guest_shaders::stages) struct Registry {
+struct RegistryInner {
     sources: HashMap<usize, Source>,
     inserted: usize,
+}
+
+#[derive(Default)]
+pub(in crate::graphics::guest_shaders::stages) struct Registry {
+    inner: std::sync::RwLock<RegistryInner>,
     counts: Arc<Counts>,
     pub(super) sites: Arc<sites::AlternateSites>,
 }
@@ -60,22 +65,47 @@ impl Registry {
         self.sites.maintain();
     }
 
+    pub(in crate::graphics::guest_shaders::stages) fn executable_totals(&self) -> (u64, u64) {
+        (
+            self.counts.executable_hits.load(Relaxed),
+            self.counts.executable_builds.load(Relaxed),
+        )
+    }
+
     pub(super) fn get(
-        &mut self,
+        &self,
         source: Arc<n::Source>,
         graphics: Option<Arc<GraphicsInterface>>,
-        scalars: &mut scalars::Programs,
+        scalars: &scalars::Programs,
     ) -> Result<Arc<StageTemplate>, BootFault> {
         self.counts.template_requests.fetch_add(1, Relaxed);
         let stage = source.info().map_err(fault)?.stage;
         let key = Arc::as_ptr(&source) as usize;
-        self.inserted += 1;
-        if self.inserted >= 64 {
-            self.sources
-                .retain(|_, source| source._owner.strong_count() != 0);
-            self.inserted = 0;
+        {
+            let inner = self.inner.read().unwrap();
+            if let Some(slot) = inner.sources.get(&key) {
+                for template in slot.templates.iter().filter_map(Weak::upgrade) {
+                    let same = match (&template.graphics, &graphics) {
+                        (None, None) => true,
+                        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a.same_stage(b, stage),
+                        _ => false,
+                    };
+                    if same {
+                        self.counts.template_lends.fetch_add(1, Relaxed);
+                        return Ok(template);
+                    }
+                }
+            }
         }
-        let slot = self.sources.entry(key).or_insert_with(|| Source {
+        let mut inner = self.inner.write().unwrap();
+        inner.inserted += 1;
+        if inner.inserted >= 64 {
+            inner
+                .sources
+                .retain(|_, source| source._owner.strong_count() != 0);
+            inner.inserted = 0;
+        }
+        let slot = inner.sources.entry(key).or_insert_with(|| Source {
             _owner: Arc::downgrade(&source),
             program: Weak::new(),
             templates: Vec::new(),

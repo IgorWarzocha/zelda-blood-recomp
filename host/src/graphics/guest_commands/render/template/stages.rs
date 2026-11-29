@@ -92,7 +92,7 @@ fn launch(next: Draw, slot: usize, initial: usize) -> (Launch, u32) {
 
 pub(super) fn inputs(
     sources: DrawSources<'_>,
-    shaders: &mut guest_shaders::State,
+    shaders: &guest_shaders::State,
 ) -> [Option<Result<Input, BootFault>>; 4] {
     let next = sources.draw;
     let mesh = next.topology.is_none();

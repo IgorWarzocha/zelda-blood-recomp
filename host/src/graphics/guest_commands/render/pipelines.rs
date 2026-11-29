@@ -11,7 +11,13 @@ use crate::graphics::native_scene::Effects;
 use nvn::{BindingLayout, Device, Pipeline, PipelineCompiler, abi as vk, graphics::GraphicsRecipe};
 use platform::fast_hash::FastHashMap;
 use shader::native as n;
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+};
 
 /// Retained executable slots: vertex, fragment, task, mesh. Unlike guest
 /// registers these contain only stages actually consumed by the launch.
@@ -19,7 +25,7 @@ pub(super) type StageSet<T> = [Option<T>; 4];
 
 #[derive(Default)]
 pub(super) struct Cache {
-    installed: FastHashMap<Key, Installed>,
+    installed: RwLock<FastHashMap<Key, Installed>>,
     root: Option<PathBuf>,
     live: live::Compiler,
 }
@@ -136,22 +142,21 @@ impl Fixed {
     }
 }
 
-#[derive(Clone)]
 struct Installed {
     pipeline: Pipeline,
     effects: Effects,
-    prepared: bool,
+    prepared: AtomicBool,
 }
 
 /// A draw procedure retains its original installed executable directly.
 #[derive(Default)]
 pub(super) struct Retained {
-    last: Option<(Key, Installed)>,
+    last: Option<(Key, Pipeline, Effects)>,
 }
 
 impl Retained {
-    fn get(&self, key: &Key) -> Option<&Installed> {
-        let (old, installed) = self.last.as_ref()?;
+    fn get(&self, key: &Key) -> Option<(&Pipeline, Effects)> {
+        let (old, pipeline, effects) = self.last.as_ref()?;
         (old.stages == key.stages
             && old.fixed == key.fixed
             && (Arc::ptr_eq(&old.descriptors, &key.descriptors)
@@ -162,11 +167,11 @@ impl Retained {
                 (None, None) => true,
                 _ => false,
             })
-        .then_some(installed)
+        .then_some((pipeline, *effects))
     }
 
-    fn install(&mut self, key: Key, installed: Installed) {
-        self.last = Some((key, installed));
+    fn install(&mut self, key: Key, pipeline: Pipeline, effects: Effects) {
+        self.last = Some((key, pipeline, effects));
     }
 }
 
@@ -270,7 +275,7 @@ impl Key {
         Ok(Installed {
             pipeline,
             effects,
-            prepared,
+            prepared: AtomicBool::new(prepared),
         })
     }
 
@@ -389,7 +394,7 @@ impl InstallError {
 impl Cache {
     #[allow(clippy::too_many_arguments)]
     pub fn live(
-        &mut self,
+        &self,
         device: &crate::graphics::native_backend::Preparation,
         graphics: &dyn GraphicsRead,
         modes: DeviceModes,
@@ -428,66 +433,87 @@ impl Cache {
         let composite = scene_enabled
             && assembly.stages[1].as_ref().and_then(|s| s.scene_stage())
                 == Some(n::ScenePostprocessStage::Composite);
-        if let Some(installed) = retained.as_deref().and_then(|slot| slot.get(&key)) {
+        if let Some((pipeline, effects)) = retained.as_deref().and_then(|slot| slot.get(&key)) {
             return Ok(DrawPipeline {
-                original: installed.pipeline.clone(),
-                composite: composite.then_some(installed.effects),
+                original: pipeline.clone(),
+                composite: composite.then_some(effects),
             });
         }
         let retain_key = retained.is_some().then(|| key.clone());
-        let installed = match self.installed.entry(key) {
-            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-            std::collections::hash_map::Entry::Vacant(e) => {
-                let key = e.key();
-                let root = self.root.as_deref();
-                let installed = self.live.start(
-                    key,
-                    &device.pipeline_compiler(),
-                    Executable {
-                        artifacts,
-                        bindings: &inputs.vertices.bindings,
-                        attributes: &inputs.vertices.attributes,
-                        graphics,
-                    },
-                    || {
-                        if let Some(root) = root
-                            && let Some(links) = assembly
-                                .stages
-                                .iter()
-                                .flatten()
-                                .map(|s| s.graphics_request())
-                                .collect::<Option<Vec<_>>>()
-                        {
-                            return startup::record::publish(
-                                root,
-                                &links,
-                                key,
-                                inputs.fetch(),
-                                graphics,
-                            );
-                        }
-                        Ok(None)
-                    },
-                )?;
-                e.insert(installed)
-            }
+        let hit = {
+            let guard = self.installed.read().unwrap();
+            guard.get(&key).map(|installed| {
+                if installed.prepared.load(Relaxed) && installed.prepared.swap(false, Relaxed) {
+                    platform::frame_trace::event(
+                        "nvn_graphics_pso",
+                        format_args!(
+                            "phase=resident_selected pso={}",
+                            installed.pipeline.identity(),
+                        ),
+                    );
+                }
+                (installed.pipeline.clone(), installed.effects)
+            })
         };
-        if std::mem::take(&mut installed.prepared) {
-            platform::frame_trace::event(
-                "nvn_graphics_pso",
-                format_args!(
-                    "phase=resident_selected pso={}",
-                    installed.pipeline.identity(),
-                ),
-            );
-        }
+        let (pipeline, effects) = if let Some(hit) = hit {
+            hit
+        } else {
+            let mut guard = self.installed.write().unwrap();
+            let installed = match guard.entry(key) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    let key = e.key();
+                    let root = self.root.as_deref();
+                    let installed = self.live.start(
+                        key,
+                        &device.pipeline_compiler(),
+                        Executable {
+                            artifacts,
+                            bindings: &inputs.vertices.bindings,
+                            attributes: &inputs.vertices.attributes,
+                            graphics,
+                        },
+                        || {
+                            if let Some(root) = root
+                                && let Some(links) = assembly
+                                    .stages
+                                    .iter()
+                                    .flatten()
+                                    .map(|s| s.graphics_request())
+                                    .collect::<Option<Vec<_>>>()
+                            {
+                                return startup::record::publish(
+                                    root,
+                                    &links,
+                                    key,
+                                    inputs.fetch(),
+                                    graphics,
+                                );
+                            }
+                            Ok(None)
+                        },
+                    )?;
+                    e.insert(installed)
+                }
+            };
+            if installed.prepared.load(Relaxed) && installed.prepared.swap(false, Relaxed) {
+                platform::frame_trace::event(
+                    "nvn_graphics_pso",
+                    format_args!(
+                        "phase=resident_selected pso={}",
+                        installed.pipeline.identity(),
+                    ),
+                );
+            }
+            (installed.pipeline.clone(), installed.effects)
+        };
         if let (Some(slot), Some(key)) = (retained, retain_key) {
-            slot.install(key, installed.clone());
+            slot.install(key, pipeline.clone(), effects);
         }
 
         Ok(DrawPipeline {
-            original: installed.pipeline.clone(),
-            composite: composite.then_some(installed.effects),
+            original: pipeline,
+            composite: composite.then_some(effects),
         })
     }
 }

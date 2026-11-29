@@ -23,7 +23,7 @@ impl Compiler {
     }
 
     pub fn start(
-        &mut self,
+        &self,
         key: &Key,
         device: &PipelineCompiler,
         executable: Executable<'_>,
@@ -76,7 +76,7 @@ impl Compiler {
         Ok(Installed {
             pipeline,
             effects,
-            prepared: false,
+            prepared: std::sync::atomic::AtomicBool::new(false),
         })
     }
 }

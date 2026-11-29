@@ -5,7 +5,7 @@ use memory::{CpuSourceStamp, GuestAddr};
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc, Weak,
+        Arc, RwLock, Weak,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -23,49 +23,62 @@ impl Nomination {
     }
 }
 #[derive(Default)]
-pub(in crate::graphics) struct PointerHistory {
+struct PointerHistoryInner {
     words: BTreeMap<u64, Nomination>,
     fifo: std::collections::VecDeque<u64>,
 }
+
+#[derive(Default)]
+pub(in crate::graphics) struct PointerHistory(RwLock<PointerHistoryInner>);
 impl PointerHistory {
     /// A previous observed pointer can nominate a read-only allocation when
     /// the producer is now GPU-owned. Neither the prior value nor its bytes
     /// are installed in the shader. Its executed address must still match.
     pub fn select(
-        &mut self,
+        &self,
         r: &ReadOwners,
         buffers: &BufferDirectory,
         at: u64,
         fresh: Option<u64>,
     ) -> Option<(u64, bool)> {
-        let old = self.words.get(&at).filter(|o| o.current(buffers));
-        if let Some(value) = fresh {
-            if old.is_none_or(|o| o.value != value) {
-                let pair = buffers
-                    .live_buffer(&r.pools, at, 8)
-                    .zip(buffers.live_buffer(&r.pools, value, 1));
-                if let Some((src, dst)) = pair {
-                    if !self.words.contains_key(&at) {
-                        if self.fifo.len() == 4096 {
-                            self.words.remove(&self.fifo.pop_front().unwrap());
-                        }
-                        self.fifo.push_back(at);
-                    }
-                    self.words.insert(
-                        at,
-                        Nomination {
-                            value,
-                            owners: [src, dst],
-                        },
-                    );
-                } else if let Some(entry) = self.words.get_mut(&at) {
-                    entry.owners[1].1 = std::sync::Weak::new();
+        {
+            let inner = self.0.read().unwrap();
+            let old = inner.words.get(&at).filter(|o| o.current(buffers));
+            match fresh {
+                None => return old.map(|o| (o.value, true)),
+                Some(value) if old.is_some_and(|o| o.value == value) => {
+                    return Some((value, false));
                 }
+                Some(_) => {}
             }
-            Some((value, false))
-        } else {
-            old.map(|o| (o.value, true))
         }
+        let value = fresh.unwrap();
+        let pair = buffers
+            .live_buffer(&r.pools, at, 8)
+            .zip(buffers.live_buffer(&r.pools, value, 1));
+        let mut inner = self.0.write().unwrap();
+        let old = inner.words.get(&at).filter(|o| o.current(buffers));
+        if old.is_none_or(|o| o.value != value) {
+            if let Some((src, dst)) = pair {
+                if !inner.words.contains_key(&at) {
+                    if inner.fifo.len() == 4096 {
+                        let evicted = inner.fifo.pop_front().unwrap();
+                        inner.words.remove(&evicted);
+                    }
+                    inner.fifo.push_back(at);
+                }
+                inner.words.insert(
+                    at,
+                    Nomination {
+                        value,
+                        owners: [src, dst],
+                    },
+                );
+            } else if let Some(entry) = inner.words.get_mut(&at) {
+                entry.owners[1].1 = std::sync::Weak::new();
+            }
+        }
+        Some((value, false))
     }
 }
 

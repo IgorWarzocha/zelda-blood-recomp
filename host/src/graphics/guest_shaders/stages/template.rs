@@ -4,7 +4,7 @@ use crate::graphics::{
     guest_memory::{DescriptorPool, ReadResources},
     native_backend::Preparation,
 };
-use std::sync::{Mutex, Weak};
+use std::sync::{Mutex, RwLock, Weak};
 mod executable;
 mod fragment_lead {
     //! Nominate executable types, never a material, a native view or a packet.
@@ -12,7 +12,8 @@ mod fragment_lead {
 
     impl State {
         pub(in crate::graphics) fn has_fragment_product(&self, source: &n::Source) -> bool {
-            self.compilation
+            let compilation = self.compilation.lock().unwrap();
+            compilation
                 .products
                 .get(&source.identity())
                 .is_some_and(|products| {
@@ -23,7 +24,7 @@ mod fragment_lead {
         }
 
         pub(in crate::graphics) fn preview_fragment(
-            &mut self,
+            &self,
             procedure: &StageProcedure,
             resources: &ReadResources,
             bindings: &dyn BindingRead,
@@ -60,7 +61,7 @@ mod fragment_lead {
                 analysis,
                 &words,
                 &pools,
-                &mut self.recipes.catalogues,
+                &self.recipes.catalogues,
                 &witnesses,
                 gpu.null_descriptor,
             ) else {
@@ -101,7 +102,7 @@ pub(in crate::graphics) struct StageTemplate {
     source: Arc<n::Source>,
     graphics: Option<Arc<GraphicsInterface>>,
     program: Arc<program::Program>,
-    executables: Mutex<executable::Executables>,
+    executables: RwLock<executable::Executables>,
     counts: Arc<registry::Counts>,
 }
 
@@ -130,17 +131,17 @@ impl StageTemplate {
 
 impl State {
     pub(in crate::graphics) fn stage_template(
-        &mut self,
+        &self,
         source: Arc<n::Source>,
         graphics: Option<Arc<GraphicsInterface>>,
     ) -> Result<Arc<StageTemplate>, BootFault> {
         self.recipes
             .templates
-            .get(source, graphics, &mut self.recipes.scalar_programs)
+            .get(source, graphics, &self.recipes.scalar_programs)
     }
 
     pub(in crate::graphics) fn capture_template(
-        &mut self,
+        &self,
         template: &Arc<StageTemplate>,
         device: &mut Preparation,
         resources: &ReadResources,
@@ -148,7 +149,7 @@ impl State {
         records: &nvn::RecordingPool,
     ) -> Result<StageInvocation, BootFault> {
         let source = &template.source;
-        self.recipes.requested(&self.compilation, &self.stable)?;
+        self.recipes.requested(&self.stable)?;
         let program = &template.program;
         let geometry::Capture {
             banks,
@@ -189,7 +190,8 @@ impl State {
         let constant_policy = program.banks.policy.project(input.launch, device.caps());
         let executable = template.executable(
             &selected.material,
-            &mut self.compilation,
+            &self.compilation,
+            &self.artifact_touch_epoch,
             constant_policy,
             device.caps(),
         )?;
@@ -199,7 +201,7 @@ impl State {
             source,
             input.launch,
             resources,
-            &mut self.recipes.pointers,
+            &self.recipes.pointers,
             &geometry.windows,
             device.trace_fault_source(&source.identity()),
         );

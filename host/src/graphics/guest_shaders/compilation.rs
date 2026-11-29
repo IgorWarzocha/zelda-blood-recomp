@@ -15,34 +15,35 @@ impl State {
         if std::thread::available_parallelism().map_or(1, usize::from) < 3 {
             return;
         }
+        let compilation = self.compilation.get_mut().unwrap();
         // Preview and ordered demand share the canonical compiler cohort.
         // The nomination lane only discovers requests and checks warm stores.
-        if self.compilation.workers.is_none() {
+        if compilation.workers.is_none() {
             match artifact_flights::Workers::start(
-                &self.compilation.compiler,
-                Arc::clone(&self.compilation.cancelled),
+                &compilation.compiler,
+                Arc::clone(&compilation.cancelled),
             ) {
-                Ok(workers) => self.compilation.workers = Some(workers),
+                Ok(workers) => compilation.workers = Some(workers),
                 Err(error) => {
                     eprintln!("native.shader_lead workers declined: {error}");
                     return;
                 }
             }
         }
-        let Some(predictions) = self.compilation.workers.as_ref().unwrap().predictions() else {
+        let Some(predictions) = compilation.workers.as_ref().unwrap().predictions() else {
             return;
         };
         match prediction::Worker::start(
             root.to_path_buf(),
             caps,
-            self.compilation.compiler.fork_worker(),
-            Arc::clone(&self.compilation.flights),
+            compilation.compiler.fork_worker(),
+            Arc::clone(&compilation.flights),
             predictions,
-            Arc::clone(&self.compilation.cancelled),
+            Arc::clone(&compilation.cancelled),
         ) {
             Ok(Some(lead)) => {
                 self.shader_lead = lead.nomination();
-                self.compilation.lead = Some(lead);
+                compilation.lead = Some(lead);
             }
             Ok(None) => {}
             Err(error) => eprintln!("native.shader_lead declined: {error}"),
@@ -84,6 +85,13 @@ impl Pending {
         self.flight.poll(cx)
     }
 
+    pub fn wait_blocking(&self) {
+        if let Some(demand) = &self.demand {
+            self.flight.require(demand, self.executable_key());
+        }
+        let _ = self.flight.wait();
+    }
+
     /// With a ready flight this performs only qualification and installation
     /// of the exact live stage layout. No guest resource enters the compiler.
     pub fn resolve(&self, caps: &nvn::GpuCaps) -> Result<ProductLink, BootFault> {
@@ -106,11 +114,16 @@ impl Pending {
             .clone()
     }
 
-    pub fn install(&self, compilation: &mut Compilation) {
+    pub fn install(
+        &self,
+        compilation: &std::sync::Mutex<Compilation>,
+        touch_epoch: &std::sync::atomic::AtomicU64,
+    ) {
         let Some(Ok((artifact, link, receipt))) = self.product.get() else {
             return;
         };
         self.installed.get_or_init(|| {
+            let mut compilation = compilation.lock().unwrap();
             let identity = self.request.source().identity();
             let specialization = self.request.specialization();
             let products = compilation.products.entry(identity).or_default();
@@ -129,6 +142,7 @@ impl Pending {
             if let Some(receipt) = receipt {
                 compilation.compiler.touch_artifact(*receipt, artifact);
             }
+            touch_epoch.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         });
     }
 }

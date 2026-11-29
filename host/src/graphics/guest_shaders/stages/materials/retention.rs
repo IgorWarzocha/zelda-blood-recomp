@@ -76,9 +76,9 @@ impl Charge {
         }
     }
 
-    pub(super) fn oversized(&self) -> bool {
-        self.private_bytes > METADATA_BYTES
-            || self.storage.iter().map(|s| s.bytes()).sum::<u64>() > STORAGE_BYTES
+    pub(super) fn oversized_for(&self, max_metadata: usize, max_storage: u64) -> bool {
+        self.private_bytes > max_metadata
+            || self.storage.iter().map(|s| s.bytes()).sum::<u64>() > max_storage
     }
 }
 

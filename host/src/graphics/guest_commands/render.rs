@@ -82,6 +82,7 @@ mod template;
 pub(super) use template::{DrawInvocation, DrawSources, DrawTemplate};
 mod pipelines;
 mod rate;
+pub(super) use rate::Rates;
 use super::{
     BootFault,
     attachments::Attachments,
@@ -104,15 +105,14 @@ pub(in crate::graphics::guest_commands) use pipelines::Demand;
 use platform::fast_hash::FastHashMap;
 use std::{
     collections::HashMap,
-    sync::{Arc, OnceLock},
+    sync::{Arc, OnceLock, RwLock},
 };
 
 #[derive(Default)]
 pub(super) struct Cache {
-    rates: rate::Rates,
     pipelines: pipelines::Cache,
-    vertex_layouts: FastHashMap<VertexKey, Arc<VertexLayout>>,
-    fragment_interfaces: HashMap<Arc<[vk::Format]>, Arc<GraphicsInterface>>,
+    vertex_layouts: RwLock<FastHashMap<VertexKey, Arc<VertexLayout>>>,
+    fragment_interfaces: RwLock<HashMap<Arc<[vk::Format]>, Arc<GraphicsInterface>>>,
 }
 
 impl Cache {
@@ -124,11 +124,22 @@ impl Cache {
         self.pipelines.demand()
     }
 
-    fn fragment_interface<'a>(&mut self, targets: &'a Attachments) -> &'a Arc<GraphicsInterface> {
+    fn fragment_interface<'a>(&self, targets: &'a Attachments) -> &'a Arc<GraphicsInterface> {
         // One nomination per original targets owner, not per draw or per
         // vertex/fragment pairing. Distinct target objects share equivalent IO.
         targets.fragment_interface(|| {
+            if let Some(hit) = self
+                .fragment_interfaces
+                .read()
+                .unwrap()
+                .get(&targets.formats)
+                .cloned()
+            {
+                return hit;
+            }
             self.fragment_interfaces
+                .write()
+                .unwrap()
                 .entry(targets.formats.clone())
                 .or_insert_with(|| {
                     let mut interface = GraphicsInterface::default();
@@ -186,8 +197,9 @@ pub(super) enum SceneDraw {
 }
 
 impl Cache {
+    #[allow(clippy::too_many_arguments)]
     fn record_ready(
-        &mut self,
+        &self,
         geometry: Geometry,
         stages: pipelines::StageSet<Arc<StagePacket>>,
         graphics: &dyn GraphicsRead,
@@ -201,6 +213,7 @@ impl Cache {
         requirements: &mut Requirements,
         scene_enabled: bool,
         samples: Option<&nvn::Samples>,
+        rates: &mut rate::Rates,
     ) -> Result<Option<SceneDraw>, BootFault> {
         let Geometry {
             next,
@@ -235,7 +248,7 @@ impl Cache {
         } else {
             false
         };
-        let (primitive, rate) = self.rates.prepare(
+        let (primitive, rate) = rates.prepare(
             device,
             graphics,
             &assembly,

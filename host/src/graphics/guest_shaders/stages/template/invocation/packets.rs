@@ -25,6 +25,7 @@ struct Deferred {
     invocations: Captures,
     native: Arc<resident::NativeCache>,
     device: Preparation,
+    touch_epoch: u64,
     tail_fault: Option<BootFault>,
 }
 
@@ -94,7 +95,7 @@ impl StagePackets {
 
     pub(in crate::graphics) fn results(
         self,
-        shaders: &mut State,
+        shaders: &State,
         device: &mut Preparation,
     ) -> Result<[Option<Arc<StagePacket>>; 4], BootFault> {
         let rows: Rows = match self.0 {
@@ -107,9 +108,9 @@ impl StagePackets {
             Work::Failed(error, invocations) => {
                 for invocation in (*invocations).into_iter().flatten() {
                     if let Some(pending) = invocation.pending() {
-                        pending.install(&mut shaders.compilation);
+                        pending.install(&shaders.compilation, &shaders.artifact_touch_epoch);
                     }
-                    StageInvocation::finish(invocation.0.material, &mut shaders.recipes);
+                    StageInvocation::finish(invocation.0.material, &shaders.recipes);
                 }
                 return Err(error);
             }
@@ -122,9 +123,9 @@ impl StagePackets {
         let packets = rows.map(|row| {
             let (packet, material, install) = row?;
             if let Some(install) = install {
-                install.install(&mut shaders.compilation);
+                install.install(&shaders.compilation, &shaders.artifact_touch_epoch);
             }
-            StageInvocation::finish(material, &mut shaders.recipes);
+            StageInvocation::finish(material, &shaders.recipes);
             match packet {
                 Ok(packet) => Some(packet),
                 Err(error) => {
@@ -138,7 +139,7 @@ impl StagePackets {
 
     pub(in crate::graphics) fn finish(
         self,
-        shaders: &mut State,
+        shaders: &State,
         device: &mut Preparation,
     ) -> Result<(), BootFault> {
         self.results(shaders, device).map(|_| ())
@@ -151,6 +152,7 @@ fn admit(
     invocations: Captures,
     native: Arc<resident::NativeCache>,
     mut device: Preparation,
+    touch_epoch: u64,
 ) -> Work {
     if let Some(error) = failure {
         return Work::Failed(error, Box::new(invocations));
@@ -164,7 +166,7 @@ fn admit(
         // ordered actor still installs each result and drains its accounting.
         let rows = invocations.map(|invocation| {
             invocation.map(|invocation| {
-                let packet = invocation.packet(&native, &mut device);
+                let packet = invocation.packet(&native, &mut device, touch_epoch);
                 let install = invocation.pending().cloned();
                 (packet, invocation.0.material, install)
             })
@@ -174,20 +176,80 @@ fn admit(
 }
 
 impl State {
+    pub(in crate::graphics) fn has_pending_stage(invocations: &Captures) -> bool {
+        invocations
+            .iter()
+            .flatten()
+            .filter_map(StageInvocation::pending)
+            .any(|pending| !pending.ready())
+    }
+
+    /// Execute stage packet preparation end-to-end on the calling worker core,
+    /// bypassing micro-job dispatch to `RecordingPool`.
+    pub(in crate::graphics) fn resolve_invocations_inline(
+        &self,
+        device: &mut Preparation,
+        invocations: Captures,
+        tail_fault: Option<BootFault>,
+    ) -> Result<[Option<Arc<StagePacket>>; 4], BootFault> {
+        for invocation in invocations.iter().flatten() {
+            if let Some(pending) = invocation.pending()
+                && !pending.ready()
+            {
+                pending.wait_blocking();
+            }
+        }
+        let capture_failure = invocations
+            .iter()
+            .flatten()
+            .find_map(|invocation| invocation.captured(device.caps()).err())
+            .or(tail_fault);
+        if let Some(error) = capture_failure {
+            for invocation in invocations.into_iter().flatten() {
+                if let Some(pending) = invocation.pending() {
+                    pending.install(&self.compilation, &self.artifact_touch_epoch);
+                }
+                StageInvocation::finish(invocation.0.material, &self.recipes);
+            }
+            return Err(error);
+        }
+        let native = &self.stable.native;
+        let touch_epoch = self
+            .artifact_touch_epoch
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let mut failure = None;
+        let packets = invocations.map(|invocation| {
+            let invocation = invocation?;
+            let packet = if let Some(cached) = invocation.try_cached_packet(device) {
+                Ok(cached)
+            } else {
+                invocation.packet(native, device, touch_epoch)
+            };
+            if let Some(install) = invocation.pending() {
+                install.install(&self.compilation, &self.artifact_touch_epoch);
+            }
+            StageInvocation::finish(invocation.0.material, &self.recipes);
+            match packet {
+                Ok(packet) => Some(packet),
+                Err(error) => {
+                    failure.get_or_insert(error);
+                    None
+                }
+            }
+        });
+        failure.map_or(Ok(packets), Err)
+    }
+
     /// Capture already established scope, values and executable selection.
     /// Admission starts this draw now; later draw capture never owns its completion.
     pub(in crate::graphics) fn stream_invocations(
-        &mut self,
+        &self,
         device: &mut Preparation,
         invocations: Captures,
         records: &Arc<nvn::RecordingPool>,
         tail_fault: Option<BootFault>,
     ) -> StagePackets {
-        let cold = invocations
-            .iter()
-            .flatten()
-            .filter_map(StageInvocation::pending)
-            .any(|pending| !pending.ready());
+        let cold = Self::has_pending_stage(&invocations);
         if !cold && tail_fault.is_none() {
             let mut cached: [Option<Arc<StagePacket>>; 4] = Default::default();
             let mut all_hit = true;
@@ -212,6 +274,9 @@ impl State {
         }
         let native = self.stable.native.clone();
         let worker = device.fork();
+        let touch_epoch = self
+            .artifact_touch_epoch
+            .load(std::sync::atomic::Ordering::Relaxed);
         StagePackets(if cold {
             Work::Waiting(Activation::new(Deferred {
                 records: records.clone(),
@@ -220,6 +285,7 @@ impl State {
                 invocations,
                 native,
                 device: worker,
+                touch_epoch,
                 tail_fault,
             }))
         } else {
@@ -228,7 +294,7 @@ impl State {
                 .flatten()
                 .find_map(|invocation| invocation.captured(device.caps()).err())
                 .or(tail_fault);
-            admit(failure, records, invocations, native, worker)
+            admit(failure, records, invocations, native, worker, touch_epoch)
         })
     }
 }

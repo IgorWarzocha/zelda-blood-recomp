@@ -1,5 +1,5 @@
 //! Thread-local chunked ReBAR slab ring for immutable shader data publications.
-//! Every slab is 256 KiB of persistently mapped, BDA-enabled ReBAR memory.
+//! Every slab is 1 MiB of persistently mapped, BDA-enabled ReBAR memory.
 //! Exact physical retirement is proved by `Arc::strong_count == 1` + Acquire fence
 //! before any slab is recycled, and zero slabs are retained in long-lived caches.
 use crate::{
@@ -20,12 +20,12 @@ use std::{
     },
 };
 
-const SLAB_SIZE: usize = 256 * 1024;
+const SLAB_SIZE: usize = 1024 * 1024;
 const MAX_SUBALLOC: usize = 64 * 1024;
-/// Cap on idle + tracked in-flight slabs retained by the pool (at most 64 * 256 KiB = 16 MiB).
+/// Cap on idle + tracked in-flight slabs retained by the pool (at most 128 * 1 MiB = 128 MiB).
 const MAX_RETAINED_SLABS: usize = {
     let budget = (crate::CommandCapacity::current().publication_charge as usize) / SLAB_SIZE;
-    if budget < 64 { budget } else { 64 }
+    if budget < 128 { budget } else { 128 }
 };
 
 static NEXT_STORE_ID: AtomicU64 = AtomicU64::new(1);
@@ -236,10 +236,10 @@ impl Store {
         (count, bytes)
     }
 
-    fn record_publication(&self, bytes: u64) {
+    fn record_publications(&self, pubs: u64, bytes: u64) {
         self.counts.written.fetch_add(bytes, Relaxed);
-        let n = self.counts.publications.fetch_add(1, Relaxed) + 1;
-        if n.is_multiple_of(1024) {
+        let prev = self.counts.publications.fetch_add(pubs, Relaxed);
+        if (prev + pubs) / 1024 != prev / 1024 {
             self.report();
         }
     }
@@ -278,14 +278,19 @@ struct ActiveSlab {
     ptr: NonNull<u8>,
     offset: usize,
     cap: usize,
+    pubs: u64,
+    written: u64,
 }
 
 impl Drop for ActiveSlab {
     fn drop(&mut self) {
-        if let Some(buffer) = self.buffer.take()
-            && let Some(store) = self.store.upgrade()
-        {
-            store.retire_slab(buffer);
+        if let Some(store) = self.store.upgrade() {
+            if self.pubs != 0 || self.written != 0 {
+                store.record_publications(self.pubs, self.written);
+            }
+            if let Some(buffer) = self.buffer.take() {
+                store.retire_slab(buffer);
+            }
         }
     }
 }
@@ -316,7 +321,7 @@ pub(super) fn publish(
     if len > MAX_SUBALLOC || align > MAX_SUBALLOC {
         let (buffer, ptr) = store.allocate_oversized(ctx, len)?;
         write(ptr.as_ptr());
-        store.record_publication(len as u64);
+        store.record_publications(1, len as u64);
         return Ok((
             PhysicalSlice::private(
                 Span {
@@ -330,7 +335,7 @@ pub(super) fn publish(
         ));
     }
 
-    // Lock-free fast path: bump in the current thread's active 256 KiB ReBAR slab.
+    // Lock-free fast path: bump in the current thread's active 1 MiB ReBAR slab.
     let fast = TLS_SLAB.with(|cell| {
         let mut slot = cell.borrow_mut();
         let slab = slot.as_mut()?;
@@ -347,6 +352,8 @@ pub(super) fn publish(
             return None;
         }
         slab.offset = end;
+        slab.pubs += 1;
+        slab.written += len as u64;
         let dst = unsafe { slab.ptr.as_ptr().add(aligned) };
         let span = Span {
             buffer: buffer.clone(),
@@ -358,11 +365,10 @@ pub(super) fn publish(
 
     if let Some((dst, span)) = fast {
         write(dst);
-        store.record_publication(len as u64);
         return Ok((PhysicalSlice::private(span, false), "slab_bump"));
     }
 
-    // Slow path (~5-20 times per frame across all workers): retire exhausted slab and acquire a new one.
+    // Slow path: retire exhausted slab (flushing its batched counts) and acquire a new one.
     let old = TLS_SLAB.with(|cell| cell.borrow_mut().take());
     drop(old);
 
@@ -380,11 +386,12 @@ pub(super) fn publish(
             ptr,
             offset: len,
             cap: SLAB_SIZE,
+            pubs: 1,
+            written: len as u64,
         })
     });
     drop(displaced);
     write(ptr.as_ptr());
-    store.record_publication(len as u64);
     Ok((
         PhysicalSlice::private(span, false),
         if fresh {

@@ -172,12 +172,13 @@ impl State {
         caps: &nvn::GpuCaps,
     ) -> GraphicsStartupWorker {
         let root = Arc::new(root.to_path_buf());
+        let compilation = self.compilation.lock().unwrap();
         GraphicsStartupWorker {
-            compiler: self.compilation.compiler.fork_worker(),
+            compiler: compilation.compiler.fork_worker(),
             sources: sources::Sources::new(Arc::clone(&root)),
             root,
             caps: caps.into(),
-            flights: self.compilation.flights.clone(),
+            flights: compilation.flights.clone(),
         }
     }
 
@@ -188,7 +189,7 @@ impl State {
     ) -> Option<(Arc<n::Artifact>, nvn::DescriptorLayout)> {
         let prepared = result?;
         let layout = stage_layout(prepared.artifact.stage, &prepared.spec);
-        self.compilation.install_startup(
+        self.compilation.get_mut().unwrap().install_startup(
             prepared.source,
             prepared.spec,
             Arc::clone(&prepared.artifact),
