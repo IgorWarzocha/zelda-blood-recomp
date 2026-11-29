@@ -77,7 +77,7 @@ pub(super) use policy::Policy as ExecutableBankPolicy;
 pub(super) mod program;
 mod read;
 mod tables;
-pub(super) use payload::{Payload, PointerVisitError};
+pub(super) use payload::Payload;
 pub(in crate::graphics) use read::{BindingRead, BufferOwners, BufferProof};
 pub(in crate::graphics) use tables::{BindingTable, DeferredHandles, TableSources};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -294,87 +294,6 @@ impl Banks {
             bytes.get(start..start.checked_add(4)?)?.try_into().ok()?,
         ))
     }
-
-    pub(super) fn visit_pointers<E>(
-        &self,
-        source: &n::Source,
-        launch: Launch,
-        bank: u8,
-        byte: usize,
-        len: usize,
-        stride: usize,
-        mut visit: impl FnMut(u64) -> Result<(), E>,
-    ) -> Result<(), PointerVisitError<E>> {
-        if stride == 0 || len < 8 || byte > len - 8 {
-            return Err(PointerVisitError::Boundary);
-        }
-        let total_slots = (len - 8 - byte) / stride + 1;
-        let last_at = byte + (total_slots - 1) * stride;
-        if u32::try_from(last_at).is_err() {
-            return Err(PointerVisitError::Boundary);
-        }
-        if (last_at as u32).checked_add(4).is_none() {
-            return Err(PointerVisitError::Authority);
-        }
-        let patch = (bank == 0).then(|| launch.driver_patch()).flatten();
-        if patch_overlaps_strided(byte, last_at, stride, patch) {
-            return Err(PointerVisitError::Authority);
-        }
-        match self.banks.get(usize::from(bank)) {
-            Some(Bank::Bytes(payload)) => {
-                payload.visit_pointers(byte, last_at, stride, total_slots, &mut visit)
-            }
-            Some(Bank::Source {
-                offset,
-                len: src_len,
-            }) => {
-                let bytes = source
-                    .code()
-                    .get(
-                        *offset
-                            ..offset
-                                .checked_add(*src_len)
-                                .ok_or(PointerVisitError::Authority)?,
-                    )
-                    .ok_or(PointerVisitError::Authority)?;
-                payload::visit_dense_pointers(bytes, byte, last_at, stride, &mut visit)
-            }
-            _ => Err(PointerVisitError::Authority),
-        }
-    }
-}
-
-fn patch_overlaps_strided(
-    byte: usize,
-    last_at: usize,
-    stride: usize,
-    patch: Option<(u64, u64)>,
-) -> bool {
-    let Some((offset, size)) = patch else {
-        return false;
-    };
-    if size == 0 {
-        return false;
-    }
-    let Some(high) = offset.checked_add(size) else {
-        return true;
-    };
-    let byte = byte as u64;
-    if byte >= high {
-        return false;
-    }
-    let low = offset.saturating_sub(7);
-    let first = if byte >= low {
-        byte
-    } else {
-        let stride = stride as u64;
-        let steps = (low - byte).div_ceil(stride);
-        match steps.checked_mul(stride).and_then(|d| byte.checked_add(d)) {
-            Some(at) => at,
-            None => return false,
-        }
-    };
-    first <= last_at as u64 && first < high
 }
 
 fn word(bytes: &mut [u8], at: usize, value: u32) {

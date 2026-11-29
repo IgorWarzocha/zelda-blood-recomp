@@ -155,9 +155,8 @@ impl State {
             banks,
             words,
             sparse,
-            geometry,
+            windows,
             bound_loan,
-            geometry_loan,
         } = input
             .site
             .capture_geometry(source, program, input.bindings, input.launch)?;
@@ -195,16 +194,6 @@ impl State {
             constant_policy,
             device.caps(),
         )?;
-        let pointer_witness = roots::indexed::append(
-            &geometry.tables,
-            &banks,
-            source,
-            input.launch,
-            resources,
-            &self.recipes.pointers,
-            &geometry.windows,
-            device.trace_fault_source(&source.identity()),
-        );
         use std::sync::atomic::Ordering::Relaxed;
         template
             .counts
@@ -213,7 +202,7 @@ impl State {
         template
             .counts
             .geometry_loans
-            .fetch_add(u64::from(geometry_loan), Relaxed);
+            .fetch_add(u64::from(bound_loan), Relaxed);
         if sparse.banks != 0 {
             template
                 .counts
@@ -229,11 +218,7 @@ impl State {
                 .fetch_add(sparse.words, Relaxed);
         }
         template.counts.invocation_captures.fetch_add(1, Relaxed);
-        let (witness, extra) = match pointer_witness {
-            Ok(expansion) => (Ok(expansion.witness), expansion.windows),
-            Err(error) => (Err(error), Vec::new()),
-        };
-        let operands = input.site.operands(banks, &geometry, extra);
+        let operands = resident::Operands { banks, windows };
         Ok(StageInvocation::new(
             template.clone(),
             executable,
@@ -241,7 +226,6 @@ impl State {
             selected,
             scope.clone(),
             operands,
-            witness,
             input.words,
             input.launch,
             input.site.clone(),

@@ -20,9 +20,8 @@ impl StageProcedure {
 
     fn reservation(&self) -> u64 {
         const MIN_BYTES: u64 = 8 << 10;
-        let analysis = &self.program.program.analysis;
-        let roots = analysis.global_roots.len() + analysis.indexed_global_roots.len();
-        // Reserve for site-private owners, index slack, and root geometry.
+        let roots = self.program.program.analysis.indexed_global_roots.len();
+        // Reserve for site-private owners, index slack, and declared buffer owners.
         // Shared programs and physical storage have their own ledgers.
         (Self::INLINE_BYTES
             + 6 * size_of::<usize>() as u64

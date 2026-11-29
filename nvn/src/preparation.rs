@@ -89,6 +89,7 @@ pub struct Preparation(pub(crate) Arc<Shared>, pub(crate) Maps);
 
 pub(crate) struct Shared {
     pub ctx: Arc<Context>,
+    pub(crate) page_table: Arc<crate::PageTable>,
     pub(crate) launch_cache: Arc<crate::execute::plan::Cache>,
     pub mappings: Epoch,
     pub barrier: Mutex<Option<crate::Program>>,
@@ -112,6 +113,7 @@ impl Preparation {
         ctx: Arc<Context>,
         maps: Maps,
         graphics: Arc<crate::timeline::Timeline>,
+        page_table: Arc<crate::PageTable>,
     ) -> Result<Self, Error> {
         let fault = Bank::new(&ctx)?;
         let seeds = crate::device::texture_producer::Seeds::new(&ctx, graphics)?;
@@ -120,6 +122,7 @@ impl Preparation {
         Ok(Self(
             Arc::new(Shared {
                 ctx,
+                page_table,
                 launch_cache,
                 mappings: maps.epoch.clone(),
                 barrier: Default::default(),
@@ -139,6 +142,26 @@ impl Preparation {
             }),
             maps,
         ))
+    }
+
+    pub fn page_table_bda(&self) -> u64 {
+        self.0.page_table.address()
+    }
+
+    pub fn page_table_l1_entries(&self) -> u32 {
+        self.0.page_table.l1_entries()
+    }
+
+    pub fn page_table(&self) -> &Arc<crate::PageTable> {
+        &self.0.page_table
+    }
+
+    pub fn tiny_page_table(
+        &self,
+        l1_entries: u32,
+        mappings: &[(u64, u64, u64, u64)],
+    ) -> Result<Arc<crate::PageTable>, Error> {
+        crate::PageTable::new_tiny(&self.0.ctx, l1_entries, mappings)
     }
 
     /// Capture the mapping row owner without copying it or its witnesses.

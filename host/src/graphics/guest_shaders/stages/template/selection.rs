@@ -81,21 +81,6 @@ impl StageSite {
             .capture(source, program, bindings, launch)
     }
 
-    /// Fresh table bytes add only their actual descendant windows to the
-    /// pure geometry. Physical mapping still runs on the current owners.
-    pub(super) fn operands(
-        &self,
-        banks: Arc<Banks>,
-        geometry: &super::geometry::Geometry,
-        extra: Vec<Window>,
-    ) -> resident::Operands {
-        self.0
-            .inputs
-            .lock()
-            .unwrap()
-            .operands(banks, geometry, extra)
-    }
-
     pub(super) fn lend(
         &self,
         words: &Arc<[Option<u32>]>,

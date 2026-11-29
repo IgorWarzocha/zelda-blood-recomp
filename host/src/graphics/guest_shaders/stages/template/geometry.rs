@@ -1,5 +1,4 @@
-//! Reuse pure queued geometry before materialization. Pointer table contents
-//! and native mapping authority are separate, fresh ordered admissions.
+//! Reuse captured constant banks, selector words, and declared buffer owners.
 use super::*;
 use crate::graphics::guest_shaders::{
     banks::{
@@ -16,25 +15,14 @@ pub(super) struct Inputs {
     bounds: Option<Arc<AccessBounds>>,
     captured: CapturedBanks,
     words: Option<program::SelectorWords>,
-    geometry_banks: Option<Arc<Banks>>,
-    geometry_slot0_epoch: u64,
-    geometry: Option<(Launch, Arc<Geometry>)>,
-    windows: Option<Arc<[Window]>>,
-}
-
-pub(super) struct Geometry {
-    pub windows: Arc<[Window]>,
-    pub tables: roots::indexed::Tables,
-    pub hints: Arc<[Option<u64>]>,
 }
 
 pub(super) struct Capture {
     pub banks: Arc<Banks>,
     pub words: Arc<[Option<u32>]>,
     pub sparse: SparseWrites,
-    pub geometry: Arc<Geometry>,
+    pub windows: Arc<[Window]>,
     pub bound_loan: bool,
-    pub geometry_loan: bool,
 }
 
 impl Inputs {
@@ -88,109 +76,30 @@ impl Inputs {
             .proof
             .as_ref()
             .is_some_and(|proof| owners.matches(proof));
-        let mut same_bounds = bound_loan;
         if !bound_loan {
             if mask == 0 {
-                same_bounds = self.bounds.is_some();
-                if !same_bounds {
+                if self.bounds.is_none() {
                     self.bounds = Some(AccessBounds::empty());
                 }
             } else {
                 let bounds = program.windows.capture_bounds(&owners);
-                same_bounds = self
+                if !self
                     .bounds
                     .as_ref()
-                    .is_some_and(|prior| prior.same(&bounds));
-                if !same_bounds {
+                    .is_some_and(|prior| prior.same(&bounds))
+                {
                     self.bounds = Some(Arc::new(bounds));
                 }
             }
             self.proof = Some(owners.retain());
         }
-        let slot0_epoch = self.captured.slot0_data_epoch();
-        let slot0_unchanged = !program.geometry_uses_graphics_launch
-            && slot0_epoch != 0
-            && slot0_epoch == self.geometry_slot0_epoch;
-        let same_banks = program.geometry_ignores_banks()
-            || self.geometry_banks.as_ref().is_some_and(|prior| {
-                Arc::ptr_eq(prior, &banks)
-                    || program.same_geometry_banks(prior, &banks, slot0_unchanged)
-            });
-        let prior = self.geometry.as_ref();
-        let same_launch = prior.is_some_and(|(old, _)| {
-            *old == launch
-                || (!program.geometry_uses_graphics_launch
-                    && matches!((old, launch), (Launch::Graphics(_), Launch::Graphics(_))))
-        });
-        let geometry_loan = same_bounds && same_banks && same_launch;
-        let geometry = if geometry_loan {
-            prior.unwrap().1.clone()
-        } else {
-            let hints = program.hints(source, &banks, launch);
-            let hints = match prior {
-                Some((_, geometry)) if geometry.hints.as_ref() == hints => geometry.hints.clone(),
-                _ => hints.into(),
-            };
-            let windows = program.windows.capture(
-                &program.analysis,
-                self.bounds.as_deref().unwrap(),
-                &banks,
-                source,
-                launch,
-                &program.scalar,
-            );
-            let tables =
-                program
-                    .tables
-                    .capture(&program.analysis, &banks, source, launch, &program.scalar);
-            Arc::new(Geometry {
-                windows,
-                tables,
-                hints,
-            })
-        };
-        self.geometry_banks = Some(banks.clone());
-        self.geometry_slot0_epoch = slot0_epoch;
-        self.geometry = Some((launch, geometry.clone()));
+        let windows = self.bounds.as_ref().unwrap().windows().clone();
         Ok(Capture {
             banks,
             words,
             sparse,
-            geometry,
-            bound_loan,
-            geometry_loan,
-        })
-    }
-
-    pub fn operands(
-        &mut self,
-        banks: Arc<Banks>,
-        geometry: &Geometry,
-        extra: Vec<Window>,
-    ) -> resident::Operands {
-        let base = &geometry.windows;
-        let windows = match &self.windows {
-            Some(old) if extra.is_empty() && Arc::ptr_eq(old, base) => old.clone(),
-            Some(old)
-                if old.len() == base.len() + extra.len()
-                    && &old[..base.len()] == base.as_ref()
-                    && old[base.len()..] == extra =>
-            {
-                old.clone()
-            }
-            _ if extra.is_empty() => base.clone(),
-            _ => {
-                let mut windows = Vec::with_capacity(base.len() + extra.len());
-                windows.extend_from_slice(base);
-                windows.extend(extra);
-                windows.into()
-            }
-        };
-        self.windows = Some(windows.clone());
-        resident::Operands {
-            banks,
             windows,
-            hints: geometry.hints.clone(),
-        }
+            bound_loan,
+        })
     }
 }

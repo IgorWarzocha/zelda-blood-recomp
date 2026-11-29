@@ -1,11 +1,6 @@
 //! Materialize captured stage operands. Root addresses name retained physical
 //! slices; recorders consume only the resulting typed buffer/view owners.
-use super::{
-    banks::Bank,
-    pools::CheckedView,
-    roots::{self, ResolvedWindow},
-    *,
-};
+use super::{banks::Bank, pools::CheckedView, roots, *};
 use crate::graphics::guest_memory::DescriptorWitness;
 use crate::graphics::native_backend::Preparation as Device;
 use nvn::{
@@ -47,7 +42,6 @@ mod inputs {
     pub(in crate::graphics::guest_shaders) struct Operands {
         pub banks: Arc<Banks>,
         pub windows: Arc<[roots::Window]>,
-        pub hints: Arc<[Option<u64>]>,
     }
 
     pub(in crate::graphics::guest_shaders) struct PacketInputs<'a> {
@@ -59,7 +53,6 @@ mod inputs {
         pub rate_selector: nvn::graphics::rate_palette::Selector,
         pub runtime_directory: bool,
         pub operands: &'a Operands,
-        pub pointer_witness: &'a Option<Arc<crate::graphics::guest_memory::PointerWitness>>,
         pub material: &'a Arc<Material>,
         pub words: stages::RootWords,
         pub driver_patch: Option<(u64, u64)>,
@@ -188,13 +181,6 @@ mod material;
 mod qualification;
 pub(super) use qualification::Program as QualificationProgram;
 mod publication;
-mod root_data {
-    //! The source-owned affine directory is shared with late native selection.
-    use super::*;
-    use std::sync::OnceLock;
-
-    pub(super) type Spans = Arc<OnceLock<Arc<[n::MemorySpan]>>>;
-}
 pub(super) use material::Material;
 pub(super) use publication::Publication;
 
@@ -203,7 +189,6 @@ pub(super) use cache::{NativeCache, NativeRows, StableCache};
 
 pub(crate) struct StagePacket {
     witnesses: Arc<[DescriptorWitness]>,
-    pub pointers: Option<Arc<crate::graphics::guest_memory::PointerWitness>>,
     pub diagnostic_source: Option<Arc<[u8; 32]>>,
     pub null_checks: Arc<[nvn::NullCheck]>,
     pub artifact: Arc<n::Artifact>,
@@ -262,6 +247,7 @@ impl StagePacket {
             uses: self.uses.clone().into(),
             materials,
             qualifiers: self.qualifier.iter().cloned().collect(),
+            global_writes: self.artifact.interface.global_access & n::ACCESS_WRITE != 0,
         }
     }
 

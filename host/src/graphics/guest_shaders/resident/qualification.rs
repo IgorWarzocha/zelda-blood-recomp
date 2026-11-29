@@ -254,7 +254,7 @@ struct BoundSelector {
     selector: Arc<Selector>,
     source: [u8; 32],
     words: BTreeMap<BankWord, Input>,
-    spans: super::root_data::Spans,
+    page_table: Arc<nvn::PageTable>,
 }
 
 impl Selector {
@@ -269,7 +269,7 @@ impl Selector {
         self: &Arc<Self>,
         recipe: &PacketInputs<'_>,
         constants: &[n::ConstantBank; n::CBUF_COUNT],
-        spans: super::root_data::Spans,
+        page_table: Arc<nvn::PageTable>,
     ) -> Option<Arc<dyn nvn::TextureQualifier>> {
         let mut words = BTreeMap::new();
         for &(bank, byte) in &self.plan.dependencies {
@@ -311,7 +311,7 @@ impl Selector {
             selector: self.clone(),
             source: recipe.source.identity(),
             words,
-            spans,
+            page_table,
         }))
     }
 }
@@ -383,21 +383,11 @@ impl BoundSelector {
                         let value = term.eval_queued_uniform(&mut cbuf)?;
                         Some((value, value))
                     })?;
-                    // Validate the entire load against the shader's admitted
-                    // directory, even when only one register supplies the handle.
+                    // Validate the entire load against the device page table,
+                    // even when only one register supplies the handle.
                     let guest = pointer.checked_add_signed(displacement.min)?;
-                    let spans = self.spans.get()?;
-                    let span =
-                        &spans[spans.partition_point(|s| s.guest <= guest).checked_sub(1)?];
-                    let delta = guest - span.guest;
                     let bytes = u64::from(root.extent.bytes);
-                    if span.access & root.access != root.access
-                        || delta.checked_add(bytes)? > span.bytes
-                    {
-                        return None;
-                    }
-                    guest.checked_add(bytes)?;
-                    let base = span.physical.checked_add(delta)?;
+                    let base = self.page_table.translate_host(guest, bytes, root.access)?;
                     base.checked_add(bytes)?;
                     if base == 0 || !base.is_multiple_of(4) {
                         return None;

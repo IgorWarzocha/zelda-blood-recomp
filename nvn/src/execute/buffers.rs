@@ -68,7 +68,7 @@ pub(super) fn admit(
     let stages = shader_stages(pipeline.0.stages);
     Ok((
         stages,
-        effects.shader_writes,
+        effects.shader_writes || packet.global_writes,
         BufferScope {
             scope: if effects.present {
                 shader_scope(stages, effects.write)

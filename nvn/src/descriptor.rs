@@ -44,6 +44,9 @@ pub struct ShaderPacket {
     /// Original immutable material owners, in guest order, without a second array owner.
     pub materials: [Option<DescriptorMaterial>; 8],
     pub qualifiers: Vec<Arc<dyn TextureQualifier>>,
+    /// Any shader stage in this launch emits global memory writes (`STG`/`ATOM`)
+    /// through the 2-level page table.
+    pub global_writes: bool,
 }
 
 /// A four-byte selector operand at its original guest and admitted physical address.

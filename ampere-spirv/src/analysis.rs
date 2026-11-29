@@ -121,11 +121,8 @@ pub(crate) fn analyze_program(
             _ => {}
         }
     }
-    let (mut global_roots, _) = provenance::roots(&guest.words, &instructions, dispatch);
-    let (indexed_global_roots, unresolved_global_access, covered, image_handle_sources) =
+    let (indexed_global_roots, unresolved_global_access, _covered, image_handle_sources) =
         indexed::roots(&guest.words, &instructions, dispatch, calls);
-    // Only final exhaustive consumer facts supersede older may-candidates.
-    global_roots.retain(|root| !covered.contains(&root.instruction));
     let (constants, native_constants, first_instance_constant, compute_group_reads, mesh_group_reads, constant_read_ranges) = banks.finish();
     Analysis {
         program: guest.info,
@@ -139,7 +136,6 @@ pub(crate) fn analyze_program(
         images,
         image_handle_sources,
         global_access,
-        global_roots,
         indexed_global_roots,
         unresolved_global: unresolved_global_access != 0,
         unresolved_global_access,
@@ -148,7 +144,6 @@ pub(crate) fn analyze_program(
 
 pub(crate) mod constants;
 mod indexed;
-mod provenance;
 
 pub(crate) fn image_use(word: crate::instruction::Word, instruction: u32) -> Option<ImageUse> {
     let op = word.opcode();

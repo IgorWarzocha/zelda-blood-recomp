@@ -243,7 +243,7 @@ impl Launch {
         self.buffer_scope
     }
     pub(crate) fn readonly_storage(&self) -> bool {
-        !self.buffer_scope.scope.write && !self.resources.shader_writes()
+        !self.buffer_scope.scope.write && !self.buffer_writes && !self.resources.shader_writes()
     }
     pub(crate) fn physical_accesses(self: &Arc<Self>) -> crate::PhysicalAccesses {
         crate::PhysicalAccesses::launch(self)

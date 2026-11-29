@@ -123,7 +123,6 @@ pub(in crate::graphics::guest_shaders) struct SparseWrites {
 
 pub(in crate::graphics::guest_shaders) struct Program {
     operations: Box<[(usize, Operation)]>,
-    pub shapes: [Shape; n::CBUF_COUNT],
     pub policy: Policy,
     compute: bool,
     packet: PacketPlan,
@@ -211,7 +210,6 @@ impl Program {
                 })
                 .sum(),
             operations: operations.into_boxed_slice(),
-            shapes,
             compute: info.stage == n::Stage::Compute,
         })
     }

@@ -10,7 +10,11 @@
 
 use crate::program::Stage;
 
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
+pub const PTE_VALID: u64 = 0x1;
+pub const PTE_LARGE_16M: u64 = 0x2;
+pub const PTE_READ: u64 = 0x4;
+pub const PTE_WRITE: u64 = 0x8;
 pub const STAGE_COUNT: usize = 8;
 pub const ROOT_PUSH_BYTES: u32 = 64;
 pub const IMAGE_BINDING_STRIDE: u32 = 256;
@@ -389,9 +393,6 @@ pub struct Analysis {
     /// singleton values and disjointness from this operation's writes.
     pub image_handle_sources: Vec<ImageHandleSource>,
     pub global_access: u32,
-    /// Proven constant-bank pointer origins. These do not assert execution or
-    /// allocation extent: runtime admission requires actual coherent owners.
-    pub global_roots: Vec<GlobalRoot>,
     /// Source-proven indexed CB64 pointer-table candidates. Runtime expansion
     /// is bounded by the actual queued bank's logical byte extent, not RAM.
     pub indexed_global_roots: Vec<IndexedGlobalRoot>,

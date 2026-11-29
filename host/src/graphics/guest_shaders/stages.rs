@@ -41,15 +41,9 @@ mod scalars {
                 return entry.program.clone();
             }
             let extents = analysis
-                .global_roots
+                .indexed_global_roots
                 .iter()
                 .map(|root| &root.extent)
-                .chain(
-                    analysis
-                        .indexed_global_roots
-                        .iter()
-                        .map(|root| &root.extent),
-                )
                 .chain(
                     analysis
                         .image_handle_sources
@@ -106,7 +100,6 @@ pub(crate) struct RootWords {
 pub(super) struct Cache {
     selections: materials::Selections,
     catalogues: Catalogues,
-    pointers: crate::graphics::guest_memory::PointerHistory,
     scalar_programs: scalars::Programs,
     templates: template::Registry,
     requests: std::sync::atomic::AtomicU64,

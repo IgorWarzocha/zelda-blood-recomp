@@ -7,16 +7,11 @@ use super::*;
 pub(in crate::graphics::guest_shaders) struct CapturedBanks {
     banks: Option<Arc<Banks>>,
     driver: Option<[u32; 6]>,
-    slot0_data_epoch: u64,
     runs: Vec<Option<TableProof>>,
     guest_uniforms: Option<TableProof>,
 }
 
 impl CapturedBanks {
-    pub fn slot0_data_epoch(&self) -> u64 {
-        self.slot0_data_epoch
-    }
-
     pub fn capture(
         &mut self,
         program: &Program,
@@ -76,7 +71,7 @@ impl CapturedBanks {
                     };
                     let (current, rest) = proofs.split_at_mut(bytes.runs.len());
                     proofs = rest;
-                    let (bank, data_changed) = bytes.capture(
+                    let (bank, _data_changed) = bytes.capture(
                         input,
                         current,
                         old,
@@ -84,9 +79,6 @@ impl CapturedBanks {
                         *slot != 0 || self.driver == driver,
                         &mut sparse,
                     )?;
-                    if *slot == 0 && data_changed {
-                        self.slot0_data_epoch = self.slot0_data_epoch.wrapping_add(1).max(1);
-                    }
                     let bank = bank.map(Bank::Bytes);
                     let new = bank
                         .as_ref()

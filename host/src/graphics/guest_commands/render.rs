@@ -54,6 +54,10 @@ mod assembly {
                     .as_ref()
                     .map_or_else(Default::default, |s| s.uses.clone())
             }));
+            let global_writes = stages
+                .iter()
+                .flatten()
+                .any(|s| s.artifact.interface.global_access & shader::native::ACCESS_WRITE != 0);
             Self {
                 selector,
                 stages,
@@ -69,6 +73,7 @@ mod assembly {
                     uses,
                     materials,
                     qualifiers,
+                    global_writes,
                 },
                 layouts,
                 schema,
@@ -229,7 +234,6 @@ impl Cache {
         for packet in stages.iter().flatten() {
             requirements.bind(packet.descriptor_witnesses())?;
             requirements.holes(&packet.holes);
-            requirements.pointers(&packet.pointers);
         }
         let assembly = Assembly::new(stages, device.caps());
         let restart = if let Some(index_value) = graphics.restart().flatten() {

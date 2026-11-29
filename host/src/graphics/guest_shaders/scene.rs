@@ -233,6 +233,8 @@ impl StagePacket {
             uses: uses.into(),
             materials,
             qualifiers: Default::default(),
+            global_writes: request.stage != Stage::Pack
+                && self.artifact.interface.global_access & n::ACCESS_WRITE != 0,
         })
     }
 }

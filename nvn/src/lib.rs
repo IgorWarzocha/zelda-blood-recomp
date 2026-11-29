@@ -204,7 +204,9 @@ mod kernel {
 mod map;
 mod null_slot;
 mod output;
+pub mod page_table;
 pub use null_slot::NullCheck;
+pub use page_table::PageTable;
 pub mod metadata {
     //! Cache accounting for owned allocations; never memory-access authority.
     use std::mem::{align_of, size_of, size_of_val};

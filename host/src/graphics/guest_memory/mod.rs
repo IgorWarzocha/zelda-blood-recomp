@@ -59,7 +59,6 @@ mod abi {
 pub(super) use abi::invoke as invoke_abi;
 mod coherency;
 mod descriptor;
-mod pointers;
 mod pool;
 mod predicate;
 mod preparation;
@@ -93,9 +92,8 @@ mod read_owner {
         }
     }
 }
-pub(super) use pointers::{PointerHistory, PointerWitness};
 pub(super) use predicate::{DeviceWords, Operand, Ordered as OrderedPredicate, PredicatePrefix};
-pub(in crate::graphics) use preparation::{PointerRange, ReadResources};
+pub(in crate::graphics) use preparation::ReadResources;
 mod residency;
 mod retirement;
 pub(in crate::graphics) use retirement::PoolUse;
@@ -120,9 +118,7 @@ pub(super) struct Resources {
 /// Submission-time choices plus the original mutable CPU authority owner.
 pub(in crate::graphics) struct ReadOwners {
     pools: pool::ReadPools,
-    space: Option<crate::map::SharedSpace>,
     descriptors: std::sync::Arc<descriptor::Book>,
-    authority: coherency::Authority,
     images: residency::Registry,
     scope: std::sync::Arc<descriptor::Scope>,
 }
@@ -133,9 +129,7 @@ impl Resources {
         let scope = descriptors.scope(&self.pools.descriptor_map.stamp())?;
         Ok(ReadOwners {
             pools: self.pools.reader(),
-            space: self.space.clone(),
             descriptors,
-            authority: self.coherence.authority.clone(),
             images: self.images.clone(),
             scope,
         })

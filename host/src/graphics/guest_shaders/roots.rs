@@ -1,13 +1,9 @@
-//! Consumer access plans and the compiler's guarded global address directory.
-mod candidates;
-pub(super) mod indexed;
-mod plan;
+//! Declared buffer owners and root-table state for page-table-backed shaders.
 use super::*;
-pub(super) use plan::{Bounds as AccessBounds, Program as AccessProgram};
-use std::{
-    cmp::Reverse,
-    collections::{BTreeMap, BTreeSet, BinaryHeap},
-};
+use crate::graphics::guest_shaders::banks::BufferOwners;
+use std::sync::OnceLock;
+
+const ACCESS: u32 = n::ACCESS_READ | n::ACCESS_WRITE;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Window {
@@ -15,17 +11,85 @@ pub(super) struct Window {
     pub access: u32,
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct ResolvedWindow {
-    pub range: Range,
-    pub physical: u64,
-    pub access: u32,
+enum Bound {
+    Uniform(usize, u32),
+    Storage(usize, u32),
 }
 
-/// Constant and span BDAs here come from the already-resolved owners that the
-/// command packet keeps alive. Encoding does not lookup guest memory.
-pub(super) fn span_bytes(spans: &[n::MemorySpan]) -> Vec<u8> {
-    words(spans.iter().copied().flat_map(n::MemorySpan::words))
+pub(in crate::graphics::guest_shaders) struct AccessBounds {
+    windows: Arc<[Window]>,
+}
+
+impl AccessBounds {
+    pub fn empty() -> Arc<Self> {
+        static EMPTY: OnceLock<Arc<AccessBounds>> = OnceLock::new();
+        EMPTY
+            .get_or_init(|| {
+                Arc::new(AccessBounds {
+                    windows: Arc::default(),
+                })
+            })
+            .clone()
+    }
+
+    pub fn same(&self, other: &Self) -> bool {
+        self.windows == other.windows
+    }
+
+    pub fn windows(&self) -> &Arc<[Window]> {
+        &self.windows
+    }
+}
+
+pub(in crate::graphics::guest_shaders) struct AccessProgram {
+    bounds: Box<[Bound]>,
+    mask: u64,
+}
+
+impl AccessProgram {
+    pub fn new(analysis: &n::Analysis) -> Self {
+        let access = analysis.global_access & ACCESS;
+        let bounds: Box<[_]> = (0..usize::from(analysis.program.driver.uniform_buffers))
+            .filter(|_| access & n::ACCESS_READ != 0)
+            .map(|i| Bound::Uniform(i, n::ACCESS_READ))
+            .chain(
+                (0..usize::from(analysis.program.driver.storage_buffers))
+                    .filter(|_| access != 0)
+                    .map(|i| Bound::Storage(i, access)),
+            )
+            .collect();
+        let mask = bounds.iter().fold(0, |mask, bound| {
+            mask | match *bound {
+                Bound::Uniform(i, _) => BufferOwners::uniform_bit(i),
+                Bound::Storage(i, _) => BufferOwners::storage_bit(i),
+            }
+        });
+        Self { bounds, mask }
+    }
+
+    pub fn owner_mask(&self) -> u64 {
+        self.mask
+    }
+
+    pub fn capture_bounds(&self, owners: &BufferOwners<'_>) -> AccessBounds {
+        let mut windows = Vec::with_capacity(self.bounds.len());
+        for bound in &self.bounds {
+            let (range, access) = match *bound {
+                Bound::Uniform(i, access) => (owners.uniform(i), access),
+                Bound::Storage(i, access) => (owners.storage(i), access),
+            };
+            if range.address != 0 && range.size != 0 {
+                windows.push(Window { range, access });
+            }
+        }
+        AccessBounds {
+            windows: windows.into(),
+        }
+    }
+
+    pub fn retained_bytes(&self) -> usize {
+        std::mem::size_of_val(self) + std::mem::size_of_val(self.bounds.as_ref())
+    }
 }
 
 pub(super) fn state(
@@ -45,97 +109,9 @@ pub(super) fn state(
         fault_address,
         alpha_reference: driver.alpha_reference,
         first_mesh_group: driver.first_mesh_group,
-        ..Default::default()
+        hint_address: 0,
+        hint_count: 0,
     }
-}
-
-/// Partition *resident* overlapping intervals by exact access. Preserve a
-/// range owner across interior edges when it proves continuity over that edge.
-/// Adjacency of guest or physical addresses alone does not prove it.
-pub(super) fn disjoint(windows: &[ResolvedWindow]) -> Vec<n::MemorySpan> {
-    // One sorted event array replaces per-edge tree nodes and added/removed
-    // vectors. The heap chooses the same longest-lived original range owner.
-    let mut edges = Vec::with_capacity(windows.len() * 2);
-    for (i, window) in windows.iter().enumerate() {
-        if window.range.size == 0 {
-            continue;
-        }
-        edges.push((window.range.address, true, i));
-        edges.push((window.range.address + window.range.size, false, i));
-    }
-    edges.sort_unstable();
-    let mut spans = Vec::<n::MemorySpan>::with_capacity(windows.len());
-    let mut owners = BinaryHeap::<(u64, Reverse<usize>)>::with_capacity(windows.len());
-    let mut active = [0; 2];
-    let mut previous = 0;
-    let mut previous_owner = None;
-    for edge in edges.chunk_by(|a, b| a.0 == b.0) {
-        let address = edge[0].0;
-        let access = (if active[0] > 0 { n::ACCESS_READ } else { 0 })
-            | (if active[1] > 0 { n::ACCESS_WRITE } else { 0 });
-        if access != 0
-            && let Some(&(_, Reverse(owner))) = owners.peek()
-        {
-            let window = &windows[owner];
-            if previous_owner == Some(owner)
-                && let Some(last) = spans
-                    .last_mut()
-                    .filter(|last| last.access == access && last.guest + last.bytes == previous)
-            {
-                last.bytes += address - previous;
-            } else {
-                spans.push(n::MemorySpan {
-                    guest: previous,
-                    physical: window.physical + (previous - window.range.address),
-                    bytes: address - previous,
-                    access,
-                });
-            }
-            previous_owner = Some(owner);
-        }
-        previous = address;
-        for &(_, added, id) in edge {
-            let window = &windows[id];
-            if added {
-                owners.push((window.range.address + window.range.size, Reverse(id)));
-            }
-            for (i, bit) in [n::ACCESS_READ, n::ACCESS_WRITE].into_iter().enumerate() {
-                if window.access & bit != 0 {
-                    active[i] += if added { 1 } else { -1 };
-                }
-            }
-        }
-        // Shorter expired ranges cannot outrank the live maximum. Remove them
-        // when they reach the top, without per-end tree lookup/removal.
-        while owners.peek().is_some_and(|(end, _)| *end <= address) {
-            owners.pop();
-        }
-    }
-    spans
-}
-
-pub(super) fn hint_spans(pointers: &[Option<u64>], spans: &[n::MemorySpan]) -> Vec<n::MemorySpan> {
-    let mut hints: Vec<_> = pointers
-        .iter()
-        .map(|pointer| {
-            pointer
-                .and_then(|pointer| {
-                    let i = spans
-                        .partition_point(|span| span.guest <= pointer)
-                        .checked_sub(1)?;
-                    let span = spans[i];
-                    (pointer - span.guest < span.bytes).then_some(span)
-                })
-                .unwrap_or_default()
-        })
-        .collect();
-    hints.truncate(
-        hints
-            .iter()
-            .rposition(|span| span.bytes != 0)
-            .map_or(0, |i| i + 1),
-    );
-    hints
 }
 
 pub(super) fn words(words: impl IntoIterator<Item = u32>) -> Vec<u8> {

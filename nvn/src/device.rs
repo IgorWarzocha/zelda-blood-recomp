@@ -147,6 +147,7 @@ pub struct Device {
     last_tape_budget: Option<Instant>,
     retirement: crate::retirement::Retirement,
     pub(crate) preparation: Preparation,
+    pub(crate) page_table: Arc<crate::PageTable>,
     pub(crate) timestamps: Option<crate::timestamp::Clock>,
     pub(crate) report_executor: Option<Arc<crate::timestamp::Engine>>,
     ctx: Arc<Context>,
@@ -196,7 +197,9 @@ impl Device {
     fn from_context(ctx: Arc<Context>) -> Result<Self, Error> {
         let timeline = Timeline::new(&ctx)?;
         let maps = Maps::default();
-        let preparation = Preparation::new(ctx.clone(), maps.clone(), timeline.clone())?;
+        let page_table = crate::PageTable::new(&ctx)?;
+        let preparation =
+            Preparation::new(ctx.clone(), maps.clone(), timeline.clone(), page_table.clone())?;
         let retirement = crate::retirement::Retirement::start()?;
         let native_tapes = Arc::new(crate::program::tapes::Cache::new(
             retirement.tape_capacity.queue.clone(),
@@ -211,6 +214,7 @@ impl Device {
             last_tape_budget: None,
             retirement,
             preparation,
+            page_table,
             timestamps: None,
             report_executor: None,
             faults: Default::default(),
@@ -247,10 +251,48 @@ impl Device {
         if !Arc::ptr_eq(&pool.0.ctx, &self.ctx) {
             return Err(Error::WrongDevice);
         }
-        self.maps.map(guest, pool, offset, size)
+        let host_bda = pool
+            .address()
+            .checked_add(offset)
+            .ok_or(Error::Address(guest))?;
+        assert_eq!(
+            (guest | offset | size) & 0xFFF,
+            0,
+            "Device::map requires 4 KiB alignment: guest={guest:#x} offset={offset:#x} size={size:#x}"
+        );
+        assert_eq!(
+            host_bda & 0xFFF,
+            0,
+            "Device::map requires 4 KiB host BDA alignment: host_bda={host_bda:#x}"
+        );
+        self.maps.map(guest, pool, offset, size)?;
+        if let Err(err) = self.page_table.map(
+            guest,
+            host_bda,
+            size,
+            crate::page_table::PTE_READ | crate::page_table::PTE_WRITE,
+        ) {
+            let _ = self.maps.unmap(guest);
+            return Err(err);
+        }
+        Ok(())
     }
     pub fn unmap(&mut self, start: u64) -> Result<(), Error> {
+        let end = self.maps.mapping_end(start)?;
+        if self.submitted > self.timeline.completed()? {
+            self.timeline.wait_value(self.submitted)?;
+            self.release(self.submitted)?;
+        }
+        self.page_table.unmap(start, end - start);
         self.maps.unmap(start)
+    }
+
+    pub fn tiny_page_table(
+        &self,
+        l1_entries: u32,
+        mappings: &[(u64, u64, u64, u64)],
+    ) -> Result<Arc<crate::PageTable>, Error> {
+        self.preparation.tiny_page_table(l1_entries, mappings)
     }
 
     /// Create an independent GPU surface from packed device bytes. The one-time layout

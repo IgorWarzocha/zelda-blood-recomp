@@ -95,21 +95,14 @@ impl Prepared {
         }
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.images));
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.image_handle_sources));
-        bytes = bytes.saturating_add(vector_bytes(&self.analysis.global_roots));
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.indexed_global_roots));
         let mut nodes = HashSet::new();
         let mut terms = HashSet::new();
         for extent in self
             .analysis
-            .global_roots
+            .indexed_global_roots
             .iter()
             .map(|root| &root.extent)
-            .chain(
-                self.analysis
-                    .indexed_global_roots
-                    .iter()
-                    .map(|root| &root.extent),
-            )
             .chain(
                 self.analysis
                     .image_handle_sources

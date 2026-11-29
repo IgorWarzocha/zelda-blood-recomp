@@ -40,6 +40,9 @@ fn destinations(bits: u32) -> P {
             | P::LATE_FRAGMENT_TESTS
             | P::COLOR_ATTACHMENT_OUTPUT;
     }
+    if bits & (0x08 | 0x20) != 0 {
+        stages |= P::DRAW_INDIRECT | P::ALL_GRAPHICS | P::COMPUTE_SHADER;
+    }
     stages
 }
 
@@ -96,11 +99,18 @@ impl Pending {
             return;
         }
         let bits = barrier.guest_bits().unwrap();
-        self.order |= bits & 7;
-        self.work[5] += u64::from(bits & 7 != 0);
-        // Indirect, texture and shader consumers already acquire their exact
-        // retained byte/image effects. Native descriptors are immutable, and
-        // Vulkan owns depth-cache metadata. None needs an unrelated global cut.
+        let mask = if self.storage_writes {
+            7 | 0x08 | 0x20
+        } else {
+            7
+        };
+        let relevant = bits & mask;
+        self.order |= relevant;
+        self.work[5] += u64::from(relevant != 0);
+        // Texture descriptors are immutable and Vulkan owns depth-cache metadata.
+        // Indirect (0x08) and shader-invalidate (0x20) bits are honored whenever
+        // prior shader/bindless storage writes occurred so page-table writers are
+        // strictly ordered against subsequent shader/vertex/index/indirect reads.
     }
 
     pub fn before(

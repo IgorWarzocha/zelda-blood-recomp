@@ -14,14 +14,10 @@ pub(super) struct Program {
     pub scalar: n::ScalarProgram,
     pub banks: BankProgram,
     pub windows: roots::AccessProgram,
-    pub tables: roots::indexed::Program,
     pub qualification: resident::QualificationProgram,
     handles: Box<[Handle]>,
-    hints: Box<[Option<(u8, u32, u32)>]>,
     pub descriptors: [bool; 2],
     pub scene_origin_reader: bool,
-    pub geometry_uses_graphics_launch: bool,
-    geometry_banks: u32,
     handle_banks: u32,
     handle_words: Option<Box<[(u8, u32)]>>,
 }
@@ -33,8 +29,7 @@ impl Program {
         scalar: n::ScalarProgram,
     ) -> Result<Self, BootFault> {
         let banks = BankProgram::new(&analysis)?;
-        let windows = roots::AccessProgram::new(&analysis, &banks.shapes);
-        let tables = roots::indexed::Program::new(&analysis, &banks.shapes);
+        let windows = roots::AccessProgram::new(&analysis);
         let qualification = resident::QualificationProgram::new(&analysis);
         let handles: Box<[Handle]> = analysis
             .images
@@ -74,14 +69,6 @@ impl Program {
             u32::MAX
         };
         let handle_words = complete.then(|| coordinates.into_boxed_slice());
-        let hints: Box<[Option<(u8, u32, u32)>]> = analysis
-            .global_hint_keys()
-            .iter()
-            .map(|key| {
-                (key.path.depth == 0).then_some(())?;
-                Some((key.bank, key.byte, key.byte.checked_add(4)?))
-            })
-            .collect();
         let descriptors = [
             !analysis.images.is_empty(),
             analysis
@@ -92,69 +79,19 @@ impl Program {
         ];
         let scene_origin_reader = analysis.program.stage == n::Stage::Fragment
             && source.original_identity().map_err(fault)? == scene::ORIGIN_SOURCE;
-        let geometry_banks = analysis
-            .global_roots
-            .iter()
-            .map(|root| root.bank)
-            .chain(analysis.indexed_global_roots.iter().map(|root| root.bank))
-            .fold(scalar.constant_banks(), |mask, bank| mask | 1 << bank);
-        let geometry_uses_graphics_launch = analysis.program.stage == n::Stage::Compute
-            || (scalar.constant_banks() & 1 != 0)
-            || windows.uses_graphics_launch(&analysis)
-            || hints.iter().any(|hint| {
-                hint.is_some_and(|(bank, lo, _)| {
-                    bank == 0
-                        && [0x644u32, 0x648, 0x8e0, 0x8e4, 0x8e8, 0x8f0]
-                            .iter()
-                            .any(|&at| lo < at + 4 && at < lo.saturating_add(8))
-                })
-            });
         Ok(Self {
             charge: None,
             analysis,
             scalar,
             banks,
             windows,
-            tables,
             qualification,
             handles,
-            hints,
             descriptors,
             scene_origin_reader,
-            geometry_uses_graphics_launch,
-            geometry_banks,
             handle_banks,
             handle_words,
         })
-    }
-
-    pub fn geometry_ignores_banks(&self) -> bool {
-        self.geometry_banks == 0
-    }
-
-    pub fn same_geometry_banks(
-        &self,
-        before: &Banks,
-        current: &Banks,
-        slot0_unchanged: bool,
-    ) -> bool {
-        let mut banks = self.geometry_banks;
-        if slot0_unchanged {
-            banks &= !1;
-        }
-        while banks != 0 {
-            let slot = banks.trailing_zeros() as usize;
-            banks &= banks - 1;
-            if !before
-                .banks
-                .get(slot)
-                .zip(current.banks.get(slot))
-                .is_some_and(|(before, current)| before.same_owner(current))
-            {
-                return false;
-            }
-        }
-        true
     }
 
     pub fn same_handle_inputs(
@@ -216,32 +153,17 @@ impl Program {
         }
     }
 
-    pub fn hints(&self, source: &n::Source, banks: &Banks, launch: Launch) -> Vec<Option<u64>> {
-        self.hints
-            .iter()
-            .map(|query| {
-                let (bank, lo, hi) = (*query)?;
-                Some(
-                    u64::from(banks.word(source, launch, bank, lo)?)
-                        | u64::from(banks.word(source, launch, bank, hi)?) << 32,
-                )
-            })
-            .collect()
-    }
-
     pub fn retained_bytes(&self) -> usize {
         std::mem::size_of_val(self)
             + 2 * std::mem::size_of::<usize>()
             + self.banks.retained_bytes()
             + self.windows.retained_bytes()
-            + self.tables.retained_bytes()
             + self.qualification.retained_bytes()
             + self
                 .handle_words
                 .as_deref()
                 .map_or(0, std::mem::size_of_val)
             + std::mem::size_of_val(self.handles.as_ref())
-            + std::mem::size_of_val(self.hints.as_ref())
     }
 }
 

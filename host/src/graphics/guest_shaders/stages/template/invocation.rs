@@ -3,7 +3,6 @@ use super::{
     compilation::{Pending, Selection},
     *,
 };
-use crate::graphics::guest_memory::PointerWitness;
 mod packets;
 pub(in crate::graphics) use packets::StagePackets;
 
@@ -29,9 +28,8 @@ struct Values {
     constant_policy: (u32, bool),
     material: MaterialLease,
     operands: resident::Operands,
-    // These observations keep their original capture cut, but a failure
-    // cannot overtake the executable this occurrence requested first.
-    pointer_witness: Result<Option<Arc<PointerWitness>>, BootFault>,
+    // Ordered image admission errors cannot overtake the executable this occurrence requested first.
+    admit_result: Result<(), BootFault>,
     words: RootWords,
     launch: Launch,
     site: StageSite,
@@ -44,7 +42,7 @@ impl StageInvocation {
         _queue: u32,
         _reservation: usize,
     ) {
-        if self.0.pointer_witness.is_ok()
+        if self.0.admit_result.is_ok()
             && let Err(error) = self
                 .0
                 .material
@@ -53,12 +51,12 @@ impl StageInvocation {
                 .admit_inputs_ordered(device)
                 .await
         {
-            self.0.pointer_witness = Err(error);
+            self.0.admit_result = Err(error);
         }
     }
 
     pub(in crate::graphics) fn admit_ordered_images_inline(&mut self, device: &Preparation) {
-        if self.0.pointer_witness.is_ok()
+        if self.0.admit_result.is_ok()
             && let Err(error) = self
                 .0
                 .material
@@ -66,7 +64,7 @@ impl StageInvocation {
                 .material
                 .admit_inputs_blocking(device)
         {
-            self.0.pointer_witness = Err(error);
+            self.0.admit_result = Err(error);
         }
     }
 
@@ -77,7 +75,6 @@ impl StageInvocation {
         selected: materials::Selected,
         scope: Arc<DescriptorScope>,
         operands: resident::Operands,
-        pointer_witness: Result<Option<Arc<PointerWitness>>, BootFault>,
         words: RootWords,
         launch: Launch,
         site: StageSite,
@@ -88,7 +85,7 @@ impl StageInvocation {
             constant_policy,
             material: MaterialLease { selected, scope },
             operands,
-            pointer_witness,
+            admit_result: Ok(()),
             words,
             launch,
             site,
@@ -100,7 +97,7 @@ impl StageInvocation {
         let Selection::Ready((artifact, link, _)) = &values.executable else {
             return None;
         };
-        let pointer_witness = values.pointer_witness.as_ref().ok()?;
+        values.admit_result.as_ref().ok()?;
         let inputs = resident::PacketInputs {
             source: &values.template.source,
             analysis: &values.template.program.analysis,
@@ -110,7 +107,6 @@ impl StageInvocation {
             rate_selector: link.rate_selector,
             runtime_directory: link.runtime_directory,
             operands: &values.operands,
-            pointer_witness,
             material: &values.material.selected.material,
             words: values.words,
             driver_patch: values.launch.driver_patch(),
@@ -162,6 +158,7 @@ impl StageInvocation {
                 (artifact, link, receipt)
             }
         };
+        values.admit_result.as_ref().map_err(Clone::clone)?;
         let inputs = resident::PacketInputs {
             source: &values.template.source,
             analysis: &values.template.program.analysis,
@@ -171,7 +168,6 @@ impl StageInvocation {
             rate_selector: link.rate_selector,
             runtime_directory: link.runtime_directory,
             operands: &values.operands,
-            pointer_witness: values.pointer_witness.as_ref().map_err(Clone::clone)?,
             material: &values.material.selected.material,
             words: values.words,
             driver_patch: values.launch.driver_patch(),
@@ -203,11 +199,7 @@ impl StageInvocation {
         if let Some(pending) = self.pending() {
             pending.resolve(caps)?;
         }
-        self.0
-            .pointer_witness
-            .as_ref()
-            .map(|_| ())
-            .map_err(Clone::clone)
+        self.0.admit_result.clone()
     }
 
     fn finish(lease: MaterialLease, cache: &Cache) {

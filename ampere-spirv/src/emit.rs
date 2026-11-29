@@ -175,7 +175,7 @@ fn module_inner(
         code.dispatch_flow(guest, insts, dispatch, &prepared.flow.1)?;
     }
     code.module.function_end();
-    code.native_outlined_spans_emit();
+    code.native_page_table_emit();
     code.native_constant_loads_emit();
     code.native_global_accesses_emit();
     code.native_matrix_loads_emit();

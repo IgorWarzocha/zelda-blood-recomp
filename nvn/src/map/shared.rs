@@ -147,6 +147,15 @@ impl Maps {
         self.lock()?.map(start, pool, offset, len)
     }
 
+    pub fn mapping_end(&self, base: u64) -> Result<u64, Error> {
+        let index = self.lock()?;
+        index
+            .rows
+            .get(&base)
+            .map(|row| row.end())
+            .ok_or(Error::Address(base))
+    }
+
     pub fn unmap(&mut self, base: u64) -> Result<(), Error> {
         if self.admitted.is_some() {
             return Err(Error::Invalid("mapping mutation through admitted reader"));

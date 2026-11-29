@@ -118,7 +118,6 @@ mod read {
 }
 mod storage;
 use buffers::Buffer;
-pub(super) use buffers::Choice as BufferChoice;
 pub(in crate::graphics) use buffers::Directory as BufferDirectory;
 pub(in crate::graphics) use event::EventWord;
 pub(in crate::graphics) use objects::BufferObjects;

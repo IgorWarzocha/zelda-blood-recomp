@@ -181,6 +181,72 @@ pub(super) fn allocate_type(
     )
 }
 
+pub(super) fn buffer_requirements(
+    ctx: &Context,
+    info: &vk::BufferCreateInfo<'_>,
+) -> vk::MemoryRequirements {
+    let query = vk::DeviceBufferMemoryRequirements::default().create_info(info);
+    let mut out = vk::MemoryRequirements2::default();
+    unsafe {
+        ctx.vk
+            .get_device_buffer_memory_requirements(&query, &mut out);
+    }
+    out.memory_requirements
+}
+
+pub(super) fn create_aligned_buffer(
+    ctx: &Arc<Context>,
+    info: &vk::BufferCreateInfo<'_>,
+    required: vk::MemoryPropertyFlags,
+    min_alignment: u64,
+    site: &'static std::panic::Location<'static>,
+) -> Result<(vk::Buffer, Memory), Error> {
+    let map = required
+        .contains(vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT);
+    let (handle, gpu) = unsafe {
+        ctx.renderer.allocator().create_aligned_buffer(
+            info,
+            native_vk::GpuRequest {
+                required,
+                preferred: vk::MemoryPropertyFlags::empty(),
+                memory_type_bits: 0,
+                dedicated: false,
+                map,
+            },
+            min_alignment,
+        )
+    }?;
+    Ok((handle, Memory::from_gpu(ctx, gpu, site)))
+}
+
+pub(super) fn create_aligned_buffer_type(
+    ctx: &Arc<Context>,
+    info: &vk::BufferCreateInfo<'_>,
+    index: u32,
+    dedicated: bool,
+    min_alignment: u64,
+    site: &'static std::panic::Location<'static>,
+) -> Result<(vk::Buffer, Memory), Error> {
+    let kind = ctx.heaps.memory_types[index as usize];
+    let map = kind
+        .property_flags
+        .contains(vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT);
+    let (handle, gpu) = unsafe {
+        ctx.renderer.allocator().create_aligned_buffer(
+            info,
+            native_vk::GpuRequest {
+                required: vk::MemoryPropertyFlags::empty(),
+                preferred: vk::MemoryPropertyFlags::empty(),
+                memory_type_bits: 1 << index,
+                dedicated,
+                map,
+            },
+            min_alignment,
+        )
+    }?;
+    Ok((handle, Memory::from_gpu(ctx, gpu, site)))
+}
+
 fn bind(
     ctx: &Context,
     request: Request,

@@ -2,57 +2,6 @@
 use super::ScalarExpr;
 use std::{collections::HashSet, mem::size_of, ops::Index, sync::Arc};
 
-/// Stable command-local admission slot, independent of consumer displacement.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub struct GlobalHintKey {
-    pub bank: u8,
-    pub byte: u32,
-    pub path: PointerPath,
-}
-
-impl GlobalHintKey {
-    pub fn from_root(root: &GlobalRoot) -> Self {
-        Self {
-            bank: root.bank,
-            byte: root.byte,
-            path: root.path,
-        }
-    }
-
-    /// Only the first congruence candidate is hinted. Other table entries keep
-    /// ordinary directory lookup; this does not assert a singleton table.
-    pub fn from_indexed_root(root: &IndexedGlobalRoot) -> Self {
-        Self {
-            bank: root.bank,
-            byte: root.byte,
-            path: root.path,
-        }
-    }
-}
-
-impl super::Analysis {
-    /// Source candidates only, not execution, singleton or admission proofs.
-    pub fn global_hint_candidates(&self) -> impl Iterator<Item = (u32, GlobalHintKey)> + '_ {
-        self.global_roots
-            .iter()
-            .map(|root| (root.instruction, GlobalHintKey::from_root(root)))
-            .chain(
-                self.indexed_global_roots
-                    .iter()
-                    .map(|root| (root.instruction, GlobalHintKey::from_indexed_root(root))),
-            )
-    }
-
-    /// Runtime and compiler must use exactly this slot order.
-    pub fn global_hint_keys(&self) -> Vec<GlobalHintKey> {
-        self.global_hint_candidates()
-            .map(|(_, key)| key)
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect()
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GlobalRoot {
     /// Native byte offset of the global consumer, excluding SPH.

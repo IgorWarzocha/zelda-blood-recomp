@@ -24,12 +24,9 @@ mod matrix_load;
 mod memory;
 mod mesh;
 mod metadata;
-mod outlined_cache;
-mod outlined_spans;
 mod packed_half;
-pub(super) mod root_hints;
+mod page_table;
 mod root_snapshot;
-mod span_policy;
 mod spans;
 mod stages;
 mod texture_sampling;
@@ -54,7 +51,6 @@ pub(super) struct State {
     pub root: u32,
     root_snapshot: root_snapshot::Snapshot,
     constant_banks: u32,
-    pub(super) root_hints: root_hints::Hints,
     packed_half: bool,
     packed_half_used: bool,
     denorm_flush_32: bool,
@@ -74,8 +70,7 @@ pub(super) struct State {
     pub(super) qualified_constant_domain: bool,
     constant_domain: Option<constants::Domain>,
     matrix_loads: [Option<matrix_load::Load>; 2],
-    outlined_spans: Option<outlined_spans::Lookup>,
-    hinted_spans: Option<outlined_spans::Lookup>,
+    page_table_lookup: Option<page_table::Lookup>,
     pub stage: usize,
     pub site: u32,
     pub instruction: Option<crate::instruction::Word>,
@@ -199,19 +194,8 @@ impl State {
         } else {
             Vec::new()
         };
-        let root_hints = root_hints::Hints::plan(analysis);
-        let [ordinary, hinted] = span_policy::select(guest, &root_hints);
-        let lookup = |module: &mut Module, strategy, hinted| match strategy {
-            span_policy::Strategy::Inline => None,
-            span_policy::Strategy::Outlined => {
-                Some(outlined_spans::declare(module, uint, uint64, false, hinted))
-            }
-            span_policy::Strategy::Cached => {
-                Some(outlined_spans::declare(module, uint, uint64, true, hinted))
-            }
-        };
-        let outlined_spans = lookup(module, ordinary, false);
-        let hinted_spans = lookup(module, hinted, true);
+        let page_table_lookup = page_table::should_outline(guest)
+            .then(|| page_table::declare(module, uint, uint64));
         Ok(Self {
             push,
             uint64,
@@ -225,7 +209,6 @@ impl State {
                 .native_constants
                 .iter()
                 .fold(0, |mask, use_| mask | (1 << use_.bank)),
-            root_hints,
             packed_half: spec.preserved_float16,
             packed_half_used: false,
             denorm_flush_32: spec.denorm_flush_32
@@ -252,8 +235,7 @@ impl State {
             qualified_constant_domain: spec.qualified_constant_domain,
             constant_domain: None,
             matrix_loads: [None; 2],
-            outlined_spans,
-            hinted_spans,
+            page_table_lookup,
             stage: guest.stage.native_index(),
             site: 0,
             instruction: None,
@@ -321,9 +303,6 @@ impl State {
         self.cas_seen = module.fn_var(p32);
         self.cas_seen64 = module.fn_var(p64);
         self.image_cache.function_variables(module, uint);
-        if let Some(lookup) = &mut self.outlined_spans {
-            lookup.function_variables(module);
-        }
     }
 }
 
@@ -403,8 +382,6 @@ impl Gen {
         self.native.as_mut().unwrap().root = root;
         self.native_root_snapshot_open(constant_banks);
         self.native_image_cache_open();
-        self.native_root_hints_open();
-        self.native_outlined_cache_open();
         self.native_matrix_open();
     }
 

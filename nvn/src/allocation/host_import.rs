@@ -247,7 +247,7 @@ impl Buffer {
             ctx.vk
                 .get_buffer_device_address(&vk::BufferDeviceAddressInfo::default().buffer(handle))
         };
-        if address == 0 {
+        if address == 0 || address & 0xFFF != 0 {
             unsafe { ctx.vk.destroy_buffer(handle, None) };
             return Ok(None);
         }

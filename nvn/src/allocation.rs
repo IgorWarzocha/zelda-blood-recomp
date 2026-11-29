@@ -11,8 +11,8 @@ mod memory;
 mod placement {
     //! GPU-consumed raw pools prefer local bandwidth while preserving image headroom.
     use super::{
-        Memory, Request,
-        memory::{allocate_type, memory_type, system_buffer_type},
+        Memory,
+        memory::{create_aligned_buffer_type, memory_type, system_buffer_type},
     };
     use crate::{Error, context::Context};
     use ash::vk;
@@ -20,12 +20,12 @@ mod placement {
 
     pub(super) fn raw_pool(
         ctx: &Arc<Context>,
-        request: Request,
+        info: &vk::BufferCreateInfo<'_>,
+        requirements: vk::MemoryRequirements,
         cpu_visible: bool,
         site: &'static std::panic::Location<'static>,
-    ) -> Result<(Memory, bool), Error> {
+    ) -> Result<(vk::Buffer, Memory, bool), Error> {
         use vk::MemoryPropertyFlags as M;
-        let requirements = request.requirements;
         let coherent = M::HOST_VISIBLE | M::HOST_COHERENT;
         let local = cpu_visible
             .then(|| memory_type(ctx, requirements, M::DEVICE_LOCAL | coherent))
@@ -46,15 +46,15 @@ mod placement {
         if let Some(index) = local
             && (fits || system.is_none())
         {
-            match allocate_type(ctx, request, index, site) {
-                Ok(memory) => {
+            match create_aligned_buffer_type(ctx, info, index, false, 4096, site) {
+                Ok((handle, memory)) => {
                     let flags = ctx.heaps.memory_types[index as usize].property_flags;
                     let mapped = cpu_visible && flags.contains(coherent);
                     eprintln!(
                         "nvn.raw_pool placement=device-local bytes={} memory_type={index} cpu_mapping={mapped} budget={budget:?}",
                         requirements.size,
                     );
-                    return Ok((memory, mapped));
+                    return Ok((handle, memory, mapped));
                 }
                 Err(Error::Vulkan(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)) if system.is_some() => {
                     eprintln!(
@@ -66,16 +66,19 @@ mod placement {
             }
         }
         let index = system.ok_or(Error::NoDevice("no compatible raw pool memory"))?;
-        let memory = allocate_type(ctx, request, index, site)?;
+        let (handle, memory) = create_aligned_buffer_type(ctx, info, index, false, 4096, site)?;
         eprintln!(
             "nvn.raw_pool placement=system bytes={} memory_type={index} budget={budget:?}; device budget or capability fallback",
             requirements.size,
         );
-        Ok((memory, true))
+        Ok((handle, memory, true))
     }
 }
 pub(crate) use memory::{Memory, Request, allocate};
-use memory::{allocate_type, memory_type, system_buffer_type, system_buffer_type_with};
+use memory::{
+    allocate_type, buffer_requirements, create_aligned_buffer, create_aligned_buffer_type,
+    memory_type, system_buffer_type, system_buffer_type_with,
+};
 
 #[derive(Clone)]
 pub struct Pool(pub(crate) Arc<Buffer>);
@@ -129,6 +132,7 @@ pub(crate) struct Buffer {
 #[derive(Clone, Copy, PartialEq)]
 enum Placement {
     Device,
+    PageTable,
     Mapped(vk::MemoryPropertyFlags),
     RawArena(bool),
     CpuVisibleLocal,
@@ -211,6 +215,11 @@ impl Buffer {
     }
 
     #[track_caller]
+    pub(crate) fn page_table(ctx: &Arc<Context>, size: u64) -> Result<Arc<Self>, Error> {
+        Self::create(ctx, size, Placement::PageTable)
+    }
+
+    #[track_caller]
     fn create(ctx: &Arc<Context>, size: u64, placement: Placement) -> Result<Arc<Self>, Error> {
         Ok(Self::create_admitted(ctx, size, placement, None)?.expect("required buffer"))
     }
@@ -254,158 +263,222 @@ impl Buffer {
                 .sharing_mode(vk::SharingMode::CONCURRENT)
                 .queue_family_indices(&families);
         }
-        let handle = unsafe { ctx.vk.create_buffer(&info, None) }?;
+        let aligned_4k = matches!(
+            placement,
+            Placement::Device
+                | Placement::PageTable
+                | Placement::RawArena(_)
+                | Placement::CpuVisibleLocal
+        );
         let site = std::panic::Location::caller();
-        let allocate = || {
-            let request = Request::buffer(ctx, handle);
-            let r = request.requirements;
-            let required = if matches!(placement, Placement::Mapped(_)) {
-                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT
-            } else {
-                vk::MemoryPropertyFlags::DEVICE_LOCAL
-            };
-            let mut host = matches!(placement, Placement::Mapped(_));
-            let mut raw_mappable = false;
-            let memory = if placement == Placement::CpuVisibleLocal {
+        let allocated: Result<Option<(vk::Buffer, Memory, bool, Option<usize>)>, Error> =
+            if aligned_4k {
+                let r = buffer_requirements(ctx, &info);
                 let coherent =
                     vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
-                let local = memory_type(ctx, r, required | coherent);
-                static REPORT: std::sync::Once = std::sync::Once::new();
-                REPORT.call_once(|| eprintln!("nvn: CPU-accessible local pool mapping type={local:?} (None requires staged publication)"));
-                if let Some(index) = local {
-                    raw_mappable = true;
-                    allocate_type(ctx, request, index, site)?
-                } else {
-                    allocate(ctx, request, required, site)?
-                }
-            } else if let Placement::RawArena(cpu_visible) = placement {
-                let (memory, mappable) = placement::raw_pool(ctx, request, cpu_visible, site)?;
-                raw_mappable = mappable;
-                memory
-            } else if placement == Placement::PackedCapture {
-                // The authoritative fallback may read these same immutable
-                // bytes from the CPU. Don't put speculative captures in VRAM
-                // or in a coherent but CPU-uncached memory type.
-                let index = system_buffer_type_with(ctx, r, vk::MemoryPropertyFlags::HOST_CACHED)
-                    .ok_or(Error::NoDevice(
-                    "no cached system heap for packed texture capture",
-                ))?;
-                if !admit_capture.expect("capture budget")(r.size) {
-                    return Ok(None);
-                }
-                host = true;
-                // This buffer already suballocates its own range. Bind one
-                // exact physical backing so the bank can account for its
-                // reservation and retirement without allocator idle pages.
-                allocate_type(
-                    ctx,
-                    Request {
-                        dedicated: true,
-                        ..request
-                    },
-                    index,
-                    site,
-                )?
-            } else if let Placement::AstcBlocks { require_system } = placement {
-                // Compressed archival blocks are separate from the frequently
-                // sampled decoded image and remain an upload source.
-                let system = system_buffer_type(ctx, r);
-                if require_system && system.is_none() {
-                    return Err(Error::NoDevice("no compatible nonlocal ASTC archive heap"));
-                }
-                use std::sync::atomic::{AtomicU64, Ordering};
-                static SEEN: AtomicU64 = AtomicU64::new(0);
-                let flag = 1 << system.unwrap_or(32);
-                if SEEN.fetch_or(flag, Ordering::Relaxed) & flag == 0 {
-                    if let Some(i) = system {
-                        eprintln!(
-                            "nvn: exact ASTC blocks in nonlocal memory type={i} heap={}",
-                            ctx.heaps.memory_types[i as usize].heap_index
-                        );
-                    } else {
-                        eprintln!(
-                            "nvn: no compatible nonlocal ASTC block memory; using guarded device-local backing"
-                        );
+                let (handle, memory, host, raw_mappable) = match placement {
+                    Placement::PageTable => {
+                        let index = memory_type(
+                            ctx,
+                            r,
+                            coherent | vk::MemoryPropertyFlags::DEVICE_LOCAL,
+                        )
+                        .or_else(|| memory_type(ctx, r, coherent))
+                        .ok_or(Error::NoDevice("no coherent host heap for page table"))?;
+                        let (handle, memory) =
+                            create_aligned_buffer_type(ctx, &info, index, false, 4096, site)?;
+                        (handle, memory, true, false)
                     }
-                }
-                host = system.is_some();
-                if let Some(i) = system {
-                    allocate_type(ctx, request, i, site)?
-                } else {
-                    allocate(ctx, request, required, site)?
-                }
-            } else if let Placement::Mapped(preferred) = placement
-                && !preferred.is_empty()
-            {
-                let index = memory_type(ctx, r, required | preferred)
-                    .or_else(|| memory_type(ctx, r, required))
-                    .ok_or(Error::NoDevice("no coherent host heap"))?;
-                let selected = ctx.heaps.memory_types[index as usize];
-                static SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-                static READBACK: std::sync::atomic::AtomicU32 =
-                    std::sync::atomic::AtomicU32::new(0);
-                let seen = if preferred == vk::MemoryPropertyFlags::HOST_CACHED {
-                    &READBACK
-                } else {
-                    &SEEN
+                    Placement::CpuVisibleLocal => {
+                        let local = memory_type(
+                            ctx,
+                            r,
+                            vk::MemoryPropertyFlags::DEVICE_LOCAL | coherent,
+                        );
+                        static REPORT: std::sync::Once = std::sync::Once::new();
+                        REPORT.call_once(|| eprintln!("nvn: CPU-accessible local pool mapping type={local:?} (None requires staged publication)"));
+                        if let Some(index) = local {
+                            let (handle, memory) =
+                                create_aligned_buffer_type(ctx, &info, index, false, 4096, site)?;
+                            (handle, memory, false, true)
+                        } else {
+                            let (handle, memory) = create_aligned_buffer(
+                                ctx,
+                                &info,
+                                vk::MemoryPropertyFlags::DEVICE_LOCAL,
+                                4096,
+                                site,
+                            )?;
+                            (handle, memory, false, false)
+                        }
+                    }
+                    Placement::RawArena(cpu_visible) => {
+                        let (handle, memory, mappable) =
+                            placement::raw_pool(ctx, &info, r, cpu_visible, site)?;
+                        (handle, memory, false, mappable)
+                    }
+                    Placement::Device => {
+                        let (handle, memory) = create_aligned_buffer(
+                            ctx,
+                            &info,
+                            vk::MemoryPropertyFlags::DEVICE_LOCAL,
+                            4096,
+                            site,
+                        )?;
+                        (handle, memory, false, false)
+                    }
+                    _ => unreachable!(),
                 };
-                if seen.fetch_or(1 << index, std::sync::atomic::Ordering::Relaxed) & (1 << index)
-                    == 0
-                {
-                    eprintln!(
-                        "nvn: mapped buffer preferred={preferred:?} memory type={index} heap={} preferred_met={} flags={:?}",
-                        selected.heap_index,
-                        selected.property_flags.contains(preferred),
-                        selected.property_flags
-                    );
-                }
-                allocate_type(ctx, request, index, site)?
+                let raw_host = if raw_mappable {
+                    match memory.mapped() {
+                        Ok(ptr) => Some(ptr.as_ptr() as usize),
+                        Err(error) => {
+                            eprintln!(
+                                "nvn: coherent raw pool mapping unavailable; readback remains required: {error:?}"
+                            );
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                Ok(Some((handle, memory, host, raw_host)))
             } else {
-                allocate(ctx, request, required, site)?
-            };
-            let raw_host = if raw_mappable {
-                match memory.mapped() {
-                    Ok(ptr) => Some(ptr.as_ptr() as usize),
-                    Err(error) => {
-                        eprintln!(
-                            "nvn: coherent raw pool mapping unavailable; readback remains required: {error:?}"
-                        );
-                        None
+                let handle = unsafe { ctx.vk.create_buffer(&info, None) }?;
+                let allocate_existing = || {
+                    let request = Request::buffer(ctx, handle);
+                    let r = request.requirements;
+                    let required = if matches!(placement, Placement::Mapped(_)) {
+                        vk::MemoryPropertyFlags::HOST_VISIBLE
+                            | vk::MemoryPropertyFlags::HOST_COHERENT
+                    } else {
+                        vk::MemoryPropertyFlags::DEVICE_LOCAL
+                    };
+                    let mut host = matches!(placement, Placement::Mapped(_));
+                    let memory = if placement == Placement::PackedCapture {
+                        // The authoritative fallback may read these same immutable
+                        // bytes from the CPU. Don't put speculative captures in VRAM
+                        // or in a coherent but CPU-uncached memory type.
+                        let index =
+                            system_buffer_type_with(ctx, r, vk::MemoryPropertyFlags::HOST_CACHED)
+                                .ok_or(Error::NoDevice(
+                                    "no cached system heap for packed texture capture",
+                                ))?;
+                        if !admit_capture.expect("capture budget")(r.size) {
+                            return Ok(None);
+                        }
+                        host = true;
+                        // This buffer already suballocates its own range. Bind one
+                        // exact physical backing so the bank can account for its
+                        // reservation and retirement without allocator idle pages.
+                        allocate_type(
+                            ctx,
+                            Request {
+                                dedicated: true,
+                                ..request
+                            },
+                            index,
+                            site,
+                        )?
+                    } else if let Placement::AstcBlocks { require_system } = placement {
+                        // Compressed archival blocks are separate from the frequently
+                        // sampled decoded image and remain an upload source.
+                        let system = system_buffer_type(ctx, r);
+                        if require_system && system.is_none() {
+                            return Err(Error::NoDevice("no compatible nonlocal ASTC archive heap"));
+                        }
+                        use std::sync::atomic::{AtomicU64, Ordering};
+                        static SEEN: AtomicU64 = AtomicU64::new(0);
+                        let flag = 1 << system.unwrap_or(32);
+                        if SEEN.fetch_or(flag, Ordering::Relaxed) & flag == 0 {
+                            if let Some(i) = system {
+                                eprintln!(
+                                    "nvn: exact ASTC blocks in nonlocal memory type={i} heap={}",
+                                    ctx.heaps.memory_types[i as usize].heap_index
+                                );
+                            } else {
+                                eprintln!(
+                                    "nvn: no compatible nonlocal ASTC block memory; using guarded device-local backing"
+                                );
+                            }
+                        }
+                        host = system.is_some();
+                        if let Some(i) = system {
+                            allocate_type(ctx, request, i, site)?
+                        } else {
+                            allocate(ctx, request, required, site)?
+                        }
+                    } else if let Placement::Mapped(preferred) = placement
+                        && !preferred.is_empty()
+                    {
+                        let index = memory_type(ctx, r, required | preferred)
+                            .or_else(|| memory_type(ctx, r, required))
+                            .ok_or(Error::NoDevice("no coherent host heap"))?;
+                        let selected = ctx.heaps.memory_types[index as usize];
+                        static SEEN: std::sync::atomic::AtomicU32 =
+                            std::sync::atomic::AtomicU32::new(0);
+                        static READBACK: std::sync::atomic::AtomicU32 =
+                            std::sync::atomic::AtomicU32::new(0);
+                        let seen = if preferred == vk::MemoryPropertyFlags::HOST_CACHED {
+                            &READBACK
+                        } else {
+                            &SEEN
+                        };
+                        if seen.fetch_or(1 << index, std::sync::atomic::Ordering::Relaxed)
+                            & (1 << index)
+                            == 0
+                        {
+                            eprintln!(
+                                "nvn: mapped buffer preferred={preferred:?} memory type={index} heap={} preferred_met={} flags={:?}",
+                                selected.heap_index,
+                                selected.property_flags.contains(preferred),
+                                selected.property_flags
+                            );
+                        }
+                        allocate_type(ctx, request, index, site)?
+                    } else {
+                        allocate(ctx, request, required, site)?
+                    };
+                    Ok(Some((handle, memory, host, None)))
+                };
+                match allocate_existing() {
+                    Ok(Some(res)) => Ok(Some(res)),
+                    Ok(None) => {
+                        unsafe { ctx.vk.destroy_buffer(handle, None) };
+                        Ok(None)
+                    }
+                    Err(e) => {
+                        unsafe { ctx.vk.destroy_buffer(handle, None) };
+                        Err(e)
                     }
                 }
-            } else {
-                None
             };
-            Ok(Some((memory, host, raw_host)))
+        let Some((handle, memory, host, raw_host)) = allocated? else {
+            return Ok(None);
         };
-        match allocate() {
-            Ok(Some((memory, host, raw_host))) => Ok(Some(Arc::new(Self {
-                plans: Default::default(),
-                guest_origin: Default::default(),
-                ctx: ctx.clone(),
-                handle,
-                memory,
-                size,
-                address: unsafe {
-                    ctx.vk.get_buffer_device_address(
-                        &vk::BufferDeviceAddressInfo::default().buffer(handle),
-                    )
-                },
-                conditional: placement == Placement::Predicate,
-                host,
-                raw_host,
-                arena: Default::default(),
-                publication: Default::default(),
-            }))),
-            Ok(None) => {
-                unsafe { ctx.vk.destroy_buffer(handle, None) };
-                Ok(None)
-            }
-            Err(e) => {
-                unsafe { ctx.vk.destroy_buffer(handle, None) };
-                Err(e)
-            }
+        let address = unsafe {
+            ctx.vk.get_buffer_device_address(
+                &vk::BufferDeviceAddressInfo::default().buffer(handle),
+            )
+        };
+        if aligned_4k && address & 0xFFF != 0 {
+            unsafe { ctx.vk.destroy_buffer(handle, None) };
+            return Err(Error::Invalid("unaligned 4 KiB buffer device address"));
         }
+        Ok(Some(Arc::new(Self {
+            plans: Default::default(),
+            guest_origin: Default::default(),
+            ctx: ctx.clone(),
+            handle,
+            memory,
+            size,
+            address,
+            conditional: placement == Placement::Predicate,
+            host,
+            raw_host,
+            arena: Default::default(),
+            publication: Default::default(),
+        })))
     }
     // Called only on private, coherent staging before first submission.
     pub(super) fn upload(ctx: &Arc<Context>, bytes: &[u8]) -> Result<Arc<Self>, Error> {

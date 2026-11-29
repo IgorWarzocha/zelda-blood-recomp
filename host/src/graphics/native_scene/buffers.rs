@@ -51,14 +51,17 @@ impl Compaction {
             ));
         }
         let bytes = u64::from(capacity) * 4;
-        if bytes >= 1 << 32 {
+        let list_bytes = bytes
+            .checked_next_multiple_of(4096)
+            .ok_or_else(|| fault("FSR tile list alignment overflow"))?;
+        if list_bytes >= 1 << 32 {
             return Err(fault(
                 "FSR private list spans another internal pointer token",
             ));
         }
         let allocate = |bytes| device.scene_scratch(bytes).map_err(fault);
-        let list = allocate(bytes)?;
-        let control = allocate(16)?;
+        let list = allocate(list_bytes)?;
+        let control = allocate(4096)?;
         Ok(Self {
             directory: Arc::new(SceneCompaction::new(
                 device,

@@ -108,14 +108,14 @@ mod proof {
     }
 }
 mod qualifier {
-    //! Bind late byte selection once per consumed bank and affine-directory version.
+    //! Bind late byte selection once per consumed bank and device page table.
     use super::*;
 
     #[derive(Default)]
     pub(super) struct Qualifier {
         selector: std::sync::Weak<qualification::Selector>,
         source: std::sync::Weak<n::Source>,
-        spans: std::sync::Weak<std::sync::OnceLock<Arc<[n::MemorySpan]>>>,
+        page_table: std::sync::Weak<nvn::PageTable>,
         banks: Vec<(usize, Bank, [u64; 3])>,
         driver_patch: Option<(u64, u64)>,
         bound: Option<Arc<dyn nvn::TextureQualifier>>,
@@ -126,7 +126,7 @@ mod qualifier {
             selector: Option<&Arc<qualification::Selector>>,
             input: &PacketInputs<'_>,
             constants: &[n::ConstantBank; n::CBUF_COUNT],
-            spans: &root_data::Spans,
+            page_table: &Arc<nvn::PageTable>,
         ) -> Option<Arc<dyn nvn::TextureQualifier>> {
             let Some(selector) = selector else {
                 *self = Self::default();
@@ -143,7 +143,7 @@ mod qualifier {
             };
             if self.selector.as_ptr() == Arc::as_ptr(selector)
                 && self.source.as_ptr() == Arc::as_ptr(input.source)
-                && self.spans.as_ptr() == Arc::as_ptr(spans)
+                && self.page_table.as_ptr() == Arc::as_ptr(page_table)
                 && self.driver_patch == input.driver_patch
                 && self.banks.iter().all(|(slot, bank, physical)| {
                     bank.same_owner(&input.operands.banks.banks[*slot])
@@ -163,10 +163,10 @@ mod qualifier {
                     constant(slot),
                 ));
             }
-            self.bound = selector.bind(input, constants, spans.clone());
+            self.bound = selector.bind(input, constants, page_table.clone());
             self.selector = Arc::downgrade(selector);
             self.source = Arc::downgrade(input.source);
-            self.spans = Arc::downgrade(spans);
+            self.page_table = Arc::downgrade(page_table);
             self.driver_patch = input.driver_patch;
             self.bound.clone()
         }
@@ -179,7 +179,6 @@ use proof::MappingProof;
 pub(in crate::graphics::guest_shaders) struct Publication {
     banks: [banks::Binding; n::CBUF_COUNT],
     windows: windows::Windows,
-    hints: windows::Hints,
     lookup: lookup::Lookup,
     root: nvn::DataPublication,
     qualifier: qualifier::Qualifier,
@@ -192,7 +191,6 @@ struct CachedPacket {
     source: std::sync::Weak<n::Source>,
     banks: std::sync::Weak<Banks>,
     windows: std::sync::Weak<[roots::Window]>,
-    hints: std::sync::Weak<[Option<u64>]>,
     material: std::sync::Weak<Material>,
     words: RootWords,
     driver_patch: Option<(u64, u64)>,
@@ -201,7 +199,6 @@ struct CachedPacket {
     partial_descriptors: bool,
     mapping_revision: u64,
     witnesses: Arc<[DescriptorWitness]>,
-    pointers: Option<Arc<crate::graphics::guest_memory::PointerWitness>>,
     null_checks: Arc<[nvn::NullCheck]>,
     holes: Vec<nvn::MapVacancy>,
     artifact: Arc<n::Artifact>,
@@ -214,37 +211,26 @@ struct CachedPacket {
     base_state: n::RootState,
     static_uses: nvn::PhysicalInputs,
     private_banks: Vec<banks::PrivateSpec>,
-    dynamic_windows: Option<Arc<[n::MemorySpan]>>,
-    dynamic_hints: Option<Arc<[n::MemorySpan]>>,
     emit_immutable_root: bool,
 }
 impl CachedPacket {
     fn matches(&self, input: &PacketInputs<'_>, device: &Device) -> bool {
-        if self.mapping_revision != device.mapping_revision()
-            || self.words != input.words
-            || self.driver_patch != input.driver_patch
-            || self.patch_first_group != input.patch_first_group
-            || self.runtime_directory != input.runtime_directory
-            || self.partial_descriptors != device.caps().partial_descriptors
-            || self.source.as_ptr() != Arc::as_ptr(input.source)
-            || self.banks.as_ptr() != Arc::as_ptr(&input.operands.banks)
-            || !std::ptr::eq(self.windows.as_ptr(), Arc::as_ptr(&input.operands.windows))
-            || !std::ptr::eq(self.hints.as_ptr(), Arc::as_ptr(&input.operands.hints))
-            || self.material.as_ptr() != Arc::as_ptr(input.material)
-            || !Arc::ptr_eq(&self.artifact, input.artifact)
-            || !self.layout.same_owner(input.layout)
-            || self.graphics_request != input.graphics_request
-            || self.rate_selector != input.rate_selector
-            || !std::ptr::eq(self.witnesses.as_ptr(), input.witnesses.as_ptr())
-            || self.witnesses.len() != input.witnesses.len()
-        {
-            return false;
-        }
-        match (&self.pointers, input.pointer_witness) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        }
+        self.mapping_revision == device.mapping_revision()
+            && self.words == input.words
+            && self.driver_patch == input.driver_patch
+            && self.patch_first_group == input.patch_first_group
+            && self.runtime_directory == input.runtime_directory
+            && self.partial_descriptors == device.caps().partial_descriptors
+            && self.source.as_ptr() == Arc::as_ptr(input.source)
+            && self.banks.as_ptr() == Arc::as_ptr(&input.operands.banks)
+            && std::ptr::eq(self.windows.as_ptr(), Arc::as_ptr(&input.operands.windows))
+            && self.material.as_ptr() == Arc::as_ptr(input.material)
+            && Arc::ptr_eq(&self.artifact, input.artifact)
+            && self.layout.same_owner(input.layout)
+            && self.graphics_request == input.graphics_request
+            && self.rate_selector == input.rate_selector
+            && std::ptr::eq(self.witnesses.as_ptr(), input.witnesses.as_ptr())
+            && self.witnesses.len() == input.witnesses.len()
     }
 }
 struct Facts {
@@ -275,7 +261,7 @@ impl Publication {
         let Self { cached, root, .. } = self;
         let cached = cached.as_ref().filter(|c| c.matches(input, device))?;
         let mut state = cached.base_state.clone();
-        let mut extra = Vec::with_capacity(cached.private_banks.len() + 3);
+        let mut extra = Vec::with_capacity(cached.private_banks.len() + 1);
         let mut scratch = nvn::DataPublication::default();
         for spec in &cached.private_banks {
             let Bank::Bytes(bytes) = &input.operands.banks.banks[spec.slot as usize] else {
@@ -297,28 +283,6 @@ impl Publication {
                 read_role: nvn::PhysicalReadRole::Uniform,
             });
         }
-        if let Some(spans) = &cached.dynamic_windows {
-            let slice = scratch
-                .publish_rows(device, spans, |span| span.words())
-                .ok()?;
-            state.memory_address = slice.address();
-            extra.push(PhysicalUse {
-                range: slice,
-                write: false,
-                read_role: nvn::PhysicalReadRole::Private,
-            });
-        }
-        if let Some(spans) = &cached.dynamic_hints {
-            let slice = scratch
-                .publish_rows(device, spans, |span| span.words())
-                .ok()?;
-            state.hint_address = slice.address();
-            extra.push(PhysicalUse {
-                range: slice,
-                write: false,
-                read_role: nvn::PhysicalReadRole::Private,
-            });
-        }
         let root_words = state.words();
         let (root_slice, immutable_root) = if cached.emit_immutable_root {
             root.publish_root(device, root_words).ok()?
@@ -338,7 +302,6 @@ impl Publication {
         let uses = nvn::PhysicalInputs::join([cached.static_uses.clone(), extra.into()]);
         Some(Arc::new(StagePacket {
             witnesses: cached.witnesses.clone(),
-            pointers: cached.pointers.clone(),
             diagnostic_source: None,
             null_checks: cached.null_checks.clone(),
             holes: cached.holes.clone(),
@@ -425,7 +388,7 @@ impl Publication {
         }
         let facts = self.facts.as_ref().unwrap();
         let can_cache = !mutable && facts.scene.is_none() && !facts.origin_reader && !facts.tagged;
-        let mut groups: [nvn::PhysicalInputs; n::CBUF_COUNT + 4] = Default::default();
+        let mut groups: [nvn::PhysicalInputs; n::CBUF_COUNT + 3] = Default::default();
         let mut bank_uses = 0;
         let mut holes = Vec::new();
         let mut constants = [n::ConstantBank::default(); n::CBUF_COUNT];
@@ -476,38 +439,16 @@ impl Publication {
             holes.extend_from_slice(bank.holes);
             indirect_driver = indirect_driver.or(bank.indirect);
         }
-        let bound_windows = self.windows.bind(
-            &input.operands.windows,
-            device,
-            input.artifact.stage != n::Stage::Compute,
-        )?;
-        let windows = bound_windows.resolved;
-        windows.trace_admission(input.source);
+        let windows = self.windows.bind(&input.operands.windows, device)?;
         let window_start = bank_uses;
         holes.extend_from_slice(&windows.holes);
-        let (hint_address, hint_count, hint_use) =
-            self.hints.bind(&windows, &input.operands.hints, device)?;
-        let dynamic_window_dir = bound_windows.directory_use.is_some();
-        let mut window_dynamic = Vec::new();
-        if let Some(dir_use) = bound_windows.directory_use {
-            window_dynamic.push(dir_use);
-        }
-        if let Some(hint_use) = hint_use {
-            window_dynamic.push(hint_use);
-        }
-        let window_dynamic_len = window_dynamic.len();
-        let scene_windows = window_start..window_start + windows.uses.len() + window_dynamic_len;
+        let scene_windows = window_start..window_start + windows.uses.len();
         let (image, lookup_uses, null_checks) = self.lookup.bind(input, cache, device)?;
         groups[n::CBUF_COUNT] = windows.uses.clone();
-        if !window_dynamic.is_empty() {
-            groups[n::CBUF_COUNT + 1] = window_dynamic.into();
-        }
-        groups[n::CBUF_COUNT + 2] = lookup_uses.clone();
+        groups[n::CBUF_COUNT + 1] = lookup_uses.clone();
         let null_checks = null_checks.clone();
-        let mut state =
-            roots::state(constants, bound_windows.memory, image, facts.fault, input.words);
-        state.hint_address = hint_address;
-        state.hint_count = hint_count;
+        let memory = (device.page_table_bda(), device.page_table_l1_entries());
+        let state = roots::state(constants, memory, image, facts.fault, input.words);
         let root_words = state.words();
         let emit_immutable_root = input.graphics_request.is_some() && can_cache;
         let (root, immutable_root) = if input.patch_first_group {
@@ -528,17 +469,11 @@ impl Publication {
             )
         };
         if facts.tagged {
-            let ranges: Vec<_> = windows
-                .spans
-                .get()
-                .unwrap()
-                .iter()
-                .map(|span| (span.guest, span.bytes, span.access))
-                .collect();
             eprintln!(
-                "nvn.fault_packet source={} roots={:x?} requested={:x?} resident={ranges:x?}",
+                "nvn.fault_packet source={} page_table={:#x} l1={} declared={:x?}",
                 super::super::startup::hex(input.source.identity()),
-                input.operands.hints,
+                memory.0,
+                memory.1,
                 input.operands.windows
             );
         }
@@ -553,10 +488,10 @@ impl Publication {
             write: false,
             read_role: nvn::PhysicalReadRole::Private,
         };
-        groups[n::CBUF_COUNT + 3] = vec![root_input].into();
+        groups[n::CBUF_COUNT + 2] = vec![root_input].into();
         let static_uses = can_cache.then(|| {
-            // Join ONLY non-slab physical uses (Guest/Source banks, guest windows +
-            // DMA-BUF directory, and lookup). Transient ReBAR slices are excluded so
+            // Join ONLY non-slab physical uses (Guest/Source banks, declared
+            // buffer owners, and lookup). Transient ReBAR slices are excluded so
             // CachedPacket NEVER pins a 256 KiB slab across frames.
             let non_slab = (0..n::CBUF_COUNT)
                 .filter(|&slot| private_mask & (1 << slot) == 0)
@@ -570,9 +505,12 @@ impl Publication {
             && !facts.origin_reader
             && facts.scene.is_none();
         let native = input.material.native(cache, device, defer)?;
-        let qualifier =
-            self.qualifier
-                .bind(native.selector.as_ref(), input, &constants, &windows.spans);
+        let qualifier = self.qualifier.bind(
+            native.selector.as_ref(),
+            input,
+            &constants,
+            device.page_table(),
+        );
         let scene = facts.scene.map(|stage| {
             scene::Original::retain(
                 stage,
@@ -592,7 +530,6 @@ impl Publication {
             .pins_subgroup32(facts.stage, input.artifact.local_size);
         let packet = Arc::new(StagePacket {
             witnesses: input.witnesses.clone(),
-            pointers: input.pointer_witness.clone(),
             diagnostic_source: facts.tagged.then(|| Arc::new(input.source.identity())),
             null_checks: null_checks.clone(),
             holes: holes.clone(),
@@ -617,7 +554,6 @@ impl Publication {
                 source: Arc::downgrade(input.source),
                 banks: Arc::downgrade(&input.operands.banks),
                 windows: Arc::downgrade(&input.operands.windows),
-                hints: Arc::downgrade(&input.operands.hints),
                 material: Arc::downgrade(input.material),
                 words: input.words,
                 driver_patch: input.driver_patch,
@@ -626,7 +562,6 @@ impl Publication {
                 partial_descriptors: device.caps().partial_descriptors,
                 mapping_revision: device.mapping_revision(),
                 witnesses: input.witnesses.clone(),
-                pointers: input.pointer_witness.clone(),
                 null_checks,
                 holes,
                 artifact: input.artifact.clone(),
@@ -639,9 +574,6 @@ impl Publication {
                 base_state: state,
                 static_uses,
                 private_banks,
-                dynamic_windows: dynamic_window_dir
-                    .then(|| windows.spans.get().unwrap().clone()),
-                dynamic_hints: self.hints.spans(),
                 emit_immutable_root,
             });
         } else {

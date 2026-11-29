@@ -58,6 +58,23 @@ impl Timeline {
     pub(crate) fn observed(&self) -> u64 {
         self.observed.load(Ordering::Acquire)
     }
+    pub(crate) fn wait_value(&self, value: u64) -> Result<(), Error> {
+        if self.known_complete(value)? {
+            return Ok(());
+        }
+        let sem = [self.semaphore];
+        let values = [value];
+        let info = vk::SemaphoreWaitInfo::default()
+            .semaphores(&sem)
+            .values(&values);
+        match unsafe { self.ctx.vk.wait_semaphores(&info, u64::MAX) } {
+            Ok(()) => {
+                self.remember(value);
+                Ok(())
+            }
+            Err(err) => self.track(Err(err.into())),
+        }
+    }
     pub fn check_alive(&self) -> Result<(), Error> {
         self.ctx
             .renderer

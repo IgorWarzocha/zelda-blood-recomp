@@ -13,7 +13,6 @@ pub(super) struct Requirements {
     mappings: BTreeMap<usize, nvn::MapWitness>,
     contextual: bool,
     streaming: bool,
-    pointers: BTreeMap<usize, std::sync::Arc<crate::graphics::guest_memory::PointerWitness>>,
 }
 
 impl Requirements {
@@ -56,19 +55,6 @@ impl Requirements {
         Ok(())
     }
 
-    pub fn pointers(
-        &mut self,
-        witness: &Option<std::sync::Arc<crate::graphics::guest_memory::PointerWitness>>,
-    ) {
-        if self.streaming {
-            return;
-        }
-        if let Some(w) = witness {
-            self.pointers
-                .entry(std::sync::Arc::as_ptr(w) as usize)
-                .or_insert_with(|| w.clone());
-        }
-    }
     pub fn holes(&mut self, holes: &[nvn::MapVacancy]) {
         if self.streaming {
             return;
@@ -100,8 +86,6 @@ impl Requirements {
         self.contextual |= child.contextual;
         if !self.streaming {
             self.mappings(child.mappings.values().cloned());
-            self.pointers
-                .extend(child.pointers.iter().map(|(&id, v)| (id, v.clone())));
             self.holes
                 .extend(child.holes.iter().map(|(&id, v)| (id, v.clone())));
         }
@@ -114,9 +98,8 @@ impl Requirements {
         Ok(())
     }
 
-    pub fn current(&self, resources: &Resources) -> bool {
+    pub fn current(&self, _resources: &Resources) -> bool {
         self.holes.values().all(nvn::MapVacancy::current)
-            && self.pointers.values().all(|w| resources.pointer_current(w))
     }
 
     pub fn descriptor_witnesses(&self) -> impl Iterator<Item = &DescriptorWitness> {
