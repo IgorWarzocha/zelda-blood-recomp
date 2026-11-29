@@ -22,11 +22,14 @@ pub const SLAB_SIZE: u64 = 16 << 20;
 /// Pools at or above this size get their own exact DMA-BUF BO unless already covered.
 pub const LARGE_POOL_THRESHOLD: u64 = 4 << 20;
 /// Hard ceiling on live imported DMA-BUF BOs to bound AMDGPU resident BO count.
-pub const MAX_HOST_IMPORT_BOS: usize = 64;
+pub const MAX_HOST_IMPORT_BOS: usize = 128;
+/// Soft ceiling for creating new small (< 1 MiB) DMA-BUF BOs so large pools/slabs stay reserved.
+pub const SMALL_BO_CAP: usize = 96;
 
 static LIVE_BOS: AtomicUsize = AtomicUsize::new(0);
 static PEAK_BOS: AtomicUsize = AtomicUsize::new(0);
 static CAP_WARNED: AtomicBool = AtomicBool::new(false);
+static SMALL_CAP_WARNED: AtomicBool = AtomicBool::new(false);
 static DECLINE_WARNED: AtomicBool = AtomicBool::new(false);
 static REGISTRY: OnceLock<Mutex<Vec<Weak<HostImportSlab>>>> = OnceLock::new();
 
@@ -121,6 +124,11 @@ fn acquire_or_import(
         let offset = pool_start - slab.canonical_start;
         return Ok(Some((slab, offset)));
     }
+    let (import_ptr, import_file_offset, import_size) = if size >= LARGE_POOL_THRESHOLD {
+        (canonical_ptr, file_offset, size)
+    } else {
+        (slab_ptr, slab_file_offset, slab_size)
+    };
     if guard.len() >= MAX_HOST_IMPORT_BOS {
         if !CAP_WARNED.swap(true, Ordering::Relaxed) {
             eprintln!(
@@ -129,11 +137,14 @@ fn acquire_or_import(
         }
         return Ok(None);
     }
-    let (import_ptr, import_file_offset, import_size) = if size >= LARGE_POOL_THRESHOLD {
-        (canonical_ptr, file_offset, size)
-    } else {
-        (slab_ptr, slab_file_offset, slab_size)
-    };
+    if import_size < (1 << 20) && guard.len() >= SMALL_BO_CAP {
+        if !SMALL_CAP_WARNED.swap(true, Ordering::Relaxed) {
+            eprintln!(
+                "nvn.host_import: small dma-buf BO cap ({SMALL_BO_CAP}/{MAX_HOST_IMPORT_BOS}) reached; reserving remaining BO slots for >= 1 MiB pools"
+            );
+        }
+        return Ok(None);
+    }
     let import_start = import_ptr.as_ptr() as u64;
     let import_end = import_start
         .checked_add(import_size)

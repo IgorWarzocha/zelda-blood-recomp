@@ -96,7 +96,25 @@ impl BatchCursor {
                 Ok(BatchStep::AdvanceProgram)
             }
             BatchGate::RunUnconditional(body) => {
-                native.push(body);
+                let ready = if body.has_retained_preparation() {
+                    match body.prepared(Some(&|pso| gpu.demand.pipeline(pso))) {
+                        Ok(Some(ready)) => ready,
+                        Ok(None) => {
+                            flush(queue, gpu, native, "recording-pending")?;
+                            return Ok(BatchStep::Return(Advance::Blocked(Block::Issue(
+                                "retained-recording",
+                                body.lifetime_key().0,
+                            ))));
+                        }
+                        Err(error) => {
+                            flush(queue, gpu, native, "recording-error")?;
+                            return Err(fault(error));
+                        }
+                    }
+                } else {
+                    body
+                };
+                native.push(ready);
                 self.state = None;
                 Ok(BatchStep::AdvanceProgram)
             }
