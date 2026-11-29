@@ -29,7 +29,7 @@ impl Compiler {
         executable: Executable<'_>,
         remember: impl FnOnce() -> Result<Option<startup::record::Observation>, BootFault>,
     ) -> Result<Installed, BootFault> {
-        let ((pipeline, job), effects) = key
+        let (pipeline, job) = key
             .prepare(device.caps(), executable, |recipe, shaders| {
                 let stages = executable
                     .artifacts
@@ -75,7 +75,6 @@ impl Compiler {
         )?;
         Ok(Installed {
             pipeline,
-            effects,
             prepared: std::sync::atomic::AtomicBool::new(false),
         })
     }

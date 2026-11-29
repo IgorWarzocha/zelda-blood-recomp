@@ -13,9 +13,18 @@ impl Launch {
     ) -> Result<[u64; 6], Error> {
         let continue_rendering = scope.continued();
         let p = &self.pipeline.0;
-        let prior = prior
+        let prior_launch = prior;
+        let prior = prior_launch
             .filter(|prior| Arc::ptr_eq(p, &prior.pipeline.0))
             .and_then(Self::draw);
+        let prior_raster = prior_launch
+            .filter(|prior| continue_rendering && prior.pipeline.0.raster_values == p.raster_values)
+            .and_then(Self::draw)
+            .and_then(|draw| {
+                draw.raster_values
+                    .as_ref()
+                    .map(|values| (values, draw.colors.len()))
+            });
         let mut reused = [0; 6];
         if p.heap.is_some()
             && !matches!(
@@ -82,9 +91,10 @@ impl Launch {
                             d.raster_values
                                 .as_ref()
                                 .expect("admitted raster parameters"),
-                            vk,
+                            &p.ctx,
                             cmd,
-                            prior.and_then(|draw| draw.raster_values.as_ref()),
+                            d.colors.len(),
+                            prior_raster,
                         );
                     }
                     let draw = || {

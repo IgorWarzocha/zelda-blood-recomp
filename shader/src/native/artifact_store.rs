@@ -66,6 +66,23 @@ pub(super) fn specialization<'a>(
             }
         }
     }
+    if source.info()?.stage == Stage::Vertex && !canonical.inputs.is_empty() {
+        // On static-VI or validation-layer fallbacks that retain typed vertex
+        // inputs, strip slots this vertex shader never reads so unrelated
+        // active attributes never split artifact keys.
+        if let Ok(required) = super::preparation::required_vertex_inputs(source) {
+            let has_unused = canonical
+                .inputs
+                .iter()
+                .any(|io| required.binary_search(&(io.location, io.component)).is_err());
+            if has_unused {
+                canonical
+                    .to_mut()
+                    .inputs
+                    .retain(|io| required.binary_search(&(io.location, io.component)).is_ok());
+            }
+        }
+    }
     let default_input = |io: &Io| io.scalar == Scalar::Float && !io.flat;
     let default_inputs = canonical.inputs.iter().any(default_input);
     let unique_inputs = default_inputs && {

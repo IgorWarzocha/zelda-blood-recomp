@@ -1,6 +1,5 @@
 use crate::{Draw, DrawArgs, Error, TextureView, graphics::GraphicsRecipe, pipeline::Installed};
 use ash::vk;
-use std::sync::Arc;
 mod stores {
     //! A qualified attachment store policy is fixed for the whole rendering instance.
     use ash::vk;
@@ -73,27 +72,63 @@ mod stores {
 }
 pub(crate) use stores::{AttachmentSlot, AttachmentStores};
 pub(crate) struct Output {
-    roles: Arc<Roles>,
-    pub(crate) primitive_restart: bool,
+    baked_roles: Roles,
+    baked_primitive_restart: bool,
 }
 
-/// Immutable attachment writers, independent of shader and raster executable identity.
-#[derive(PartialEq, Eq, Hash)]
+/// Effective attachment write roles, independent of shader and raster executable identity.
+/// For guest pipelines with dynamic raster state, derived per draw from `Draw::raster_values`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Roles {
-    colors: Box<[bool]>,
+    colors: u64,
+    color_count: u8,
     depth: bool,
     stencil: bool,
 }
 
 impl Roles {
-    pub(crate) fn bytes(&self) -> usize {
-        std::mem::size_of::<Self>() + std::mem::size_of_val(self.colors.as_ref())
+    pub(crate) const fn from_parts(
+        colors: u64,
+        color_count: u8,
+        depth: bool,
+        stencil: bool,
+    ) -> Self {
+        Self {
+            colors,
+            color_count,
+            depth,
+            stencil,
+        }
+    }
+
+    pub(crate) const fn color_count(self) -> usize {
+        self.color_count as usize
+    }
+
+    pub(crate) const fn color_writes(self, slot: usize) -> bool {
+        slot < self.color_count as usize && (slot >= u64::BITS as usize || self.colors & (1u64 << slot) != 0)
+    }
+
+    pub(crate) const fn bytes(self) -> usize {
+        std::mem::size_of::<Self>()
     }
 }
 
 impl Output {
-    pub(crate) fn roles(&self) -> &Arc<Roles> {
-        &self.roles
+    pub(crate) fn roles_for(&self, d: &Draw) -> Roles {
+        if let Some(rv) = &d.raster_values {
+            rv.output_roles(self.baked_roles.color_count())
+        } else {
+            self.baked_roles
+        }
+    }
+
+    pub(crate) fn primitive_restart_for(&self, d: &Draw) -> bool {
+        if let Some(rv) = &d.raster_values {
+            rv.primitive_restart
+        } else {
+            self.baked_primitive_restart
+        }
     }
 
     pub fn new(r: &GraphicsRecipe, _samples: vk::SampleCountFlags) -> Self {
@@ -104,19 +139,22 @@ impl Output {
                     .iter()
                     .any(|&op| op != vk::StencilOp::KEEP)
         };
+        let mut colors = 0u64;
+        for (slot, c) in r.colors.iter().enumerate() {
+            if slot < u64::BITS as usize && active && !c.blend.color_write_mask.is_empty() {
+                colors |= 1u64 << slot;
+            }
+        }
         Self {
-            primitive_restart: r.primitive_restart,
-            roles: Arc::new(Roles {
-                colors: r
-                    .colors
-                    .iter()
-                    .map(|c| active && !c.blend.color_write_mask.is_empty())
-                    .collect(),
+            baked_primitive_restart: r.primitive_restart,
+            baked_roles: Roles {
+                colors,
+                color_count: r.colors.len() as u8,
                 depth: active && r.depth.test && r.depth.write,
                 stencil: active
                     && r.depth.stencil
                     && (stencil(r.depth.front) || stencil(r.depth.back)),
-            }),
+            },
         }
     }
     pub(crate) fn runs(d: &Draw) -> bool {
@@ -129,7 +167,7 @@ impl Output {
         }
     }
     pub(crate) fn color_writes(&self, d: &Draw, slot: usize) -> bool {
-        self.roles.colors.get(slot).copied().unwrap_or(false) && Self::runs(d)
+        self.roles_for(d).color_writes(slot) && Self::runs(d)
     }
     pub fn attachments(
         &self,
@@ -143,22 +181,23 @@ impl Output {
         d: &Draw,
         mut f: impl FnMut(AttachmentSlot, &TextureView, bool),
     ) {
+        let roles = self.roles_for(d);
         let runs = Self::runs(d);
-        for (slot, (v, w)) in d.colors.iter().zip(&self.roles.colors).enumerate() {
+        for (slot, v) in d.colors.iter().enumerate() {
             if let Some(v) = v {
-                f(AttachmentSlot::Color(slot), v, *w && runs)
+                f(AttachmentSlot::Color(slot), v, roles.color_writes(slot) && runs)
             }
         }
         if let Some(v) = &d.depth {
-            f(AttachmentSlot::Depth, v, self.roles.depth && runs)
+            f(AttachmentSlot::Depth, v, roles.depth && runs)
         }
         if let Some(v) = &d.stencil {
-            f(AttachmentSlot::Stencil, v, self.roles.stencil && runs)
+            f(AttachmentSlot::Stencil, v, roles.stencil && runs)
         }
     }
     pub fn check(&self, d: &Draw, p: &Installed) -> Result<(), Error> {
         use vk::ShaderStageFlags as S;
-        if self.roles.colors.len() != d.colors.len() {
+        if self.baked_roles.color_count() != d.colors.len() {
             return Err(Error::Invalid("attachment/pipeline slot count mismatch"));
         }
         if p.dynamic_vertex_input

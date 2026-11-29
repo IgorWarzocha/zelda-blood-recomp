@@ -215,6 +215,8 @@ impl Record {
             depth,
             stencil,
             negative,
+            caps,
+            mesh,
         );
         fixed.rate = rate;
         let result = Self {
@@ -227,10 +229,30 @@ impl Record {
             bindings,
             attributes,
         };
-        Ok(result.compatible(caps).then_some(result))
+        Ok(result
+            .compatible(
+                caps,
+                vk::SampleCountFlags::from_raw(samples),
+                polygon,
+                clamp,
+                bounded && depth != vk::Format::UNDEFINED,
+                restart,
+                topology,
+            )
+            .then_some(result))
     }
 
-    fn compatible(&self, caps: &nvn::GpuCaps) -> bool {
+    #[allow(clippy::too_many_arguments)]
+    fn compatible(
+        &self,
+        caps: &nvn::GpuCaps,
+        recorded_samples: vk::SampleCountFlags,
+        recorded_polygon: u32,
+        recorded_clamp: bool,
+        recorded_depth_bounds: bool,
+        recorded_restart: bool,
+        recorded_topology: vk::PrimitiveTopology,
+    ) -> bool {
         let p = &self.fixed;
         let limits = &caps.limits;
         let mut samples = if self.colors.iter().all(|&f| f == vk::Format::UNDEFINED)
@@ -251,21 +273,21 @@ impl Record {
             samples &= limits.framebuffer_stencil_sample_counts;
         }
         let line = self.graphics.line_width.unwrap_or(1.);
-        let polygon = (p.polygon >> 3) & 3;
-        samples.contains(p.samples)
+        let polygon = (recorded_polygon >> 3) & 3;
+        samples.contains(recorded_samples)
             && (p.depth == vk::Format::UNDEFINED
                 || p.stencil == vk::Format::UNDEFINED
                 || p.depth == p.stencil)
             && self.colors.len() <= limits.max_color_attachments as usize
-            && (!p.clamp || caps.core.depth_clamp != 0)
-            && (!p.depth_bounds || caps.core.depth_bounds != 0)
+            && (!recorded_clamp || caps.core.depth_clamp != 0)
+            && (!recorded_depth_bounds || caps.core.depth_bounds != 0)
             && (polygon == 2 || caps.core.fill_mode_non_solid != 0)
             && line.is_finite()
             && line > 0.0
             && (line == 1.0 || caps.core.wide_lines != 0)
-            && (!p.restart
+            && (!recorded_restart
                 || matches!(
-                    p.topology,
+                    recorded_topology,
                     vk::PrimitiveTopology::LINE_STRIP
                         | vk::PrimitiveTopology::TRIANGLE_STRIP
                         | vk::PrimitiveTopology::TRIANGLE_FAN
@@ -297,13 +319,19 @@ pub(in crate::graphics::guest_commands::render::pipelines) struct Observation {
     pub existed: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(in crate::graphics::guest_commands::render::pipelines) fn publish(
     root: &Path,
     links: &[[u8; 32]],
     key: &Key,
     fetch: &Fetch,
     graphics: &dyn GraphicsRead,
+    topology: vk::PrimitiveTopology,
+    restart: bool,
+    samples: vk::SampleCountFlags,
+    negative: bool,
 ) -> Result<Option<Observation>, BootFault> {
+    use crate::graphics::guest_commands::state_objects::{BLEND, COLOR, DEPTH, POLYGON};
     let f = &key.fixed;
     // Keep the complete first observed request on disk. Dynamic values no
     // longer multiply executable keys, but remain original draw operands.
@@ -315,13 +343,35 @@ pub(in crate::graphics::guest_commands::render::pipelines) fn publish(
             reference.unwrap_or(0),
         ]
     });
+    let mut raw_color = graphics.color().unwrap_or(COLOR) & 0xfff;
+    let mut raw_channel_mask = graphics.channel_mask().unwrap_or(u32::MAX);
+    for slot in key.colors.len()..8 {
+        raw_color &= !(1 << slot);
+        raw_channel_mask &= !(15 << (4 * slot));
+    }
+    let raw_polygon = graphics.polygon().unwrap_or(POLYGON) & 0xff;
+    let raw_depth_stencil = graphics.depth().unwrap_or(DEPTH) & ((1 << 39) - 1);
+    let raw_mask = graphics.sample_mask().unwrap_or(u32::MAX);
+    let raw_coverage = graphics.alpha_to_coverage().unwrap_or_default();
+    let raw_clamp = graphics.depth_clamp().unwrap_or_default();
+    let raw_discard = graphics.raster_discard().unwrap_or_default();
+    let raw_blend: [u64; 8] = std::array::from_fn(|i| {
+        if i >= key.colors.len() {
+            0
+        } else {
+            raster::blend_equation(
+                raw_color & (1 << i) != 0,
+                graphics.blend(i).unwrap_or(BLEND) & !7,
+            )
+        }
+    });
     let mut payload = Vec::new();
     let put = |v: u32, out: &mut Vec<u8>| out.extend_from_slice(&v.to_le_bytes());
     put(links.len() as u32, &mut payload);
     for link in links {
         payload.extend_from_slice(link);
     }
-    let primitive = match f.topology {
+    let primitive = match topology {
         vk::PrimitiveTopology::POINT_LIST => 0,
         vk::PrimitiveTopology::LINE_LIST => 1,
         vk::PrimitiveTopology::LINE_STRIP => 3,
@@ -337,29 +387,29 @@ pub(in crate::graphics::guest_commands::render::pipelines) fn publish(
     for v in [
         primitive,
         key.stages[3].is_some() as u32,
-        f.samples.as_raw(),
-        f.negative as u32,
-        f.mask,
-        f.coverage as u32,
+        samples.as_raw(),
+        negative as u32,
+        raw_mask,
+        raw_coverage as u32,
     ] {
         put(v, &mut payload);
     }
-    for v in f.blend {
+    for v in raw_blend {
         payload.extend_from_slice(&v.to_le_bytes());
     }
-    for v in [f.color, f.channel_mask, f.polygon] {
+    for v in [raw_color, raw_channel_mask, raw_polygon] {
         put(v, &mut payload);
     }
-    payload.extend_from_slice(&f.depth_stencil.to_le_bytes());
+    payload.extend_from_slice(&raw_depth_stencil.to_le_bytes());
     for v in stencil_values
         .into_iter()
         .flatten()
         .chain(graphics.depth_bias().unwrap_or_default().map(f32::to_bits))
         .chain(graphics.blend_color().unwrap_or_default().map(f32::to_bits))
         .chain([
-            f.clamp as u32,
-            f.discard as u32,
-            f.restart as u32,
+            raw_clamp as u32,
+            raw_discard as u32,
+            restart as u32,
             graphics.line_width().unwrap_or(1.).to_bits(),
             0,
             key.colors.len() as u32,
@@ -378,12 +428,12 @@ pub(in crate::graphics::guest_commands::render::pipelines) fn publish(
     {
         put(v, &mut payload);
     }
-    let version = if f.depth_bounds {
-        for word in graphics
-            .depth_bounds()
-            .flatten()
-            .expect("keyed depth bounds")
-        {
+    let version = if let Some(bounds) = graphics
+        .depth_bounds()
+        .flatten()
+        .filter(|_| f.depth != vk::Format::UNDEFINED)
+    {
+        for word in bounds {
             put(word, &mut payload);
         }
         BOUNDED

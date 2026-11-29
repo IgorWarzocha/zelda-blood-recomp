@@ -75,23 +75,16 @@ pub(crate) struct Effects {
 }
 
 impl Effects {
-    /// Store this with the installed original PSO. The command owner already
-    /// decoded guest fixed state and compiled actual stage effects here.
-    pub(crate) fn from_pipeline(
-        recipe: &nvn::graphics::GraphicsRecipe<'_>,
+    /// Derive per-draw composite safety facts from live dynamic raster state
+    /// and installed shader write capability.
+    pub(crate) fn from_dynamic(
+        values: &nvn::RasterValues,
+        color_count: usize,
         shader_writes: bool,
     ) -> Self {
-        let rgb =
-            vk::ColorComponentFlags::R | vk::ColorComponentFlags::G | vk::ColorComponentFlags::B;
         Self {
-            depth_or_stencil: recipe.depth.test
-                || recipe.depth.write
-                || recipe.depth.stencil
-                || recipe.depth_bounds.is_some(),
-            color_reads_destination: recipe.logic_op.is_some()
-                || recipe.colors.iter().any(|state| {
-                    state.blend.blend_enable != 0 || !state.blend.color_write_mask.contains(rgb)
-                }),
+            depth_or_stencil: values.depth_or_stencil_active(),
+            color_reads_destination: values.color_reads_destination(color_count),
             shader_writes,
         }
     }

@@ -14,6 +14,7 @@ pub(in crate::graphics::guest_shaders) struct ShaderCaps {
     pub dynamic_texture_offsets: bool,
     pub cooperative_matrix: bool,
     pub vulkan_memory_model: bool,
+    pub canonical_vertex_inputs: bool,
 }
 
 impl From<&nvn::GpuCaps> for ShaderCaps {
@@ -38,6 +39,7 @@ impl From<&nvn::GpuCaps> for ShaderCaps {
             dynamic_texture_offsets: caps.dynamic_texture_offsets,
             cooperative_matrix: caps.cooperative_matrix,
             vulkan_memory_model: caps.vulkan_memory_model,
+            canonical_vertex_inputs: caps.canonical_vertex_inputs(),
         }
     }
 }
@@ -103,6 +105,7 @@ impl ShaderCaps {
             shader_fma: self.shader_fma,
             denorm_flush_32: self.denorm_flush_32,
             dynamic_texture_offsets: self.dynamic_texture_offsets,
+            canonical_vertex_inputs: self.canonical_vertex_inputs,
         }
         .project(source, spec)
         .map_err(fault)

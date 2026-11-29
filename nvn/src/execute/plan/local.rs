@@ -15,7 +15,7 @@ pub(crate) struct Local {
 }
 
 struct Targets {
-    roles: Arc<Roles>,
+    roles: Roles,
     color_owner: WeakColorTargets,
     colors: Box<[Option<Weak<View>>]>,
     depth: Option<Weak<View>>,
@@ -68,7 +68,7 @@ impl Local {
         use std::hash::{Hash, Hasher};
         let Action::Draw(draw) = action else { return 0 };
         let mut hash = platform::fast_hash::FastHasher::default();
-        p.0.output.as_ref().unwrap().roles().hash(&mut hash);
+        p.0.output.as_ref().unwrap().roles_for(draw).hash(&mut hash);
         let area = draw.area;
         (
             area.offset.x,
@@ -133,7 +133,7 @@ impl Local {
             .collect();
         Arc::new(Self {
             draw: Some(Targets {
-                roles: output.roles().clone(),
+                roles: output.roles_for(draw),
                 color_owner: draw.colors.downgrade(),
                 colors: draw.colors.iter().map(|v| v.as_ref().map(weak)).collect(),
                 depth: draw.depth.as_ref().map(weak),
@@ -176,10 +176,10 @@ impl Local {
         match (&self.draw, action) {
             (None, Action::Dispatch(_) | Action::Indirect(_)) => true,
             (Some(prior), Action::Draw(next)) => {
-                let roles = p.0.output.as_ref().unwrap().roles();
+                let roles = p.0.output.as_ref().unwrap().roles_for(next);
                 prior.area == next.area
                     && prior.runs == Output::runs(next)
-                    && (Arc::ptr_eq(&prior.roles, roles) || prior.roles == *roles)
+                    && prior.roles == roles
                     && (prior.color_owner.is_owner_of(&next.colors)
                         || (prior.colors.len() == next.colors.len()
                             && prior

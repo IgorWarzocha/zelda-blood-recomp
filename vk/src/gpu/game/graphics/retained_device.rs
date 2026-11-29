@@ -57,6 +57,8 @@ pub struct GpuCaps {
     pub generated_commands: Option<GeneratedCommandsCaps>,
     pub dynamic_vertex_input: bool,
     pub vertex_divisors: super::VertexDivisorCaps,
+    pub dynamic_state3: super::DynamicState3Caps,
+    pub validation_layers: bool,
     pub cooperative_matrix: bool,
     pub vulkan_memory_model: bool,
     pub depth_clip_control: bool,
@@ -75,6 +77,14 @@ pub struct GpuCaps {
     /// Nonzero only when DEVICE calibration is enabled on the graphics device.
     pub timestamp_bits: u32,
     pub fsr: Option<fsr::Facts>,
+}
+
+impl GpuCaps {
+    /// True when dynamic vertex input is active without validation layers,
+    /// allowing 32-bit Vertex SPIR-V inputs to use a single canonical form.
+    pub fn canonical_vertex_inputs(&self) -> bool {
+        self.dynamic_vertex_input && !self.validation_layers
+    }
 }
 #[derive(Clone)]
 pub struct RetainedDevice {
@@ -134,6 +144,8 @@ impl GameRenderer {
                 generated_commands: l.generated_commands,
                 dynamic_vertex_input: l.vertex_input.is_some(),
                 vertex_divisors: l.vertex_divisors,
+                dynamic_state3: l.dynamic_state3,
+                validation_layers: l.validation_layers,
                 cooperative_matrix: l.cooperative_matrix,
                 vulkan_memory_model: l.vulkan_memory_model,
                 depth_clip_control: l.depth_clip_control,
@@ -323,6 +335,10 @@ impl RetainedDevice {
 
     pub fn vertex_input(&self) -> Option<&ash::ext::vertex_input_dynamic_state::Device> {
         self.owner.logical.vertex_input.as_ref()
+    }
+
+    pub fn extended_dynamic_state3(&self) -> Option<&ash::ext::extended_dynamic_state3::Device> {
+        self.owner.logical.extended_dynamic_state3.as_ref()
     }
 
     /// An immutable format fact on this enabled device, independent of widths.

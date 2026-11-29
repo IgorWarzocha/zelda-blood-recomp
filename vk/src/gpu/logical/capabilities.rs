@@ -698,3 +698,149 @@ pub(in crate::gpu) mod vertex_input {
         }
     }
 }
+
+pub(in crate::gpu) mod dynamic_state3 {
+    //! Enabled VK_EXT_extended_dynamic_state3 features and topology restriction facts.
+    use ash::vk;
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub struct DynamicState3Caps {
+        pub depth_clamp_enable: bool,
+        pub polygon_mode: bool,
+        pub rasterization_samples: bool,
+        pub sample_mask: bool,
+        pub alpha_to_coverage_enable: bool,
+        pub alpha_to_one_enable: bool,
+        pub logic_op_enable: bool,
+        pub color_blend_enable: bool,
+        pub color_blend_equation: bool,
+        pub color_write_mask: bool,
+        pub depth_clip_enable: bool,
+        pub provoking_vertex_mode: bool,
+        pub depth_clip_negative_one_to_one: bool,
+        pub primitive_topology_unrestricted: bool,
+    }
+
+    impl DynamicState3Caps {
+        pub const fn any(self) -> bool {
+            self.depth_clamp_enable
+                || self.polygon_mode
+                || self.rasterization_samples
+                || self.sample_mask
+                || self.alpha_to_coverage_enable
+                || self.alpha_to_one_enable
+                || self.logic_op_enable
+                || self.color_blend_enable
+                || self.color_blend_equation
+                || self.color_write_mask
+                || self.depth_clip_enable
+                || self.provoking_vertex_mode
+                || self.depth_clip_negative_one_to_one
+        }
+
+        /// Dynamic color blend requires the complete enable + equation + write-mask bundle.
+        pub const fn dynamic_color_blend(self) -> bool {
+            self.color_blend_enable && self.color_blend_equation && self.color_write_mask
+        }
+    }
+
+    pub(in crate::gpu::logical) struct Features {
+        features: vk::PhysicalDeviceExtendedDynamicState3FeaturesEXT<'static>,
+        caps: DynamicState3Caps,
+    }
+
+    impl Features {
+        pub fn query(
+            loaded: &super::super::Loaded,
+            adapter: &super::super::Adapter,
+            available: bool,
+            provoking_last: bool,
+            depth_clip_control: bool,
+        ) -> Self {
+            let mut queried = vk::PhysicalDeviceExtendedDynamicState3FeaturesEXT::default();
+            let mut props = vk::PhysicalDeviceExtendedDynamicState3PropertiesEXT::default();
+            if available {
+                unsafe {
+                    loaded.instance().get_physical_device_features2(
+                        adapter.physical,
+                        &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut queried),
+                    );
+                    loaded.instance().get_physical_device_properties2(
+                        adapter.physical,
+                        &mut vk::PhysicalDeviceProperties2::default().push_next(&mut props),
+                    );
+                }
+            }
+            let color_bundle = available
+                && queried.extended_dynamic_state3_color_blend_enable != 0
+                && queried.extended_dynamic_state3_color_blend_equation != 0
+                && queried.extended_dynamic_state3_color_write_mask != 0;
+            let caps = DynamicState3Caps {
+                depth_clamp_enable: available
+                    && queried.extended_dynamic_state3_depth_clamp_enable != 0,
+                polygon_mode: available && queried.extended_dynamic_state3_polygon_mode != 0,
+                rasterization_samples: available
+                    && queried.extended_dynamic_state3_rasterization_samples != 0,
+                sample_mask: available && queried.extended_dynamic_state3_sample_mask != 0,
+                alpha_to_coverage_enable: available
+                    && queried.extended_dynamic_state3_alpha_to_coverage_enable != 0,
+                alpha_to_one_enable: available
+                    && queried.extended_dynamic_state3_alpha_to_one_enable != 0,
+                logic_op_enable: available && queried.extended_dynamic_state3_logic_op_enable != 0,
+                color_blend_enable: color_bundle,
+                color_blend_equation: color_bundle,
+                color_write_mask: color_bundle,
+                depth_clip_enable: available
+                    && queried.extended_dynamic_state3_depth_clip_enable != 0,
+                provoking_vertex_mode: available
+                    && provoking_last
+                    && queried.extended_dynamic_state3_provoking_vertex_mode != 0,
+                depth_clip_negative_one_to_one: available
+                    && depth_clip_control
+                    && queried.extended_dynamic_state3_depth_clip_negative_one_to_one != 0,
+                primitive_topology_unrestricted: available
+                    && props.dynamic_primitive_topology_unrestricted != 0,
+            };
+            eprintln!(
+                "vk: VK_EXT_extended_dynamic_state3 enabled={} caps={caps:?}; unsupported states remain baked in graphics PSOs",
+                caps.any()
+            );
+            let features = vk::PhysicalDeviceExtendedDynamicState3FeaturesEXT::default()
+                .extended_dynamic_state3_depth_clamp_enable(caps.depth_clamp_enable)
+                .extended_dynamic_state3_polygon_mode(caps.polygon_mode)
+                .extended_dynamic_state3_rasterization_samples(caps.rasterization_samples)
+                .extended_dynamic_state3_sample_mask(caps.sample_mask)
+                .extended_dynamic_state3_alpha_to_coverage_enable(caps.alpha_to_coverage_enable)
+                .extended_dynamic_state3_alpha_to_one_enable(caps.alpha_to_one_enable)
+                .extended_dynamic_state3_logic_op_enable(caps.logic_op_enable)
+                .extended_dynamic_state3_color_blend_enable(caps.color_blend_enable)
+                .extended_dynamic_state3_color_blend_equation(caps.color_blend_equation)
+                .extended_dynamic_state3_color_write_mask(caps.color_write_mask)
+                .extended_dynamic_state3_depth_clip_enable(caps.depth_clip_enable)
+                .extended_dynamic_state3_provoking_vertex_mode(caps.provoking_vertex_mode)
+                .extended_dynamic_state3_depth_clip_negative_one_to_one(
+                    caps.depth_clip_negative_one_to_one,
+                );
+            Self { features, caps }
+        }
+
+        pub fn enabled(&self) -> bool {
+            self.caps.any()
+        }
+
+        pub fn caps(&self) -> DynamicState3Caps {
+            self.caps
+        }
+
+        pub fn enable<'a>(
+            &'a mut self,
+            features: vk::PhysicalDeviceFeatures2<'a>,
+        ) -> vk::PhysicalDeviceFeatures2<'a> {
+            if self.enabled() {
+                features.push_next(&mut self.features)
+            } else {
+                features
+            }
+        }
+    }
+}

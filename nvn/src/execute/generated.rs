@@ -62,7 +62,7 @@ impl Launch {
                     .0
                     .output
                     .as_ref()
-                    .is_some_and(|output| output.primitive_restart)
+                    .is_some_and(|output| output.primitive_restart_for(draw))
             {
                 return Err("primitive_restart");
             }
@@ -148,8 +148,9 @@ impl Launch {
                 draw.raster_values
                     .as_ref()
                     .expect("admitted raster parameters"),
-                &p.ctx.vk,
+                &p.ctx,
                 cmd,
+                draw.colors.len(),
                 None,
             );
         }

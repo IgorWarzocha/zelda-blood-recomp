@@ -266,8 +266,8 @@ pub use pipeline::{
 };
 pub mod graphics {
     pub use native_vk::graphics::{
-        ColorState, DepthState, DeviceShaderStage, GraphicsRecipe, RasterState, ShadingRateState,
-        rate_palette,
+        ColorState, DepthState, DeviceShaderStage, DynamicState3Caps, GraphicsRecipe, RasterState,
+        ShadingRateState, rate_palette,
     };
 }
 mod program;

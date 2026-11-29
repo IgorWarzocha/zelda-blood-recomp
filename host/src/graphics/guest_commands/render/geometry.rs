@@ -79,8 +79,17 @@ impl Cache {
 
 impl VertexLayout {
     fn new(key: VertexKey, device: &Device) -> Result<Self, BootFault> {
-        let mut interface = GraphicsInterface::default();
+        let canonical = device.caps().canonical_vertex_inputs();
+        let mut interface = GraphicsInterface {
+            canonical_vertex_inputs: canonical,
+            ..GraphicsInterface::default()
+        };
         let vertices = Vertices::decode(key.attributes, key.streams, &mut interface)?;
+        let interface = if canonical {
+            GraphicsInterface::canonical_vertex()
+        } else {
+            Arc::new(interface)
+        };
         // A mesh and a vertex draw with no attributes can share this
         // input key. Keep the declaration even if the first user is mesh.
         let vertex_input = if device.caps().dynamic_vertex_input {
@@ -104,7 +113,7 @@ impl VertexLayout {
         Ok(Self {
             key,
             vertices,
-            interface: Arc::new(interface),
+            interface,
             fetch: OnceLock::new(),
             vertex_input,
         })

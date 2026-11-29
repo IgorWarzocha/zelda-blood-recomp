@@ -32,6 +32,7 @@ mod upload;
 pub use crate::gpu::logical::dma_buf::GraphicsStorageImport;
 #[cfg(target_os = "linux")]
 pub use crate::gpu::logical::dma_buf::{SealedStorage, StorageExporter};
+pub use crate::gpu::logical::dynamic_state3::DynamicState3Caps;
 pub use crate::gpu::logical::samplers::SamplerCapabilities;
 pub use crate::gpu::logical::vertex_input::VertexDivisorCaps;
 pub use crate::gpu::pipeline_cache::DeviceArtifacts;

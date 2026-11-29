@@ -173,7 +173,7 @@ impl<'a> AssetVertexSource<'a> {
     }
 }
 
-fn required_inputs(source: &Source) -> Result<Vec<(u32, u8)>, VertexCandidateError> {
+pub(in crate::native) fn required_inputs(source: &Source) -> Result<Vec<(u32, u8)>, VertexCandidateError> {
     use VertexCandidateError::*;
     // Source::analysis above already checked the complete instruction decoder.
     // This is only a conservative static operand footprint, not another IR.

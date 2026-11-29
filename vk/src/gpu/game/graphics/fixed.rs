@@ -4,6 +4,7 @@ use ash::vk;
 
 /// Exact fixed-function state selected for a graphics pipeline. Viewport and
 /// scissor are dynamic; the attachment entries include any unused slots.
+#[derive(Clone, Copy)]
 pub struct GraphicsRecipe<'a> {
     pub vertex_bindings: &'a [vk::VertexInputBindingDescription],
     pub vertex_attributes: &'a [vk::VertexInputAttributeDescription],
@@ -30,19 +31,24 @@ pub(super) struct FixedStorage {
     pub attachments: Vec<vk::PipelineColorBlendAttachmentState>,
     masks: [u32; 2],
     logic_op: Option<vk::LogicOp>,
+    logic_op_enable: bool,
     clip: vk::PipelineViewportDepthClipControlCreateInfoEXT<'static>,
     provoking: vk::PipelineRasterizationProvokingVertexStateCreateInfoEXT<'static>,
 }
 
 impl FixedStorage {
-    pub fn new(recipe: &GraphicsRecipe<'_>, dynamic_output: bool) -> Self {
+    pub fn new(
+        recipe: &GraphicsRecipe<'_>,
+        dynamic_color_blend: bool,
+        dynamic_logic_op_enable: bool,
+    ) -> Self {
         Self {
             colors: recipe.colors.iter().map(|c| c.format).collect(),
             attachments: recipe
                 .colors
                 .iter()
                 .map(|c| {
-                    if dynamic_output {
+                    if dynamic_color_blend {
                         vk::PipelineColorBlendAttachmentState::default()
                     } else {
                         c.blend
@@ -50,11 +56,8 @@ impl FixedStorage {
                 })
                 .collect(),
             masks: [recipe.sample_mask; 2],
-            logic_op: if dynamic_output {
-                None
-            } else {
-                recipe.logic_op
-            },
+            logic_op: recipe.logic_op,
+            logic_op_enable: !dynamic_logic_op_enable && recipe.logic_op.is_some(),
             clip: vk::PipelineViewportDepthClipControlCreateInfoEXT::default()
                 .negative_one_to_one(recipe.negative_one_to_one),
             provoking: vk::PipelineRasterizationProvokingVertexStateCreateInfoEXT::default()
@@ -122,7 +125,7 @@ impl FixedStorage {
         let blend = vk::PipelineColorBlendStateCreateInfo::default()
             .attachments(&self.attachments)
             .blend_constants(recipe.blend_constants)
-            .logic_op_enable(self.logic_op.is_some())
+            .logic_op_enable(self.logic_op_enable)
             .logic_op(self.logic_op.unwrap_or(vk::LogicOp::COPY));
         let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(dynamic_states);
         let rendering = vk::PipelineRenderingCreateInfo::default()

@@ -23,6 +23,7 @@ pub use vertex::{
     AssetVertexCandidate, AssetVertexInput, AssetVertexSource, VertexCandidateError, VertexDevice,
     asset_vertex_candidate,
 };
+pub(super) use vertex::required_inputs as required_vertex_inputs;
 
 pub fn compiler_identity() -> &'static str {
     const BASE: &str = env!("ZELDA_DIRECT_COMPILER_ID");
@@ -130,6 +131,9 @@ pub struct NativeDeviceSpecialization {
     pub shader_fma: FmaFeatures,
     pub denorm_flush_32: bool,
     pub dynamic_texture_offsets: bool,
+    /// Dynamic vertex input without validation layers lets RADV lower all 32-bit
+    /// vertex inputs identically, so Vertex SPIR-V needs no format specialization.
+    pub canonical_vertex_inputs: bool,
 }
 
 impl NativeDeviceSpecialization {
@@ -139,6 +143,9 @@ impl NativeDeviceSpecialization {
         mut spec: Specialization,
     ) -> Result<Specialization, Error> {
         let info = source.info()?;
+        if info.stage == Stage::Vertex && self.canonical_vertex_inputs {
+            spec.inputs.clear();
+        }
         spec.subgroup_size = self.subgroup_size;
         spec.preserved_float16 = self.preserved_float16;
         spec.shader_fma = self.shader_fma;

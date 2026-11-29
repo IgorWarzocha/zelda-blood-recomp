@@ -29,6 +29,7 @@ mod source_recipe {
             self,
             source: &n::Source,
             constant_binding_alignment: u64,
+            canonical_vertex_inputs: bool,
         ) -> Option<n::Specialization> {
             let analysis = source.analysis().ok()?;
             if !analysis.images.is_empty() {
@@ -40,16 +41,19 @@ mod source_recipe {
             let launch = match (self, analysis.program.stage) {
                 (Self::Compute, n::Stage::Compute) => Launch::ComputeIndirect,
                 (Self::Vertex { formats, indirect }, n::Stage::Vertex) => {
-                    let mut interface = GraphicsInterface::default();
-                    for (location, format) in formats.into_iter().enumerate() {
-                        if format != 0 {
-                            let format =
-                                crate::graphics::guest_commands::vertex_format(u32::from(format))
-                                    .ok()?;
-                            interface.attribute(location as u32, format);
+                    if !canonical_vertex_inputs {
+                        let mut interface = GraphicsInterface::default();
+                        for (location, format) in formats.into_iter().enumerate() {
+                            if format != 0 {
+                                let format = crate::graphics::guest_commands::vertex_format(
+                                    u32::from(format),
+                                )
+                                .ok()?;
+                                interface.attribute(location as u32, format);
+                            }
                         }
+                        spec.inputs = interface.inputs;
                     }
-                    spec.inputs = interface.inputs;
                     if indirect {
                         Launch::GraphicsIndirect([0; 6])
                     } else {
@@ -164,6 +168,7 @@ impl Recipe {
 
 struct Inbox {
     source_ids: OnceLock<FastHashSet<[u8; 32]>>,
+    canonical_vertex_inputs: bool,
     intake: Mutex<Intake>,
 }
 
@@ -212,13 +217,16 @@ impl Nomination {
     }
 
     pub fn vertex(&self, source: &Arc<n::Source>, attributes: [u32; 16], indirect: bool) {
-        self.offer(
-            source,
-            Some(SourceRecipe::Vertex {
-                formats: attributes.map(|attr| attr as u8),
-                indirect,
-            }),
-        );
+        let Some(inbox) = self.0.upgrade() else {
+            return;
+        };
+        let formats = if inbox.canonical_vertex_inputs {
+            [0; 16]
+        } else {
+            attributes.map(|attr| attr as u8)
+        };
+        drop(inbox);
+        self.offer(source, Some(SourceRecipe::Vertex { formats, indirect }));
     }
 
     pub fn source(&self, source: &Arc<n::Source>) {
@@ -293,6 +301,7 @@ impl Worker {
         let (tx, rx) = mpsc::sync_channel(QUEUE);
         let inbox = Arc::new(Inbox {
             source_ids: OnceLock::new(),
+            canonical_vertex_inputs: caps.canonical_vertex_inputs,
             intake: Mutex::new(Intake {
                 sent: FastHashSet::default(),
                 recent: FastHashSet::default(),
@@ -342,7 +351,8 @@ impl Worker {
                         exact[3] += 1;
                         continue;
                     };
-                    let spec = recipe.exact(&source, constant_alignment);
+                    let spec =
+                        recipe.exact(&source, constant_alignment, caps.canonical_vertex_inputs);
                     drop(decode);
                     exact[prepare(caps, &mut compiler, &flights, &predictions, &source, spec, "source")] += 1;
                 } else if let Some(recipes) = index.get(&source.identity()) {

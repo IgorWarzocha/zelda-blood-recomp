@@ -96,6 +96,7 @@ impl CpuPreparationTarget {
             shader_fma: self.shader_fma,
             denorm_flush_32: self.denorm_flush_32,
             dynamic_texture_offsets: self.dynamic_texture_offsets,
+            canonical_vertex_inputs: true,
         }
         .project(source, spec)
         .map_err(|e| e.to_string())

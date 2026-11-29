@@ -7,7 +7,6 @@ use super::{
     Assembly, Attachments, BootFault, DeviceModes, GraphicsRead, VertexLayout, fault,
     guest_shaders, raster,
 };
-use crate::graphics::native_scene::Effects;
 use nvn::{BindingLayout, Device, Pipeline, PipelineCompiler, abi as vk, graphics::GraphicsRecipe};
 use platform::fast_hash::FastHashMap;
 use shader::native as n;
@@ -102,61 +101,104 @@ struct Fixed {
 }
 
 impl Fixed {
+    #[allow(clippy::too_many_arguments)]
     fn key(
         g: &dyn GraphicsRead,
         topology: vk::PrimitiveTopology,
-        restart: bool,
+        _restart: bool,
         samples: vk::SampleCountFlags,
         depth: vk::Format,
         stencil: vk::Format,
         negative: bool,
+        caps: &nvn::GpuCaps,
+        mesh: bool,
     ) -> Self {
-        use super::super::state_objects::{BLEND, COLOR, DEPTH, POLYGON};
+        use super::super::state_objects::{BLEND, COLOR, POLYGON};
+        let eds3 = caps.dynamic_state3;
+        let dynamic_color_blend = eds3.dynamic_color_blend();
+        let raw_color = g.color().unwrap_or(COLOR) & 0xfff;
+        // Core 1.3 EDS1/2 makes cull, front-face, depth-bias-enable,
+        // depth/stencil enables/ops, depth-bounds-enable, raster discard,
+        // stencil write masks, and primitive restart unconditionally dynamic.
+        // Topology collapses to its Vulkan topology class unless unrestricted.
+        let canonical_topology = if mesh {
+            vk::PrimitiveTopology::TRIANGLE_LIST
+        } else {
+            raster::topology_class(topology, eds3.primitive_topology_unrestricted)
+        };
         Self {
-            topology,
+            topology: canonical_topology,
             rate: Default::default(),
-            restart,
-            samples,
+            restart: false,
+            samples: if eds3.rasterization_samples {
+                vk::SampleCountFlags::TYPE_1
+            } else {
+                samples
+            },
             depth,
             stencil,
-            negative,
-            blend: std::array::from_fn(|i| g.blend(i).unwrap_or(BLEND) & !7),
-            color: g.color().unwrap_or(COLOR) & 0xfff,
-            channel_mask: g.channel_mask().unwrap_or(u32::MAX),
-            // Only these bits reach raster::raster and raster::depth. The
-            // guest objects also carry data outside their packed state fields.
-            polygon: g.polygon().unwrap_or(POLYGON) & 0xff,
-            depth_stencil: g.depth().unwrap_or(DEPTH) & ((1 << 39) - 1),
-            depth_bounds: g
-                .depth_bounds()
-                .flatten()
-                .is_some_and(|_| depth != vk::Format::UNDEFINED),
-            mask: g.sample_mask().unwrap_or(u32::MAX),
-            coverage: g.alpha_to_coverage().unwrap_or_default(),
-            clamp: g.depth_clamp().unwrap_or_default(),
-            discard: g.raster_discard().unwrap_or_default(),
-            // The original Output owner derives attachment write roles from
-            // these masks. Only compare masks and references are dynamic.
-            stencil_write_masks: std::array::from_fn(|face| g.stencil(face)[1].unwrap_or(u32::MAX)),
+            negative: if eds3.depth_clip_negative_one_to_one {
+                false
+            } else {
+                negative
+            },
+            blend: if dynamic_color_blend {
+                [0; 8]
+            } else {
+                std::array::from_fn(|i| g.blend(i).unwrap_or(BLEND) & !7)
+            },
+            color: if dynamic_color_blend {
+                raw_color & 0xf00
+            } else {
+                raw_color
+            },
+            channel_mask: if dynamic_color_blend {
+                0
+            } else {
+                g.channel_mask().unwrap_or(u32::MAX)
+            },
+            polygon: if eds3.polygon_mode {
+                0
+            } else {
+                (g.polygon().unwrap_or(POLYGON) >> 3) & 3
+            },
+            depth_stencil: 0,
+            depth_bounds: false,
+            mask: if eds3.sample_mask {
+                u32::MAX
+            } else {
+                g.sample_mask().unwrap_or(u32::MAX)
+            },
+            coverage: if eds3.alpha_to_coverage_enable {
+                false
+            } else {
+                g.alpha_to_coverage().unwrap_or_default()
+            },
+            clamp: if eds3.depth_clamp_enable {
+                false
+            } else {
+                g.depth_clamp().unwrap_or_default()
+            },
+            discard: false,
+            stencil_write_masks: [0; 2],
         }
     }
 }
 
 struct Installed {
     pipeline: Pipeline,
-    effects: Effects,
     prepared: AtomicBool,
 }
 
 /// A draw procedure retains its original installed executable directly.
 #[derive(Default)]
 pub(super) struct Retained {
-    last: Option<(Key, Pipeline, Effects)>,
+    last: Option<(Key, Pipeline)>,
 }
 
 impl Retained {
-    fn get(&self, key: &Key) -> Option<(&Pipeline, Effects)> {
-        let (old, pipeline, effects) = self.last.as_ref()?;
+    fn get(&self, key: &Key) -> Option<&Pipeline> {
+        let (old, pipeline) = self.last.as_ref()?;
         (old.stages == key.stages
             && old.fixed == key.fixed
             && (Arc::ptr_eq(&old.descriptors, &key.descriptors)
@@ -167,17 +209,17 @@ impl Retained {
                 (None, None) => true,
                 _ => false,
             })
-        .then_some((pipeline, *effects))
+        .then_some(pipeline)
     }
 
-    fn install(&mut self, key: Key, pipeline: Pipeline, effects: Effects) {
-        self.last = Some((key, pipeline, effects));
+    fn install(&mut self, key: Key, pipeline: Pipeline) {
+        self.last = Some((key, pipeline));
     }
 }
 
 pub(super) struct DrawPipeline {
     pub original: Pipeline,
-    pub composite: Option<Effects>,
+    pub composite: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -260,7 +302,7 @@ impl Key {
     ) -> Result<Installed, InstallError> {
         let p = &self.fixed;
         let identity = self.diagnostic(Some(recipe_identity));
-        let (pipeline, effects) = self.prepare(device.caps(), e, |recipe, shaders| {
+        let pipeline = self.prepare(device.caps(), e, |recipe, shaders| {
             device
                 .guest_graphics(
                     recipe,
@@ -274,7 +316,6 @@ impl Key {
         })?;
         Ok(Installed {
             pipeline,
-            effects,
             prepared: AtomicBool::new(prepared),
         })
     }
@@ -287,7 +328,7 @@ impl Key {
             &GraphicsRecipe<'_>,
             &[nvn::graphics::DeviceShaderStage<'_>],
         ) -> Result<R, InstallError>,
-    ) -> Result<(R, Effects), InstallError> {
+    ) -> Result<R, InstallError> {
         let g = e.graphics;
         let p = &self.fixed;
         let words = e.artifacts[1].map_or(0, |s| s.program.fragment_mask);
@@ -354,13 +395,7 @@ impl Key {
                 Ok(stage)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let writes = e
-            .artifacts
-            .iter()
-            .flatten()
-            .any(|s| s.interface.global_access & n::ACCESS_WRITE != 0);
-        let effects = Effects::from_pipeline(&recipe, writes);
-        Ok((start(&recipe, &shaders)?, effects))
+        start(&recipe, &shaders)
     }
 }
 
@@ -373,7 +408,7 @@ enum InstallError {
 
 /// The shader owner recorded this mode when it emitted the module. A mesh
 /// without one still fails here, before a pipeline is created.
-fn mesh_primitive(mesh: &n::Artifact) -> Result<vk::PrimitiveTopology, BootFault> {
+pub(super) fn mesh_primitive(mesh: &n::Artifact) -> Result<vk::PrimitiveTopology, BootFault> {
     match mesh.mesh_output {
         Some(n::MeshOutput::Points) => Ok(vk::PrimitiveTopology::POINT_LIST),
         Some(n::MeshOutput::Lines) => Ok(vk::PrimitiveTopology::LINE_LIST),
@@ -427,16 +462,18 @@ impl Cache {
                     attachments.depth_format,
                     attachments.stencil_format,
                     modes.negative_one_to_one,
+                    device.caps(),
+                    artifacts[3].is_some(),
                 )
             },
         );
         let composite = scene_enabled
             && assembly.stages[1].as_ref().and_then(|s| s.scene_stage())
                 == Some(n::ScenePostprocessStage::Composite);
-        if let Some((pipeline, effects)) = retained.as_deref().and_then(|slot| slot.get(&key)) {
+        if let Some(pipeline) = retained.as_deref().and_then(|slot| slot.get(&key)) {
             return Ok(DrawPipeline {
                 original: pipeline.clone(),
-                composite: composite.then_some(effects),
+                composite,
             });
         }
         let retain_key = retained.is_some().then(|| key.clone());
@@ -452,10 +489,10 @@ impl Cache {
                         ),
                     );
                 }
-                (installed.pipeline.clone(), installed.effects)
+                installed.pipeline.clone()
             })
         };
-        let (pipeline, effects) = if let Some(hit) = hit {
+        let pipeline = if let Some(hit) = hit {
             hit
         } else {
             let mut guard = self.installed.write().unwrap();
@@ -488,6 +525,10 @@ impl Cache {
                                     key,
                                     inputs.fetch(),
                                     graphics,
+                                    topology,
+                                    restart,
+                                    attachments.samples,
+                                    modes.negative_one_to_one,
                                 );
                             }
                             Ok(None)
@@ -505,15 +546,15 @@ impl Cache {
                     ),
                 );
             }
-            (installed.pipeline.clone(), installed.effects)
+            installed.pipeline.clone()
         };
         if let (Some(slot), Some(key)) = (retained, retain_key) {
-            slot.install(key, pipeline.clone(), effects);
+            slot.install(key, pipeline.clone());
         }
 
         Ok(DrawPipeline {
             original: pipeline,
-            composite: composite.then_some(effects),
+            composite,
         })
     }
 }

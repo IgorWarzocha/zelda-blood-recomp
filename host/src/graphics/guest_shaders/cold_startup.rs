@@ -152,6 +152,7 @@ fn isolated<T>(
                 caps.sampled_limit.to_string(),
                 mode.to_string(),
                 caps.max_compute_workgroup_subgroups.to_string(),
+                u8::from(caps.canonical_vertex_inputs).to_string(),
             ])
             .env("ZELDA_NATIVE_COMPILER_BUDGET", budget.to_string())
             .stdin(Stdio::null())
@@ -231,6 +232,7 @@ pub(crate) fn startup_shader_worker() -> Option<ExitCode> {
             let sampled_limit = word()?;
             let mode = word()?;
             let max_compute_workgroup_subgroups = word()?;
+            let canonical_vertex_inputs = word()? != 0;
             let caps = ShaderCaps {
                 subgroup_size,
                 subgroup32_stages,
@@ -242,6 +244,7 @@ pub(crate) fn startup_shader_worker() -> Option<ExitCode> {
                 vulkan_memory_model,
                 sampled_limit,
                 max_compute_workgroup_subgroups,
+                canonical_vertex_inputs,
             };
             if mode > 2 {
                 return Err("invalid startup allocation mode".into());

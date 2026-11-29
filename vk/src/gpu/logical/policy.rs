@@ -188,6 +188,7 @@ pub(super) mod extensions {
         pub depth_clip_control: bool,
         pub view_2d: bool,
         pub dynamic_vertex_input: bool,
+        pub extended_dynamic_state3: bool,
         pub shading_rate: bool,
         pub generated_commands: bool,
     }
@@ -235,6 +236,10 @@ pub(super) mod extensions {
                 (
                     self.dynamic_vertex_input,
                     ash::ext::vertex_input_dynamic_state::NAME,
+                ),
+                (
+                    self.extended_dynamic_state3,
+                    ash::ext::extended_dynamic_state3::NAME,
                 ),
                 (self.shading_rate, ash::khr::fragment_shading_rate::NAME),
                 (self.generated_commands, super::super::generated::NAME),

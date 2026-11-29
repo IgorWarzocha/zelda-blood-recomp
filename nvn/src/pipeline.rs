@@ -439,7 +439,7 @@ impl PipelineCompiler {
             Some(crate::output::Output::new(recipe, samples)),
             guest && !mesh && self.caps().dynamic_vertex_input,
             guest && self.caps().graphics_descriptor_heap,
-            guest.then(|| crate::draw::RasterDeclaration::new(recipe)),
+            guest.then(|| crate::draw::RasterDeclaration::new(mesh, self.caps().dynamic_state3)),
         )
     }
 }
@@ -456,6 +456,11 @@ fn graphics_options(
         heap: pipeline.0.heap.as_ref().map(|plan| &plan.vk),
         dynamic_vertex_input: pipeline.0.dynamic_vertex_input,
         dynamic_raster_values: pipeline.0.raster_values.is_some(),
+        dynamic_state3: if pipeline.0.raster_values.is_some() {
+            pipeline.0.ctx.caps.dynamic_state3
+        } else {
+            native_vk::graphics::DynamicState3Caps::default()
+        },
         trace_id: Some(pipeline.identity()),
         capture: pipeline.graphics_capture(),
         layout: pipeline.0.layout,

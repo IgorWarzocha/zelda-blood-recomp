@@ -98,23 +98,159 @@ pub(super) fn scissor(
     })
 }
 
-/// Current operands of the native core dynamic-state declaration. The pipeline
-/// retains every enable and write mask separately from these exact words.
-pub(super) fn values(state: &dyn GraphicsRead) -> nvn::RasterValues {
-    nvn::RasterValues::new(
+pub(super) fn topology_class(
+    topology: vk::PrimitiveTopology,
+    unrestricted: bool,
+) -> vk::PrimitiveTopology {
+    use vk::PrimitiveTopology as T;
+    if topology == T::PATCH_LIST {
+        return T::PATCH_LIST;
+    }
+    if unrestricted {
+        return T::TRIANGLE_LIST;
+    }
+    match topology {
+        T::POINT_LIST => T::POINT_LIST,
+        T::LINE_LIST
+        | T::LINE_STRIP
+        | T::LINE_LIST_WITH_ADJACENCY
+        | T::LINE_STRIP_WITH_ADJACENCY => T::LINE_LIST,
+        _ => T::TRIANGLE_LIST,
+    }
+}
+
+/// Current operands of the Core 1.3 EDS1/2 + EDS3 dynamic graphics declaration.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn values(
+    state: &dyn GraphicsRead,
+    topology: vk::PrimitiveTopology,
+    raster_topology: vk::PrimitiveTopology,
+    restart: bool,
+    samples: vk::SampleCountFlags,
+    color_formats: &[vk::Format],
+    fragment_mask: u32,
+    depth_format: vk::Format,
+    stencil_format: vk::Format,
+    provoking_vertex_last: bool,
+    negative_one_to_one: bool,
+) -> Result<nvn::RasterValues, BootFault> {
+    let polygon = state.polygon().unwrap_or(POLYGON);
+    let mode = (polygon >> 3) & 3;
+    if mode > 2 {
+        return Err(fault("invalid NVN polygon mode"));
+    }
+    let bias_mode = match raster_topology {
+        vk::PrimitiveTopology::POINT_LIST => 1,
+        vk::PrimitiveTopology::LINE_LIST
+        | vk::PrimitiveTopology::LINE_STRIP
+        | vk::PrimitiveTopology::LINE_LIST_WITH_ADJACENCY
+        | vk::PrimitiveTopology::LINE_STRIP_WITH_ADJACENCY => 2,
+        _ => 1 << mode,
+    };
+    let polygon_mode = vk::PolygonMode::from_raw(2 - mode as i32);
+    let cull_mode = vk::CullModeFlags::from_raw(polygon & 3);
+    let front_face = if polygon & 4 != 0 {
+        vk::FrontFace::COUNTER_CLOCKWISE
+    } else {
+        vk::FrontFace::CLOCKWISE
+    };
+    let depth_bias_enable = ((polygon >> 5) & bias_mode) != 0;
+
+    let depth = state.depth().unwrap_or(DEPTH);
+    let depth_test = depth & 1 != 0 && depth_format != vk::Format::UNDEFINED;
+    let depth_write = depth & 2 != 0 && depth_format != vk::Format::UNDEFINED;
+    let depth_compare = compare((depth >> 2) & 15)?;
+    let stencil_test = depth & 64 != 0 && stencil_format != vk::Format::UNDEFINED;
+    let mut stencil_compare_mask = [u32::MAX; 2];
+    let mut stencil_write_mask = [u32::MAX; 2];
+    let mut stencil_reference = [0u32; 2];
+    let mut stencil_ops = [[0u8; 4]; 2];
+    for face in 0..2 {
+        let offset = 15 + face * 12;
+        let [cmp_mask, wr_mask, reference] = state.stencil(face);
+        stencil_compare_mask[face] = cmp_mask.unwrap_or(u32::MAX);
+        stencil_write_mask[face] = wr_mask.unwrap_or(u32::MAX);
+        stencil_reference[face] = reference.unwrap_or(0);
+        stencil_ops[face] = nvn::RasterValues::encode_stencil_ops(
+            stencil_op((depth >> offset) & 15)?,
+            stencil_op((depth >> (offset + 4)) & 15)?,
+            stencil_op((depth >> (offset + 8)) & 15)?,
+            compare((depth >> (7 + face * 4)) & 15)?,
+        );
+    }
+
+    let bounds = state
+        .depth_bounds()
+        .flatten()
+        .filter(|_| depth_format != vk::Format::UNDEFINED)
+        .map(|bounds| bounds.map(f32::from_bits));
+
+    let color = state.color().unwrap_or(COLOR);
+    let channel_mask = state.channel_mask().unwrap_or(u32::MAX);
+    let logic_op_enable = ((color >> 8) & 15) != 3;
+    let default_eq = nvn::RasterValues::encode_blend_equation(
+        vk::BlendFactor::ONE,
+        vk::BlendFactor::ZERO,
+        vk::BlendOp::ADD,
+        vk::BlendFactor::ONE,
+        vk::BlendFactor::ZERO,
+        vk::BlendOp::ADD,
+    );
+    let mut color_blend_enable = 0u8;
+    let mut color_write_masks = [0u8; 8];
+    let mut color_blend_equations = [default_eq; 8];
+    for (i, &format) in color_formats.iter().enumerate().take(8) {
+        let enabled = color & (1 << i) != 0;
+        if enabled {
+            color_blend_enable |= 1 << i;
+        }
+        let packed = blend_equation(enabled, state.blend(i).unwrap_or(BLEND));
+        color_blend_equations[i] = nvn::RasterValues::encode_blend_equation(
+            factor((packed >> 3) & 127)?,
+            factor((packed >> 10) & 127)?,
+            equation((packed >> 31) & 7)?,
+            factor((packed >> 17) & 127)?,
+            factor((packed >> 24) & 127)?,
+            equation((packed >> 34) & 7)?,
+        );
+        color_write_masks[i] = if format == vk::Format::UNDEFINED {
+            0
+        } else {
+            (((channel_mask >> (i * 4)) & 15) & ((fragment_mask >> (i * 4)) & 15)) as u8
+        };
+    }
+
+    Ok(nvn::RasterValues::new(
         state.line_width().unwrap_or(1.),
         state.depth_bias().unwrap_or_default(),
+        depth_bias_enable,
         state.blend_color().unwrap_or_default(),
-        std::array::from_fn(|face| {
-            let [compare, _, reference] = state.stencil(face);
-            [compare.unwrap_or(u32::MAX), reference.unwrap_or(0)]
-        }),
-        state
-            .depth_bounds()
-            .flatten()
-            .map(|bounds| bounds.map(f32::from_bits))
-            .unwrap_or([0., 1.]),
-    )
+        stencil_compare_mask,
+        stencil_write_mask,
+        stencil_reference,
+        stencil_ops,
+        bounds,
+        cull_mode,
+        front_face,
+        polygon_mode,
+        topology,
+        restart,
+        depth_test,
+        depth_write,
+        depth_compare,
+        stencil_test,
+        state.raster_discard().unwrap_or(false),
+        state.depth_clamp().unwrap_or(false),
+        provoking_vertex_last,
+        negative_one_to_one,
+        samples,
+        state.sample_mask().unwrap_or(u32::MAX),
+        state.alpha_to_coverage().unwrap_or(false),
+        logic_op_enable,
+        color_blend_enable,
+        color_write_masks,
+        color_blend_equations,
+    ))
 }
 
 pub(super) fn raster(

@@ -277,6 +277,30 @@ impl Cache {
         drop(retained_pipeline);
         let (viewport, scissor) = raster::viewport_and_scissor(graphics, extent, modes.upper_left)?;
         let vertices = inputs.vertices.resolve(graphics, device)?;
+        let raster_topology = match &assembly.stages[3] {
+            Some(mesh) => pipelines::mesh_primitive(&mesh.artifact)?,
+            None => topology,
+        };
+        let fragment_mask = assembly.stages[1]
+            .as_ref()
+            .map_or(0, |s| s.artifact.program.fragment_mask);
+        let provoking_vertex_last = assembly.stages[3].is_none()
+            && assembly.stages[1]
+                .as_ref()
+                .is_some_and(|s| s.artifact.interface.inputs.iter().any(|i| i.flat));
+        let raster_values = raster::values(
+            graphics,
+            topology,
+            raster_topology,
+            restart,
+            attachments.samples,
+            &attachments.formats,
+            fragment_mask,
+            attachments.depth_format,
+            attachments.stencil_format,
+            provoking_vertex_last,
+            modes.negative_one_to_one,
+        )?;
         let _ = (sources, next);
         let draw = nvn::Draw {
             rate,
@@ -286,7 +310,7 @@ impl Cache {
             area,
             viewport,
             scissor,
-            raster_values: Some(raster::values(graphics)),
+            raster_values: Some(raster_values),
             index,
             vertices,
             binding_layouts: assembly.layouts.clone(),
@@ -324,15 +348,18 @@ impl Cache {
         let recording = split.as_mut().unwrap_or(recording);
         // Only a real composite observer retains a second consumer. Ordinary
         // draws transfer their single owned invocation to the native source.
-        let composite = if origin.is_none() {
-            pipeline.composite.map(|effects| {
-                Arc::new(Marker::Composite {
-                    draw: Box::new(draw.clone()),
-                    shaders: assembly.packet.clone(),
-                    pipeline: pipeline.original.clone(),
-                    effects,
-                })
-            })
+        let composite = if origin.is_none() && pipeline.composite {
+            let effects = crate::graphics::native_scene::Effects::from_dynamic(
+                &raster_values,
+                attachments.formats.len(),
+                assembly.packet.global_writes,
+            );
+            Some(Arc::new(Marker::Composite {
+                draw: Box::new(draw.clone()),
+                shaders: assembly.packet.clone(),
+                pipeline: pipeline.original.clone(),
+                effects,
+            }))
         } else {
             None
         };

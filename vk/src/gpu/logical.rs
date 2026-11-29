@@ -7,7 +7,9 @@ use super::maintenance8;
 mod policy;
 use ash::vk;
 use capabilities::{depth_copy, float_controls, fma, generated, properties, queues};
-pub(in crate::gpu) use capabilities::{queues::TextureCompute, samplers, vertex_input};
+pub(in crate::gpu) use capabilities::{
+    dynamic_state3, queues::TextureCompute, samplers, vertex_input,
+};
 pub(super) use device::Logical;
 use device::{command_pool, open_err};
 use policy::{extensions, formats};
@@ -151,6 +153,25 @@ impl Logical {
             subgroup.subgroup_size
         );
         let depth_clip_control = has_clip && clip.depth_clip_control != 0;
+        let mut dynamic_state3 = dynamic_state3::Features::query(
+            loaded,
+            adapter,
+            has(ash::ext::extended_dynamic_state3::NAME),
+            provoking_last,
+            depth_clip_control,
+        );
+        let dynamic_state3_caps = dynamic_state3.caps();
+        let validation_layers = ["VK_INSTANCE_LAYERS", "VK_LOADER_LAYERS_ENABLE"]
+            .into_iter()
+            .any(|name| {
+                std::env::var(name)
+                    .ok()
+                    .is_some_and(|v| v.to_ascii_lowercase().contains("validation"))
+            });
+        eprintln!(
+            "vk: canonical vertex SPIR-V inputs enabled={} (dynamic_vertex_input={dynamic_vertex_input} validation_layers={validation_layers})",
+            dynamic_vertex_input && !validation_layers
+        );
         let native_graphics = has(super::descriptor_heap::NAME)
             && has(ash::khr::maintenance5::NAME)
             && provoking_last
@@ -222,6 +243,7 @@ impl Logical {
             depth_clip_control,
             view_2d: adapter.view_2d,
             dynamic_vertex_input,
+            extended_dynamic_state3: dynamic_state3.enabled(),
             shading_rate: shading_rate.is_some(),
             generated_commands: generated_commands.is_some(),
         }
@@ -283,6 +305,7 @@ impl Logical {
         features = policy::select(features, dynamic_texture_offsets, &mut maintenance8);
         features = policy::select(features, maintenance10, &mut depth_copy);
         features = vertex_input.enable(features);
+        features = dynamic_state3.enable(features);
         features = policy::select(features, fault_reporting, &mut fault_features);
         features = policy::select(features, capture_request.is_some(), &mut capture_features);
         features = policy::select(features, conditional_rendering, &mut conditional);
@@ -402,6 +425,11 @@ impl Logical {
                 ash::ext::vertex_input_dynamic_state::Device::new(loaded.instance(), &device)
             }),
             vertex_divisors,
+            extended_dynamic_state3: dynamic_state3.enabled().then(|| {
+                ash::ext::extended_dynamic_state3::Device::new(loaded.instance(), &device)
+            }),
+            dynamic_state3: dynamic_state3_caps,
+            validation_layers,
             pipeline_cache_control: supported13.pipeline_creation_cache_control != 0,
             buffer_int64_atomics: supported12.shader_buffer_int64_atomics != 0,
             shared_int64_atomics: supported12.shader_shared_int64_atomics != 0,

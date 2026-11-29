@@ -9,12 +9,27 @@ pub(crate) struct GraphicsInterface {
     pub geometry_input: Option<n::GeometryInput>,
     pub patch_vertices: u32,
     pub tess_eval: Option<n::TessEval>,
+    pub canonical_vertex_inputs: bool,
 }
 
 impl GraphicsInterface {
+    pub fn canonical_vertex() -> Arc<Self> {
+        static CANONICAL: std::sync::OnceLock<Arc<GraphicsInterface>> = std::sync::OnceLock::new();
+        Arc::clone(CANONICAL.get_or_init(|| {
+            Arc::new(Self {
+                canonical_vertex_inputs: true,
+                ..Self::default()
+            })
+        }))
+    }
+
     pub(super) fn same_stage(&self, other: &Self, stage: n::Stage) -> bool {
         match stage {
-            n::Stage::Vertex => self.inputs == other.inputs,
+            n::Stage::Vertex => {
+                (self.canonical_vertex_inputs && other.canonical_vertex_inputs)
+                    || (self.canonical_vertex_inputs == other.canonical_vertex_inputs
+                        && self.inputs == other.inputs)
+            }
             n::Stage::Fragment => self.colors == other.colors,
             n::Stage::Geometry => self.geometry_input == other.geometry_input,
             n::Stage::TessControl | n::Stage::TessEval => {
@@ -29,6 +44,9 @@ impl GraphicsInterface {
     }
 
     pub fn attribute(&mut self, location: u32, format: vk::Format) {
+        if self.canonical_vertex_inputs {
+            return;
+        }
         let scalar = scalar(format);
         self.inputs.extend((0..4).map(|component| n::Io {
             location,
@@ -41,7 +59,11 @@ impl GraphicsInterface {
 
     pub fn specialize(&self, stage: n::Stage, spec: &mut n::Specialization) {
         match stage {
-            n::Stage::Vertex => spec.inputs.clone_from(&self.inputs),
+            n::Stage::Vertex => {
+                if !self.canonical_vertex_inputs {
+                    spec.inputs.clone_from(&self.inputs);
+                }
+            }
             n::Stage::Fragment => spec.fragment_outputs.clone_from(&self.colors),
             n::Stage::Geometry => spec.geometry_input = self.geometry_input,
             n::Stage::TessControl | n::Stage::TessEval => {

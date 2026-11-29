@@ -52,8 +52,10 @@ pub struct DeviceShaderStage<'a> {
 pub struct DeviceGraphicsOptions<'a> {
     pub cache_only: bool,
     pub dynamic_vertex_input: bool,
-    /// Core scalar parameters are invocation operands. Enables and write masks stay baked.
+    /// Core 1.0/1.3 dynamic raster/depth/stencil/input-assembly state is supplied per draw.
     pub dynamic_raster_values: bool,
+    /// Enabled VK_EXT_extended_dynamic_state3 features for guest pipelines.
+    pub dynamic_state3: super::DynamicState3Caps,
     pub trace_id: Option<usize>,
     /// Bounded diagnostics selected by the original recipe and device owner.
     pub capture: Option<super::DeviceGraphicsCapture<'a>>,
@@ -76,6 +78,7 @@ impl Default for DeviceGraphicsOptions<'_> {
             cache_only: false,
             dynamic_vertex_input: false,
             dynamic_raster_values: false,
+            dynamic_state3: super::DynamicState3Caps::default(),
             trace_id: None,
             capture: None,
             rate_op: None,
@@ -214,6 +217,11 @@ pub unsafe fn create_device_graphics(
             vk::DynamicState::VERTEX_INPUT_BINDING_STRIDE,
         ]);
     }
+    let eds3 = if options.dynamic_raster_values {
+        options.dynamic_state3
+    } else {
+        super::DynamicState3Caps::default()
+    };
     if options.dynamic_raster_values {
         dynamic.extend([
             vk::DynamicState::LINE_WIDTH,
@@ -222,7 +230,61 @@ pub unsafe fn create_device_graphics(
             vk::DynamicState::DEPTH_BOUNDS,
             vk::DynamicState::STENCIL_COMPARE_MASK,
             vk::DynamicState::STENCIL_REFERENCE,
+            vk::DynamicState::STENCIL_WRITE_MASK,
+            vk::DynamicState::CULL_MODE,
+            vk::DynamicState::FRONT_FACE,
+            vk::DynamicState::DEPTH_TEST_ENABLE,
+            vk::DynamicState::DEPTH_WRITE_ENABLE,
+            vk::DynamicState::DEPTH_COMPARE_OP,
+            vk::DynamicState::DEPTH_BOUNDS_TEST_ENABLE,
+            vk::DynamicState::STENCIL_TEST_ENABLE,
+            vk::DynamicState::STENCIL_OP,
+            vk::DynamicState::RASTERIZER_DISCARD_ENABLE,
+            vk::DynamicState::DEPTH_BIAS_ENABLE,
         ]);
+        if !mesh {
+            dynamic.extend([
+                vk::DynamicState::PRIMITIVE_TOPOLOGY,
+                vk::DynamicState::PRIMITIVE_RESTART_ENABLE,
+            ]);
+        }
+        if eds3.depth_clamp_enable {
+            dynamic.push(vk::DynamicState::DEPTH_CLAMP_ENABLE_EXT);
+        }
+        if eds3.depth_clip_enable {
+            dynamic.push(vk::DynamicState::DEPTH_CLIP_ENABLE_EXT);
+        }
+        if eds3.polygon_mode {
+            dynamic.push(vk::DynamicState::POLYGON_MODE_EXT);
+        }
+        if eds3.rasterization_samples {
+            dynamic.push(vk::DynamicState::RASTERIZATION_SAMPLES_EXT);
+        }
+        if eds3.sample_mask {
+            dynamic.push(vk::DynamicState::SAMPLE_MASK_EXT);
+        }
+        if eds3.alpha_to_coverage_enable {
+            dynamic.push(vk::DynamicState::ALPHA_TO_COVERAGE_ENABLE_EXT);
+        }
+        if eds3.alpha_to_one_enable {
+            dynamic.push(vk::DynamicState::ALPHA_TO_ONE_ENABLE_EXT);
+        }
+        if eds3.logic_op_enable {
+            dynamic.push(vk::DynamicState::LOGIC_OP_ENABLE_EXT);
+        }
+        if eds3.dynamic_color_blend() {
+            dynamic.extend([
+                vk::DynamicState::COLOR_BLEND_ENABLE_EXT,
+                vk::DynamicState::COLOR_BLEND_EQUATION_EXT,
+                vk::DynamicState::COLOR_WRITE_MASK_EXT,
+            ]);
+        }
+        if eds3.provoking_vertex_mode {
+            dynamic.push(vk::DynamicState::PROVOKING_VERTEX_MODE_EXT);
+        }
+        if eds3.depth_clip_negative_one_to_one {
+            dynamic.push(vk::DynamicState::DEPTH_CLIP_NEGATIVE_ONE_TO_ONE_EXT);
+        }
     }
     if options.dynamic_stencil_mask {
         for state in [
@@ -235,20 +297,57 @@ pub unsafe fn create_device_graphics(
         }
     }
     let static_recipe;
-    let recipe = if options.dynamic_vertex_input {
-        static_recipe = GraphicsRecipe {
-            vertex_bindings: &[],
-            vertex_attributes: &[],
-            ..*recipe
-        };
+    let recipe = if options.dynamic_vertex_input || options.dynamic_raster_values {
+        let mut r = *recipe;
+        if options.dynamic_vertex_input {
+            r.vertex_bindings = &[];
+            r.vertex_attributes = &[];
+        }
+        if options.dynamic_raster_values {
+            if !mesh {
+                r.primitive_restart = false;
+            }
+            r.depth_bounds = None;
+            r.raster.discard = false;
+            r.raster.cull = vk::CullModeFlags::NONE;
+            r.raster.front = vk::FrontFace::COUNTER_CLOCKWISE;
+            r.raster.line_width = 1.0;
+            r.raster.depth_bias = None;
+            r.depth = Default::default();
+            r.blend_constants = [0.0; 4];
+            if eds3.depth_clamp_enable {
+                r.raster.depth_clamp = false;
+            }
+            if eds3.polygon_mode {
+                r.raster.polygon = vk::PolygonMode::FILL;
+            }
+            if eds3.provoking_vertex_mode {
+                r.raster.provoking_vertex_last = false;
+            }
+            if eds3.depth_clip_negative_one_to_one {
+                r.negative_one_to_one = false;
+            }
+            if eds3.alpha_to_coverage_enable {
+                r.alpha_to_coverage = false;
+            }
+            if eds3.sample_mask {
+                r.sample_mask = u32::MAX;
+            }
+        }
+        static_recipe = r;
         &static_recipe
     } else {
         recipe
     };
-    let mut fixed = FixedStorage::new(recipe, false);
+    let samples = if eds3.rasterization_samples {
+        vk::SampleCountFlags::TYPE_1
+    } else {
+        options.samples
+    };
+    let mut fixed = FixedStorage::new(recipe, eds3.dynamic_color_blend(), eds3.logic_op_enable);
     let mut fixed = fixed.state(
         recipe,
-        options.samples,
+        samples,
         options.sample_shading,
         options.patch_control_points,
         recipe.negative_one_to_one,
