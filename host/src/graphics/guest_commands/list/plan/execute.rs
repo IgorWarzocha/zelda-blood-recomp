@@ -8,6 +8,12 @@ const PARALLEL_MIN_DRAWS: usize = 32;
 const CHUNK_TARGET_DRAWS: usize = 64;
 const CHUNK_MAX_DRAWS: usize = 128;
 
+struct Chunk {
+    range: std::ops::Range<usize>,
+    draws: usize,
+    initial_engine: Option<u8>,
+}
+
 struct ChunkOutput {
     native: Native,
     counters: crate::graphics::native_backend::PreparationCounts,
@@ -69,26 +75,34 @@ impl ExecutionPlan {
             let mut at = 0usize;
             let mut inline_until = 0usize;
             while at < self.steps.len() {
-                if !retain
-                    && at >= inline_until
-                    && is_parallel_step(&self.steps[at], incoming, runtime)
+                if at >= inline_until
+                    && is_parallel_step(&self.steps[at], incoming, runtime, window.native.engine)
                 {
                     let mut end = at;
                     let mut draws = 0usize;
+                    let mut scan_engine = window.native.engine;
                     while end < self.steps.len()
-                        && is_parallel_step(&self.steps[end], incoming, runtime)
+                        && is_parallel_step(&self.steps[end], incoming, runtime, scan_engine)
                     {
-                        if matches!(self.steps[end], Step::Draw { .. }) {
-                            draws += 1;
+                        match &self.steps[end] {
+                            Step::Draw { .. } => draws += 1,
+                            Step::Point(Point::Engine(engine)) => scan_engine = Some(*engine),
+                            _ => {}
                         }
                         end += 1;
                     }
                     if draws >= PARALLEL_MIN_DRAWS {
-                        let chunks = slice_chunks(&self.steps, at..end, incoming, runtime.values);
+                        let chunks = slice_chunks(
+                            &self.steps,
+                            at..end,
+                            incoming,
+                            runtime.values,
+                            window.native.engine,
+                        );
                         if chunks.len() > 1 {
                             while previewed < end {
-                                let step_end =
-                                    (previewed + source_inputs::LOOKAHEAD_STEPS).min(self.steps.len());
+                                let step_end = (previewed + source_inputs::LOOKAHEAD_STEPS)
+                                    .min(self.steps.len());
                                 let (stepped, ready) = source_inputs::nominate(
                                     &self.steps[previewed..step_end],
                                     incoming,
@@ -108,6 +122,8 @@ impl ExecutionPlan {
                             window.seal(runtime)?;
                             window.publish(output)?;
                             self.execute_parallel_chunks(
+                                list,
+                                draws,
                                 &chunks,
                                 incoming,
                                 runtime,
@@ -301,12 +317,22 @@ impl ExecutionPlan {
 
     async fn execute_parallel_chunks(
         self: &Arc<Self>,
-        chunks: &[(std::ops::Range<usize>, usize)],
+        list: u64,
+        draws: usize,
+        chunks: &[Chunk],
         incoming: &Context,
         runtime: &mut Realization<'_>,
         output: &mut Output<'_>,
         window: &mut Window,
     ) -> Result<(), BootFault> {
+        let retain = window.retained();
+        platform::frame_trace::event(
+            "nvn_parallel_chunks",
+            format_args!(
+                "list={list} retain={retain} draws={draws} chunks={}",
+                chunks.len(),
+            ),
+        );
         let max_in_flight = std::thread::available_parallelism()
             .map_or(4, usize::from)
             .clamp(2, 8);
@@ -324,12 +350,13 @@ impl ExecutionPlan {
         };
         let mut next = 0usize;
 
-        let dispatch = |range: std::ops::Range<usize>,
-                        draws: usize,
+        let dispatch = |chunk: &Chunk,
                         cancelled: &Arc<AtomicBool>,
                         runtime: &Realization<'_>|
          -> nvn::PreparedMetadata<ChunkOutput> {
             let plan = self.clone();
+            let range = chunk.range.clone();
+            let initial_engine = chunk.initial_engine;
             let incoming = incoming.clone();
             let values = values.clone();
             let caches = caches.clone();
@@ -340,8 +367,9 @@ impl ExecutionPlan {
             let cancelled = cancelled.clone();
             runtime
                 .recording_pool
-                .prepare_owned("command_chunk", draws, move || {
-                    let mut chunk_window = Window::new(false);
+                .prepare_owned("command_chunk", chunk.draws, move || {
+                    let mut chunk_window = Window::new(retain);
+                    chunk_window.native.engine = initial_engine;
                     let mut owner = Realize {
                         queue,
                         samples: samples.as_ref(),
@@ -393,10 +421,9 @@ impl ExecutionPlan {
             if runtime.frozen() {
                 yield_owner().await;
             }
-            let (range, draws) = chunks[next].clone();
             chunk_queue
                 .in_flight
-                .push_back(dispatch(range, draws, &chunk_queue.cancelled, runtime));
+                .push_back(dispatch(&chunks[next], &chunk_queue.cancelled, runtime));
             next += 1;
         }
 
@@ -426,10 +453,9 @@ impl ExecutionPlan {
                 if runtime.frozen() {
                     yield_owner().await;
                 }
-                let (range, draws) = chunks[next].clone();
                 chunk_queue
                     .in_flight
-                    .push_back(dispatch(range, draws, &chunk_queue.cancelled, runtime));
+                    .push_back(dispatch(&chunks[next], &chunk_queue.cancelled, runtime));
                 next += 1;
             }
         }
@@ -437,7 +463,12 @@ impl ExecutionPlan {
     }
 }
 
-fn is_parallel_step(step: &Step, incoming: &Context, runtime: &Realization<'_>) -> bool {
+fn is_parallel_step(
+    step: &Step,
+    incoming: &Context,
+    runtime: &Realization<'_>,
+    engine: Option<u8>,
+) -> bool {
     match step {
         Step::Draw { draw, local, .. } => {
             if !runtime.scene_enabled {
@@ -454,12 +485,18 @@ fn is_parallel_step(step: &Step, incoming: &Context, runtime: &Realization<'_>) 
             let operands = LaunchOperands::new(local, incoming, runtime.values);
             matches!(scene_boundary(operands.source(5), true), Ok(false))
         }
-        Step::Samples { .. } | Step::Barrier { .. } => true,
-        Step::Native(_)
-        | Step::Point(_)
-        | Step::StateBoundary { .. }
-        | Step::Call { .. }
-        | Step::Launch { .. } => false,
+        Step::Samples { .. }
+        | Step::Barrier { .. }
+        | Step::Native(_)
+        | Step::Launch { .. } => true,
+        Step::Point(point) => matches!(
+            point,
+            Point::Engine(_) | Point::Event(_) | Point::Fence(_) | Point::Wait(_)
+        ),
+        // A same-engine state boundary is a no-op in serial execution; an actual
+        // engine switch stays outside parallel runs so it keeps its publish cut.
+        Step::StateBoundary { engine: target } => engine == Some(*target),
+        Step::Call { .. } => false,
     }
 }
 
@@ -471,10 +508,12 @@ fn slice_chunks(
     run: std::ops::Range<usize>,
     incoming: &Context,
     values: &BTreeMap<u64, u64>,
-) -> Vec<(std::ops::Range<usize>, usize)> {
+    mut engine: Option<u8>,
+) -> Vec<Chunk> {
     let mut chunks = Vec::new();
     let mut chunk_start = run.start;
     let mut chunk_draws = 0usize;
+    let mut chunk_engine = engine;
     let mut samples_open = false;
     let mut open_condition: Option<Condition> = None;
 
@@ -497,9 +536,14 @@ fn slice_chunks(
                 || step_condition != open_condition
                 || chunk_draws >= CHUNK_MAX_DRAWS)
         {
-            chunks.push((chunk_start..idx, chunk_draws.max(1)));
+            chunks.push(Chunk {
+                range: chunk_start..idx,
+                draws: chunk_draws.max(1),
+                initial_engine: chunk_engine,
+            });
             chunk_start = idx;
             chunk_draws = 0;
+            chunk_engine = engine;
             open_condition = None;
         }
         match &steps[idx] {
@@ -517,14 +561,31 @@ fn slice_chunks(
                 samples_open = false;
                 open_condition = None;
             }
-            Step::Dispatch { .. } | Step::Barrier { .. } => {
+            Step::Dispatch { .. }
+            | Step::Barrier { .. }
+            | Step::Native(_)
+            | Step::Launch { .. } => {
                 open_condition = None;
             }
-            _ => {}
+            Step::Point(Point::Engine(next)) => {
+                if engine != Some(*next) {
+                    engine = Some(*next);
+                    open_condition = None;
+                }
+            }
+            Step::Point(_) => {
+                open_condition = None;
+            }
+            Step::StateBoundary { .. } => {}
+            Step::Call { .. } => unreachable!("call step in parallel chunk run"),
         }
     }
     if chunk_start < run.end {
-        chunks.push((chunk_start..run.end, chunk_draws.max(1)));
+        chunks.push(Chunk {
+            range: chunk_start..run.end,
+            draws: chunk_draws.max(1),
+            initial_engine: chunk_engine,
+        });
     }
     chunks
 }
@@ -541,7 +602,7 @@ fn scene_boundary(
 }
 
 // A projected clear keeps its original conditional failure and completion boundary.
-fn encode_other(
+pub(super) fn encode_other(
     operation: &Launch,
     operands: &LaunchOperands<'_>,
     owner: &mut Realize<'_>,

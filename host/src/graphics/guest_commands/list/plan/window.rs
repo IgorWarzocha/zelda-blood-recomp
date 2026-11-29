@@ -213,15 +213,25 @@ impl Window {
         self.flush_pending_with(owner)
     }
 
+    pub(super) fn retained(&self) -> bool {
+        self.retention.is_some()
+    }
+
     pub(super) fn publish_chunk(
         &mut self,
         chunk: &mut Native,
         output: &mut Output<'_>,
     ) -> Result<(), BootFault> {
-        self.native.engine = chunk.engine.or(self.native.engine);
-        self.native.unstable |= chunk.unstable;
-        self.native.requirements.include(&chunk.requirements)?;
-        output.move_prefix(chunk)
+        if let Some(cursor) = &mut self.retention {
+            self.native.append(chunk)?;
+            self.native.engine = chunk.engine.or(self.native.engine);
+            output.lend_prefix(&self.native, cursor)
+        } else {
+            self.native.engine = chunk.engine.or(self.native.engine);
+            self.native.unstable |= chunk.unstable;
+            self.native.requirements.include(&chunk.requirements)?;
+            output.move_prefix(chunk)
+        }
     }
 
     pub(super) fn merge_chunk_stats(
@@ -371,7 +381,50 @@ impl Window {
                 }
                 Ok(())
             }
-            _ => unreachable!("non-parallel step in command chunk"),
+            Step::Native(program) => {
+                self.flush_pending_with(owner)?;
+                self.native
+                    .requirements
+                    .mappings(program.mapping_witnesses());
+                self.native.span.programs.push(program.clone());
+                Ok(())
+            }
+            Step::Point(point) => {
+                if matches!(point, Point::Engine(engine) if self.native.engine == Some(*engine)) {
+                    return Ok(());
+                }
+                self.flush_pending_with(owner)?;
+                self.native
+                    .point(self.native.span.programs.len(), point);
+                Ok(())
+            }
+            Step::StateBoundary { engine } => {
+                debug_assert_eq!(self.native.engine, Some(*engine));
+                Ok(())
+            }
+            Step::Launch {
+                source,
+                index,
+                local,
+            } => {
+                self.flush_pending_with(owner)?;
+                let Part::Launch { operation, .. } = &source[*index] else {
+                    unreachable!("compiled non-draw launch")
+                };
+                let operands = LaunchOperands::new(local, incoming, owner.values);
+                super::execute::encode_other(
+                    operation,
+                    &operands,
+                    owner,
+                    &mut self.native,
+                    &mut self.pending,
+                )?;
+                if self.pending.is_some() {
+                    self.pending_has_unconditional = true;
+                }
+                Ok(())
+            }
+            Step::Call { .. } => unreachable!("call step in command chunk"),
         }
     }
 
