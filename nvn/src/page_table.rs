@@ -423,4 +423,56 @@ impl PageTable {
         }
         (l2 & PTE_ADDR_MASK).checked_add(off)
     }
+
+    /// Translate `[guest, guest + bytes)` to a single contiguous physical base
+    /// when every covered page is valid, grants `access`, and maps contiguously.
+    pub fn translate_host_contiguous(&self, guest: u64, bytes: u64, access: u32) -> Option<u64> {
+        if bytes == 0 {
+            return None;
+        }
+        let end = guest.checked_add(bytes)?;
+        let state = self.state.read().unwrap();
+        let mut cursor = guest;
+        let mut base: Option<u64> = None;
+        while cursor < end {
+            let l1_idx = usize::try_from(cursor >> 24).ok()?;
+            if l1_idx >= self.l1_entries as usize {
+                return None;
+            }
+            let l1 = state.l1_shadow[l1_idx];
+            if l1 & PTE_VALID == 0 {
+                return None;
+            }
+            let (phys, span) = if l1 & PTE_LARGE_16M != 0 {
+                if (((l1 as u32) >> 2) & access) != access {
+                    return None;
+                }
+                let off = cursor & (LARGE_PAGE_SIZE - 1);
+                let phys = (l1 & PTE_ADDR_MASK).checked_add(off)?;
+                (phys, (LARGE_PAGE_SIZE - off).min(end - cursor))
+            } else {
+                let leaf = state.l2_leaves.get(&l1_idx)?;
+                let l2_idx = ((cursor >> 12) & 0xFFF) as usize;
+                let l2 = leaf.shadow[l2_idx];
+                if l2 & PTE_VALID == 0 || (((l2 as u32) >> 2) & access) != access {
+                    return None;
+                }
+                let off = cursor & (PAGE_SIZE - 1);
+                let phys = (l2 & PTE_ADDR_MASK).checked_add(off)?;
+                (phys, (PAGE_SIZE - off).min(end - cursor))
+            };
+            match base {
+                None => base = Some(phys),
+                Some(first) => {
+                    if first.checked_add(cursor - guest)? != phys {
+                        return None;
+                    }
+                }
+            }
+            cursor += span;
+        }
+        let first = base?;
+        first.checked_add(bytes)?;
+        Some(first)
+    }
 }

@@ -639,7 +639,7 @@ impl BoundSelector {
                 }
                 let contiguous = self
                     .page_table
-                    .translate_host(pointer, size_u64, n::ACCESS_READ)
+                    .translate_host_contiguous(pointer, size_u64, n::ACCESS_READ)
                     .filter(|&base| {
                         base != 0
                             && base.is_multiple_of(4)
