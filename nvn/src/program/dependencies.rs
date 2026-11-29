@@ -40,7 +40,7 @@ fn destinations(bits: u32) -> P {
             | P::LATE_FRAGMENT_TESTS
             | P::COLOR_ATTACHMENT_OUTPUT;
     }
-    if bits & (0x08 | 0x20) != 0 {
+    if bits & (0x08 | 0x10 | 0x20) != 0 {
         stages |= P::DRAW_INDIRECT | P::ALL_GRAPHICS | P::COMPUTE_SHADER;
     }
     stages
@@ -73,7 +73,7 @@ impl Pending {
             // Only this full read/write dependency publishes every tracked
             // destination domain. A scoped barrier must not erase hazards.
             seen.clear();
-            self.external_ordered = 7 | 0x08 | 0x20;
+            self.external_ordered = 7 | 0x08 | 0x10 | 0x20;
             self.storage_writes = false;
             return;
         }
@@ -99,13 +99,13 @@ impl Pending {
             return;
         }
         let bits = barrier.guest_bits().unwrap();
-        let relevant = bits & (7 | 0x08 | 0x20);
+        let relevant = bits & (7 | 0x08 | 0x10 | 0x20);
         self.order |= relevant;
         self.work[5] += u64::from(relevant != 0);
         // Texture descriptors are immutable and Vulkan owns depth-cache metadata.
-        // Indirect (0x08) and shader-invalidate (0x20) bits are honored unconditionally
-        // so cross-program and standalone barriers strictly order page-table stores
-        // against subsequent shader/vertex/index/indirect reads.
+        // Indirect (0x08), texture-invalidate (0x10), and shader-invalidate (0x20)
+        // bits are honored unconditionally so cross-program and standalone barriers
+        // strictly order page-table stores against subsequent shader/vertex/index/indirect reads.
     }
 
     pub fn before(

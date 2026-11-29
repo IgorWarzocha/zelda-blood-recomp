@@ -73,9 +73,7 @@ impl PredicatePreview<'_> {
             // Direct-coherent raw GPU writes are not UFFD-guarded. Check whether
             // an in-flight accepted GPU raw write still shadows this predicate word.
             let mut in_flight_pool = None;
-            let mut had_direct = false;
             for (receipt, pool) in self.state.direct_writes.overlaps(bytes.clone()) {
-                had_direct = true;
                 if !receipt.0.completed().map_err(fault)? {
                     in_flight_pool = Some(pool.clone());
                     break;
@@ -85,13 +83,10 @@ impl PredicatePreview<'_> {
                 let slice = pool.cpu_slice(at, 8)?;
                 return Ok(Some(PreviewWord::Device(slice.address())));
             }
-            self.memory.read(va, &mut value).map_err(mem)?;
-            let word = u64::from_le_bytes(value);
-            return Ok(Some(if had_direct {
-                PreviewWord::Released(word)
-            } else {
-                PreviewWord::Cpu(word)
-            }));
+            // Direct-coherent pools have no UFFD write guard blocking guest CPU
+            // overwrites/resets, so always return PreviewWord::Cpu rather than
+            // Released (which caches the word across commands sharing a tail).
+            self.memory.read(va, &mut value)
         }
         .map_err(mem)?;
         Ok(Some(PreviewWord::Cpu(u64::from_le_bytes(value))))

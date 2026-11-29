@@ -198,17 +198,21 @@ fn comparison(op: &Op) -> Option<&Comparison> {
 }
 
 fn cut(op: &Op) -> bool {
-    matches!(
-        op,
+    match op {
         Op::Compare(_)
-            | Op::Barrier(_)
-            | Op::Scene(_)
-            | Op::EventSignal(_)
-            | Op::HostRead(_)
-            | Op::HostRaw(_)
-            | Op::SampleReduce(_)
-            | Op::Astc(_)
-    )
+        | Op::Barrier(_)
+        | Op::Scene(_)
+        | Op::EventSignal(_)
+        | Op::HostRead(_)
+        | Op::HostRaw(_)
+        | Op::SampleReduce(_)
+        | Op::Astc(_) => true,
+        // Shaders that perform storage or unenumerated page-table STG/ATOM
+        // writes can target arbitrary guest addresses; never hoist later
+        // predicate comparisons across them.
+        Op::Launch(launch) => launch.shader_storage_writes() || launch.buffer_scope().scope.write,
+        _ => false,
+    }
 }
 
 /// Verdict words come from the predicate engine's private page allocator.

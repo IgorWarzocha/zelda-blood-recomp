@@ -366,6 +366,7 @@ impl Pools {
         let serial = add(self.serial, 1)?;
         let directly_mapped = !virtual_ && flags & GPU_NO_ACCESS == 0;
         let mut canonical = None;
+        let mut shadow_fallback = false;
         let native = if directly_mapped && !gpu_only && !physical {
             let imported = if let Some(align) = device.host_import_alignment()
                 && guest % align == 0
@@ -413,7 +414,16 @@ impl Pools {
             };
             match imported {
                 Some(pool) => Some(pool),
-                None => Some(device.pool(size, !gpu_only).map_err(fault)?),
+                None => {
+                    shadow_fallback = true;
+                    static WARNED_SHADOW_FALLBACK: AtomicBool = AtomicBool::new(false);
+                    if !WARNED_SHADOW_FALLBACK.swap(true, Ordering::Relaxed) {
+                        eprintln!(
+                            "nvn.host_import: WARNING CPU-accessible pool fell back to shadowed allocation (guest={guest:#x} size={size} flags={flags:#x}); seeding initial guest bytes"
+                        );
+                    }
+                    Some(device.pool(size, !gpu_only).map_err(fault)?)
+                }
             }
         } else {
             (physical || directly_mapped)
@@ -447,6 +457,33 @@ impl Pools {
                     .compile(|r| r.clear_physical(&range, 0))
                     .map_err(fault)?;
                 device.submit(&[clear]).map_err(fault)?;
+            } else if shadow_fallback {
+                const SEED_CHUNK: u64 = 4 << 20;
+                let pool = native.as_ref().unwrap();
+                let space = crate::active::with_rest(|r| r.space.clone());
+                let mut prev: Option<nvn::Submission> = None;
+                let mut offset = 0;
+                while offset < size {
+                    if let Some(submission) = prev.take() {
+                        device.wait(&submission).map_err(fault)?;
+                    }
+                    let len = (size - offset).min(SEED_CHUNK);
+                    let dst = pool.slice(offset, len).map_err(fault)?;
+                    let src = {
+                        let mem = space
+                            .lock()
+                            .map_err(|_| BootFault::Poisoned { what: "memory" })?;
+                        device.capture_upload(len as usize, fault, |out| {
+                            mem.canonical_capture(memory::GuestAddr::new(guest + offset), out)
+                                .map_err(fault)
+                        })?
+                    };
+                    let copy = device
+                        .compile(|r| r.copy_physical(&src, &dst, len))
+                        .map_err(fault)?;
+                    prev = Some(device.submit(&[copy]).map_err(fault)?);
+                    offset += len;
+                }
             }
             call.write(object, &bytes)
         })();

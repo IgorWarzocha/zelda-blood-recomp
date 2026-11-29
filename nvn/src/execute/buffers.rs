@@ -66,12 +66,13 @@ pub(super) fn admit(
         }
     }
     let stages = shader_stages(pipeline.0.stages);
+    let write = effects.write || packet.global_writes;
     Ok((
         stages,
         effects.shader_writes || packet.global_writes,
         BufferScope {
-            scope: if effects.present {
-                shader_scope(stages, effects.write)
+            scope: if effects.present || packet.global_writes {
+                shader_scope(stages, write)
             } else {
                 Scope::default()
             },
