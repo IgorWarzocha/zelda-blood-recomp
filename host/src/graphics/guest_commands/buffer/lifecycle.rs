@@ -94,9 +94,11 @@ pub(super) fn local(
             buffer.control_base = x[1];
             buffer.control_size = x[2];
             buffer.control_used = 0;
-            // Revocation is atomic in the book; freeing native list storage
-            // does not prevent unrelated command buffers from recording.
-            drop(retired);
+            // Revocation is atomic in the book; offload heavy retired command-list
+            // and procedure product drops off guest-cpu onto a bounded worker.
+            if !retired.is_empty() {
+                offload_drop(retired);
+            }
         }
         _ => return Ok(false),
     }
@@ -173,11 +175,32 @@ pub(super) fn finish(
         state.sealed_handles += 1;
         Ok((id, applied))
     })?;
-    if let Some(applied) = &applied {
+    if let Some(applied) = applied {
         applied
             .product
             .remember(&mut buffer.draw_sites, &mut buffer.compute_sites);
+        if applied.has_retired() {
+            offload_drop(applied);
+        }
     }
-    drop(applied);
     Ok(id)
+}
+
+/// Bounded asynchronous drop channel so heavy retired command-list `Product`
+/// teardowns stay off `guest-cpu` without unbounded memory growth.
+fn offload_drop<T: Send + 'static>(value: T) {
+    use std::sync::{OnceLock, mpsc};
+    static DROP_TX: OnceLock<mpsc::SyncSender<Box<dyn Send>>> = OnceLock::new();
+    let tx = DROP_TX.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<Box<dyn Send>>(256);
+        let _ = std::thread::Builder::new()
+            .name("nvn-retired-drop".into())
+            .spawn(move || {
+                while let Ok(item) = rx.recv() {
+                    drop(item);
+                }
+            });
+        tx
+    });
+    let _ = tx.try_send(Box::new(value));
 }

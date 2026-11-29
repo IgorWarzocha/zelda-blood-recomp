@@ -214,6 +214,18 @@ impl Program {
         })
     }
 
+    /// Like `refers_to`, but excludes unproven bindless ordered-slot alternatives
+    /// in descriptor materials so unrelated new draws do not spuriously fault
+    /// against closing pools before late selection.
+    pub fn refers_to_mandatory(&self, query: &impl crate::ResourceQuery) -> bool {
+        self.0.streams().any(|stream| {
+            stream.source.refers_to_mandatory(query)
+                || stream
+                    .predicate_reads()
+                    .any(|slice| slice.referred_by(query))
+        })
+    }
+
     /// Explain an already rejected lifetime query from current source owners.
     pub fn resource_match(
         &self,

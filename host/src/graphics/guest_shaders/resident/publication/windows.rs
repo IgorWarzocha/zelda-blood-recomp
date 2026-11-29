@@ -54,6 +54,94 @@ pub(super) struct Resolved {
     pub holes: Vec<nvn::MapVacancy>,
 }
 
+const SMALL_DEDUP_CAP: usize = 32;
+const MAX_CACHED_ROWS: usize = 32;
+
+enum RangeDedup {
+    Disjoint,
+    Small {
+        entries: [(Range, usize); SMALL_DEDUP_CAP],
+        len: usize,
+    },
+    Map(FastMap<Range, usize>),
+}
+
+impl RangeDedup {
+    fn new(disjoint: bool, hint: usize) -> Self {
+        if disjoint {
+            Self::Disjoint
+        } else if hint <= SMALL_DEDUP_CAP {
+            Self::Small {
+                entries: [(Range { address: 0, size: 0 }, 0); SMALL_DEDUP_CAP],
+                len: 0,
+            }
+        } else {
+            Self::Map(FastMap::with_capacity_and_hasher(hint, Default::default()))
+        }
+    }
+
+    #[inline]
+    fn record(
+        &mut self,
+        range: Range,
+        slice: PhysicalSlice,
+        write: bool,
+        uses: &mut Vec<PhysicalUse>,
+        piece_uses: &mut usize,
+    ) {
+        match self {
+            Self::Disjoint => {
+                *piece_uses += 1;
+                uses.push(PhysicalUse {
+                    range: slice,
+                    write,
+                    read_role: nvn::PhysicalReadRole::Storage,
+                });
+            }
+            Self::Small { entries, len } => {
+                for &(existing, index) in &entries[..*len] {
+                    if existing == range {
+                        uses[index].write |= write;
+                        return;
+                    }
+                }
+                let index = uses.len();
+                *piece_uses += 1;
+                uses.push(PhysicalUse {
+                    range: slice,
+                    write,
+                    read_role: nvn::PhysicalReadRole::Storage,
+                });
+                if *len < SMALL_DEDUP_CAP {
+                    entries[*len] = (range, index);
+                    *len += 1;
+                } else {
+                    let mut map =
+                        FastMap::with_capacity_and_hasher(SMALL_DEDUP_CAP * 2, Default::default());
+                    for &(existing, idx) in &entries[..*len] {
+                        map.insert(existing, idx);
+                    }
+                    map.insert(range, index);
+                    *self = Self::Map(map);
+                }
+            }
+            Self::Map(map) => {
+                let index = *map.entry(range).or_insert_with(|| {
+                    let index = uses.len();
+                    *piece_uses += 1;
+                    uses.push(PhysicalUse {
+                        range: slice,
+                        write,
+                        read_role: nvn::PhysicalReadRole::Storage,
+                    });
+                    index
+                });
+                uses[index].write |= write;
+            }
+        }
+    }
+}
+
 impl Windows {
     pub fn bind(
         &mut self,
@@ -62,7 +150,7 @@ impl Windows {
     ) -> Result<Arc<Resolved>, BootFault> {
         let mut work = Work::new(device);
         if let Some(current) = &self.current
-            && Arc::ptr_eq(&current.input, input)
+            && (Arc::ptr_eq(&current.input, input) || current.input.as_ref() == input.as_ref())
             && self
                 .proof
                 .current(device, current.uses.iter(), &[], &current.holes)
@@ -85,35 +173,13 @@ impl Windows {
         });
         let mut uses = Vec::<PhysicalUse>::with_capacity(input.len());
         let mut holes = Vec::new();
-        let mut by_range = (!disjoint).then(FastMap::default);
+        let mut dedup = RangeDedup::new(disjoint, input.len());
         for window in input.iter() {
             let piece_uses = &mut work.piece_uses;
-            let mut piece = |range, slice: PhysicalSlice| {
-                let write = window.access & n::ACCESS_WRITE != 0;
-                if let Some(by_range) = &mut by_range {
-                    let index = *by_range.entry(range).or_insert_with(|| {
-                        let index = uses.len();
-                        *piece_uses += 1;
-                        uses.push(PhysicalUse {
-                            range: slice,
-                            write,
-                            read_role: nvn::PhysicalReadRole::Storage,
-                        });
-                        index
-                    });
-                    uses[index].write |= write;
-                } else {
-                    *piece_uses += 1;
-                    uses.push(PhysicalUse {
-                        range: slice,
-                        write,
-                        read_role: nvn::PhysicalReadRole::Storage,
-                    });
-                }
-            };
+            let write = window.access & n::ACCESS_WRITE != 0;
             if let Some(slice) = rows.bind(device, window.range) {
                 work.row_loans += 1;
-                piece(window.range, slice);
+                dedup.record(window.range, slice, write, &mut uses, piece_uses);
                 continue;
             }
             use std::collections::hash_map::Entry;
@@ -137,7 +203,7 @@ impl Windows {
                         Ok((row, slice)) => {
                             rows.admit(row);
                             work.row_admissions += 1;
-                            piece(window.range, slice);
+                            dedup.record(window.range, slice, write, &mut uses, piece_uses);
                             continue;
                         }
                         Err(mapped) => mapped,
@@ -159,7 +225,7 @@ impl Windows {
                 work.row_admissions += 1;
             }
             for (range, slice) in mapping.mapped.pieces() {
-                piece(range, slice.clone());
+                dedup.record(range, slice.clone(), write, &mut uses, piece_uses);
             }
         }
         self.proof = proof;
@@ -170,27 +236,28 @@ impl Windows {
         });
         work.product_builds = 1;
         self.current = Some(current.clone());
-        self.rows = rows.finish();
+        self.rows = rows.finish(device);
         self.ranges = ranges;
         Ok(current)
     }
 }
 
-/// Retain native row geometry only while this window product consumes it.
+/// Bounded valid-`BindingSpan` cache (cap `MAX_CACHED_ROWS`), evicting revoked
+/// spans first and oldest spans only when over capacity.
 #[derive(Default)]
-struct Rows(Vec<Row>);
+struct Rows {
+    entries: Vec<Row>,
+    tick: u64,
+}
 struct Row {
     binding: nvn::BindingSpan,
-    used: bool,
+    last_used: u64,
     furthest: usize,
 }
 
 impl Rows {
     fn begin(&mut self) {
-        for row in &mut self.0 {
-            row.used = false;
-        }
-        self.repair(0);
+        self.tick = self.tick.wrapping_add(1);
     }
 
     fn bind(&mut self, device: &Device, range: Range) -> Option<PhysicalSlice> {
@@ -200,20 +267,20 @@ impl Rows {
         }
         loop {
             let end = self
-                .0
+                .entries
                 .partition_point(|row| row.binding.start() <= range.address);
-            let index = self.0.get(end.checked_sub(1)?)?.furthest;
-            let row = &mut self.0[index];
+            let index = self.entries.get(end.checked_sub(1)?)?.furthest;
+            let row = &mut self.entries[index];
             if row.binding.end() < requested_end {
                 return None;
             }
             if let Some(slice) = row.binding.bind(device, range.address, range.size) {
-                row.used = true;
+                row.last_used = self.tick;
                 return Some(slice);
             }
             // Bounds already fit. This exact owner was revoked or absent at
             // the consumer's cut. Reopen it without walking unrelated spans.
-            self.0.remove(index);
+            self.entries.remove(index);
             self.repair(index);
         }
     }
@@ -222,19 +289,19 @@ impl Rows {
         let start = binding.start();
         let row = Row {
             binding,
-            used: true,
+            last_used: self.tick,
             furthest: 0,
         };
         let index = match self
-            .0
+            .entries
             .binary_search_by_key(&start, |row| row.binding.start())
         {
             Ok(index) => {
-                self.0[index] = row;
+                self.entries[index] = row;
                 index
             }
             Err(index) => {
-                self.0.insert(index, row);
+                self.entries.insert(index, row);
                 index
             }
         };
@@ -247,18 +314,31 @@ impl Rows {
         let mut furthest = if start == 0 {
             0
         } else {
-            self.0[start - 1].furthest
+            self.entries[start - 1].furthest
         };
-        for index in start..self.0.len() {
-            if self.0[index].binding.end() > self.0[furthest].binding.end() {
+        for index in start..self.entries.len() {
+            if self.entries[index].binding.end() > self.entries[furthest].binding.end() {
                 furthest = index;
             }
-            self.0[index].furthest = furthest;
+            self.entries[index].furthest = furthest;
         }
     }
 
-    fn finish(mut self) -> Self {
-        self.0.retain(|row| row.used);
+    fn finish(mut self, device: &Device) -> Self {
+        if self.entries.len() > MAX_CACHED_ROWS {
+            self.entries.retain(|row| row.binding.current(device));
+            while self.entries.len() > MAX_CACHED_ROWS {
+                let oldest = self
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, row)| row.last_used)
+                    .map(|(i, _)| i)
+                    .unwrap();
+                self.entries.remove(oldest);
+            }
+            self.repair(0);
+        }
         self
     }
 }

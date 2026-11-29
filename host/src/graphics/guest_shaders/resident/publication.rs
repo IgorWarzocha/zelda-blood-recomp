@@ -185,12 +185,41 @@ pub(in crate::graphics::guest_shaders) struct Publication {
     facts: Option<Facts>,
     cached: Option<CachedPacket>,
 }
+#[derive(Clone, Copy)]
+enum CachedBank {
+    Ignored,
+    Private,
+    IgnoredBytes,
+    Empty,
+    EmptyBytes,
+    Source { offset: usize, len: usize },
+    Guest(Range),
+}
+impl CachedBank {
+    #[inline]
+    fn matches(self, bank: &Bank) -> bool {
+        match (self, bank) {
+            (Self::Ignored, _) => true,
+            (Self::Private, Bank::Bytes(b)) => b.len() > 0,
+            (Self::IgnoredBytes, Bank::Bytes(_)) => true,
+            (Self::Empty, Bank::Empty) => true,
+            (Self::EmptyBytes, Bank::Bytes(b)) => b.len() == 0,
+            (Self::Source { offset, len }, Bank::Source { offset: o, len: l }) => {
+                offset == *o && len == *l
+            }
+            (Self::Guest(range), Bank::Guest(other)) => range == *other,
+            _ => false,
+        }
+    }
+}
+
 /// Slab-free cached packet template: retains ZERO ReBAR slab `Arc<Buffer>`
 /// references across frames, materializing fresh transient slices on hit.
 struct CachedPacket {
     source: std::sync::Weak<n::Source>,
-    banks: std::sync::Weak<Banks>,
-    windows: std::sync::Weak<[roots::Window]>,
+    active_slots: u32,
+    banks: [CachedBank; n::CBUF_COUNT],
+    windows: Arc<[roots::Window]>,
     material: std::sync::Weak<Material>,
     words: RootWords,
     driver_patch: Option<(u64, u64)>,
@@ -206,7 +235,9 @@ struct CachedPacket {
     rate_selector: nvn::graphics::rate_palette::Selector,
     layout: nvn::DescriptorLayout,
     material_native: Option<DescriptorMaterial>,
+    selector: Option<Arc<qualification::Selector>>,
     qualifier: Option<Arc<dyn nvn::TextureQualifier>>,
+    qualifier_recheck: bool,
     subgroup32: bool,
     base_state: n::RootState,
     static_uses: nvn::PhysicalInputs,
@@ -215,22 +246,31 @@ struct CachedPacket {
 }
 impl CachedPacket {
     fn matches(&self, input: &PacketInputs<'_>, device: &Device) -> bool {
+        let active_slots = input
+            .bank_plan
+            .map_or((1 << n::CBUF_COUNT) - 1, |plan| plan.slots);
         self.mapping_revision == device.mapping_revision()
+            && self.active_slots == active_slots
             && self.words == input.words
             && self.driver_patch == input.driver_patch
             && self.patch_first_group == input.patch_first_group
             && self.runtime_directory == input.runtime_directory
             && self.partial_descriptors == device.caps().partial_descriptors
             && self.source.as_ptr() == Arc::as_ptr(input.source)
-            && self.banks.as_ptr() == Arc::as_ptr(&input.operands.banks)
-            && std::ptr::eq(self.windows.as_ptr(), Arc::as_ptr(&input.operands.windows))
             && self.material.as_ptr() == Arc::as_ptr(input.material)
             && Arc::ptr_eq(&self.artifact, input.artifact)
             && self.layout.same_owner(input.layout)
             && self.graphics_request == input.graphics_request
             && self.rate_selector == input.rate_selector
-            && std::ptr::eq(self.witnesses.as_ptr(), input.witnesses.as_ptr())
-            && self.witnesses.len() == input.witnesses.len()
+            && Arc::ptr_eq(&self.witnesses, input.witnesses)
+            && (self.holes.is_empty() || self.holes.iter().all(nvn::MapVacancy::current))
+            && self
+                .banks
+                .iter()
+                .zip(input.operands.banks.banks.iter())
+                .all(|(cached, current)| cached.matches(current))
+            && (Arc::ptr_eq(&self.windows, &input.operands.windows)
+                || self.windows.as_ref() == input.operands.windows.as_ref())
     }
 }
 struct Facts {
@@ -258,31 +298,94 @@ impl Publication {
         input: &PacketInputs<'_>,
         device: &Device,
     ) -> Option<Arc<StagePacket>> {
-        let Self { cached, root, .. } = self;
+        let Self {
+            cached,
+            root,
+            qualifier,
+            ..
+        } = self;
         let cached = cached.as_ref().filter(|c| c.matches(input, device))?;
         let mut state = cached.base_state.clone();
-        let mut extra = Vec::with_capacity(cached.private_banks.len() + 1);
-        let mut scratch = nvn::DataPublication::default();
-        for spec in &cached.private_banks {
-            let Bank::Bytes(bytes) = &input.operands.banks.banks[spec.slot as usize] else {
-                return None;
-            };
-            let slice = bytes
-                .publish(
-                    &mut scratch,
-                    device,
-                    spec.prefix,
-                    spec.fixed.as_ref(),
-                    spec.ignored,
+        let extra_uses = if cached.private_banks.is_empty() {
+            let root_words = state.words();
+            let (root_slice, immutable_root) = if cached.emit_immutable_root {
+                root.publish_root(device, root_words).ok()?
+            } else {
+                (
+                    root.publish_rows(device, std::slice::from_ref(&root_words), |w| *w)
+                        .ok()?,
+                    None,
                 )
-                .ok()?;
-            state.constants[spec.slot as usize].address = slice.address();
-            extra.push(PhysicalUse {
-                range: slice,
+            };
+            let address = root_slice.address();
+            let root_use = nvn::PhysicalInputs::single(PhysicalUse {
+                range: root_slice,
                 write: false,
-                read_role: nvn::PhysicalReadRole::Uniform,
+                read_role: nvn::PhysicalReadRole::Private,
             });
-        }
+            let bound_qualifier = if cached.qualifier_recheck {
+                qualifier.bind(
+                    cached.selector.as_ref(),
+                    input,
+                    &state.constants,
+                    device.page_table(),
+                )
+            } else {
+                cached.qualifier.clone()
+            };
+            let uses = nvn::PhysicalInputs::join([cached.static_uses.clone(), root_use]);
+            return Some(Arc::new(StagePacket {
+                witnesses: cached.witnesses.clone(),
+                diagnostic_source: None,
+                null_checks: cached.null_checks.clone(),
+                holes: cached.holes.clone(),
+                artifact: cached.artifact.clone(),
+                graphics_request: cached.graphics_request,
+                rate_selector: cached.rate_selector,
+                root: address,
+                immutable_root,
+                uses,
+                layout: cached.layout.clone(),
+                material: cached.material_native.clone(),
+                qualifier: bound_qualifier,
+                indirect_driver: None,
+                driver_copy_words: 0,
+                indirect_first_group: None,
+                subgroup32: cached.subgroup32,
+                scene: None,
+                scene_origin_reader: false,
+            }));
+        } else {
+            let mut extra = Vec::with_capacity(cached.private_banks.len() + 1);
+            let mut scratch = nvn::DataPublication::default();
+            for spec in &cached.private_banks {
+                let slot = spec.slot as usize;
+                let Bank::Bytes(bytes) = &input.operands.banks.banks[slot] else {
+                    return None;
+                };
+                if bytes.len() == 0 {
+                    return None;
+                }
+                let prefix = spec.native_prefix.min(bytes.len()).next_multiple_of(4);
+                let slice = bytes
+                    .publish(
+                        &mut scratch,
+                        device,
+                        prefix,
+                        spec.fixed.as_ref(),
+                        spec.ignored,
+                    )
+                    .ok()?;
+                state.constants[slot] =
+                    banks::immutable_constant(slice.address(), slice.size()).ok()?;
+                extra.push(PhysicalUse {
+                    range: slice,
+                    write: false,
+                    read_role: nvn::PhysicalReadRole::Uniform,
+                });
+            }
+            extra
+        };
         let root_words = state.words();
         let (root_slice, immutable_root) = if cached.emit_immutable_root {
             root.publish_root(device, root_words).ok()?
@@ -294,11 +397,22 @@ impl Publication {
             )
         };
         let address = root_slice.address();
+        let mut extra = extra_uses;
         extra.push(PhysicalUse {
             range: root_slice,
             write: false,
             read_role: nvn::PhysicalReadRole::Private,
         });
+        let bound_qualifier = if cached.qualifier_recheck {
+            qualifier.bind(
+                cached.selector.as_ref(),
+                input,
+                &state.constants,
+                device.page_table(),
+            )
+        } else {
+            cached.qualifier.clone()
+        };
         let uses = nvn::PhysicalInputs::join([cached.static_uses.clone(), extra.into()]);
         Some(Arc::new(StagePacket {
             witnesses: cached.witnesses.clone(),
@@ -313,7 +427,7 @@ impl Publication {
             uses,
             layout: cached.layout.clone(),
             material: cached.material_native.clone(),
-            qualifier: cached.qualifier.clone(),
+            qualifier: bound_qualifier,
             indirect_driver: None,
             driver_copy_words: 0,
             indirect_first_group: None,
@@ -396,9 +510,11 @@ impl Publication {
         let mut indirect_driver = None;
         let mut private_banks = Vec::new();
         let mut private_mask = 0u32;
-        let mut active = input
+        let active_slots = input
             .bank_plan
             .map_or((1 << n::CBUF_COUNT) - 1, |plan| plan.slots);
+        let mut cached_banks = [CachedBank::Ignored; n::CBUF_COUNT];
+        let mut active = active_slots;
         while active != 0 {
             let slot = active.trailing_zeros() as usize;
             active &= active - 1;
@@ -432,7 +548,19 @@ impl Publication {
                 private_mask |= 1 << slot;
                 if can_cache {
                     private_banks.push(spec);
+                    cached_banks[slot] = CachedBank::Private;
                 }
+            } else if can_cache {
+                cached_banks[slot] = match &input.operands.banks.banks[slot] {
+                    Bank::Empty => CachedBank::Empty,
+                    Bank::Guest(range) => CachedBank::Guest(*range),
+                    Bank::Source { offset, len } => CachedBank::Source {
+                        offset: *offset,
+                        len: *len,
+                    },
+                    Bank::Bytes(_) if facts.prefixes[slot] == 0 => CachedBank::IgnoredBytes,
+                    Bank::Bytes(_) => CachedBank::EmptyBytes,
+                };
             }
             bank_uses += bank.uses.len();
             groups[slot] = bank.uses;
@@ -488,7 +616,7 @@ impl Publication {
             write: false,
             read_role: nvn::PhysicalReadRole::Private,
         };
-        groups[n::CBUF_COUNT + 2] = vec![root_input].into();
+        groups[n::CBUF_COUNT + 2] = nvn::PhysicalInputs::single(root_input);
         let static_uses = can_cache.then(|| {
             // Join ONLY non-slab physical uses (Guest/Source banks, declared
             // buffer owners, and lookup). Transient ReBAR slices are excluded so
@@ -528,11 +656,127 @@ impl Publication {
         holes.dedup_by_key(|hole| hole.identity());
         let subgroup32 = crate::graphics::guest_shaders::startup::ShaderCaps::from(device.caps())
             .pins_subgroup32(facts.stage, input.artifact.local_size);
+        let qualifier_recheck = can_cache
+            && native.selector.as_ref().is_some_and(|selector| {
+                let mut mask = selector.bank_mask();
+                while mask != 0 {
+                    let slot = mask.trailing_zeros() as usize;
+                    mask &= mask - 1;
+                    if !matches!(
+                        cached_banks[slot],
+                        CachedBank::Empty | CachedBank::Source { .. } | CachedBank::Guest(_)
+                    ) {
+                        return true;
+                    }
+                }
+                false
+            });
+        if let Some(static_uses) = static_uses {
+            let mapping_revision = device.mapping_revision();
+            let partial_descriptors = device.caps().partial_descriptors;
+            if let Some(cached) = &mut self.cached {
+                if cached.source.as_ptr() != Arc::as_ptr(input.source) {
+                    cached.source = Arc::downgrade(input.source);
+                }
+                cached.active_slots = active_slots;
+                cached.banks = cached_banks;
+                if !Arc::ptr_eq(&cached.windows, &input.operands.windows) {
+                    cached.windows = input.operands.windows.clone();
+                }
+                if cached.material.as_ptr() != Arc::as_ptr(input.material) {
+                    cached.material = Arc::downgrade(input.material);
+                }
+                cached.words = input.words;
+                cached.driver_patch = input.driver_patch;
+                cached.patch_first_group = input.patch_first_group;
+                cached.runtime_directory = input.runtime_directory;
+                cached.partial_descriptors = partial_descriptors;
+                cached.mapping_revision = mapping_revision;
+                if !Arc::ptr_eq(&cached.witnesses, input.witnesses) {
+                    cached.witnesses = input.witnesses.clone();
+                }
+                if !Arc::ptr_eq(&cached.null_checks, &null_checks) {
+                    cached.null_checks = null_checks.clone();
+                }
+                cached.holes.clear();
+                cached.holes.extend_from_slice(&holes);
+                if !Arc::ptr_eq(&cached.artifact, input.artifact) {
+                    cached.artifact = input.artifact.clone();
+                }
+                cached.graphics_request = input.graphics_request;
+                cached.rate_selector = input.rate_selector;
+                if !cached.layout.same_owner(input.layout) {
+                    cached.layout = input.layout.clone();
+                }
+                let same_material = match (&cached.material_native, &material) {
+                    (Some(a), Some(b)) => a.identity() == b.identity(),
+                    (None, None) => true,
+                    _ => false,
+                };
+                if !same_material {
+                    cached.material_native = material.clone();
+                }
+                let same_selector = match (&cached.selector, &native.selector) {
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    (None, None) => true,
+                    _ => false,
+                };
+                if !same_selector {
+                    cached.selector = native.selector.clone();
+                }
+                let same_qualifier = match (&cached.qualifier, &qualifier) {
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    (None, None) => true,
+                    _ => false,
+                };
+                if !same_qualifier {
+                    cached.qualifier = qualifier.clone();
+                }
+                cached.qualifier_recheck = qualifier_recheck;
+                cached.subgroup32 = subgroup32;
+                cached.base_state = state;
+                cached.static_uses = static_uses;
+                cached.private_banks = private_banks;
+                cached.emit_immutable_root = emit_immutable_root;
+            } else {
+                self.cached = Some(CachedPacket {
+                    source: Arc::downgrade(input.source),
+                    active_slots,
+                    banks: cached_banks,
+                    windows: input.operands.windows.clone(),
+                    material: Arc::downgrade(input.material),
+                    words: input.words,
+                    driver_patch: input.driver_patch,
+                    patch_first_group: input.patch_first_group,
+                    runtime_directory: input.runtime_directory,
+                    partial_descriptors,
+                    mapping_revision,
+                    witnesses: input.witnesses.clone(),
+                    null_checks: null_checks.clone(),
+                    holes: holes.clone(),
+                    artifact: input.artifact.clone(),
+                    graphics_request: input.graphics_request,
+                    rate_selector: input.rate_selector,
+                    layout: input.layout.clone(),
+                    material_native: material.clone(),
+                    selector: native.selector.clone(),
+                    qualifier: qualifier.clone(),
+                    qualifier_recheck,
+                    subgroup32,
+                    base_state: state,
+                    static_uses,
+                    private_banks,
+                    emit_immutable_root,
+                });
+            }
+        } else {
+            self.cached = None;
+        }
         let packet = Arc::new(StagePacket {
             witnesses: input.witnesses.clone(),
             diagnostic_source: facts.tagged.then(|| Arc::new(input.source.identity())),
-            null_checks: null_checks.clone(),
-            holes: holes.clone(),
+            null_checks,
+            holes,
             artifact: input.artifact.clone(),
             graphics_request: input.graphics_request,
             rate_selector: input.rate_selector,
@@ -540,8 +784,8 @@ impl Publication {
             immutable_root,
             uses,
             layout: input.layout.clone(),
-            material: material.clone(),
-            qualifier: qualifier.clone(),
+            material,
+            qualifier,
             indirect_driver,
             driver_copy_words,
             indirect_first_group,
@@ -549,36 +793,6 @@ impl Publication {
             scene,
             scene_origin_reader: facts.origin_reader,
         });
-        if let Some(static_uses) = static_uses {
-            self.cached = Some(CachedPacket {
-                source: Arc::downgrade(input.source),
-                banks: Arc::downgrade(&input.operands.banks),
-                windows: Arc::downgrade(&input.operands.windows),
-                material: Arc::downgrade(input.material),
-                words: input.words,
-                driver_patch: input.driver_patch,
-                patch_first_group: input.patch_first_group,
-                runtime_directory: input.runtime_directory,
-                partial_descriptors: device.caps().partial_descriptors,
-                mapping_revision: device.mapping_revision(),
-                witnesses: input.witnesses.clone(),
-                null_checks,
-                holes,
-                artifact: input.artifact.clone(),
-                graphics_request: input.graphics_request,
-                rate_selector: input.rate_selector,
-                layout: input.layout.clone(),
-                material_native: material,
-                qualifier,
-                subgroup32,
-                base_state: state,
-                static_uses,
-                private_banks,
-                emit_immutable_root,
-            });
-        } else {
-            self.cached = None;
-        }
         Ok(packet)
     }
 }

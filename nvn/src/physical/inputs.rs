@@ -1,6 +1,6 @@
 //! Original immutable input groups retain their geometry and admission recipe.
 //! Composition borrows those groups instead of rebuilding each physical row.
-use super::PhysicalUse;
+use super::{PhysicalReadRole, PhysicalSlice, PhysicalUse};
 use crate::{commands::LogicalUse, footprint::Footprint};
 use std::{ops::Range, sync::Arc};
 
@@ -65,6 +65,8 @@ pub(crate) struct Group {
     pub rows: Box<[PhysicalUse]>,
     plan: Option<Box<Plan>>,
     guest_span: Option<(Range<u64>, bool)>,
+    guest_envelope: Option<Range<u64>>,
+    has_guest_access: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -191,6 +193,11 @@ impl Group {
             })
     }
 
+    #[inline]
+    pub(crate) fn has_guest_access(&self) -> bool {
+        self.has_guest_access
+    }
+
     /// An envelope can prove there is no representation bridge, never that
     /// bytes are covered or that a guest pool is still registered.
     pub(crate) fn visit_alias_rows(
@@ -198,6 +205,9 @@ impl Group {
         may_bridge: &mut impl FnMut(Range<u64>) -> bool,
         mut visit: impl FnMut(&crate::allocation::Span, bool, bool),
     ) {
+        if !self.has_guest_access {
+            return;
+        }
         if let Some(plan) = self.plan.as_deref() {
             let spans = plan.guest_spans.as_ref();
             if spans.is_empty() {
@@ -213,6 +223,12 @@ impl Group {
                         visit(&effect.span, effect.write, bridge);
                     }
                 }
+                return;
+            }
+            if !plan.guest_writes
+                && let Some(envelope) = &self.guest_envelope
+                && !may_bridge(envelope.clone())
+            {
                 return;
             }
             let mut any_bridge = false;
@@ -269,29 +285,42 @@ impl Group {
     }
 }
 
+fn spans_envelope(spans: &[Range<u64>]) -> Option<Range<u64>> {
+    spans.iter().fold(None, |acc, span| {
+        Some(match acc {
+            None => span.clone(),
+            Some(env) => env.start.min(span.start)..env.end.max(span.end),
+        })
+    })
+}
+
 impl From<Vec<PhysicalUse>> for PhysicalInputs {
-    fn from(rows: Vec<PhysicalUse>) -> Self {
+    fn from(mut rows: Vec<PhysicalUse>) -> Self {
         if rows.is_empty() {
             return Self::default();
         }
+        if rows.len() == 1 {
+            return Self::single(rows.pop().unwrap());
+        }
         let rows = rows.into_boxed_slice();
-        let plan = (rows.len() > 1)
-            .then(|| Plan::new(&rows).map(Box::new))
-            .flatten();
-        let guest_span = if plan.is_none()
-            && let [row] = rows.as_ref()
-            && plan::effect(row)
-            && row.range.span.buffer.guest_origin.get().is_some()
-        {
-            let start = row.range.address();
-            Some((start..start + row.range.size(), row.write))
-        } else {
-            None
+        let plan = Plan::new(&rows).map(Box::new);
+        let (guest_envelope, has_guest_access) = match &plan {
+            Some(plan) => (
+                spans_envelope(&plan.guest_spans),
+                !plan.guest_spans.is_empty(),
+            ),
+            None => (
+                None,
+                rows.iter()
+                    .any(|row| plan::effect(row) && row.range.span.buffer.guest_origin.get().is_some()),
+            ),
         };
         Self(Inputs::One(Arc::new(Group {
             rows,
             plan,
-            guest_span,
+            guest_span: None,
+            guest_envelope,
+            has_guest_access,
         })))
     }
 }
@@ -303,6 +332,89 @@ impl FromIterator<PhysicalUse> for PhysicalInputs {
 }
 
 impl PhysicalInputs {
+    /// Construct a single-row group directly without allocating an intermediate `Vec`.
+    pub fn single(row: PhysicalUse) -> Self {
+        let guest_span = if plan::effect(&row)
+            && row.range.span.buffer.guest_origin.get().is_some()
+        {
+            let start = row.range.address();
+            Some((start..start + row.range.size(), row.write))
+        } else {
+            None
+        };
+        let guest_envelope = guest_span.as_ref().map(|(span, _)| span.clone());
+        let has_guest_access = guest_span.is_some();
+        Self(Inputs::One(Arc::new(Group {
+            rows: Box::new([row]),
+            plan: None,
+            guest_span,
+            guest_envelope,
+            has_guest_access,
+        })))
+    }
+
+    /// Construct read-only sub-slice uses of ONE `PhysicalSlice`. When `fixed_reads`
+    /// is already sorted and non-overlapping (the common shader-analysis case),
+    /// builds `Group` + `Plan` directly without hashing, `Footprint`, or sorting.
+    pub fn from_single_slice_reads(
+        slice: &PhysicalSlice,
+        fixed_reads: &[Range<u32>],
+        read_role: PhysicalReadRole,
+    ) -> Result<Self, crate::Error> {
+        let slice_size = slice.size();
+        let mut rows = Vec::with_capacity(fixed_reads.len());
+        let mut sorted_disjoint = true;
+        let mut prev_end = 0u64;
+        for r in fixed_reads {
+            let start = u64::from(r.start);
+            let end = u64::from(r.end).min(slice_size);
+            if start < end {
+                if start < prev_end {
+                    sorted_disjoint = false;
+                }
+                prev_end = prev_end.max(end);
+                let range = if start == 0 && end == slice_size {
+                    slice.clone()
+                } else {
+                    slice.slice(start, end - start)?
+                };
+                rows.push(PhysicalUse {
+                    range,
+                    write: false,
+                    read_role,
+                });
+            }
+        }
+        if rows.is_empty() {
+            return Ok(Self::default());
+        }
+        if rows.len() == 1 {
+            return Ok(Self::single(rows.pop().unwrap()));
+        }
+        if !sorted_disjoint {
+            return Ok(Self::from(rows));
+        }
+        let rows = rows.into_boxed_slice();
+        let plan = Plan::from_single_slice_reads(slice, &rows).map(Box::new);
+        let (guest_envelope, has_guest_access) = match &plan {
+            Some(plan) => (
+                spans_envelope(&plan.guest_spans),
+                !plan.guest_spans.is_empty(),
+            ),
+            None => (
+                None,
+                rows.iter()
+                    .any(|row| plan::effect(row) && row.range.span.buffer.guest_origin.get().is_some()),
+            ),
+        };
+        Ok(Self(Inputs::One(Arc::new(Group {
+            rows,
+            plan,
+            guest_span: None,
+            guest_envelope,
+            has_guest_access,
+        }))))
+    }
     /// Retain each original group in operand order. No row, mapping, upload
     /// owner or canonical effect is rebuilt when another stage is appended.
     pub fn join(inputs: impl IntoIterator<Item = Self>) -> Self {

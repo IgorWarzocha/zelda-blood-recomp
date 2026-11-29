@@ -53,12 +53,11 @@ impl Preparation {
 
 impl DataPublication {
     pub fn inputs(&mut self, slice: PhysicalSlice, read_role: PhysicalReadRole) -> PhysicalInputs {
-        vec![PhysicalUse {
+        PhysicalInputs::single(PhysicalUse {
             range: slice,
             write: false,
             read_role,
-        }]
-        .into()
+        })
     }
 
     pub fn nominate_dormant_inputs(

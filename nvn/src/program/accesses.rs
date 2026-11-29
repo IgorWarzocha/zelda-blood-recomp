@@ -113,7 +113,17 @@ impl PhysicalAccesses {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.iter().next().is_none()
+        match &self.0 {
+            Owner::Empty => true,
+            Owner::Recording(rows, range) => rows[range.clone()].is_empty(),
+            Owner::Launch(launch) => {
+                !launch.input_groups().any(|group| group.has_guest_access())
+                    && !launch
+                        .buffer_operands()
+                        .iter()
+                        .any(|operand| operand.span.buffer.guest_origin.get().is_some())
+            }
+        }
     }
 
     pub fn visit_alias_rows(

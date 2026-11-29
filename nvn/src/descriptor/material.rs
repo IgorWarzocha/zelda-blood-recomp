@@ -475,6 +475,19 @@ impl DescriptorMaterial {
             })
     }
 
+    /// Check only mandatory resource dependencies (`mandatory_surfaces`,
+    /// complete sampled arrays, and buffers), excluding unproven bindless
+    /// `ordered.slots` / `ordered.groups` alternatives. Any draw that actually
+    /// selects a retired bindless slot still fails closed at resolution time.
+    pub fn refers_to_mandatory(&self, query: &impl crate::ResourceQuery) -> bool {
+        self.mandatory_surfaces()
+            .any(|surfaces| surfaces.iter().any(|surface| query.surface(surface)))
+            || self
+                .buffers()
+                .iter()
+                .any(|input| input.range.referred_by(query))
+    }
+
     // Failure-only classification. Potential alternatives remain within the
     // conservative admission guard until an ordered selection proves otherwise.
     pub(crate) fn resource_role(&self, query: &impl crate::ResourceQuery) -> &'static str {

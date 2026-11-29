@@ -95,10 +95,8 @@ impl Footprint {
             self.overwritten.insert(start, end)
         }
     }
-    pub(crate) fn freeze_group(mut self) -> Box<[BufferAccess]> {
-        coalesce(&mut self.input);
-        coalesce(&mut self.writes);
-        Self::accesses(self.input, self.writes).collect()
+    pub(crate) fn freeze_group(self) -> Box<[BufferAccess]> {
+        freeze_ranges(self.input, self.writes)
     }
 
     pub(crate) fn seal(mut self, mappings: &[Arc<crate::map::Mapping>]) -> (crate::CpuInputs, usize) {
@@ -151,8 +149,28 @@ impl Footprint {
     }
 }
 
+pub(crate) fn freeze_ranges(
+    mut input: Vec<(u64, u64)>,
+    mut writes: Vec<(u64, u64)>,
+) -> Box<[BufferAccess]> {
+    coalesce(&mut input);
+    if writes.is_empty() {
+        return input
+            .into_iter()
+            .map(|(start, end)| BufferAccess {
+                address: start,
+                size: end - start,
+                read: true,
+                write: false,
+            })
+            .collect();
+    }
+    coalesce(&mut writes);
+    Footprint::accesses(input, writes).collect()
+}
+
 #[inline]
-fn push_range(ranges: &mut Vec<(u64, u64)>, compact: &mut usize, start: u64, end: u64) {
+pub(crate) fn push_range(ranges: &mut Vec<(u64, u64)>, compact: &mut usize, start: u64, end: u64) {
     if start < end {
         ranges.push((start, end));
         if ranges.len() >= (*compact).max(4096) {

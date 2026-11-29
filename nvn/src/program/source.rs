@@ -315,6 +315,72 @@ impl Source {
                 || crate::resource_use::ops_refer(&self.ops, query)
         })
     }
+
+    /// Mandatory-only dependency query for new-submission closing-pool checks:
+    /// checks mappings, local/mandatory surfaces, physical accesses, and
+    /// mandatory material dependencies while excluding unproven bindless
+    /// ordered-slot alternatives.
+    pub fn refers_to_mandatory(&self, query: &impl ResourceQuery) -> bool {
+        if self
+            .mappings
+            .iter()
+            .any(|mapping| mapping.referred_by(query))
+        {
+            return true;
+        }
+        let published = || {
+            let metadata = self.metadata();
+            let p = &metadata.publication;
+            p.local
+                .iter()
+                .chain(p.materials.iter().flat_map(|m| m.iter()))
+                .any(|image| query.surface(image))
+                || metadata.points.iter().any(|point| {
+                    point
+                        .physical
+                        .iter()
+                        .any(|r| query.physical(r.address, r.size))
+                        || point
+                            .materials()
+                            .iter()
+                            .flatten()
+                            .any(|m| m.refers_to_mandatory(query))
+                })
+        };
+        if self.metadata.get().is_some() {
+            return published();
+        }
+        let raw = self.raw.lock().unwrap().clone();
+        raw.map_or_else(published, |raw| {
+            raw.iter()
+                .any(|r| query.physical(r.access.address, r.access.size))
+                || ops_refer_mandatory(&self.ops, query)
+        })
+    }
+}
+
+fn ops_refer_mandatory(ops: &[Op], query: &impl ResourceQuery) -> bool {
+    ops.iter().any(|op| {
+        if let Op::Launch(launch) = op
+            && (launch
+                .physical_accesses()
+                .iter()
+                .any(|r| query.physical(r.address, r.size))
+                || launch
+                    .materials()
+                    .iter()
+                    .flatten()
+                    .any(|material| material.refers_to_mandatory(query)))
+        {
+            return true;
+        }
+        let mut images = crate::image_footprint::ImageFootprint::default();
+        images.op(op);
+        images
+            .finish()
+            .iter()
+            .any(|image| query.surface(&image.surface))
+    })
 }
 
 fn next_identity() -> u64 {

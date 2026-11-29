@@ -17,8 +17,16 @@ pub(super) fn read_prefixes(uses: &[n::ConstantUse]) -> [usize; n::CBUF_COUNT] {
     prefixes
 }
 
+const SPAN_CACHE_LEN: usize = 4;
+
 #[derive(Default)]
-pub(super) enum Binding {
+pub(super) struct Binding {
+    state: State,
+    spans: [Option<nvn::BindingSpan>; SPAN_CACHE_LEN],
+}
+
+#[derive(Default)]
+enum State {
     #[default]
     Empty,
     Mapped(Mapped),
@@ -35,7 +43,7 @@ pub(super) struct Mapped {
 }
 pub(super) struct PrivateSpec {
     pub slot: u8,
-    pub prefix: usize,
+    pub native_prefix: usize,
     pub fixed: Option<Arc<[std::ops::Range<u32>]>>,
     pub ignored: [u32; 3],
 }
@@ -59,11 +67,62 @@ impl Default for Bound<'_> {
 }
 impl Binding {
     pub fn invalidate_reads(&mut self) {
-        if let Self::Mapped(mapped) = self {
+        if let State::Mapped(mapped) = &mut self.state {
             mapped.read_plan = None;
             mapped.reads = Default::default();
         }
     }
+
+    fn bind_cached_span(&mut self, device: &Device, range: Range) -> Option<PhysicalSlice> {
+        let end = range.address.checked_add(range.size)?;
+        for i in 0..SPAN_CACHE_LEN {
+            let matches = self.spans[i]
+                .as_ref()
+                .is_some_and(|span| range.address >= span.start() && end <= span.end());
+            if !matches {
+                continue;
+            }
+            if let Some(slice) = self.spans[i]
+                .as_ref()
+                .unwrap()
+                .bind(device, range.address, range.size)
+            {
+                if i > 0 {
+                    self.spans[..=i].rotate_right(1);
+                }
+                return Some(slice);
+            }
+            // Bounds fit, so this span was revoked or absent at this cut.
+            self.spans[i] = None;
+        }
+        None
+    }
+
+    fn cache_span(&mut self, span: nvn::BindingSpan) {
+        let start = span.start();
+        let end = span.end();
+        if let Some(pos) = self
+            .spans
+            .iter()
+            .position(|entry| entry.as_ref().is_some_and(|s| s.start() == start && s.end() == end))
+        {
+            self.spans[pos] = Some(span);
+            if pos > 0 {
+                self.spans[..=pos].rotate_right(1);
+            }
+            return;
+        }
+        if let Some(empty) = self.spans.iter().position(Option::is_none) {
+            self.spans[empty] = Some(span);
+            if empty > 0 {
+                self.spans[..=empty].rotate_right(1);
+            }
+            return;
+        }
+        self.spans.rotate_right(1);
+        self.spans[0] = Some(span);
+    }
+
     pub fn bind(
         &mut self,
         slot: usize,
@@ -82,18 +141,18 @@ impl Binding {
             && matches!(bank, Bank::Bytes(_))
             && !(slot == 0 && physical_driver_patch.is_some())
         {
-            *self = Self::Empty;
+            self.state = State::Empty;
             return Ok(Bound::default());
         }
         if let Bank::Bytes(bytes) = bank {
             if bytes.len() == 0 {
-                *self = Self::Empty;
+                self.state = State::Empty;
                 return Ok(Bound::default());
             }
             if slot == 0
                 && let Some((offset, size)) = physical_driver_patch
             {
-                *self = Self::Empty;
+                self.state = State::Empty;
                 let bytes = bytes.dense();
                 let slice = if input.artifact.stage == n::Stage::Compute {
                     device.private_data(&bytes)
@@ -113,12 +172,11 @@ impl Binding {
                     };
                 return Ok(Bound {
                     constant,
-                    uses: vec![PhysicalUse {
+                    uses: nvn::PhysicalInputs::single(PhysicalUse {
                         range: slice,
                         write: false,
                         read_role: nvn::PhysicalReadRole::Uniform,
-                    }]
-                    .into(),
+                    }),
                     indirect,
                     ..Bound::default()
                 });
@@ -142,10 +200,10 @@ impl Binding {
                     }
                 }
             }
-            if !matches!(self, Self::Private(_)) {
-                *self = Self::Private(Default::default());
+            if !matches!(self.state, State::Private(_)) {
+                self.state = State::Private(Default::default());
             }
-            let Self::Private(data) = self else {
+            let State::Private(data) = &mut self.state else {
                 unreachable!()
             };
             let fixed = if extra_consumer { None } else { fixed_reads };
@@ -157,15 +215,15 @@ impl Binding {
                 uses: data.inputs(slice, nvn::PhysicalReadRole::Uniform),
                 private_spec: Some(PrivateSpec {
                     slot: slot as u8,
-                    prefix,
+                    native_prefix,
                     fixed: fixed.cloned(),
                     ignored,
                 }),
                 ..Bound::default()
             });
         }
-        let current = match self {
-            Self::Mapped(mapped) => {
+        let current = match &mut self.state {
+            State::Mapped(mapped) => {
                 mapped.input.same_owner(bank)
                     && mapped.proof.current_with(device, &mapped.holes, || {
                         mapped
@@ -177,13 +235,25 @@ impl Binding {
             _ => false,
         };
         if !current {
-            *self = Self::Empty;
+            self.state = State::Empty;
             let proof = MappingProof::capture(device);
             let mut holes = Vec::new();
             let slice = match bank {
                 Bank::Empty => None,
                 Bank::Guest(range) if range.address == 0 || range.size == 0 => None,
-                Bank::Guest(range) => constants::binding(device, slot, *range, &mut holes)?,
+                Bank::Guest(range) => {
+                    if let Some(slice) = self.bind_cached_span(device, *range) {
+                        Some(slice)
+                    } else {
+                        let slice = constants::binding(device, slot, *range, &mut holes)?;
+                        if holes.is_empty()
+                            && let Some(span) = slice.as_ref().and_then(PhysicalSlice::binding_span)
+                        {
+                            self.cache_span(span);
+                        }
+                        slice
+                    }
+                }
                 Bank::Source { offset, len } => {
                     Some(cache.constant(input.source, *offset, *len, device)?)
                 }
@@ -198,7 +268,7 @@ impl Binding {
             } else {
                 n::ConstantBank::default()
             };
-            *self = Self::Mapped(Mapped {
+            self.state = State::Mapped(Mapped {
                 input: bank.clone(),
                 slice,
                 read_plan: None,
@@ -208,7 +278,7 @@ impl Binding {
                 proof,
             });
         }
-        let Self::Mapped(mapped) = self else {
+        let State::Mapped(mapped) = &mut self.state else {
             unreachable!()
         };
         // Only the read footprint changes with executable or diagnostics.
@@ -225,19 +295,17 @@ impl Binding {
             // ranges. Only the current invocation's projection remains here.
             let key = (extra_consumer, native_prefix, sparse);
             if mapped.read_plan != Some(key) {
-                let mut reads = Vec::new();
-                let mut read_bytes = 0;
-                if sparse {
-                    for r in fixed_reads.unwrap().iter() {
-                        let start = u64::from(r.start);
-                        let end = u64::from(r.end).min(slice.size());
-                        if start < end {
-                            reads.push(uniform_read(slice, start, end)?);
-                            read_bytes += end - start;
-                        }
-                    }
-                }
-                if read_bytes == 0 {
+                let mut uses = if sparse {
+                    nvn::PhysicalInputs::from_single_slice_reads(
+                        slice,
+                        fixed_reads.unwrap(),
+                        nvn::PhysicalReadRole::Uniform,
+                    )
+                    .map_err(fault)?
+                } else {
+                    nvn::PhysicalInputs::default()
+                };
+                if uses.is_empty() {
                     let bytes = if matches!(bank, Bank::Guest(_))
                         && !extra_consumer
                         && native_prefix != 0
@@ -246,9 +314,9 @@ impl Binding {
                     } else {
                         slice.size()
                     };
-                    reads.push(uniform_read(slice, 0, bytes)?);
+                    uses = nvn::PhysicalInputs::single(uniform_read(slice, 0, bytes)?);
                 }
-                mapped.reads = reads.into();
+                mapped.reads = uses;
                 mapped.read_plan = Some(key);
             }
         }
@@ -276,7 +344,7 @@ fn uniform_read(slice: &PhysicalSlice, start: u64, end: u64) -> Result<PhysicalU
     })
 }
 
-fn immutable_constant(address: u64, bytes: u64) -> Result<n::ConstantBank, BootFault> {
+pub(super) fn immutable_constant(address: u64, bytes: u64) -> Result<n::ConstantBank, BootFault> {
     let mut bank = constant(address, bytes)?;
     bank.flags |= n::CBUF_IMMUTABLE;
     Ok(bank)

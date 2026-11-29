@@ -28,12 +28,13 @@ struct Budget {
 impl Budget {
     fn claim(&self, cells: usize, bytes: usize) -> bool {
         let Ok(previous) = self.bytes.try_update(Relaxed, Relaxed, |used| {
-            used.checked_add(bytes).filter(|next| *next <= 1024 * 1024)
+            used.checked_add(bytes)
+                .filter(|next| *next <= 4 * 1024 * 1024)
         }) else {
             return false;
         };
         let Ok(previous_cells) = self.cells.try_update(Relaxed, Relaxed, |used| {
-            used.checked_add(cells).filter(|next| *next <= 8192)
+            used.checked_add(cells).filter(|next| *next <= 32768)
         }) else {
             self.bytes.fetch_sub(bytes, Relaxed);
             return false;
@@ -261,4 +262,10 @@ pub(in crate::graphics::guest_commands) struct Applied {
     pub product: Arc<Product>,
     nomination: Option<Nomination>,
     retired: Vec<Cell>,
+}
+
+impl Applied {
+    pub(in crate::graphics::guest_commands) fn has_retired(&self) -> bool {
+        self.nomination.is_some() || !self.retired.is_empty()
+    }
 }

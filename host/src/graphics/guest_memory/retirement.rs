@@ -172,21 +172,23 @@ pub(super) fn begin(guest: &mut GuestDevice, call: &mut Call<'_>) -> Result<bool
     let issues: Vec<PoolIssue> = guest
         .commands
         .pool_retirement(&guest.resources.pool_use(&pool)?)?;
-    guest.resources.pools.closing.insert(
-        pool.serial,
-        Closing {
-            pool: pool.clone(),
-            cuts: issues.len(),
-        },
-    );
     if issues.is_empty() {
         return Ok(false);
     }
+    let serial = pool.serial;
+    let cuts = issues.len();
+    guest.resources.pools.closing.insert(
+        serial,
+        Closing {
+            pool: pool.clone(),
+            cuts,
+        },
+    );
     platform::frame_trace::event(
         "nvn_pool_issue_retirement",
-        format_args!("pool={} cuts={}", pool.serial, issues.len()),
+        format_args!("pool={serial} cuts={cuts}"),
     );
-    call.defer_poll(
+    if let Err(err) = call.defer_poll(
         move || {
             for issue in &issues {
                 if !issue.ready()? {
@@ -202,6 +204,9 @@ pub(super) fn begin(guest: &mut GuestDevice, call: &mut Call<'_>) -> Result<bool
         },
         None,
         true,
-    )?;
+    ) {
+        guest.resources.pools.closing.remove(&serial);
+        return Err(err);
+    }
     Ok(true)
 }
