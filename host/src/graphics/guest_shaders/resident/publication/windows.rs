@@ -3,6 +3,7 @@
 //! the device's persistent 2-level GPU page table.
 use super::*;
 use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::Mutex;
 
 #[derive(Default)]
 struct FastHash(u64);
@@ -159,6 +160,7 @@ impl Windows {
     pub fn bind(
         &mut self,
         input: &Arc<[roots::Window]>,
+        shared: &SharedWindows,
         device: &Device,
     ) -> Result<Arc<Resolved>, BootFault> {
         if input.is_empty() {
@@ -175,6 +177,14 @@ impl Windows {
             return Ok(current.clone());
         }
         self.current = None;
+        // Cold stage sites share one product per exact window definition.
+        let key = SharedWindows::key(input);
+        if let Some((current, proof)) = shared.lend(key, input, device) {
+            work.product_lends = 1;
+            self.proof = proof;
+            self.current = Some(current.clone());
+            return Ok(current);
+        }
         let proof = MappingProof::capture(device);
         let mut prior = std::mem::take(&mut self.ranges);
         let mut ranges = FastMap::<Range, Admission>::default();
@@ -251,10 +261,135 @@ impl Windows {
             holes,
         });
         work.product_builds = 1;
+        shared.publish(key, &current, proof, device);
         self.current = Some(current.clone());
         self.rows = rows.finish(device);
         self.ranges = ranges;
         Ok(current)
+    }
+}
+
+/// Resolved window products shared by every stage site, keyed by the exact
+/// declared window definition. A lend still requires the product's own
+/// mapping proof at the consumer's cut; revoked or vacancy-filled products
+/// are dropped at that observer. Shards follow mapping removals so dead
+/// mapping owners are released without waiting for capacity eviction.
+const SHARED_SHARDS: usize = 32;
+const SHARED_SHARD_ENTRIES: usize = 192;
+
+pub(in crate::graphics::guest_shaders::resident) struct SharedWindows {
+    shards: [Mutex<Shard>; SHARED_SHARDS],
+}
+
+#[derive(Default)]
+struct Shard {
+    entries: FastMap<u64, SharedProduct>,
+    tick: u64,
+    swept: u64,
+}
+
+struct SharedProduct {
+    resolved: Arc<Resolved>,
+    proof: MappingProof,
+    last_used: u64,
+}
+
+impl Default for SharedWindows {
+    fn default() -> Self {
+        Self {
+            shards: std::array::from_fn(|_| Mutex::default()),
+        }
+    }
+}
+
+impl SharedWindows {
+    fn key(input: &[roots::Window]) -> u64 {
+        let mut hash = FastHash::default();
+        hash.write_u64(input.len() as u64);
+        for window in input {
+            hash.write_u64(window.range.address);
+            hash.write_u64(window.range.size);
+            hash.write_u32(window.access);
+        }
+        hash.finish()
+    }
+
+    fn shard(&self, key: u64) -> std::sync::MutexGuard<'_, Shard> {
+        let index = (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 59) as usize % SHARED_SHARDS;
+        self.shards[index]
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn lend(
+        &self,
+        key: u64,
+        input: &Arc<[roots::Window]>,
+        device: &Device,
+    ) -> Option<(Arc<Resolved>, MappingProof)> {
+        let mut guard = self.shard(key);
+        let shard = &mut *guard;
+        shard.tick += 1;
+        let tick = shard.tick;
+        let std::collections::hash_map::Entry::Occupied(mut slot) = shard.entries.entry(key) else {
+            return None;
+        };
+        let product = slot.get_mut();
+        let resolved = &product.resolved;
+        if !(Arc::ptr_eq(&resolved.input, input) || resolved.input.as_ref() == input.as_ref()) {
+            return None;
+        }
+        // A consumer admitted before this product's cut cannot use it, but
+        // that says nothing about the product. Keep it for later consumers.
+        if !product.proof.admitted_by(device) {
+            return None;
+        }
+        if resolved
+            .uses
+            .iter()
+            .next()
+            .is_none_or(|usage| device.owns_physical(&usage.range))
+            && product
+                .proof
+                .current(device, resolved.uses.iter(), &[], &resolved.holes)
+        {
+            product.last_used = tick;
+            return Some((resolved.clone(), product.proof));
+        }
+        slot.remove();
+        None
+    }
+
+    fn publish(&self, key: u64, resolved: &Arc<Resolved>, proof: MappingProof, device: &Device) {
+        let mut guard = self.shard(key);
+        let shard = &mut *guard;
+        shard.tick += 1;
+        let revision = device.mapping_revision();
+        if shard.swept != revision {
+            shard.entries.retain(|_, product| {
+                product
+                    .resolved
+                    .uses
+                    .iter()
+                    .all(|usage| usage.range.mappings_current())
+                    && product.resolved.holes.iter().all(nvn::MapVacancy::current)
+            });
+            shard.swept = revision;
+        }
+        if shard.entries.len() >= SHARED_SHARD_ENTRIES && !shard.entries.contains_key(&key) {
+            let mut ticks: Vec<u64> = shard.entries.values().map(|p| p.last_used).collect();
+            let (_, threshold, _) = ticks.select_nth_unstable(SHARED_SHARD_ENTRIES / 4);
+            let threshold = *threshold;
+            shard.entries.retain(|_, product| product.last_used > threshold);
+        }
+        shard.entries.insert(
+            key,
+            SharedProduct {
+                resolved: resolved.clone(),
+                proof,
+                last_used: shard.tick,
+            },
+        );
     }
 }
 

@@ -57,7 +57,7 @@ mod proof {
     //! advancing the mapping removal revision.
     use super::*;
 
-    #[derive(Default)]
+    #[derive(Default, Clone, Copy)]
     pub(super) struct MappingProof {
         cut: (u64, u64),
         checked_revision: u64,
@@ -70,6 +70,14 @@ mod proof {
                 cut,
                 checked_revision: cut.0,
             }
+        }
+
+        /// The consumer's admitted cut contains every row this proof's
+        /// product could supply. An older consumer cut proves nothing about
+        /// the product's own currency, so callers keep the product.
+        pub fn admitted_by(&self, device: &Device) -> bool {
+            let cut = device.mapping_cut();
+            self.cut.0 <= cut.0 && self.cut.1 <= cut.1
         }
 
         pub fn current<'a>(
@@ -174,8 +182,9 @@ mod qualifier {
 }
 mod windows;
 use proof::MappingProof;
+pub(super) use windows::SharedWindows;
 
-const CACHED_PACKET_LRU: usize = 4;
+const CACHED_PACKET_LRU: usize = 16;
 
 #[derive(Default)]
 pub(in crate::graphics::guest_shaders) struct Publication {
@@ -624,7 +633,9 @@ impl Publication {
             holes.extend_from_slice(bank.holes);
             indirect_driver = indirect_driver.or(bank.indirect);
         }
-        let windows = self.windows.bind(&input.operands.windows, device)?;
+        let windows = self
+            .windows
+            .bind(&input.operands.windows, &cache.windows, device)?;
         let window_start = bank_uses;
         holes.extend_from_slice(&windows.holes);
         let scene_windows = window_start..window_start + windows.uses.len();

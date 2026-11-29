@@ -23,6 +23,8 @@ pub(in crate::graphics::guest_shaders) struct StableCache {
 pub(in crate::graphics::guest_shaders) struct NativeCache {
     pub directories: Mutex<super::super::descriptors::Directories>,
     pub native_rows: NativeRows,
+    /// Resolved declared-window products shared by every stage site.
+    pub(super) windows: super::publication::SharedWindows,
     constants: Mutex<VecDeque<([u8; 32], PhysicalSlice)>>,
 }
 

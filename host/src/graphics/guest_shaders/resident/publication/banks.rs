@@ -18,7 +18,7 @@ pub(super) fn read_prefixes(uses: &[n::ConstantUse]) -> [usize; n::CBUF_COUNT] {
 }
 
 const SPAN_CACHE_LEN: usize = 8;
-const MAPPED_CACHE_LEN: usize = 4;
+const MAPPED_CACHE_LEN: usize = 16;
 
 #[derive(Default)]
 pub(super) struct Binding {
