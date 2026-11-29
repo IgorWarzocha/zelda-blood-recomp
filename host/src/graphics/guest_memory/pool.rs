@@ -128,7 +128,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
 };
 
@@ -155,7 +155,6 @@ pub(super) struct Pool {
     canonical: Option<memory::CanonicalView>,
     directly_mapped: bool,
     live: AtomicBool,
-    largest_buffer: AtomicU64,
 }
 
 pub(super) struct StorageSpan {
@@ -469,7 +468,6 @@ impl Pools {
             canonical,
             directly_mapped,
             live: AtomicBool::new(true),
-            largest_buffer: Default::default(),
         });
         if let (Some(native), Some(view)) = (&pool.native, &pool.canonical) {
             raw_words::register_direct_pool(native.address(), pool.address, view.clone());

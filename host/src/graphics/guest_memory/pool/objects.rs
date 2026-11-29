@@ -74,7 +74,6 @@ impl BufferObjects {
                 bytes[8..].copy_from_slice(&b[8..]);
                 call.write(obj, &bytes)?;
                 let buffer = Buffer {
-                    incarnation: Arc::new(()),
                     pool,
                     object,
                     offset,

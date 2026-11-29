@@ -52,21 +52,6 @@ impl<V> Pages<V> {
     pub(super) fn contains_key(&self, key: &u64) -> bool {
         self.get(key).is_some()
     }
-
-    pub(super) fn range(
-        &self,
-        first: u64,
-        last: u64,
-    ) -> impl DoubleEndedIterator<Item = (&u64, &V)> {
-        let end = self.pages.partition_point(|(key, _)| *key <= last);
-        let start = self.index(first).unwrap_or(0).min(end);
-        self.pages[start..end].iter().flat_map(move |(_, page)| {
-            let entries = &page.0;
-            let lo = entries.partition_point(|&(k, _)| k < first);
-            let hi = lo + entries[lo..].partition_point(|&(k, _)| k <= last);
-            entries[lo..hi].iter().map(|(k, v)| (k, v))
-        })
-    }
 }
 
 impl<V: Clone> Pages<V> {
@@ -97,64 +82,6 @@ impl<V: Clone> Pages<V> {
                 None
             }
         }
-    }
-
-    pub(super) fn update_or_insert(
-        &mut self,
-        key: u64,
-        update: impl FnOnce(&mut V),
-        default: impl FnOnce() -> V,
-    ) {
-        if self.pages.is_empty() {
-            self.pages
-                .push((key, Arc::new(Page(vec![(key, default())]))));
-            self.len = 1;
-            return;
-        }
-        let index = self.index(key).unwrap_or(0);
-        self.pages[index].0 = self.pages[index].0.min(key);
-        let page = Self::writable(&mut self.pages[index].1);
-        match page.binary_search_by_key(&key, |&(k, _)| k) {
-            Ok(pos) => update(&mut page[pos].1),
-            Err(pos) => {
-                page.insert(pos, (key, default()));
-                self.len += 1;
-                if page.len() > MAX {
-                    let mid = page.len() / 2;
-                    let right = page.split_off(mid);
-                    let split = right[0].0;
-                    self.pages.insert(index + 1, (split, Arc::new(Page(right))));
-                }
-            }
-        }
-    }
-
-    pub(super) fn update_or_remove(
-        &mut self,
-        key: &u64,
-        update: impl FnOnce(&mut V) -> bool,
-    ) -> bool {
-        let Some(index) = self.index(*key) else {
-            return false;
-        };
-        let Ok(pos) = self.pages[index]
-            .1
-            .0
-            .binary_search_by_key(key, |&(k, _)| k)
-        else {
-            return false;
-        };
-        let page = Self::writable(&mut self.pages[index].1);
-        if update(&mut page[pos].1) {
-            page.remove(pos);
-            self.len -= 1;
-            if page.is_empty() {
-                self.pages.remove(index);
-            } else {
-                self.coalesce(index);
-            }
-        }
-        true
     }
 
     pub(super) fn remove(&mut self, key: &u64) -> Option<V> {
