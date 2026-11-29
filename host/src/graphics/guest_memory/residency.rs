@@ -105,7 +105,10 @@ impl RecentInstalls {
     #[inline]
     pub(super) fn record(&self, epoch: u64, surface_id: u64) {
         let slot = (epoch as usize) & (RECENT_INSTALLS_CAP - 1);
-        self.surfaces[slot].store(surface_id, Ordering::Relaxed);
+        // Seqlock write: invalidate epoch before mutating payload, then publish epoch.
+        self.epochs[slot].store(0, Ordering::Release);
+        std::sync::atomic::fence(Ordering::Release);
+        self.surfaces[slot].store(surface_id, Ordering::Release);
         self.epochs[slot].store(epoch, Ordering::Release);
     }
 
@@ -127,8 +130,9 @@ impl RecentInstalls {
             if self.epochs[slot].load(Ordering::Acquire) != e {
                 return true;
             }
-            let surf = self.surfaces[slot].load(Ordering::Relaxed);
-            if self.epochs[slot].load(Ordering::Acquire) != e {
+            let surf = self.surfaces[slot].load(Ordering::Acquire);
+            std::sync::atomic::fence(Ordering::Acquire);
+            if self.epochs[slot].load(Ordering::Relaxed) != e {
                 return true;
             }
             if surf != 0 && missing_surfaces.binary_search(&surf).is_ok() {

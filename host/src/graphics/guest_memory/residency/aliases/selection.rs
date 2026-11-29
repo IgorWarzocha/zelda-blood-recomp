@@ -108,11 +108,21 @@ pub(in crate::graphics::guest_memory) struct AliasPoint {
     pub(super) selector_writers: OnceLock<ImageWriters>,
 }
 
+struct CachedMaterial {
+    source: std::sync::Weak<dyn Send + Sync>,
+    effects: Arc<[Arc<Effect>]>,
+}
+
+struct CachedSegment {
+    source: std::sync::Weak<dyn Send + Sync>,
+    effect: Option<Arc<Effect>>,
+}
+
 #[derive(Default)]
 pub(in crate::graphics::guest_memory) struct LinkImagesCache {
     epoch: (u64, u64),
-    effects: platform::fast_hash::FastHashMap<usize, Arc<[Arc<Effect>]>>,
-    segments: platform::fast_hash::FastHashMap<(usize, bool), Option<Arc<Effect>>>,
+    effects: platform::fast_hash::FastHashMap<usize, CachedMaterial>,
+    segments: platform::fast_hash::FastHashMap<(usize, bool), CachedSegment>,
 }
 
 enum LinkCacheRef<'a> {
@@ -151,10 +161,27 @@ impl<'a> LinkImages<'a> {
         cache: &'a mut LinkImagesCache,
     ) -> Self {
         let epoch = (registry.install_epoch(), pools.descriptor_map_revision());
-        if cache.epoch != epoch || cache.effects.len() > 4096 || cache.segments.len() > 8192 {
+        if cache.epoch != epoch {
             cache.effects.clear();
             cache.segments.clear();
             cache.epoch = epoch;
+        } else {
+            if cache.effects.len() > 4096 {
+                cache
+                    .effects
+                    .retain(|_, entry| entry.source.strong_count() != 0);
+                if cache.effects.len() > 4096 {
+                    cache.effects.clear();
+                }
+            }
+            if cache.segments.len() > 8192 {
+                cache
+                    .segments
+                    .retain(|_, entry| entry.source.strong_count() != 0);
+                if cache.segments.len() > 8192 {
+                    cache.segments.clear();
+                }
+            }
         }
         Self {
             registry,
@@ -172,8 +199,11 @@ impl<'a> LinkImages<'a> {
             return Ok((Arc::from([]), true));
         }
         let cache = self.cache.get_mut();
-        if let Some(full) = cache.effects.get(&material.identity()) {
-            return Ok((full.clone(), false));
+        if selected_surfaces.is_none()
+            && let Some(full) = cache.effects.get(&material.identity())
+            && full.source.strong_count() != 0
+        {
+            return Ok((full.effects.clone(), false));
         }
         let writers_only = material.ordered_count() != 0;
         let mut matched = Vec::new();
@@ -187,33 +217,45 @@ impl<'a> LinkImages<'a> {
                     continue;
                 }
             }
-            let key = (
-                nvn::TextureEffectRows::from(source_effect).identity(),
-                writers_only,
-            );
-            if let Some(cached) = cache.segments.get(&key) {
-                if let Some(effect) = cached {
+            let rows = nvn::TextureEffectRows::from(source_effect);
+            let key = (rows.identity(), writers_only);
+            if let Some(cached) = cache.segments.get(&key)
+                && cached.source.strong_count() != 0
+            {
+                if let Some(effect) = &cached.effect {
                     matched.push(effect.clone());
                 }
             } else {
-                missing.push((key, source_effect));
+                missing.push((key, rows));
             }
         }
         if !missing.is_empty() {
             let mut entries = self.registry.0.lock().map_err(fault)?;
             let pools = self.pools.geometry();
-            for (key, source_effect) in missing {
-                let effect = entries.effect_only(pools, source_effect.into(), writers_only)?;
+            for (key, rows) in missing {
+                let effect = entries.effect_only(pools, rows, writers_only)?;
                 let stored = (effect.len() != 0).then_some(effect);
                 if let Some(effect) = &stored {
                     matched.push(effect.clone());
                 }
-                cache.segments.insert(key, stored);
+                cache.segments.insert(
+                    key,
+                    CachedSegment {
+                        source: rows.downgrade(),
+                        effect: stored,
+                    },
+                );
             }
         }
         let result = rows::material(matched);
         if selected_surfaces.is_none() {
-            cache.effects.insert(material.identity(), result.clone());
+            cache.effects.insert(
+                material.identity(),
+                CachedMaterial {
+                    source: material.lifetime_key().1,
+                    effects: result.clone(),
+                },
+            );
             Ok((result, false))
         } else {
             Ok((result, true))
