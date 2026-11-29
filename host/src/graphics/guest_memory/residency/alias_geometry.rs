@@ -11,7 +11,7 @@ pub(super) struct AliasGeometry {
     /// Affine CPU-mapped storage. The same physical intervals drive page guards and GPU transfers.
     pub cpu: Option<(Arc<Pool>, u64)>,
     pub backing: nvn::PhysicalSlice,
-    pub region: Result<nvn::tiling::Region, String>,
+    pub region: Result<Arc<nvn::tiling::Region>, String>,
 }
 
 #[derive(Default)]
@@ -102,7 +102,9 @@ impl Owner {
             } else {
                 0
             };
-            nvn::tiling::Region::new(info, level, stride, region).map_err(|error| error.to_string())
+            nvn::tiling::Region::new(info, level, stride, region)
+                .map(Arc::new)
+                .map_err(|error| error.to_string())
         } else {
             Err("multisample image alias".into())
         };

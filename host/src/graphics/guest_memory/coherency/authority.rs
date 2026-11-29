@@ -146,16 +146,24 @@ impl Authority {
         let Some(end) = address.checked_add(size) else {
             return Ok(None);
         };
-        let state = self.lock()?;
+        let mut state = self.lock()?;
+        if !state.direct_writes.any() {
+            return Ok(None);
+        }
         let mut newest: Option<nvn::Submission> = None;
-        for (_, direct) in state.direct_writes.overlaps(address..end) {
-            if !direct.receipt.0.completed().map_err(fault)?
-                && newest
-                    .as_ref()
-                    .is_none_or(|prev| direct.receipt.0.value() > prev.value())
+        let mut completed: Vec<Range<u64>> = Vec::new();
+        for (span, direct) in state.direct_writes.overlaps(address..end) {
+            if direct.receipt.0.completed().map_err(fault)? {
+                completed.push(span);
+            } else if newest
+                .as_ref()
+                .is_none_or(|prev| direct.receipt.0.value() > prev.value())
             {
                 newest = Some(direct.receipt.0.clone());
             }
+        }
+        if !completed.is_empty() {
+            state.direct_writes.remove_disjoint(&completed);
         }
         Ok(newest)
     }
@@ -174,15 +182,7 @@ impl Authority {
         direct_writes: Vec<CpuSpan>,
     ) -> Result<(), BootFault> {
         let mut state = self.lock()?;
-        for write in direct_writes {
-            state.direct_writes.set(
-                write.range,
-                DirectWrite {
-                    pool: write.pool,
-                    receipt: WriteReceipt(receipt.clone()),
-                },
-            );
-        }
+        state.insert_direct_writes(receipt, direct_writes);
         Ok(())
     }
 
@@ -207,15 +207,7 @@ impl Authority {
             .versions
             .set_disjoint(&guards, WriteReceipt(receipt.clone()));
         state.raw.merge_overlay(pending.raw, |_| true);
-        for write in direct_writes {
-            state.direct_writes.set(
-                write.range,
-                DirectWrite {
-                    pool: write.pool,
-                    receipt: WriteReceipt(receipt.clone()),
-                },
-            );
-        }
+        state.insert_direct_writes(receipt, direct_writes);
         for (page, recorded) in images {
             let row = state.images.entry(page).or_default();
             for image in recorded {
@@ -230,6 +222,58 @@ impl Authority {
 }
 
 impl State {
+    fn insert_direct_writes(
+        &mut self,
+        receipt: &nvn::Submission,
+        mut direct_writes: Vec<CpuSpan>,
+    ) {
+        if self.direct_writes.any() {
+            let mut completed = Vec::new();
+            for (range, direct) in self.direct_writes.ranges() {
+                if direct.receipt.0.is_known_complete() {
+                    completed.push(range);
+                }
+            }
+            if !completed.is_empty() {
+                self.direct_writes.remove_disjoint(&completed);
+            }
+        }
+        if direct_writes.is_empty() {
+            return;
+        }
+        direct_writes.sort_unstable_by_key(|w| (w.pool.serial, w.range.start));
+        let write_receipt = WriteReceipt(receipt.clone());
+        let mut i = 0;
+        let mut ranges: Vec<Range<u64>> = Vec::new();
+        while i < direct_writes.len() {
+            let serial = direct_writes[i].pool.serial;
+            let pool = direct_writes[i].pool.clone();
+            ranges.clear();
+            while i < direct_writes.len() && direct_writes[i].pool.serial == serial {
+                let r = direct_writes[i].range.clone();
+                if !r.is_empty() {
+                    if let Some(last) = ranges.last_mut()
+                        && r.start <= last.end
+                    {
+                        last.end = last.end.max(r.end);
+                    } else {
+                        ranges.push(r);
+                    }
+                }
+                i += 1;
+            }
+            if !ranges.is_empty() {
+                self.direct_writes.set_disjoint(
+                    &ranges,
+                    DirectWrite {
+                        pool,
+                        receipt: write_receipt.clone(),
+                    },
+                );
+            }
+        }
+    }
+
     /// The broker can nominate neighbours. Only the same current guard and
     /// original writer may widen an observation beyond its faulting page.
     pub(super) fn native_fault_scope(

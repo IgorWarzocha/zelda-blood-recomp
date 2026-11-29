@@ -59,10 +59,57 @@ mod direct_coherent {
     }
 
     static POOL_COUNT: AtomicUsize = AtomicUsize::new(0);
+    static SHADOW_COUNT: AtomicUsize = AtomicUsize::new(0);
     static REGISTRY: OnceLock<RwLock<Registry>> = OnceLock::new();
 
     fn registry() -> &'static RwLock<Registry> {
         REGISTRY.get_or_init(|| RwLock::new(Registry::default()))
+    }
+
+    impl Registry {
+        #[inline]
+        fn sync_shadow_count(&self) {
+            SHADOW_COUNT.store(usize::from(self.shadows.any()), Ordering::Release);
+        }
+
+        fn prune_completed(&mut self) {
+            if !self.shadows.any() {
+                SHADOW_COUNT.store(0, Ordering::Release);
+                return;
+            }
+            let mut completed = Vec::new();
+            for (range, shadow) in self.shadows.ranges() {
+                if let DirectShadow::InFlight(receipt) = shadow
+                    && receipt.completed().unwrap_or(false)
+                {
+                    completed.push(range);
+                }
+            }
+            if !completed.is_empty() {
+                self.shadows.remove_disjoint(&completed);
+            }
+            self.sync_shadow_count();
+        }
+    }
+
+    fn coalesce_ranges(ranges: &mut Vec<Range<u64>>) {
+        if ranges.is_empty() {
+            return;
+        }
+        ranges.sort_unstable_by_key(|r| r.start);
+        let mut out = 0usize;
+        for i in 0..ranges.len() {
+            if ranges[i].is_empty() {
+                continue;
+            }
+            if out > 0 && ranges[i].start <= ranges[out - 1].end {
+                ranges[out - 1].end = ranges[out - 1].end.max(ranges[i].end);
+            } else {
+                ranges.swap(out, i);
+                out += 1;
+            }
+        }
+        ranges.truncate(out);
     }
 
     pub(in crate::graphics::guest_memory) fn register_direct_pool(
@@ -73,6 +120,7 @@ mod direct_coherent {
         let phys_end = phys_start.saturating_add(view.size());
         let mut guard = registry().write().unwrap_or_else(|e| e.into_inner());
         guard.shadows.remove(phys_start..phys_end);
+        guard.sync_shadow_count();
         let inserted = guard
             .pools
             .insert(
@@ -95,40 +143,63 @@ mod direct_coherent {
         }
         let mut guard = registry().write().unwrap_or_else(|e| e.into_inner());
         guard.shadows.remove(phys_range.clone());
+        guard.sync_shadow_count();
         if guard.pools.remove(&phys_range.start).is_some() {
             POOL_COUNT.fetch_sub(1, Ordering::Release);
         }
     }
 
-    pub(in crate::graphics::guest_memory) fn record_direct_raw_write(
-        phys_range: Range<u64>,
+    pub(in crate::graphics::guest_memory) fn record_direct_raw_writes_batch(
+        ranges: &mut Vec<Range<u64>>,
         receipt: nvn::Submission,
     ) {
-        if POOL_COUNT.load(Ordering::Acquire) == 0 || phys_range.is_empty() {
+        if POOL_COUNT.load(Ordering::Acquire) == 0 || ranges.is_empty() {
+            return;
+        }
+        coalesce_ranges(ranges);
+        if ranges.is_empty() {
             return;
         }
         let mut guard = registry().write().unwrap_or_else(|e| e.into_inner());
-        guard.shadows.set(phys_range, DirectShadow::InFlight(receipt));
+        guard.prune_completed();
+        guard
+            .shadows
+            .set_disjoint(ranges, DirectShadow::InFlight(receipt));
+        guard.sync_shadow_count();
     }
 
-    pub(in crate::graphics::guest_memory) fn record_direct_image_write(phys_range: Range<u64>) {
-        if POOL_COUNT.load(Ordering::Acquire) == 0 || phys_range.is_empty() {
+    pub(in crate::graphics::guest_memory) fn record_direct_image_writes_batch(
+        ranges: &mut Vec<Range<u64>>,
+    ) {
+        if POOL_COUNT.load(Ordering::Acquire) == 0 || ranges.is_empty() {
+            return;
+        }
+        coalesce_ranges(ranges);
+        if ranges.is_empty() {
             return;
         }
         let mut guard = registry().write().unwrap_or_else(|e| e.into_inner());
-        guard.shadows.set(phys_range, DirectShadow::Image);
+        guard.shadows.set_disjoint(ranges, DirectShadow::Image);
+        guard.sync_shadow_count();
     }
 
     pub(in crate::graphics::guest_memory) fn clear_direct_shadows(phys_range: &Range<u64>) {
-        if POOL_COUNT.load(Ordering::Acquire) == 0 || phys_range.is_empty() {
+        if POOL_COUNT.load(Ordering::Acquire) == 0
+            || SHADOW_COUNT.load(Ordering::Acquire) == 0
+            || phys_range.is_empty()
+        {
             return;
         }
         let mut guard = registry().write().unwrap_or_else(|e| e.into_inner());
         guard.shadows.remove(phys_range.clone());
+        guard.sync_shadow_count();
     }
 
     pub(in crate::graphics::guest_memory) fn clear_direct_shadows_by_cpu(cpu_range: &Range<u64>) {
-        if POOL_COUNT.load(Ordering::Acquire) == 0 || cpu_range.is_empty() {
+        if POOL_COUNT.load(Ordering::Acquire) == 0
+            || SHADOW_COUNT.load(Ordering::Acquire) == 0
+            || cpu_range.is_empty()
+        {
             return;
         }
         let mut guard = registry().write().unwrap_or_else(|e| e.into_inner());
@@ -138,12 +209,15 @@ mod direct_coherent {
             let lo = cpu_range.start.max(pool.guest_start);
             let hi = cpu_range.end.min(guest_end);
             if lo < hi {
-                to_clear.push((phys_start + (lo - pool.guest_start))..(phys_start + (hi - pool.guest_start)));
+                to_clear.push(
+                    (phys_start + (lo - pool.guest_start))..(phys_start + (hi - pool.guest_start)),
+                );
             }
         }
         for range in to_clear {
             guard.shadows.remove(range);
         }
+        guard.sync_shadow_count();
     }
 
     pub(in crate::graphics::guest_memory) fn is_direct_coherent_bda(bda: u64, size: u64) -> bool {
@@ -162,40 +236,64 @@ mod direct_coherent {
     }
 
     pub(in crate::graphics) fn has_in_flight_direct_cpu_write(address: u64, size: u64) -> bool {
-        if POOL_COUNT.load(Ordering::Acquire) == 0 || size == 0 {
+        if POOL_COUNT.load(Ordering::Acquire) == 0
+            || SHADOW_COUNT.load(Ordering::Acquire) == 0
+            || size == 0
+        {
             return false;
         }
         let Some(end) = address.checked_add(size) else {
             return false;
         };
-        let guard = registry().read().unwrap_or_else(|e| e.into_inner());
-        for (&phys_start, pool) in &guard.pools {
-            let guest_end = pool.guest_start + (pool.phys_end - phys_start);
-            let lo = address.max(pool.guest_start);
-            let hi = end.min(guest_end);
-            if lo < hi {
-                let phys_lo = phys_start + (lo - pool.guest_start);
-                let phys_hi = phys_start + (hi - pool.guest_start);
-                if guard
-                    .shadows
-                    .overlaps(phys_lo..phys_hi)
-                    .any(|(_, shadow)| match shadow {
-                        DirectShadow::Image => false,
-                        DirectShadow::InFlight(receipt) => !receipt.completed().unwrap_or(false),
-                    })
-                {
-                    return true;
+        let mut saw_completed = false;
+        let in_flight = {
+            let guard = registry().read().unwrap_or_else(|e| e.into_inner());
+            let mut found = false;
+            for (&phys_start, pool) in &guard.pools {
+                let guest_end = pool.guest_start + (pool.phys_end - phys_start);
+                let lo = address.max(pool.guest_start);
+                let hi = end.min(guest_end);
+                if lo < hi {
+                    let phys_lo = phys_start + (lo - pool.guest_start);
+                    let phys_hi = phys_start + (hi - pool.guest_start);
+                    for (_, shadow) in guard.shadows.overlaps(phys_lo..phys_hi) {
+                        if let DirectShadow::InFlight(receipt) = shadow {
+                            if receipt.completed().unwrap_or(false) {
+                                saw_completed = true;
+                            } else {
+                                found = true;
+                                break;
+                            }
+                        }
+                    }
+                    if found {
+                        break;
+                    }
+                }
+            }
+            found
+        };
+        if saw_completed && let Ok(mut guard) = registry().try_write() {
+            guard.prune_completed();
+        }
+        in_flight
+    }
+
+    fn shadowed(shadows: &Intervals<DirectShadow>, range: Range<u64>) -> (bool, bool) {
+        let mut saw_completed = false;
+        for (_, shadow) in shadows.overlaps(range) {
+            match shadow {
+                DirectShadow::Image => return (true, saw_completed),
+                DirectShadow::InFlight(receipt) => {
+                    if receipt.completed().unwrap_or(false) {
+                        saw_completed = true;
+                    } else {
+                        return (true, saw_completed);
+                    }
                 }
             }
         }
-        false
-    }
-
-    fn shadowed(shadows: &Intervals<DirectShadow>, range: Range<u64>) -> bool {
-        shadows.overlaps(range).any(|(_, shadow)| match shadow {
-            DirectShadow::Image => true,
-            DirectShadow::InFlight(receipt) => !receipt.completed().unwrap_or(false),
-        })
+        (false, saw_completed)
     }
 
     pub(super) fn read_direct_u32(bda: u64) -> Option<u32> {
@@ -203,12 +301,26 @@ mod direct_coherent {
             return None;
         }
         let end = bda.checked_add(4)?;
-        let guard = registry().read().unwrap_or_else(|e| e.into_inner());
-        let (&start, pool) = guard.pools.range(..=bda).next_back()?;
-        if end > pool.phys_end || shadowed(&guard.shadows, bda..end) {
-            return None;
+        let mut saw_completed = false;
+        let word = {
+            let guard = registry().read().unwrap_or_else(|e| e.into_inner());
+            let (&start, pool) = guard.pools.range(..=bda).next_back()?;
+            if end > pool.phys_end {
+                return None;
+            }
+            if SHADOW_COUNT.load(Ordering::Acquire) != 0 {
+                let (is_shadowed, completed) = shadowed(&guard.shadows, bda..end);
+                saw_completed = completed;
+                if is_shadowed {
+                    return None;
+                }
+            }
+            pool.view.read_u32(bda - start)
+        };
+        if saw_completed && let Ok(mut guard) = registry().try_write() {
+            guard.prune_completed();
         }
-        pool.view.read_u32(bda - start)
+        word
     }
 
     pub(super) fn read_direct_bytes(bda: u64, out: &mut [u8]) -> bool {
@@ -218,20 +330,34 @@ mod direct_coherent {
         let Some(end) = bda.checked_add(out.len() as u64) else {
             return false;
         };
-        let guard = registry().read().unwrap_or_else(|e| e.into_inner());
-        let Some((&start, pool)) = guard.pools.range(..=bda).next_back() else {
-            return false;
+        let mut saw_completed = false;
+        let ok = {
+            let guard = registry().read().unwrap_or_else(|e| e.into_inner());
+            let Some((&start, pool)) = guard.pools.range(..=bda).next_back() else {
+                return false;
+            };
+            if end > pool.phys_end {
+                return false;
+            }
+            if SHADOW_COUNT.load(Ordering::Acquire) != 0 {
+                let (is_shadowed, completed) = shadowed(&guard.shadows, bda..end);
+                saw_completed = completed;
+                if is_shadowed {
+                    return false;
+                }
+            }
+            pool.view.read_bytes(bda - start, out)
         };
-        if end > pool.phys_end || shadowed(&guard.shadows, bda..end) {
-            return false;
+        if saw_completed && let Ok(mut guard) = registry().try_write() {
+            guard.prune_completed();
         }
-        pool.view.read_bytes(bda - start, out)
+        ok
     }
 }
 pub(in crate::graphics) use direct_coherent::has_in_flight_direct_cpu_write;
 pub(in crate::graphics::guest_memory) use direct_coherent::{
     clear_direct_shadows, clear_direct_shadows_by_cpu, is_direct_coherent_bda,
-    record_direct_image_write, record_direct_raw_write, register_direct_pool,
+    record_direct_image_writes_batch, record_direct_raw_writes_batch, register_direct_pool,
     unregister_direct_pool,
 };
 

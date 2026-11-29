@@ -5,7 +5,7 @@ mod chunked;
 mod flat;
 mod iter;
 pub(in crate::graphics::guest_memory) use iter::HoleCursor;
-use iter::{HolesIter, IntoRangesIter, OverlapsIter, RangesIter, RawIter};
+use iter::{HolesIter, OverlapsIter, RangesIter, RawIter};
 
 const FLAT_LIMIT: usize = 512;
 
@@ -380,13 +380,6 @@ impl<T: Clone + PartialEq> Intervals<T> {
         }
         self.maybe_promote();
         self.note_remove();
-    }
-
-    pub fn into_ranges(self) -> impl Iterator<Item = (Range<u64>, T)> {
-        match self.backing {
-            Backing::Flat(v) => IntoRangesIter::Flat(v.into_iter()),
-            Backing::Chunked(c) => IntoRangesIter::Chunked(c.into_ranges()),
-        }
     }
 
     pub fn ranges(&self) -> impl Iterator<Item = (Range<u64>, &T)> {

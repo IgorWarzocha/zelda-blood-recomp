@@ -41,9 +41,53 @@ impl Fragment {
     }
 }
 
+pub(super) struct DeferredLink {
+    pub program: Program,
+    pub transfers: Vec<crate::tiling::OwnedAliasTransfer>,
+    pub launches: Vec<super::LaunchMaterials>,
+    pub report_cuts: Box<[super::observation::ReportSelection]>,
+}
+
+pub(super) enum FragmentSpec {
+    Ready(Fragment),
+    Deferred(DeferredLink),
+}
+
+impl FragmentSpec {
+    pub(super) fn source(&self) -> &Source {
+        match self {
+            Self::Ready(f) => &f.source,
+            Self::Deferred(d) => &d.program.0.source,
+        }
+    }
+
+    pub(super) fn op_count(&self) -> usize {
+        match self {
+            Self::Ready(f) => f.op_count(),
+            Self::Deferred(d) => {
+                d.program.0.source.ops.len()
+                    + d.program.0.gate.prelude_count()
+                    + d.transfers.len()
+            }
+        }
+    }
+
+    pub(super) fn resolve(self, prep: &crate::preparation::Shared) -> Result<Fragment, Error> {
+        match self {
+            Self::Ready(f) => Ok(f),
+            Self::Deferred(d) => super::ordered::link_variant_shared(prep, d),
+        }
+    }
+}
+
 pub(super) enum Linked {
     Cached(Program),
     New(Fragment, Option<super::encodings::Key>),
+}
+
+pub(super) enum PreparedLink {
+    Cached(Program),
+    Deferred(DeferredLink, Option<super::encodings::Key>),
 }
 
 /// Build in logical order, preserving any existing physical encodings.
@@ -53,7 +97,7 @@ pub struct OrderedBatch {
     pool: Option<Arc<RecordingPool>>,
     recording: recording::Ordered,
     logical: usize,
-    pending: Vec<Fragment>,
+    pending: Vec<FragmentSpec>,
     first_cache: Option<(Program, super::encodings::Key)>,
     pending_ops: usize,
     cut: Option<u64>,
@@ -144,6 +188,58 @@ impl OrderedBatch {
         Ok(())
     }
 
+    /// Owned variant that offloads `Launch::bind_materials` and `r.insert_alias`
+    /// onto `RecordingPool` worker threads when a pool is present.
+    pub fn append_observed_owned(
+        &mut self,
+        device: &Device,
+        original: &Program,
+        transfers: Vec<crate::tiling::OwnedAliasTransfer>,
+        launches: Vec<super::LaunchMaterials>,
+        report_demands: &[crate::PhysicalSlice],
+    ) -> Result<bool, Error> {
+        match self.append_inner_owned(device, original, transfers, launches, report_demands) {
+            Ok(reused) => Ok(reused),
+            Err(error) => {
+                self.failed = true;
+                self.recording.drain()?;
+                Err(error)
+            }
+        }
+    }
+
+    fn append_inner_owned(
+        &mut self,
+        device: &Device,
+        original: &Program,
+        transfers: Vec<crate::tiling::OwnedAliasTransfer>,
+        launches: Vec<super::LaunchMaterials>,
+        report_demands: &[crate::PhysicalSlice],
+    ) -> Result<bool, Error> {
+        self.check_cut(device)?;
+        if transfers.is_empty() && !original.needs_linking() {
+            self.flush(device, false)?;
+            self.logical += 1;
+            self.recording.lend(original.clone());
+            return Ok(false);
+        }
+        let prepared =
+            device.prepare_link_ordered(original, transfers, launches, report_demands)?;
+        self.cut.get_or_insert_with(|| device.maps.revision());
+        match prepared {
+            PreparedLink::Cached(program) => {
+                self.flush(device, false)?;
+                self.logical += 1;
+                self.recording.lend(program);
+                Ok(true)
+            }
+            PreparedLink::Deferred(deferred, key) => {
+                let spec = FragmentSpec::Deferred(deferred);
+                self.push_spec(device, original, spec, key)
+            }
+        }
+    }
+
     fn append_inner(
         &mut self,
         device: &Device,
@@ -169,26 +265,41 @@ impl OrderedBatch {
                 Ok(true)
             }
             Linked::New(fragment, key) => {
-                let capacity = CommandCapacity::current();
-                let count = fragment.op_count();
-                let standalone = !fragment.source.can_group() || count > capacity.group_operations;
-                let fragments_full = self.pending.len() == capacity.group_fragments;
-                let operations_full = self.pending_ops + count > capacity.group_operations;
-                if standalone || fragments_full || operations_full {
-                    self.flush(device, false)?;
-                }
-                if self.pending.is_empty() {
-                    self.first_cache = key.map(|key| (original.clone(), key));
-                }
-                self.pending_ops += count;
-                self.pending.push(fragment);
-                self.logical += 1;
-                if standalone {
-                    self.flush(device, false)?;
-                }
-                Ok(false)
+                let spec = FragmentSpec::Ready(fragment);
+                self.push_spec(device, original, spec, key)
             }
         }
+    }
+
+    fn push_spec(
+        &mut self,
+        device: &Device,
+        original: &Program,
+        spec: FragmentSpec,
+        key: Option<super::encodings::Key>,
+    ) -> Result<bool, Error> {
+        let capacity = CommandCapacity::current();
+        let count = spec.op_count();
+        // Keep cacheable `bridges == 0` programs standalone on their first miss
+        // so `flush` publishes them into `Encodings` instead of fusing and
+        // discarding `first_cache`.
+        let standalone =
+            !spec.source().can_group() || count > capacity.group_operations || key.is_some();
+        let fragments_full = self.pending.len() == capacity.group_fragments;
+        let operations_full = self.pending_ops + count > capacity.group_operations;
+        if standalone || fragments_full || operations_full {
+            self.flush(device, false)?;
+        }
+        if self.pending.is_empty() {
+            self.first_cache = key.map(|key| (original.clone(), key));
+        }
+        self.pending_ops += count;
+        self.pending.push(spec);
+        self.logical += 1;
+        if standalone {
+            self.flush(device, false)?;
+        }
+        Ok(false)
     }
 
     fn flush(&mut self, device: &Device, tail_cut: bool) -> Result<(), Error> {

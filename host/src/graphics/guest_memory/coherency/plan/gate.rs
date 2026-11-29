@@ -3,7 +3,7 @@
 use super::inputs::{InputFailure, IssueInputs, OperationInput};
 use super::preservation::Protection;
 use super::*;
-use residency::{AliasPrefix, Choices, LinkImages};
+use residency::{AliasPrefix, Choices, LinkImages, LinkImagesCache};
 
 mod resident {
     //! Qualify the original compare operands without a seed or alias bridge.
@@ -84,6 +84,8 @@ pub(in crate::graphics) struct IssuePreparation {
     pub(super) observation: memory::CpuWriteObservation,
     pub(super) leading_seeds: Vec<(nvn::PhysicalSlice, nvn::PhysicalSlice)>,
     pub(super) chunk_touched: TouchedRanges,
+    pub(super) link_cache: LinkImagesCache,
+    pub(super) plan_jobs: Vec<nvn::PreparedMetadata<()>>,
     pub(super) prepared: usize,
 }
 
@@ -96,7 +98,11 @@ impl IssuePreparation {
     }
 
     pub(in crate::graphics) fn take(&mut self) -> Self {
-        let next = Self::recording(self.workers.clone());
+        let next = Self {
+            workers: self.workers.clone(),
+            link_cache: std::mem::take(&mut self.link_cache),
+            ..Self::default()
+        };
         std::mem::replace(self, next)
     }
 
@@ -269,6 +275,8 @@ impl Resources {
         let input = self
             .append_issue_seed(device, preparation, input)
             .map_err(|_| "cpu-input-seed")?;
+        let mut link_images =
+            LinkImages::with_cache(&self.images, &self.pools, &mut preparation.link_cache);
         let chosen = preparation
             .aliases
             .get_or_insert_with(|| self.aliases.prefix(preparation.workers.clone()))
@@ -277,7 +285,7 @@ impl Resources {
                 device,
                 program,
                 input.0.aliases(),
-                &mut LinkImages::new(&self.images, &self.pools),
+                &mut link_images,
                 &mut capture_loan,
             );
         let mut chosen = chosen.map_err(|_| "selected-material")??;
@@ -436,13 +444,15 @@ impl Resources {
         for range in program.predicate_read_ranges() {
             preparation.chunk_touched.insert(range);
         }
+        let mut link_images =
+            LinkImages::with_cache(&self.images, &self.pools, &mut preparation.link_cache);
         let (points, report_demands) = input.alias_input();
         aliases.append(
             &mut self.aliases,
             device,
             program,
             points,
-            &mut LinkImages::new(&self.images, &self.pools),
+            &mut link_images,
             &mut loan,
             chosen,
             report_demands,

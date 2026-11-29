@@ -37,11 +37,17 @@ impl Timeline {
         }))
     }
     pub fn completed(&self) -> Result<u64, Error> {
-        self.check_alive()?;
+        self.check_alive_fast()?;
         let completed = self.track(
             unsafe { self.ctx.vk.get_semaphore_counter_value(self.semaphore) }.map_err(Into::into),
         )?;
-        Ok(self.remember(completed))
+        if completed > self.observed.load(Ordering::Acquire) {
+            self.check_alive_strict()?;
+            Ok(self.remember(completed))
+        } else {
+            self.check_alive()?;
+            Ok(completed)
+        }
     }
     fn remember(&self, value: u64) -> u64 {
         let observed = self.observed.load(Ordering::Acquire);
@@ -52,7 +58,7 @@ impl Timeline {
         }
     }
     fn known_complete(&self, value: u64) -> Result<bool, Error> {
-        self.check_alive()?;
+        self.check_alive_fast()?;
         Ok(self.observed.load(Ordering::Acquire) >= value)
     }
     pub(crate) fn observed(&self) -> u64 {
@@ -69,16 +75,40 @@ impl Timeline {
             .values(&values);
         match unsafe { self.ctx.vk.wait_semaphores(&info, u64::MAX) } {
             Ok(()) => {
+                self.check_alive_strict()?;
                 self.remember(value);
                 Ok(())
             }
             Err(err) => self.track(Err(err.into())),
         }
     }
+    #[inline]
+    pub fn check_alive_fast(&self) -> Result<(), Error> {
+        self.ctx
+            .renderer
+            .check_fast()
+            .map_err(|e| Error::Loader(format!("GameRenderer device fault: {e:?}")))?;
+        if self.lost.load(Ordering::Acquire) {
+            Err(vk::Result::ERROR_DEVICE_LOST.into())
+        } else {
+            Ok(())
+        }
+    }
     pub fn check_alive(&self) -> Result<(), Error> {
         self.ctx
             .renderer
             .check()
+            .map_err(|e| Error::Loader(format!("GameRenderer device fault: {e:?}")))?;
+        if self.lost.load(Ordering::Acquire) {
+            Err(vk::Result::ERROR_DEVICE_LOST.into())
+        } else {
+            Ok(())
+        }
+    }
+    pub fn check_alive_strict(&self) -> Result<(), Error> {
+        self.ctx
+            .renderer
+            .check_strict()
             .map_err(|e| Error::Loader(format!("GameRenderer device fault: {e:?}")))?;
         if self.lost.load(Ordering::Acquire) {
             Err(vk::Result::ERROR_DEVICE_LOST.into())
@@ -139,27 +169,42 @@ impl Submission {
             .iter()
             .map(|&start| start..start + 16)
     }
+    /// Lock-free check that this receipt was already observed complete with no fault or verdict.
+    #[inline]
+    pub fn is_known_complete(&self) -> bool {
+        !self.timeline.lost.load(Ordering::Acquire)
+            && !self.timeline.ctx.renderer.is_faulted()
+            && self.timeline.observed.load(Ordering::Acquire) >= self.value
+            && self.verdict.is_none()
+    }
+
     pub fn completed(&self) -> Result<bool, Error> {
+        if self.timeline.observed.load(Ordering::Acquire) >= self.value
+            && !self.timeline.lost.load(Ordering::Acquire)
+            && !self.timeline.ctx.renderer.is_faulted()
+        {
+            self.verify_verdict()?;
+            return Ok(true);
+        }
         if !self.timeline.known_complete(self.value)? && self.timeline.completed()? < self.value {
             return Ok(false);
         }
-        self.verify()?;
+        self.verify_verdict()?;
         Ok(true)
     }
     pub fn wait_timeout(&self, nanoseconds: u64) -> Result<bool, Error> {
         if !self.wait_physical(nanoseconds)? {
             return Ok(false);
         }
-        self.verify()?;
+        self.verify_verdict()?;
         Ok(true)
     }
-    fn verify(&self) -> Result<(), Error> {
-        self.timeline.check_alive()?;
-        self.timeline.track(
-            self.verdict
-                .as_ref()
-                .map_or(Ok(()), |receipt| receipt.verify()),
-        )
+    #[inline]
+    fn verify_verdict(&self) -> Result<(), Error> {
+        if let Some(receipt) = self.verdict.as_ref() {
+            self.timeline.track(receipt.verify())?;
+        }
+        Ok(())
     }
     pub(crate) fn wait_physical(&self, nanoseconds: u64) -> Result<bool, Error> {
         if self.timeline.known_complete(self.value)? {
@@ -172,6 +217,7 @@ impl Submission {
             .values(&values);
         match unsafe { self.timeline.ctx.vk.wait_semaphores(&info, nanoseconds) } {
             Ok(()) => {
+                self.timeline.check_alive_strict()?;
                 self.timeline.remember(self.value);
                 Ok(true)
             }

@@ -47,6 +47,44 @@ impl DeviceLifetime {
         }
     }
 
+    pub(in crate::gpu::game) fn check_device_faults_strict(&self) -> Result<(), Error> {
+        if let Some(monitor) = &self.logical.device_fault {
+            if let Err(error) = monitor.check_strict(&self.logical.device) {
+                self.faulted.store(true, Ordering::Release);
+                return Err(error);
+            }
+        }
+        if self.faulted.load(Ordering::Acquire) {
+            Err(Error::Device)
+        } else {
+            Ok(())
+        }
+    }
+
+    #[inline]
+    pub(in crate::gpu::game) fn check_device_faults_fast(&self) -> Result<(), Error> {
+        if self.faulted.load(Ordering::Acquire) {
+            return self.check_device_faults_strict();
+        }
+        if let Some(monitor) = &self.logical.device_fault
+            && monitor.is_faulted()
+        {
+            self.faulted.store(true, Ordering::Release);
+            return monitor.check_cached();
+        }
+        Ok(())
+    }
+
+    #[inline]
+    pub(in crate::gpu::game) fn is_faulted(&self) -> bool {
+        self.faulted.load(Ordering::Acquire)
+            || self
+                .logical
+                .device_fault
+                .as_ref()
+                .is_some_and(|m| m.is_faulted())
+    }
+
     pub fn new(
         loaded: Arc<Loaded>,
         logical: Arc<Logical>,

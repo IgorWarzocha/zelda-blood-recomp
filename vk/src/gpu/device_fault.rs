@@ -6,7 +6,11 @@ use crate::Error;
 use ash::vk;
 use std::{
     ffi::{c_char, c_void},
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::Instant,
 };
 
 pub(super) const NAME: &std::ffi::CStr = c"VK_KHR_device_fault";
@@ -107,9 +111,14 @@ impl Default for Report {
 
 type GetReports = unsafe extern "system" fn(vk::Device, u64, *mut u32, *mut Report) -> vk::Result;
 
+const CHECK_INTERVAL_NS: u64 = 250_000;
+
 pub(super) struct Monitor {
     get_reports: Option<GetReports>,
     reset: Option<amdgpu::Observer>,
+    origin: Instant,
+    last_check_ns: AtomicU64,
+    faulted: AtomicBool,
     // Reports are consumed exactly once. Keep the first cause sticky under
     // the same lock so another completion thread cannot miss a consumed reset.
     fault: Mutex<Option<Error>>,
@@ -159,22 +168,70 @@ impl Monitor {
         let monitor = Self {
             get_reports,
             reset,
+            origin: Instant::now(),
+            last_check_ns: AtomicU64::new(0),
+            faulted: AtomicBool::new(false),
             fault: Mutex::new(None),
         };
-        monitor.check(device)?;
+        monitor.check_strict(device)?;
         Ok(Some(monitor))
     }
 
+    #[inline]
+    pub(super) fn is_faulted(&self) -> bool {
+        self.faulted.load(Ordering::Acquire)
+    }
+
+    /// Lock-free check of the sticky fault state; zero mutex and zero ioctl.
+    #[inline]
+    pub(super) fn check_cached(&self) -> Result<(), Error> {
+        if !self.faulted.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let fault = self.fault.lock().map_err(|_| Error::Device)?;
+        Err((*fault).unwrap_or(Error::Device))
+    }
+
+    /// Rate-limited hardware fault check; avoids AMDGPU ioctl storms on hot polling paths.
     pub(super) fn check(&self, device: &ash::Device) -> Result<(), Error> {
+        if self.faulted.load(Ordering::Acquire) {
+            let fault = self.fault.lock().map_err(|_| Error::Device)?;
+            return Err((*fault).unwrap_or(Error::Device));
+        }
+        let now_ns = self.origin.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        let last = self.last_check_ns.load(Ordering::Relaxed);
+        if last != 0 && now_ns.saturating_sub(last) < CHECK_INTERVAL_NS {
+            return Ok(());
+        }
+        self.check_inner(device, Some(now_ns))
+    }
+
+    /// Unconditional hardware fault check for real submission/wait/retirement boundaries.
+    pub(super) fn check_strict(&self, device: &ash::Device) -> Result<(), Error> {
+        if self.faulted.load(Ordering::Acquire) {
+            let fault = self.fault.lock().map_err(|_| Error::Device)?;
+            return Err((*fault).unwrap_or(Error::Device));
+        }
+        self.check_inner(device, None)
+    }
+
+    fn check_inner(&self, device: &ash::Device, rate_limit_now: Option<u64>) -> Result<(), Error> {
         let mut fault = self.fault.lock().map_err(|_| Error::Device)?;
         if let Some(error) = *fault {
             return Err(error);
+        }
+        if let Some(now_ns) = rate_limit_now {
+            let last = self.last_check_ns.load(Ordering::Relaxed);
+            if last != 0 && now_ns.saturating_sub(last) < CHECK_INTERVAL_NS {
+                return Ok(());
+            }
         }
         if let Some(reset) = &self.reset {
             match reset.flags() {
                 Ok(flags) if flags & amdgpu::INVALID_WRITES != 0 => {
                     let error = Error::DeviceReset { flags };
                     *fault = Some(error);
+                    self.faulted.store(true, Ordering::Release);
                     eprintln!(
                         "vk: AMDGPU GLOBAL RESET/VRAM LOSS flags={flags:#x}; driver may retire timeline fences without valid writes, refusing completion/publication/retirement. Observer submits no GPU jobs; this does not identify the guilty workload"
                     );
@@ -183,6 +240,7 @@ impl Monitor {
                 Ok(_) => {}
                 Err(error) => {
                     *fault = Some(Error::Device);
+                    self.faulted.store(true, Ordering::Release);
                     eprintln!(
                         "vk: AMDGPU reset status query failed: {error}; refusing completion/publication"
                     );
@@ -191,12 +249,20 @@ impl Monitor {
             }
         }
         let Some(get_reports) = self.get_reports else {
+            let stamp = rate_limit_now
+                .unwrap_or_else(|| self.origin.elapsed().as_nanos().min(u64::MAX as u128) as u64)
+                .max(1);
+            self.last_check_ns.store(stamp, Ordering::Relaxed);
             return Ok(());
         };
         let mut reports = [Report::default(); 4];
         let mut count = reports.len() as u32;
         let result = unsafe { get_reports(device.handle(), 0, &mut count, reports.as_mut_ptr()) };
         if result == vk::Result::TIMEOUT {
+            let stamp = rate_limit_now
+                .unwrap_or_else(|| self.origin.elapsed().as_nanos().min(u64::MAX as u128) as u64)
+                .max(1);
+            self.last_check_ns.store(stamp, Ordering::Relaxed);
             return Ok(());
         }
         if result != vk::Result::SUCCESS && result != vk::Result::INCOMPLETE {
@@ -204,22 +270,31 @@ impl Monitor {
                 "vk: device fault report query failed: {result:?}; refusing completion/publication"
             );
             *fault = Some(Error::Device);
+            self.faulted.store(true, Ordering::Release);
             return Err(Error::Device);
         }
         if count == 0 {
             if result == vk::Result::SUCCESS {
+                let stamp = rate_limit_now
+                    .unwrap_or_else(|| {
+                        self.origin.elapsed().as_nanos().min(u64::MAX as u128) as u64
+                    })
+                    .max(1);
+                self.last_check_ns.store(stamp, Ordering::Relaxed);
                 return Ok(());
             }
             eprintln!(
                 "vk: incomplete device fault report without entries; refusing completion/publication"
             );
             *fault = Some(Error::Device);
+            self.faulted.store(true, Ordering::Release);
             return Err(Error::Device);
         }
         let error = Error::DeviceFault {
             flags: reports[0].flags,
         };
         *fault = Some(error);
+        self.faulted.store(true, Ordering::Release);
         for report in reports.iter().take((count as usize).min(reports.len())) {
             eprintln!(
                 "vk: DEVICE FAULT masked={} device_lost={} watchdog_timeout={} flags={:#x} group={} description={}; GPU writes may be undefined, no completion/guest outputs will be published",

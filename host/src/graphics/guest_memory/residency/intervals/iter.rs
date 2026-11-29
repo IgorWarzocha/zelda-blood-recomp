@@ -74,23 +74,6 @@ impl<'a, T> Iterator for RangesIter<'a, T> {
     }
 }
 
-pub(super) enum IntoRangesIter<T> {
-    Flat(flat::IntoIter<T>),
-    Chunked(chunked::IntoRanges<T>),
-}
-
-impl<T> Iterator for IntoRangesIter<T> {
-    type Item = (Range<u64>, T);
-
-    #[inline]
-    fn next(&mut self) -> Option<Self::Item> {
-        match self {
-            Self::Flat(iter) => iter.next(),
-            Self::Chunked(iter) => iter.next(),
-        }
-    }
-}
-
 /// One immutable ledger loan. The interval before the remembered covered run
 /// is known empty back to the last seek. Sparse queries beyond either end seek
 /// directly rather than walking unrelated authority between two input rows.

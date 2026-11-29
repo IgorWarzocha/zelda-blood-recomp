@@ -488,4 +488,15 @@ impl RetainedDevice {
     pub fn check(&self) -> Result<(), crate::Error> {
         self.owner.check_device_faults()
     }
+    pub fn check_strict(&self) -> Result<(), crate::Error> {
+        self.owner.check_device_faults_strict()
+    }
+    #[inline]
+    pub fn check_fast(&self) -> Result<(), crate::Error> {
+        self.owner.check_device_faults_fast()
+    }
+    #[inline]
+    pub fn is_faulted(&self) -> bool {
+        self.owner.is_faulted()
+    }
 }

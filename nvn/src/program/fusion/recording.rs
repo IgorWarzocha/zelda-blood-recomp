@@ -1,6 +1,6 @@
 //! The ordered linker publishes fully qualified groups to recorders, then
 //! consumes their products in physical issue order.
-use super::{Device, Error, Fragment, Program};
+use super::{Device, Error, FragmentSpec, Program};
 use crate::{CommandCapacity, PreparedMetadata, RecordingPool, program::Compiled};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,21 +35,38 @@ impl Inline {
 }
 
 pub(super) struct Group {
-    pub(super) first: Fragment,
-    pub(super) tail: Box<[Fragment]>,
+    pub(super) first: FragmentSpec,
+    pub(super) tail: Box<[FragmentSpec]>,
 }
 
 impl Group {
     pub(super) fn can_record_independently(&self) -> bool {
-        self.first.source.can_record_independently()
+        self.first.source().can_record_independently()
             && self
                 .tail
                 .iter()
-                .all(|f| f.source.can_record_independently())
+                .all(|f| f.source().can_record_independently())
     }
 
     fn operations(&self) -> usize {
-        self.first.op_count() + self.tail.iter().map(Fragment::op_count).sum::<usize>()
+        self.first.op_count() + self.tail.iter().map(FragmentSpec::op_count).sum::<usize>()
+    }
+
+    fn resolve_and_build(
+        self,
+        prep: &crate::preparation::Shared,
+        revision: u64,
+        clock: Option<&std::sync::Arc<crate::timestamp::Engine>>,
+        tapes: Option<&std::sync::Arc<crate::program::tapes::Cache>>,
+    ) -> Result<Program, Error> {
+        let first = self.first.resolve(prep)?;
+        let tail = self
+            .tail
+            .into_vec()
+            .into_iter()
+            .map(|spec| spec.resolve(prep))
+            .collect::<Result<Box<[_]>, _>>()?;
+        Compiled::build_streams(&prep.ctx, first, tail, revision, clock, tapes)
     }
 
     fn record(
@@ -60,10 +77,8 @@ impl Group {
     ) -> (Result<Program, Error>, bool) {
         crate::program::stream::with_tail_host_raw_release(tail_host_release, || {
             encode(self, trace, |group| {
-                Compiled::build_streams(
-                    device.context(),
-                    group.first,
-                    group.tail,
+                group.resolve_and_build(
+                    &device.preparation.0,
                     device.maps.revision(),
                     device.timestamps.as_ref().map(|clock| &clock.engine),
                     Some(&device.native_tapes),
@@ -193,22 +208,17 @@ impl Ordered {
         }
         let trace = self.encoding_trace(&group, None, required);
         let count = 1 + group.tail.len();
-        let context = device.context().clone();
+        let prep = device.preparation.0.clone();
         let clock = device.timestamps.as_ref().map(|clock| clock.engine.clone());
         let tapes = device.native_tapes.clone();
         let revision = device.maps.revision();
         let tail_host_release = required && publication.is_none();
-        let job = pool.prepare_claimable("ordered_encoding", count, required, move || {
+        // Ordered encoding is always on the live submission critical path; give it
+        // required priority on the worker pool ahead of speculative preparation.
+        let job = pool.prepare_claimable("ordered_encoding", count, true, move || {
             crate::program::stream::with_tail_host_raw_release(tail_host_release, || {
                 encode(group, trace, |group| {
-                    Compiled::build_streams(
-                        &context,
-                        group.first,
-                        group.tail,
-                        revision,
-                        clock.as_ref(),
-                        Some(&tapes),
-                    )
+                    group.resolve_and_build(&prep, revision, clock.as_ref(), Some(&tapes))
                 })
             })
         });
@@ -292,8 +302,9 @@ impl Ordered {
             Output::Ready(program, released) => (program, released),
             Output::Encoding { job, publication } => {
                 self.outstanding -= 1;
-                let (result, _) = job.finish_claimed();
-                let (result, released) = result?;
+                // Wait for the worker cohort rather than stealing queued work back
+                // onto `nvn-queue-owner` while worker threads are actively running.
+                let (result, released) = job.finish_waiting()?;
                 let program = result?;
                 // Recording owns immutable inputs only. Cache mutation and its
                 // possible failure stay at this occurrence's ordered result.

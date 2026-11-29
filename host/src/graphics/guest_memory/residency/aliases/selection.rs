@@ -108,11 +108,32 @@ pub(in crate::graphics::guest_memory) struct AliasPoint {
     pub(super) selector_writers: OnceLock<ImageWriters>,
 }
 
+#[derive(Default)]
+pub(in crate::graphics::guest_memory) struct LinkImagesCache {
+    epoch: (u64, u64),
+    effects: platform::fast_hash::FastHashMap<usize, Arc<[Arc<Effect>]>>,
+    segments: platform::fast_hash::FastHashMap<(usize, bool), Option<Arc<Effect>>>,
+}
+
+enum LinkCacheRef<'a> {
+    Borrowed(&'a mut LinkImagesCache),
+    Owned(LinkImagesCache),
+}
+
+impl LinkCacheRef<'_> {
+    #[inline]
+    fn get_mut(&mut self) -> &mut LinkImagesCache {
+        match self {
+            Self::Borrowed(c) => c,
+            Self::Owned(c) => c,
+        }
+    }
+}
+
 pub(in crate::graphics::guest_memory) struct LinkImages<'a> {
     registry: &'a Registry,
     pools: &'a Pools,
-    effects: platform::fast_hash::FastHashMap<usize, Arc<[Arc<Effect>]>>,
-    segments: platform::fast_hash::FastHashMap<(usize, bool), Option<Arc<Effect>>>,
+    cache: LinkCacheRef<'a>,
 }
 
 impl<'a> LinkImages<'a> {
@@ -120,8 +141,25 @@ impl<'a> LinkImages<'a> {
         Self {
             registry,
             pools,
-            effects: platform::fast_hash::FastHashMap::default(),
-            segments: platform::fast_hash::FastHashMap::default(),
+            cache: LinkCacheRef::Owned(LinkImagesCache::default()),
+        }
+    }
+
+    pub(in crate::graphics::guest_memory) fn with_cache(
+        registry: &'a Registry,
+        pools: &'a Pools,
+        cache: &'a mut LinkImagesCache,
+    ) -> Self {
+        let epoch = (registry.install_epoch(), pools.descriptor_map_revision());
+        if cache.epoch != epoch || cache.effects.len() > 4096 || cache.segments.len() > 8192 {
+            cache.effects.clear();
+            cache.segments.clear();
+            cache.epoch = epoch;
+        }
+        Self {
+            registry,
+            pools,
+            cache: LinkCacheRef::Borrowed(cache),
         }
     }
 
@@ -133,7 +171,8 @@ impl<'a> LinkImages<'a> {
         if selected_surfaces == Some(&[]) {
             return Ok((Arc::from([]), true));
         }
-        if let Some(full) = self.effects.get(&material.identity()) {
+        let cache = self.cache.get_mut();
+        if let Some(full) = cache.effects.get(&material.identity()) {
             return Ok((full.clone(), false));
         }
         let writers_only = material.ordered_count() != 0;
@@ -152,7 +191,7 @@ impl<'a> LinkImages<'a> {
                 nvn::TextureEffectRows::from(source_effect).identity(),
                 writers_only,
             );
-            if let Some(cached) = self.segments.get(&key) {
+            if let Some(cached) = cache.segments.get(&key) {
                 if let Some(effect) = cached {
                     matched.push(effect.clone());
                 }
@@ -169,12 +208,12 @@ impl<'a> LinkImages<'a> {
                 if let Some(effect) = &stored {
                     matched.push(effect.clone());
                 }
-                self.segments.insert(key, stored);
+                cache.segments.insert(key, stored);
             }
         }
         let result = rows::material(matched);
         if selected_surfaces.is_none() {
-            self.effects.insert(material.identity(), result.clone());
+            cache.effects.insert(material.identity(), result.clone());
             Ok((result, false))
         } else {
             Ok((result, true))
@@ -271,6 +310,7 @@ impl Cut<'_> {
         &self,
         points: impl Iterator<Item = &'p AliasPoint>,
         loan: &mut WordLoan<'_>,
+        cache: &mut platform::fast_hash::FastHashMap<u64, u32>,
     ) {
         if !loan.start_projection() {
             return;
@@ -290,11 +330,17 @@ impl Cut<'_> {
                 break;
             }
             qualifier.project(&mut |input| {
-                self.accepted
+                if let Some(&word) = cache.get(&input.physical) {
+                    return Some(word);
+                }
+                let word = self
+                    .accepted
                     .words
                     .read_checked(&self.state.pending.words, loan, input.physical)
                     .ok()
-                    .map(|(word, _)| word)
+                    .map(|(word, _)| word)?;
+                cache.insert(input.physical, word);
+                Some(word)
             });
         }
         loan.finish_projection();
@@ -305,14 +351,20 @@ impl Cut<'_> {
         point: &AliasPoint,
         physical: &nvn::PhysicalAccesses,
         loan: &mut WordLoan<'_>,
+        cache: &mut platform::fast_hash::FastHashMap<u64, u32>,
     ) -> Option<Vec<Option<Vec<usize>>>> {
-        self.select_blocked(point, loan, |at| {
-            point
-                .raw_writers
-                .get_or_init(|| RawWriters::new(physical.potential_writers()))
-                .blocks(at)
-                || point.image_writers().blocks(at)
-        })
+        self.select_blocked_cached(
+            point,
+            loan,
+            |at| {
+                point
+                    .raw_writers
+                    .get_or_init(|| RawWriters::new(physical.potential_writers()))
+                    .blocks(at)
+                    || point.image_writers().blocks(at)
+            },
+            cache,
+        )
     }
 
     pub(super) fn select_blocked(
@@ -327,6 +379,28 @@ impl Cut<'_> {
                 .read_checked(&self.state.pending.words, loan, input.physical)
                 .ok()
                 .map(|(word, _)| word)
+        })
+    }
+
+    pub(super) fn select_blocked_cached(
+        &self,
+        point: &AliasPoint,
+        loan: &mut WordLoan<'_>,
+        blocked: impl Fn(u64) -> bool,
+        cache: &mut platform::fast_hash::FastHashMap<u64, u32>,
+    ) -> Option<Vec<Option<Vec<usize>>>> {
+        point.selected(blocked, |input| {
+            if let Some(&word) = cache.get(&input.physical) {
+                return Some(word);
+            }
+            let word = self
+                .accepted
+                .words
+                .read_checked(&self.state.pending.words, loan, input.physical)
+                .ok()
+                .map(|(word, _)| word)?;
+            cache.insert(input.physical, word);
+            Some(word)
         })
     }
 }

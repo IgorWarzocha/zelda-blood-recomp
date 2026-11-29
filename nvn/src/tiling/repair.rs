@@ -43,6 +43,156 @@ impl From<&Region> for DepthLayout {
     }
 }
 
+const REPAIR_CACHE_CAP: usize = 4;
+
+fn hash_ranges(ranges: &[Range<u64>]) -> u64 {
+    let mut h = (ranges.len() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    for r in ranges {
+        h = (h ^ r.start).wrapping_mul(0x517c_c1b7_2722_0a95);
+        h = (h ^ r.end.rotate_left(17)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+    h
+}
+
+fn clone_windows(w: &Windows) -> Windows {
+    Windows {
+        rects: w.rects.clone(),
+        island_envelope: w.island_envelope,
+        full_fallbacks: w.full_fallbacks,
+        decline: w.decline,
+    }
+}
+
+struct SparseCacheEntry {
+    req_hash: u64,
+    req_len: usize,
+    aligned: bool,
+    required: Box<[Range<u64>]>,
+    plan: Windows,
+    bounds: Option<Box<[Range<u64>]>>,
+}
+
+enum AltCached {
+    Selected {
+        plan: Windows,
+        expanded: Box<[Range<u64>]>,
+    },
+    Declined(&'static str),
+}
+
+struct AltCacheEntry {
+    req_hash: u64,
+    req_len: usize,
+    avail_hash: u64,
+    avail_len: usize,
+    required: Box<[Range<u64>]>,
+    raw_available: Box<[Range<u64>]>,
+    outcome: AltCached,
+}
+
+#[derive(Default)]
+pub(super) struct RepairCache {
+    sparse: Vec<SparseCacheEntry>,
+    alt: Vec<AltCacheEntry>,
+}
+
+impl RepairCache {
+    fn lookup_sparse(
+        &mut self,
+        req_hash: u64,
+        required: &[Range<u64>],
+        aligned: bool,
+    ) -> Option<(Windows, Option<Vec<Range<u64>>>)> {
+        let pos = self.sparse.iter().position(|e| {
+            e.req_hash == req_hash
+                && e.req_len == required.len()
+                && e.aligned == aligned
+                && e.required.as_ref() == required
+        })?;
+        let entry = self.sparse.remove(pos);
+        let res = (
+            clone_windows(&entry.plan),
+            entry.bounds.as_ref().map(|b| b.to_vec()),
+        );
+        self.sparse.push(entry);
+        Some(res)
+    }
+
+    fn insert_sparse(
+        &mut self,
+        req_hash: u64,
+        required: &[Range<u64>],
+        aligned: bool,
+        plan: &Windows,
+        bounds: Option<&[Range<u64>]>,
+    ) {
+        if self.sparse.len() >= REPAIR_CACHE_CAP {
+            self.sparse.remove(0);
+        }
+        self.sparse.push(SparseCacheEntry {
+            req_hash,
+            req_len: required.len(),
+            aligned,
+            required: required.to_vec().into_boxed_slice(),
+            plan: clone_windows(plan),
+            bounds: bounds.map(|b| b.to_vec().into_boxed_slice()),
+        });
+    }
+
+    fn lookup_alt(
+        &mut self,
+        req_hash: u64,
+        required: &[Range<u64>],
+        avail_hash: u64,
+        raw_available: &[Range<u64>],
+    ) -> Option<Result<(Windows, Vec<Range<u64>>), &'static str>> {
+        let pos = self.alt.iter().position(|e| {
+            e.req_hash == req_hash
+                && e.req_len == required.len()
+                && e.avail_hash == avail_hash
+                && e.avail_len == raw_available.len()
+                && e.required.as_ref() == required
+                && e.raw_available.as_ref() == raw_available
+        })?;
+        let entry = self.alt.remove(pos);
+        let res = match &entry.outcome {
+            AltCached::Selected { plan, expanded } => Ok((clone_windows(plan), expanded.to_vec())),
+            AltCached::Declined(reason) => Err(*reason),
+        };
+        self.alt.push(entry);
+        Some(res)
+    }
+
+    fn insert_alt(
+        &mut self,
+        req_hash: u64,
+        required: &[Range<u64>],
+        avail_hash: u64,
+        raw_available: &[Range<u64>],
+        result: &Result<(Windows, Vec<Range<u64>>), &'static str>,
+    ) {
+        if self.alt.len() >= REPAIR_CACHE_CAP {
+            self.alt.remove(0);
+        }
+        let outcome = match result {
+            Ok((plan, expanded)) => AltCached::Selected {
+                plan: clone_windows(plan),
+                expanded: expanded.clone().into_boxed_slice(),
+            },
+            Err(reason) => AltCached::Declined(*reason),
+        };
+        self.alt.push(AltCacheEntry {
+            req_hash,
+            req_len: required.len(),
+            avail_hash,
+            avail_len: raw_available.len(),
+            required: required.to_vec().into_boxed_slice(),
+            raw_available: raw_available.to_vec().into_boxed_slice(),
+            outcome,
+        });
+    }
+}
+
 impl Region {
     pub fn supports_alias_repair(&self) -> bool {
         self.format.format == vk::Format::D32_SFLOAT
@@ -53,6 +203,7 @@ impl Region {
     /// Both masks are relative to this raw slice. Ask for additional current
     /// bytes only when the exact required import would seed a native rectangle.
     /// The lender may include bytes from an already required preceding export.
+    /// Caller guarantees `required` is a subset of `self.ranges()`.
     pub fn plan_depth_repair(
         &self,
         raw: &PhysicalSlice,
@@ -67,12 +218,41 @@ impl Region {
             || required.is_empty()
             || !valid_ranges(&required)
             || required.last()?.end > raw.size()
-            || (!full && !contains(self.ranges(), &required))
         {
             return None;
         }
+        debug_assert!(full || contains(self.ranges(), &required));
         let aligned = (raw.span.offset + self.geometry.base).is_multiple_of(4);
-        let sparse = Windows::select(self, &required, !full, true, aligned);
+        let req_hash = hash_ranges(&required);
+        let cached_sparse = self
+            .repair_cache
+            .lock()
+            .ok()
+            .and_then(|mut c| c.lookup_sparse(req_hash, &required, aligned));
+        let (sparse, cached_bounds) = match cached_sparse {
+            Some(hit) => hit,
+            None => {
+                let sparse = Windows::select(self, &required, !full, true, aligned);
+                let bounds = if let [(window, true)] = sparse.rects.as_slice()
+                    && aligned
+                    && window.image != self.image
+                {
+                    coverage(
+                        self.geometry,
+                        0,
+                        window.origin,
+                        [window.row, window.rows, 1],
+                    )
+                    .ok()
+                } else {
+                    None
+                };
+                if let Ok(mut cache) = self.repair_cache.lock() {
+                    cache.insert_sparse(req_hash, &required, aligned, &sparse, bounds.as_deref());
+                }
+                (sparse, bounds)
+            }
+        };
         let sparse_decline = sparse.decline;
         let mut result = DepthRepair {
             image: image.clone(),
@@ -88,7 +268,15 @@ impl Region {
             // A word-aligned physical source also bounds the cost of a seed-free
             // candidate to one raw-word load and one scratch store per texel.
             result.alternative = if aligned {
-                match alternative(self, raw.size(), window, &result.required, available) {
+                match alternative(
+                    self,
+                    raw.size(),
+                    window,
+                    &result.required,
+                    req_hash,
+                    cached_bounds,
+                    available,
+                ) {
                     Ok((plan, exact)) => {
                         result.plan = plan;
                         result.expanded = Some(exact);
@@ -109,12 +297,16 @@ fn alternative(
     raw_size: u64,
     window: &Window,
     required: &[Range<u64>],
+    req_hash: u64,
+    cached_bounds: Option<Vec<Range<u64>>>,
     available: impl FnOnce(&[Range<u64>]) -> Vec<Range<u64>>,
 ) -> Result<(Windows, Vec<Range<u64>>), &'static str> {
     // Clip the loan to actual texels in the sparse preservation window. Even
     // a complete raw loan need never expand the image write beyond this box.
     let bounds = if window.image == region.image {
         Cow::Borrowed(region.ranges())
+    } else if let Some(cached) = cached_bounds {
+        Cow::Owned(cached)
     } else {
         Cow::Owned(
             coverage(
@@ -126,11 +318,31 @@ fn alternative(
             .map_err(|_| "window_coverage")?,
         )
     };
-    let mut available = available(&bounds);
-    if available.last().is_some_and(|r| r.end > raw_size) {
+    let raw_available = available(&bounds);
+    if raw_available.last().is_some_and(|r| r.end > raw_size) {
         return Err("raw_slice_bounds");
     }
-    if !valid_ranges(&available) || !contains(&bounds, &available) {
+    let avail_hash = hash_ranges(&raw_available);
+    if let Ok(mut cache) = region.repair_cache.lock()
+        && let Some(hit) = cache.lookup_alt(req_hash, required, avail_hash, &raw_available)
+    {
+        return hit;
+    }
+    let computed = compute_alternative(region, window, &bounds, required, raw_available.clone());
+    if let Ok(mut cache) = region.repair_cache.lock() {
+        cache.insert_alt(req_hash, required, avail_hash, &raw_available, &computed);
+    }
+    computed
+}
+
+fn compute_alternative(
+    region: &Region,
+    window: &Window,
+    bounds: &[Range<u64>],
+    required: &[Range<u64>],
+    mut available: Vec<Range<u64>>,
+) -> Result<(Windows, Vec<Range<u64>>), &'static str> {
+    if !valid_ranges(&available) || !contains(bounds, &available) {
         return Err("insufficient_authority");
     }
     // Extra partial lanes need no repair and cannot form a native texel.

@@ -31,18 +31,19 @@ impl RawCopies {
 
 /// Plane cursors already visit each destination's bytes in order. Fold
 /// adjacent authority fragments at that boundary instead of sorting a second
-/// copy of every source row. Independent raw readers may arrive out of order.
+/// copy of every source row. Independent raw readers append sorted sub-runs
+/// that merge in linear time instead of quicksorting the full vector.
 #[derive(Default)]
 struct Runs {
     ranges: Vec<Range<u64>>,
-    unordered: bool,
+    run_starts: Vec<usize>,
 }
 
 impl Runs {
     fn push(&mut self, part: Range<u64>) {
         if let Some(last) = self.ranges.last_mut() {
             if part.start < last.start {
-                self.unordered = true;
+                self.run_starts.push(self.ranges.len());
             } else if part.start <= last.end {
                 last.end = last.end.max(part.end);
                 return;
@@ -52,9 +53,72 @@ impl Runs {
     }
 
     fn seal(&mut self) {
-        if self.unordered {
-            writes::coalesce(&mut self.ranges);
+        if self.run_starts.is_empty() {
+            return;
         }
+        if self.run_starts.len() > 8 {
+            self.run_starts.clear();
+            writes::coalesce(&mut self.ranges);
+            return;
+        }
+        let mut bounds = Vec::with_capacity(self.run_starts.len() + 2);
+        bounds.push(0);
+        bounds.extend_from_slice(&self.run_starts);
+        bounds.push(self.ranges.len());
+        self.run_starts.clear();
+
+        let mut src = std::mem::take(&mut self.ranges);
+        let mut dst = Vec::with_capacity(src.len());
+        let mut next_bounds = Vec::with_capacity(bounds.len());
+        while bounds.len() > 2 {
+            dst.clear();
+            next_bounds.clear();
+            next_bounds.push(0);
+            let mut i = 0;
+            while i + 2 < bounds.len() {
+                let a = &src[bounds[i]..bounds[i + 1]];
+                let b = &src[bounds[i + 1]..bounds[i + 2]];
+                merge_coalesce_sorted(a, b, &mut dst);
+                next_bounds.push(dst.len());
+                i += 2;
+            }
+            if i + 1 < bounds.len() {
+                dst.extend_from_slice(&src[bounds[i]..bounds[i + 1]]);
+                next_bounds.push(dst.len());
+            }
+            std::mem::swap(&mut src, &mut dst);
+            std::mem::swap(&mut bounds, &mut next_bounds);
+        }
+        self.ranges = src;
+    }
+}
+
+fn merge_coalesce_sorted(a: &[Range<u64>], b: &[Range<u64>], out: &mut Vec<Range<u64>>) {
+    let base = out.len();
+    let mut ia = 0;
+    let mut ib = 0;
+    let mut push_coalesced = |r: Range<u64>| {
+        if out.len() > base && r.start <= out[out.len() - 1].end {
+            let last = out.last_mut().unwrap();
+            last.end = last.end.max(r.end);
+        } else {
+            out.push(r);
+        }
+    };
+    while ia < a.len() && ib < b.len() {
+        if a[ia].start <= b[ib].start {
+            push_coalesced(a[ia].clone());
+            ia += 1;
+        } else {
+            push_coalesced(b[ib].clone());
+            ib += 1;
+        }
+    }
+    for r in &a[ia..] {
+        push_coalesced(r.clone());
+    }
+    for r in &b[ib..] {
+        push_coalesced(r.clone());
     }
 }
 
@@ -237,6 +301,27 @@ impl DirectConflicts {
 }
 
 impl SealedCopies {
+    pub(super) fn record_diag(&self, diag: &mut super::diag::BridgeDiag) {
+        diag.to_raw += self.to_raw.entries.len();
+        diag.to_image += self.to_image.len();
+        diag.direct += self.direct.len();
+        for (_, image, _) in &self.to_raw.entries {
+            if let Ok(region) = &image.geometry.region {
+                diag.record_format(region.vk_format());
+            }
+        }
+        for import in &self.to_image {
+            if let Ok(region) = &import.image.geometry.region {
+                diag.record_format(region.vk_format());
+            }
+        }
+        for direct in &self.direct {
+            if let Ok(region) = &direct.dst.geometry.region {
+                diag.record_format(region.vk_format());
+            }
+        }
+    }
+
     pub fn groups(&self) -> impl Iterator<Item = (&Image, &[Range<u64>], bool)> {
         self.to_raw
             .entries

@@ -15,10 +15,14 @@ impl Default for CoverageEpoch {
 #[derive(Default)]
 pub(super) struct Planes {
     all: Intervals<OwnerPlane>,
+    // Exact set of bytes whose current owner in `all` is `OwnerPlane::Image(_)`.
+    // Keeps `refresh_image_extents` proportional to live images instead of scanning all raw ranges.
+    live_images: Intervals<()>,
     // Sorted, coalesced conservative superset of `Image` intervals in `all`
     // for L1-resident negative filtering across raw-buffer alias probes.
     image_extents: Vec<Range<u64>>,
     stale_removes: u32,
+    image_insert_gen: u64,
 }
 
 // Only immutable ledger queries are exposed. All mutations below maintain
@@ -34,6 +38,16 @@ const MERGE_GAP: u64 = 4096;
 const STALE_REFRESH_THRESHOLD: u32 = 512;
 
 impl Planes {
+    #[inline]
+    pub fn has_any_images(&self) -> bool {
+        !self.image_extents.is_empty()
+    }
+
+    #[inline]
+    pub fn image_insert_gen(&self) -> u64 {
+        self.image_insert_gen
+    }
+
     /// Negative nomination only: the overlay may mask an accepted hit.
     #[inline]
     pub fn may_have_image(&self, range: &Range<u64>) -> bool {
@@ -44,6 +58,12 @@ impl Planes {
             || range.start >= self.image_extents[self.image_extents.len() - 1].end
         {
             return false;
+        }
+        if self.image_extents.len() <= 4 {
+            return self
+                .image_extents
+                .iter()
+                .any(|ext| ext.start < range.end && range.start < ext.end);
         }
         let idx = self
             .image_extents
@@ -57,6 +77,7 @@ impl Planes {
         if range.is_empty() {
             return;
         }
+        self.image_insert_gen = self.image_insert_gen.wrapping_add(1);
         let idx = self
             .image_extents
             .partition_point(|ext| ext.end.saturating_add(MERGE_GAP) < range.start);
@@ -83,7 +104,7 @@ impl Planes {
     }
 
     pub fn maybe_refresh_image_extents(&mut self) {
-        if !self.all.any() {
+        if !self.live_images.any() {
             self.image_extents.clear();
             self.stale_removes = 0;
         } else if self.stale_removes >= STALE_REFRESH_THRESHOLD {
@@ -97,13 +118,10 @@ impl Planes {
         }
         self.image_extents.clear();
         self.stale_removes = 0;
-        if !self.all.any() {
+        if !self.live_images.any() {
             return;
         }
-        for (range, owner) in self.all.ranges() {
-            if !matches!(owner, OwnerPlane::Image(_)) {
-                continue;
-            }
+        for (range, ()) in self.live_images.ranges() {
             if let Some(last) = self.image_extents.last_mut()
                 && range.start <= last.end.saturating_add(MERGE_GAP)
             {
@@ -116,15 +134,23 @@ impl Planes {
 
     pub fn set(&mut self, range: Range<u64>, value: OwnerPlane) {
         if matches!(value, OwnerPlane::Image(_)) {
+            self.live_images.set(range.clone(), ());
             self.insert_image_extent(range.clone());
         } else if self.may_have_image(&range) {
-            self.stale_removes = self.stale_removes.saturating_add(1);
+            self.live_images.remove(range.clone());
+            if !self.live_images.any() {
+                self.image_extents.clear();
+                self.stale_removes = 0;
+            } else {
+                self.stale_removes = self.stale_removes.saturating_add(1);
+            }
         }
         self.all.set(range, value);
     }
 
     pub fn set_disjoint(&mut self, ranges: &[Range<u64>], value: OwnerPlane) {
         if matches!(value, OwnerPlane::Image(_)) {
+            self.live_images.set_disjoint(ranges, ());
             if let Some(first) = ranges.first() {
                 // Tiled images arrive in sorted order; merge coalesced spans.
                 let mut cur = first.clone();
@@ -141,44 +167,65 @@ impl Planes {
         } else if let (Some(first), Some(last)) = (ranges.first(), ranges.last())
             && self.may_have_image(&(first.start..last.end))
         {
-            self.stale_removes = self.stale_removes.saturating_add(1);
+            self.live_images.remove_disjoint(ranges);
+            if !self.live_images.any() {
+                self.image_extents.clear();
+                self.stale_removes = 0;
+            } else {
+                self.stale_removes = self.stale_removes.saturating_add(1);
+            }
         }
         self.all.set_disjoint(ranges, value);
     }
 
     pub fn remove(&mut self, range: Range<u64>) {
         if self.may_have_image(&range) {
-            self.stale_removes = self.stale_removes.saturating_add(1);
+            self.live_images.remove(range.clone());
+            if !self.live_images.any() {
+                self.image_extents.clear();
+                self.stale_removes = 0;
+            } else {
+                self.stale_removes = self.stale_removes.saturating_add(1);
+            }
         }
         self.all.remove(range);
     }
 
     pub fn commit(&mut self, overlay: Self) {
+        if !overlay.all.any() {
+            return;
+        }
         if !self.all.any() {
             // The overlay already describes the accepted state; no prior
             // coverage needs to survive.
             *self = overlay;
-            if self.stale_removes >= STALE_REFRESH_THRESHOLD {
-                self.refresh_image_extents();
-            }
+            self.maybe_refresh_image_extents();
             return;
         }
-        let mut changes = overlay.all.into_ranges().peekable();
-        let mut runs = Vec::new();
-        while let Some((range, owner)) = changes.next() {
-            // A tiled image owns many disjoint runs. Apply its final overlay
-            // as a group so unchanged runs stay intact.
-            let tiled = matches!(owner, OwnerPlane::Image(_) | OwnerPlane::Mirrored(_));
-            if !tiled || changes.peek().is_none_or(|(_, next)| *next != owner) {
-                self.set(range, owner);
-                continue;
-            }
-            runs.push(range);
-            while let Some((range, _)) = changes.next_if(|(_, next)| *next == owner) {
-                runs.push(range);
-            }
-            self.set_disjoint(&runs, owner);
-            runs.clear();
+        // Any range written in `overlay.all` masks prior live image ownership;
+        // `overlay.live_images` restores the exact image ranges from the overlay.
+        let had_live_images = self.live_images.any();
+        if had_live_images {
+            self.live_images.remove_overlaps(&overlay.all);
+        }
+        if overlay.live_images.any() {
+            self.live_images.merge_overlay(overlay.live_images, |_| true);
+        }
+        self.all.merge_overlay(overlay.all, |_| true);
+        if !self.live_images.any() {
+            self.image_extents.clear();
+            self.stale_removes = 0;
+            return;
+        }
+        for ext in overlay.image_extents {
+            self.insert_image_extent(ext);
+        }
+        if had_live_images {
+            self.stale_removes = self
+                .stale_removes
+                .saturating_add(overlay.stale_removes.max(1));
+        } else {
+            self.stale_removes = self.stale_removes.saturating_add(overlay.stale_removes);
         }
         self.maybe_refresh_image_extents();
     }

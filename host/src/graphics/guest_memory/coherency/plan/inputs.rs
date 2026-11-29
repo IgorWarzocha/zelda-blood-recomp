@@ -443,13 +443,15 @@ impl Resources {
         for protection in protections {
             protection.accept(&mut armed);
         }
-        for write in &direct_writes {
-            if let Some(phys) = write.pool.cpu_physical_range(&write.range) {
-                raw_words::record_direct_raw_write(phys, receipt.clone());
-            }
+        if !direct_writes.is_empty() {
+            let mut phys_ranges: Vec<Range<u64>> = direct_writes
+                .iter()
+                .filter_map(|write| write.pool.cpu_physical_range(&write.range))
+                .collect();
+            raw_words::record_direct_raw_writes_batch(&mut phys_ranges, receipt.clone());
         }
-        for phys in direct_image_shadows {
-            raw_words::record_direct_image_write(phys);
+        if !direct_image_shadows.is_empty() {
+            raw_words::record_direct_image_writes_batch(&mut direct_image_shadows);
         }
         self.aliases.commit(aliases, &receipt, &releases);
         self.coherence.sources.commit(sources);

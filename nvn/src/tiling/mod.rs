@@ -84,12 +84,42 @@ pub use repair::DepthRepair;
 pub(crate) use workspace::{Cache, Workspace};
 
 use crate::{
-    Error, Recorder, Surface, TextureRegion, allocation::Span, commands::Op,
+    Error, PhysicalSlice, Recorder, Surface, TextureRegion, allocation::Span, commands::Op,
     texture::block_geometry,
 };
 use ash::vk;
 use region::merge;
 use std::{ops::Range, sync::Arc};
+
+/// Owned representation transfer for worker-offloaded ordered alias linking.
+pub struct OwnedAliasTransfer {
+    pub before: usize,
+    pub image: Surface,
+    pub raw: PhysicalSlice,
+    pub region: Arc<Region>,
+    pub mask: Vec<Range<u64>>,
+    pub repair: Option<Box<DepthRepair>>,
+    pub to_raw: bool,
+    pub replica: Option<Box<crate::ImageReplica>>,
+}
+
+impl OwnedAliasTransfer {
+    pub fn as_transfer(&self) -> crate::AliasTransfer<'_> {
+        crate::AliasTransfer {
+            before: self.before,
+            image: &self.image,
+            raw: &self.raw,
+            region: &self.region,
+            mask: match &self.repair {
+                Some(plan) => plan.required(),
+                None => &self.mask,
+            },
+            repair: self.repair.as_deref(),
+            to_raw: self.to_raw,
+            replica: self.replica.as_deref(),
+        }
+    }
+}
 
 pub(crate) struct Transfer {
     addresses: [u64; 3],

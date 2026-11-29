@@ -63,30 +63,31 @@ impl Encoding {
             }
             let transfers: Vec<_> = step
                 .bridges
-                .iter()
+                .into_iter()
                 .map(|b| {
                     self.bytes += b.bytes();
                     self.direct += usize::from(b.replica.is_some());
-                    b.transfer()
+                    b.into_owned_transfer()
                 })
                 .collect();
-            self.count += transfers.len();
-            let reused = batch.append_observed(
+            let transfer_count = transfers.len();
+            self.count += transfer_count;
+            let launch_count = step.launches.len();
+            let reused = batch.append_observed_owned(
                 device,
                 program,
-                &transfers,
-                &step.launches,
+                transfers,
+                step.launches,
                 &step.report_demands,
             )?;
             if platform::frame_trace::event_enabled("nvn_ordered_encoding") {
                 let bound = program.bound_launch_count();
-                let launches = step.launches.len() + bound;
+                let launches = launch_count + bound;
                 if launches != 0 {
                     platform::frame_trace::event(
                         "nvn_ordered_encoding",
                         format_args!(
-                            "launches={launches} bound={bound} bridges={} reused={reused}",
-                            transfers.len()
+                            "launches={launches} bound={bound} bridges={transfer_count} reused={reused}",
                         ),
                     );
                 }

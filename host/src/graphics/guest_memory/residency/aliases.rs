@@ -17,6 +17,82 @@ pub(super) use material::MaterialPlans;
 mod prefix;
 mod replicas;
 mod selection;
+mod diag {
+    //! Opt-in bridge diagnostic gated strictly behind `ZELDA_LOG_ALIAS_BRIDGES=1`.
+    //! Zero overhead when unset.
+    use std::sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+
+    #[inline]
+    pub(super) fn active() -> bool {
+        let enabled = *ENABLED.get_or_init(|| {
+            std::env::var_os("ZELDA_LOG_ALIAS_BRIDGES").is_some_and(|v| v == "1")
+        });
+        enabled && !LOGGED.load(Ordering::Relaxed)
+    }
+
+    #[derive(Default)]
+    pub(super) struct BridgeDiag {
+        pub selected_none: usize,
+        pub to_raw: usize,
+        pub to_image: usize,
+        pub direct: usize,
+        pub demand_first: usize,
+        pub demand_full: usize,
+        pub demand_partial: usize,
+        pub formats: Vec<(nvn::abi::Format, usize)>,
+    }
+
+    impl BridgeDiag {
+        pub(super) fn record_format(&mut self, fmt: nvn::abi::Format) {
+            if let Some((_, count)) = self.formats.iter_mut().find(|(f, _)| *f == fmt) {
+                *count += 1;
+            } else {
+                self.formats.push((fmt, 1));
+            }
+        }
+
+        pub(super) fn merge(&mut self, other: Self) {
+            self.selected_none += other.selected_none;
+            self.to_raw += other.to_raw;
+            self.to_image += other.to_image;
+            self.direct += other.direct;
+            self.demand_first += other.demand_first;
+            self.demand_full += other.demand_full;
+            self.demand_partial += other.demand_partial;
+            for (fmt, count) in other.formats {
+                if let Some((_, existing)) = self.formats.iter_mut().find(|(f, _)| *f == fmt) {
+                    *existing += count;
+                } else {
+                    self.formats.push((fmt, count));
+                }
+            }
+        }
+
+        pub(super) fn maybe_log(&self) {
+            let total = self.to_raw + self.to_image + self.direct;
+            if total > 50 && !LOGGED.swap(true, Ordering::AcqRel) {
+                eprintln!(
+                    "nvn.alias_diag: bridges={total} to_raw={} to_image={} direct={} selected_none={} demand=(first={},full={},partial={}) formats={:?}",
+                    self.to_raw,
+                    self.to_image,
+                    self.direct,
+                    self.selected_none,
+                    self.demand_first,
+                    self.demand_full,
+                    self.demand_partial,
+                    self.formats,
+                );
+            }
+        }
+    }
+}
+
 mod state {
     //! Owned ordered effects survive prefix publication without borrowing Resources.
     use super::*;
@@ -27,6 +103,13 @@ mod state {
         // Planner-local knowledge of which image representations can be reused
         // by the next operation. Not an accepted range/word or CPU-owner delta.
         pub(super) replicas: replicas::Replicas,
+        // Incremented whenever an operation mutates raw/image word visibility.
+        pub(super) words_gen: u64,
+        // Small direct-mapped negative cache for `(start, end)` bounds proven
+        // free of overlapping images under the current `pending.current` insert gen.
+        pub(super) no_image_cache: [(u64, u64); 16],
+        pub(super) no_image_gen: u64,
+        pub(super) diag: diag::BridgeDiag,
     }
 
     pub(super) struct Cut<'a> {
@@ -44,6 +127,13 @@ mod state {
         pub(super) fn finish(mut self) -> (Pending, replicas::Replicas) {
             self.pending.raw_writes.seal();
             (self.pending, self.replicas)
+        }
+
+        pub(super) fn finish_with_diag(
+            mut self,
+        ) -> (Pending, replicas::Replicas, diag::BridgeDiag) {
+            self.pending.raw_writes.seal();
+            (self.pending, self.replicas, self.diag)
         }
     }
 }
@@ -192,7 +282,7 @@ mod writes {
         ranges.truncate(count);
     }
 }
-pub(in crate::graphics::guest_memory) use selection::{AliasPoint, LinkImages};
+pub(in crate::graphics::guest_memory) use selection::{AliasPoint, LinkImages, LinkImagesCache};
 use writer_ranges::{ImageWriters, RawWriters};
 
 #[derive(Clone)]
@@ -226,6 +316,7 @@ pub(in crate::graphics::guest_memory) struct Aliases {
     replicas: replicas::Replicas,
     words: Words,
     reported: u8,
+    diag: diag::BridgeDiag,
 }
 
 #[derive(Default)]
@@ -250,6 +341,7 @@ pub(in crate::graphics::guest_memory) struct AliasBatch<Programs = nvn::LinkedBa
     bridges: usize,
     bytes: u64,
     direct: usize,
+    diag: diag::BridgeDiag,
 }
 
 impl AliasBatch<nvn::BatchRecording> {
@@ -261,6 +353,7 @@ impl AliasBatch<nvn::BatchRecording> {
             bridges: self.bridges,
             bytes: self.bytes,
             direct: self.direct,
+            diag: self.diag,
         })
     }
 }
@@ -376,6 +469,10 @@ impl Aliases {
         self.accept(batch.pending, Some(receipt));
         self.replicas = batch.replicas;
         self.commit_host_releases(fault_releases, receipt);
+        if diag::active() {
+            self.diag.merge(batch.diag);
+            self.diag.maybe_log();
+        }
         if batch.bridges != 0 && self.reported < 4 {
             self.reported += 1;
             eprintln!(
@@ -566,7 +663,7 @@ impl Bridge {
             before: self.index,
             image: &self.image.surface,
             raw: &geometry.backing,
-            region: geometry.region.as_ref().unwrap(),
+            region: geometry.region.as_deref().unwrap(),
             mask: &self.mask,
             repair: match &self.mask {
                 BridgeMask::Exact(_) => None,
@@ -574,6 +671,24 @@ impl Bridge {
             },
             to_raw: self.to_raw,
             replica: self.replica.as_deref(),
+        }
+    }
+
+    fn into_owned_transfer(self) -> nvn::tiling::OwnedAliasTransfer {
+        let (mask, repair) = match self.mask {
+            BridgeMask::Exact(runs) => (runs, None),
+            BridgeMask::Repair(plan) => (Vec::new(), Some(plan)),
+        };
+        let geometry = &self.image.geometry;
+        nvn::tiling::OwnedAliasTransfer {
+            before: self.index,
+            image: self.image.surface,
+            raw: geometry.backing.clone(),
+            region: geometry.region.as_ref().unwrap().clone(),
+            mask,
+            repair,
+            to_raw: self.to_raw,
+            replica: self.replica,
         }
     }
 

@@ -93,6 +93,7 @@ struct Plan {
     mapping: residency::MappingProof,
     image_epoch: AtomicU64,
     missing_image: bool,
+    missing_surfaces: Box<[u64]>,
     pools: Vec<u64>,
 }
 
@@ -125,7 +126,7 @@ impl Plans {
         let (key, lifetime) = program.source_lifetime_key();
         let revision = pools.descriptor_map_revision();
         if let Some(plan) = self.entries.get(&key)
-            && plan.requalify(revision, images.install_epoch()).is_some()
+            && plan.requalify(revision, images).is_some()
         {
             return Ok(plan.clone());
         }
@@ -160,14 +161,22 @@ impl Plans {
 }
 
 impl Plan {
-    fn requalify(&self, revision: u64, image_epoch: u64) -> Option<bool> {
+    fn requalify(&self, revision: u64, images: &residency::Registry) -> Option<bool> {
+        let image_epoch = images.install_epoch();
         let changed_map = self
             .map_revision
             .as_ref()
             .filter(|known| known.load(Ordering::Relaxed) != revision);
-        let changed_images = self.image_epoch.load(Ordering::Relaxed) != image_epoch;
+        let prev_epoch = self.image_epoch.load(Ordering::Relaxed);
+        let changed_images = prev_epoch != image_epoch;
         let changed = changed_images || changed_map.is_some();
-        if changed_images && self.missing_image || changed && !self.mapping.current() {
+        if changed_images
+            && self.missing_image
+            && images.any_installed_since(prev_epoch, image_epoch, &self.missing_surfaces)
+        {
+            return None;
+        }
+        if changed && !self.mapping.current() {
             return None;
         }
         if let Some(known) = changed_map {
@@ -198,6 +207,7 @@ impl Plan {
             mapping: residency::MappingProof::default(),
             image_epoch: AtomicU64::new(image_epoch),
             missing_image: false,
+            missing_surfaces: Box::default(),
             pools: Vec::new(),
         };
         let mut image_writes = Vec::new();
@@ -211,6 +221,7 @@ impl Plan {
         let aliases = images.alias_points(pools, program)?;
         plan.aliases = aliases.points;
         plan.missing_image = aliases.missing;
+        plan.missing_surfaces = aliases.missing_surfaces;
         plan.mapping = residency::MappingProof::join([writes_mapping, aliases.mapping]);
         plan.map_revision = plan
             .mapping

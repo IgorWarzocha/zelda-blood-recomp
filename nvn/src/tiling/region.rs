@@ -17,6 +17,7 @@ pub struct Region {
     pub(super) image: TextureRegion,
     pub(super) chunks: Vec<Chunk>,
     ranges: Vec<Range<u64>>,
+    pub(super) repair_cache: std::sync::Mutex<super::repair::RepairCache>,
 }
 
 pub(super) struct Chunk {
@@ -141,6 +142,7 @@ impl Region {
             image,
             chunks,
             ranges: merge(all),
+            repair_cache: std::sync::Mutex::new(super::repair::RepairCache::default()),
         })
     }
 
@@ -150,6 +152,10 @@ impl Region {
 
     pub fn subresource(&self) -> (u32, u32) {
         (self.image.level, self.image.layer)
+    }
+
+    pub fn vk_format(&self) -> vk::Format {
+        self.format.format
     }
 
     /// Prove a coordinate-preserving copy for two interpretations of the

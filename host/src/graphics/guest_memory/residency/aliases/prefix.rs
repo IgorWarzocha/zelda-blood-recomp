@@ -8,6 +8,7 @@ pub(in crate::graphics::guest_memory) struct AliasPrefix {
     initialized: bool,
     encoding: encoding::Encoding,
     raw_writes: Vec<Range<u64>>,
+    word_cache: platform::fast_hash::FastHashMap<u64, u32>,
 }
 
 #[derive(Default)]
@@ -52,6 +53,7 @@ impl Aliases {
             initialized: false,
             encoding: encoding::Encoding::new(workers),
             raw_writes: Vec::new(),
+            word_cache: platform::fast_hash::FastHashMap::default(),
         }
     }
 }
@@ -259,22 +261,31 @@ impl AliasPrefix {
                 None => (None, Vec::new()),
             };
             let mut bridges = Vec::new();
+            self.word_cache.clear();
+            let mut word_cache_gen = cut.state.words_gen;
             // Earlier points can change the producer for a later consumer.
             // Preserve that path's fragment projection and fresh selection.
             // A sole point consumes the capture loan directly; a gated
             // body already owns its exact selected products.
-            if prepared.is_none() && points.len() > 1 {
-                cut.project_words(points.iter(), loan);
+            if prepared.is_none() && points.len() > 1 && points.iter().any(|p| p.selection) {
+                cut.project_words(points.iter(), loan, &mut self.word_cache);
             }
             for point in points {
+                if cut.state.words_gen != word_cache_gen {
+                    self.word_cache.clear();
+                    word_cache_gen = cut.state.words_gen;
+                }
                 let physical = &program.access_points()[point.source_point].physical;
                 let mut selected = if let Some(chosen) = &mut prepared {
                     chosen.next().unwrap()
                 } else {
-                    let slots = cut.select(point, physical, loan);
+                    let slots = cut.select(point, physical, loan, &mut self.word_cache);
                     loan.finish_operation();
                     slots.map(|s| point.link(s, device, images)).transpose()?
                 };
+                if diag::active() && point.selection && selected.is_none() {
+                    cut.state.diag.selected_none += 1;
+                }
                 let producer = program.raw_producer(point.index);
                 let event_value = producer.as_ref().and_then(|producer| {
                     cut.accepted
@@ -331,7 +342,7 @@ impl AliasPrefix {
     ) -> Result<AliasBatch<nvn::BatchRecording>, BootFault> {
         let mut encoding = self.encoding;
         let programs = encoding.seal(device)?;
-        let (pending, replicas) = self.state.finish();
+        let (pending, replicas, diag) = self.state.finish_with_diag();
         Ok(AliasBatch {
             programs,
             pending,
@@ -339,6 +350,7 @@ impl AliasPrefix {
             bridges: encoding.count,
             bytes: encoding.bytes,
             direct: encoding.direct,
+            diag,
         })
     }
 }

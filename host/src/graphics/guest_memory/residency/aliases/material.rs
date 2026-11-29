@@ -13,6 +13,7 @@ pub(super) struct EffectRows {
     pub mapped: bool,
     pub missing: bool,
     pub missing_writer: bool,
+    pub missing_surfaces: Arc<[u64]>,
 }
 
 #[derive(Clone)]
@@ -21,6 +22,7 @@ pub(super) struct MaterialRows {
     pub mapping: MappingProof,
     pub missing: bool,
     pub missing_writer: bool,
+    pub missing_surfaces: Arc<[u64]>,
 }
 
 struct MaterialLoan {
@@ -101,6 +103,7 @@ impl Entries {
         effects.bytes -= reclaimed;
         // Empty sparse coverage still has a storage receipt to revoke.
         self.installs = self.installs.wrapping_add(1);
+        self.recent_installs.record(self.installs, 0);
         self.published_epoch.store(self.installs, Ordering::Release);
     }
 
@@ -114,14 +117,22 @@ impl Entries {
             && known
                 .map
                 .is_none_or(|r| r == pools.revision || known.product.mapping.current())
-            && known.missing_at.is_none_or(|n| n == self.installs)
+            && (known.missing_at.is_none_or(|n| n == self.installs)
+                || !known
+                    .product
+                    .missing_surfaces
+                    .iter()
+                    .any(|sid| self.owners.contains_key(sid)))
             && (known.checked_owner == self.installs || known.product.mapping.current())
         {
             known.checked_owner = self.installs;
             known.map = known.map.map(|_| pools.revision);
+            if known.missing_at.is_some() {
+                known.missing_at = Some(self.installs);
+            }
             return Ok(known.product.clone());
         }
-        if self.materials.installed.is_multiple_of(2048) {
+        if self.materials.installed.is_multiple_of(16384) && self.materials.entries.len() > 2048 {
             self.materials
                 .entries
                 .retain(|_, known| known.source.strong_count() != 0);
@@ -133,6 +144,7 @@ impl Entries {
         let mut mapped = false;
         let mut missing = false;
         let mut missing_writer = false;
+        let mut missing_surfaces = Vec::new();
         for source_effect in source.texture_effects() {
             let product =
                 self.effect_rows(pools, source_effect.into(), source.ordered_count() != 0)?;
@@ -140,15 +152,21 @@ impl Entries {
             mapped |= product.mapped;
             missing |= product.missing;
             missing_writer |= product.missing_writer;
+            if !product.missing_surfaces.is_empty() {
+                missing_surfaces.extend_from_slice(&product.missing_surfaces);
+            }
             if product.effect.len() != 0 {
                 effects.push(product.effect);
             }
         }
+        missing_surfaces.sort_unstable();
+        missing_surfaces.dedup();
         let product = MaterialRows {
             effects: rows::material(effects),
             mapping: MappingProof::join(mappings),
             missing,
             missing_writer,
+            missing_surfaces: missing_surfaces.into(),
         };
         self.materials.installed += 1;
         self.materials.entries.insert(
@@ -175,11 +193,19 @@ impl Entries {
             && known
                 .map
                 .is_none_or(|r| r == pools.revision || known.product.mapping.current())
-            && known.missing_at.is_none_or(|n| n == self.installs)
+            && (known.missing_at.is_none_or(|n| n == self.installs)
+                || !known
+                    .product
+                    .missing_surfaces
+                    .iter()
+                    .any(|sid| self.owners.contains_key(sid)))
             && (known.checked_owner == self.installs || known.product.mapping.current())
         {
             known.checked_owner = self.installs;
             known.map = known.map.map(|_| pools.revision);
+            if known.missing_at.is_some() {
+                known.missing_at = Some(self.installs);
+            }
             return Ok(known.product.effect.clone());
         }
         Ok(self.effect_rows(pools, source, writers_only)?.effect)
@@ -198,17 +224,27 @@ impl Entries {
             && known
                 .map
                 .is_none_or(|r| r == pools.revision || known.product.mapping.current())
-            && known.missing_at.is_none_or(|n| n == self.installs)
+            && (known.missing_at.is_none_or(|n| n == self.installs)
+                || !known
+                    .product
+                    .missing_surfaces
+                    .iter()
+                    .any(|sid| self.owners.contains_key(sid)))
             && (known.checked_owner == self.installs || known.product.mapping.current())
         {
             known.checked_owner = self.installs;
             known.map = known.map.map(|_| pools.revision);
+            if known.missing_at.is_some() {
+                known.missing_at = Some(self.installs);
+            }
             return Ok(known.product.clone());
         }
         if let Some(old) = self.materials.effects.entries.remove(&key) {
             self.materials.effects.bytes -= old.charge;
         }
-        if self.materials.effects.builds.is_multiple_of(2048) {
+        if self.materials.effects.builds.is_multiple_of(16384)
+            && self.materials.effects.bytes > EFFECT_METADATA_LIMIT / 2
+        {
             self.materials.effects.prune();
         }
         let mut accesses = Vec::new();
@@ -216,6 +252,7 @@ impl Entries {
         let mut mapped = false;
         let mut missing = false;
         let mut missing_writer = false;
+        let mut missing_surfaces = Vec::new();
         for access in source.iter().filter(|a| !writers_only || a.write) {
             match self.collect_existing(pools.index, access, &mut accesses)? {
                 Some((virtual_owner, mapping)) => {
@@ -225,24 +262,32 @@ impl Entries {
                 None => {
                     missing = true;
                     missing_writer |= access.write;
+                    missing_surfaces.push(access.surface.identity());
                 }
             }
         }
+        missing_surfaces.sort_unstable();
+        missing_surfaces.dedup();
         let mapping = MappingProof::join(mappings);
         let effect = Arc::new(Effect::new(accesses));
         let charge = size_of::<((usize, bool), Resolved)>()
             + 3 * size_of::<usize>()
             + effect.bytes()
-            + mapping.composition_bytes();
+            + mapping.composition_bytes()
+            + missing_surfaces.len() * size_of::<u64>();
         let product = EffectRows {
             effect,
             mapping,
             mapped,
             missing,
             missing_writer,
+            missing_surfaces: missing_surfaces.into(),
         };
         let effects = &mut self.materials.effects;
         effects.builds += 1;
+        if charge > EFFECT_METADATA_LIMIT.saturating_sub(effects.bytes) {
+            effects.prune();
+        }
         if charge <= EFFECT_METADATA_LIMIT.saturating_sub(effects.bytes) {
             effects.bytes += charge;
             effects.entries.insert(

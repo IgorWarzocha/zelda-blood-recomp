@@ -79,20 +79,80 @@ mod storage_identity {
     }
 }
 pub(super) use aliases::{
-    AliasBatch, AliasPoint, AliasPoints, AliasPrefix, Aliases, Choices, LinkImages,
+    AliasBatch, AliasPoint, AliasPoints, AliasPrefix, Aliases, Choices, LinkImages, LinkImagesCache,
 };
 pub(in crate::graphics::guest_memory) use aliases::{HostReleases, HostVisible};
 pub(super) use packing::Packing;
 pub(in crate::graphics) use storage_identity::SceneImageKey;
 
+const RECENT_INSTALLS_CAP: usize = 64;
+
+pub(super) struct RecentInstalls {
+    epochs: [AtomicU64; RECENT_INSTALLS_CAP],
+    surfaces: [AtomicU64; RECENT_INSTALLS_CAP],
+}
+
+impl Default for RecentInstalls {
+    fn default() -> Self {
+        Self {
+            epochs: [const { AtomicU64::new(0) }; RECENT_INSTALLS_CAP],
+            surfaces: [const { AtomicU64::new(0) }; RECENT_INSTALLS_CAP],
+        }
+    }
+}
+
+impl RecentInstalls {
+    #[inline]
+    pub(super) fn record(&self, epoch: u64, surface_id: u64) {
+        let slot = (epoch as usize) & (RECENT_INSTALLS_CAP - 1);
+        self.surfaces[slot].store(surface_id, Ordering::Relaxed);
+        self.epochs[slot].store(epoch, Ordering::Release);
+    }
+
+    pub(super) fn any_installed_since(
+        &self,
+        since_epoch: u64,
+        current_epoch: u64,
+        missing_surfaces: &[u64],
+    ) -> bool {
+        if missing_surfaces.is_empty() || current_epoch <= since_epoch {
+            return false;
+        }
+        let delta = current_epoch - since_epoch;
+        if delta > RECENT_INSTALLS_CAP as u64 {
+            return true;
+        }
+        for e in (since_epoch + 1)..=current_epoch {
+            let slot = (e as usize) & (RECENT_INSTALLS_CAP - 1);
+            if self.epochs[slot].load(Ordering::Acquire) != e {
+                return true;
+            }
+            let surf = self.surfaces[slot].load(Ordering::Relaxed);
+            if self.epochs[slot].load(Ordering::Acquire) != e {
+                return true;
+            }
+            if surf != 0 && missing_surfaces.binary_search(&surf).is_ok() {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 #[derive(Clone)]
-pub(super) struct Registry(Arc<Mutex<Entries>>, Arc<initial::Pending>, Arc<AtomicU64>);
+pub(super) struct Registry(
+    Arc<Mutex<Entries>>,
+    Arc<initial::Pending>,
+    Arc<AtomicU64>,
+    Arc<RecentInstalls>,
+);
 
 impl Default for Registry {
     fn default() -> Self {
         let entries = Entries::default();
         let epoch = entries.published_epoch.clone();
-        Self(Arc::new(Mutex::new(entries)), Arc::default(), epoch)
+        let recent = entries.recent_installs.clone();
+        Self(Arc::new(Mutex::new(entries)), Arc::default(), epoch, recent)
     }
 }
 
@@ -104,6 +164,7 @@ pub(super) struct Entries {
     // Installation and retirement share the original owner generation.
     installs: u64,
     published_epoch: Arc<AtomicU64>,
+    recent_installs: Arc<RecentInstalls>,
 }
 
 pub(super) struct Owner {
@@ -173,12 +234,18 @@ impl Registry {
         self.2.load(Ordering::Acquire)
     }
 
-    pub(super) fn entries(&self) -> Result<std::sync::MutexGuard<'_, Entries>, BootFault> {
-        self.0.lock().map_err(fault)
+    pub(super) fn any_installed_since(
+        &self,
+        since_epoch: u64,
+        current_epoch: u64,
+        missing_surfaces: &[u64],
+    ) -> bool {
+        self.3
+            .any_installed_since(since_epoch, current_epoch, missing_surfaces)
     }
 
-    pub(super) fn try_entries(&self) -> Option<std::sync::MutexGuard<'_, Entries>> {
-        self.0.try_lock().ok()
+    pub(super) fn entries(&self) -> Result<std::sync::MutexGuard<'_, Entries>, BootFault> {
+        self.0.lock().map_err(fault)
     }
 
     pub fn retire_imports(&self, pool: u64) -> Result<(), BootFault> {
@@ -219,6 +286,7 @@ impl Registry {
                 aliases: Default::default(),
             },
         );
+        set.recent_installs.record(set.installs, id);
         set.published_epoch.store(set.installs, Ordering::Release);
         Ok(())
     }

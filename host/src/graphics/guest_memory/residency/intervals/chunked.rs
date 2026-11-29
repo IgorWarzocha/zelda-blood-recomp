@@ -444,12 +444,6 @@ impl<T: Clone + PartialEq> Chunked<T> {
             cur: flat::RawSlice::empty(),
         }
     }
-
-    pub(super) fn into_ranges(self) -> IntoRanges<T> {
-        let mut chunks = self.chunks.into_iter();
-        let cur = chunks.next().map(Flat::into_iter);
-        IntoRanges { chunks, cur }
-    }
 }
 
 pub(super) struct Overlaps<'a, T> {
@@ -583,26 +577,3 @@ impl<'a, T> Iterator for Ranges<'a, T> {
 }
 
 impl<T> FusedIterator for Ranges<'_, T> {}
-
-pub(super) struct IntoRanges<T> {
-    chunks: std::vec::IntoIter<Flat<T>>,
-    cur: Option<flat::IntoIter<T>>,
-}
-
-impl<T> Iterator for IntoRanges<T> {
-    type Item = (Range<u64>, T);
-
-    #[inline]
-    fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            if let Some(cur) = &mut self.cur
-                && let Some(item) = cur.next()
-            {
-                return Some(item);
-            }
-            self.cur = Some(self.chunks.next()?.into_iter());
-        }
-    }
-}
-
-impl<T> FusedIterator for IntoRanges<T> {}

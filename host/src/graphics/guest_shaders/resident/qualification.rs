@@ -253,7 +253,8 @@ enum Input {
 struct BoundSelector {
     selector: Arc<Selector>,
     source: [u8; 32],
-    words: BTreeMap<BankWord, Input>,
+    // Sorted by `BankWord` (from `BTreeSet<BankWord>`), L1-resident flat array.
+    words: Box<[(BankWord, Input)]>,
     page_table: Arc<nvn::PageTable>,
 }
 
@@ -271,7 +272,7 @@ impl Selector {
         constants: &[n::ConstantBank; n::CBUF_COUNT],
         page_table: Arc<nvn::PageTable>,
     ) -> Option<Arc<dyn nvn::TextureQualifier>> {
-        let mut words = BTreeMap::new();
+        let mut words = Vec::with_capacity(self.plan.dependencies.len());
         for &(bank, byte) in &self.plan.dependencies {
             let slot = usize::from(bank);
             if !byte.is_multiple_of(4) {
@@ -305,12 +306,12 @@ impl Selector {
                 // Includes GPU-patched indirect driver words.
                 return None;
             };
-            words.insert((bank, byte), input);
+            words.push(((bank, byte), input));
         }
         Some(Arc::new(BoundSelector {
             selector: self.clone(),
             source: recipe.source.identity(),
-            words,
+            words: words.into_boxed_slice(),
             page_table,
         }))
     }
@@ -354,6 +355,21 @@ impl nvn::TextureQualifier for BoundSelector {
 }
 
 impl BoundSelector {
+    #[inline]
+    fn lookup_word(&self, key: BankWord) -> Option<&Input> {
+        if self.words.len() <= 8 {
+            self.words
+                .iter()
+                .find(|&&(k, _)| k == key)
+                .map(|(_, input)| input)
+        } else {
+            self.words
+                .binary_search_by_key(&key, |&(k, _)| k)
+                .ok()
+                .map(|idx| &self.words[idx].1)
+        }
+    }
+
     fn visit(
         &self,
         source: &n::ImageHandleValue,
@@ -361,8 +377,7 @@ impl BoundSelector {
         mut accept: impl FnMut(u32) -> Option<()>,
     ) -> Option<()> {
         let cbuf = |bank, byte, read: &mut dyn FnMut(TextureInput) -> Option<u32>| match self
-            .words
-            .get(&(bank, byte))?
+            .lookup_word((bank, byte))?
         {
             Input::Constant(value) => Some(*value),
             Input::Queued(address) => read(*address),

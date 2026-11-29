@@ -1,6 +1,6 @@
 use super::{
     encodings::Encodings,
-    fusion::{Fragment, Linked},
+    fusion::{DeferredLink, Fragment, Linked, PreparedLink},
 };
 use crate::{
     DescriptorMaterial, Device, Error, MaterialBinding, PhysicalAccesses, PhysicalSlice, Program,
@@ -167,6 +167,65 @@ impl Device {
             .map(|fragment| Linked::New(fragment, key))
     }
 
+    /// Validate positions, mapping cut and encoding cache synchronously, then
+    /// defer `Launch::bind_materials` + `r.insert_alias` onto `RecordingPool`.
+    pub(super) fn prepare_link_ordered(
+        &self,
+        original: &Program,
+        transfers: Vec<tiling::OwnedAliasTransfer>,
+        launches: Vec<LaunchMaterials>,
+        report_demands: &[PhysicalSlice],
+    ) -> Result<PreparedLink, Error> {
+        let program = &original.0;
+        if !Arc::ptr_eq(self.context(), &program.ctx) {
+            return Err(Error::WrongDevice);
+        }
+        if !program._bridges.is_empty()
+            || !program.tail.is_empty()
+            || transfers
+                .last()
+                .is_some_and(|t| t.before >= program.source.ops.len())
+            || transfers.windows(2).any(|w| w[0].before > w[1].before)
+            || if program.owns_predicate_selection() {
+                !launches.is_empty()
+            } else {
+                !program._launches.is_empty()
+                    || !program
+                        .source
+                        .metadata()
+                        .late_launches
+                        .iter()
+                        .copied()
+                        .eq(launches.iter().map(|l| l.at))
+            }
+        {
+            return Err(Error::Invalid("invalid native alias positions"));
+        }
+        program.validate(&self.maps)?;
+        let report_cuts = super::observation::report_nominations(program, report_demands);
+        let key = if transfers.is_empty()
+            && !program.source.metadata().has_scene
+            && let super::Product::Linking(Some(cache)) = &program.product
+        {
+            let key = Encodings::key(&launches, report_cuts.clone());
+            if let Some(bound) = cache.lookup(&key)? {
+                return Ok(PreparedLink::Cached(bound));
+            }
+            Some(key)
+        } else {
+            None
+        };
+        Ok(PreparedLink::Deferred(
+            DeferredLink {
+                program: original.clone(),
+                transfers,
+                launches,
+                report_cuts,
+            },
+            key,
+        ))
+    }
+
     fn link_variant(
         &self,
         program: &super::Compiled,
@@ -174,52 +233,101 @@ impl Device {
         launches: &[LaunchMaterials],
         report_cuts: Box<[super::observation::ReportSelection]>,
     ) -> Result<Fragment, Error> {
-        let replacements = if program.owns_predicate_selection() {
-            // An all-Run batch still owns its operation-local material
-            // selections. Condition presence is not the binding witness.
-            program._launches.lend_gate()?
-        } else {
-            let bound = launches
-                .iter()
-                .map(|choice| {
-                    let Op::Launch(launch) = &program.source.ops[choice.at] else {
-                        return Err(Error::Invalid("ordered material is not a launch"));
-                    };
-                    launch.bind_materials(&choice.bindings).map(Op::Launch)
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            super::LaunchOps::Ordered(bound)
-        };
-        let mut parts = Vec::new();
-        for group in transfers.chunk_by(|a, b| a.before == b.before) {
-            if group.iter().all(|transfer| transfer.replica.is_some()) {
-                // The selected image replica is already a checked native
-                // operation. It needs no Recorder or temporary footprint.
-                let ops = group
-                    .iter()
-                    .map(|transfer| transfer.replica.unwrap().operation(self.context()))
-                    .collect::<Result<Vec<_>, _>>()?;
-                parts.push((group[0].before, ops));
-                continue;
-            }
-            let mut recording = self.begin_recording();
-            self.record(&mut recording, |r| {
-                for transfer in group {
-                    r.insert_alias(transfer, tiling::AliasFootprint::ORDERED_ALIAS_PLAN)?;
-                }
-                Ok(())
-            })?;
-            debug_assert!(recording.used.is_empty() && recording.physical.is_empty());
-            parts.push((group[0].before, recording.ops));
-        }
-        Ok(Fragment {
-            source: program.source.clone(),
-            bridges: parts,
-            launches: replacements,
-            gate: program.gate.clone(),
-            report_cuts,
-        })
+        link_variant_with_shared(&self.preparation.0, program, transfers, launches, report_cuts)
     }
+}
+
+pub(super) fn link_variant_shared(
+    prep: &crate::preparation::Shared,
+    deferred: DeferredLink,
+) -> Result<Fragment, Error> {
+    let transfers: Vec<AliasTransfer<'_>> = deferred
+        .transfers
+        .iter()
+        .map(tiling::OwnedAliasTransfer::as_transfer)
+        .collect();
+    link_variant_with_shared(
+        prep,
+        &deferred.program.0,
+        &transfers,
+        &deferred.launches,
+        deferred.report_cuts,
+    )
+}
+
+fn link_variant_with_shared(
+    prep: &crate::preparation::Shared,
+    program: &super::Compiled,
+    transfers: &[AliasTransfer<'_>],
+    launches: &[LaunchMaterials],
+    report_cuts: Box<[super::observation::ReportSelection]>,
+) -> Result<Fragment, Error> {
+    let replacements = if program.owns_predicate_selection() {
+        // An all-Run batch still owns its operation-local material
+        // selections. Condition presence is not the binding witness.
+        program._launches.lend_gate()?
+    } else {
+        let bound = launches
+            .iter()
+            .map(|choice| {
+                let Op::Launch(launch) = &program.source.ops[choice.at] else {
+                    return Err(Error::Invalid("ordered material is not a launch"));
+                };
+                launch.bind_materials(&choice.bindings).map(Op::Launch)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        super::LaunchOps::Ordered(bound)
+    };
+    let mut parts = Vec::new();
+    for group in transfers.chunk_by(|a, b| a.before == b.before) {
+        if group.iter().all(|transfer| transfer.replica.is_some()) {
+            // The selected image replica is already a checked native
+            // operation. It needs no Recorder or temporary footprint.
+            let ops = group
+                .iter()
+                .map(|transfer| transfer.replica.unwrap().operation(&prep.ctx))
+                .collect::<Result<Vec<_>, _>>()?;
+            parts.push((group[0].before, ops));
+            continue;
+        }
+        let mut timestamp_count = 0u32;
+        let mut used = platform::fast_hash::FastHashMap::default();
+        let mut ops = Vec::new();
+        let mut pending = Vec::new();
+        let mut footprint = crate::footprint::Footprint::default();
+        let mut physical = Vec::new();
+        let mut prepared_uploads = Vec::new();
+        let mut upload_ids = FastHashSet::default();
+        let mut r = crate::Recorder {
+            timestamp_ready: prep.clock.get().is_some(),
+            timestamp_count: &mut timestamp_count,
+            tiling: &prep.tiling,
+            astc: &prep.astc,
+            uploads: &prep.uploads,
+            ctx: &prep.ctx,
+            maps: None,
+            used: &mut used,
+            ops: &mut ops,
+            pending: &mut pending,
+            footprint: &mut footprint,
+            physical: &mut physical,
+            prepared_uploads: &mut prepared_uploads,
+            upload_ids: &mut upload_ids,
+            detached: None,
+        };
+        for transfer in group {
+            r.insert_alias(transfer, tiling::AliasFootprint::ORDERED_ALIAS_PLAN)?;
+        }
+        debug_assert!(used.is_empty() && physical.is_empty());
+        parts.push((group[0].before, ops));
+    }
+    Ok(Fragment {
+        source: program.source.clone(),
+        bridges: parts,
+        launches: replacements,
+        gate: program.gate.clone(),
+        report_cuts,
+    })
 }
 
 pub(super) fn interleaved_positions<'a>(

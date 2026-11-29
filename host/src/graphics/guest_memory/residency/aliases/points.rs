@@ -37,6 +37,7 @@ impl AliasPoints {
 pub(in crate::graphics::guest_memory) struct AliasGeometryPlan {
     pub points: AliasPoints,
     pub missing: bool,
+    pub missing_surfaces: Box<[u64]>,
     pub mapping: MappingProof,
 }
 
@@ -49,6 +50,7 @@ impl Entries {
         let mut rows = Vec::new();
         let mut mappings = Vec::new();
         let mut missing = false;
+        let mut missing_surfaces = Vec::new();
         let mut selectors = false;
         for (source_point, point) in program.access_points().iter().enumerate() {
             let mut writers_complete = true;
@@ -57,6 +59,9 @@ impl Entries {
                 mappings.push(product.mapping);
                 writers_complete &= !product.missing_writer;
                 missing |= product.missing;
+                if !product.missing_surfaces.is_empty() {
+                    missing_surfaces.extend_from_slice(&product.missing_surfaces);
+                }
                 Some(product.effect)
             } else {
                 None
@@ -71,6 +76,9 @@ impl Entries {
                 let product = self.material(pools, dir)?;
                 mappings.push(product.mapping);
                 missing |= product.missing;
+                if !product.missing_surfaces.is_empty() {
+                    missing_surfaces.extend_from_slice(&product.missing_surfaces);
+                }
                 writers_complete &= !product.missing_writer;
                 if !product.effects.is_empty() || dir.ordered_count() != 0 {
                     let qualifier = point
@@ -130,6 +138,8 @@ impl Entries {
                 rows.push(derived);
             }
         }
+        missing_surfaces.sort_unstable();
+        missing_surfaces.dedup();
         Ok(AliasGeometryPlan {
             points: AliasPoints {
                 points: rows,
@@ -138,6 +148,7 @@ impl Entries {
             },
             mapping: MappingProof::join(mappings),
             missing,
+            missing_surfaces: missing_surfaces.into_boxed_slice(),
         })
     }
     pub(super) fn collect_use(

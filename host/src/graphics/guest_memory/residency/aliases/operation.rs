@@ -86,30 +86,62 @@ impl Cut<'_> {
     ) -> Result<SealedCopies, BootFault> {
         let mut work = Copies::default();
         raw_writes.clear();
-        raw.visit(
-            |bounds| {
-                self.accepted.current.may_have_image(&bounds)
-                    || self.state.pending.current.may_have_image(&bounds)
-            },
-            |bytes, bridge| {
-                let span = bytes.address..bytes.address + bytes.size;
-                if bytes.write && bytes.size != 0 {
-                    raw_writes.push(span.clone());
-                }
-                // The condition may skip even a full overwrite. Acquire the old
-                // image-backed bytes before the action publishes raw authority.
-                // Native linking keeps this representation bridge outside the gate.
-                if bridge && (bytes.read || (bytes.write && (!bytes.overwrite || predicate))) {
-                    self.accepted.current.visit_images(
-                        &self.state.pending.current,
-                        span,
-                        |part, image| {
+        let accepted_has_images = self.accepted.current.has_any_images();
+        let pending_has_images = self.state.pending.current.has_any_images();
+        if !accepted_has_images && !pending_has_images {
+            if let Raw::Program(physical) = raw
+                && physical.potential_writers().next().is_some()
+            {
+                raw.visit(
+                    |_| false,
+                    |bytes, _| {
+                        if bytes.write && bytes.size != 0 {
+                            raw_writes.push(bytes.address..bytes.address + bytes.size);
+                        }
+                    },
+                );
+            }
+        } else {
+            let cur_gen = self.state.pending.current.image_insert_gen();
+            if self.state.no_image_gen != cur_gen {
+                self.state.no_image_cache = [(0, 0); 16];
+                self.state.no_image_gen = cur_gen;
+            }
+            let accepted_current = &self.accepted.current;
+            let pending_current = &self.state.pending.current;
+            let no_image_cache = &mut self.state.no_image_cache;
+            raw.visit(
+                |bounds| {
+                    let key = (bounds.start, bounds.end);
+                    let slot = ((key.0 ^ key.1.rotate_left(13))
+                        .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                        >> 60) as usize;
+                    if no_image_cache[slot] == key {
+                        return false;
+                    }
+                    let hit = (accepted_has_images && accepted_current.may_have_image(&bounds))
+                        || (pending_has_images && pending_current.may_have_image(&bounds));
+                    if !hit {
+                        no_image_cache[slot] = key;
+                    }
+                    hit
+                },
+                |bytes, bridge| {
+                    let span = bytes.address..bytes.address + bytes.size;
+                    if bytes.write && bytes.size != 0 {
+                        raw_writes.push(span.clone());
+                    }
+                    // The condition may skip even a full overwrite. Acquire the old
+                    // image-backed bytes before the action publishes raw authority.
+                    // Native linking keeps this representation bridge outside the gate.
+                    if bridge && (bytes.read || (bytes.write && (!bytes.overwrite || predicate))) {
+                        accepted_current.visit_images(pending_current, span, |part, image| {
                             work.raw(image, part);
-                        },
-                    );
-                }
-            },
-        );
+                        });
+                    }
+                },
+            );
+        }
         coalesce_raw_writes(raw_writes);
         // A group_ready group is read-only and stays ready across work.seal()
         // and represented_elsewhere(). Collect only unready groups in one pass
@@ -142,10 +174,24 @@ impl Cut<'_> {
                 let image = &access.image;
                 let (needed, whole) = match self.state.replicas.demand(image) {
                     replicas::Demand::Ready => continue,
-                    replicas::Demand::First | replicas::Demand::Full => {
+                    replicas::Demand::First => {
+                        if diag::active() {
+                            self.state.diag.demand_first += 1;
+                        }
                         (image.geometry.ranges.as_slice(), true)
                     }
-                    replicas::Demand::Partial(stale) => (stale, false),
+                    replicas::Demand::Full => {
+                        if diag::active() {
+                            self.state.diag.demand_full += 1;
+                        }
+                        (image.geometry.ranges.as_slice(), true)
+                    }
+                    replicas::Demand::Partial(stale) => {
+                        if diag::active() {
+                            self.state.diag.demand_partial += 1;
+                        }
+                        (stale, false)
+                    }
                 };
                 work.acquire_image(image, !whole, |runs| {
                     if whole && let Some((prior, replica)) = self.direct_replica(image) {
@@ -179,9 +225,14 @@ impl Cut<'_> {
         // Both transfer directions see the original operation cut. Publish
         // their replicas before applying the ordinary operation's writes.
         let work = work.seal(self);
+        if diag::active() {
+            work.record_diag(&mut self.state.diag);
+        }
+        let mut words_mutated = false;
         for (image, spans, to_raw) in work.groups() {
             if to_raw {
                 self.state.pending.words.invalidate_disjoint(spans);
+                words_mutated = true;
             }
             self.state.replicas.represented_elsewhere(spans, to_raw);
             if !to_raw {
@@ -204,10 +255,14 @@ impl Cut<'_> {
                 self.state.replicas.admit_group(group);
             }
         }
-        for range in raw_writes.iter() {
-            self.write_raw_plane(range.clone(), OwnerPlane::Raw);
+        if !raw_writes.is_empty() {
+            words_mutated = true;
+            for range in raw_writes.iter() {
+                self.write_raw_plane(range.clone(), OwnerPlane::Raw);
+            }
         }
         for access in unready.iter().copied().flat_map(rows::Group::writes) {
+            words_mutated = true;
             let retained = self.state.replicas.begin_write(&access.image);
             let bounds = replicas::bounds(&access.image);
             self.state.pending.words.invalidate(bounds.clone());
@@ -226,6 +281,9 @@ impl Cut<'_> {
                     .current
                     .set_disjoint(ranges, OwnerPlane::Image(Arc::new(access.image.clone())));
             }
+        }
+        if words_mutated {
+            self.state.words_gen = self.state.words_gen.wrapping_add(1);
         }
         Ok(work)
     }
@@ -247,12 +305,12 @@ impl Cut<'_> {
             (
                 &src.surface,
                 &src.geometry.backing,
-                src.geometry.region.as_ref().ok()?,
+                src.geometry.region.as_deref().ok()?,
             ),
             (
                 &dst.surface,
                 &dst.geometry.backing,
-                dst.geometry.region.as_ref().ok()?,
+                dst.geometry.region.as_deref().ok()?,
             ),
         )?;
         if !self.state.replicas.owns(src) {

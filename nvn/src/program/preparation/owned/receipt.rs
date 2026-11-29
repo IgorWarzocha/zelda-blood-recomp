@@ -185,6 +185,35 @@ impl<T> PreparedMetadata<T> {
             };
         (result, ran_here)
     }
+
+    /// Wait for the worker thread to finish a queued job instead of stealing it
+    /// back onto the queue owner thread. Only runs inline if never queued.
+    pub(in crate::program) fn finish_waiting(mut self) -> Result<T, Error> {
+        if let Some(job) = self.inline.take() {
+            job();
+        } else if self.queued.is_none() {
+            if let Some(job) = self.claim.take().and_then(|claim| take_claim(&claim)) {
+                job();
+            }
+        } else {
+            self.promote();
+            // Drop our claim handle so WorkQueue::close() drops Producer if shut down.
+            self.claim = None;
+        }
+        if !self.ready() {
+            let state = self.slot.state.lock().unwrap();
+            drop(
+                self.slot
+                    .finished
+                    .wait_while(state, |state| matches!(state, ResultState::Waiting(_)))
+                    .unwrap(),
+            );
+        }
+        match std::mem::replace(&mut *self.slot.state.lock().unwrap(), ResultState::Taken) {
+            ResultState::Completed(result) => result,
+            _ => unreachable!("one original metadata completion"),
+        }
+    }
 }
 
 impl<T> Drop for PreparedMetadata<T> {
