@@ -27,7 +27,16 @@ impl Fragment {
     fn op_count(&self) -> usize {
         self.source.ops.len()
             + self.gate.prelude_count()
-            + self.bridges.iter().map(|(_, ops)| ops.len()).sum::<usize>()
+            + self
+                .bridges
+                .iter()
+                .flat_map(|(_, ops)| ops.iter())
+                .map(|op| match op {
+                    Op::TileTransfer(_) => 64,
+                    Op::CopyImage(_) => 4,
+                    _ => 1,
+                })
+                .sum::<usize>()
     }
 
     fn owned_encoding_input_bytes(&self) -> usize {
@@ -67,7 +76,10 @@ impl FragmentSpec {
             Self::Deferred(d) => {
                 d.program.0.source.ops.len()
                     + d.program.0.gate.prelude_count()
-                    + d.transfers.len()
+                    + d.transfers
+                        .iter()
+                        .map(|t| if t.replica.is_some() { 4 } else { 64 })
+                        .sum::<usize>()
             }
         }
     }

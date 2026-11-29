@@ -54,6 +54,7 @@ pub(super) struct Replicas {
     classes: [Option<SizeClass>; 64],
     classes_mask: u64,
     extents: Vec<Range<u64>>,
+    extent_scratch: Vec<Range<u64>>,
     stale_removes: u32,
     min_start: u64,
     max_end: u64,
@@ -71,6 +72,7 @@ impl Default for Replicas {
             classes: [const { None }; 64],
             classes_mask: 0,
             extents: Vec::new(),
+            extent_scratch: Vec::new(),
             stale_removes: 0,
             min_start: u64::MAX,
             max_end: 0,
@@ -159,10 +161,12 @@ impl Replicas {
     fn refresh_extents(&mut self) {
         self.extents.clear();
         self.stale_removes = 0;
-        let mut spans: Vec<Range<u64>> = self.ready.values().map(|r| r.bounds.clone()).collect();
-        spans.sort_unstable_by_key(|r| r.start);
+        self.extent_scratch.clear();
+        self.extent_scratch
+            .extend(self.ready.values().map(|r| r.bounds.clone()));
+        self.extent_scratch.sort_unstable_by_key(|r| r.start);
         const MERGE_GAP: u64 = 4096;
-        for range in spans {
+        for range in self.extent_scratch.drain(..) {
             if let Some(last) = self.extents.last_mut()
                 && range.start <= last.end.saturating_add(MERGE_GAP)
             {
@@ -174,6 +178,14 @@ impl Replicas {
         if let (Some(first), Some(last)) = (self.extents.first(), self.extents.last()) {
             self.min_start = first.start;
             self.max_end = last.end;
+        }
+    }
+
+    #[inline]
+    fn maybe_refresh_extents(&mut self) {
+        let threshold = self.ready.len().max(1024).min(u32::MAX as usize) as u32;
+        if self.stale_removes >= threshold {
+            self.refresh_extents();
         }
     }
 
@@ -280,8 +292,9 @@ impl Replicas {
                 .filter_map(|(&id, r)| (r.geometry.strong_count() == 0).then_some(id))
                 .collect();
             for id in expired {
-                self.remove(id);
+                self.remove_inner(id);
             }
+            self.maybe_refresh_extents();
         }
     }
 
@@ -373,8 +386,9 @@ impl Replicas {
             }
         }
         for id in stale {
-            self.remove(id);
+            self.remove_inner(id);
         }
+        self.maybe_refresh_extents();
     }
 
     /// An image replica shares unchanged authority. An actual image-to-raw
@@ -414,6 +428,11 @@ impl Replicas {
     }
 
     fn remove(&mut self, id: usize) {
+        self.remove_inner(id);
+        self.maybe_refresh_extents();
+    }
+
+    fn remove_inner(&mut self, id: usize) {
         let removed = self.ready.remove(&id).unwrap();
         if removed.producer != Producer::None {
             drop_producer(&mut self.producers, id);
@@ -443,9 +462,6 @@ impl Replicas {
             bucket.min_start = bucket.entries[0].0;
         }
         self.stale_removes = self.stale_removes.saturating_add(1);
-        if self.stale_removes >= 64 {
-            self.refresh_extents();
-        }
     }
 }
 

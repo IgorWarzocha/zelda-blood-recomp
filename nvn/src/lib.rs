@@ -96,8 +96,8 @@ mod command_capacity {
                 source_operations: 1024,
                 ready_programs: 1024,
                 ready_prefixes: 2048,
-                group_fragments: 256,
-                group_operations: 1024,
+                group_fragments: 16,
+                group_operations: 256,
                 ordered_recordings: 16,
                 publication_charge: 512 << 20,
             }

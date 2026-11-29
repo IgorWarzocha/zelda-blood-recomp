@@ -22,9 +22,9 @@ pub const SLAB_SIZE: u64 = 16 << 20;
 /// Pools at or above this size get their own exact DMA-BUF BO unless already covered.
 pub const LARGE_POOL_THRESHOLD: u64 = 4 << 20;
 /// Hard ceiling on live imported DMA-BUF BOs to bound AMDGPU resident BO count.
-pub const MAX_HOST_IMPORT_BOS: usize = 256;
+pub const MAX_HOST_IMPORT_BOS: usize = 512;
 /// Soft ceiling for creating new small (< 1 MiB) DMA-BUF BOs so large pools/slabs stay reserved.
-pub const SMALL_BO_CAP: usize = 192;
+pub const SMALL_BO_CAP: usize = 384;
 
 static LIVE_BOS: AtomicUsize = AtomicUsize::new(0);
 static PEAK_BOS: AtomicUsize = AtomicUsize::new(0);
