@@ -46,6 +46,7 @@ class VisualGate:
         self.blank_seconds = blank_seconds
         self.ready_at = None
         self.present_at = None
+        self.visual_return_at = None
         self.movie_at = None
         self.visible_source_at = None
         self.media_seconds = 0.0
@@ -163,6 +164,8 @@ class VisualGate:
             if (self.blank_kind == "black" and self.blank_since is not None
                     and self.interactive_at is not None
                     and self.blank_since >= self.interactive_at):
+                if self.visual_return_at is None:
+                    self.visual_return_at = elapsed
                 self.checkpoint("post-input-visual-return", elapsed, image=image_name,
                                 meaning="nonblank after black transition; scene and gameplay unverified")
             self.blank_since = None

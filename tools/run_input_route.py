@@ -13,11 +13,15 @@ STAGE_SECONDS = 240
 EDGE_FRAMES = 8
 
 
-def button(path, down):
+def write_live_input(path, line):
     # Existing game-local input is focus-independent. Replace the whole line.
     pending = path.with_suffix(".pending")
-    pending.write_text("A\n" if down else "\n")
+    pending.write_text(f"{line}\n" if line else "\n")
     pending.replace(path)
+
+
+def button(path, down):
+    write_live_input(path, "A" if down else "")
 
 
 def menu_visible(image, menu):
@@ -171,3 +175,86 @@ class InputRoute:
                 gate.checkpoint("menu-gameplay-input-started", elapsed,
                                 meaning="A input only; menu and gameplay not verified")
             self.edge(True, pid, elapsed, log, gate.present_frame)
+
+
+class CameraPan:
+    """Opt-in right-stick 360-degree pan once Kokiri Forest visuals appear."""
+
+    def __init__(self, path, *, frames=64, delay=1.5, stick_x=32767):
+        self.path = path
+        self.frames = frames
+        self.delay = delay
+        self.stick_x = stick_x
+        self.max_seconds = max(90.0, frames * 1.0)
+        self.active = False
+        self.done = False
+        self.started_at = None
+        self.start_frame = None
+        self.finished_at = None
+
+    def release(self, pid, elapsed, log, gate, *, cleanup=False):
+        write_live_input(self.path, "")
+        self.active = False
+        self.done = True
+        self.finished_at = elapsed
+        now = time.monotonic_ns()
+        delta = (gate.present_frame - self.start_frame) if self.start_frame is not None else 0
+        receipt = dict(
+            monotonic_ns=now,
+            host_pid=pid,
+            action="camera-pan-360",
+            phase="end",
+            buttons="",
+            rstick=[0, 0],
+            present_frame=gate.present_frame,
+            frames=delta,
+        )
+        if cleanup:
+            receipt["cleanup"] = True
+        log.write(json.dumps(receipt) + "\n")
+        log.flush()
+        if not cleanup and self.started_at is not None:
+            gate.checkpoint(
+                "camera-pan-360-complete",
+                elapsed,
+                frames=delta,
+                duration_seconds=round(elapsed - self.started_at, 2),
+            )
+
+    def advance(self, gate, pid, elapsed, log):
+        if self.done or pid is None or gate.failure:
+            return
+        if not self.active:
+            if (gate.visual_return_at is None
+                    or elapsed < gate.visual_return_at + self.delay
+                    or gate.present_frame <= 0):
+                return
+            write_live_input(self.path, f"RSTICK:{self.stick_x}:0")
+            now = time.monotonic_ns()
+            self.active = True
+            self.started_at = elapsed
+            self.start_frame = gate.present_frame
+            receipt = dict(
+                monotonic_ns=now,
+                host_pid=pid,
+                action="camera-pan-360",
+                phase="start",
+                buttons="",
+                rstick=[self.stick_x, 0],
+                present_frame=gate.present_frame,
+                target_frames=self.frames,
+            )
+            log.write(json.dumps(receipt) + "\n")
+            log.flush()
+            gate.checkpoint(
+                "camera-pan-360-started",
+                elapsed,
+                stick_x=self.stick_x,
+                target_frames=self.frames,
+                start_frame=gate.present_frame,
+            )
+            return
+        delta = gate.present_frame - self.start_frame
+        if ((delta >= self.frames and elapsed >= self.started_at + 1.0)
+                or elapsed >= self.started_at + self.max_seconds):
+            self.release(pid, elapsed, log, gate, cleanup=False)

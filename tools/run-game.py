@@ -25,7 +25,7 @@ import run_capture
 import run_gamescope
 import run_host_build
 import run_resources
-from run_input_route import InputRoute, button
+from run_input_route import CameraPan, InputRoute, button
 from run_video_capture import VideoCapture
 from run_window_capture import WindowCapture
 from run_owned_process import HostProcess, identity, stop_launch
@@ -112,6 +112,14 @@ def main():
                         help="default 3 follows rendered Continue, first save and Load; other counts are timed diagnostics")
     inputs.add_argument("--movie-only", dest="input_pulses", action="store_const", const=None,
                         help="disable automatic input for movie-only or externally controlled runs")
+    parser.add_argument("--pan-360", action="store_true",
+                        help="execute an automated 360-degree right-stick camera pan as soon as Forest loads")
+    parser.add_argument("--pan-360-frames", type=int, default=64, metavar="FRAMES",
+                        help="guest presented frames to hold right stick during --pan-360 (default: 64)")
+    parser.add_argument("--pan-360-delay", type=float, default=1.5, metavar="SECONDS",
+                        help="seconds after post-input-visual-return before starting --pan-360 (default: 1.5)")
+    parser.add_argument("--pan-360-stick", type=int, default=32767, metavar="AXIS",
+                        help="right-stick X deflection in -32767..32767 for --pan-360 (default: 32767)")
     parser.add_argument("--record-video", nargs="?", const=12.0, type=float, default=None, metavar="SECONDS",
                         help="capture gameplay MP4 after Forest load (or first present in --movie-only); optional duration default 12s")
     parser.add_argument("--record-video-delay", type=float, default=5.0, metavar="SECONDS",
@@ -144,6 +152,15 @@ def main():
         parser.error("--input-delay must be finite and nonnegative")
     if args.input_pulses is not None and args.input_pulses < 1:
         parser.error("--input-pulses requires a positive count")
+    if args.pan_360:
+        if args.input_pulses is None:
+            parser.error("--pan-360 cannot be combined with --movie-only")
+        if args.pan_360_frames < 1:
+            parser.error("--pan-360-frames must be positive")
+        if not math.isfinite(args.pan_360_delay) or args.pan_360_delay < 0:
+            parser.error("--pan-360-delay must be finite and nonnegative")
+        if not 0 < abs(args.pan_360_stick) <= 32767:
+            parser.error("--pan-360-stick must be nonzero and within -32767..32767")
     if args.memory_gib is not None and args.memory_gib < 1:
         parser.error("--memory-gib must be positive")
     if args.watch_address is not None and (args.mode != "load" or args.watch_address <= 0):
@@ -220,6 +237,8 @@ def main():
                         cpu_stats=env.get("ZELDA_CPU_STATS") == "1",
                         frame_causal_armed="ZELDA_FRAME_CAUSAL_TRACE" in env),
                     shader_preparation=dict(policy="local", startup="desktop", live_cold="desktop"),
+                    camera_pan_360=(dict(frames=args.pan_360_frames, delay=args.pan_360_delay, stick_x=args.pan_360_stick)
+                                    if args.pan_360 else None),
                     cpu_budget=run_resources.settings(args.cpu_limit),
                     revision=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                     dirty=subprocess.check_output(["git", "status", "--short"], text=True),
@@ -228,9 +247,13 @@ def main():
     (out / "run.json").write_text(json.dumps(manifest, indent=2))
     live_input = out / "live-input.txt" if args.input_pulses else None
     route = None
+    pan = None
     if live_input is not None:
         button(live_input, False)
         route = InputRoute(live_input, args.input_pulses, args.input_delay, args.mode)
+        if args.pan_360:
+            pan = CameraPan(live_input, frames=args.pan_360_frames,
+                            delay=args.pan_360_delay, stick_x=args.pan_360_stick)
         env["DKB_LIVE_INPUT"] = str(live_input)
     observed_input = Path(env["DKB_LIVE_INPUT"]) if env.get("DKB_LIVE_INPUT") else None
     if args.build:
@@ -380,6 +403,8 @@ def main():
                         print(f"{elapsed:.0f}s: interrupted game for actual all-thread GDB stall capture", flush=True)
                 if route is not None and not interrupted:
                     route.advance(gate, pid, elapsed, inputs)
+                if pan is not None and not interrupted and (route is None or (route.finished_at is not None and not route.held)):
+                    pan.advance(gate, pid, elapsed, inputs)
                 gate.observe_input(observed_input, elapsed)
                 if (causal_trigger is not None and route is not None and route.started_at is not None
                         and elapsed >= route.started_at + args.frame_causal_on_input):
@@ -427,8 +452,10 @@ def main():
                     checkpoint_reported = True
                     if args.checkpoint_to:
                         publish(out, [args.checkpoint_to], "checkpoint")
-                time.sleep(0.4)
+                time.sleep(0.1 if (pan is not None and pan.active) else 0.4)
         finally:
+            if pan is not None and pan.active:
+                pan.release(pid, time.monotonic() - start, inputs, gate, cleanup=True)
             if route is not None and route.held:
                 route.edge(False, pid, time.monotonic() - start, inputs, gate.present_frame, cleanup=True)
             elif live_input is not None:
