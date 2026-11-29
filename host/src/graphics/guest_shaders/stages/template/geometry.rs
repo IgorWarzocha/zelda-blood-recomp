@@ -26,7 +26,6 @@ pub(super) struct Geometry {
     pub windows: Arc<[Window]>,
     pub tables: roots::indexed::Tables,
     pub hints: Arc<[Option<u64>]>,
-    bank_independent: bool,
 }
 
 pub(super) struct Capture {
@@ -39,27 +38,6 @@ pub(super) struct Capture {
 }
 
 impl Inputs {
-    /// The retained access bounds and weak binding-owner proof describe
-    /// geometry only. Publication pressure cannot invalidate either.
-    pub fn retire_snapshots(&mut self) -> impl Sized + use<> {
-        let geometry = if self
-            .geometry
-            .as_ref()
-            .is_some_and(|(_, geometry)| geometry.bank_independent)
-        {
-            None
-        } else {
-            self.geometry.take()
-        };
-        (
-            std::mem::take(&mut self.captured),
-            self.words.take(),
-            self.geometry_banks.take(),
-            geometry,
-            self.windows.take(),
-        )
-    }
-
     pub fn values(
         &mut self,
         source: &n::Source,
@@ -169,7 +147,6 @@ impl Inputs {
                 windows,
                 tables,
                 hints,
-                bank_independent: program.geometry_ignores_banks(),
             })
         };
         self.geometry_banks = Some(banks.clone());

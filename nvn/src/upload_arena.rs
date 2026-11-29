@@ -244,35 +244,6 @@ impl UploadWitness {
 }
 
 impl Mapped {
-    pub(crate) fn publication(pointer: NonNull<u8>) -> Self {
-        Self {
-            pointer,
-            transfer_source: false,
-            epoch: RwLock::new(0),
-        }
-    }
-
-    /// Every physical consumer retains this original Buffer, including Span-only
-    /// native owners. The epoch also excludes any old immutable host reader.
-    pub(crate) fn exclusive<T>(
-        buffer: &Arc<Buffer>,
-        write: impl FnOnce(&mut [u8]) -> T,
-    ) -> Result<T, Error> {
-        let mapped = buffer
-            .arena
-            .get()
-            .ok_or(Error::Invalid("unmapped publication"))?;
-        let mut epoch = mapped.epoch.write().unwrap();
-        if Arc::strong_count(buffer) != 1 {
-            return Err(Error::Invalid("publication still has physical consumers"));
-        }
-        *epoch = epoch.checked_add(1).expect("publication epoch exhausted");
-        let bytes = unsafe {
-            std::slice::from_raw_parts_mut(mapped.pointer.as_ptr(), buffer.size as usize)
-        };
-        Ok(write(bytes))
-    }
-
     pub(crate) fn initialize_zeroed(
         span: &Span,
         write: impl FnOnce(u64, &mut [u8]) -> Result<(), Error>,

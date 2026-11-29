@@ -34,11 +34,6 @@ impl SparseData {
             }
             previous = Some(offset);
         }
-        // The existing slot charge reserves four native-byte sizes for this
-        // original pair storage. Ordinary geometric Vec growth already fits.
-        if words.capacity() > len / 2 {
-            words = words.into_boxed_slice().into_vec();
-        }
         Ok(Self(Arc::new(Value {
             len,
             words,

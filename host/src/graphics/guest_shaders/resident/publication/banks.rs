@@ -33,11 +33,18 @@ pub(super) struct Mapped {
     holes: Vec<nvn::MapVacancy>,
     proof: MappingProof,
 }
+pub(super) struct PrivateSpec {
+    pub slot: u8,
+    pub prefix: usize,
+    pub fixed: Option<Arc<[std::ops::Range<u32>]>>,
+    pub ignored: [u32; 3],
+}
 pub(super) struct Bound<'a> {
     pub constant: n::ConstantBank,
     pub uses: nvn::PhysicalInputs,
     pub holes: &'a [nvn::MapVacancy],
     pub indirect: Option<PhysicalSlice>,
+    pub private_spec: Option<PrivateSpec>,
 }
 impl Default for Bound<'_> {
     fn default() -> Self {
@@ -46,6 +53,7 @@ impl Default for Bound<'_> {
             uses: Default::default(),
             holes: &[],
             indirect: None,
+            private_spec: None,
         }
     }
 }
@@ -140,18 +148,19 @@ impl Binding {
             let Self::Private(data) = self else {
                 unreachable!()
             };
+            let fixed = if extra_consumer { None } else { fixed_reads };
             let slice = bytes
-                .publish(
-                    data,
-                    device,
-                    prefix,
-                    if extra_consumer { None } else { fixed_reads },
-                    ignored,
-                )
+                .publish(data, device, prefix, fixed, ignored)
                 .map_err(fault)?;
             return Ok(Bound {
                 constant: immutable_constant(slice.address(), slice.size())?,
                 uses: data.inputs(slice, nvn::PhysicalReadRole::Uniform),
+                private_spec: Some(PrivateSpec {
+                    slot: slot as u8,
+                    prefix,
+                    fixed: fixed.cloned(),
+                    ignored,
+                }),
                 ..Bound::default()
             });
         }
@@ -249,6 +258,7 @@ impl Binding {
             uses: mapped.reads.clone(),
             holes: &mapped.holes,
             indirect: None,
+            private_spec: None,
         })
     }
 }

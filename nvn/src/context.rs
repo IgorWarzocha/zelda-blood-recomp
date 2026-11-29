@@ -13,7 +13,10 @@ mod tape_reclaim {
         /// A reclaim hint is not a memory reservation. Drop arena-owned idle
         /// backing across the device before retrying the actual allocator.
         pub(crate) fn reclaim_idle_capacity(&self, role: &'static str, images: bool) -> bool {
-            let (pages, bytes) = self.upload_arenas.reclaim_idle();
+            let (arena_pages, arena_bytes) = self.upload_arenas.reclaim_idle();
+            let (pub_slabs, pub_bytes) = self.publication_pools.reclaim_idle();
+            let pages = arena_pages + pub_slabs;
+            let bytes = arena_bytes + pub_bytes;
             let renderer = self.renderer.reclaim_idle_storage(images);
             if pages != 0 || renderer {
                 platform::frame_trace::event(
@@ -145,6 +148,7 @@ pub(crate) struct Context {
     pub tape_retirement: std::sync::OnceLock<std::sync::Weak<crate::program::tapes::Cache>>,
     pub owner_retirement: std::sync::OnceLock<std::sync::Weak<crate::retirement::Progress>>,
     pub upload_arenas: crate::upload_arena::Registry,
+    pub publication_pools: crate::publication::Registry,
     pub artifacts: std::sync::OnceLock<native_vk::graphics::DeviceArtifacts>,
     pub heap_plans: crate::descriptor::HeapPlans,
     pub launch_cache: std::sync::OnceLock<std::sync::Weak<crate::execute::plan::Cache>>,
@@ -176,6 +180,7 @@ impl Context {
             tape_retirement: Default::default(),
             owner_retirement: Default::default(),
             upload_arenas: Default::default(),
+            publication_pools: Default::default(),
             artifacts: Default::default(),
             heap_plans: Default::default(),
             launch_cache: Default::default(),

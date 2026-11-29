@@ -51,7 +51,14 @@ pub(super) struct Resolved {
     pub uses: nvn::PhysicalInputs,
     pub holes: Vec<nvn::MapVacancy>,
     pub spans: root_data::Spans,
+    /// `Some((addr, count))` when empty or backed by a retained DMA-BUF import;
+    /// `None` when the directory must be published transiently into the ReBAR slab ring.
+    imported_memory: Option<(u64, u32)>,
+}
+pub(super) struct BoundWindows {
+    pub resolved: Arc<Resolved>,
     pub memory: (u64, u32),
+    pub directory_use: Option<PhysicalUse>,
 }
 impl Resolved {
     pub(super) fn trace_admission(&self, source: &n::Source) {
@@ -86,7 +93,7 @@ impl Windows {
         input: &Arc<[roots::Window]>,
         device: &Device,
         graphics: bool,
-    ) -> Result<Arc<Resolved>, BootFault> {
+    ) -> Result<BoundWindows, BootFault> {
         let mut work = Work::new(device);
         if let Some(current) = &self.current
             && Arc::ptr_eq(&current.input, input)
@@ -95,7 +102,28 @@ impl Windows {
                 .current(device, current.uses.iter(), &[], &current.holes)
         {
             work.product_lends = 1;
-            return Ok(current.clone());
+            if let Some(memory) = current.imported_memory {
+                return Ok(BoundWindows {
+                    resolved: current.clone(),
+                    memory,
+                    directory_use: None,
+                });
+            }
+            let spans = current.spans.get().unwrap();
+            let slice = self
+                .data
+                .publish_rows(device, spans, |span| span.words())
+                .map_err(fault)?;
+            let memory = (slice.address(), spans.len() as u32);
+            return Ok(BoundWindows {
+                resolved: current.clone(),
+                memory,
+                directory_use: Some(PhysicalUse {
+                    range: slice,
+                    write: false,
+                    read_role: nvn::PhysicalReadRole::Private,
+                }),
+            });
         }
         self.current = None;
         let proof = MappingProof::capture(device);
@@ -215,17 +243,23 @@ impl Windows {
             roots::disjoint(&resolved).into()
         };
         work.directory_rows = spans.len();
-        let memory = if spans.is_empty() {
-            (0, 0)
+        let (memory, imported_memory, directory_use) = if spans.is_empty() {
+            ((0, 0), Some((0, 0)), None)
         } else {
-            let slice = self.publish_directory(device, &spans, graphics)?;
+            let (slice, imported) = self.publish_directory(device, &spans, graphics)?;
             let memory = (slice.address(), spans.len() as u32);
-            uses.push(PhysicalUse {
+            let dir_use = PhysicalUse {
                 range: slice,
                 write: false,
                 read_role: nvn::PhysicalReadRole::Private,
-            });
-            memory
+            };
+            if imported {
+                uses.push(dir_use);
+                (memory, Some(memory), None)
+            } else {
+                // Never retain a transient ReBAR slab reference inside `Resolved::uses`.
+                (memory, None, Some(dir_use))
+            }
         };
         self.proof = proof;
         let published = root_data::Spans::default();
@@ -235,15 +269,17 @@ impl Windows {
             uses: uses.into(),
             holes,
             spans: published,
-            memory,
+            imported_memory,
         });
         work.product_builds = 1;
-        if memory.1 == 0 || self.imported.is_some() || self.data.retained() {
-            self.current = Some(current.clone());
-            self.rows = rows.finish();
-            self.ranges = ranges;
-        }
-        Ok(current)
+        self.current = Some(current.clone());
+        self.rows = rows.finish();
+        self.ranges = ranges;
+        Ok(BoundWindows {
+            resolved: current,
+            memory,
+            directory_use,
+        })
     }
 
     fn publish_directory(
@@ -251,7 +287,7 @@ impl Windows {
         device: &Device,
         spans: &Arc<[n::MemorySpan]>,
         graphics: bool,
-    ) -> Result<PhysicalSlice, BootFault> {
+    ) -> Result<(PhysicalSlice, bool), BootFault> {
         #[cfg(target_os = "linux")]
         if graphics && device.imports_readonly_storage() {
             let bytes = spans.len() * (std::mem::size_of::<u32>() * n::MEMORY_SPAN_WORDS);
@@ -259,7 +295,7 @@ impl Windows {
                 && prior.as_ref() == spans.as_ref()
                 && device.owns_physical(slice)
             {
-                return Ok(slice.clone());
+                return Ok((slice.clone(), true));
             }
             // Replace the original affine directory allocation, not the
             // separately ordered guest payload addressed by its entries.
@@ -274,7 +310,7 @@ impl Windows {
             }) {
                 Ok(slice) => {
                     self.imported = Some((spans.clone(), slice.clone()));
-                    return Ok(slice);
+                    return Ok((slice, true));
                 }
                 Err(error @ nvn::Error::Vulkan(vk::Result::ERROR_DEVICE_LOST)) => {
                     return Err(fault(error));
@@ -290,9 +326,11 @@ impl Windows {
         #[cfg(not(target_os = "linux"))]
         let _ = graphics;
         self.imported = None;
-        self.data
+        let slice = self
+            .data
             .publish_rows(device, spans, |span| span.words())
-            .map_err(fault)
+            .map_err(fault)?;
+        Ok((slice, false))
     }
 }
 
@@ -430,49 +468,47 @@ pub(super) struct Hints {
     windows: std::sync::Weak<Resolved>,
     input: Option<Arc<[Option<u64>]>>,
     data: nvn::DataPublication,
-    current: nvn::PhysicalInputs,
-    count: u32,
+    spans: Option<Arc<[n::MemorySpan]>>,
 }
 impl Hints {
+    pub fn spans(&self) -> Option<Arc<[n::MemorySpan]>> {
+        self.spans.clone()
+    }
+
     pub fn bind(
         &mut self,
         windows: &Arc<Resolved>,
         input: &Arc<[Option<u64>]>,
         device: &Device,
-    ) -> Result<(u64, u32, nvn::PhysicalInputs), BootFault> {
+    ) -> Result<(u64, u32, Option<PhysicalUse>), BootFault> {
         if self.windows.as_ptr() != Arc::as_ptr(windows)
             || !self
                 .input
                 .as_ref()
                 .is_some_and(|prior| Arc::ptr_eq(prior, input))
         {
-            self.current = Default::default();
             let spans = roots::hint_spans(input, windows.spans.get().unwrap());
-            self.count = spans.len() as u32;
-            if !spans.is_empty() {
-                let range = self
-                    .data
-                    .publish_rows(device, &spans, |span| span.words())
-                    .map_err(fault)?;
-                self.current = vec![PhysicalUse {
-                    range,
-                    write: false,
-                    read_role: nvn::PhysicalReadRole::Private,
-                }]
-                .into();
-            }
+            self.spans = (!spans.is_empty()).then(|| spans.into());
             self.windows = Arc::downgrade(windows);
             self.input = Some(input.clone());
         }
-        let result = (
-            self.current.last().map_or(0, |use_| use_.range.address()),
-            self.count,
-            self.current.clone(),
-        );
-        if self.count != 0 && !self.data.retained() {
-            self.current = Default::default();
-            self.windows = std::sync::Weak::new();
-        }
-        Ok(result)
+        let Some(spans) = &self.spans else {
+            return Ok((0, 0, None));
+        };
+        let range = self
+            .data
+            .publish_rows(device, spans, |span| span.words())
+            .map_err(fault)?;
+        let address = range.address();
+        let count = spans.len() as u32;
+        Ok((
+            address,
+            count,
+            Some(PhysicalUse {
+                range,
+                write: false,
+                read_role: nvn::PhysicalReadRole::Private,
+            }),
+        ))
     }
 }

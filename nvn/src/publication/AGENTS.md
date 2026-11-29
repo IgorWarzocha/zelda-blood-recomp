@@ -1,3 +1,3 @@
-- Original publication may overwrite only exclusive or physically retired storage. Existing spans retain the precise Buffer and initialise/visibility lease. Dropping a cache loan does not retire other uses.
-- Sparse banks preserve omitted zeros and original logical words. Drop unused physical words only with source proof covering launch patches, companion/capture readers and unknown/indexed fallbacks. Publication is not a mutable GPU result API.
-- Dormant reclamation uses the original live retirement receipt, outside owner locks, never a newer nomination. Full optional retention must not reject required publication.
+- Publications stream immutable payloads into thread-local 256 KiB ReBAR slabs. Assemble sparse or masked banks in L1 RAM and write with one sequential WC memcpy; never read from WC slab memory.
+- Slabs recycle only after `Arc::strong_count == 1` with an Acquire fence proving physical GPU completion. Never retain publication `PhysicalSlice`s in long-lived caches (`CachedPacket`, `StageSite`, `Windows`, `Hints`).
+- Sparse banks preserve omitted zeros and original logical words. Oversized payloads (> 64 KiB) use a dedicated buffer outside the 256 KiB slab pool.

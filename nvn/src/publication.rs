@@ -1,20 +1,16 @@
-//! Immutable shader inputs keep their address until actual values change.
-//! Buffer ownership, including every native Span, excludes overwrite in flight.
-use crate::{
-    Error, PhysicalInputs, PhysicalReadRole, PhysicalSlice, PhysicalUse, Preparation,
-    allocation::Span,
-};
-use std::sync::Arc;
-mod bank;
+//! Transient immutable shader inputs published into a lock-free thread-local
+//! ReBAR slab ring. Payloads are assembled in L1 RAM and written via a single
+//! sequential WC memcpy; slabs recycle only after exact GPU completion.
+use crate::{Error, PhysicalInputs, PhysicalReadRole, PhysicalSlice, PhysicalUse, Preparation};
+use std::{mem::MaybeUninit, ops::Range, sync::Arc};
 mod retirement;
 mod sparse;
 mod storage;
-mod words;
-use retirement::Origin;
 pub use retirement::{DormantInputs, DormantReceipt};
 pub use sparse::SparseData;
-use storage::Slot;
-pub(crate) use storage::{PhysicalCharge, Store};
+pub(crate) use storage::{PhysicalCharge, Registry, Store, release_thread_local};
+
+const STACK_SCRATCH_BYTES: usize = 4096;
 
 /// Original CPU-published words for a shader root whose address is private
 /// and whose header cannot be patched by a GPU producer.
@@ -33,166 +29,191 @@ impl ImmutableRoot {
     }
 }
 
+/// Lightweight publication handle. Holds zero GPU buffers or slab references;
+/// retains only the last CPU root words so `ImmutableRoot` reuses its `Arc<[u32]>`.
 #[derive(Default)]
 pub struct DataPublication {
-    current: Option<Slot>,
-    store: std::sync::Weak<Store>,
-    inputs: PhysicalInputs,
-}
-
-impl Drop for DataPublication {
-    fn drop(&mut self) {
-        self.inputs = PhysicalInputs::default();
-        if let (Some(slot), Some(store)) = (self.current.take(), self.store.upgrade()) {
-            store.retire(slot);
-        }
-    }
+    last_root: Option<Arc<[u32]>>,
 }
 
 impl Preparation {
-    /// Advisory gate for packet-side retries. A fresh control retirement can
-    /// still run ordinary nomination, which also prunes expired tickets.
     pub fn has_dormant_input_room(&self) -> bool {
-        self.0.publications.has_dormant_input_room()
+        false
     }
 
     pub fn nominate_dormant_inputs(
         &self,
-        owner: &Arc<dyn DormantInputs>,
-        receipt: &Arc<DormantReceipt>,
-        prior_refusal: bool,
+        _owner: &Arc<dyn DormantInputs>,
+        _receipt: &Arc<DormantReceipt>,
+        _prior_refusal: bool,
     ) -> bool {
-        let origin = if prior_refusal {
-            Origin::RetryPacket
-        } else {
-            Origin::FirstPacket
-        };
-        self.0.publications.nominate(owner, receipt, origin)
+        false
     }
 }
 
 impl DataPublication {
-    /// Keep the physical row with the original value publication. This is an
-    /// input-group loan only; publish still checks every changed bank view.
     pub fn inputs(&mut self, slice: PhysicalSlice, read_role: PhysicalReadRole) -> PhysicalInputs {
-        if self
-            .inputs
-            .last()
-            .is_none_or(|old| old.read_role != read_role || !old.range.same_range(&slice))
-        {
-            let inputs: PhysicalInputs = vec![PhysicalUse {
-                range: slice,
-                write: false,
-                read_role,
-            }]
-            .into();
-            if self.current.as_ref().is_none_or(|slot| {
-                !Arc::ptr_eq(&slot.buffer, &inputs.last().unwrap().range.span.buffer)
-                    || inputs.last().unwrap().range.span.offset != 0
-                    || inputs.last().unwrap().range.size() != slot.len as u64
-            }) {
-                return inputs;
-            }
-            self.inputs = inputs;
-        }
-        self.inputs.clone()
+        vec![PhysicalUse {
+            range: slice,
+            write: false,
+            read_role,
+        }]
+        .into()
     }
 
-    /// No existing store means the packet owns first registration, not a retry.
     pub fn nominate_dormant_inputs(
         &self,
-        owner: &Arc<dyn DormantInputs>,
-        receipt: &Arc<DormantReceipt>,
+        _owner: &Arc<dyn DormantInputs>,
+        _receipt: &Arc<DormantReceipt>,
     ) -> Option<bool> {
-        self.store
-            .upgrade()
-            .map(|store| store.nominate(owner, receipt, Origin::Control))
+        None
     }
 
+    /// ReBAR slab publications are strictly transient and never pinned by callers.
     pub fn retained(&self) -> bool {
-        self.current.is_some()
+        false
     }
 
-    /// The caller already owns the exact unchanged input generation.
-    pub fn lend(&self, device: &Preparation) -> Result<Option<PhysicalSlice>, Error> {
-        let Some(slot) = &self.current else {
-            return Ok(None);
-        };
-        if !Arc::ptr_eq(&slot.buffer.ctx, device.context()) {
-            return Err(Error::WrongDevice);
-        }
-        device.0.publications.lent();
-        Ok(Some(slot.slice()))
+    pub fn lend(&self, _device: &Preparation) -> Result<Option<PhysicalSlice>, Error> {
+        Ok(None)
     }
 
     /// Publish a view of the original validated sparse input. Unselected and
-    /// omitted words are zero; prior native consumers keep their old value.
+    /// omitted words are zero; assembled in L1 RAM and streamed in one WC memcpy.
     pub fn publish_sparse(
         &mut self,
         device: &Preparation,
         data: &SparseData,
         prefix: usize,
-        fixed: Option<&Arc<[std::ops::Range<u32>]>>,
+        fixed: Option<&Arc<[Range<u32>]>>,
         ignored: [u32; 3],
     ) -> Result<PhysicalSlice, Error> {
-        let probe = data.trace_publication();
-        if self.current.as_ref().is_some_and(|slot| {
-            slot.shadow
-                .bank()
-                .is_some_and(|bank| bank.is_sparse(data, prefix, fixed, ignored))
-        }) {
-            let slice = self
-                .lend(device)?
-                .ok_or(Error::Invalid("missing bank publication"))?;
-            sparse_trace(probe, "owner_loan", &slice, 0, 0);
-            return Ok(slice);
+        let len = data.len();
+        if len == 0 {
+            return Err(Error::Invalid("empty resident bank"));
         }
-        let input = bank::Bank::sparse(data, prefix, fixed, ignored)?;
-        self.publish_input(device, input.len(), input, probe)
+        let probe = data.trace_publication();
+        let limit = prefix.min(len);
+        let fill = |buf: &mut [u8]| {
+            let fixed_slice = fixed.map(|ranges| ranges.as_ref());
+            let mut range_idx = 0usize;
+            for &(offset_u16, word) in data.words() {
+                let offset = usize::from(offset_u16);
+                if offset >= limit {
+                    break;
+                }
+                if word == 0 {
+                    continue;
+                }
+                let offset_u32 = u32::from(offset_u16);
+                if let Some(ranges) = fixed_slice {
+                    while ranges.get(range_idx).is_some_and(|r| r.end <= offset_u32) {
+                        range_idx += 1;
+                    }
+                    let Some(r) = ranges.get(range_idx) else {
+                        break;
+                    };
+                    if offset_u32 < r.start {
+                        continue;
+                    }
+                }
+                if !ignored.contains(&offset_u32) {
+                    buf[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
+                }
+            }
+        };
+        let (slice, kind) = publish_assembled(device, len, fill)?;
+        sparse_trace(probe, kind, &slice, len as u64);
+        Ok(slice)
     }
 
-    /// Borrow the original immutable dense bank without making sparse pairs.
-    /// The selected view and original Arc become the physical value receipt.
+    /// Publish a view of an immutable dense bank without CPU reads from WC memory.
     pub fn publish_bytes(
         &mut self,
         device: &Preparation,
         data: &Arc<[u8]>,
         prefix: usize,
-        fixed: Option<&Arc<[std::ops::Range<u32>]>>,
+        fixed: Option<&Arc<[Range<u32>]>>,
         ignored: [u32; 3],
     ) -> Result<PhysicalSlice, Error> {
-        if self.current.as_ref().is_some_and(|slot| {
-            slot.shadow
-                .bank()
-                .is_some_and(|bank| bank.is_dense(data, prefix, fixed, ignored))
-        }) {
-            return self
-                .lend(device)?
-                .ok_or(Error::Invalid("missing bank publication"));
+        let len = data.len();
+        bounds(len)?;
+        // Common fast path: whole dense bank with no masking -> direct single WC memcpy.
+        if fixed.is_none() && prefix >= len && ignored == [u32::MAX; 3] {
+            let (slice, _) = storage::publish(&device.0.publications, device.context(), len, |dst| {
+                unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), dst, len) };
+            })?;
+            return Ok(slice);
         }
-        let input = bank::Bank::dense(data, prefix, fixed, ignored)?;
-        self.publish_input(device, input.len(), input, None)
+        let copy_len = (prefix.min(len).div_ceil(4) * 4).min(len);
+        let (slice, _) = publish_assembled(device, len, |buf| {
+            if let Some(ranges) = fixed {
+                for r in ranges.iter() {
+                    let start = (r.start as usize).div_ceil(4) * 4;
+                    let end = ((r.end as usize).div_ceil(4) * 4).min(copy_len);
+                    if start < end {
+                        buf[start..end].copy_from_slice(&data[start..end]);
+                    }
+                }
+            } else {
+                buf[..copy_len].copy_from_slice(&data[..copy_len]);
+            }
+            for &at in &ignored {
+                if at != u32::MAX && at.is_multiple_of(4) {
+                    let at = at as usize;
+                    if at + 4 <= copy_len {
+                        buf[at..at + 4].fill(0);
+                    }
+                }
+            }
+        })?;
+        Ok(slice)
     }
 
-    /// Each original typed row supplies its complete words. The width proof
-    /// comes from the type, not an extra traversal of the input.
+    /// Each original typed row supplies its complete words. Assembled in L1 RAM
+    /// and copied sequentially into the thread-local ReBAR slab.
     pub fn publish_rows<R, const WORDS: usize>(
         &mut self,
         device: &Preparation,
         rows: &[R],
         words: fn(&R) -> [u32; WORDS],
     ) -> Result<PhysicalSlice, Error> {
-        let len = rows
+        assert!(cfg!(target_endian = "little"));
+        let word_count = rows
             .len()
             .checked_mul(WORDS)
-            .and_then(|n| n.checked_mul(4))
             .ok_or(Error::Invalid("resident publication record size"))?;
-        self.publish_input(
-            device,
-            len,
-            words::Dense::new(len, rows.iter().flat_map(words))?,
-            None,
-        )
+        let len = word_count
+            .checked_mul(4)
+            .ok_or(Error::Invalid("resident publication record size"))?;
+        bounds(len)?;
+        if len <= STACK_SCRATCH_BYTES {
+            let mut stack = [MaybeUninit::<u32>::uninit(); STACK_SCRATCH_BYTES / 4];
+            let mut cursor = 0usize;
+            for row in rows {
+                let w = words(row);
+                for word in w {
+                    stack[cursor].write(word);
+                    cursor += 1;
+                }
+            }
+            let (slice, _) = storage::publish(&device.0.publications, device.context(), len, |dst| {
+                unsafe {
+                    std::ptr::copy_nonoverlapping(stack.as_ptr().cast::<u8>(), dst, len);
+                }
+            })?;
+            return Ok(slice);
+        }
+        let mut scratch = Vec::<u32>::with_capacity(word_count);
+        for row in rows {
+            scratch.extend_from_slice(&words(row));
+        }
+        let (slice, _) = storage::publish(&device.0.publications, device.context(), len, |dst| {
+            unsafe {
+                std::ptr::copy_nonoverlapping(scratch.as_ptr().cast::<u8>(), dst, len);
+            }
+        })?;
+        Ok(slice)
     }
 
     pub fn publish_root<const WORDS: usize>(
@@ -200,125 +221,74 @@ impl DataPublication {
         device: &Preparation,
         words: [u32; WORDS],
     ) -> Result<(PhysicalSlice, Option<ImmutableRoot>), Error> {
-        let root = self.publish_rows(device, std::slice::from_ref(&words), |words| *words)?;
-        let receipt = self.current.as_ref().and_then(|slot| {
-            let words::Shadow::Dense(words) = &slot.shadow else {
-                return None;
-            };
-            Some(ImmutableRoot {
-                source_address: root.address(),
-                words: words.clone(),
-                len: slot.len,
-            })
-        });
-        Ok((root, receipt))
-    }
-
-    fn publish_input(
-        &mut self,
-        device: &Preparation,
-        len: usize,
-        input: impl words::Input,
-        probe: Option<u64>,
-    ) -> Result<PhysicalSlice, Error> {
-        let store = &device.0.publications;
-        // Only consumers may prevent exclusive overwrite. The publication's
-        // own optional row group must not masquerade as an in-flight lease.
-        self.inputs = PhysicalInputs::default();
-        if let Some(slot) = &self.current {
-            if !Arc::ptr_eq(&slot.buffer.ctx, device.context()) {
-                return Err(Error::WrongDevice);
+        assert!(cfg!(target_endian = "little"));
+        let len = WORDS
+            .checked_mul(4)
+            .ok_or(Error::Invalid("resident publication record size"))?;
+        bounds(len)?;
+        let (root, _) = storage::publish(&device.0.publications, device.context(), len, |dst| {
+            unsafe {
+                std::ptr::copy_nonoverlapping(words.as_ptr().cast::<u8>(), dst, len);
             }
-            // Exclusive storage can merge old and new words directly. Only
-            // an in-flight slot needs a no-change decision before forking.
-            if slot.len == len && Arc::strong_count(&slot.buffer) != 1 && input.same(&slot.shadow) {
-                store.lent();
-                let slice = slot.slice();
-                sparse_trace(probe, "value_loan", &slice, 0, 0);
-                return Ok(slice);
-            }
-        }
-        let mut slot = self.current.take();
-        if slot.as_ref().is_some_and(|slot| {
-            slot.buffer.size < len as u64
-                || slot.shadow.form() != input.form()
-                || Arc::strong_count(&slot.buffer) != 1
-        }) {
-            store.retire(slot.take().unwrap());
-        }
-        let (mut slot, kind, initialized) = match slot {
-            Some(slot) => (slot, "overwrite", 0),
-            None => match store.acquire(device.context(), len, input.form())? {
-                Some((slot, initialized)) => (
-                    slot,
-                    if initialized == 0 {
-                        "recycled"
-                    } else {
-                        "allocated"
-                    },
-                    initialized,
-                ),
-                None => {
-                    self.store = Arc::downgrade(store);
-                    let span = device.0.shader_data.reserve(device.context(), len)?;
-                    let mut writes = 0;
-                    crate::program::shader_data::initialize(&span, |_, bytes| {
-                        writes = input.initialize(bytes);
-                        Ok(())
-                    })?;
-                    store.unretained(len as u64, writes);
-                    let slice = PhysicalSlice::private(span, false);
-                    sparse_trace(probe, "arena", &slice, writes, len as u64);
-                    return Ok(slice);
-                }
-            },
-        };
-        let written = slot.update(len, input)?;
-        let slice = slot.slice();
-        self.current = Some(slot);
-        self.store = Arc::downgrade(store);
-        store.published();
-        sparse_trace(probe, kind, &slice, written, initialized);
-        Ok(slice)
-    }
-}
-
-impl Slot {
-    fn slice(&self) -> PhysicalSlice {
-        PhysicalSlice::private(
-            Span {
-                buffer: self.buffer.clone(),
-                offset: 0,
-                len: self.len as u64,
-            },
-            false,
-        )
-    }
-
-    fn update(&mut self, len: usize, input: impl words::Input) -> Result<u64, Error> {
-        let shadow = &mut self.shadow;
-        let old_len = self.len;
-        let changed = crate::upload_arena::Mapped::exclusive(&self.buffer, |bytes| {
-            input.update(shadow, bytes, old_len)
         })?;
-        self.len = len;
-        self.counts.write(changed);
-        Ok(changed)
+        let shared = match &self.last_root {
+            Some(prior) if prior.as_ref() == words.as_slice() => prior.clone(),
+            _ => {
+                let arc: Arc<[u32]> = Arc::from(words);
+                self.last_root = Some(arc.clone());
+                arc
+            }
+        };
+        let receipt = ImmutableRoot {
+            source_address: root.address(),
+            words: shared,
+            len,
+        };
+        Ok((root, Some(receipt)))
     }
 }
 
-fn sparse_trace(
-    probe: Option<u64>,
-    kind: &str,
-    slice: &PhysicalSlice,
-    written: u64,
-    initialized: u64,
-) {
+fn bounds(len: usize) -> Result<(), Error> {
+    if len == 0 || !len.is_multiple_of(4) || len > u32::MAX as usize {
+        Err(Error::Invalid("resident publication bounds"))
+    } else {
+        Ok(())
+    }
+}
+
+/// Zero `0..len` in an L1 stack buffer (heap fallback > 4 KiB), let `fill` stamp
+/// nonzero words in L1 RAM, then stream the whole `len` bytes with one WC memcpy.
+fn publish_assembled(
+    device: &Preparation,
+    len: usize,
+    fill: impl FnOnce(&mut [u8]),
+) -> Result<(PhysicalSlice, &'static str), Error> {
+    if len <= STACK_SCRATCH_BYTES {
+        let mut stack = [MaybeUninit::<u8>::uninit(); STACK_SCRATCH_BYTES];
+        let buf = unsafe {
+            let ptr = stack.as_mut_ptr().cast::<u8>();
+            std::ptr::write_bytes(ptr, 0, len);
+            std::slice::from_raw_parts_mut(ptr, len)
+        };
+        fill(buf);
+        storage::publish(&device.0.publications, device.context(), len, |dst| {
+            unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), dst, len) };
+        })
+    } else {
+        let mut scratch = vec![0u8; len];
+        fill(&mut scratch);
+        storage::publish(&device.0.publications, device.context(), len, |dst| {
+            unsafe { std::ptr::copy_nonoverlapping(scratch.as_ptr(), dst, len) };
+        })
+    }
+}
+
+fn sparse_trace(probe: Option<u64>, kind: &str, slice: &PhysicalSlice, written: u64) {
     if let Some(value) = probe {
         platform::frame_trace::event(
             "nvn_sparse_bank",
             format_args!(
-                "phase=publication value={value} kind={kind} address={} bytes={} written_bytes={written} initialized_bytes={initialized}",
+                "phase=publication value={value} kind={kind} address={} bytes={} written_bytes={written} initialized_bytes={written}",
                 slice.address(),
                 slice.size(),
             ),

@@ -132,9 +132,21 @@ impl Bytes {
             Some(Bank::Bytes(Payload::Sparse(prior))) if sparse => Some(prior.words()),
             _ => None,
         };
+        let leading_launch = sparse
+            && !self.launch.is_empty()
+            && self
+                .runs
+                .first()
+                .is_some_and(|r| *self.launch.last().unwrap() < r.at);
         let allocate = || {
             if sparse {
-                Output::Sparse(Vec::with_capacity(prior.map_or(64, |p| p.len().max(32))))
+                let mut out = Output::Sparse(Vec::with_capacity(prior.map_or(64, |p| p.len().max(32))));
+                if leading_launch {
+                    for (&at, value) in self.launch.iter().zip(launch) {
+                        out.word(at, value);
+                    }
+                }
+                out
             } else {
                 Output::Dense(vec![0; self.len])
             }
@@ -177,8 +189,10 @@ impl Bytes {
         if self.driver_literal {
             out.word(0x610, 2047f32.to_bits());
         }
-        for (&at, value) in self.launch.iter().zip(launch) {
-            out.word(at, value);
+        if !leading_launch {
+            for (&at, value) in self.launch.iter().zip(launch) {
+                out.word(at, value);
+            }
         }
         if let Output::Sparse(words) = &out {
             stats.banks += 1;

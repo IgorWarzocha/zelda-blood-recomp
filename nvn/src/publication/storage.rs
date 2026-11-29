@@ -1,44 +1,78 @@
-//! Optional ownership is globally bounded; physical consumers remain independent.
-use super::words::{Form, Shadow};
-use crate::{Error, allocation::Buffer, context::Context};
+//! Thread-local chunked ReBAR slab ring for immutable shader data publications.
+//! Every slab is 256 KiB of persistently mapped, BDA-enabled ReBAR memory.
+//! Exact physical retirement is proved by `Arc::strong_count == 1` + Acquire fence
+//! before any slab is recycled, and zero slabs are retained in long-lived caches.
+use crate::{
+    Error, PhysicalSlice,
+    allocation::{Buffer, Span},
+    context::Context,
+};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    cell::RefCell,
+    collections::VecDeque,
+    ptr::NonNull,
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering::Relaxed},
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{
+            AtomicU64,
+            Ordering::{Acquire, Relaxed},
+        },
     },
 };
 
-const EVICTION_BATCH: usize = 32;
-// A reuse target, not an admission ceiling. Spare charge above it allows
-// transient/in-flight overlap without turning off dormant-owner reclamation.
-const REUSE_TARGET: u64 = 256 << 20;
+const SLAB_SIZE: usize = 256 * 1024;
+const MAX_SUBALLOC: usize = 64 * 1024;
+/// Cap on idle + tracked in-flight slabs retained by the pool (at most 64 * 256 KiB = 16 MiB).
+const MAX_RETAINED_SLABS: usize = {
+    let budget = (crate::CommandCapacity::current().publication_charge as usize) / SLAB_SIZE;
+    if budget < 64 { budget } else { 64 }
+};
+
+static NEXT_STORE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Default)]
-pub(crate) struct Counts {
-    retained: AtomicU64,
+pub(crate) struct Registry(Mutex<Vec<Weak<Store>>>);
+
+impl Registry {
+    pub(super) fn register(&self, store: &Arc<Store>) {
+        let mut stores = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        stores.retain(|entry| entry.strong_count() != 0);
+        stores.push(Arc::downgrade(store));
+    }
+
+    pub(crate) fn reclaim_idle(&self) -> (usize, u64) {
+        let stores = {
+            let mut index = self.0.lock().unwrap_or_else(|p| p.into_inner());
+            index.retain(|entry| entry.strong_count() != 0);
+            index.iter().filter_map(Weak::upgrade).collect::<Vec<_>>()
+        };
+        let mut slabs = 0;
+        let mut bytes = 0;
+        for store in stores {
+            let (s, b) = store.reclaim_idle();
+            slabs += s;
+            bytes += b;
+        }
+        (slabs, bytes)
+    }
+}
+
+#[derive(Default)]
+struct Counts {
     live_bytes: AtomicU64,
     live_buffers: AtomicU64,
     allocations: AtomicU64,
+    oversized: AtomicU64,
     recycled: AtomicU64,
-    reclaimed_recycles: AtomicU64,
-    lends: AtomicU64,
     publications: AtomicU64,
     written: AtomicU64,
-    initialized: AtomicU64,
-    declined: AtomicU64,
-    unretained: AtomicU64,
-    unretained_bytes: AtomicU64,
 }
-impl Counts {
-    pub(super) fn write(&self, bytes: u64) {
-        self.written.fetch_add(bytes, Relaxed);
-    }
-}
+
 pub(crate) struct PhysicalCharge {
     bytes: u64,
     counts: Arc<Counts>,
 }
+
 impl Drop for PhysicalCharge {
     fn drop(&mut self) {
         self.counts.live_bytes.fetch_sub(self.bytes, Relaxed);
@@ -46,263 +80,317 @@ impl Drop for PhysicalCharge {
     }
 }
 
-pub(super) struct Slot {
-    pub buffer: Arc<Buffer>,
-    pub len: usize,
-    pub shadow: Shadow,
-    pub counts: Arc<Counts>,
-    charge: u64,
-}
-impl Drop for Slot {
-    fn drop(&mut self) {
-        self.counts.retained.fetch_sub(self.charge, Relaxed);
-    }
+#[derive(Default)]
+struct Pool {
+    ready: Vec<Arc<Buffer>>,
+    in_flight: VecDeque<Arc<Buffer>>,
 }
 
-#[derive(Default)]
-struct Retired {
-    sizes: BTreeMap<(u64, Form), VecDeque<Slot>>,
-    charge: u64,
-    count: usize,
-    bytes: u64,
-    checks: u64,
-    busy: u64,
-}
-impl Retired {
-    fn push(&mut self, slot: Slot) {
-        self.charge += slot.charge;
-        self.count += 1;
-        self.bytes += slot.buffer.size;
-        let slots = self
-            .sizes
-            .entry((slot.buffer.size, slot.shadow.form()))
-            .or_default();
-        // A dormant owner can return an exclusive slot behind many older
-        // in-flight slots of this size. Lend it to the immediate retry.
-        if Arc::strong_count(&slot.buffer) == 1 {
-            slots.push_front(slot);
-        } else {
-            slots.push_back(slot);
-        }
-    }
-    fn take(&mut self, size: u64, form: Form) -> Option<Slot> {
-        let key = (size, form);
-        let slots = self.sizes.get_mut(&key)?;
-        // Bound retirement work while earlier native consumers remain active.
-        for _ in 0..slots.len().min(32) {
-            let slot = slots.pop_front().unwrap();
-            self.checks += 1;
-            if Arc::strong_count(&slot.buffer) == 1 {
-                self.charge -= slot.charge;
-                self.count -= 1;
-                self.bytes -= slot.buffer.size;
-                if slots.is_empty() {
-                    self.sizes.remove(&key);
-                }
-                return Some(slot);
-            }
-            self.busy += 1;
-            slots.push_back(slot);
-        }
-        None
-    }
-    fn evict(&mut self) -> Option<Slot> {
-        let mut size = self.sizes.last_entry()?;
-        let slot = size.get_mut().pop_front().unwrap();
-        if size.get().is_empty() {
-            size.remove();
-        }
-        self.charge -= slot.charge;
-        self.count -= 1;
-        self.bytes -= slot.buffer.size;
-        Some(slot)
-    }
-}
-
-#[derive(Default)]
 pub(crate) struct Store {
-    retired: Mutex<Retired>,
+    id: u64,
+    pool: Mutex<Pool>,
+    registered: OnceLock<()>,
     counts: Arc<Counts>,
-    dormant: Arc<super::retirement::Retirement>,
+}
+
+impl Default for Store {
+    fn default() -> Self {
+        Self {
+            id: NEXT_STORE_ID.fetch_add(1, Relaxed),
+            pool: Mutex::new(Pool::default()),
+            registered: OnceLock::new(),
+            counts: Arc::default(),
+        }
+    }
 }
 
 impl Store {
-    pub(super) fn has_dormant_input_room(&self) -> bool {
-        self.dormant.has_room()
+    fn alloc_buffer(ctx: &Arc<Context>, size: u64) -> Result<Arc<Buffer>, Error> {
+        match Buffer::shader_data(ctx, size) {
+            Err(Error::Vulkan(ash::vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)) => {
+                ctx.reclaim_idle_capacity("publication-slab", true);
+                Buffer::shader_data(ctx, size)
+            }
+            result => result,
+        }
     }
 
-    pub(super) fn nominate(
-        &self,
-        owner: &Arc<dyn super::DormantInputs>,
-        receipt: &Arc<super::DormantReceipt>,
-        origin: super::retirement::Origin,
-    ) -> bool {
-        self.dormant.nominate(owner, receipt, origin)
-    }
-
-    pub(super) fn retire(&self, slot: Slot) {
-        self.retired.lock().unwrap().push(slot);
-    }
-
-    pub(super) fn acquire(
-        &self,
-        ctx: &Arc<Context>,
-        len: usize,
-        form: Form,
-    ) -> Result<Option<(Slot, u64)>, Error> {
-        let size = (len as u64).next_multiple_of(256);
-        if let Some(slot) = self.retired.lock().unwrap().take(size, form) {
-            self.counts.recycled.fetch_add(1, Relaxed);
-            return Ok(Some((slot, 0)));
-        }
-        // Eviction drops optional cache ownership, never the native lease.
-        // Release idle storage before asking the driver for more local memory.
-        let pressure = ctx
-            .renderer
-            .device_memory_budget()
-            .is_some_and(|[used, budget]| budget.saturating_sub(used) < 256 << 20);
-        let charge = size.saturating_mul(5).saturating_add(256);
-        // Native bytes, bounded original bank words or dense shadow, and slot metadata.
-        let limit = crate::CommandCapacity::current().publication_charge;
-        let reuse_pressure =
-            pressure || self.counts.retained.load(Relaxed).saturating_add(charge) > REUSE_TARGET;
-        // No recycler lock crosses optional-owner callbacks. The retry
-        // rechecks physical exclusivity before lending any returned slot.
-        if self.dormant.reclaim(reuse_pressure) {
-            if let Some(slot) = self.retired.lock().unwrap().take(size, form) {
-                self.counts.recycled.fetch_add(1, Relaxed);
-                self.counts.reclaimed_recycles.fetch_add(1, Relaxed);
-                return Ok(Some((slot, 0)));
-            }
-        }
-        let mut retired = self.retired.lock().unwrap();
-        let mut released = Vec::new();
-        let mut releasing = 0;
-        // A miss never owns an unbounded destructor cohort. If the normal
-        // reservation still cannot fit after this pass, use the arena fallback.
-        while released.len() < EVICTION_BATCH
-            && retired.count != 0
-            && (pressure
-                || self
-                    .counts
-                    .retained
-                    .load(Relaxed)
-                    .saturating_sub(releasing)
-                    .saturating_add(charge)
-                    > limit)
-        {
-            let slot = retired.evict().unwrap();
-            releasing += slot.charge;
-            released.push(slot);
-        }
-        drop(retired);
-        drop(released);
-        if self
-            .counts
-            .retained
-            .try_update(Relaxed, Relaxed, |used| {
-                (used.saturating_add(charge) <= limit).then_some(used + charge)
-            })
-            .is_err()
-        {
-            self.counts.declined.fetch_add(1, Relaxed);
-            return Ok(None);
-        }
-        let buffer = match Buffer::shader_data(ctx, size) {
-            Ok(buffer) => buffer,
-            Err(error) => {
-                self.counts.retained.fetch_sub(charge, Relaxed);
-                return Err(error);
-            }
-        };
-        let pointer = match buffer.memory.mapped() {
-            Ok(pointer) => pointer,
-            Err(error) => {
-                self.counts.retained.fetch_sub(charge, Relaxed);
-                return Err(error);
-            }
-        };
-        assert!(
-            buffer
-                .arena
-                .set(crate::upload_arena::Mapped::publication(pointer))
-                .is_ok()
-        );
-        crate::upload_arena::Mapped::exclusive(&buffer, |bytes| bytes.fill(0))?;
-        self.counts.initialized.fetch_add(size, Relaxed);
+    fn track_live(&self, buffer: &Arc<Buffer>, oversized: bool) {
+        let size = buffer.size;
         self.counts.allocations.fetch_add(1, Relaxed);
+        if oversized {
+            self.counts.oversized.fetch_add(1, Relaxed);
+        }
         self.counts.live_bytes.fetch_add(size, Relaxed);
         self.counts.live_buffers.fetch_add(1, Relaxed);
-        assert!(
-            buffer
-                .publication
-                .set(PhysicalCharge {
-                    bytes: size,
-                    counts: self.counts.clone()
-                })
-                .is_ok()
-        );
-        Ok(Some((
-            Slot {
-                buffer,
-                len,
-                shadow: Shadow::new(form, size as usize),
-                counts: self.counts.clone(),
-                charge,
-            },
-            size,
-        )))
+        let _ = buffer.publication.set(PhysicalCharge {
+            bytes: size,
+            counts: self.counts.clone(),
+        });
     }
 
-    pub(super) fn unretained(&self, bytes: u64, writes: u64) {
-        self.counts.unretained.fetch_add(1, Relaxed);
-        self.counts.unretained_bytes.fetch_add(bytes, Relaxed);
-        self.counts.initialized.fetch_add(bytes, Relaxed);
-        self.counts.written.fetch_add(writes, Relaxed);
-        self.published();
-    }
-
-    pub(super) fn lent(&self) {
-        let n = self.counts.lends.fetch_add(1, Relaxed) + 1;
-        if n.is_multiple_of(1024) {
-            self.report();
+    fn acquire_slab(
+        self: &Arc<Self>,
+        ctx: &Arc<Context>,
+    ) -> Result<(Arc<Buffer>, NonNull<u8>, bool), Error> {
+        self.registered
+            .get_or_init(|| ctx.publication_pools.register(self));
+        let mut evicted = Vec::new();
+        let reused = {
+            let mut pool = self.pool.lock().unwrap();
+            if let Some(buffer) = pool.ready.pop() {
+                Some(buffer)
+            } else {
+                let mut taken = None;
+                let mut remaining = pool.in_flight.len();
+                while remaining != 0 {
+                    remaining -= 1;
+                    let Some(buffer) = pool.in_flight.pop_front() else {
+                        break;
+                    };
+                    if Arc::strong_count(&buffer) == 1 {
+                        // Synchronize with the Release in the final Arc::drop after
+                        // GPU timeline completion retired every consumer.
+                        std::sync::atomic::fence(Acquire);
+                        if taken.is_none() {
+                            taken = Some(buffer);
+                        } else if pool.ready.len() < MAX_RETAINED_SLABS {
+                            pool.ready.push(buffer);
+                        } else {
+                            evicted.push(buffer);
+                        }
+                    } else {
+                        pool.in_flight.push_back(buffer);
+                    }
+                }
+                taken
+            }
+        };
+        drop(evicted);
+        if let Some(buffer) = reused {
+            self.counts.recycled.fetch_add(1, Relaxed);
+            let ptr = buffer.memory.mapped()?;
+            return Ok((buffer, ptr, false));
         }
+        let buffer = Self::alloc_buffer(ctx, SLAB_SIZE as u64)?;
+        let ptr = buffer.memory.mapped()?;
+        self.track_live(&buffer, false);
+        Ok((buffer, ptr, true))
     }
-    pub(super) fn published(&self) {
+
+    fn retire_slab(&self, buffer: Arc<Buffer>) {
+        let mut evicted = None;
+        {
+            let mut pool = self.pool.lock().unwrap();
+            if Arc::strong_count(&buffer) == 1 {
+                std::sync::atomic::fence(Acquire);
+                if pool.ready.len() + pool.in_flight.len() < MAX_RETAINED_SLABS {
+                    pool.ready.push(buffer);
+                } else {
+                    evicted = Some(buffer);
+                }
+            } else {
+                pool.in_flight.push_back(buffer);
+                if pool.ready.len() + pool.in_flight.len() > MAX_RETAINED_SLABS {
+                    evicted = pool.ready.pop().or_else(|| pool.in_flight.pop_front());
+                }
+            }
+        }
+        drop(evicted);
+    }
+
+    fn allocate_oversized(
+        self: &Arc<Self>,
+        ctx: &Arc<Context>,
+        len: usize,
+    ) -> Result<(Arc<Buffer>, NonNull<u8>), Error> {
+        let size = (len as u64).next_multiple_of(256);
+        let buffer = Self::alloc_buffer(ctx, size)?;
+        let ptr = buffer.memory.mapped()?;
+        self.track_live(&buffer, true);
+        Ok((buffer, ptr))
+    }
+
+    fn reclaim_idle(&self) -> (usize, u64) {
+        let mut dropped = Vec::new();
+        {
+            let mut pool = self.pool.lock().unwrap();
+            dropped.append(&mut pool.ready);
+            let mut remaining = pool.in_flight.len();
+            while remaining != 0 {
+                remaining -= 1;
+                let Some(buffer) = pool.in_flight.pop_front() else {
+                    break;
+                };
+                if Arc::strong_count(&buffer) == 1 {
+                    std::sync::atomic::fence(Acquire);
+                    dropped.push(buffer);
+                } else {
+                    pool.in_flight.push_back(buffer);
+                }
+            }
+        }
+        let count = dropped.len();
+        let bytes = dropped.iter().map(|buffer| buffer.size).sum();
+        drop(dropped);
+        (count, bytes)
+    }
+
+    fn record_publication(&self, bytes: u64) {
+        self.counts.written.fetch_add(bytes, Relaxed);
         let n = self.counts.publications.fetch_add(1, Relaxed) + 1;
         if n.is_multiple_of(1024) {
             self.report();
         }
     }
+
     fn report(&self) {
         if !platform::frame_trace::event_enabled("nvn_data_publication") {
             return;
         }
-        let retired = self.retired.lock().unwrap();
+        let (ready, in_flight) = {
+            let pool = self.pool.lock().unwrap();
+            (pool.ready.len(), pool.in_flight.len())
+        };
         let c = &self.counts;
         platform::frame_trace::event(
             "nvn_data_publication",
             format_args!(
-                "lends={} publications={} written_bytes={} initialized_bytes={} allocations={} recycled={} reclaim_retry_recycles={} budget_declines={} retained_charge_bytes={} physical_live_bytes={} physical_live_buffers={} retired_slots={} retired_bytes={} retirement_checks={} retirement_busy={} unretained_publications={} unretained_payload_bytes={} {}",
-                c.lends.load(Relaxed),
+                "publications={} written_bytes={} allocations={} oversized={} recycled={} physical_live_bytes={} physical_live_buffers={} ready_slabs={} in_flight_slabs={}",
                 c.publications.load(Relaxed),
                 c.written.load(Relaxed),
-                c.initialized.load(Relaxed),
                 c.allocations.load(Relaxed),
+                c.oversized.load(Relaxed),
                 c.recycled.load(Relaxed),
-                c.reclaimed_recycles.load(Relaxed),
-                c.declined.load(Relaxed),
-                c.retained.load(Relaxed),
                 c.live_bytes.load(Relaxed),
                 c.live_buffers.load(Relaxed),
-                retired.count,
-                retired.bytes,
-                retired.checks,
-                retired.busy,
-                c.unretained.load(Relaxed),
-                c.unretained_bytes.load(Relaxed),
-                self.dormant,
+                ready,
+                in_flight,
             ),
         );
     }
+}
+
+struct ActiveSlab {
+    store_id: u64,
+    store: Weak<Store>,
+    buffer: Option<Arc<Buffer>>,
+    ptr: NonNull<u8>,
+    offset: usize,
+    cap: usize,
+}
+
+impl Drop for ActiveSlab {
+    fn drop(&mut self) {
+        if let Some(buffer) = self.buffer.take()
+            && let Some(store) = self.store.upgrade()
+        {
+            store.retire_slab(buffer);
+        }
+    }
+}
+
+thread_local! {
+    static TLS_SLAB: RefCell<Option<ActiveSlab>> = const { RefCell::new(None) };
+}
+
+/// Release any active thread-local slab on the calling thread (e.g. during Device shutdown).
+pub(crate) fn release_thread_local() {
+    let old = TLS_SLAB.with(|cell| cell.borrow_mut().take());
+    drop(old);
+}
+
+/// Bump-allocate a `len`-byte slice from the calling worker's ReBAR slab (lock-free fast path)
+/// and invoke `write` once with the destination WC pointer. `write` MUST initialize all `len`
+/// bytes sequentially without reading from the WC pointer.
+pub(super) fn publish(
+    store: &Arc<Store>,
+    ctx: &Arc<Context>,
+    len: usize,
+    write: impl FnOnce(*mut u8),
+) -> Result<(PhysicalSlice, &'static str), Error> {
+    let align = 64usize
+        .max(ctx.caps.limits.min_storage_buffer_offset_alignment as usize)
+        .max(ctx.caps.limits.min_uniform_buffer_offset_alignment as usize)
+        .next_power_of_two();
+    if len > MAX_SUBALLOC || align > MAX_SUBALLOC {
+        let (buffer, ptr) = store.allocate_oversized(ctx, len)?;
+        write(ptr.as_ptr());
+        store.record_publication(len as u64);
+        return Ok((
+            PhysicalSlice::private(
+                Span {
+                    buffer,
+                    offset: 0,
+                    len: len as u64,
+                },
+                false,
+            ),
+            "oversized",
+        ));
+    }
+
+    // Lock-free fast path: bump in the current thread's active 256 KiB ReBAR slab.
+    let fast = TLS_SLAB.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let slab = slot.as_mut()?;
+        if slab.store_id != store.id {
+            return None;
+        }
+        let buffer = slab.buffer.as_ref()?;
+        if !Arc::ptr_eq(&buffer.ctx, ctx) {
+            return None;
+        }
+        let aligned = (slab.offset + align - 1) & !(align - 1);
+        let end = aligned.checked_add(len)?;
+        if end > slab.cap {
+            return None;
+        }
+        slab.offset = end;
+        let dst = unsafe { slab.ptr.as_ptr().add(aligned) };
+        let span = Span {
+            buffer: buffer.clone(),
+            offset: aligned as u64,
+            len: len as u64,
+        };
+        Some((dst, span))
+    });
+
+    if let Some((dst, span)) = fast {
+        write(dst);
+        store.record_publication(len as u64);
+        return Ok((PhysicalSlice::private(span, false), "slab_bump"));
+    }
+
+    // Slow path (~5-20 times per frame across all workers): retire exhausted slab and acquire a new one.
+    let old = TLS_SLAB.with(|cell| cell.borrow_mut().take());
+    drop(old);
+
+    let (buffer, ptr, fresh) = store.acquire_slab(ctx)?;
+    let span = Span {
+        buffer: buffer.clone(),
+        offset: 0,
+        len: len as u64,
+    };
+    let displaced = TLS_SLAB.with(|cell| {
+        cell.borrow_mut().replace(ActiveSlab {
+            store_id: store.id,
+            store: Arc::downgrade(store),
+            buffer: Some(buffer),
+            ptr,
+            offset: len,
+            cap: SLAB_SIZE,
+        })
+    });
+    drop(displaced);
+    write(ptr.as_ptr());
+    store.record_publication(len as u64);
+    Ok((
+        PhysicalSlice::private(span, false),
+        if fresh {
+            "slab_allocated"
+        } else {
+            "slab_recycled"
+        },
+    ))
 }

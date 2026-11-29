@@ -559,5 +559,6 @@ impl Drop for Device {
             }
         }
         self.preparation.0.seeds.release_closed();
+        crate::publication::release_thread_local();
     }
 }
