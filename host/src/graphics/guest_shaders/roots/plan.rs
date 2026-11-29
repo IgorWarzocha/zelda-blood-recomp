@@ -2,6 +2,7 @@
 //! Unknown source alternatives and failed queued resolution retain their own
 //! access classes. Candidate discovery never establishes completeness.
 use super::*;
+use crate::graphics::guest_shaders::banks::PointerVisitError;
 mod program;
 pub(in crate::graphics::guest_shaders) use program::{Bounds, Program};
 
@@ -84,9 +85,8 @@ fn admit_range(
     (groups, local): ([u32; 3], [u32; 3]),
     evaluator: &mut Option<n::ScalarEvaluator>,
     windows: &mut Vec<Window>,
-    enclosed: &mut Vec<Window>,
+    enclosed: &mut smallvec::SmallVec<[Window; 16]>,
 ) -> Result<Precision, Failure> {
-    let mut word = |bank, byte| banks.word(source, launch, bank, byte);
     let shape = &root.extent;
     let read_only = root.access & ACCESS == n::ACCESS_READ;
     let (extent, opaque) = match extent_plan {
@@ -94,6 +94,7 @@ fn admit_range(
         ExtentPlan::Fail => return Err(Failure::Expression),
         ExtentPlan::Dynamic(terms) => {
             let displacement = shape.displacement.as_ref().ok_or(Failure::Expression)?;
+            let mut word = |bank, byte| banks.word(source, launch, bank, byte);
             let mut opaque = false;
             let mut index = 0usize;
             let evaluator = evaluator.get_or_insert_with(|| program.evaluator(groups, local));
@@ -121,59 +122,101 @@ fn admit_range(
             (extent, opaque)
         }
     };
-    let mut clip = |word: &mut _| {
-        clip_enclosure(root, (byte, len), extent, bound, word, enclosed)?;
-        Ok(Precision::EnclosedRead)
-    };
     if opaque {
         // A mutable selector still contributes a zero-extended U32 word.
         // Admit only intersections with the original bound permissions.
-        return clip(&mut word);
+        clip_enclosure(
+            root,
+            (byte, len),
+            extent,
+            banks,
+            source,
+            launch,
+            bound,
+            enclosed,
+        )?;
+        return Ok(Precision::EnclosedRead);
     }
     // Driver/source/root banks fault on an out-of-range word. The guest
     // uniform banks that can instead return partial zeros were excluded above.
-    for at in (byte..=len - 8).step_by(root.stride as usize) {
-        let at = u32::try_from(at).map_err(|_| Failure::Boundary)?;
-        let pointer = word(root.bank, at)
-            .zip(at.checked_add(4).and_then(|at| word(root.bank, at)))
-            .map(|(lo, hi)| u64::from(lo) | u64::from(hi) << 32)
-            .ok_or(Failure::Authority)?;
-        let (start, end) = pointer
-            .checked_add_signed(extent.min)
-            .zip(
-                pointer
-                    .checked_add_signed(extent.max)
-                    .and_then(|end| end.checked_add(u64::from(shape.bytes))),
-            )
-            .filter(|(start, end)| start < end)
-            .ok_or(Failure::Boundary)?;
-        // A complete consumer range must fit a queued logical binding. The
-        // resident owner resolves its actual mappings, preserving sparse holes
-        // and mapping incarnations. Unbound nominees retain ordinary fallback.
-        if !bound.iter().any(|window| {
-            window.range.address <= start
-                && window
-                    .range
-                    .address
-                    .checked_add(window.range.size)
-                    .is_some_and(|bound| end <= bound)
-        }) {
-            // A proved interval can cover several declarations or include
-            // inaccessible holes. Narrow fallback without changing either.
-            if read_only && extent.min != extent.max {
-                return clip(&mut word);
+    let can_clip = read_only && extent.min != extent.max;
+    let windows_watermark = windows.len();
+    let enclosed_watermark = enclosed.len();
+    let mut clipping = false;
+    let result = banks.visit_pointers(
+        source,
+        launch,
+        root.bank,
+        byte,
+        len,
+        root.stride as usize,
+        |pointer| {
+            let (start, end) = pointer
+                .checked_add_signed(extent.min)
+                .zip(
+                    pointer
+                        .checked_add_signed(extent.max)
+                        .and_then(|end| end.checked_add(u64::from(shape.bytes))),
+                )
+                .filter(|(start, end)| start < end)
+                .ok_or(Failure::Boundary)?;
+            if !clipping {
+                // A complete consumer range must fit a queued logical binding. The
+                // resident owner resolves its actual mappings, preserving sparse holes
+                // and mapping incarnations. Unbound nominees retain ordinary fallback.
+                if bound.iter().any(|window| {
+                    window.range.address <= start
+                        && window
+                            .range
+                            .address
+                            .checked_add(window.range.size)
+                            .is_some_and(|bound| end <= bound)
+                }) {
+                    windows.push(Window {
+                        range: Range {
+                            address: start,
+                            size: end - start,
+                        },
+                        access: root.access & ACCESS,
+                    });
+                    return Ok(());
+                }
+                // A proved interval can cover several declarations or include
+                // inaccessible holes. Narrow fallback without changing either.
+                if !can_clip {
+                    return Err(Failure::Boundary);
+                }
+                // Keep declaration overflow on its original mapping/fault path.
+                if bound
+                    .iter()
+                    .any(|w| w.range.address.checked_add(w.range.size).is_none())
+                {
+                    return Err(Failure::Boundary);
+                }
+                enclosed.extend(windows.drain(windows_watermark..));
+                clipping = true;
             }
-            return Err(Failure::Boundary);
+            push_clipped(bound, start, end, enclosed);
+            Ok(())
+        },
+    );
+    match result {
+        Ok(()) => Ok(if clipping {
+            Precision::EnclosedRead
+        } else {
+            Precision::Exact
+        }),
+        Err(err) => {
+            if clipping {
+                enclosed.truncate(enclosed_watermark);
+            }
+            Err(match err {
+                PointerVisitError::Authority => Failure::Authority,
+                PointerVisitError::Boundary => Failure::Boundary,
+                PointerVisitError::Visitor(failure) => failure,
+            })
         }
-        windows.push(Window {
-            range: Range {
-                address: start,
-                size: end - start,
-            },
-            access: root.access & ACCESS,
-        });
     }
-    Ok(Precision::Exact)
 }
 
 /// Coalesce logical declarations before acquiring physical owners. Interior
@@ -295,14 +338,35 @@ fn trace(
     );
 }
 
+fn push_clipped(
+    bound: &[Window],
+    start: u64,
+    end: u64,
+    output: &mut smallvec::SmallVec<[Window; 16]>,
+) {
+    output.extend(bound.iter().filter_map(|window| {
+        let lo = start.max(window.range.address);
+        let hi = end.min(window.range.address + window.range.size);
+        (lo < hi && window.access & n::ACCESS_READ != 0).then(|| Window {
+            range: Range {
+                address: lo,
+                size: hi - lo,
+            },
+            access: n::ACCESS_READ,
+        })
+    }));
+}
+
 /// A proved unsigned addend can narrow fallback without observing its value.
 fn clip_enclosure(
     root: &n::IndexedGlobalRoot,
     (byte, len): (usize, usize),
     extent: n::OffsetRange,
+    banks: &Banks,
+    source: &n::Source,
+    launch: Launch,
     bound: &[Window],
-    word: &mut impl FnMut(u8, u32) -> Option<u32>,
-    output: &mut Vec<Window>,
+    output: &mut smallvec::SmallVec<[Window; 16]>,
 ) -> Result<(), Failure> {
     // Keep declaration overflow on its original mapping/fault path.
     if bound
@@ -312,14 +376,14 @@ fn clip_enclosure(
         return Err(Failure::Boundary);
     }
     let watermark = output.len();
-    let result = (byte..=len - 8)
-        .step_by(root.stride as usize)
-        .try_for_each(|at| {
-            let at = u32::try_from(at).map_err(|_| Failure::Boundary)?;
-            let pointer = word(root.bank, at)
-                .zip(at.checked_add(4).and_then(|at| word(root.bank, at)))
-                .map(|(lo, hi)| u64::from(lo) | u64::from(hi) << 32)
-                .ok_or(Failure::Authority)?;
+    let result = banks.visit_pointers(
+        source,
+        launch,
+        root.bank,
+        byte,
+        len,
+        root.stride as usize,
+        |pointer| {
             let start = pointer
                 .checked_add_signed(extent.min)
                 .ok_or(Failure::Boundary)?;
@@ -327,21 +391,17 @@ fn clip_enclosure(
                 .checked_add_signed(extent.max)
                 .and_then(|end| end.checked_add(u64::from(root.extent.bytes)))
                 .ok_or(Failure::Boundary)?;
-            output.extend(bound.iter().filter_map(|window| {
-                let lo = start.max(window.range.address);
-                let hi = end.min(window.range.address + window.range.size);
-                (lo < hi && window.access & n::ACCESS_READ != 0).then(|| Window {
-                    range: Range {
-                        address: lo,
-                        size: hi - lo,
-                    },
-                    access: n::ACCESS_READ,
-                })
-            }));
+            push_clipped(bound, start, end, output);
             Ok(())
-        });
-    if result.is_err() {
+        },
+    );
+    if let Err(err) = result {
         output.truncate(watermark);
+        return Err(match err {
+            PointerVisitError::Authority => Failure::Authority,
+            PointerVisitError::Boundary => Failure::Boundary,
+            PointerVisitError::Visitor(failure) => failure,
+        });
     }
-    result
+    Ok(())
 }

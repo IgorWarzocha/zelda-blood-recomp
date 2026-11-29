@@ -77,7 +77,15 @@ pub(crate) const fn owner(name: &str) -> Owner {
     let name = name.as_bytes();
     match name {
         b"nvnQueuePresentTexture" => return Owner::Window,
-        b"nvnBufferInitialize" | b"nvnBufferFinalize" => return Owner::BufferObject,
+        b"nvnBufferInitialize"
+        | b"nvnBufferFinalize"
+        | b"nvnBufferGetAddress"
+        | b"nvnBufferMap"
+        | b"nvnBufferGetSize"
+        | b"nvnBufferGetMemoryPool"
+        | b"nvnBufferGetMemoryOffset"
+        | b"nvnBufferGetDebugID"
+        | b"nvnBufferSetDebugLabel" => return Owner::BufferObject,
         b"nvnMemoryPoolGetSize" | b"nvnMemoryPoolGetBufferAddress" | b"nvnMemoryPoolGetFlags" => {
             return Owner::ResourceAbi;
         }

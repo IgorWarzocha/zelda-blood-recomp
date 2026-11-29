@@ -22,7 +22,7 @@ impl<'a, T> Iterator for OverlapsIter<'a, T> {
 }
 
 pub(super) enum HolesIter<'a, T> {
-    Flat(flat::Holes<'a, T>),
+    Flat(flat::Holes<'a>),
     Chunked(chunked::Holes<'a, T>),
 }
 
@@ -39,41 +39,43 @@ impl<T> Iterator for HolesIter<'_, T> {
 }
 
 pub(super) enum RawIter<'a, T> {
-    Flat(std::slice::Iter<'a, (Range<u64>, T)>),
+    Empty,
+    Flat(flat::RawSlice<'a, T>),
     Chunked(chunked::RawOverlaps<'a, T>),
 }
 
 impl<'a, T> Iterator for RawIter<'a, T> {
-    type Item = (&'a Range<u64>, &'a T);
+    type Item = (Range<u64>, &'a T);
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         match self {
-            Self::Flat(iter) => iter.next().map(|(r, v)| (r, v)),
+            Self::Empty => None,
+            Self::Flat(iter) => iter.next(),
             Self::Chunked(iter) => iter.next(),
         }
     }
 }
 
 pub(super) enum RangesIter<'a, T> {
-    Flat(std::slice::Iter<'a, (Range<u64>, T)>),
+    Flat(flat::RawSlice<'a, T>),
     Chunked(chunked::Ranges<'a, T>),
 }
 
 impl<'a, T> Iterator for RangesIter<'a, T> {
-    type Item = (&'a Range<u64>, &'a T);
+    type Item = (Range<u64>, &'a T);
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         match self {
-            Self::Flat(iter) => iter.next().map(|(r, v)| (r, v)),
+            Self::Flat(iter) => iter.next(),
             Self::Chunked(iter) => iter.next(),
         }
     }
 }
 
 pub(super) enum IntoRangesIter<T> {
-    Flat(std::vec::IntoIter<(Range<u64>, T)>),
+    Flat(flat::IntoIter<T>),
     Chunked(chunked::IntoRanges<T>),
 }
 
@@ -123,7 +125,7 @@ impl<T: Clone + PartialEq> HoleCursor<'_, T> {
             }
             return ControlFlow::Continue(());
         }
-        for (covered, _) in self.intervals.overlaps_raw(at..u64::MAX) {
+        for (covered, _) in self.intervals.overlaps_raw_iter(at..u64::MAX) {
             self.gap_start = at;
             self.covered = covered.clone();
             if at < covered.start {

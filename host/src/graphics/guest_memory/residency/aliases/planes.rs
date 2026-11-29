@@ -102,7 +102,7 @@ impl Planes {
             {
                 last.end = last.end.max(range.end);
             } else {
-                self.image_extents.push(range.clone());
+                self.image_extents.push(range);
             }
         }
     }

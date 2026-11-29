@@ -14,14 +14,18 @@ pub(crate) struct BufferAccess {
 
 #[derive(Default)]
 pub(crate) struct Footprint {
-    input: Ranges,
-    writes: Ranges,
+    input: Vec<(u64, u64)>,
+    writes: Vec<(u64, u64)>,
+    input_compact: usize,
+    writes_compact: usize,
     overwritten: Ranges,
     groups: FastHashMap<usize, Weak<InputGroup>>,
 }
 impl Footprint {
     pub(crate) fn into_piece(mut self) -> Self {
         // This receipt will not admit another invocation.
+        coalesce(&mut self.input);
+        coalesce(&mut self.writes);
         self.groups = FastHashMap::default();
         self
     }
@@ -29,13 +33,13 @@ impl Footprint {
     /// A piece describes reads before its own complete overwrites. Apply the
     /// surviving predecessor's overwrites before adding its exact inputs.
     pub(crate) fn append_piece(&mut self, piece: &Self) {
-        for range in piece.input.ranges() {
-            self.overwritten.gaps(range.start, range.end, |a, b| {
-                self.input.insert(a, b);
+        for &(start, end) in &piece.input {
+            self.overwritten.gaps(start, end, |a, b| {
+                push_range(&mut self.input, &mut self.input_compact, a, b);
             });
         }
-        for range in piece.writes.ranges() {
-            self.writes.insert(range.start, range.end);
+        for &(start, end) in &piece.writes {
+            push_range(&mut self.writes, &mut self.writes_compact, start, end);
         }
         for range in piece.overwritten.ranges() {
             self.overwritten.insert(range.start, range.end);
@@ -76,26 +80,30 @@ impl Footprint {
         write: bool,
         full_overwrite: bool,
     ) {
-        if start == end {
+        if start >= end {
             return;
         }
         if read {
             self.overwritten.gaps(start, end, |l, r| {
-                self.input.insert(l, r);
+                push_range(&mut self.input, &mut self.input_compact, l, r);
             });
         }
         if write {
-            self.writes.insert(start, end)
+            push_range(&mut self.writes, &mut self.writes_compact, start, end);
         }
         if full_overwrite {
             self.overwritten.insert(start, end)
         }
     }
-    pub(crate) fn freeze_group(self) -> Box<[BufferAccess]> {
+    pub(crate) fn freeze_group(mut self) -> Box<[BufferAccess]> {
+        coalesce(&mut self.input);
+        coalesce(&mut self.writes);
         Self::accesses(self.input, self.writes).collect()
     }
 
-    pub(crate) fn seal(self, mappings: &[Arc<crate::map::Mapping>]) -> (crate::CpuInputs, usize) {
+    pub(crate) fn seal(mut self, mappings: &[Arc<crate::map::Mapping>]) -> (crate::CpuInputs, usize) {
+        coalesce(&mut self.input);
+        coalesce(&mut self.writes);
         let mut writers = 0;
         let cpu = crate::CpuInputs::project(
             Self::accesses(self.input, self.writes).inspect(|range| {
@@ -106,7 +114,7 @@ impl Footprint {
         (cpu, writers)
     }
 
-    fn accesses(input: Ranges, writes: Ranges) -> impl Iterator<Item = BufferAccess> {
+    fn accesses(input: Vec<(u64, u64)>, writes: Vec<(u64, u64)>) -> impl Iterator<Item = BufferAccess> {
         let mut reads = input.into_iter().flat_map(|(a, b)| [a, b]).peekable();
         let mut writes = writes.into_iter().flat_map(|(a, b)| [a, b]).peekable();
         let mut last = 0u64;
@@ -141,4 +149,35 @@ impl Footprint {
             }
         })
     }
+}
+
+#[inline]
+fn push_range(ranges: &mut Vec<(u64, u64)>, compact: &mut usize, start: u64, end: u64) {
+    if start < end {
+        ranges.push((start, end));
+        if ranges.len() >= (*compact).max(4096) {
+            coalesce(ranges);
+            *compact = ranges.len().saturating_mul(2).max(4096);
+        }
+    }
+}
+
+fn coalesce(ranges: &mut Vec<(u64, u64)>) {
+    if ranges.len() <= 1 {
+        return;
+    }
+    ranges.sort_unstable_by_key(|&(start, _)| start);
+    let mut write = 0;
+    for read in 1..ranges.len() {
+        let (start, end) = ranges[read];
+        if start <= ranges[write].1 {
+            if end > ranges[write].1 {
+                ranges[write].1 = end;
+            }
+        } else {
+            write += 1;
+            ranges[write] = (start, end);
+        }
+    }
+    ranges.truncate(write + 1);
 }

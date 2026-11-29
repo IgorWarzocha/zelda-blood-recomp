@@ -1,7 +1,8 @@
 use super::super::pool::{GeometryPools, Pools};
 use super::*;
+use platform::fast_hash::FastHashMap;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     sync::{
         Weak,
         atomic::{AtomicU64, Ordering},
@@ -97,7 +98,7 @@ struct Plan {
 
 #[derive(Default)]
 pub(super) struct Plans {
-    entries: HashMap<u64, Arc<Plan>>,
+    entries: FastHashMap<u64, Arc<Plan>>,
     inserted: u64,
 }
 
@@ -128,12 +129,10 @@ impl Plans {
         {
             return Ok(plan.clone());
         }
-        self.inserted = self.inserted.wrapping_add(1);
         let image_epoch = images.install_epoch();
-        if self.inserted % 2048 == 0 {
-            self.entries.retain(|_, p| p.lifetime.strong_count() != 0);
-        }
         let buffers = if let Some(previous) = self.entries.get(&key) {
+            previous.buffers.clone()
+        } else if let Some(previous) = program.client_plan::<Plan>() {
             previous.buffers.clone()
         } else {
             Arc::new(buffers::Buffers::new(pools, inputs)?)
@@ -149,7 +148,13 @@ impl Plans {
                 image_epoch,
             )?
         };
-        self.entries.insert(key, plan.clone());
+        if !program.set_client_plan(plan.clone()) {
+            self.inserted = self.inserted.wrapping_add(1);
+            if self.inserted % 2048 == 0 {
+                self.entries.retain(|_, p| p.lifetime.strong_count() != 0);
+            }
+            self.entries.insert(key, plan.clone());
+        }
         Ok(plan)
     }
 }

@@ -132,9 +132,7 @@ impl Authority {
         state
             .versions
             .set_disjoint(&guards, WriteReceipt(receipt.clone()));
-        for (range, owner) in pending.raw.into_ranges() {
-            state.raw.set(range, owner);
-        }
+        state.raw.merge_overlay(pending.raw, |_| true);
         for (page, recorded) in images {
             let row = state.images.entry(page).or_default();
             for image in recorded {

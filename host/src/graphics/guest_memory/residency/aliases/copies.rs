@@ -1,10 +1,7 @@
 //! Seal each operation's exact transfer footprint once for ownership and encoding.
 use super::{BootFault, Bridge, BridgeMask, Cut, Image, OwnerPlane, unsupported, writes};
-use std::{
-    collections::{BTreeMap, HashMap, HashSet},
-    ops::Range,
-    sync::Arc,
-};
+use platform::fast_hash::{FastHashMap, FastHashSet};
+use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 type RawCopies = BTreeMap<usize, (Image, Runs)>;
 
@@ -173,9 +170,9 @@ impl Copies {
 
 #[derive(Default)]
 struct DirectConflicts {
-    ordinary: HashSet<u64>,
-    destinations: HashSet<u64>,
-    counts: HashMap<(u64, (u32, u32)), usize>,
+    ordinary: FastHashSet<u64>,
+    destinations: FastHashSet<u64>,
+    counts: FastHashMap<(u64, (u32, u32)), usize>,
 }
 
 impl DirectConflicts {

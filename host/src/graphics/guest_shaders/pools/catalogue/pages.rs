@@ -4,10 +4,8 @@ use crate::graphics::{
     guest_memory::{TexturePage, TexturePageKey, TexturePageSource},
     guest_shaders::descriptors::RowPage,
 };
-use std::{
-    collections::{HashMap, VecDeque},
-    fmt,
-};
+use platform::fast_hash::FastHashMap;
+use std::{collections::VecDeque, fmt};
 
 struct Group {
     class: ImageClass,
@@ -20,7 +18,7 @@ struct Entry {
 
 #[derive(Default)]
 pub(super) struct Pages {
-    entries: HashMap<(TexturePageKey, bool), Entry>,
+    entries: FastHashMap<(TexturePageKey, bool), Entry>,
     order: VecDeque<(TexturePageKey, bool)>,
     built: u64,
     lent: u64,

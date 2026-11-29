@@ -21,7 +21,7 @@ struct MaterialLease {
     scope: Arc<DescriptorScope>,
 }
 
-pub(in crate::graphics) struct StageInvocation(Box<Values>);
+pub(in crate::graphics) struct StageInvocation(Values);
 
 struct Values {
     template: Arc<StageTemplate>,
@@ -69,7 +69,7 @@ impl StageInvocation {
         launch: Launch,
         site: StageSite,
     ) -> Self {
-        Self(Box::new(Values {
+        Self(Values {
             template,
             executable,
             constant_policy,
@@ -79,11 +79,11 @@ impl StageInvocation {
             words,
             launch,
             site,
-        }))
+        })
     }
 
     fn try_cached_packet(&self, device: &mut Preparation) -> Option<Arc<StagePacket>> {
-        let values = &*self.0;
+        let values = &self.0;
         let Selection::Ready((artifact, link, _)) = &values.executable else {
             return None;
         };
@@ -125,7 +125,7 @@ impl StageInvocation {
         cache: &resident::NativeCache,
         device: &mut Preparation,
     ) -> Result<Arc<StagePacket>, BootFault> {
-        let values = &*self.0;
+        let values = &self.0;
         let (artifact, link, _) = match &values.executable {
             Selection::Ready(ready) => ready.clone(),
             Selection::Pending(pending) => {

@@ -1,10 +1,7 @@
 //! One synchronized mapping index, shared only for admitted address lookups.
 use super::{Epoch, Index, MapVacancy, Mapping, Parts, Resident, Rows, query};
 use crate::{Error, Pool, allocation::Span};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex, MutexGuard, TryLockError},
-};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 #[derive(Clone)]
 pub(crate) struct Maps {
@@ -161,7 +158,7 @@ impl Maps {
         &self,
         start: u64,
         len: u64,
-        used: &mut BTreeMap<u64, Arc<Mapping>>,
+        used: &mut platform::fast_hash::FastHashMap<u64, Arc<Mapping>>,
     ) -> Result<Vec<Span>, Error> {
         if let Some(admitted) = &self.admitted {
             return query::resolve(&admitted.rows, start, len, used);

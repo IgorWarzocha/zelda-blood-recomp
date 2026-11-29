@@ -81,7 +81,7 @@ impl Resources {
         cut.operation(
             operation::Raw::Texels(raw),
             &mut Vec::new(),
-            std::iter::once(rows::Group::new(&images)),
+            operation::Images::Single(rows::Group::new(&images)),
             false,
             None,
         )?

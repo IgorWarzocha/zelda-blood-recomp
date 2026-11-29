@@ -1,70 +1,258 @@
-//! L1-resident sorted disjoint interval vector for small per-cut overlays.
+//! L1-resident SoA sorted disjoint interval vectors for small per-cut overlays.
 use std::{iter::FusedIterator, ops::Range};
 
-pub(super) fn at<T>(v: &[(Range<u64>, T)], addr: u64) -> Option<&T> {
-    let idx = v.partition_point(|(r, _)| r.end <= addr);
-    v.get(idx)
-        .filter(|(r, _)| r.start <= addr)
-        .map(|(_, val)| val)
+pub(super) struct Flat<T> {
+    pub(super) starts: Vec<u64>,
+    pub(super) ends: Vec<u64>,
+    pub(super) values: Vec<T>,
 }
 
-pub(super) fn any_overlap<T>(v: &[(Range<u64>, T)], range: &Range<u64>) -> bool {
-    let idx = v.partition_point(|(r, _)| r.end <= range.start);
-    v.get(idx).is_some_and(|(r, _)| r.start < range.end)
-}
-
-pub(super) fn covers<T: PartialEq>(v: &[(Range<u64>, T)], range: &Range<u64>, value: &T) -> bool {
-    let idx = v.partition_point(|(r, _)| r.end <= range.start);
-    v.get(idx)
-        .is_some_and(|(r, old)| r.start <= range.start && r.end >= range.end && old == value)
-}
-
-pub(super) fn overlaps<'a, T>(v: &'a [(Range<u64>, T)], range: Range<u64>) -> Overlaps<'a, T> {
-    if range.is_empty() || v.is_empty() {
-        return Overlaps {
-            slice: &[],
-            query: range,
-        };
+impl<T> Default for Flat<T> {
+    fn default() -> Self {
+        Self {
+            starts: Vec::new(),
+            ends: Vec::new(),
+            values: Vec::new(),
+        }
     }
-    let lo = v.partition_point(|(r, _)| r.end <= range.start);
-    let hi = lo + v[lo..].partition_point(|(r, _)| r.start < range.end);
+}
+
+impl<T> Flat<T> {
+    pub(super) fn with_capacity(cap: usize) -> Self {
+        Self {
+            starts: Vec::with_capacity(cap),
+            ends: Vec::with_capacity(cap),
+            values: Vec::with_capacity(cap),
+        }
+    }
+
+    pub(super) fn single(range: Range<u64>, value: T) -> Self {
+        Self {
+            starts: vec![range.start],
+            ends: vec![range.end],
+            values: vec![value],
+        }
+    }
+
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        self.starts.is_empty()
+    }
+
+    #[inline]
+    pub(super) fn len(&self) -> usize {
+        self.starts.len()
+    }
+
+    #[inline]
+    pub(super) fn first_start(&self) -> u64 {
+        self.starts[0]
+    }
+
+    #[inline]
+    pub(super) fn last_end(&self) -> u64 {
+        *self.ends.last().unwrap()
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.starts.clear();
+        self.ends.clear();
+        self.values.clear();
+    }
+
+    pub(super) fn split_off(&mut self, mid: usize) -> Self {
+        Self {
+            starts: self.starts.split_off(mid),
+            ends: self.ends.split_off(mid),
+            values: self.values.split_off(mid),
+        }
+    }
+
+    pub(super) fn append(&mut self, other: &mut Self) {
+        self.starts.append(&mut other.starts);
+        self.ends.append(&mut other.ends);
+        self.values.append(&mut other.values);
+    }
+
+    pub(super) fn into_iter(self) -> IntoIter<T> {
+        IntoIter {
+            starts: self.starts.into_iter(),
+            ends: self.ends.into_iter(),
+            values: self.values.into_iter(),
+        }
+    }
+}
+
+/// Linear-first probe (`lo..lo+4`), then gallop + binary search for the first
+/// index `>= lo` where `starts[i] >= limit`.
+#[inline]
+pub(super) fn hi_lt(starts: &[u64], lo: usize, limit: u64) -> usize {
+    let n = starts.len();
+    let mut i = lo;
+    let probe_end = (lo + 4).min(n);
+    while i < probe_end {
+        if starts[i] >= limit {
+            return i;
+        }
+        i += 1;
+    }
+    if i == n {
+        return n;
+    }
+    let mut step = 4usize;
+    while i + step < n && starts[i + step] < limit {
+        i += step;
+        step <<= 1;
+    }
+    let hi_bound = (i + step).min(n);
+    i + starts[i..hi_bound].partition_point(|&s| s < limit)
+}
+
+/// Linear-first probe (`lo..lo+4`), then gallop + binary search for the first
+/// index `>= lo` where `starts[i] > limit`.
+#[inline]
+pub(super) fn hi_le(starts: &[u64], lo: usize, limit: u64) -> usize {
+    let n = starts.len();
+    let mut i = lo;
+    let probe_end = (lo + 4).min(n);
+    while i < probe_end {
+        if starts[i] > limit {
+            return i;
+        }
+        i += 1;
+    }
+    if i == n {
+        return n;
+    }
+    let mut step = 4usize;
+    while i + step < n && starts[i + step] <= limit {
+        i += step;
+        step <<= 1;
+    }
+    let hi_bound = (i + step).min(n);
+    i + starts[i..hi_bound].partition_point(|&s| s <= limit)
+}
+
+pub(super) fn at<T>(v: &Flat<T>, addr: u64) -> Option<&T> {
+    let idx = v.ends.partition_point(|&e| e <= addr);
+    (idx < v.starts.len() && v.starts[idx] <= addr).then(|| &v.values[idx])
+}
+
+pub(super) fn at_covering<'a, T>(v: &'a Flat<T>, range: &Range<u64>) -> Option<(Range<u64>, &'a T)> {
+    let idx = v.ends.partition_point(|&e| e <= range.start);
+    if idx < v.starts.len() && v.starts[idx] <= range.start && v.ends[idx] >= range.end {
+        Some((v.starts[idx]..v.ends[idx], &v.values[idx]))
+    } else {
+        None
+    }
+}
+
+pub(super) fn any_overlap<T>(v: &Flat<T>, range: &Range<u64>) -> bool {
+    let idx = v.ends.partition_point(|&e| e <= range.start);
+    idx < v.starts.len() && v.starts[idx] < range.end
+}
+
+pub(super) fn covers<T: PartialEq>(v: &Flat<T>, range: &Range<u64>, value: &T) -> bool {
+    let idx = v.ends.partition_point(|&e| e <= range.start);
+    idx < v.starts.len()
+        && v.starts[idx] <= range.start
+        && v.ends[idx] >= range.end
+        && v.values[idx] == *value
+}
+
+pub(super) fn overlaps<'a, T>(v: &'a Flat<T>, range: Range<u64>) -> Overlaps<'a, T> {
+    if range.is_empty() || v.is_empty() {
+        return Overlaps::empty(range);
+    }
+    let lo = v.ends.partition_point(|&e| e <= range.start);
+    let hi = hi_lt(&v.starts, lo, range.end);
     Overlaps {
-        slice: &v[lo..hi],
+        starts: &v.starts[lo..hi],
+        ends: &v.ends[lo..hi],
+        values: &v.values[lo..hi],
         query: range,
     }
 }
 
-pub(super) fn holes<'a, T>(v: &'a [(Range<u64>, T)], range: &Range<u64>) -> Holes<'a, T> {
-    if range.is_empty() {
+pub(super) fn overlaps_all<'a, T>(v: &'a Flat<T>, query: Range<u64>) -> Overlaps<'a, T> {
+    Overlaps {
+        starts: &v.starts,
+        ends: &v.ends,
+        values: &v.values,
+        query,
+    }
+}
+
+pub(super) fn overlaps_prefix<'a, T>(v: &'a Flat<T>, query: Range<u64>) -> Overlaps<'a, T> {
+    let hi = hi_lt(&v.starts, 0, query.end);
+    Overlaps {
+        starts: &v.starts[..hi],
+        ends: &v.ends[..hi],
+        values: &v.values[..hi],
+        query,
+    }
+}
+
+pub(super) fn holes<'a, T>(v: &'a Flat<T>, range: &Range<u64>) -> Holes<'a> {
+    if range.is_empty() || v.is_empty() {
         return Holes {
-            slice: &[],
-            cursor: 0,
-            end: 0,
+            starts: &[],
+            ends: &[],
+            cursor: range.start,
+            end: range.end,
         };
     }
-    let lo = v.partition_point(|(r, _)| r.end <= range.start);
-    let hi = lo + v[lo..].partition_point(|(r, _)| r.start < range.end);
+    let lo = v.ends.partition_point(|&e| e <= range.start);
+    let hi = hi_lt(&v.starts, lo, range.end);
     Holes {
-        slice: &v[lo..hi],
+        starts: &v.starts[lo..hi],
+        ends: &v.ends[lo..hi],
         cursor: range.start,
         end: range.end,
     }
 }
 
-pub(super) fn overlapping<'a, T>(
-    v: &'a [(Range<u64>, T)],
-    envelope: Range<u64>,
-) -> &'a [(Range<u64>, T)] {
+pub(super) fn overlapping<'a, T>(v: &'a Flat<T>, envelope: Range<u64>) -> RawSlice<'a, T> {
     if envelope.is_empty() || v.is_empty() {
-        return &[];
+        return RawSlice::empty();
     }
-    let lo = v.partition_point(|(r, _)| r.end <= envelope.start);
-    let hi = lo + v[lo..].partition_point(|(r, _)| r.start < envelope.end);
-    &v[lo..hi]
+    let lo = v.ends.partition_point(|&e| e <= envelope.start);
+    let hi = hi_lt(&v.starts, lo, envelope.end);
+    RawSlice {
+        starts: &v.starts[lo..hi],
+        ends: &v.ends[lo..hi],
+        values: &v.values[lo..hi],
+    }
+}
+
+pub(super) fn raw_all<'a, T>(v: &'a Flat<T>) -> RawSlice<'a, T> {
+    RawSlice {
+        starts: &v.starts,
+        ends: &v.ends,
+        values: &v.values,
+    }
+}
+
+pub(super) fn overlapping_prefix<'a, T>(v: &'a Flat<T>, end: u64) -> RawSlice<'a, T> {
+    let hi = hi_lt(&v.starts, 0, end);
+    RawSlice {
+        starts: &v.starts[..hi],
+        ends: &v.ends[..hi],
+        values: &v.values[..hi],
+    }
+}
+
+pub(super) fn overlapping_bounds<'a, T>(v: &'a Flat<T>, envelope: Range<u64>) -> (&'a [u64], &'a [u64]) {
+    if envelope.is_empty() || v.is_empty() {
+        return (&[], &[]);
+    }
+    let lo = v.ends.partition_point(|&e| e <= envelope.start);
+    let hi = hi_lt(&v.starts, lo, envelope.end);
+    (&v.starts[lo..hi], &v.ends[lo..hi])
 }
 
 pub(super) fn covers_disjoint<T: PartialEq>(
-    v: &[(Range<u64>, T)],
+    v: &Flat<T>,
     ranges: &[Range<u64>],
     value: &T,
 ) -> bool {
@@ -72,15 +260,18 @@ pub(super) fn covers_disjoint<T: PartialEq>(
         return true;
     };
     let end = ranges.last().unwrap().end;
-    let mut existing = overlapping(v, first.start..end).iter().peekable();
+    let lo = v.ends.partition_point(|&e| e <= first.start);
+    let hi = hi_lt(&v.starts, lo, end);
+    let mut cur = lo;
     for range in ranges {
-        while existing
-            .next_if(|(old, _)| old.end <= range.start)
-            .is_some()
-        {}
-        if !existing.peek().is_some_and(|(old, owner)| {
-            old.start <= range.start && range.end <= old.end && owner == value
-        }) {
+        while cur < hi && v.ends[cur] <= range.start {
+            cur += 1;
+        }
+        if cur >= hi
+            || v.starts[cur] > range.start
+            || range.end > v.ends[cur]
+            || v.values[cur] != *value
+        {
             return false;
         }
     }
@@ -88,22 +279,24 @@ pub(super) fn covers_disjoint<T: PartialEq>(
 }
 
 #[inline]
-fn push_coalesced<T: PartialEq>(out: &mut Vec<(Range<u64>, T)>, range: Range<u64>, val: T) {
+pub(super) fn push_coalesced<T: PartialEq>(out: &mut Flat<T>, range: Range<u64>, val: T) {
     if range.is_empty() {
         return;
     }
-    if let Some((last_range, last_val)) = out.last_mut()
-        && last_range.end == range.start
-        && *last_val == val
+    if let Some(last_end) = out.ends.last_mut()
+        && *last_end == range.start
+        && *out.values.last().unwrap() == val
     {
-        last_range.end = range.end;
+        *last_end = range.end;
     } else {
-        out.push((range, val));
+        out.starts.push(range.start);
+        out.ends.push(range.end);
+        out.values.push(val);
     }
 }
 
 pub(super) fn set_disjoint<T: Clone + PartialEq>(
-    v: &mut Vec<(Range<u64>, T)>,
+    v: &mut Flat<T>,
     ranges: &[Range<u64>],
     value: T,
 ) {
@@ -131,7 +324,7 @@ pub(super) fn set_disjoint<T: Clone + PartialEq>(
         return;
     }
     let old = std::mem::take(v);
-    let mut out = Vec::with_capacity(old.len() + ranges.len());
+    let mut out = Flat::with_capacity(old.len() + ranges.len());
     let mut old_iter = old.into_iter();
     let mut cur_old = old_iter.next();
     let mut i = 0;
@@ -186,72 +379,206 @@ pub(super) fn set_disjoint<T: Clone + PartialEq>(
     *v = out;
 }
 
-pub(super) fn set<T: Clone + PartialEq>(v: &mut Vec<(Range<u64>, T)>, range: Range<u64>, value: T) {
-    let mut lo = v.partition_point(|(r, _)| r.end < range.start);
-    let mut hi = lo + v[lo..].partition_point(|(r, _)| r.start <= range.end);
-    if lo < hi && v[lo].0.end == range.start && v[lo].1 != value {
+#[inline]
+fn insert_two<U>(v: &mut Vec<U>, at: usize, a: U, b: U) {
+    let old_len = v.len();
+    v.reserve(2);
+    v.push(a);
+    v.push(b);
+    v[at..old_len + 2].rotate_right(2);
+}
+
+pub(super) fn set<T: Clone + PartialEq>(v: &mut Flat<T>, range: Range<u64>, value: T) {
+    let mut lo = v.ends.partition_point(|&e| e < range.start);
+    let mut hi = hi_le(&v.starts, lo, range.end);
+    if lo < hi && v.ends[lo] == range.start && v.values[lo] != value {
         lo += 1;
     }
-    if lo < hi && v[hi - 1].0.start == range.end && v[hi - 1].1 != value {
+    if lo < hi && v.starts[hi - 1] == range.end && v.values[hi - 1] != value {
         hi -= 1;
     }
     if lo == hi {
-        v.insert(lo, (range, value));
+        v.starts.insert(lo, range.start);
+        v.ends.insert(lo, range.end);
+        v.values.insert(lo, value);
         return;
     }
     let mut merged = range;
-    let left = if v[lo].0.start < merged.start {
-        if v[lo].1 == value {
-            merged.start = v[lo].0.start;
-            None
-        } else {
-            Some((v[lo].0.start..merged.start, v[lo].1.clone()))
-        }
-    } else {
-        None
-    };
-    let right = if v[hi - 1].0.end > merged.end {
-        if v[hi - 1].1 == value {
-            merged.end = v[hi - 1].0.end;
-            None
-        } else {
-            Some((merged.end..v[hi - 1].0.end, v[hi - 1].1.clone()))
-        }
-    } else {
-        None
-    };
-    let items = [left, Some((merged, value)), right];
-    v.splice(lo..hi, items.into_iter().flatten());
+    if v.starts[lo] < merged.start && v.values[lo] == value {
+        merged.start = v.starts[lo];
+    }
+    if v.ends[hi - 1] > merged.end && v.values[hi - 1] == value {
+        merged.end = v.ends[hi - 1];
+    }
+    // Single existing interval split into three: left, merged, right.
+    if lo + 1 == hi && v.starts[lo] < merged.start && v.ends[lo] > merged.end {
+        let right_end = v.ends[lo];
+        let right_val = v.values[lo].clone();
+        v.ends[lo] = merged.start;
+        insert_two(&mut v.starts, lo + 1, merged.start, merged.end);
+        insert_two(&mut v.ends, lo + 1, merged.end, right_end);
+        insert_two(&mut v.values, lo + 1, value, right_val);
+        return;
+    }
+    if v.starts[lo] < merged.start {
+        v.ends[lo] = merged.start;
+        lo += 1;
+    }
+    if lo < hi && v.ends[hi - 1] > merged.end {
+        v.starts[hi - 1] = merged.end;
+        hi -= 1;
+    }
+    if lo == hi {
+        v.starts.insert(lo, merged.start);
+        v.ends.insert(lo, merged.end);
+        v.values.insert(lo, value);
+        return;
+    }
+    v.starts[lo] = merged.start;
+    v.ends[lo] = merged.end;
+    v.values[lo] = value;
+    if lo + 1 < hi {
+        v.starts.drain(lo + 1..hi);
+        v.ends.drain(lo + 1..hi);
+        v.values.drain(lo + 1..hi);
+    }
 }
 
-pub(super) fn remove<T: Clone>(v: &mut Vec<(Range<u64>, T)>, range: Range<u64>) {
-    let mut lo = v.partition_point(|(r, _)| r.end <= range.start);
-    let mut hi = lo + v[lo..].partition_point(|(r, _)| r.start < range.end);
+pub(super) fn remove<T: Clone>(v: &mut Flat<T>, range: Range<u64>) {
+    let mut lo = v.ends.partition_point(|&e| e <= range.start);
+    let mut hi = hi_lt(&v.starts, lo, range.end);
     if lo == hi {
         return;
     }
-    if lo + 1 == hi && v[lo].0.start < range.start && v[lo].0.end > range.end {
-        let right = (range.end..v[lo].0.end, v[lo].1.clone());
-        v[lo].0.end = range.start;
-        v.insert(lo + 1, right);
+    if lo + 1 == hi && v.starts[lo] < range.start && v.ends[lo] > range.end {
+        let right_end = v.ends[lo];
+        let right_val = v.values[lo].clone();
+        v.ends[lo] = range.start;
+        v.starts.insert(lo + 1, range.end);
+        v.ends.insert(lo + 1, right_end);
+        v.values.insert(lo + 1, right_val);
         return;
     }
-    if v[lo].0.start < range.start {
-        v[lo].0.end = range.start;
+    if v.starts[lo] < range.start {
+        v.ends[lo] = range.start;
         lo += 1;
     }
-    if lo < hi && v[hi - 1].0.end > range.end {
-        v[hi - 1].0.start = range.end;
+    if lo < hi && v.ends[hi - 1] > range.end {
+        v.starts[hi - 1] = range.end;
         hi -= 1;
     }
     if lo < hi {
-        v.drain(lo..hi);
+        v.starts.drain(lo..hi);
+        v.ends.drain(lo..hi);
+        v.values.drain(lo..hi);
     }
 }
 
+pub(super) fn merge_overlay<T: Clone + PartialEq>(
+    base: &mut Flat<T>,
+    overlay: Flat<T>,
+    keep: &impl Fn(&T) -> bool,
+) {
+    if overlay.is_empty() {
+        return;
+    }
+    merge_overlay_iter(
+        base,
+        &overlay.starts,
+        &overlay.ends,
+        overlay.values.into_iter(),
+        keep,
+    );
+}
+
+pub(super) fn merge_overlay_iter<T: Clone + PartialEq>(
+    base: &mut Flat<T>,
+    o_starts: &[u64],
+    o_ends: &[u64],
+    o_values: impl Iterator<Item = T>,
+    keep: &impl Fn(&T) -> bool,
+) {
+    if o_starts.is_empty() {
+        return;
+    }
+    if base.is_empty() {
+        let mut out = Flat::with_capacity(o_starts.len());
+        for ((&is, &ie), iv) in o_starts.iter().zip(o_ends).zip(o_values) {
+            if keep(&iv) {
+                push_coalesced(&mut out, is..ie, iv);
+            }
+        }
+        *base = out;
+        return;
+    }
+    let old = std::mem::take(base);
+    let mut out = Flat::with_capacity(old.len() + o_starts.len());
+    let mut old_iter = old.into_iter();
+    let mut cur_old = old_iter.next();
+    for ((&is, &ie), iv) in o_starts.iter().zip(o_ends).zip(o_values) {
+        if is >= ie {
+            let _ = keep(&iv);
+            continue;
+        }
+        while let Some(old_entry) = cur_old.as_mut() {
+            if old_entry.0.end <= is {
+                let finished = cur_old.take().unwrap();
+                push_coalesced(&mut out, finished.0, finished.1);
+                cur_old = old_iter.next();
+            } else if old_entry.0.start < is {
+                if old_entry.0.end <= ie {
+                    let mut finished = cur_old.take().unwrap();
+                    finished.0.end = is;
+                    push_coalesced(&mut out, finished.0, finished.1);
+                    cur_old = old_iter.next();
+                } else {
+                    push_coalesced(&mut out, old_entry.0.start..is, old_entry.1.clone());
+                    old_entry.0.start = ie;
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        if keep(&iv) {
+            push_coalesced(&mut out, is..ie, iv);
+        }
+        while let Some(old_entry) = cur_old.as_mut() {
+            if old_entry.0.end <= ie {
+                cur_old = old_iter.next();
+            } else {
+                if old_entry.0.start < ie {
+                    old_entry.0.start = ie;
+                }
+                break;
+            }
+        }
+    }
+    if let Some(rem) = cur_old {
+        push_coalesced(&mut out, rem.0, rem.1);
+    }
+    for rem in old_iter {
+        push_coalesced(&mut out, rem.0, rem.1);
+    }
+    *base = out;
+}
+
 pub(super) struct Overlaps<'a, T> {
-    slice: &'a [(Range<u64>, T)],
+    starts: &'a [u64],
+    ends: &'a [u64],
+    values: &'a [T],
     query: Range<u64>,
+}
+
+impl<'a, T> Overlaps<'a, T> {
+    pub(super) fn empty(query: Range<u64>) -> Self {
+        Self {
+            starts: &[],
+            ends: &[],
+            values: &[],
+            query,
+        }
+    }
 }
 
 impl<'a, T> Iterator for Overlaps<'a, T> {
@@ -259,40 +586,84 @@ impl<'a, T> Iterator for Overlaps<'a, T> {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        let ((stored, val), rest) = self.slice.split_first()?;
-        self.slice = rest;
-        let part = stored.start.max(self.query.start)..stored.end.min(self.query.end);
+        let (&start, s_rest) = self.starts.split_first()?;
+        let (&end, e_rest) = self.ends.split_first()?;
+        let (val, v_rest) = self.values.split_first()?;
+        self.starts = s_rest;
+        self.ends = e_rest;
+        self.values = v_rest;
+        let part = start.max(self.query.start)..end.min(self.query.end);
         Some((part, val))
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        (self.slice.len(), Some(self.slice.len()))
+        (self.starts.len(), Some(self.starts.len()))
     }
 }
 
 impl<T> FusedIterator for Overlaps<'_, T> {}
 
-pub(super) struct Holes<'a, T> {
-    slice: &'a [(Range<u64>, T)],
+pub(super) struct RawSlice<'a, T> {
+    starts: &'a [u64],
+    ends: &'a [u64],
+    values: &'a [T],
+}
+
+impl<'a, T> RawSlice<'a, T> {
+    pub(super) fn empty() -> Self {
+        Self {
+            starts: &[],
+            ends: &[],
+            values: &[],
+        }
+    }
+}
+
+impl<'a, T> Iterator for RawSlice<'a, T> {
+    type Item = (Range<u64>, &'a T);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let (&start, s_rest) = self.starts.split_first()?;
+        let (&end, e_rest) = self.ends.split_first()?;
+        let (val, v_rest) = self.values.split_first()?;
+        self.starts = s_rest;
+        self.ends = e_rest;
+        self.values = v_rest;
+        Some((start..end, val))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.starts.len(), Some(self.starts.len()))
+    }
+}
+
+impl<T> FusedIterator for RawSlice<'_, T> {}
+
+pub(super) struct Holes<'a> {
+    starts: &'a [u64],
+    ends: &'a [u64],
     cursor: u64,
     end: u64,
 }
 
-impl<T> Iterator for Holes<'_, T> {
+impl Iterator for Holes<'_> {
     type Item = Range<u64>;
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        while let Some(((stored, _), rest)) = self.slice.split_first() {
-            self.slice = rest;
-            if stored.start > self.cursor {
-                let hole = self.cursor..stored.start.min(self.end);
-                self.cursor = stored.end.min(self.end);
+        while let Some((&start, s_rest)) = self.starts.split_first() {
+            let (&end, e_rest) = self.ends.split_first().unwrap();
+            self.starts = s_rest;
+            self.ends = e_rest;
+            if start > self.cursor {
+                let hole = self.cursor..start.min(self.end);
+                self.cursor = end.min(self.end);
                 if !hole.is_empty() {
                     return Some(hole);
                 }
             } else {
-                self.cursor = self.cursor.max(stored.end).min(self.end);
+                self.cursor = self.cursor.max(end).min(self.end);
             }
         }
         if self.cursor < self.end {
@@ -304,4 +675,28 @@ impl<T> Iterator for Holes<'_, T> {
     }
 }
 
-impl<T> FusedIterator for Holes<'_, T> {}
+impl FusedIterator for Holes<'_> {}
+
+pub(super) struct IntoIter<T> {
+    starts: std::vec::IntoIter<u64>,
+    ends: std::vec::IntoIter<u64>,
+    values: std::vec::IntoIter<T>,
+}
+
+impl<T> Iterator for IntoIter<T> {
+    type Item = (Range<u64>, T);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let start = self.starts.next()?;
+        let end = self.ends.next()?;
+        let val = self.values.next()?;
+        Some((start..end, val))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.starts.size_hint()
+    }
+}
+
+impl<T> FusedIterator for IntoIter<T> {}

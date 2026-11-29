@@ -275,17 +275,13 @@ pub enum PhysicalReadRole {
 }
 impl Recorder<'_> {
     pub(crate) fn admit_upload(&mut self, upload: &Arc<crate::program::shader_data::Receipt>) {
-        if !self
-            .prepared_uploads
-            .iter()
-            .any(|prior| Arc::ptr_eq(prior, upload))
-        {
+        if self.upload_ids.insert(Arc::as_ptr(upload) as usize) {
             self.prepared_uploads.push(upload.clone());
         }
     }
 
     pub(crate) fn admit_mapping(&mut self, mapping: &Arc<Mapping>) -> Result<(), Error> {
-        use std::collections::btree_map::Entry;
+        use std::collections::hash_map::Entry;
         match self.used.entry(mapping.start) {
             Entry::Occupied(entry) if Arc::ptr_eq(entry.get(), mapping) => {}
             Entry::Vacant(entry) if mapping.current() => {

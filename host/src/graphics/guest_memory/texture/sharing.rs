@@ -2,7 +2,8 @@
 //! virtual wrappers: their subsequent remap and retirement checks are distinct.
 use super::*;
 use memory::{CpuSourceBytes, CpuSourceChanges, CpuSourceStamp};
-use std::{collections::HashMap, ops::Range, sync::Weak};
+use platform::fast_hash::FastHashMap;
+use std::{ops::Range, sync::Weak};
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(super) struct Key {
@@ -92,7 +93,7 @@ struct Entry {
 
 #[derive(Default)]
 pub(super) struct Cache {
-    entries: HashMap<Key, Entry>,
+    entries: FastHashMap<Key, Entry>,
     external: u64,
     installs: u64,
     pub(super) sampled_history: Arc<super::image::HistoryBudget>,

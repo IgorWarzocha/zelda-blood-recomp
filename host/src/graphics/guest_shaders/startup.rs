@@ -69,7 +69,13 @@ pub(super) struct ComputeProducts {
 pub(super) const RETAINED_GRAPHICS: usize = 256;
 
 pub(super) fn hex(key: [u8; 32]) -> String {
-    key.into_iter().map(|byte| format!("{byte:02x}")).collect()
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = [0u8; 64];
+    for (i, byte) in key.into_iter().enumerate() {
+        out[i * 2] = DIGITS[usize::from(byte >> 4)];
+        out[i * 2 + 1] = DIGITS[usize::from(byte & 0x0f)];
+    }
+    String::from_utf8(out.to_vec()).unwrap()
 }
 
 pub(in crate::graphics) fn stage_layout(

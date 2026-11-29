@@ -9,7 +9,8 @@ use crate::{
     Surface,
     surface::{ImageCopy, Transfer},
 };
-use std::{collections::BTreeMap, sync::Arc};
+use platform::fast_hash::{FastHashMap, FastHashSet};
+use std::sync::Arc;
 mod overlapping;
 mod predicate_pieces;
 pub(crate) use predicate_pieces::PredicatePieces;
@@ -86,13 +87,14 @@ pub struct Recording {
     pub(crate) timestamp_count: u32,
     pub(crate) ctx: Arc<Context>,
     pub(crate) revision: u64,
-    pub(crate) used: BTreeMap<u64, Arc<Mapping>>,
+    pub(crate) used: FastHashMap<u64, Arc<Mapping>>,
     pub(crate) ops: Vec<Op>,
     pub(crate) pending: Vec<crate::Pipeline>,
     pub(crate) poisoned: bool,
     pub(crate) footprint: crate::footprint::Footprint,
     pub(crate) physical: Vec<crate::program::Positioned>,
     pub(crate) uploads: Vec<Arc<crate::program::shader_data::Receipt>>,
+    pub(crate) upload_ids: FastHashSet<usize>,
     pub(crate) journal: DetachedAccesses,
     pub(crate) predicate_pieces: PredicatePieces,
 }
@@ -171,12 +173,13 @@ pub struct Recorder<'a> {
     pub(crate) uploads: &'a crate::upload_arena::Uploads,
     pub(crate) ctx: &'a Arc<Context>,
     pub(crate) maps: Option<&'a Maps>,
-    pub(crate) used: &'a mut BTreeMap<u64, Arc<Mapping>>,
+    pub(crate) used: &'a mut FastHashMap<u64, Arc<Mapping>>,
     pub(crate) ops: &'a mut Vec<Op>,
     pub(crate) pending: &'a mut Vec<crate::Pipeline>,
     pub(crate) footprint: &'a mut crate::footprint::Footprint,
     pub(crate) physical: &'a mut Vec<crate::program::Positioned>,
     pub(crate) prepared_uploads: &'a mut Vec<Arc<crate::program::shader_data::Receipt>>,
+    pub(crate) upload_ids: &'a mut FastHashSet<usize>,
     pub(crate) detached: Option<&'a mut DetachedAccesses>,
 }
 impl Recorder<'_> {

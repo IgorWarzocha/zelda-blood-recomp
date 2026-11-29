@@ -28,12 +28,7 @@ impl Run {
         }
     }
 
-    fn write(
-        &self,
-        out: &mut Output,
-        input: &dyn BindingRead,
-        sources: &TableSources<'_>,
-    ) -> Result<(), BootFault> {
+    fn write(&self, out: &mut Output, sources: &TableSources<'_>) -> Result<(), BootFault> {
         let at = |i| self.at + i * usize::from(self.stride);
         match self.input {
             BindingTable::Uniform => {
@@ -46,19 +41,25 @@ impl Run {
                 out.word(at(i), bindings.roots[bank][i]);
                 Ok(())
             }),
-            table => sources.visit(|i, bindings, deferred| {
-                let word = match table {
-                    BindingTable::Texture if deferred => input.texture(i)?,
-                    BindingTable::Texture => bindings.textures[i],
-                    BindingTable::Sampler if deferred => input.sampler(i)?,
-                    BindingTable::Sampler => bindings.samplers[i],
-                    BindingTable::Image if deferred => input.image(i)?,
-                    BindingTable::Image => bindings.images[i],
-                    _ => unreachable!(),
-                };
-                out.long(at(i), word);
-                Ok(())
-            }),
+            table => {
+                let values = sources.values();
+                sources.visit(|i, bindings, deferred| {
+                    let word = if let Some((deferred, values)) = deferred.zip(values)
+                        && let Some(word) = deferred.resolve_handle(table, i, values)?
+                    {
+                        word
+                    } else {
+                        match table {
+                            BindingTable::Texture => bindings.textures[i],
+                            BindingTable::Sampler => bindings.samplers[i],
+                            BindingTable::Image => bindings.images[i],
+                            _ => unreachable!(),
+                        }
+                    };
+                    out.long(at(i), word);
+                    Ok(())
+                })
+            }
         }
     }
 }

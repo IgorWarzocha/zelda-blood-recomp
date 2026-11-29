@@ -47,7 +47,9 @@ impl SizeClass {
 /// A replica records where its physical image is current independently of raw authority.
 /// Weak geometry identity cannot be recycled while the entry exists.
 pub(super) struct Replicas {
-    ready: HashMap<usize, Ready>,
+    ready: platform::fast_hash::FastHashMap<usize, Ready>,
+    /// Active entries with `producer != Producer::None` (`Exclusive` or `Shared`).
+    producers: Vec<(usize, Range<u64>)>,
     /// Index each envelope once in a fixed power-of-two size class with a
     /// conservative bounding envelope so disjoint raw writes skip BTreeSet walks.
     classes: [Option<SizeClass>; 64],
@@ -65,7 +67,8 @@ pub(super) struct Replicas {
 impl Default for Replicas {
     fn default() -> Self {
         Self {
-            ready: HashMap::new(),
+            ready: platform::fast_hash::FastHashMap::default(),
+            producers: Vec::new(),
             classes: [const { None }; 64],
             classes_mask: 0,
             extents: Vec::new(),
@@ -77,6 +80,13 @@ impl Default for Replicas {
             membership_slots: 0,
             group_admissions: 0,
         }
+    }
+}
+
+#[inline]
+fn drop_producer(producers: &mut Vec<(usize, Range<u64>)>, id: usize) {
+    if let Some(pos) = producers.iter().position(|(pid, _)| *pid == id) {
+        producers.swap_remove(pos);
     }
 }
 
@@ -198,10 +208,16 @@ impl Replicas {
             return true;
         }
         self.invalidate_ranges(&image.geometry.ranges, Some(image), false);
-        self.ready
-            .get_mut(&(Arc::as_ptr(&image.geometry) as usize))
-            .expect("operation admitted its writer")
-            .producer = Producer::Exclusive;
+        let id = Arc::as_ptr(&image.geometry) as usize;
+        let ready = self
+            .ready
+            .get_mut(&id)
+            .expect("operation admitted its writer");
+        let was_none = ready.producer == Producer::None;
+        ready.producer = Producer::Exclusive;
+        if was_none {
+            self.producers.push((id, ready.bounds.clone()));
+        }
         producer != Producer::None
     }
 
@@ -306,16 +322,20 @@ impl Replicas {
                     {
                         if retire {
                             stale.push(id);
-                        } else {
+                        } else if r.producer != Producer::None {
                             // A different region of the same physical surface
                             // observes its native write. Only the ledger owner changed.
                             r.producer = Producer::None;
+                            drop_producer(&mut self.producers, id);
                         }
                     }
                 } else {
                     let clean = r.damage.is_clean();
                     if r.damage.mark(&geometry.ranges, ranges) {
-                        r.producer = Producer::None;
+                        if r.producer != Producer::None {
+                            r.producer = Producer::None;
+                            drop_producer(&mut self.producers, id);
+                        }
                         if clean {
                             r.clear_readers(self.identity);
                         }
@@ -331,42 +351,44 @@ impl Replicas {
     /// An image replica shares unchanged authority. An actual image-to-raw
     /// export replaces the affected canonical Image plane with Mirrored.
     pub(super) fn represented_elsewhere(&mut self, ranges: &[Range<u64>], to_raw: bool) {
+        if self.producers.is_empty() {
+            return;
+        }
         let Some(first) = ranges.first() else {
             return;
         };
         let envelope = first.start..ranges.last().unwrap().end;
-        if !self.may_overlap_extents(&envelope) {
+        if envelope.end <= self.min_start || envelope.start >= self.max_end {
             return;
         }
-        let mut mask = self.classes_mask;
-        while mask != 0 {
-            let power = mask.trailing_zeros();
-            mask &= mask - 1;
-            let bucket = self.classes[power as usize].as_ref().unwrap();
-            if envelope.end <= bucket.min_start || envelope.start >= bucket.max_end {
+        let mut i = 0;
+        while i < self.producers.len() {
+            let id = self.producers[i].0;
+            if !overlap(&self.producers[i].1, &envelope) {
+                i += 1;
                 continue;
             }
-            let max = 1u64.checked_shl(power).unwrap_or(u64::MAX);
-            let first = envelope.start.saturating_sub(max - 1);
-            for &(_, id) in bucket.starts.range((first, 0)..(envelope.end, 0)) {
-                let ready = self.ready.get_mut(&id).unwrap();
-                if (ready.producer == Producer::Exclusive
-                    || to_raw && ready.producer == Producer::Shared)
-                    && overlap(&ready.bounds, &envelope)
-                    && touches(ready, ranges)
-                {
-                    ready.producer = if to_raw {
-                        Producer::None
-                    } else {
-                        Producer::Shared
-                    };
+            let ready = self.ready.get_mut(&id).unwrap();
+            if (ready.producer == Producer::Exclusive
+                || to_raw && ready.producer == Producer::Shared)
+                && touches(ready, ranges)
+            {
+                if to_raw {
+                    ready.producer = Producer::None;
+                    self.producers.swap_remove(i);
+                    continue;
                 }
+                ready.producer = Producer::Shared;
             }
+            i += 1;
         }
     }
 
     fn remove(&mut self, id: usize) {
         let removed = self.ready.remove(&id).unwrap();
+        if removed.producer != Producer::None {
+            drop_producer(&mut self.producers, id);
+        }
         self.membership_slots -= removed.readers.capacity();
         removed.clear_readers(self.identity);
         let span = removed.bounds;

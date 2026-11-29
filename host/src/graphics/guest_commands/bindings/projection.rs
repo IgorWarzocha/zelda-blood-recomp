@@ -5,7 +5,7 @@ use crate::{
     graphics::{
         fault,
         guest_commands::list::LocalOwners,
-        guest_shaders::{BindingRead, BindingTable, Range, TableSources},
+        guest_shaders::{BindingRead, BindingTable, DeferredHandles, Range, TableSources},
     },
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -105,49 +105,14 @@ impl<'a> BindingProjection<'a> {
 
 impl BindingRead for BindingProjection<'_> {
     fn table_sources(&self, table: BindingTable, consumed: u128, sparse: bool) -> TableSources<'_> {
-        let handles = matches!(
-            table,
-            BindingTable::Image | BindingTable::Texture | BindingTable::Sampler
-        );
-        let mut sources = TableSources::default();
+        let deferred_bit = Stage::binding_table_bit(table);
+        let mut sources = TableSources::with_values(self.values);
         self.visit_table(table, consumed, sparse, |mask, stage| {
-            sources.push(
-                table,
-                mask,
-                &stage.bindings,
-                handles && stage.deferred.is_some(),
-            );
+            let deferred = (deferred_bit != 0 && stage.has_deferred(deferred_bit))
+                .then_some(stage as &dyn DeferredHandles);
+            sources.push(table, mask, &stage.bindings, deferred);
         });
         sources
-    }
-
-    fn deferred_words(
-        &self,
-        table: BindingTable,
-        count: u8,
-        visit: &mut dyn FnMut(usize, Option<u64>),
-    ) {
-        let slot: fn(usize) -> Slot = match table {
-            BindingTable::Image => Slot::Image,
-            BindingTable::Texture => Slot::Texture,
-            BindingTable::Sampler => Slot::Sampler,
-            _ => return,
-        };
-        if count == 0 {
-            return;
-        }
-        let first = slot(0);
-        let last = slot(usize::from(count) - 1);
-        self.visit_table(table, u128::MAX >> (128 - count), false, |mask, stage| {
-            if let Some(symbols) = &stage.deferred {
-                for (&key, address) in symbols.range(first..=last) {
-                    let offset = key.bit() - first.bit();
-                    if mask & (1 << offset) != 0 {
-                        visit(offset, self.values.get(address).copied());
-                    }
-                }
-            }
-        });
     }
 
     fn sparse_tables(&self) -> bool {

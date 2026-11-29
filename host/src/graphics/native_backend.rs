@@ -78,8 +78,8 @@ mod abi {
     }
 }
 mod buffers {
-    //! Buffer wrappers mutate their original directory, independently of queue issue.
-    use super::{Deferred, Owners, admit};
+    //! Buffer wrappers and queries use the buffer directory independently of queue issue.
+    use super::{Call, Deferred, Owners};
     use crate::{active, fault::BootFault};
 
     pub(super) fn invoke(
@@ -88,6 +88,9 @@ mod buffers {
         name: &str,
         can_retry: bool,
     ) -> Result<Option<Deferred>, BootFault> {
+        if name == "nvnBufferSetDebugLabel" {
+            return Ok(None);
+        }
         crate::native_threads::with_host_owners(cpu, |cpu| {
             // Pool retirement/remapping retains the original writer. Keep this short
             // read lease through the wrapper transaction, including owner acquisition.
@@ -99,13 +102,13 @@ mod buffers {
                     workers.wait_host_once(cpu, || owners.metadata.read())?
                 }
             };
-            admit(
+            let mut call = Call {
                 cpu,
-                owners.buffers.owner(),
-                "NVN buffer directory",
+                deferred: None,
                 can_retry,
-                |directory, call| owners.buffers.invoke(directory, call, name),
-            )
+            };
+            owners.buffers.invoke(&mut call, name)?;
+            Ok(call.deferred)
         })
     }
 }

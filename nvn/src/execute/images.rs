@@ -65,13 +65,20 @@ impl ImageUse {
     }
 }
 
-#[derive(Default)]
 struct Uses {
-    indices: FastHashMap<vk::Image, usize>,
+    indices: Option<FastHashMap<vk::Image, usize>>,
     rows: Vec<ImageUse>,
 }
 
 impl Uses {
+    fn with_capacity(cap: usize) -> Self {
+        Self {
+            indices: (cap > 12)
+                .then(|| FastHashMap::with_capacity_and_hasher(cap, Default::default())),
+            rows: Vec::with_capacity(cap),
+        }
+    }
+
     fn add(
         &mut self,
         surface: &Surface,
@@ -81,31 +88,56 @@ impl Uses {
         attachment_only: bool,
         guest_write: bool,
     ) -> usize {
-        use std::collections::hash_map::Entry;
-        match self.indices.entry(surface.0.handle) {
-            Entry::Occupied(entry) => {
-                let index = *entry.get();
-                let old = &mut self.rows[index];
-                old.stages |= stages;
-                old.access |= access;
-                old.shader_read &= shader_read;
-                old.attachment_only &= attachment_only;
-                old.guest_write |= guest_write;
-                index
+        if let Some(indices) = &mut self.indices {
+            use std::collections::hash_map::Entry;
+            match indices.entry(surface.0.handle) {
+                Entry::Occupied(entry) => {
+                    let index = *entry.get();
+                    let old = &mut self.rows[index];
+                    old.stages |= stages;
+                    old.access |= access;
+                    old.shader_read &= shader_read;
+                    old.attachment_only &= attachment_only;
+                    old.guest_write |= guest_write;
+                    index
+                }
+                Entry::Vacant(entry) => {
+                    let index = self.rows.len();
+                    entry.insert(index);
+                    self.rows.push(ImageUse {
+                        surface: surface.clone(),
+                        stages,
+                        access,
+                        shader_read,
+                        attachment_only,
+                        guest_write,
+                    });
+                    index
+                }
             }
-            Entry::Vacant(entry) => {
-                let index = self.rows.len();
-                entry.insert(index);
-                self.rows.push(ImageUse {
-                    surface: surface.clone(),
-                    stages,
-                    access,
-                    shader_read,
-                    attachment_only,
-                    guest_write,
-                });
-                index
-            }
+        } else if let Some(index) = self
+            .rows
+            .iter()
+            .position(|row| row.surface.0.handle == surface.0.handle)
+        {
+            let old = &mut self.rows[index];
+            old.stages |= stages;
+            old.access |= access;
+            old.shader_read &= shader_read;
+            old.attachment_only &= attachment_only;
+            old.guest_write |= guest_write;
+            index
+        } else {
+            let index = self.rows.len();
+            self.rows.push(ImageUse {
+                surface: surface.clone(),
+                stages,
+                access,
+                shader_read,
+                attachment_only,
+                guest_write,
+            });
+            index
         }
     }
 
@@ -130,7 +162,17 @@ pub(super) fn collect(
     packet: &ShaderPacket,
     action: &Action,
 ) -> (Vec<ImageUse>, AttachmentStores) {
-    let mut uses = Uses::default();
+    let mut cap = 0usize;
+    for material in packet.materials.iter().flatten() {
+        cap += material.surface_count();
+    }
+    if let Action::Draw(draw) = action {
+        cap += usize::from(draw.rate.is_some())
+            + draw.colors.iter().filter(|v| v.is_some()).count()
+            + usize::from(draw.depth.is_some())
+            + usize::from(draw.stencil.is_some());
+    }
+    let mut uses = Uses::with_capacity(cap);
     let mut stores = AttachmentStores::default();
     let shaders = super::buffers::shader_stages(pipeline.0.stages);
     for material in packet.materials.iter().flatten() {

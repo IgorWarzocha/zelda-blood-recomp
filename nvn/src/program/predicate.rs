@@ -322,12 +322,18 @@ fn ops_shape(ops: &[Op]) -> Result<(), &'static str> {
                 origin: CopyOrigin::DrawOperand,
                 ..
             } if setup_draw.is_some_and(|draw| {
-                draw.buffer_uses().any(|use_| {
-                    !use_.scope.write
+                draw.try_visit_buffer_uses(|use_| {
+                    if !use_.scope.write
                         && Arc::ptr_eq(&use_.span.buffer, &dst.buffer)
                         && use_.span.offset <= dst.offset
                         && dst.offset + dst.len <= use_.span.offset + use_.span.len
+                    {
+                        std::ops::ControlFlow::Break(())
+                    } else {
+                        std::ops::ControlFlow::Continue(())
+                    }
                 })
+                .is_break()
             }) =>
             {
                 // Only this invocation can observe the patched range. Encode

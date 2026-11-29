@@ -9,7 +9,7 @@ impl DescriptorMaterial {
     pub(crate) fn launch_key(&self) -> u64 {
         *self.0.launch_key.get_or_init(|| {
             let m = &self.0;
-            let mut hash = std::hash::DefaultHasher::new();
+            let mut hash = platform::fast_hash::FastHasher::default();
             m.sparse.hash(&mut hash);
             m.ordinals.hash(&mut hash);
             m.arrays.len().hash(&mut hash);

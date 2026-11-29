@@ -1,7 +1,66 @@
 //! Bind current exact rows while lending complete original arrays directly.
 use super::*;
 use native_vk::graphics::GraphicsHeapBindingArray;
-use std::collections::BTreeSet;
+
+enum InlineVec<T: Copy + Default, const N: usize> {
+    Inline { buf: [T; N], len: usize },
+    Heap(Vec<T>),
+}
+
+impl<T: Copy + Default, const N: usize> Default for InlineVec<T, N> {
+    fn default() -> Self {
+        Self::Inline {
+            buf: [T::default(); N],
+            len: 0,
+        }
+    }
+}
+
+impl<T: Copy + Default, const N: usize> InlineVec<T, N> {
+    #[inline]
+    fn as_slice(&self) -> &[T] {
+        match self {
+            Self::Inline { buf, len } => &buf[..*len],
+            Self::Heap(vec) => vec.as_slice(),
+        }
+    }
+
+    #[inline]
+    fn as_mut_slice(&mut self) -> &mut [T] {
+        match self {
+            Self::Inline { buf, len } => &mut buf[..*len],
+            Self::Heap(vec) => vec.as_mut_slice(),
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, value: T) {
+        match self {
+            Self::Inline { buf, len } if *len < N => {
+                buf[*len] = value;
+                *len += 1;
+            }
+            Self::Inline { buf, len } => {
+                let mut vec = Vec::with_capacity(N * 2);
+                vec.extend_from_slice(&buf[..*len]);
+                vec.push(value);
+                *self = Self::Heap(vec);
+            }
+            Self::Heap(vec) => vec.push(value),
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            Self::Inline { len, .. } => *len,
+            Self::Heap(vec) => vec.len(),
+        }
+    }
+}
+
+type OccupiedRow = (u32, u32, u32, Option<usize>);
+type Occupied = InlineVec<OccupiedRow, 16>;
 
 struct Row<'a> {
     binding: u32,
@@ -70,9 +129,15 @@ impl HeapPlan {
         // The original DescriptorLayout already established schema/kind/count
         // compatibility. This pass admits only a genuinely new material product.
         let capacities = &live.bindings;
-        let mut occupied = BTreeMap::<u32, (u32, u32, Option<usize>)>::new();
-        let mut bytes = Vec::new();
-        let mut original_groups = Vec::new();
+        let mut occupied = Occupied::default();
+        let mut descriptor_cap = 0usize;
+        let mut group_cap = 0usize;
+        for material in materials.clone() {
+            descriptor_cap += material.descriptors().len();
+            group_cap += material.sampled_arrays().len() + material.sampler_groups().len();
+        }
+        let mut bytes = Vec::with_capacity(descriptor_cap);
+        let mut original_groups = Vec::with_capacity(group_cap);
         for (supplier, material) in materials.clone().enumerate() {
             for d in material.descriptors() {
                 let b = schema
@@ -138,7 +203,7 @@ impl HeapPlan {
                     "heap sparse material requires sampled runtime array",
                 ));
             }
-            let (written, end, _) = occupied.get(binding).copied().unwrap_or_default();
+            let (written, end, _) = occupied_get(&occupied, *binding);
             if !sparse && written != *count {
                 return Err(Error::Invalid(
                     "heap descriptor packet missing required entries",
@@ -147,17 +212,20 @@ impl HeapPlan {
             extents.push((*binding, if sparse { end.max(1) } else { *count }));
         }
         let resident = self.vk.uses_resident_heap();
-        let mut complete: Vec<(u32, &GraphicsHeapBindingArray)> = Vec::new();
-        let mut complete_bindings = BTreeSet::new();
+        let mut complete: Vec<(u32, &GraphicsHeapBindingArray)> =
+            Vec::with_capacity(original_groups.len());
+        let mut complete_bindings = InlineVec::<u32, 16>::default();
         for (binding, array) in original_groups {
-            let (written, end, _) = occupied[&binding];
+            let (written, end, _) = occupied_get(&occupied, binding);
             if resident
                 && written == array.count()
                 && end == array.count()
                 && capacities[&binding].count == array.count()
             {
                 complete.push((binding, array));
-                complete_bindings.insert(binding);
+                if !complete_bindings.as_slice().contains(&binding) {
+                    complete_bindings.push(binding);
+                }
             } else {
                 // Mixed suppliers and nonresident mappings require composition.
                 // This is the explicit fallback, not the ordinary array path.
@@ -173,28 +241,34 @@ impl HeapPlan {
         for row in &bytes {
             if resident
                 && capacities[&row.binding].count == 1
-                && occupied[&row.binding].0 == 1
+                && occupied_get(&occupied, row.binding).0 == 1
                 && row.element == 0
                 && let Some(descriptor) = row.original
                 && let Some(array) =
                     self.singleton(ctx, schema[&row.binding].kind, descriptor, row.bytes.get())?
             {
                 complete.push((row.binding, array));
-                complete_bindings.insert(row.binding);
+                if !complete_bindings.as_slice().contains(&row.binding) {
+                    complete_bindings.push(row.binding);
+                }
                 continue;
             }
             rows.push((row.binding, row.element, row.bytes.get()));
         }
-        let mut arrays = Vec::new();
+        let mut arrays = if resident {
+            Vec::with_capacity(occupied.len().saturating_sub(complete_bindings.len()))
+        } else {
+            Vec::new()
+        };
         if resident {
-            for (&binding, (_, _, owner)) in &occupied {
-                if complete_bindings.contains(&binding) {
+            for &(binding, _, _, owner) in occupied.as_slice() {
+                if complete_bindings.as_slice().contains(&binding) {
                     continue;
                 }
                 // A selected sparse product still follows its actual supplier.
                 // Mixed material suppliers keep the private composition path.
                 let Some(supplier) = owner else { continue };
-                if let Some(array) = materials.clone().nth(*supplier).unwrap().heap_array(
+                if let Some(array) = materials.clone().nth(supplier).unwrap().heap_array(
                     binding,
                     capacities[&binding].count,
                     &ctx.renderer,
@@ -207,20 +281,34 @@ impl HeapPlan {
         finish(&extents, &rows, &arrays, &complete)
     }
 }
+fn occupied_get(occupied: &Occupied, binding: u32) -> (u32, u32, Option<usize>) {
+    occupied
+        .as_slice()
+        .iter()
+        .find(|entry| entry.0 == binding)
+        .map_or((0, 0, None), |&(_, count, end, owner)| (count, end, owner))
+}
 fn occupy(
-    occupied: &mut BTreeMap<u32, (u32, u32, Option<usize>)>,
+    occupied: &mut Occupied,
     binding: u32,
     added: u32,
     end: u32,
     supplier: usize,
 ) -> Result<(), Error> {
-    let (count, old_end, owner) = occupied.entry(binding).or_insert((0, 0, Some(supplier)));
-    if *owner != Some(supplier) {
-        *owner = None;
+    if let Some((_, count, old_end, owner)) = occupied
+        .as_mut_slice()
+        .iter_mut()
+        .find(|entry| entry.0 == binding)
+    {
+        if *owner != Some(supplier) {
+            *owner = None;
+        }
+        *count = count
+            .checked_add(added)
+            .ok_or(Error::Invalid("descriptor count overflow"))?;
+        *old_end = (*old_end).max(end);
+    } else {
+        occupied.push((binding, added, end, Some(supplier)));
     }
-    *count = count
-        .checked_add(added)
-        .ok_or(Error::Invalid("descriptor count overflow"))?;
-    *old_end = (*old_end).max(end);
     Ok(())
 }

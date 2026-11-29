@@ -51,7 +51,7 @@ impl SampledArray {
             .ctx;
         let mut count = 0usize;
         let mut effects = effects::Builder::default();
-        let mut surfaces = HashMap::new();
+        let mut surfaces = FastHashMap::default();
         let mut encodings = Vec::new();
         let mut placed = Vec::with_capacity(pages.len());
         for page in &pages {

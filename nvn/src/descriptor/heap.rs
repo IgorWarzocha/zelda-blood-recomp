@@ -7,39 +7,10 @@ use native_vk::graphics::{
 };
 use std::{
     collections::BTreeMap,
-    hash::{BuildHasherDefault, Hasher},
     sync::{Mutex, OnceLock, Weak},
 };
 
-#[derive(Default)]
-struct FastHash(u64);
-
-impl Hasher for FastHash {
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
-        }
-    }
-    #[inline]
-    fn write_u64(&mut self, i: u64) {
-        self.0 = (self.0 ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
-    #[inline]
-    fn write_u32(&mut self, i: u32) {
-        self.write_u64(u64::from(i));
-    }
-    #[inline]
-    fn write_i32(&mut self, i: i32) {
-        self.write_u64(i as u64);
-    }
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0 ^ (self.0 >> 32)
-    }
-}
-
-type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHash>>;
+type FastMap<K, V> = platform::fast_hash::FastHashMap<K, V>;
 
 const BUFFER_DESCRIPTOR_LIMIT: usize = 8192;
 

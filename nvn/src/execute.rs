@@ -213,6 +213,24 @@ impl Launch {
                 .map(crate::hazards::Use::borrow),
         )
     }
+    #[inline]
+    pub(crate) fn visit_buffer_uses(&self, mut visit: impl FnMut(crate::hazards::UseRef<'_>)) {
+        let _ = self.try_visit_buffer_uses(|use_| {
+            visit(use_);
+            std::ops::ControlFlow::<()>::Continue(())
+        });
+    }
+    #[inline]
+    pub(crate) fn try_visit_buffer_uses<B>(
+        &self,
+        mut visit: impl FnMut(crate::hazards::UseRef<'_>) -> std::ops::ControlFlow<B>,
+    ) -> std::ops::ControlFlow<B> {
+        buffers::try_visit_uses(&self.packet, self.buffer_stages, &mut visit)?;
+        for operand in self.buffer_operands() {
+            visit(operand.borrow())?;
+        }
+        std::ops::ControlFlow::Continue(())
+    }
     pub(crate) fn input_groups(
         &self,
     ) -> impl Iterator<Item = &crate::physical::InputGroup> + Clone {

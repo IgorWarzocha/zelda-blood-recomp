@@ -41,7 +41,7 @@ mod events {
     }
     impl Words {
         pub fn changes_event(&self, address: u64) -> bool {
-            self.0.overlaps(address..address + 4).next().is_some()
+            self.0.any_overlap(address..address + 4)
         }
 
         pub fn event_result(
@@ -63,10 +63,7 @@ mod events {
         }
         fn event_at(&self, address: u64) -> Option<&EventProof> {
             let end = address.checked_add(4)?;
-            let (range, view) = self.0.overlaps(address..end).next()?;
-            if range != (address..end) {
-                return None;
-            }
+            let (_, view) = self.0.at_covering(&(address..end))?;
             let event = view.as_ref()?.event.as_deref()?;
             (event.address == address).then_some(event)
         }
@@ -525,9 +522,50 @@ impl Words {
             fragment: bda..u64::MAX,
             ..Default::default()
         })?;
-        let mut at = bda;
         let mut bytes = [0; 4];
         let mut proof = RetainedProof::default();
+        let range = bda..end;
+        if let Some((_, view)) = pending.0.at_covering(&range) {
+            return match view {
+                Some(view) => view
+                    .read(&self.1, loan, bda, &mut bytes, &mut proof)
+                    .map(|()| (u32::from_le_bytes(bytes), proof))
+                    .map_err(|source| WordMiss {
+                        pending: true,
+                        unknown_write: false,
+                        fragment: range,
+                        source: Some(source),
+                    }),
+                None => Err(WordMiss {
+                    pending: true,
+                    unknown_write: true,
+                    fragment: range,
+                    source: None,
+                }),
+            };
+        }
+        if !pending.0.any_overlap(range.clone())
+            && let Some((_, view)) = self.0.at_covering(&range)
+        {
+            return match view {
+                Some(view) => view
+                    .read(&self.1, loan, bda, &mut bytes, &mut proof)
+                    .map(|()| (u32::from_le_bytes(bytes), proof))
+                    .map_err(|source| WordMiss {
+                        pending: false,
+                        unknown_write: false,
+                        fragment: range,
+                        source: Some(source),
+                    }),
+                None => Err(WordMiss {
+                    pending: false,
+                    unknown_write: true,
+                    fragment: range,
+                    source: None,
+                }),
+            };
+        }
+        let mut at = bda;
         let mut miss = None;
         self.0.visible(&pending.0, bda..end, |span, view| {
             if miss.is_some() {
@@ -639,15 +677,15 @@ impl Words {
     }
 
     pub fn commit(&mut self, pending: Self, receipt: Option<&nvn::Submission>) {
-        for (span, view) in pending.0.into_ranges() {
+        self.0.merge_overlay(pending.0, |view| {
             if let Some(view) = view {
                 if let (Some(event), Some(receipt)) = (&view.event, receipt) {
                     event.accepted(receipt);
                 }
-                self.0.set(span, Some(view));
+                true
             } else {
-                self.0.remove(span);
+                false
             }
-        }
+        });
     }
 }

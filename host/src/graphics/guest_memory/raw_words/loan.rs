@@ -1,7 +1,7 @@
 //! Project original byte fragments under the input-capture owner's guard.
 //! Ordered fallback may try one independent loan per dependency chain.
 use super::*;
-use std::collections::HashMap;
+use platform::fast_hash::FastHashMap;
 use std::sync::{MutexGuard, TryLockError};
 
 pub(in crate::graphics::guest_memory) struct WordLoan<'a> {
@@ -103,7 +103,7 @@ type Key = (usize, u64, u8);
 /// No predicted address or selected surface is carried to ordered admission.
 #[derive(Default)]
 struct Projection {
-    values: HashMap<Key, (Weak<Source>, [u8; 4])>,
+    values: FastHashMap<Key, (Weak<Source>, [u8; 4])>,
     reads: usize,
 }
 

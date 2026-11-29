@@ -36,6 +36,7 @@ pub(super) struct Source {
     demanded_pipeline: AtomicUsize,
     uploads_ready: AtomicBool,
     pub predicate_shape: OnceLock<Result<(), &'static str>>,
+    pub client_plan: OnceLock<Arc<dyn std::any::Any + Send + Sync>>,
     metadata: OnceLock<Metadata>,
     raw: Mutex<Option<Arc<Rows>>>,
 }
@@ -47,13 +48,15 @@ impl Source {
         pipelines_ready: bool,
         admission_error: Option<crate::Error>,
     ) -> (Arc<Self>, Footprint, Arc<Context>, u64) {
+        let mut mappings: Vec<Arc<Mapping>> = recording.used.into_values().collect();
+        mappings.sort_unstable_by_key(|m| m.start);
         let source = Self {
             // A retired native tape may remember the identity, never Source's
             // resource graph. IDs never have a recycled-pointer collision.
             identity: next_identity(),
             ops: recording.ops,
             predicate_pieces: recording.predicate_pieces,
-            mappings: recording.used.into_values().collect(),
+            mappings,
             timestamp_count: recording.timestamp_count,
             window_extent,
             uploads_ready: AtomicBool::new(recording.uploads.is_empty()),
@@ -63,6 +66,7 @@ impl Source {
             admission_error,
             demanded_pipeline: AtomicUsize::new(0),
             predicate_shape: OnceLock::new(),
+            client_plan: OnceLock::new(),
             metadata: OnceLock::new(),
             raw: Mutex::new(Some(Arc::new(Rows::new(recording.physical)))),
         };

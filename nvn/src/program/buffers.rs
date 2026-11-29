@@ -31,9 +31,7 @@ pub(crate) fn visit(op: &Op, mut add: impl FnMut(&Span, Scope)) {
             ),
         ),
         Op::Launch(launch) => {
-            for use_ in launch.buffer_uses() {
-                add(&use_.span, use_.scope);
-            }
+            launch.visit_buffer_uses(|use_| add(use_.span, use_.scope));
         }
         Op::SampleBoundary(owner, boundary) => add(
             owner.words(),

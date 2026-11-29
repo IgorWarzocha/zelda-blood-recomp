@@ -44,10 +44,11 @@ impl CapturedBanks {
         let mut changed_slots = 0;
         let mut sparse = SparseWrites::default();
         let mut driver = None;
-        let same_guests = program.guest_uniforms != 0
-            && input
-                .table_sources(BindingTable::Uniform, program.guest_uniforms, false)
-                .qualify(&mut self.guest_uniforms, |_| {});
+        let guest_sources = (program.guest_uniforms != 0)
+            .then(|| input.table_sources(BindingTable::Uniform, program.guest_uniforms, false));
+        let same_guests = guest_sources
+            .as_ref()
+            .is_some_and(|sources| sources.qualify(BindingTable::Uniform, &mut self.guest_uniforms));
 
         for (slot, operation) in &program.operations {
             let old = self.banks.as_ref().map(|banks| &banks.banks[*slot]);
@@ -59,7 +60,7 @@ impl CapturedBanks {
                 },
                 Operation::Guest(_) if same_guests => continue,
                 Operation::Guest(i) => {
-                    let bank = Bank::Guest(input.uniform(*i)?);
+                    let bank = Bank::Guest(guest_sources.as_ref().unwrap().bindings_for(*i).ubo[*i]);
                     if old.is_some_and(|old| old.same_value(&bank)) {
                         continue;
                     }
@@ -144,9 +145,7 @@ impl Bytes {
         let mut changed = 0u16;
         for (i, (run, proof)) in self.runs.iter().zip(proofs).enumerate() {
             let sources = run.sources(input, sparse);
-            let same = sources.qualify(proof, |visit| {
-                input.deferred_words(run.input, run.count, visit)
-            });
+            let same = sources.qualify(run.input, proof);
             if !same {
                 changed |= 1 << i;
                 if out.is_none() {
@@ -157,11 +156,7 @@ impl Bytes {
                         } else {
                             // Overlapping dense destinations must replay the
                             // prefix; each run cannot borrow its own words.
-                            unchanged.write(
-                                &mut rebuilt,
-                                input,
-                                &unchanged.sources(input, sparse),
-                            )?;
+                            unchanged.write(&mut rebuilt, &unchanged.sources(input, sparse))?;
                         }
                     }
                     out = Some(rebuilt);
@@ -171,7 +166,7 @@ impl Bytes {
                 if same && let Some(prior) = prior {
                     run.copy_sparse(out, prior);
                 } else {
-                    run.write(out, input, &sources)?;
+                    run.write(out, &sources)?;
                 }
             }
         }

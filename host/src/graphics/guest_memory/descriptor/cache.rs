@@ -70,6 +70,15 @@ mod scope {
             if !self.qualifies(&slot.qualifications) {
                 return false;
             }
+            self.admit_qualified(slot, state)
+        }
+
+        pub(super) fn admit_qualified<T: Send + 'static>(
+            &self,
+            slot: &Arc<Slot<T>>,
+            state: &mut Stored<T>,
+        ) -> bool {
+            let key = self.key();
             let id = Arc::as_ptr(slot) as usize;
             let subscriber = Arc::downgrade(&(slot.clone() as Arc<dyn Revoke>));
             let mut index = self.index.0.lock().unwrap();
@@ -141,6 +150,10 @@ impl Generation {
 
     pub fn witness(&self) -> Weak<Index> {
         Arc::downgrade(self.index.get_or_init(Default::default))
+    }
+
+    pub fn index_ptr(&self) -> Option<*const Index> {
+        self.index.get().map(Arc::as_ptr)
     }
 
     pub fn revoke_shared(&self) {
@@ -229,7 +242,7 @@ struct Slot<T> {
 
 struct Stored<T> {
     live: bool,
-    scopes: Vec<(usize, Subscription)>,
+    scopes: SmallVec<[(usize, Subscription); 1]>,
     binding_capacity: usize,
     product: Option<(T, Vec<Subscription>)>,
 }
@@ -245,12 +258,14 @@ impl<T> Slot<T> {
                     .len()
                     .saturating_mul(size_of::<Qualification>()),
             )
-            .saturating_add(
+            .saturating_add(if state.scopes.spilled() {
                 state
                     .scopes
                     .capacity()
-                    .saturating_mul(size_of::<(usize, Subscription)>()),
-            )
+                    .saturating_mul(size_of::<(usize, Subscription)>())
+            } else {
+                0
+            })
             .saturating_add(
                 state
                     .binding_capacity
@@ -327,7 +342,7 @@ impl<T: Send + 'static> Cached<T> {
             metadata_bytes: AtomicUsize::new(0),
             state: Mutex::new(Stored {
                 live: true,
-                scopes: Vec::new(),
+                scopes: SmallVec::new(),
                 binding_capacity: 0,
                 product: None,
             }),
@@ -335,11 +350,11 @@ impl<T: Send + 'static> Cached<T> {
         let id = Arc::as_ptr(&slot) as usize;
         let subscriber = Arc::downgrade(&(slot.clone() as Arc<dyn Revoke>));
         let mut publication = slot.state.lock().unwrap();
-        if !scope.admit(&slot, &mut publication) {
+        if !scope.admit_qualified(&slot, &mut publication) {
             return Self(Product::Retired);
         }
-        let mut links = Vec::new();
-        let mut subscribed: SmallVec<[*const Index; 8]> = SmallVec::new();
+        let mut links = Vec::with_capacity(witnesses.len());
+        let mut subscribed: SmallVec<[*const Index; 16]> = SmallVec::new();
         for witness in witnesses {
             if witness.indices[0].is_none() {
                 return Self(Product::Retired);

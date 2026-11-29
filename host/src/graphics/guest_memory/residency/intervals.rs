@@ -1,5 +1,5 @@
 //! Disjoint authority intervals. Adjacent equal owners stay one range.
-//! Small cuts live inline in a sorted flat vector; large cuts use chunked sorted vectors.
+//! Small cuts live inline in sorted SoA flat vectors; large cuts use chunked sorted vectors.
 use std::{iter::Peekable, ops::Range};
 mod chunked;
 mod flat;
@@ -10,7 +10,7 @@ use iter::{HolesIter, IntoRangesIter, OverlapsIter, RangesIter, RawIter};
 const FLAT_LIMIT: usize = 512;
 
 enum Backing<T> {
-    Flat(Vec<(Range<u64>, T)>),
+    Flat(flat::Flat<T>),
     Chunked(chunked::Chunked<T>),
 }
 
@@ -25,10 +25,21 @@ pub(in crate::graphics::guest_memory) struct Intervals<T> {
 impl<T> Default for Intervals<T> {
     fn default() -> Self {
         Self {
-            backing: Backing::Flat(Vec::new()),
+            backing: Backing::Flat(flat::Flat::default()),
             min: u64::MAX,
             max: 0,
         }
+    }
+}
+
+impl<T> Intervals<T> {
+    pub fn clear(&mut self) {
+        match &mut self.backing {
+            Backing::Flat(v) => v.clear(),
+            Backing::Chunked(_) => self.backing = Backing::Flat(flat::Flat::default()),
+        }
+        self.min = u64::MAX;
+        self.max = 0;
     }
 }
 
@@ -59,9 +70,35 @@ impl<T: Clone + PartialEq> Intervals<T> {
     #[inline]
     fn note_remove(&mut self) {
         if !self.any() {
-            self.backing = Backing::Flat(Vec::new());
+            self.backing = Backing::Flat(flat::Flat::default());
             self.min = u64::MAX;
             self.max = 0;
+        }
+    }
+
+    #[inline]
+    fn refresh_envelope(&mut self) {
+        match &self.backing {
+            Backing::Flat(v) => {
+                if v.is_empty() {
+                    self.min = u64::MAX;
+                    self.max = 0;
+                } else {
+                    self.min = v.first_start();
+                    self.max = v.last_end();
+                }
+            }
+            Backing::Chunked(c) => match c.min_max() {
+                Some((min, max)) => {
+                    self.min = min;
+                    self.max = max;
+                }
+                None => {
+                    self.backing = Backing::Flat(flat::Flat::default());
+                    self.min = u64::MAX;
+                    self.max = 0;
+                }
+            },
         }
     }
 
@@ -76,9 +113,7 @@ impl<T: Clone + PartialEq> Intervals<T> {
 
     fn bounds(&self) -> Option<(u64, u64, usize)> {
         match &self.backing {
-            Backing::Flat(v) => v
-                .first()
-                .map(|(first, _)| (first.start, v.last().unwrap().0.end, v.len())),
+            Backing::Flat(v) => (!v.is_empty()).then(|| (v.first_start(), v.last_end(), v.len())),
             Backing::Chunked(c) => c.bounds(),
         }
     }
@@ -100,6 +135,16 @@ impl<T: Clone + PartialEq> Intervals<T> {
         match &self.backing {
             Backing::Flat(v) => flat::at(v, addr),
             Backing::Chunked(c) => c.at(addr),
+        }
+    }
+
+    pub fn at_covering(&self, range: &Range<u64>) -> Option<(Range<u64>, &T)> {
+        if range.is_empty() || !self.any() || range.start < self.min || range.end > self.max {
+            return None;
+        }
+        match &self.backing {
+            Backing::Flat(v) => flat::at_covering(v, range),
+            Backing::Chunked(c) => c.at_covering(range),
         }
     }
 
@@ -135,6 +180,20 @@ impl<T: Clone + PartialEq> Intervals<T> {
         match &self.backing {
             Backing::Flat(v) => OverlapsIter::Flat(flat::overlaps(v, range)),
             Backing::Chunked(c) => OverlapsIter::Chunked(c.overlaps(range)),
+        }
+    }
+
+    pub fn overlaps_raw(&self, query: Range<u64>) -> impl Iterator<Item = (Range<u64>, &T)> {
+        self.overlaps_raw_iter(query)
+    }
+
+    fn overlaps_raw_iter(&self, query: Range<u64>) -> RawIter<'_, T> {
+        if query.is_empty() || self.outside(query.start, query.end) {
+            return RawIter::Empty;
+        }
+        match &self.backing {
+            Backing::Flat(v) => RawIter::Flat(flat::overlapping(v, query)),
+            Backing::Chunked(c) => RawIter::Chunked(c.raw_overlaps(query)),
         }
     }
 
@@ -200,11 +259,27 @@ impl<T: Clone + PartialEq> Intervals<T> {
         }
     }
 
-    fn overlaps_raw(&self, query: Range<u64>) -> RawIter<'_, T> {
-        match &self.backing {
-            Backing::Flat(v) => RawIter::Flat(flat::overlapping(v, query).iter()),
-            Backing::Chunked(c) => RawIter::Chunked(c.raw_overlaps(query)),
+    /// Merge a disjoint overlay into `self` in O(N+M) (flat) or chunk-batched time.
+    /// Entries where `keep(&v)` is `true` replace covered bytes; entries where
+    /// `keep(&v)` is `false` remove covered bytes. `keep` is called once per overlay entry.
+    pub fn merge_overlay(&mut self, overlay: Intervals<T>, keep: impl Fn(&T) -> bool) {
+        if !overlay.any() {
+            return;
         }
+        let overlay_flat = match overlay.backing {
+            Backing::Flat(f) => f,
+            Backing::Chunked(c) => c.into_flat(),
+        };
+        match &mut self.backing {
+            Backing::Flat(v) => {
+                flat::merge_overlay(v, overlay_flat, &keep);
+                self.maybe_promote();
+            }
+            Backing::Chunked(c) => {
+                c.merge_overlay(overlay_flat, &keep);
+            }
+        }
+        self.refresh_envelope();
     }
 
     pub fn remove(&mut self, range: Range<u64>) {
@@ -272,7 +347,7 @@ impl<T: Clone + PartialEq> Intervals<T> {
     ) {
         let mut removals = Vec::new();
         let mut survivors = Vec::new();
-        for (stored, value) in self.overlaps_raw(envelope) {
+        for (stored, value) in self.overlaps_raw_iter(envelope) {
             let mut cuts = cuts(stored.clone()).peekable();
             let Some(first) = cuts.next() else { continue };
             if cuts.peek().is_none() {
@@ -314,9 +389,9 @@ impl<T: Clone + PartialEq> Intervals<T> {
         }
     }
 
-    pub fn ranges(&self) -> impl Iterator<Item = (&Range<u64>, &T)> {
+    pub fn ranges(&self) -> impl Iterator<Item = (Range<u64>, &T)> {
         match &self.backing {
-            Backing::Flat(v) => RangesIter::Flat(v.iter()),
+            Backing::Flat(v) => RangesIter::Flat(flat::raw_all(v)),
             Backing::Chunked(c) => RangesIter::Chunked(c.ranges()),
         }
     }

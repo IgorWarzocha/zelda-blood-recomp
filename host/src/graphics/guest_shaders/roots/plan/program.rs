@@ -246,22 +246,22 @@ impl Program {
             .any(|root| root.bank == 0 && hits(root.byte as usize, 8))
     }
 
-    pub fn capture_bounds(&self, input: &dyn BindingRead) -> Result<Bounds, BootFault> {
+    pub fn capture_bounds(&self, owners: &BufferOwners<'_>) -> Bounds {
         let mut bound = Vec::with_capacity(self.bounds.len());
         for read in &self.bounds {
             let (range, access) = match *read {
-                Bound::Uniform(i, access) => (input.uniform(i)?, access),
-                Bound::Storage(i, access) => (input.storage(i)?, access),
+                Bound::Uniform(i, access) => (owners.uniform(i), access),
+                Bound::Storage(i, access) => (owners.storage(i), access),
             };
             if range.address != 0 && range.size != 0 {
                 bound.push(Window { range, access });
             }
         }
-        Ok(Bounds {
+        Bounds {
             common_access: common_bound_access(&bound),
             original: bound.into_boxed_slice(),
             fallback: Default::default(),
-        })
+        }
     }
 
     pub fn capture(
@@ -283,7 +283,7 @@ impl Program {
         };
         let mut evaluator = None;
         let mut windows = Vec::with_capacity(bound.len());
-        let mut enclosed = Vec::with_capacity(bound.len());
+        let mut enclosed: smallvec::SmallVec<[Window; 16]> = smallvec::SmallVec::new();
         let mut counts = Counts {
             covered: self.covered,
             ..Default::default()
@@ -323,7 +323,7 @@ impl Program {
         }
         let fallback = self.source_unknown | counts.fallback();
         if fallback & n::ACCESS_READ == 0 {
-            windows.append(&mut enclosed);
+            windows.extend(enclosed);
         }
         let candidate_start = windows.len();
         self.candidates.append(

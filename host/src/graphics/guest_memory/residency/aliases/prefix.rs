@@ -287,11 +287,10 @@ impl AliasPrefix {
                     cut.state.pending.events[2] += usize::from(event_value.is_some());
                 }
                 loan.finish_operation();
-                let operands = point.groups(selected.as_ref());
                 let copies = cut.operation(
                     operation::Raw::Program(physical),
                     &mut self.raw_writes,
-                    operands,
+                    operation::Images::Point(point, selected.as_ref()),
                     program.op_is_predicated(point.index),
                     point.writers.as_ref(),
                 )?;

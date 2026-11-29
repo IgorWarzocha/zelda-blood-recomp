@@ -3,8 +3,9 @@
 //! equality. Weak publications carry neither book authority nor resource life.
 use super::*;
 use crate::graphics::guest_shaders::descriptors::{CatalogueRows, PackedRows, RowPage};
+use platform::fast_hash::FastHashMap;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::VecDeque,
     fmt,
     hash::{Hash, Hasher},
     mem::size_of,
@@ -78,7 +79,7 @@ impl Count {
 
 #[derive(Default)]
 pub(super) struct Products {
-    entries: HashMap<Key, Entry>,
+    entries: FastHashMap<Key, Entry>,
     order: VecDeque<Key>,
     built: Count,
     absent: Count,

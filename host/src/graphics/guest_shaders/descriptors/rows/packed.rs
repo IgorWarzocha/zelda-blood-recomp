@@ -1,8 +1,9 @@
 //! Resource-free immutable lookup recipes survive byte-cache replacement.
 use super::*;
+use platform::fast_hash::{FastHashMap, FastHasher};
 use std::{
-    collections::{HashMap, VecDeque},
-    hash::{BuildHasher, Hash},
+    collections::VecDeque,
+    hash::{Hash, Hasher},
     sync::{LazyLock, Mutex, Weak},
 };
 
@@ -17,11 +18,10 @@ impl nvn::metadata::ScalarOwner for PackedRows {}
 
 #[derive(Default)]
 struct Intern {
-    rows: HashMap<u64, Weak<PackedRows>>,
+    rows: FastHashMap<u64, Weak<PackedRows>>,
     order: VecDeque<u64>,
 }
 
-static HASH: LazyLock<std::collections::hash_map::RandomState> = LazyLock::new(Default::default);
 static INTERN: LazyLock<Mutex<Intern>> = LazyLock::new(Default::default);
 
 impl PackedRows {
@@ -44,7 +44,7 @@ impl PackedRows {
         K: ExactSizeIterator<Item = u32> + Clone,
         P: ExactSizeIterator<Item = u32> + Clone,
     {
-        let mut hash = HASH.build_hasher();
+        let mut hash = FastHasher::default();
         keys.len().hash(&mut hash);
         for key in keys.clone() {
             key.hash(&mut hash);
@@ -56,7 +56,7 @@ impl PackedRows {
                 policy.hash(&mut hash);
             }
         }
-        let hash = std::hash::Hasher::finish(&hash);
+        let hash = hash.finish();
         let mut index = INTERN.lock().unwrap();
         if let Some(rows) = index.rows.get(&hash).and_then(Weak::upgrade)
             && rows.keys.iter().copied().eq(keys.clone())

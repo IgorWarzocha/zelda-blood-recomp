@@ -1,9 +1,7 @@
 use crate::{Error, PhysicalSlice, Pipeline, TextureView, context::Context};
 use ash::vk;
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use platform::fast_hash::{FastHashMap, FastHashSet};
+use std::sync::Arc;
 mod heap;
 mod layout;
 pub use layout::DescriptorLayout;
@@ -103,7 +101,7 @@ pub(crate) struct SetBound {
 #[derive(Default)]
 pub(crate) struct BindingCache {
     // Retained commands, not an installed pipeline, own the bound resources.
-    live: HashMap<[usize; 8], std::sync::Weak<Bound>>,
+    live: FastHashMap<[usize; 8], std::sync::Weak<Bound>>,
 }
 impl Drop for SetBound {
     fn drop(&mut self) {
@@ -159,7 +157,7 @@ impl Pipeline {
                 .flatten()
                 .flat_map(DescriptorMaterial::fallback_descriptors)
         };
-        let mut counts = HashMap::<vk::DescriptorType, u32>::new();
+        let mut counts = FastHashMap::<vk::DescriptorType, u32>::default();
         for b in p.bindings.values() {
             *counts.entry(b.kind).or_default() += b.count;
         }
@@ -195,8 +193,8 @@ impl Pipeline {
         }?[0];
         let mut images = Vec::with_capacity(count);
         let mut buffers = Vec::with_capacity(count);
-        let mut used = HashSet::new();
-        let mut occupied = HashMap::<u32, (u32, u32)>::new();
+        let mut used = FastHashSet::default();
+        let mut occupied = FastHashMap::<u32, (u32, u32)>::default();
         for d in entries() {
             let b = p
                 .bindings

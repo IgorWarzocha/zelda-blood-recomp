@@ -43,6 +43,14 @@ impl<'a> BufferOwners<'a> {
     pub fn matches(&self, proof: &BufferProof) -> bool {
         self.uniform.same(&proof.uniform) && self.storage.same(&proof.storage)
     }
+
+    pub fn uniform(&self, slot: usize) -> Range {
+        self.uniform.bindings_for(slot).ubo[slot]
+    }
+
+    pub fn storage(&self, slot: usize) -> Range {
+        self.storage.bindings_for(slot).ssbo[slot]
+    }
 }
 
 pub(in crate::graphics) trait BindingRead {
@@ -50,13 +58,6 @@ pub(in crate::graphics) trait BindingRead {
         false
     }
     fn table_sources(&self, table: BindingTable, consumed: u128, sparse: bool) -> TableSources<'_>;
-    fn deferred_words(
-        &self,
-        _table: BindingTable,
-        _count: u8,
-        _visit: &mut dyn FnMut(usize, Option<u64>),
-    ) {
-    }
 
     fn uniform(&self, slot: usize) -> Result<Range, BootFault>;
     fn storage(&self, slot: usize) -> Result<Range, BootFault>;
@@ -68,7 +69,7 @@ pub(in crate::graphics) trait BindingRead {
 impl BindingRead for Bindings {
     fn table_sources(&self, table: BindingTable, consumed: u128, _: bool) -> TableSources<'_> {
         let mut sources = TableSources::default();
-        sources.push(table, consumed, self, false);
+        sources.push(table, consumed, self, None);
         sources
     }
 

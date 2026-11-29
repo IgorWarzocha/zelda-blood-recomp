@@ -182,7 +182,7 @@ impl DescriptorMaterial {
         let heap_arrays =
             selected_from.map_or_else(|| heap::collect(&groups), |m| m.heap_arrays.clone());
         let mut textures = effects::Builder::default();
-        let mut surfaces = HashMap::new();
+        let mut surfaces = FastHashMap::default();
         let mut buffers = Vec::new();
         let mut slots = Vec::new();
         let mut counts = BTreeMap::new();

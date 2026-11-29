@@ -118,7 +118,7 @@ impl Inputs {
                     self.bounds = Some(AccessBounds::empty());
                 }
             } else {
-                let bounds = program.windows.capture_bounds(input)?;
+                let bounds = program.windows.capture_bounds(&owners);
                 same_bounds = self
                     .bounds
                     .as_ref()

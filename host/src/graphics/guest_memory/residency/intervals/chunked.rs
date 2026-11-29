@@ -1,23 +1,34 @@
 //! Two-level sorted disjoint interval array for large residency overlays.
-use super::flat;
+use super::flat::{self, Flat};
 use std::{iter::FusedIterator, ops::Range};
 
 const CHUNK_TARGET: usize = 192;
 const CHUNK_MAX: usize = 384;
 
 pub(super) struct Chunked<T> {
+    starts: Vec<u64>,
     ends: Vec<u64>,
-    chunks: Vec<Vec<(Range<u64>, T)>>,
+    chunks: Vec<Flat<T>>,
 }
 
 impl<T: Clone + PartialEq> Chunked<T> {
-    pub(super) fn from_sorted_flat(v: Vec<(Range<u64>, T)>) -> Self {
+    pub(super) fn from_sorted_flat(v: Flat<T>) -> Self {
         let mut out = Self {
+            starts: Vec::new(),
             ends: Vec::new(),
             chunks: Vec::new(),
         };
         if !v.is_empty() {
             out.rebuild_span(0, 0, v);
+        }
+        out
+    }
+
+    pub(super) fn into_flat(self) -> Flat<T> {
+        let total = self.len();
+        let mut out = Flat::with_capacity(total);
+        for mut ch in self.chunks {
+            out.append(&mut ch);
         }
         out
     }
@@ -28,11 +39,16 @@ impl<T: Clone + PartialEq> Chunked<T> {
     }
 
     pub(super) fn len(&self) -> usize {
-        self.chunks.iter().map(Vec::len).sum()
+        self.chunks.iter().map(Flat::len).sum()
+    }
+
+    #[inline]
+    pub(super) fn min_max(&self) -> Option<(u64, u64)> {
+        Some((*self.starts.first()?, *self.ends.last()?))
     }
 
     pub(super) fn bounds(&self) -> Option<(u64, u64, usize)> {
-        let first = self.chunks.first()?.first()?.0.start;
+        let first = *self.starts.first()?;
         let last = *self.ends.last()?;
         Some((first, last, self.len()))
     }
@@ -40,6 +56,13 @@ impl<T: Clone + PartialEq> Chunked<T> {
     pub(super) fn at(&self, addr: u64) -> Option<&T> {
         let c = self.ends.partition_point(|&e| e <= addr);
         self.chunks.get(c).and_then(|ch| flat::at(ch, addr))
+    }
+
+    pub(super) fn at_covering(&self, range: &Range<u64>) -> Option<(Range<u64>, &T)> {
+        let c = self.ends.partition_point(|&e| e <= range.start);
+        self.chunks
+            .get(c)
+            .and_then(|ch| flat::at_covering(ch, range))
     }
 
     pub(super) fn any_overlap(&self, range: &Range<u64>) -> bool {
@@ -79,14 +102,16 @@ impl<T: Clone + PartialEq> Chunked<T> {
         if self.chunks[c].len() > CHUNK_MAX {
             let mid = self.chunks[c].len() / 2;
             let right = self.chunks[c].split_off(mid);
-            self.ends[c] = self.chunks[c].last().unwrap().0.end;
-            self.ends.insert(c + 1, right.last().unwrap().0.end);
+            self.ends[c] = self.chunks[c].last_end();
+            self.starts.insert(c + 1, right.first_start());
+            self.ends.insert(c + 1, right.last_end());
             self.chunks.insert(c + 1, right);
         }
     }
 
-    fn rebuild_span(&mut self, lo_c: usize, hi_c: usize, merged: Vec<(Range<u64>, T)>) {
+    fn rebuild_span(&mut self, lo_c: usize, hi_c: usize, merged: Flat<T>) {
         if merged.is_empty() {
+            self.starts.drain(lo_c..hi_c);
             self.ends.drain(lo_c..hi_c);
             self.chunks.drain(lo_c..hi_c);
             return;
@@ -94,14 +119,28 @@ impl<T: Clone + PartialEq> Chunked<T> {
         let n = merged.len();
         let num_chunks = n.div_ceil(CHUNK_TARGET);
         let per = n.div_ceil(num_chunks);
-        let mut new_chunks = Vec::with_capacity(num_chunks);
+        let mut new_starts = Vec::with_capacity(num_chunks);
         let mut new_ends = Vec::with_capacity(num_chunks);
-        let mut iter = merged.into_iter();
+        let mut new_chunks = Vec::with_capacity(num_chunks);
+        let mut s_it = merged.starts.into_iter();
+        let mut e_it = merged.ends.into_iter();
+        let mut v_it = merged.values.into_iter();
         for _ in 0..num_chunks {
-            let ch: Vec<_> = iter.by_ref().take(per).collect();
-            new_ends.push(ch.last().unwrap().0.end);
-            new_chunks.push(ch);
+            let starts: Vec<u64> = s_it.by_ref().take(per).collect();
+            if starts.is_empty() {
+                break;
+            }
+            let ends: Vec<u64> = e_it.by_ref().take(per).collect();
+            let values: Vec<T> = v_it.by_ref().take(per).collect();
+            new_starts.push(starts[0]);
+            new_ends.push(*ends.last().unwrap());
+            new_chunks.push(Flat {
+                starts,
+                ends,
+                values,
+            });
         }
+        self.starts.splice(lo_c..hi_c, new_starts);
         self.ends.splice(lo_c..hi_c, new_ends);
         self.chunks.splice(lo_c..hi_c, new_chunks);
     }
@@ -110,14 +149,14 @@ impl<T: Clone + PartialEq> Chunked<T> {
         let mut lo_c = self.ends.partition_point(|&e| e < start);
         if lo_c < self.chunks.len()
             && self.ends[lo_c] == start
-            && self.chunks[lo_c].last().unwrap().1 != *value
+            && *self.chunks[lo_c].values.last().unwrap() != *value
         {
             lo_c += 1;
         }
-        let mut hi_c = lo_c + self.chunks[lo_c..].partition_point(|ch| ch[0].0.start <= end);
+        let mut hi_c = flat::hi_le(&self.starts, lo_c, end);
         if hi_c > lo_c
-            && self.chunks[hi_c - 1][0].0.start == end
-            && self.chunks[hi_c - 1][0].1 != *value
+            && self.starts[hi_c - 1] == end
+            && self.chunks[hi_c - 1].values[0] != *value
         {
             hi_c -= 1;
         }
@@ -126,8 +165,9 @@ impl<T: Clone + PartialEq> Chunked<T> {
 
     pub(super) fn set(&mut self, range: Range<u64>, value: T) {
         if self.chunks.is_empty() {
+            self.starts.push(range.start);
             self.ends.push(range.end);
-            self.chunks.push(vec![(range, value)]);
+            self.chunks.push(Flat::single(range, value));
             return;
         }
         let (lo_c, hi_c) = self.span_for(range.start, range.end, &value);
@@ -138,12 +178,13 @@ impl<T: Clone + PartialEq> Chunked<T> {
                 lo_c
             };
             flat::set(&mut self.chunks[c], range, value);
-            self.ends[c] = self.chunks[c].last().unwrap().0.end;
+            self.starts[c] = self.chunks[c].first_start();
+            self.ends[c] = self.chunks[c].last_end();
             self.split_if_oversized(c);
             return;
         }
         let mut merged = std::mem::take(&mut self.chunks[lo_c]);
-        merged.extend(std::mem::take(&mut self.chunks[hi_c - 1]));
+        merged.append(&mut self.chunks[hi_c - 1]);
         flat::set(&mut merged, range, value);
         self.rebuild_span(lo_c, hi_c, merged);
     }
@@ -152,11 +193,8 @@ impl<T: Clone + PartialEq> Chunked<T> {
         let Some(first) = ranges.first() else {
             return;
         };
-        if self.covers_disjoint(ranges, &value) {
-            return;
-        }
         if self.chunks.is_empty() {
-            let mut merged = Vec::with_capacity(ranges.len());
+            let mut merged = Flat::with_capacity(ranges.len());
             flat::set_disjoint(&mut merged, ranges, value);
             self.rebuild_span(0, 0, merged);
             return;
@@ -170,12 +208,13 @@ impl<T: Clone + PartialEq> Chunked<T> {
                 let ch = std::mem::take(&mut self.chunks[c]);
                 self.rebuild_span(c, c + 1, ch);
             } else {
-                self.ends[c] = self.chunks[c].last().unwrap().0.end;
+                self.starts[c] = self.chunks[c].first_start();
+                self.ends[c] = self.chunks[c].last_end();
             }
             return;
         }
-        let total: usize = self.chunks[lo_c..hi_c].iter().map(Vec::len).sum();
-        let mut merged = Vec::with_capacity(total + ranges.len());
+        let total: usize = self.chunks[lo_c..hi_c].iter().map(Flat::len).sum();
+        let mut merged = Flat::with_capacity(total + ranges.len());
         for ch in &mut self.chunks[lo_c..hi_c] {
             merged.append(ch);
         }
@@ -185,7 +224,7 @@ impl<T: Clone + PartialEq> Chunked<T> {
 
     pub(super) fn remove(&mut self, range: Range<u64>) {
         let lo_c = self.ends.partition_point(|&e| e <= range.start);
-        let hi_c = lo_c + self.chunks[lo_c..].partition_point(|ch| ch[0].0.start < range.end);
+        let hi_c = flat::hi_lt(&self.starts, lo_c, range.end);
         if lo_c == hi_c {
             return;
         }
@@ -193,9 +232,11 @@ impl<T: Clone + PartialEq> Chunked<T> {
             flat::remove(&mut self.chunks[lo_c], range);
             if self.chunks[lo_c].is_empty() {
                 self.chunks.remove(lo_c);
+                self.starts.remove(lo_c);
                 self.ends.remove(lo_c);
             } else {
-                self.ends[lo_c] = self.chunks[lo_c].last().unwrap().0.end;
+                self.starts[lo_c] = self.chunks[lo_c].first_start();
+                self.ends[lo_c] = self.chunks[lo_c].last_end();
                 self.split_if_oversized(lo_c);
             }
             return;
@@ -204,21 +245,108 @@ impl<T: Clone + PartialEq> Chunked<T> {
         flat::remove(&mut self.chunks[hi_c - 1], range);
         if lo_c + 2 < hi_c {
             self.chunks.drain(lo_c + 1..hi_c - 1);
+            self.starts.drain(lo_c + 1..hi_c - 1);
             self.ends.drain(lo_c + 1..hi_c - 1);
         }
         if self.chunks[lo_c + 1].is_empty() {
             self.chunks.remove(lo_c + 1);
+            self.starts.remove(lo_c + 1);
             self.ends.remove(lo_c + 1);
         } else {
-            self.ends[lo_c + 1] = self.chunks[lo_c + 1].last().unwrap().0.end;
+            self.starts[lo_c + 1] = self.chunks[lo_c + 1].first_start();
+            self.ends[lo_c + 1] = self.chunks[lo_c + 1].last_end();
             self.split_if_oversized(lo_c + 1);
         }
         if self.chunks[lo_c].is_empty() {
             self.chunks.remove(lo_c);
+            self.starts.remove(lo_c);
             self.ends.remove(lo_c);
         } else {
-            self.ends[lo_c] = self.chunks[lo_c].last().unwrap().0.end;
+            self.starts[lo_c] = self.chunks[lo_c].first_start();
+            self.ends[lo_c] = self.chunks[lo_c].last_end();
             self.split_if_oversized(lo_c);
+        }
+    }
+
+    pub(super) fn merge_overlay(&mut self, overlay: Flat<T>, keep: &impl Fn(&T) -> bool) {
+        let total_overlay = overlay.len();
+        if total_overlay == 0 {
+            return;
+        }
+        let span_of = |starts: &[u64], ends: &[u64], s: u64, e: u64| -> (usize, usize) {
+            let lo = ends.partition_point(|&end| end < s);
+            let hi = flat::hi_le(starts, lo, e);
+            if lo == hi {
+                let c = lo.min(starts.len() - 1);
+                (c, c + 1)
+            } else {
+                (lo, hi)
+            }
+        };
+        let o_starts = overlay.starts;
+        let o_ends = overlay.ends;
+        let mut o_values = overlay.values.into_iter();
+        let mut i = 0;
+        while i < total_overlay {
+            if self.chunks.is_empty() {
+                let mut rest = Flat::with_capacity(total_overlay - i);
+                flat::merge_overlay_iter(&mut rest, &o_starts[i..], &o_ends[i..], o_values, keep);
+                self.rebuild_span(0, 0, rest);
+                return;
+            }
+            let (chunk_lo, mut chunk_hi) =
+                span_of(&self.starts, &self.ends, o_starts[i], o_ends[i]);
+            let batch_start = i;
+            i += 1;
+            while i < total_overlay {
+                let (next_lo, next_hi) =
+                    span_of(&self.starts, &self.ends, o_starts[i], o_ends[i]);
+                if next_lo < chunk_hi {
+                    chunk_hi = chunk_hi.max(next_hi);
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            let batch_len = i - batch_start;
+            if chunk_hi == chunk_lo + 1 {
+                flat::merge_overlay_iter(
+                    &mut self.chunks[chunk_lo],
+                    &o_starts[batch_start..i],
+                    &o_ends[batch_start..i],
+                    o_values.by_ref().take(batch_len),
+                    keep,
+                );
+                if self.chunks[chunk_lo].is_empty() {
+                    self.chunks.remove(chunk_lo);
+                    self.starts.remove(chunk_lo);
+                    self.ends.remove(chunk_lo);
+                } else if self.chunks[chunk_lo].len() > CHUNK_MAX {
+                    let ch = std::mem::take(&mut self.chunks[chunk_lo]);
+                    self.rebuild_span(chunk_lo, chunk_lo + 1, ch);
+                } else {
+                    self.starts[chunk_lo] = self.chunks[chunk_lo].first_start();
+                    self.ends[chunk_lo] = self.chunks[chunk_lo].last_end();
+                }
+            } else {
+                let cap: usize = self.chunks[chunk_lo..chunk_hi]
+                    .iter()
+                    .map(Flat::len)
+                    .sum::<usize>()
+                    + batch_len;
+                let mut merged = Flat::with_capacity(cap);
+                for ch in &mut self.chunks[chunk_lo..chunk_hi] {
+                    merged.append(ch);
+                }
+                flat::merge_overlay_iter(
+                    &mut merged,
+                    &o_starts[batch_start..i],
+                    &o_ends[batch_start..i],
+                    o_values.by_ref().take(batch_len),
+                    keep,
+                );
+                self.rebuild_span(chunk_lo, chunk_hi, merged);
+            }
         }
     }
 
@@ -226,15 +354,22 @@ impl<T: Clone + PartialEq> Chunked<T> {
         if range.is_empty() || self.chunks.is_empty() {
             return Overlaps {
                 chunks: &[],
-                cur: flat::overlaps(&[], range.clone()),
+                cur: flat::Overlaps::empty(range.clone()),
                 query: range,
             };
         }
         let lo = self.ends.partition_point(|&e| e <= range.start);
-        let hi = lo + self.chunks[lo..].partition_point(|ch| ch[0].0.start < range.end);
+        let hi = flat::hi_lt(&self.starts, lo, range.end);
+        if lo == hi {
+            return Overlaps {
+                chunks: &[],
+                cur: flat::Overlaps::empty(range.clone()),
+                query: range,
+            };
+        }
         Overlaps {
-            chunks: &self.chunks[lo..hi],
-            cur: flat::overlaps(&[], range.clone()),
+            chunks: &self.chunks[lo + 1..hi],
+            cur: flat::overlaps(&self.chunks[lo], range.clone()),
             query: range,
         }
     }
@@ -243,33 +378,52 @@ impl<T: Clone + PartialEq> Chunked<T> {
         if range.is_empty() || self.chunks.is_empty() {
             return RawOverlaps {
                 chunks: &[],
-                cur: &[],
-                query: range,
+                cur: flat::RawSlice::empty(),
+                query_end: range.end,
             };
         }
         let lo = self.ends.partition_point(|&e| e <= range.start);
-        let hi = lo + self.chunks[lo..].partition_point(|ch| ch[0].0.start < range.end);
+        let hi = flat::hi_lt(&self.starts, lo, range.end);
+        if lo == hi {
+            return RawOverlaps {
+                chunks: &[],
+                cur: flat::RawSlice::empty(),
+                query_end: range.end,
+            };
+        }
         RawOverlaps {
-            chunks: &self.chunks[lo..hi],
-            cur: &[],
-            query: range,
+            chunks: &self.chunks[lo + 1..hi],
+            cur: flat::overlapping(&self.chunks[lo], range.clone()),
+            query_end: range.end,
         }
     }
 
     pub(super) fn holes<'a>(&'a self, range: &Range<u64>) -> Holes<'a, T> {
-        if range.is_empty() {
+        if range.is_empty() || self.chunks.is_empty() {
             return Holes {
                 chunks: &[],
-                slice: &[],
-                cursor: 0,
-                end: 0,
+                starts: &[],
+                ends: &[],
+                cursor: range.start,
+                end: range.end,
             };
         }
         let lo = self.ends.partition_point(|&e| e <= range.start);
-        let hi = lo + self.chunks[lo..].partition_point(|ch| ch[0].0.start < range.end);
+        let hi = flat::hi_lt(&self.starts, lo, range.end);
+        if lo == hi {
+            return Holes {
+                chunks: &[],
+                starts: &[],
+                ends: &[],
+                cursor: range.start,
+                end: range.end,
+            };
+        }
+        let (starts, ends) = flat::overlapping_bounds(&self.chunks[lo], range.clone());
         Holes {
-            chunks: &self.chunks[lo..hi],
-            slice: &[],
+            chunks: &self.chunks[lo + 1..hi],
+            starts,
+            ends,
             cursor: range.start,
             end: range.end,
         }
@@ -278,19 +432,19 @@ impl<T: Clone + PartialEq> Chunked<T> {
     pub(super) fn ranges(&self) -> Ranges<'_, T> {
         Ranges {
             chunks: &self.chunks,
-            cur: &[],
+            cur: flat::RawSlice::empty(),
         }
     }
 
     pub(super) fn into_ranges(self) -> IntoRanges<T> {
         let mut chunks = self.chunks.into_iter();
-        let cur = chunks.next().map(Vec::into_iter);
+        let cur = chunks.next().map(Flat::into_iter);
         IntoRanges { chunks, cur }
     }
 }
 
 pub(super) struct Overlaps<'a, T> {
-    chunks: &'a [Vec<(Range<u64>, T)>],
+    chunks: &'a [Flat<T>],
     cur: flat::Overlaps<'a, T>,
     query: Range<u64>,
 }
@@ -306,7 +460,11 @@ impl<'a, T> Iterator for Overlaps<'a, T> {
             }
             let (ch, rest) = self.chunks.split_first()?;
             self.chunks = rest;
-            self.cur = flat::overlaps(ch, self.query.clone());
+            self.cur = if !rest.is_empty() {
+                flat::overlaps_all(ch, self.query.clone())
+            } else {
+                flat::overlaps_prefix(ch, self.query.clone())
+            };
         }
     }
 }
@@ -314,24 +472,27 @@ impl<'a, T> Iterator for Overlaps<'a, T> {
 impl<T> FusedIterator for Overlaps<'_, T> {}
 
 pub(super) struct RawOverlaps<'a, T> {
-    chunks: &'a [Vec<(Range<u64>, T)>],
-    cur: &'a [(Range<u64>, T)],
-    query: Range<u64>,
+    chunks: &'a [Flat<T>],
+    cur: flat::RawSlice<'a, T>,
+    query_end: u64,
 }
 
 impl<'a, T> Iterator for RawOverlaps<'a, T> {
-    type Item = (&'a Range<u64>, &'a T);
+    type Item = (Range<u64>, &'a T);
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            if let Some(((r, val), rest)) = self.cur.split_first() {
-                self.cur = rest;
-                return Some((r, val));
+            if let Some(item) = self.cur.next() {
+                return Some(item);
             }
             let (ch, rest) = self.chunks.split_first()?;
             self.chunks = rest;
-            self.cur = flat::overlapping(ch, self.query.clone());
+            self.cur = if !rest.is_empty() {
+                flat::raw_all(ch)
+            } else {
+                flat::overlapping_prefix(ch, self.query_end)
+            };
         }
     }
 }
@@ -339,8 +500,9 @@ impl<'a, T> Iterator for RawOverlaps<'a, T> {
 impl<T> FusedIterator for RawOverlaps<'_, T> {}
 
 pub(super) struct Holes<'a, T> {
-    chunks: &'a [Vec<(Range<u64>, T)>],
-    slice: &'a [(Range<u64>, T)],
+    chunks: &'a [Flat<T>],
+    starts: &'a [u64],
+    ends: &'a [u64],
     cursor: u64,
     end: u64,
 }
@@ -351,16 +513,18 @@ impl<T> Iterator for Holes<'_, T> {
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            if let Some(((stored, _), rest)) = self.slice.split_first() {
-                self.slice = rest;
-                if stored.start > self.cursor {
-                    let hole = self.cursor..stored.start.min(self.end);
-                    self.cursor = stored.end.min(self.end);
+            if let Some((&start, s_rest)) = self.starts.split_first() {
+                let (&end, e_rest) = self.ends.split_first().unwrap();
+                self.starts = s_rest;
+                self.ends = e_rest;
+                if start > self.cursor {
+                    let hole = self.cursor..start.min(self.end);
+                    self.cursor = end.min(self.end);
                     if !hole.is_empty() {
                         return Some(hole);
                     }
                 } else {
-                    self.cursor = self.cursor.max(stored.end).min(self.end);
+                    self.cursor = self.cursor.max(end).min(self.end);
                 }
                 continue;
             }
@@ -368,7 +532,14 @@ impl<T> Iterator for Holes<'_, T> {
                 break;
             };
             self.chunks = rest;
-            self.slice = flat::overlapping(ch, self.cursor..self.end);
+            if !rest.is_empty() {
+                self.starts = &ch.starts;
+                self.ends = &ch.ends;
+            } else {
+                let hi = flat::hi_lt(&ch.starts, 0, self.end);
+                self.starts = &ch.starts[..hi];
+                self.ends = &ch.ends[..hi];
+            }
         }
         if self.cursor < self.end {
             let hole = self.cursor..self.end;
@@ -382,23 +553,22 @@ impl<T> Iterator for Holes<'_, T> {
 impl<T> FusedIterator for Holes<'_, T> {}
 
 pub(super) struct Ranges<'a, T> {
-    chunks: &'a [Vec<(Range<u64>, T)>],
-    cur: &'a [(Range<u64>, T)],
+    chunks: &'a [Flat<T>],
+    cur: flat::RawSlice<'a, T>,
 }
 
 impl<'a, T> Iterator for Ranges<'a, T> {
-    type Item = (&'a Range<u64>, &'a T);
+    type Item = (Range<u64>, &'a T);
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            if let Some(((r, val), rest)) = self.cur.split_first() {
-                self.cur = rest;
-                return Some((r, val));
+            if let Some(item) = self.cur.next() {
+                return Some(item);
             }
             let (ch, rest) = self.chunks.split_first()?;
             self.chunks = rest;
-            self.cur = ch;
+            self.cur = flat::raw_all(ch);
         }
     }
 }
@@ -406,8 +576,8 @@ impl<'a, T> Iterator for Ranges<'a, T> {
 impl<T> FusedIterator for Ranges<'_, T> {}
 
 pub(super) struct IntoRanges<T> {
-    chunks: std::vec::IntoIter<Vec<(Range<u64>, T)>>,
-    cur: Option<std::vec::IntoIter<(Range<u64>, T)>>,
+    chunks: std::vec::IntoIter<Flat<T>>,
+    cur: Option<flat::IntoIter<T>>,
 }
 
 impl<T> Iterator for IntoRanges<T> {

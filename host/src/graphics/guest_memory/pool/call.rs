@@ -67,60 +67,47 @@ impl Resources {
                         as u64,
                 )
             }
-            "nvnBufferGetAddress"
-            | "nvnBufferMap"
-            | "nvnBufferGetSize"
-            | "nvnBufferGetMemoryPool"
-            | "nvnBufferGetMemoryOffset"
-            | "nvnBufferGetDebugID"
-            | "nvnBufferFlushMappedRange"
+            "nvnBufferFlushMappedRange"
             | "nvnBufferInvalidateMappedRange"
             | "nvnMemoryPoolFlushMappedRange"
             | "nvnMemoryPoolInvalidateMappedRange" => {
                 let buffer = name.starts_with("nvnBuffer");
-                let (pool, object, offset, size) = if buffer {
-                    let directory = self.pools.buffers.lock()?;
-                    let b = directory
-                        .buffer(obj)
-                        .ok_or_else(|| fault(("unknown NVN buffer", obj)))?;
-                    let live = self.pools.get(b.object)?;
-                    if live.serial != b.pool.serial {
+                let (pool, offset, size) = if buffer {
+                    let (object, pool_serial, offset, size) = {
+                        let directory = self.pools.buffers.lock()?;
+                        let b = directory
+                            .buffer(obj)
+                            .ok_or_else(|| fault(("unknown NVN buffer", obj)))?;
+                        (b.object, b.pool.serial, b.offset, b.size)
+                    };
+                    let live = self.pools.get(object)?;
+                    if live.serial != pool_serial {
                         return Err(fault(("NVN buffer backing has been replaced", obj)));
                     }
-                    (live, b.object, b.offset, b.size)
+                    (live, offset, size)
                 } else {
                     let p = self.pools.get(obj)?;
                     let size = p.size;
-                    (p, obj, 0, size)
+                    (p, 0, size)
                 };
-                match name {
-                    "nvnBufferGetAddress" => Some(pool.range(offset, size)?),
-                    "nvnBufferGetSize" => Some(size),
-                    "nvnBufferGetMemoryPool" => Some(object),
-                    "nvnBufferGetMemoryOffset" => Some(offset),
-                    "nvnBufferGetDebugID" => Some(obj),
-                    "nvnBufferMap" => Some(pool.cpu().map_or(0, |a| a + offset)),
-                    _ => {
-                        fit(x[1], x[2], size)?;
-                        if pool.cpu().is_some() && pool.native.is_some() && x[2] != 0 {
-                            let start = pool.range(offset + x[1], x[2])?;
-                            if name.contains("Invalidate") {
-                                self.invalidate_cpu_range(call, start, x[2])?;
-                            } else {
-                                self.coherence.upload(
-                                    &mut self.aliases,
-                                    device,
-                                    &pool,
-                                    start,
-                                    x[2],
-                                )?;
-                            }
-                        }
-                        None
+                fit(x[1], x[2], size)?;
+                if pool.cpu().is_some() && pool.native.is_some() && x[2] != 0 {
+                    let start = pool.range(offset + x[1], x[2])?;
+                    if name.contains("Invalidate") {
+                        self.invalidate_cpu_range(call, start, x[2])?;
+                    } else {
+                        self.coherence.upload(
+                            &mut self.aliases,
+                            device,
+                            &pool,
+                            start,
+                            x[2],
+                        )?;
                     }
                 }
+                None
             }
-            "nvnMemoryPoolSetDebugLabel" | "nvnBufferSetDebugLabel" => None,
+            "nvnMemoryPoolSetDebugLabel" => None,
             _ => return Ok(false),
         };
         if let Some(result) = result {

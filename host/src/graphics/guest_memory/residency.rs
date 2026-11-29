@@ -99,7 +99,7 @@ impl Default for Registry {
 #[derive(Default)]
 pub(super) struct Entries {
     materials: aliases::MaterialPlans,
-    pub(super) owners: HashMap<u64, Owner>,
+    pub(super) owners: platform::fast_hash::FastHashMap<u64, Owner>,
     owner_index: owners::Index,
     // Installation and retirement share the original owner generation.
     installs: u64,
@@ -113,7 +113,7 @@ pub(super) struct Owner {
     pub(super) layout: Layout,
     pub(super) storage: u64,
     pub(super) pool: Arc<Pool>,
-    geometry: HashMap<RegionKey, Arc<Geometry>>,
+    geometry: platform::fast_hash::FastHashMap<RegionKey, Arc<Geometry>>,
     scene_key: Option<(u64, Option<SceneImageKey>)>,
     aliases: alias_geometry::Cache,
     mapping: mapping::Epoch,
@@ -214,7 +214,7 @@ impl Registry {
                 storage,
                 mapping: mapping::Epoch::new(),
                 pool,
-                geometry: HashMap::new(),
+                geometry: platform::fast_hash::FastHashMap::default(),
                 scene_key: None,
                 aliases: Default::default(),
             },

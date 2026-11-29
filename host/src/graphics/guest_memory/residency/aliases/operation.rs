@@ -6,6 +6,11 @@ pub(super) enum Raw<'a> {
     Texels(&'a [nvn::PhysicalSlice]),
 }
 
+pub(super) enum Images<'a> {
+    Point(&'a AliasPoint, Option<&'a selection::Prepared>),
+    Single(rows::Group<'a>),
+}
+
 impl Raw<'_> {
     fn visit(
         &self,
@@ -75,7 +80,7 @@ impl Cut<'_> {
         &mut self,
         raw: Raw<'_>,
         raw_writes: &mut Vec<Range<u64>>,
-        images: impl Iterator<Item = rows::Group<'a>> + Clone,
+        images: Images<'a>,
         predicate: bool,
         writers: Option<&replicas::WriterProof>,
     ) -> Result<SealedCopies, BootFault> {
@@ -105,18 +110,33 @@ impl Cut<'_> {
                 }
             },
         );
+        // A group_ready group is read-only and stays ready across work.seal()
+        // and represented_elsewhere(). Collect only unready groups in one pass
+        // and drive writer checks, acquisition, admission and writes from them.
+        let mut unready = Vec::new();
+        match images {
+            Images::Point(point, selected) => {
+                point.visit_groups(selected, |group| {
+                    if !self.state.replicas.group_ready(group) {
+                        unready.push(group);
+                    }
+                });
+            }
+            Images::Single(group) => {
+                if !self.state.replicas.group_ready(group) {
+                    unready.push(group);
+                }
+            }
+        }
         // The raw walk only nominates bridges into local scratch. Check the
         // first writer fault before any fallible acquisition or plane updates.
-        if writers.is_none() {
+        if writers.is_none() && !unready.is_empty() {
             replicas::check_writers(
                 raw_writes.iter().cloned(),
-                images.clone().flat_map(rows::Group::writes),
+                unready.iter().copied().flat_map(rows::Group::writes),
             )?;
         }
-        for group in images.clone() {
-            if self.state.replicas.group_ready(group) {
-                continue;
-            }
+        for &group in &unready {
             for access in group.all().filter(|a| a.read || predicate && a.write) {
                 let image = &access.image;
                 let (needed, whole) = match self.state.replicas.demand(image) {
@@ -172,7 +192,7 @@ impl Cut<'_> {
             let mirror = OwnerPlane::Mirrored(image.surface.downgrade());
             self.state.pending.current.set_disjoint(spans, mirror);
         }
-        for group in images.clone() {
+        for &group in &unready {
             if self.state.replicas.group_ready(group) {
                 continue;
             }
@@ -186,7 +206,7 @@ impl Cut<'_> {
         for range in raw_writes {
             self.write_raw_plane(range.clone(), OwnerPlane::Raw);
         }
-        for access in images.flat_map(rows::Group::writes) {
+        for access in unready.iter().copied().flat_map(rows::Group::writes) {
             let retained = self.state.replicas.begin_write(&access.image);
             let bounds = replicas::bounds(&access.image);
             self.state.pending.words.invalidate(bounds.clone());

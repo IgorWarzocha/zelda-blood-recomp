@@ -408,7 +408,6 @@ pub(crate) struct Compiled {
     pub ctx: Arc<Context>,
     checked: AtomicU64,
     observation: std::sync::OnceLock<observation::Effects>,
-    pub(super) client_plan: std::sync::OnceLock<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 enum Product {

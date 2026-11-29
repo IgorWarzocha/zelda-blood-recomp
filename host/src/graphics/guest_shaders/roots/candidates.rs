@@ -17,7 +17,8 @@ fn append_origins<'a>(
     let info = analysis.program;
     let access = analysis.global_access & (n::ACCESS_READ | n::ACCESS_WRITE);
     let mut word = |bank, byte| banks.word(source, launch, bank, byte);
-    let mut extra = Vec::new();
+    let mut extra: smallvec::SmallVec<[Window; 16]> = smallvec::SmallVec::new();
+    let mut evaluator = None;
     for (bank, byte, permission, path, shape) in origins {
         if path.depth != 0 {
             continue;
@@ -35,11 +36,9 @@ fn append_origins<'a>(
             continue;
         };
         let extent = if let Launch::Compute(groups) = launch {
-            displacement.evaluate_with(|term| {
-                program
-                    .evaluator(groups, info.local_size)
-                    .evaluate(term, &mut word)
-            })
+            let evaluator =
+                evaluator.get_or_insert_with(|| program.evaluator(groups, info.local_size));
+            displacement.evaluate_with(|term| evaluator.evaluate(term, &mut word))
         } else if displacement.terms.is_empty() {
             Some(n::OffsetRange {
                 min: displacement.constant,

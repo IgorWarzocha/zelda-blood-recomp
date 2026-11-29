@@ -54,70 +54,23 @@ mod resident {
 }
 pub(in crate::graphics) use resident::ResidentCompare;
 
-/// Flat, L1-hot coalesced set of physical byte ranges touched in the current chunk.
+/// Coalesced set of physical byte ranges touched in the current chunk.
 #[derive(Default)]
-pub(super) struct TouchedRanges {
-    min: u64,
-    max: u64,
-    ranges: Vec<Range<u64>>,
-}
+pub(super) struct TouchedRanges(residency::Intervals<()>);
 
 impl TouchedRanges {
     pub(super) fn clear(&mut self) {
-        self.min = 0;
-        self.max = 0;
-        self.ranges.clear();
+        self.0.clear();
     }
 
     #[inline]
     pub(super) fn any_overlap(&self, range: &Range<u64>) -> bool {
-        if range.is_empty()
-            || self.ranges.is_empty()
-            || range.end <= self.min
-            || range.start >= self.max
-        {
-            return false;
-        }
-        let idx = self.ranges.partition_point(|r| r.end <= range.start);
-        self.ranges.get(idx).is_some_and(|r| r.start < range.end)
+        self.0.any_overlap(range.clone())
     }
 
+    #[inline]
     pub(super) fn insert(&mut self, range: Range<u64>) {
-        if range.is_empty() {
-            return;
-        }
-        if self.ranges.is_empty() {
-            self.min = range.start;
-            self.max = range.end;
-            self.ranges.push(range);
-            return;
-        }
-        if range.start < self.min {
-            self.min = range.start;
-        }
-        if range.end > self.max {
-            self.max = range.end;
-        }
-        let idx = self.ranges.partition_point(|r| r.end < range.start);
-        if let Some(slot) = self.ranges.get_mut(idx)
-            && range.end >= slot.start
-        {
-            if range.start >= slot.start && range.end <= slot.end {
-                return;
-            }
-            slot.start = slot.start.min(range.start);
-            slot.end = slot.end.max(range.end);
-            let mut end = idx + 1;
-            while end < self.ranges.len() && self.ranges[end].start <= self.ranges[idx].end {
-                self.ranges[idx].end = self.ranges[idx].end.max(self.ranges[end].end);
-                end += 1;
-            }
-            if end > idx + 1 {
-                self.ranges.drain(idx + 1..end);
-            }
-        } else {
-            self.ranges.insert(idx, range);
-        }
+        self.0.set(range, ());
     }
 }
 

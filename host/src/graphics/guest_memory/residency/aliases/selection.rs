@@ -110,7 +110,7 @@ pub(in crate::graphics::guest_memory) struct AliasPoint {
 pub(in crate::graphics::guest_memory) struct LinkImages<'a> {
     registry: &'a Registry,
     pools: &'a Pools,
-    effects: HashMap<usize, Arc<[Arc<Effect>]>>,
+    effects: platform::fast_hash::FastHashMap<usize, Arc<[Arc<Effect>]>>,
 }
 
 impl<'a> LinkImages<'a> {
@@ -118,7 +118,7 @@ impl<'a> LinkImages<'a> {
         Self {
             registry,
             pools,
-            effects: HashMap::new(),
+            effects: platform::fast_hash::FastHashMap::default(),
         }
     }
 
@@ -164,8 +164,11 @@ impl AliasPoint {
     }
 
     fn image_writers(&self) -> &ImageWriters {
-        self.selector_writers
-            .get_or_init(|| ImageWriters::new(self.groups(None).flat_map(Group::writes)))
+        self.selector_writers.get_or_init(|| {
+            let mut writers = Vec::new();
+            self.visit_groups(None, |group| writers.extend(group.writes()));
+            ImageWriters::new(writers.into_iter())
+        })
     }
 
     pub(super) fn selected(
@@ -197,32 +200,25 @@ impl AliasPoint {
         )
     }
 
-    pub(super) fn material_groups<'a>(
+    pub(super) fn visit_groups<'a>(
         &'a self,
-        prepared: Option<&'a Prepared>,
-    ) -> impl Iterator<Item = Group<'a>> + Clone {
-        self.materials
-            .iter()
-            .enumerate()
-            .flat_map(move |(index, group)| {
-                let (effects, surfaces) = match prepared.map(|p| &p.groups[index]) {
-                    Some(Operands::Ordered {
-                        replacement,
-                        surfaces,
-                    }) => (replacement, surfaces.as_deref()),
-                    Some(Operands::Existing(surfaces)) => (&group.effects, surfaces.as_deref()),
-                    None => (&group.effects, None),
-                };
-                rows::selected(effects, surfaces)
-            })
-    }
-
-    pub(super) fn groups<'p>(
-        &'p self,
-        selected: Option<&'p Prepared>,
-    ) -> impl Iterator<Item = Group<'p>> + Clone {
-        self.material_groups(selected)
-            .chain(self.images.iter().map(|effect| Group::new(effect)))
+        selected: Option<&'a Prepared>,
+        mut visit: impl FnMut(Group<'a>),
+    ) {
+        for (index, group) in self.materials.iter().enumerate() {
+            let (effects, surfaces) = match selected.map(|p| &p.groups[index]) {
+                Some(Operands::Ordered {
+                    replacement,
+                    surfaces,
+                }) => (replacement.as_ref(), surfaces.as_deref()),
+                Some(Operands::Existing(surfaces)) => (group.effects.as_ref(), surfaces.as_deref()),
+                None => (group.effects.as_ref(), None),
+            };
+            rows::visit_selected(effects, surfaces, &mut visit);
+        }
+        if let Some(effect) = &self.images {
+            visit(Group::new(effect));
+        }
     }
 }
 

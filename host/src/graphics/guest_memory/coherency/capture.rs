@@ -18,8 +18,9 @@ impl Coherence {
         };
         debug_assert_eq!(base, pool.address);
         let gaps: Vec<_> = self.authority.lock()?.raw.gaps(range);
+        let planes = self.sources.planes(None, pool.serial);
         for gap in gaps {
-            self.capture_gap(space, pool, gap, force, observation, staged, None)?;
+            Self::capture_gap_with_planes(space, pool, gap, force, observation, staged, planes)?;
         }
         Ok(())
     }
@@ -44,18 +45,33 @@ impl Coherence {
             Some(observation) => observation,
             None => local_observation.as_mut().unwrap(),
         };
+        let Self {
+            sources,
+            first_write,
+            ..
+        } = self;
         let adaptive = first_write::enabled();
         if adaptive {
-            self.first_write.maintain(space);
+            first_write.maintain(space);
         }
+        let pending_sources = pending.sources();
+        let mut cached_planes: Option<(u64, sources::PoolPlanes<'_>)> = None;
         holes.drain(..).try_for_each(|(row, range)| {
             let pool = &reads[row].0;
+            let planes = match cached_planes {
+                Some((serial, planes)) if serial == pool.serial => planes,
+                _ => {
+                    let planes = sources.planes(Some(pending_sources), pool.serial);
+                    cached_planes = Some((pool.serial, planes));
+                    planes
+                }
+            };
             let eligible = adaptive && first_write::Key::eligible(pool, &range);
             let active = eligible
-                .then(|| self.first_write.active(pool.serial, &range))
+                .then(|| first_write.active(pool.serial, &range))
                 .flatten();
             let promote = (eligible && active.is_none())
-                .then(|| self.first_write.nomination(pool.serial, &range))
+                .then(|| first_write.nomination(pool.serial, &range))
                 .flatten();
             let selection = active.or(promote).and_then(|key| {
                 let writer = key.writer(writes);
@@ -68,7 +84,8 @@ impl Coherence {
             }
             let old_stamps = staged.stamps.len();
             if let Some((key, writer)) = selection {
-                self.capture_first_write(
+                Self::capture_first_write(
+                    first_write,
                     space,
                     pool,
                     &range,
@@ -77,23 +94,23 @@ impl Coherence {
                     writer,
                     observation,
                     staged,
-                    pending,
+                    planes,
                 )?;
             } else {
-                self.capture_gap(
+                Self::capture_gap_with_planes(
                     space,
                     pool,
                     range.clone(),
                     false,
                     observation,
                     staged,
-                    Some(pending),
+                    planes,
                 )?;
             }
             if learn {
                 let scans = observation.take_async_watch_spans();
                 if let Some(counts) = observation.take_watch_counts() {
-                    self.first_write.observe(
+                    first_write.observe(
                         pool.serial,
                         &range,
                         &staged.stamps,
@@ -109,8 +126,9 @@ impl Coherence {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn capture_first_write(
-        &mut self,
+        first_write: &mut first_write::Policy,
         space: &mut memory::AddressSpace,
         pool: &Arc<Pool>,
         input: &Range<u64>,
@@ -119,24 +137,22 @@ impl Coherence {
         writer: bool,
         observation: &mut CpuWriteObservation,
         staged: &mut Staging,
-        pending: &plan::IssueInputs,
+        planes: sources::PoolPlanes<'_>,
     ) -> Result<(), BootFault> {
         let watched = key.range();
         // Preserve first faults before the selected interior watch.
-        self.capture_gap(
+        Self::capture_gap_with_planes(
             space,
             pool,
             input.start..watched.start,
             false,
             observation,
             staged,
-            Some(pending),
+            planes,
         )?;
         let handled = if reuse {
             if !writer
-                && let Some(stamp) =
-                    self.sources
-                        .exact_seed(pending.sources(), pool.serial, &watched)
+                && let Some(stamp) = planes.exact_seed(&watched)
                 && space
                     .reuse_cpu_source_first_write(&watched, stamp)
                     .is_some()
@@ -145,10 +161,10 @@ impl Coherence {
                 staged.reused_bytes += bytes;
                 staged.first_write_bytes += bytes;
                 staged.first_write_pages += key.pages();
-                self.first_write.lent(key);
+                first_write.lent(key);
                 true
             } else {
-                self.first_write.abandon(
+                first_write.abandon(
                     space,
                     key,
                     if writer {
@@ -162,44 +178,43 @@ impl Coherence {
         } else if let Some((lease, capture_ns)) =
             staged.promote_seed(space, pool, watched.clone())?
         {
-            self.first_write.admitted(key, lease, capture_ns);
+            first_write.admitted(key, lease, capture_ns);
             true
         } else {
-            self.first_write.declined(key);
+            first_write.declined(key);
             false
         };
         if !handled {
-            self.capture_gap(
+            Self::capture_gap_with_planes(
                 space,
                 pool,
                 watched.clone(),
                 false,
                 observation,
                 staged,
-                Some(pending),
+                planes,
             )?;
         }
-        self.capture_gap(
+        Self::capture_gap_with_planes(
             space,
             pool,
             watched.end..input.end,
             false,
             observation,
             staged,
-            Some(pending),
+            planes,
         )?;
         Ok(())
     }
 
-    fn capture_gap(
-        &self,
+    fn capture_gap_with_planes(
         space: &mut memory::AddressSpace,
         pool: &Arc<Pool>,
         range: Range<u64>,
         force: bool,
         observation: &mut CpuWriteObservation,
         staged: &mut Staging,
-        pending: Option<&plan::IssueInputs>,
+        planes: sources::PoolPlanes<'_>,
     ) -> Result<(), BootFault> {
         if range.is_empty() {
             return Ok(());
@@ -211,52 +226,55 @@ impl Coherence {
             // Cross-mapping or untracked coverage keeps the checked,
             // left-to-right path and the first unreadable-byte fault.
             if let Some(mid) = split(&range) {
-                self.capture_gap(
+                Self::capture_gap_with_planes(
                     space,
                     pool,
                     range.start..mid,
                     force,
                     observation,
                     staged,
-                    pending,
+                    planes,
                 )?;
-                return self.capture_gap(
+                return Self::capture_gap_with_planes(
                     space,
                     pool,
                     mid..range.end,
                     force,
                     observation,
                     staged,
-                    pending,
+                    planes,
                 );
             }
             staged.capture(CaptureSource::Canonical(space), pool, range.clone(), None)?;
             staged.stamps.push((pool.serial, range, None));
             return Ok(());
         };
-        let mut capture = |part, old: Option<&Arc<CpuSourceStamp>>| {
-            Self::capture_source(source, pool, part, old.map(Arc::as_ref), staged)
+        let mut capture = |part, old: Option<(&sources::Witness, bool)>| {
+            Self::capture_source(source, pool, part, old, staged)
         };
         if force {
             return capture(range, None);
         }
-        self.sources.visit(
-            pending.map(plan::IssueInputs::sources),
-            pool.serial,
-            range,
-            capture,
-        )
+        planes.visit(range, capture)
     }
 
     fn capture_source(
         source: memory::CpuSourceBytes<'_>,
         pool: &Arc<Pool>,
         range: Range<u64>,
-        old: Option<&CpuSourceStamp>,
+        old: Option<(&sources::Witness, bool)>,
         staged: &mut Staging,
     ) -> Result<(), BootFault> {
         let bytes = range.end - range.start;
-        match source.changes(range.clone(), old) {
+        let (stamp, verified) =
+            match old.and_then(|(w, whole)| Some((w.stamp.as_deref()?, w, whole))) {
+                Some((stamp, w, whole)) => (
+                    Some(stamp),
+                    Some((&w.verified_native, &w.verified_canonical, whole)),
+                ),
+                None => (None, None),
+            };
+        match source.changes_with_clocks(range.clone(), stamp, verified) {
             memory::CpuSourceChanges::Unchanged => {
                 staged.reused_bytes += bytes;
             }

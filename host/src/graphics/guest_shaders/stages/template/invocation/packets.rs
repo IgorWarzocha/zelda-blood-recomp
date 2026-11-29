@@ -32,7 +32,7 @@ enum Work {
     Waiting(Activation),
     Pending(nvn::PreparedMetadata<Batch>),
     Ready(Rows),
-    Failed(BootFault, Captures),
+    Failed(BootFault, Box<Captures>),
     Empty,
 }
 
@@ -105,7 +105,7 @@ impl StagePackets {
             }
             Work::Ready(rows) => rows,
             Work::Failed(error, invocations) => {
-                for invocation in invocations.into_iter().flatten() {
+                for invocation in (*invocations).into_iter().flatten() {
                     if let Some(pending) = invocation.pending() {
                         pending.install(&mut shaders.compilation);
                     }
@@ -153,7 +153,7 @@ fn admit(
     mut device: Preparation,
 ) -> Work {
     if let Some(error) = failure {
-        return Work::Failed(error, invocations);
+        return Work::Failed(error, Box::new(invocations));
     }
     let count = invocations.iter().flatten().count();
     if count == 0 {

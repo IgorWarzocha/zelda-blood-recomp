@@ -53,22 +53,28 @@ pub(super) fn material(mut effects: Vec<Arc<Effect>>) -> Arc<[Arc<Effect>]> {
     effects.into()
 }
 
-pub(super) fn selected<'a>(
+pub(super) fn visit_selected<'a>(
     effects: &'a [Arc<Effect>],
-    surfaces: Option<&'a [u64]>,
-) -> impl Iterator<Item = Group<'a>> + Clone {
-    surfaces
-        .is_none()
-        .then_some(effects)
-        .into_iter()
-        .flatten()
-        .map(|effect| Group::new(effect))
-        .chain(surfaces.into_iter().flatten().flat_map(move |&id| {
-            let first = effects.partition_point(|effect| effect.surface() < id);
-            let tail = &effects[first..];
-            let count = tail.partition_point(|effect| effect.surface() == id);
-            tail[..count].iter().map(|effect| Group { effect })
-        }))
+    surfaces: Option<&[u64]>,
+    mut visit: impl FnMut(Group<'a>),
+) {
+    match surfaces {
+        None => {
+            for effect in effects {
+                visit(Group::new(effect));
+            }
+        }
+        Some(surfaces) => {
+            for &id in surfaces {
+                let first = effects.partition_point(|effect| effect.surface() < id);
+                let tail = &effects[first..];
+                let count = tail.partition_point(|effect| effect.surface() == id);
+                for effect in &tail[..count] {
+                    visit(Group { effect });
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]

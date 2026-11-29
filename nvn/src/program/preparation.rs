@@ -391,10 +391,10 @@ impl Program {
     }
 
     pub fn set_client_plan(&self, plan: Arc<dyn std::any::Any + Send + Sync>) -> bool {
-        self.0.client_plan.set(plan).is_ok()
+        self.0.source.client_plan.set(plan).is_ok()
     }
 
     pub fn client_plan<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
-        self.0.client_plan.get()?.clone().downcast::<T>().ok()
+        self.0.source.client_plan.get()?.clone().downcast::<T>().ok()
     }
 }

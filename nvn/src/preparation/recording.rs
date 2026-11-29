@@ -61,6 +61,7 @@ impl Preparation {
             footprint: Default::default(),
             physical: Vec::new(),
             uploads: Vec::new(),
+            upload_ids: Default::default(),
             journal: Default::default(),
             predicate_pieces: Default::default(),
         }
@@ -109,6 +110,7 @@ impl Preparation {
             footprint: &mut owned.footprint,
             physical: &mut owned.physical,
             prepared_uploads: &mut owned.uploads,
+            upload_ids: &mut owned.upload_ids,
             detached: detached.then_some(&mut owned.journal),
         });
         match (result.is_ok(), prefix) {
@@ -135,7 +137,9 @@ impl Preparation {
                 if let Some(last) = last {
                     owned.physical.last_mut().unwrap().access = last;
                 }
-                owned.uploads.truncate(uploads);
+                for receipt in owned.uploads.drain(uploads..) {
+                    owned.upload_ids.remove(&(Arc::as_ptr(&receipt) as usize));
+                }
                 for start in owned.journal.new_mappings.drain(..) {
                     owned.used.remove(&start);
                 }

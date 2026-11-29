@@ -230,10 +230,17 @@ pub(super) struct Selections {
     // A successful complete resolution belongs to this exact original material.
     // This nomination never extends native image or selection retention.
     complete: Weak<Material>,
-    entries: HashMap<Arc<[usize]>, Entry>,
+    entries: FastHashMap<Arc<[usize]>, Entry>,
     order: VecDeque<Arc<[usize]>>,
     bytes: usize,
     next_cleanup: usize,
+}
+
+fn effects_bytes(effects: &Effects) -> usize {
+    effects
+        .surfaces
+        .as_deref()
+        .map_or(0, |ids| size_of_val(ids) + 2 * size_of::<usize>())
 }
 
 impl Selections {
@@ -251,7 +258,9 @@ impl Selections {
         let effects = entry.effects.clone();
         entry.referenced = true;
         if entry.retained.is_none() {
-            self.keep(key, &material);
+            let owned_key = self.entries.get_key_value(key).unwrap().0.clone();
+            let surfaces_bytes = effects_bytes(&effects);
+            self.keep(&owned_key, &material, surfaces_bytes);
         }
         Some((material, effects))
     }
@@ -264,6 +273,7 @@ impl Selections {
                 .retain(|key| self.entries.get(key).is_some_and(|entry| entry.queued));
             self.next_cleanup = self.entries.len().saturating_mul(2).max(32);
         }
+        let surfaces_bytes = effects_bytes(&effects);
         let key: Arc<[usize]> = key.into();
         let old = self.entries.insert(
             key.clone(),
@@ -278,20 +288,16 @@ impl Selections {
         // Insertion follows a failed weak upgrade: a live retained entry
         // can't be replaced, nor can it still be in the clock.
         debug_assert!(old.is_none_or(|entry| entry.retained.is_none() && !entry.queued));
-        self.keep(&key, material);
+        self.keep(&key, material, surfaces_bytes);
     }
 
-    fn keep(&mut self, key: &[usize], material: &Arc<Material>) {
-        let effects = &self.entries.get(key).unwrap().effects;
+    fn keep(&mut self, key: &Arc<[usize]>, material: &Arc<Material>, surfaces_bytes: usize) {
         let bytes = charge(material)
-            + size_of_val(key)
+            + size_of_val(key.as_ref())
             + 2 * size_of::<usize>()
             + size_of::<Entry>()
             + 2 * size_of::<Arc<[usize]>>()
-            + effects
-                .surfaces
-                .as_deref()
-                .map_or(0, |ids| size_of_val(ids) + 2 * size_of::<usize>());
+            + surfaces_bytes;
         if bytes > LOCAL_BYTES {
             return;
         }
@@ -313,7 +319,6 @@ impl Selections {
             }
         }
         self.bytes += bytes;
-        let retained_key = self.entries.get_key_value(key).unwrap().0.clone();
         let entry = self.entries.get_mut(key).unwrap();
         entry.retained = Some(Retained {
             _material: material.clone(),
@@ -322,7 +327,7 @@ impl Selections {
         entry.referenced = true;
         if !entry.queued {
             entry.queued = true;
-            self.order.push_back(retained_key);
+            self.order.push_back(key.clone());
         }
     }
 

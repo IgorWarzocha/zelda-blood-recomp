@@ -1,6 +1,7 @@
 //! The last qualified variant stays with its recorder ordinal. Other variants
 //! compete across ordinals for one optional site-metadata budget.
 use super::*;
+use platform::fast_hash::FastHashMap;
 use std::sync::atomic::Ordering::Relaxed;
 
 mod retention;
@@ -32,7 +33,7 @@ impl StageProcedure {
 
 #[derive(Default)]
 struct Variants {
-    sources: HashMap<usize, Vec<Arc<StageProcedure>>>,
+    sources: FastHashMap<usize, Vec<Arc<StageProcedure>>>,
     charge: u64,
     len: u64,
     vector_bytes: usize,

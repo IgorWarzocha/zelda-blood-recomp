@@ -31,7 +31,18 @@ pub struct CpuWriteStamp {
 #[derive(Default)]
 pub struct CpuWriteObservation {
     mappings: Vec<ObservedMapping>,
-    watch: Option<Box<WatchCapture>>,
+    watch: WatchCapture,
+    watch_active: bool,
+    last_hit: Option<LastHit>,
+}
+
+#[derive(Clone, Copy)]
+struct LastHit {
+    map_index: usize,
+    identity_ptr: usize,
+    topology: u64,
+    covered_lo: u64,
+    covered_hi: u64,
 }
 
 /// Diagnostic counts from the real first-touch harvest. Pages are
@@ -97,24 +108,32 @@ impl CpuWatchCounts {
 
 impl CpuWriteObservation {
     pub fn record_watch_counts(&mut self) {
-        self.watch.get_or_insert_with(Default::default);
+        if !self.watch_active {
+            self.watch = WatchCapture::default();
+            self.watch_active = true;
+        }
     }
 
     pub fn take_watch_counts(&mut self) -> Option<CpuWatchCounts> {
-        self.watch.take().map(|watch| watch.counts)
+        if !self.watch_active {
+            return None;
+        }
+        self.watch_active = false;
+        Some(std::mem::take(&mut self.watch).counts)
     }
 
     pub fn record_async_watch_spans(&mut self) {
-        if let Some(watch) = &mut self.watch {
-            watch.geometry = Some([None; 2]);
+        if self.watch_active {
+            self.watch.geometry = Some([None; 2]);
         }
     }
 
     pub fn take_async_watch_spans(&mut self) -> [Option<CpuAsyncWatchSpan>; 2] {
-        self.watch
-            .as_mut()
-            .and_then(|watch| watch.geometry.take())
-            .unwrap_or_default()
+        if self.watch_active {
+            self.watch.geometry.take().unwrap_or_default()
+        } else {
+            Default::default()
+        }
     }
 }
 
@@ -268,7 +287,23 @@ impl HostMap {
             return Ok(None);
         };
         let start = addr & !(PAGE_SIZE - 1);
-        let size = (end & !(PAGE_SIZE - 1)) - start;
+        let page_end = end & !(PAGE_SIZE - 1);
+        let size = page_end - start;
+        if let Some(hit) = observation.last_hit
+            && start >= hit.covered_lo
+            && page_end <= hit.covered_hi
+            && self.maps.get(hit.map_index).is_some_and(|mapping| {
+                Arc::as_ptr(&mapping.identity) as usize == hit.identity_ptr
+                    && mapping.observation_topology == hit.topology
+                    && !mapping.watch_failed
+            })
+        {
+            return Ok(Some(ObservedSpan {
+                mapping: &self.maps[hit.map_index],
+                addr: start,
+                len: size,
+            }));
+        }
         let Ok((index, first, count)) = self.find_span(start, size) else {
             return Ok(None);
         };
@@ -320,6 +355,8 @@ impl HostMap {
         if mapping.watch_failed {
             return Err(Fail { addr, size: len });
         }
+        let identity_ptr = Arc::as_ptr(&mapping.identity) as usize;
+        let topology = mapping.observation_topology;
         let position = observation
             .mappings
             .iter()
@@ -327,26 +364,33 @@ impl HostMap {
         let position = position.unwrap_or_else(|| {
             observation.mappings.push(ObservedMapping {
                 identity: mapping.identity.clone(),
-                topology: mapping.observation_topology,
+                topology,
                 covered: Vec::new(),
             });
             observation.mappings.len() - 1
         });
         let entry = &mut observation.mappings[position];
-        if entry.topology != mapping.observation_topology {
+        if entry.topology != topology {
             entry.covered.clear();
-            entry.topology = mapping.observation_topology;
+            entry.topology = topology;
         }
         let end = addr.checked_add(len).ok_or(Fail { addr, size: len })?;
         let first = entry.covered.partition_point(|&(_, hi)| hi < addr);
         // This period/topology already scanned the whole interval. Coverage
         // skips only redundant harvest planning and its unchanged merge;
         // callers still check their original stamps against current epochs.
-        if entry
+        if let Some(&(lo, hi)) = entry
             .covered
             .get(first)
-            .is_some_and(|&(lo, hi)| lo <= addr && end <= hi)
+            .filter(|&&(lo, hi)| lo <= addr && end <= hi)
         {
+            observation.last_hit = Some(LastHit {
+                map_index: index,
+                identity_ptr,
+                topology,
+                covered_lo: lo,
+                covered_hi: hi,
+            });
             return Ok(());
         }
         let mut at = addr;
@@ -360,7 +404,12 @@ impl HostMap {
                 break;
             }
             if lo > at {
-                self.harvest_counted(index, at, lo - at, observation.watch.as_deref_mut())?;
+                self.harvest_counted(
+                    index,
+                    at,
+                    lo - at,
+                    observation.watch_active.then_some(&mut observation.watch),
+                )?;
             }
             at = hi.min(end);
             if at == end {
@@ -368,7 +417,12 @@ impl HostMap {
             }
         }
         if at < end {
-            self.harvest_counted(index, at, end - at, observation.watch.as_deref_mut())?;
+            self.harvest_counted(
+                index,
+                at,
+                end - at,
+                observation.watch_active.then_some(&mut observation.watch),
+            )?;
         }
         let mut last = first;
         let (mut lo, mut hi) = (addr, end);
@@ -381,6 +435,13 @@ impl HostMap {
             last += 1;
         }
         entry.covered.splice(first..last, [(lo, hi)]);
+        observation.last_hit = Some(LastHit {
+            map_index: index,
+            identity_ptr,
+            topology,
+            covered_lo: lo,
+            covered_hi: hi,
+        });
         Ok(())
     }
 
@@ -407,8 +468,11 @@ impl HostMap {
             self.record_write_pages(lo, hi, true);
         }
         let (index, _) = self.locate(addr).expect("validated canonical backing");
-        if self.maps[index].native {
-            self.maps[index].canonical_epochs.write_many(
+        let mapping = &mut self.maps[index];
+        if mapping.native {
+            let base = mapping.addr;
+            mapping.canonical_epochs.write_many(
+                base,
                 ranges
                     .iter()
                     .map(|range| (addr + range.start as u64, addr + range.end as u64)),
@@ -427,7 +491,8 @@ impl HostMap {
                 let lo = addr.max(mapping.addr);
                 let hi = end.min(mapping.addr + mapping.len);
                 if mapping.native && lo < hi {
-                    mapping.canonical_epochs.write(lo, hi);
+                    let base = mapping.addr;
+                    mapping.canonical_epochs.write(base, lo, hi);
                 }
             }
         }

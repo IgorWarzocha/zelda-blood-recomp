@@ -89,6 +89,38 @@ pub(super) fn uses(packet: &ShaderPacket, stages: P) -> impl Iterator<Item = Use
         })
 }
 
+#[inline]
+pub(super) fn try_visit_uses<B>(
+    packet: &ShaderPacket,
+    stages: P,
+    mut visit: impl FnMut(UseRef<'_>) -> std::ops::ControlFlow<B>,
+) -> std::ops::ControlFlow<B> {
+    let read_scope = shader_scope(stages, false);
+    let write_scope = shader_scope(stages, true);
+    for product in packet.uses.products() {
+        for group in product.groups() {
+            group.try_visit_effect_rows(|span, write| {
+                visit(UseRef {
+                    span,
+                    scope: if write { write_scope } else { read_scope },
+                })
+            })?;
+        }
+    }
+    for material in &packet.materials {
+        let Some(material) = material else { continue };
+        for group in material.buffers().groups() {
+            group.try_visit_effect_rows(|span, write| {
+                visit(UseRef {
+                    span,
+                    scope: if write { write_scope } else { read_scope },
+                })
+            })?;
+        }
+    }
+    std::ops::ControlFlow::Continue(())
+}
+
 fn add(
     rows: &mut Vec<Use>,
     total: &mut BufferScope,

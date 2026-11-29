@@ -56,7 +56,6 @@ impl Compiled {
             ctx,
             checked: AtomicU64::new(revision),
             observation: Default::default(),
-            client_plan: Default::default(),
         }))
     }
 
@@ -172,7 +171,6 @@ impl Compiled {
             ctx: ctx.clone(),
             checked: AtomicU64::new(revision),
             observation: Default::default(),
-            client_plan: Default::default(),
         })))
     }
 }

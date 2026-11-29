@@ -170,8 +170,14 @@ impl Pending {
             return Some(Cause::Gate);
         }
         launch
-            .buffer_uses()
-            .any(|u| self.writes.overlaps(&u.span))
+            .try_visit_buffer_uses(|u| {
+                if self.writes.overlaps(u.span) {
+                    std::ops::ControlFlow::Break(())
+                } else {
+                    std::ops::ControlFlow::Continue(())
+                }
+            })
+            .is_break()
             .then_some(Cause::Draw)
     }
 

@@ -2,10 +2,7 @@
 //! Composition borrows those groups instead of rebuilding each physical row.
 use super::PhysicalUse;
 use crate::{commands::LogicalUse, footprint::Footprint};
-use std::{
-    ops::Range,
-    sync::{Arc, OnceLock},
-};
+use std::{ops::Range, sync::Arc};
 
 mod plan;
 use plan::Plan;
@@ -66,7 +63,7 @@ struct Owner {
 
 pub(crate) struct Group {
     pub rows: Box<[PhysicalUse]>,
-    plan: OnceLock<Option<Box<Plan>>>,
+    plan: Option<Box<Plan>>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -103,31 +100,24 @@ impl Group {
         recorder: &mut crate::Recorder<'_>,
     ) -> Result<Option<Effects>, crate::Error> {
         if let [row] = self.rows.as_ref() {
-            let mapped = row.range.guest_mapped();
-            if !mapped || !recorder.footprint.has_group(self) {
+            if !recorder.footprint.has_group(self) {
                 recorder.admit_physical(&row.range, true, row.write, false)?;
-                if mapped {
-                    self.remember(recorder);
-                }
+                self.remember(recorder);
             }
             return Ok(Some(Effects::of(row)));
         }
-        let Some(plan) = self
-            .plan
-            .get_or_init(|| Plan::new(&self.rows).map(Box::new))
-            .as_ref()
-        else {
+        let Some(plan) = self.plan.as_deref() else {
             return Ok(None);
         };
-        if plan.logical.is_empty() {
-            plan.admit(recorder)?;
-        } else if !recorder.footprint.has_group(self) {
+        if !recorder.footprint.has_group(self) {
             plan.admit(recorder)?;
             self.remember(recorder);
-            if let Some(journal) = recorder.detached.as_deref_mut() {
-                journal.uses.push(LogicalUse::Group(self.clone()));
-            } else {
-                self.apply_logical(recorder.footprint);
+            if !plan.logical.is_empty() {
+                if let Some(journal) = recorder.detached.as_deref_mut() {
+                    journal.uses.push(LogicalUse::Group(self.clone()));
+                } else {
+                    self.apply_logical(recorder.footprint);
+                }
             }
         }
         Ok(Some(plan.scope))
@@ -143,20 +133,15 @@ impl Group {
     }
 
     pub(crate) fn apply_logical(&self, footprint: &mut Footprint) {
-        let plan = self
-            .plan
-            .get()
-            .and_then(Option::as_deref)
-            .expect("admitted input plan");
+        let plan = self.plan.as_deref().expect("admitted input plan");
         footprint.use_group(&plan.logical);
     }
 
     pub fn effect_rows(&self) -> impl Iterator<Item = (&crate::allocation::Span, bool)> + Clone {
-        let (effects, rows): (&[plan::Effect], &[PhysicalUse]) =
-            match self.plan.get().and_then(Option::as_deref) {
-                Some(plan) => (&plan.effects, &[]),
-                None => (&[], &self.rows),
-            };
+        let (effects, rows): (&[plan::Effect], &[PhysicalUse]) = match self.plan.as_deref() {
+            Some(plan) => (&plan.effects, &[]),
+            None => (&[], &self.rows),
+        };
         effects
             .iter()
             .map(|effect| (&effect.span, effect.write))
@@ -167,14 +152,29 @@ impl Group {
             )
     }
 
+    #[inline]
+    pub(crate) fn try_visit_effect_rows<B>(
+        &self,
+        mut visit: impl FnMut(&crate::allocation::Span, bool) -> std::ops::ControlFlow<B>,
+    ) -> std::ops::ControlFlow<B> {
+        if let Some(plan) = self.plan.as_deref() {
+            for effect in &plan.effects {
+                visit(&effect.span, effect.write)?;
+            }
+        } else {
+            for row in &self.rows {
+                if plan::effect(row) {
+                    visit(&row.range.span, row.write)?;
+                }
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
     pub(crate) fn guest_write_rows(
         &self,
     ) -> impl Iterator<Item = &crate::allocation::Span> + Clone {
-        let may_write = self
-            .plan
-            .get()
-            .and_then(Option::as_deref)
-            .is_none_or(|plan| plan.guest_writes);
+        let may_write = self.plan.as_deref().is_none_or(|plan| plan.guest_writes);
         may_write
             .then(|| self.effect_rows())
             .into_iter()
@@ -191,7 +191,7 @@ impl Group {
         may_bridge: &mut impl FnMut(Range<u64>) -> bool,
         mut visit: impl FnMut(&crate::allocation::Span, bool, bool),
     ) {
-        let bridge = if let Some(plan) = self.plan.get().and_then(Option::as_deref) {
+        if let Some(plan) = self.plan.as_deref() {
             let Some(bounds) = &plan.guest_bounds else {
                 return;
             };
@@ -199,14 +199,17 @@ impl Group {
             if !bridge && !plan.guest_writes {
                 return;
             }
-            bridge
+            for effect in &plan.effects {
+                if bridge || effect.write {
+                    visit(&effect.span, effect.write, bridge);
+                }
+            }
         } else {
             // Inline, diagnostic and rejected plans keep the exact visit.
-            true
-        };
-        for (span, write) in self.effect_rows() {
-            if bridge || write {
-                visit(span, write, bridge);
+            for row in &self.rows {
+                if plan::effect(row) {
+                    visit(&row.range.span, row.write, true);
+                }
             }
         }
     }
@@ -218,10 +221,9 @@ impl From<Vec<PhysicalUse>> for PhysicalInputs {
             return Self::default();
         }
         let rows = rows.into_boxed_slice();
-        let plan = OnceLock::new();
-        if rows.len() > 1 {
-            let _ = plan.set(Plan::new(&rows).map(Box::new));
-        }
+        let plan = (rows.len() > 1)
+            .then(|| Plan::new(&rows).map(Box::new))
+            .flatten();
         Self(Inputs::One(Arc::new(Group { rows, plan })))
     }
 }

@@ -1,6 +1,6 @@
 //! The original live SDK pool map and buffer-wrapper transaction owners.
 use super::*;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 
 #[derive(Clone, Default)]
 pub(super) struct Entries(Arc<Mutex<BTreeMap<u64, Arc<Pool>>>>);
@@ -42,13 +42,29 @@ pub(in crate::graphics) struct BufferObjects {
 }
 
 impl BufferObjects {
-    pub(in crate::graphics) fn owner(&self) -> &Mutex<Arc<BufferDirectory>> {
-        self.buffers.owner()
+    fn with_directory<T>(
+        &self,
+        cpu: &mut cpu::Cpu,
+        body: impl FnOnce(&mut Arc<BufferDirectory>) -> Result<T, BootFault>,
+    ) -> Result<T, BootFault> {
+        let owner = self.buffers.owner();
+        let poisoned = BootFault::Poisoned {
+            what: "NVN buffer directory",
+        };
+        match owner.try_lock() {
+            Ok(mut dir) => return body(&mut dir),
+            Err(TryLockError::Poisoned(_)) => return Err(poisoned),
+            Err(TryLockError::WouldBlock) => {}
+        }
+        let workers = crate::active::with_rest(|rest| rest.workers.clone());
+        workers.wait_host_once(cpu, || {
+            let mut dir = owner.lock().map_err(|_| poisoned)?;
+            body(&mut dir)
+        })
     }
 
     pub(in crate::graphics) fn invoke(
         &self,
-        directory: &mut Arc<BufferDirectory>,
         call: &mut Call<'_>,
         name: &str,
     ) -> Result<(), BootFault> {
@@ -56,7 +72,7 @@ impl BufferObjects {
         let obj = x[0];
         match name {
             "nvnBufferInitialize" => {
-                let b = call.read(x[1], 32)?;
+                let b = call.read_array::<32>(x[1])?;
                 let object = u64_at(&b, 8);
                 // The current object map lends this exact incarnation. Its
                 // guard is gone before directory edits; the metadata lease
@@ -69,23 +85,52 @@ impl BufferObjects {
                 bytes[..4].copy_from_slice(b"BUF\0");
                 bytes[8..].copy_from_slice(&b[8..]);
                 call.write(obj, &bytes)?;
-                buffers::Shared::install_in(
-                    directory,
-                    obj,
-                    Buffer {
-                        incarnation: Arc::new(()),
-                        pool,
-                        object,
-                        offset,
-                        size,
-                    },
-                )?;
+                let buffer = Buffer {
+                    incarnation: Arc::new(()),
+                    pool,
+                    object,
+                    offset,
+                    size,
+                };
+                self.with_directory(call.cpu, |directory| {
+                    buffers::Shared::install_in(directory, obj, buffer)
+                })?;
                 call.cpu.x[0] = 1;
             }
             "nvnBufferFinalize" => {
                 call.write(obj, &[0; 4])?;
-                buffers::Shared::remove_from(directory, obj)?;
+                self.with_directory(call.cpu, |directory| {
+                    buffers::Shared::remove_from(directory, obj)
+                })?;
             }
+            "nvnBufferGetAddress"
+            | "nvnBufferMap"
+            | "nvnBufferGetSize"
+            | "nvnBufferGetMemoryPool"
+            | "nvnBufferGetMemoryOffset"
+            | "nvnBufferGetDebugID" => {
+                let (object, pool_serial, offset, size) =
+                    self.with_directory(call.cpu, |directory| {
+                        let b = directory
+                            .buffer(obj)
+                            .ok_or_else(|| fault(("unknown NVN buffer", obj)))?;
+                        Ok((b.object, b.pool.serial, b.offset, b.size))
+                    })?;
+                let live = self.pools.require(object)?;
+                if live.serial != pool_serial {
+                    return Err(fault(("NVN buffer backing has been replaced", obj)));
+                }
+                call.cpu.x[0] = match name {
+                    "nvnBufferGetAddress" => live.range(offset, size)?,
+                    "nvnBufferGetSize" => size,
+                    "nvnBufferGetMemoryPool" => object,
+                    "nvnBufferGetMemoryOffset" => offset,
+                    "nvnBufferGetDebugID" => obj,
+                    "nvnBufferMap" => live.cpu().map_or(0, |a| a + offset),
+                    _ => unreachable!(),
+                };
+            }
+            "nvnBufferSetDebugLabel" => {}
             _ => return Err(unsupported(name, "buffer wrapper operation")),
         }
         Ok(())

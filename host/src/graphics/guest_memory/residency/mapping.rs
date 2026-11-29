@@ -19,19 +19,59 @@ impl Proof {
     }
 
     pub(in crate::graphics::guest_memory) fn join(rows: impl IntoIterator<Item = Self>) -> Self {
-        let mut seen = std::collections::HashSet::new();
-        let mut rows: Vec<_> = rows
-            .into_iter()
-            .filter(|row| {
-                row.0
-                    .as_ref()
-                    .is_some_and(|node| seen.insert(Arc::as_ptr(node)))
-            })
-            .collect();
-        match rows.len() {
-            0 => Self::default(),
-            1 => rows.pop().unwrap(),
-            _ => Self(Some(Arc::new(Node::Joined(rows.into_boxed_slice())))),
+        let mut first: Option<Arc<Node>> = None;
+        let mut second: Option<Arc<Node>> = None;
+        let mut many: Vec<Proof> = Vec::new();
+        for row in rows {
+            let Some(node) = row.0 else {
+                continue;
+            };
+            if many.is_empty() {
+                match &first {
+                    None => {
+                        first = Some(node);
+                        continue;
+                    }
+                    Some(a) if Arc::ptr_eq(a, &node) => continue,
+                    Some(_) => {}
+                }
+                match &second {
+                    None => {
+                        second = Some(node);
+                        continue;
+                    }
+                    Some(b) if Arc::ptr_eq(b, &node) => continue,
+                    Some(_) => {}
+                }
+                many.reserve(4);
+                many.push(Self(first.take()));
+                many.push(Self(second.take()));
+                many.push(Self(Some(node)));
+            } else if many.len() <= 8 {
+                if !many
+                    .iter()
+                    .any(|old| Arc::ptr_eq(old.0.as_ref().unwrap(), &node))
+                {
+                    many.push(Self(Some(node)));
+                }
+            } else {
+                many.push(Self(Some(node)));
+            }
+        }
+        if !many.is_empty() {
+            if many.len() > 8 {
+                many.sort_unstable_by_key(|row| Arc::as_ptr(row.0.as_ref().unwrap()) as usize);
+                many.dedup_by_key(|row| Arc::as_ptr(row.0.as_ref().unwrap()) as usize);
+            }
+            return Self(Some(Arc::new(Node::Joined(many.into_boxed_slice()))));
+        }
+        match (first, second) {
+            (None, _) => Self::default(),
+            (Some(a), None) => Self(Some(a)),
+            (Some(a), Some(b)) => Self(Some(Arc::new(Node::Joined(Box::new([
+                Self(Some(a)),
+                Self(Some(b)),
+            ]))))),
         }
     }
 

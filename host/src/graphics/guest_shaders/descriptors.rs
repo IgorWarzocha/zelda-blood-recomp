@@ -1,5 +1,5 @@
 //! Compile-time typed groups and their ordered live descriptor elements.
-use super::pools::{Catalogues, CheckedView, Pools, ViewRequest};
+use super::pools::{Candidate, Catalogues, CheckedView, Pools, ViewRequest};
 use super::*;
 use crate::graphics::guest_memory::DescriptorWitness;
 use nvn::metadata::{arc, tree};
@@ -88,6 +88,70 @@ pub(super) struct Descriptors<V> {
     sampler_uses: sampler_uses::Uses,
 }
 
+enum ViewCache {
+    Inline(SmallVec<[(u32, Candidate); 8]>),
+    Map(FastHashMap<u32, Candidate>),
+}
+
+impl Default for ViewCache {
+    fn default() -> Self {
+        Self::Inline(SmallVec::new())
+    }
+}
+
+impl ViewCache {
+    fn get_or_try_insert(
+        &mut self,
+        id: u32,
+        load: impl FnOnce() -> Result<Candidate, BootFault>,
+    ) -> Result<&Candidate, BootFault> {
+        enum Action {
+            Inline(usize),
+            Spill(FastHashMap<u32, Candidate>),
+            Map,
+        }
+        let action = match self {
+            Self::Inline(entries) => {
+                if let Some(pos) = entries.iter().position(|(k, _)| *k == id) {
+                    Action::Inline(pos)
+                } else {
+                    let value = load()?;
+                    if entries.len() < 8 {
+                        entries.push((id, value));
+                        Action::Inline(entries.len() - 1)
+                    } else {
+                        let mut map =
+                            FastHashMap::with_capacity_and_hasher(16, Default::default());
+                        for (k, v) in entries.drain(..) {
+                            map.insert(k, v);
+                        }
+                        map.insert(id, value);
+                        Action::Spill(map)
+                    }
+                }
+            }
+            Self::Map(map) => {
+                if !map.contains_key(&id) {
+                    map.insert(id, load()?);
+                }
+                Action::Map
+            }
+        };
+        if let Action::Spill(map) = action {
+            *self = Self::Map(map);
+            let Self::Map(map) = self else {
+                unreachable!()
+            };
+            return Ok(&map[&id]);
+        }
+        Ok(match (self, action) {
+            (Self::Inline(entries), Action::Inline(pos)) => &entries[pos].1,
+            (Self::Map(map), Action::Map) => &map[&id],
+            _ => unreachable!(),
+        })
+    }
+}
+
 impl Descriptors<CheckedView> {
     /// Byte charges follow the immutable row owner, not each group borrowing it.
     pub(in crate::graphics::guest_shaders) fn private_bytes(&self) -> usize {
@@ -127,7 +191,7 @@ impl Descriptors<CheckedView> {
         let mut null_sampler = false;
         let mut ordinary_sampler_zero = false;
         let mut ids = [None, None];
-        let mut views = std::array::from_fn::<_, 3, _>(|_| FastHashMap::default());
+        let mut views = std::array::from_fn::<ViewCache, 3, _>(|_| ViewCache::default());
         let texture_witness = witnesses[0].as_ref();
         for (&usage, &word) in analysis.images.iter().zip(words) {
             let request = ViewRequest::for_use(usage);
@@ -172,12 +236,8 @@ impl Descriptors<CheckedView> {
                 }
             };
             for &id in selected {
-                let candidate = match view_cache.entry(id) {
-                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-                    std::collections::hash_map::Entry::Vacant(entry) => {
-                        entry.insert(directory.image(id, request)?)
-                    }
-                };
+                let candidate =
+                    view_cache.get_or_try_insert(id, || directory.image(id, request))?;
                 let Some((class, view)) = candidate else {
                     if null_supported
                         && word == Some(0)
@@ -228,7 +288,7 @@ impl Descriptors<CheckedView> {
             sampler_ids.sort_unstable();
             sampler_ids.dedup();
             let mut entries = BTreeMap::new();
-            let mut modes = Vec::new();
+            let mut modes = Vec::with_capacity(sampler_ids.len());
             for id in sampler_ids {
                 let params = match directory.sampler(id)? {
                     Some(p) => p,

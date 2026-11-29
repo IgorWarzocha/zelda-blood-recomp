@@ -102,6 +102,9 @@ impl Program {
         launch: Launch,
         program: &n::ScalarProgram,
     ) -> Tables {
+        if self.groups.is_empty() {
+            return Tables(Vec::new());
+        }
         let sizes: Vec<_> = self
             .groups
             .iter()
@@ -116,6 +119,7 @@ impl Program {
             })
             .collect();
         let mut consumers: Vec<Consumers> = (0..self.groups.len()).map(|_| Vec::new()).collect();
+        let mut evaluator = None;
         // Keep source encounter order for each independent scalar evaluation.
         for read in &self.reads {
             if sizes[read.group].is_none() {
@@ -129,12 +133,12 @@ impl Program {
                 let (min, max) = if d.terms.is_empty() {
                     (d.constant, d.constant)
                 } else if let Launch::Compute(groups) = launch {
+                    let evaluator = evaluator
+                        .get_or_insert_with(|| program.evaluator(groups, analysis.program.local_size));
                     let r = d.evaluate_with(|term| {
-                        program
-                            .evaluator(groups, analysis.program.local_size)
-                            .evaluate(term, &mut |bank, byte| {
-                                banks.word(source, launch, bank, byte)
-                            })
+                        evaluator.evaluate(term, &mut |bank, byte| {
+                            banks.word(source, launch, bank, byte)
+                        })
                     })?;
                     (r.min, r.max)
                 } else {

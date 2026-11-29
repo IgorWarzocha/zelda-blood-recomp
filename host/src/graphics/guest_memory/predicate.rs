@@ -6,14 +6,14 @@ use memory::GuestAddr;
 mod writers {
     //! May-writes in one append-only, unsubmitted SDK issue prefix.
     use super::{CpuWord, Resources, residency::Intervals};
-    use std::collections::{HashMap, HashSet};
+    use platform::fast_hash::{FastHashMap, FastHashSet};
 
     #[derive(Default)]
     pub(super) struct Writers {
         consumed: usize,
         raw: Intervals<()>,
-        images: HashMap<u64, Intervals<()>>,
-        seen_surfaces: HashSet<u64>,
+        images: FastHashMap<u64, Intervals<()>>,
+        seen_surfaces: FastHashSet<u64>,
         unknown: Vec<nvn::Surface>,
         unknown_epoch: u64,
     }

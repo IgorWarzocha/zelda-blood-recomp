@@ -132,7 +132,12 @@ impl Resources {
         program: &nvn::Program,
         offer: &IssuePlan,
     ) {
-        if let Some(plan) = offer.borrow(&self.pools, &self.images, program) {
+        if let Some(plan) = offer.borrow(&self.pools, &self.images, program)
+            && !program.set_client_plan(plan.clone())
+            && !program
+                .client_plan::<Plan>()
+                .is_some_and(|existing| Arc::ptr_eq(&existing, &plan))
+        {
             self.coherence
                 .plans
                 .entries

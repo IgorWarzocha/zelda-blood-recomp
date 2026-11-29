@@ -1,6 +1,7 @@
 //! Fault demand grants no authority, completion or backing lifetime.
 //! Report scheduling keeps a complete actually blocked publication fragment.
 use super::{Backing, Pool, residency};
+use platform::fast_hash::FastHashMap;
 use std::{
     collections::BTreeMap,
     ops::Range,
@@ -21,8 +22,16 @@ pub(super) struct Demand(Arc<Mutex<State>>);
 
 #[derive(Default)]
 struct State {
-    pages: BTreeMap<(u64, u64), Box<Page>>,
+    pools: FastHashMap<u64, PoolPages>,
+    total_pages: usize,
     blocked_pages: usize,
+}
+
+struct PoolPages {
+    min_page: u64,
+    max_page: u64,
+    blocked_pages: usize,
+    pages: BTreeMap<u64, Box<Page>>,
 }
 
 struct Page {
@@ -108,7 +117,11 @@ impl BlockedRead {
             return;
         };
         let Ok(mut state) = state.lock() else { return };
-        let Some(page) = state.pages.get_mut(&self.waited.key) else {
+        let (serial, page_addr) = self.waited.key;
+        let Some(pool_pages) = state.pools.get_mut(&serial) else {
+            return;
+        };
+        let Some(page) = pool_pages.pages.get_mut(&page_addr) else {
             return;
         };
         if Arc::as_ptr(&page.identity) != self.waited.identity.as_ptr() {
@@ -125,7 +138,46 @@ impl BlockedRead {
         }
         page.blocked.push(self.waited.range.clone());
         if first {
+            pool_pages.blocked_pages += 1;
             state.blocked_pages += 1;
+        }
+    }
+}
+
+impl State {
+    fn collect_blocked<'a>(
+        &self,
+        writes: impl Iterator<Item = (&'a Arc<Pool>, Range<u64>)>,
+        selected: &mut Vec<nvn::PhysicalSlice>,
+    ) {
+        if self.blocked_pages == 0 {
+            return;
+        }
+        'writes: for (pool, write) in writes {
+            if write.is_empty() || !pool.direct_publication(true) {
+                continue;
+            }
+            let Some(pool_pages) = self.pools.get(&pool.serial) else {
+                continue;
+            };
+            if pool_pages.blocked_pages == 0 {
+                continue;
+            }
+            let first_page = page_of(write.start);
+            if write.end <= pool_pages.min_page || first_page > pool_pages.max_page {
+                continue;
+            }
+            for (&page, demand) in pool_pages.pages.range(first_page..write.end) {
+                for blocked in &demand.blocked {
+                    let range = page + blocked.start as u64..page + blocked.end as u64;
+                    if write.start <= range.start
+                        && range.end <= write.end
+                        && !push(selected, pool, range)
+                    {
+                        break 'writes;
+                    }
+                }
+            }
         }
     }
 }
@@ -137,19 +189,39 @@ impl Demand {
         ranges: &[(u64, Range<u64>)],
         blocked: bool,
     ) -> Vec<BlockedRead> {
-        let Ok(mut state) = self.0.lock() else {
+        let Ok(mut guard) = self.0.lock() else {
             return Vec::new();
         };
+        let state = &mut *guard;
         let mut declined = 0;
         for group in ranges.chunk_by(|a, b| a.0 == b.0) {
-            let key = (group[0].0, page);
-            let full = state.pages.len() == PAGES;
-            let slot = match state.pages.entry(key) {
-                std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
-                std::collections::btree_map::Entry::Vacant(slot) if !full => {
-                    slot.insert(Box::default())
+            let serial = group[0].0;
+            let full = state.total_pages == PAGES;
+            let slot = match state.pools.get_mut(&serial) {
+                Some(pool_pages) => match pool_pages.pages.entry(page) {
+                    std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(slot) if !full => {
+                        state.total_pages += 1;
+                        pool_pages.min_page = pool_pages.min_page.min(page);
+                        pool_pages.max_page = pool_pages.max_page.max(page);
+                        slot.insert(Box::default())
+                    }
+                    _ => {
+                        declined += group.len();
+                        continue;
+                    }
+                },
+                None if !full => {
+                    state.total_pages += 1;
+                    let pool_pages = state.pools.entry(serial).or_insert_with(|| PoolPages {
+                        min_page: page,
+                        max_page: page,
+                        blocked_pages: 0,
+                        pages: BTreeMap::new(),
+                    });
+                    pool_pages.pages.entry(page).or_default()
                 }
-                _ => {
+                None => {
                     declined += group.len();
                     continue;
                 }
@@ -163,17 +235,16 @@ impl Demand {
             .iter()
             .filter(|_| blocked)
             .filter_map(|(serial, range)| {
-                let key = (*serial, page);
-                let slot = state.pages.get(&key)?;
+                let slot = state.pools.get(serial)?.pages.get(&page)?;
                 Some(WaitingRange {
-                    key,
+                    key: (*serial, page),
                     identity: Arc::downgrade(&slot.identity),
                     range: (range.start - page) as usize..(range.end - page) as usize,
                 })
             })
             .collect::<Vec<_>>();
-        let retained_pages = state.pages.len();
-        drop(state);
+        let retained_pages = state.total_pages;
+        drop(guard);
         if !ranges.is_empty() && platform::frame_trace::event_enabled("nvn_fault_release_demand") {
             platform::frame_trace::event(
                 "nvn_fault_release_demand",
@@ -195,13 +266,10 @@ impl Demand {
 
     pub(super) fn retire(&mut self, serial: u64) {
         let Ok(mut state) = self.0.lock() else { return };
-        let mut blocked = 0;
-        state.pages.retain(|&(pool, _), page| {
-            let keep = pool != serial;
-            blocked += usize::from(!keep && !page.blocked.is_empty());
-            keep
-        });
-        state.blocked_pages -= blocked;
+        if let Some(removed) = state.pools.remove(&serial) {
+            state.total_pages -= removed.pages.len();
+            state.blocked_pages -= removed.blocked_pages;
+        }
     }
 
     /// Lend only a complete prior publication requirement that this current
@@ -214,28 +282,10 @@ impl Demand {
         let Ok(state) = self.0.lock() else {
             return selected;
         };
-        if state.blocked_pages == 0 {
-            return selected;
-        }
-        'writes: for (pool, write) in writes {
-            if !pool.direct_publication(true) {
-                continue;
-            }
-            for ((_, page), demand) in state
-                .pages
-                .range((pool.serial, page_of(write.start))..(pool.serial, write.end))
-            {
-                for blocked in &demand.blocked {
-                    let range = page + blocked.start as u64..page + blocked.end as u64;
-                    if write.start <= range.start
-                        && range.end <= write.end
-                        && !push(&mut selected, pool, range)
-                    {
-                        break 'writes;
-                    }
-                }
-            }
-        }
+        state.collect_blocked(
+            writes.map(|(pool, write)| (pool, write.clone())),
+            &mut selected,
+        );
         selected
     }
 
@@ -243,29 +293,37 @@ impl Demand {
         &self,
         writes: &residency::Intervals<Backing>,
     ) -> (Vec<nvn::PhysicalSlice>, usize) {
+        let mut selected = Vec::new();
+        let Ok(state) = self.0.lock() else {
+            return (selected, 0);
+        };
+        if state.total_pages == 0 {
+            return (selected, 0);
+        }
         // Keep each exact blocked requirement in the producer nomination set,
         // even when the ordinary observed-byte runs coalesce adjacent reads.
         // Their release scopes are real and may safely overlap. The tail
         // release still covers all nominated bytes.
         let rows = || writes.ranges().map(|(range, Backing(pool))| (pool, range));
-        let mut selected = self.blocked_destinations(rows());
+        state.collect_blocked(rows(), &mut selected);
         let blocked = selected.len();
-        let Ok(state) = self.0.lock() else {
-            return (selected, blocked);
-        };
-        if state.pages.is_empty() {
+        if selected.len() == PER_SUBMISSION {
             return (selected, blocked);
         }
         'writes: for (pool, write) in rows() {
-            if !pool.direct_publication(true) {
+            if write.is_empty() || !pool.direct_publication(true) {
+                continue;
+            }
+            let Some(pool_pages) = state.pools.get(&pool.serial) else {
+                continue;
+            };
+            let first_page = page_of(write.start);
+            if write.end <= pool_pages.min_page || first_page > pool_pages.max_page {
                 continue;
             }
             let mut pending: Option<Range<u64>> = None;
-            let pages = state
-                .pages
-                .range((pool.serial, page_of(write.start))..(pool.serial, write.end));
-            for ((_, page), demand) in pages {
-                let lo = write.start.saturating_sub(*page) as usize;
+            for (&page, demand) in pool_pages.pages.range(first_page..write.end) {
+                let lo = write.start.saturating_sub(page) as usize;
                 let hi = (write.end - page).min(memory::PAGE_SIZE) as usize;
                 for part in demand.observed.runs(lo, hi) {
                     let range = page + part.start as u64..page + part.end as u64;

@@ -173,11 +173,22 @@ impl LaunchPlan {
         let layouts = action.binding_layouts();
         // The working set or an admitted invocation owns this binding. Current
         // material, layout, targets and device schema still qualify the loan.
-        let candidates: [Option<Arc<Ready>>; 4] = {
+        let candidates: [Option<Arc<Ready>>; 3] = {
             let mut site = self.0.lock().unwrap();
-            let mut out: [Option<Arc<Ready>>; 4] = Default::default();
+            if let Some(first) = site.bindings.front().and_then(Weak::upgrade)
+                && admission.matches(&first.product)
+            {
+                return Ok(first);
+            }
+            let mut out: [Option<Arc<Ready>>; 3] = Default::default();
             let mut count = 0;
+            let mut index = 0;
             site.bindings.retain(|weak| {
+                let current = index;
+                index += 1;
+                if current == 0 {
+                    return weak.strong_count() != 0;
+                }
                 if let Some(binding) = weak.upgrade() {
                     if count < out.len() {
                         out[count] = Some(binding);

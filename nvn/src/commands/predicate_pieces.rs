@@ -35,6 +35,7 @@ impl Recording {
         if start == end {
             return;
         }
+        self.upload_ids.clear();
         self.predicate_pieces.0.push(Piece {
             ops: start..end,
             revision: self.revision,
@@ -62,7 +63,7 @@ impl Recording {
 
 impl Piece {
     fn append(&self, out: &mut Recording, removed: usize) -> Result<(), Error> {
-        use std::collections::btree_map::Entry;
+        use std::collections::hash_map::Entry;
         out.revision = out.revision.min(self.revision);
         for mapping in &self.mappings {
             match out.used.entry(mapping.start) {
@@ -89,7 +90,7 @@ impl Piece {
             }
         }
         for receipt in &self.uploads {
-            if !out.uploads.iter().any(|old| Arc::ptr_eq(old, receipt)) {
+            if out.upload_ids.insert(Arc::as_ptr(receipt) as usize) {
                 out.uploads.push(receipt.clone());
             }
         }

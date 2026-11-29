@@ -254,7 +254,7 @@ impl Index {
         &self,
         start: u64,
         len: u64,
-        used: &mut BTreeMap<u64, Arc<Mapping>>,
+        used: &mut platform::fast_hash::FastHashMap<u64, Arc<Mapping>>,
     ) -> Result<Vec<Span>, Error> {
         query::resolve(&self.rows, start, len, used)
     }

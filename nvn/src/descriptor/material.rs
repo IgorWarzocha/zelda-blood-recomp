@@ -4,8 +4,9 @@ use crate::{
     Device, Error, PhysicalUse, Surface, TextureAccess, TextureView,
     image_footprint::ImageFootprint,
 };
+use platform::fast_hash::FastHashMap;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
 mod arrays;
@@ -521,6 +522,16 @@ impl DescriptorMaterial {
 
     pub(crate) fn written_surfaces(&self) -> &[Surface] {
         &self.0.surfaces[self.0.first_writer..]
+    }
+
+    pub(crate) fn surface_count(&self) -> usize {
+        self.0.surfaces.len()
+            + self
+                .0
+                .arrays
+                .iter()
+                .map(|array| array.surfaces().len())
+                .sum::<usize>()
     }
 
     pub(crate) fn buffers(&self) -> &crate::PhysicalInputs {

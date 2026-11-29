@@ -25,11 +25,11 @@ impl AliasPoints {
 
     pub(super) fn image_writers(&self) -> &ImageWriters {
         self.writers.get_or_init(|| {
-            ImageWriters::new(
-                self.points
-                    .iter()
-                    .flat_map(|point| point.groups(None).flat_map(rows::Group::writes)),
-            )
+            let mut writers = Vec::new();
+            for point in &self.points {
+                point.visit_groups(None, |group| writers.extend(group.writes()));
+            }
+            ImageWriters::new(writers.into_iter())
         })
     }
 }
@@ -120,9 +120,11 @@ impl Entries {
                 if writers_complete {
                     // Prove a superset, independent of current registration.
                     // The ordered cut still consumes only live guest bytes.
+                    let mut writers = Vec::new();
+                    derived.visit_groups(None, |group| writers.extend(group.writes()));
                     derived.writers = replicas::WriterProof::admit(
                         point.physical.potential_writers(),
-                        derived.groups(None).flat_map(rows::Group::writes),
+                        writers.into_iter(),
                     );
                 }
                 rows.push(derived);

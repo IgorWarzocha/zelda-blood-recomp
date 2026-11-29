@@ -120,23 +120,32 @@ impl Directory {
         Ok(directory)
     }
 
-    pub(super) fn insert(&mut self, object: u64, buffer: Buffer) {
-        let base = buffer.pool.address + buffer.offset;
-        if let Some(objects) = self.starts.get_mut(&base) {
-            objects.insert(object);
-        } else {
-            self.starts.insert(base, Objects::One(object));
+    pub(super) fn replace(&mut self, object: u64, buffer: Buffer) {
+        let new_base = buffer.pool.address + buffer.offset;
+        if let Some(old) = self.entries.insert(object, buffer) {
+            let old_base = old.pool.address + old.offset;
+            if old_base == new_base {
+                return;
+            }
+            let removed = self
+                .starts
+                .update_or_remove(&old_base, |row| row.remove(object));
+            debug_assert!(removed, "buffer index");
         }
-        self.entries.insert(object, buffer);
+        self.starts.update_or_insert(
+            new_base,
+            |objects| objects.insert(object),
+            || Objects::One(object),
+        );
     }
 
     pub(super) fn remove(&mut self, object: u64) -> Option<Buffer> {
         let buffer = self.entries.remove(&object)?;
         let base = buffer.pool.address + buffer.offset;
-        let row = self.starts.get_mut(&base).expect("buffer index");
-        if row.remove(object) {
-            self.starts.remove(&base);
-        }
+        let removed = self
+            .starts
+            .update_or_remove(&base, |row| row.remove(object));
+        debug_assert!(removed, "buffer index");
         Some(buffer)
     }
 
@@ -245,12 +254,11 @@ impl Shared {
         object: u64,
         buffer: Buffer,
     ) -> Result<(), BootFault> {
-        Self::remove_from(directory, object)?;
         buffer
             .pool
             .largest_buffer
             .fetch_max(buffer.size, Ordering::Relaxed);
-        Directory::write(directory)?.insert(object, buffer);
+        Directory::write(directory)?.replace(object, buffer);
         Ok(())
     }
 }

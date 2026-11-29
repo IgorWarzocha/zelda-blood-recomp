@@ -80,36 +80,90 @@ impl<V: Clone> Pages<V> {
         &mut Arc::make_mut(page).0
     }
 
-    pub(super) fn get_mut(&mut self, key: &u64) -> Option<&mut V> {
-        let index = self.index(*key)?;
-        let page = &mut self.pages[index].1;
-        if !page.contains_key(key) {
-            return None;
-        }
-        Self::writable(page).get_mut(key)
-    }
-
-    pub(super) fn insert(&mut self, key: u64, value: V) {
+    pub(super) fn insert(&mut self, key: u64, value: V) -> Option<V> {
         if self.pages.is_empty() {
             self.pages
                 .push((key, Arc::new(Page(BTreeMap::from([(key, value)])))));
+            self.len = 1;
+            return None;
+        }
+        let index = self.index(key).unwrap_or(0);
+        self.pages[index].0 = self.pages[index].0.min(key);
+        let page = Self::writable(&mut self.pages[index].1);
+        let old = page.insert(key, value);
+        if old.is_none() {
+            self.len += 1;
+            if page.len() > MAX {
+                let split = *page
+                    .keys()
+                    .nth(page.len() / 2)
+                    .expect("nonempty buffer page");
+                let right = page.split_off(&split);
+                self.pages.insert(index + 1, (split, Arc::new(Page(right))));
+            }
+        }
+        old
+    }
+
+    pub(super) fn update_or_insert(
+        &mut self,
+        key: u64,
+        update: impl FnOnce(&mut V),
+        default: impl FnOnce() -> V,
+    ) {
+        if self.pages.is_empty() {
+            self.pages
+                .push((key, Arc::new(Page(BTreeMap::from([(key, default())])))));
             self.len = 1;
             return;
         }
         let index = self.index(key).unwrap_or(0);
         self.pages[index].0 = self.pages[index].0.min(key);
         let page = Self::writable(&mut self.pages[index].1);
-        if page.insert(key, value).is_none() {
-            self.len += 1;
+        match page.entry(key) {
+            std::collections::btree_map::Entry::Occupied(mut slot) => {
+                update(slot.get_mut());
+            }
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(default());
+                self.len += 1;
+                if page.len() > MAX {
+                    let split = *page
+                        .keys()
+                        .nth(page.len() / 2)
+                        .expect("nonempty buffer page");
+                    let right = page.split_off(&split);
+                    self.pages.insert(index + 1, (split, Arc::new(Page(right))));
+                }
+            }
         }
-        if page.len() > MAX {
-            let split = *page
-                .keys()
-                .nth(page.len() / 2)
-                .expect("nonempty buffer page");
-            let right = page.split_off(&split);
-            self.pages.insert(index + 1, (split, Arc::new(Page(right))));
+    }
+
+    pub(super) fn update_or_remove(
+        &mut self,
+        key: &u64,
+        update: impl FnOnce(&mut V) -> bool,
+    ) -> bool {
+        let Some(index) = self.index(*key) else {
+            return false;
+        };
+        if !self.pages[index].1.contains_key(key) {
+            return false;
         }
+        let page = Self::writable(&mut self.pages[index].1);
+        let std::collections::btree_map::Entry::Occupied(mut slot) = page.entry(*key) else {
+            return false;
+        };
+        if update(slot.get_mut()) {
+            slot.remove();
+            self.len -= 1;
+            if page.is_empty() {
+                self.pages.remove(index);
+            } else {
+                self.coalesce(index);
+            }
+        }
+        true
     }
 
     pub(super) fn remove(&mut self, key: &u64) -> Option<V> {

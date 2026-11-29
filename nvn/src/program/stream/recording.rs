@@ -169,9 +169,9 @@ fn record_prepared<'a>(
                         let Op::Launch(launch) = entry.op else {
                             unreachable!()
                         };
-                        for use_ in launch.buffer_uses() {
+                        launch.visit_buffer_uses(|use_| {
                             seen.acquired_read(use_.span, use_.scope);
-                        }
+                        });
                         if let Some(gate) = entry.gate {
                             seen.acquired_read(
                                 &gate.read().span,

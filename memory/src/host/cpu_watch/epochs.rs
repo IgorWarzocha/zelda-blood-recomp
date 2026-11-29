@@ -23,14 +23,15 @@ pub(in crate::host) struct PageEpochs {
 }
 
 impl PageEpochs {
-    pub(super) fn written_range(&mut self, first: usize, count: usize) {
+    pub(super) fn set_clock(&mut self, clock: u64) {
+        debug_assert!(clock >= self.clock);
+        self.clock = clock;
+    }
+
+    pub(super) fn mark_range_at(&mut self, first: usize, count: usize, clock: u64) {
         if count == 0 {
             return;
         }
-        self.clock = self
-            .clock
-            .checked_add(1)
-            .expect("CPU write clock exhausted");
         let end = first + count;
         let mut page = first;
         while page < end {
@@ -39,7 +40,7 @@ impl PageEpochs {
                 self.groups.resize_with(index + 1, || None);
             }
             let group = self.groups[index].get_or_insert_with(Box::default);
-            group.newest = self.clock;
+            group.newest = clock;
             let limit = end.min((index + 1) * GROUP_PAGES);
             while page < limit {
                 let block =
@@ -51,11 +52,23 @@ impl PageEpochs {
                     });
                 let offset = page % BLOCK_PAGES;
                 let len = (limit - page).min(BLOCK_PAGES - offset);
-                block.pages[offset..offset + len].fill(self.clock);
-                block.newest = self.clock;
+                block.pages[offset..offset + len].fill(clock);
+                block.newest = clock;
                 page += len;
             }
         }
+    }
+
+    pub(super) fn written_range(&mut self, first: usize, count: usize) {
+        if count == 0 {
+            return;
+        }
+        self.clock = self
+            .clock
+            .checked_add(1)
+            .expect("CPU write clock exhausted");
+        let clock = self.clock;
+        self.mark_range_at(first, count, clock);
     }
 
     pub(super) fn checkpoint(&self) -> u64 {
@@ -69,6 +82,28 @@ impl PageEpochs {
     pub(super) fn unchanged_since(&self, first: usize, count: usize, clock: u64) -> bool {
         if clock >= self.clock {
             return clock == self.clock;
+        }
+        if count == 0 {
+            return true;
+        }
+        if count == 1 {
+            let Some(group) = self
+                .groups
+                .get(first / GROUP_PAGES)
+                .and_then(Option::as_deref)
+            else {
+                return true;
+            };
+            if group.newest <= clock {
+                return true;
+            }
+            let Some(block) = group.blocks[first / BLOCK_PAGES % GROUP_BLOCKS].as_deref() else {
+                return true;
+            };
+            if block.newest <= clock {
+                return true;
+            }
+            return block.pages[first % BLOCK_PAGES] <= clock;
         }
         !self
             .newer_groups(first..first + count, clock)
@@ -88,6 +123,21 @@ impl PageEpochs {
         mut visit: impl FnMut(usize),
     ) {
         if clock >= self.clock || pages.is_empty() {
+            return;
+        }
+        let first = pages.start;
+        if first + 1 == pages.end {
+            if let Some(group) = self
+                .groups
+                .get(first / GROUP_PAGES)
+                .and_then(Option::as_deref)
+                && group.newest > clock
+                && let Some(block) = group.blocks[first / BLOCK_PAGES % GROUP_BLOCKS].as_deref()
+                && block.newest > clock
+                && block.pages[first % BLOCK_PAGES] > clock
+            {
+                visit(first);
+            }
             return;
         }
         let first_g = (pages.start / GROUP_PAGES).min(self.groups.len());

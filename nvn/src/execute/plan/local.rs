@@ -67,7 +67,7 @@ impl Local {
     pub(super) fn key(p: &Pipeline, action: &Action) -> u64 {
         use std::hash::{Hash, Hasher};
         let Action::Draw(draw) = action else { return 0 };
-        let mut hash = std::hash::DefaultHasher::new();
+        let mut hash = platform::fast_hash::FastHasher::default();
         p.0.output.as_ref().unwrap().roles().hash(&mut hash);
         let area = draw.area;
         (

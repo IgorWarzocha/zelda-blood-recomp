@@ -101,6 +101,7 @@ use crate::graphics::{
 };
 use nvn::{BindingLayout, DrawArgs, Recording, ShaderPacket, abi as vk};
 pub(in crate::graphics::guest_commands) use pipelines::Demand;
+use platform::fast_hash::FastHashMap;
 use std::{
     collections::HashMap,
     sync::{Arc, OnceLock},
@@ -110,7 +111,7 @@ use std::{
 pub(super) struct Cache {
     rates: rate::Rates,
     pipelines: pipelines::Cache,
-    vertex_layouts: HashMap<VertexKey, Arc<VertexLayout>>,
+    vertex_layouts: FastHashMap<VertexKey, Arc<VertexLayout>>,
     fragment_interfaces: HashMap<Arc<[vk::Format]>, Arc<GraphicsInterface>>,
 }
 

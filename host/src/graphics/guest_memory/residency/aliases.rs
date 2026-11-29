@@ -53,7 +53,7 @@ mod writer_ranges {
     //! Selector safety uses immutable writer geometry, never current byte authority.
     //! Retain image geometry once and nominate only exact intersecting writers.
     use super::*;
-    use std::collections::HashSet;
+    use platform::fast_hash::FastHashSet;
 
     #[derive(Default)]
     pub(super) struct ImageWriters(Box<[Entry]>);
@@ -67,7 +67,7 @@ mod writer_ranges {
 
     impl ImageWriters {
         pub(super) fn new<'a>(accesses: impl Iterator<Item = &'a Access>) -> Self {
-            let mut seen = HashSet::new();
+            let mut seen = FastHashSet::default();
             let mut entries: Vec<_> = accesses
                 .filter(|access| access.write)
                 .filter_map(|access| {
@@ -132,7 +132,7 @@ mod writes {
     use super::*;
 
     #[derive(Default)]
-    pub(super) struct Journal(HashMap<usize, Arc<AliasGeometry>>);
+    pub(super) struct Journal(platform::fast_hash::FastHashMap<usize, Arc<AliasGeometry>>);
 
     impl Journal {
         pub(super) fn record(&mut self, geometry: &Arc<AliasGeometry>) {

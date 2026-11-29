@@ -17,7 +17,7 @@ pub(super) struct AliasGeometry {
 #[derive(Default)]
 pub(super) struct Cache {
     backing: Option<(u64, Vec<StorageSpan>)>,
-    views: HashMap<RegionKey, Vec<Arc<AliasGeometry>>>,
+    views: platform::fast_hash::FastHashMap<RegionKey, Vec<Arc<AliasGeometry>>>,
 }
 
 impl Owner {

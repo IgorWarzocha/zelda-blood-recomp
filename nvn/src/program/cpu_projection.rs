@@ -2,8 +2,8 @@
 //! sweep. The registration lends geometry, not byte or submission authority.
 use super::{Error, Program};
 use crate::{BufferAccess, CpuPool, Device, map::Mapping};
+use platform::fast_hash::FastHashMap;
 use std::{
-    collections::HashMap,
     ops::Range,
     sync::{Arc, Weak},
 };
@@ -38,7 +38,7 @@ impl CpuInputs {
         mut mappings: &[Arc<Mapping>],
     ) -> Self {
         let mut product = Self::default();
-        let mut owners = HashMap::new();
+        let mut owners = FastHashMap::default();
         let mut reads = Projected::default();
         let mut writes = Projected::default();
         // Positive rows lend their already-projected base and original owner.

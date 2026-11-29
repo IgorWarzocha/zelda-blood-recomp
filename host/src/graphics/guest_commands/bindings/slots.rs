@@ -36,7 +36,9 @@ impl Slot {
 
 impl Stage {
     pub(super) fn value(&self, slot: Slot) -> Value {
-        if let Some(at) = self.deferred.as_ref().and_then(|s| s.get(&slot)) {
+        if self.deferred_tables & Stage::table_bit(slot) != 0
+            && let Some(at) = self.deferred.as_ref().and_then(|s| s.get(&slot))
+        {
             return Value::Deferred(*at);
         }
         match slot {

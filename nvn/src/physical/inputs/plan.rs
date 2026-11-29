@@ -6,7 +6,8 @@ use super::{
 };
 use crate::{BufferAccess, Error, Recorder, allocation::Span, context::Context, map::Mapping};
 use ash::vk::Handle;
-use std::{collections::HashSet, ops::Range, sync::Arc};
+use platform::fast_hash::FastHashSet;
+use std::{ops::Range, sync::Arc};
 
 pub(super) struct Effect {
     pub span: Span,
@@ -31,12 +32,18 @@ impl Plan {
         let mut uploads: Vec<Arc<crate::program::shader_data::Receipt>> = Vec::new();
         let use_sets = rows.len() > 16;
         let mut seen_maps = if use_sets {
-            Some(HashSet::with_capacity(rows.len()))
+            Some(FastHashSet::with_capacity_and_hasher(
+                rows.len(),
+                Default::default(),
+            ))
         } else {
             None
         };
         let mut seen_uploads = if use_sets {
-            Some(HashSet::with_capacity(rows.len()))
+            Some(FastHashSet::with_capacity_and_hasher(
+                rows.len(),
+                Default::default(),
+            ))
         } else {
             None
         };

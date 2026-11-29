@@ -67,11 +67,113 @@ impl Patch {
     }
 }
 
+const DEFERRED_IMAGE: u8 = 1 << 0;
+const DEFERRED_TEXTURE: u8 = 1 << 1;
+const DEFERRED_SAMPLER: u8 = 1 << 2;
+
 #[derive(Clone, Default)]
 pub(super) struct Stage {
     deferred: Option<Arc<BTreeMap<Slot, u64>>>,
+    deferred_tables: u8,
     pub source: Option<Arc<Source>>,
     pub bindings: Arc<Bindings>,
+}
+
+impl Stage {
+    fn table_bit(slot: Slot) -> u8 {
+        match slot {
+            Slot::Image(_) => DEFERRED_IMAGE,
+            Slot::Texture(_) => DEFERRED_TEXTURE,
+            Slot::Sampler(_) => DEFERRED_SAMPLER,
+            _ => 0,
+        }
+    }
+
+    fn binding_table_bit(table: guest_shaders::BindingTable) -> u8 {
+        match table {
+            guest_shaders::BindingTable::Image => DEFERRED_IMAGE,
+            guest_shaders::BindingTable::Texture => DEFERRED_TEXTURE,
+            guest_shaders::BindingTable::Sampler => DEFERRED_SAMPLER,
+            _ => 0,
+        }
+    }
+
+    fn has_deferred(&self, bit: u8) -> bool {
+        self.deferred_tables & bit != 0
+    }
+
+    fn refresh_deferred_bit(&mut self, slot: Slot) {
+        let Some(symbols) = &self.deferred else {
+            self.deferred_tables = 0;
+            return;
+        };
+        let (bit, range) = match slot {
+            Slot::Image(_) => (DEFERRED_IMAGE, Slot::Image(0)..=Slot::Image(usize::MAX)),
+            Slot::Texture(_) => (DEFERRED_TEXTURE, Slot::Texture(0)..=Slot::Texture(usize::MAX)),
+            Slot::Sampler(_) => (DEFERRED_SAMPLER, Slot::Sampler(0)..=Slot::Sampler(usize::MAX)),
+            _ => return,
+        };
+        if symbols.range(range).next().is_none() {
+            self.deferred_tables &= !bit;
+        }
+    }
+}
+
+impl guest_shaders::DeferredHandles for Stage {
+    fn visit_deferred(
+        &self,
+        table: guest_shaders::BindingTable,
+        mask: u128,
+        values: &BTreeMap<u64, u64>,
+        visit: &mut dyn FnMut(usize, Option<u64>),
+    ) {
+        let Some(symbols) = &self.deferred else {
+            return;
+        };
+        if mask == 0 {
+            return;
+        }
+        let slot: fn(usize) -> Slot = match table {
+            guest_shaders::BindingTable::Image => Slot::Image,
+            guest_shaders::BindingTable::Texture => Slot::Texture,
+            guest_shaders::BindingTable::Sampler => Slot::Sampler,
+            _ => return,
+        };
+        let first_bit = slot(0).bit();
+        let min_slot = mask.trailing_zeros() as usize;
+        let max_slot = 127 - mask.leading_zeros() as usize;
+        for (&key, address) in symbols.range(slot(min_slot)..=slot(max_slot)) {
+            let offset = key.bit() - first_bit;
+            if mask & (1u128 << offset) != 0 {
+                visit(offset, values.get(address).copied());
+            }
+        }
+    }
+
+    fn resolve_handle(
+        &self,
+        table: guest_shaders::BindingTable,
+        index: usize,
+        values: &BTreeMap<u64, u64>,
+    ) -> Result<Option<u64>, BootFault> {
+        let Some(symbols) = &self.deferred else {
+            return Ok(None);
+        };
+        let slot = match table {
+            guest_shaders::BindingTable::Image => Slot::Image(index),
+            guest_shaders::BindingTable::Texture => Slot::Texture(index),
+            guest_shaders::BindingTable::Sampler => Slot::Sampler(index),
+            _ => return Ok(None),
+        };
+        let Some(address) = symbols.get(&slot) else {
+            return Ok(None);
+        };
+        values
+            .get(address)
+            .copied()
+            .map(Some)
+            .ok_or_else(|| fault("missing submit-time NVN handle"))
+    }
 }
 
 #[derive(Clone, Default)]
@@ -164,12 +266,16 @@ impl Registers {
             Arc::make_mut(symbols).remove(&slot);
             if symbols.is_empty() {
                 current.deferred = None;
+                current.deferred_tables = 0;
+            } else {
+                current.refresh_deferred_bit(slot);
             }
         }
         match (&value, slot) {
             (Value::Deferred(address), Slot::Texture(_) | Slot::Sampler(_) | Slot::Image(_)) => {
                 Arc::make_mut(current.deferred.get_or_insert_with(Default::default))
                     .insert(slot, *address);
+                current.deferred_tables |= Stage::table_bit(slot);
             }
             (Value::Program(source), Slot::Program) => current.source.clone_from(source),
             (Value::Buffer(value), Slot::Uniform(index)) => {
@@ -218,6 +324,7 @@ impl Registers {
             if let Some(symbols) = registers.stages[stage].deferred.clone() {
                 let out = Arc::make_mut(registers);
                 out.stages[stage].deferred = None;
+                out.stages[stage].deferred_tables = 0;
                 for (&slot, address) in symbols.iter() {
                     out.set(
                         stage,

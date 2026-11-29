@@ -21,7 +21,9 @@ impl SparseData {
         if !len.is_multiple_of(4) || len > u32::MAX as usize {
             return Err(Error::Invalid("resident publication bounds"));
         }
-        words.sort_unstable_by_key(|&(at, _)| at);
+        if !words.is_sorted_by_key(|&(at, _)| at) {
+            words.sort_unstable_by_key(|&(at, _)| at);
+        }
         let mut previous = None;
         for &(offset, _) in &words {
             if !offset.is_multiple_of(4)

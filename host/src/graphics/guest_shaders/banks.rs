@@ -77,9 +77,16 @@ pub(super) use policy::Policy as ExecutableBankPolicy;
 pub(super) mod program;
 mod read;
 mod tables;
-pub(super) use payload::Payload;
+pub(super) use payload::{Payload, PointerVisitError};
 pub(in crate::graphics) use read::{BindingRead, BufferOwners, BufferProof};
-pub(in crate::graphics) use tables::{BindingTable, TableSources};
+pub(in crate::graphics) use tables::{BindingTable, DeferredHandles, TableSources};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_TABLE_VERSION: AtomicU64 = AtomicU64::new(1);
+
+fn next_table_version() -> u64 {
+    NEXT_TABLE_VERSION.fetch_add(1, Ordering::Relaxed)
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub(crate) struct Range {
@@ -104,23 +111,23 @@ pub(crate) struct Table<T, const N: usize>(Arc<TableData<T, N>>);
 
 struct TableData<T, const N: usize> {
     values: [T; N],
-    version: std::sync::OnceLock<Arc<()>>,
+    version: u64,
 }
 
 impl<T: Clone, const N: usize> Clone for TableData<T, N> {
     fn clone(&self) -> Self {
         Self {
             values: self.values.clone(),
-            version: Default::default(),
+            version: next_table_version(),
         }
     }
 }
 
 impl<T, const N: usize> Table<T, N> {
-    // A capture pins only this small identity. Attaching a proof to a
-    // uniquely writable table never forces its inline values to move.
-    fn version(&self) -> &Arc<()> {
-        self.0.version.get_or_init(|| Arc::new(()))
+    // A capture pins only this monotonic version. Mutating a uniquely writable
+    // table advances its version without cloning its inline values or allocating.
+    fn version(&self) -> u64 {
+        self.0.version
     }
 }
 
@@ -128,7 +135,7 @@ impl<T: Default, const N: usize> Default for Table<T, N> {
     fn default() -> Self {
         Self(Arc::new(TableData {
             values: std::array::from_fn(|_| T::default()),
-            version: Default::default(),
+            version: next_table_version(),
         }))
     }
 }
@@ -149,7 +156,7 @@ impl<T, const N: usize> std::ops::Deref for Table<T, N> {
 impl<T: Clone, const N: usize> std::ops::DerefMut for Table<T, N> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         let table = Arc::make_mut(&mut self.0);
-        table.version.take();
+        table.version = next_table_version();
         &mut table.values
     }
 }
@@ -287,6 +294,87 @@ impl Banks {
             bytes.get(start..start.checked_add(4)?)?.try_into().ok()?,
         ))
     }
+
+    pub(super) fn visit_pointers<E>(
+        &self,
+        source: &n::Source,
+        launch: Launch,
+        bank: u8,
+        byte: usize,
+        len: usize,
+        stride: usize,
+        mut visit: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<(), PointerVisitError<E>> {
+        if stride == 0 || len < 8 || byte > len - 8 {
+            return Err(PointerVisitError::Boundary);
+        }
+        let total_slots = (len - 8 - byte) / stride + 1;
+        let last_at = byte + (total_slots - 1) * stride;
+        if u32::try_from(last_at).is_err() {
+            return Err(PointerVisitError::Boundary);
+        }
+        if (last_at as u32).checked_add(4).is_none() {
+            return Err(PointerVisitError::Authority);
+        }
+        let patch = (bank == 0).then(|| launch.driver_patch()).flatten();
+        if patch_overlaps_strided(byte, last_at, stride, patch) {
+            return Err(PointerVisitError::Authority);
+        }
+        match self.banks.get(usize::from(bank)) {
+            Some(Bank::Bytes(payload)) => {
+                payload.visit_pointers(byte, last_at, stride, total_slots, &mut visit)
+            }
+            Some(Bank::Source {
+                offset,
+                len: src_len,
+            }) => {
+                let bytes = source
+                    .code()
+                    .get(
+                        *offset
+                            ..offset
+                                .checked_add(*src_len)
+                                .ok_or(PointerVisitError::Authority)?,
+                    )
+                    .ok_or(PointerVisitError::Authority)?;
+                payload::visit_dense_pointers(bytes, byte, last_at, stride, &mut visit)
+            }
+            _ => Err(PointerVisitError::Authority),
+        }
+    }
+}
+
+fn patch_overlaps_strided(
+    byte: usize,
+    last_at: usize,
+    stride: usize,
+    patch: Option<(u64, u64)>,
+) -> bool {
+    let Some((offset, size)) = patch else {
+        return false;
+    };
+    if size == 0 {
+        return false;
+    }
+    let Some(high) = offset.checked_add(size) else {
+        return true;
+    };
+    let byte = byte as u64;
+    if byte >= high {
+        return false;
+    }
+    let low = offset.saturating_sub(7);
+    let first = if byte >= low {
+        byte
+    } else {
+        let stride = stride as u64;
+        let steps = (low - byte).div_ceil(stride);
+        match steps.checked_mul(stride).and_then(|d| byte.checked_add(d)) {
+            Some(at) => at,
+            None => return false,
+        }
+    };
+    first <= last_at as u64 && first < high
 }
 
 fn word(bytes: &mut [u8], at: usize, value: u32) {

@@ -2,7 +2,24 @@
 //! A deferred slot also depends on the word observed by this submission.
 use super::*;
 use smallvec::SmallVec;
-use std::sync::Weak;
+use std::collections::BTreeMap;
+
+pub(in crate::graphics) trait DeferredHandles {
+    fn visit_deferred(
+        &self,
+        table: BindingTable,
+        mask: u128,
+        values: &BTreeMap<u64, u64>,
+        visit: &mut dyn FnMut(usize, Option<u64>),
+    );
+
+    fn resolve_handle(
+        &self,
+        table: BindingTable,
+        slot: usize,
+        values: &BTreeMap<u64, u64>,
+    ) -> Result<Option<u64>, BootFault>;
+}
 
 #[derive(Clone, Copy)]
 pub(in crate::graphics) enum BindingTable {
@@ -26,7 +43,7 @@ impl BindingTable {
         }
     }
 
-    fn table(self, bindings: &Bindings) -> &Arc<()> {
+    fn version(self, bindings: &Bindings) -> u64 {
         match self {
             Self::Uniform => bindings.ubo.version(),
             Self::Storage => bindings.ssbo.version(),
@@ -42,30 +59,55 @@ impl BindingTable {
 pub(in crate::graphics) struct TableSources<'a> {
     parts: SmallVec<[Part<'a>; 3]>,
     deferred: u128,
+    values: Option<&'a BTreeMap<u64, u64>>,
 }
 
 struct Part<'a> {
     mask: u128,
     bindings: &'a Bindings,
-    version: &'a Arc<()>,
+    version: u64,
+    deferred: Option<&'a dyn DeferredHandles>,
 }
 
 impl<'a> TableSources<'a> {
+    pub fn with_values(values: &'a BTreeMap<u64, u64>) -> Self {
+        Self {
+            parts: SmallVec::new(),
+            deferred: 0,
+            values: Some(values),
+        }
+    }
+
     pub fn push(
         &mut self,
         table: BindingTable,
         mask: u128,
         bindings: &'a Bindings,
-        deferred: bool,
+        deferred: Option<&'a dyn DeferredHandles>,
     ) {
         if mask != 0 {
+            if deferred.is_some() {
+                self.deferred |= mask;
+            }
             self.parts.push(Part {
                 mask,
                 bindings,
-                version: table.table(bindings),
+                version: table.version(bindings),
+                deferred,
             });
-            if deferred {
-                self.deferred |= mask;
+        }
+    }
+
+    pub(super) fn values(&self) -> Option<&'a BTreeMap<u64, u64>> {
+        self.values
+    }
+
+    pub(super) fn bindings_for(&self, slot: usize) -> &'a Bindings {
+        match self.parts.as_slice() {
+            [part] => part.bindings,
+            parts => {
+                let bit = 1u128 << slot;
+                parts.iter().find(|p| p.mask & bit != 0).unwrap().bindings
             }
         }
     }
@@ -74,17 +116,16 @@ impl<'a> TableSources<'a> {
     /// single-owner case needs no owner search per word.
     pub(super) fn visit(
         &self,
-        mut read: impl FnMut(usize, &Bindings, bool) -> Result<(), BootFault>,
+        mut read: impl FnMut(usize, &Bindings, Option<&dyn DeferredHandles>) -> Result<(), BootFault>,
     ) -> Result<(), BootFault> {
         match self.parts.as_slice() {
             [] => {}
             [part] => {
-                let deferred = self.deferred != 0;
                 let mut mask = part.mask;
                 while mask != 0 {
                     let slot = mask.trailing_zeros() as usize;
                     mask &= mask - 1;
-                    read(slot, part.bindings, deferred)?;
+                    read(slot, part.bindings, part.deferred)?;
                 }
             }
             parts => {
@@ -94,7 +135,7 @@ impl<'a> TableSources<'a> {
                     let bit = 1 << slot;
                     mask ^= bit;
                     let part = parts.iter().find(|p| p.mask & bit != 0).unwrap();
-                    read(slot, part.bindings, self.deferred & bit != 0)?;
+                    read(slot, part.bindings, part.deferred)?;
                 }
             }
         }
@@ -107,33 +148,31 @@ impl<'a> TableSources<'a> {
                 .parts
                 .iter()
                 .zip(proof)
-                .all(|(part, (old_mask, owner))| {
-                    part.mask == *old_mask && Arc::as_ptr(part.version) == owner.as_ptr()
+                .all(|(part, &(old_mask, old_version))| {
+                    part.mask == old_mask && part.version == old_version
                 })
     }
 
     pub(super) fn retain(&self) -> OwnerProof {
         self.parts
             .iter()
-            .map(|part| (part.mask, Arc::downgrade(part.version)))
+            .map(|part| (part.mask, part.version))
             .collect()
     }
 
     /// Retain new evidence only at a change. Missing deferred words always
     /// reopen capture, where the original read reports the first binding fault.
-    pub(super) fn qualify(
-        &self,
-        prior: &mut Option<TableProof>,
-        observe: impl FnOnce(&mut dyn FnMut(usize, Option<u64>)),
-    ) -> bool {
+    pub(super) fn qualify(&self, table: BindingTable, prior: &mut Option<TableProof>) -> bool {
         let old = prior
             .as_ref()
             .filter(|proof| self.same(&proof.parts))
             .map(|proof| proof.symbols.as_ref());
         let mut matched = 0;
         let mut replacement = None;
-        if self.deferred != 0 {
-            observe(&mut |slot, word| {
+        if self.deferred != 0
+            && let Some(values) = self.values
+        {
+            let mut observe = |slot: usize, word: Option<u64>| {
                 if replacement.is_none()
                     && let Some(&(old_slot, old_word)) = old.and_then(|a| a.get(matched))
                     && slot == old_slot
@@ -148,7 +187,12 @@ impl<'a> TableSources<'a> {
                 if let Some(word) = word {
                     symbols.push((slot, word));
                 }
-            });
+            };
+            for part in &self.parts {
+                if let Some(deferred) = part.deferred {
+                    deferred.visit_deferred(table, part.mask, values, &mut observe);
+                }
+            }
         }
         if replacement.is_none() && old.is_some_and(|old| matched == old.len()) {
             return true;
@@ -168,4 +212,4 @@ pub(super) struct TableProof {
     symbols: Box<[(usize, u64)]>,
 }
 
-pub(super) type OwnerProof = SmallVec<[(u128, Weak<()>); 3]>;
+pub(super) type OwnerProof = SmallVec<[(u128, u64); 3]>;

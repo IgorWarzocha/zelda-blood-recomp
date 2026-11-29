@@ -1,7 +1,7 @@
 //! Resolve once against admitted immutable rows. A positive span does not
 //! require a visit to the live vacancy registry.
 use super::{Error, Mapping, Owners, Resident, Rows, Span};
-use std::{collections::BTreeMap, ops::Bound, sync::Arc};
+use std::{ops::Bound, sync::Arc};
 
 #[derive(Default)]
 pub(crate) enum Parts {
@@ -130,7 +130,7 @@ pub(super) fn resolve(
     rows: &Rows,
     start: u64,
     len: u64,
-    used: &mut BTreeMap<u64, Arc<Mapping>>,
+    used: &mut platform::fast_hash::FastHashMap<u64, Arc<Mapping>>,
 ) -> Result<Vec<Span>, Error> {
     let mut spans: Vec<Span> = Vec::new();
     scan(rows, start, len, |part| {

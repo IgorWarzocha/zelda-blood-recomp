@@ -3,9 +3,9 @@
 use super::pool::{Pool, Pools};
 use super::*;
 use crate::graphics::{guest_commands::PoolIssue, native_backend::publish_native_cpu_range};
+use platform::fast_hash::FastHashMap;
 use std::{
     cell::RefCell,
-    collections::HashMap,
     ops::Range,
     sync::{Arc, MutexGuard},
 };
@@ -15,8 +15,8 @@ pub(in crate::graphics) struct PoolUse<'a> {
     physical: Option<Range<u64>>,
     pools: &'a Pools,
     images: MutexGuard<'a, residency::Entries>,
-    checked_images: RefCell<HashMap<u64, bool>>,
-    checked_materials: RefCell<HashMap<usize, bool>>,
+    checked_images: RefCell<FastHashMap<u64, bool>>,
+    checked_materials: RefCell<FastHashMap<usize, bool>>,
     closing_cuts: Option<usize>,
 }
 

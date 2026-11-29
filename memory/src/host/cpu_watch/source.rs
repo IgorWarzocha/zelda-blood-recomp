@@ -50,6 +50,13 @@ impl CpuSourceStamp {
         (crate::GuestAddr::new(self.addr), self.len)
     }
 
+    pub fn verified_clocks(&self) -> (u64, u64) {
+        (
+            self.verified_native.load(Ordering::Relaxed),
+            self.verified_canonical.load(Ordering::Relaxed),
+        )
+    }
+
     fn status(
         &self,
         mapping: &Mapping,
@@ -64,9 +71,12 @@ impl CpuSourceStamp {
             .unchanged_since(first, count, native_clock);
         let canonical = mapping
             .canonical_epochs
-            .newer(range.clone(), canonical_clock)
-            .next()
-            .is_none();
+            .pages_unchanged_since(first, count, canonical_clock)
+            || mapping
+                .canonical_epochs
+                .newer(range.clone(), canonical_clock)
+                .next()
+                .is_none();
         if native && canonical && range.start == self.addr && range.end == self.addr + self.len {
             self.verified_native
                 .fetch_max(mapping.source_epochs.checkpoint(), Ordering::Relaxed);
@@ -129,6 +139,15 @@ impl CpuSourceBytes<'_> {
     /// Compare the exact subrange against its original witness without
     /// re-observing the enclosing mapping or widening canonical writes.
     pub fn changes(self, range: Range<u64>, original: Option<&CpuSourceStamp>) -> CpuSourceChanges {
+        self.changes_with_clocks(range, original, None)
+    }
+
+    pub fn changes_with_clocks(
+        self,
+        range: Range<u64>,
+        original: Option<&CpuSourceStamp>,
+        verified: Option<(&AtomicU64, &AtomicU64, bool)>,
+    ) -> CpuSourceChanges {
         assert!(self.start <= range.start && range.start < range.end && range.end <= self.end);
         let stamp = || self.stamp(&range, None);
         let Some(original) = original.filter(|original| {
@@ -138,7 +157,7 @@ impl CpuSourceBytes<'_> {
         }) else {
             return CpuSourceChanges::Whole(stamp());
         };
-        let ranges = changed_ranges(self.mapping, original, range.clone());
+        let ranges = changed_ranges(self.mapping, original, range.clone(), verified);
         match ranges.as_slice() {
             [] => CpuSourceChanges::Unchanged,
             [only] if *only == range => CpuSourceChanges::Whole(stamp()),
@@ -216,6 +235,7 @@ impl CpuSourceBytes<'_> {
 pub(in crate::host) struct CanonicalEpochs {
     clock: u64,
     ranges: BTreeMap<u64, (u64, u64)>,
+    page_epochs: PageEpochs,
 }
 
 impl CanonicalEpochs {
@@ -224,21 +244,35 @@ impl CanonicalEpochs {
         self.ranges.is_empty()
     }
 
-    pub(super) fn write(&mut self, start: u64, end: u64) {
-        self.write_many([(start, end)]);
+    #[inline]
+    pub(super) fn pages_unchanged_since(&self, first: usize, count: usize, since: u64) -> bool {
+        self.page_epochs.unchanged_since(first, count, since)
+    }
+
+    pub(super) fn write(&mut self, base: u64, start: u64, end: u64) {
+        self.write_many(base, [(start, end)]);
     }
 
     /// All ranges belong to one AddressSpace-owned publication. No consumer
     /// can capture a source watermark between its individual masked stores.
-    pub(super) fn write_many(&mut self, ranges: impl IntoIterator<Item = (u64, u64)>) {
+    pub(super) fn write_many(&mut self, base: u64, ranges: impl IntoIterator<Item = (u64, u64)>) {
         let mut ranges = ranges.into_iter();
         let Some(first) = ranges.next() else { return };
         self.clock = self
             .clock
             .checked_add(1)
             .expect("canonical epoch exhausted");
+        let clock = self.clock;
+        self.page_epochs.set_clock(clock);
         for (start, end) in std::iter::once(first).chain(ranges) {
+            if start >= end {
+                continue;
+            }
             self.write_version(start, end);
+            let first_page = ((start - base) / PAGE_SIZE) as usize;
+            let end_page = (end - base).div_ceil(PAGE_SIZE) as usize;
+            self.page_epochs
+                .mark_range_at(first_page, end_page - first_page, clock);
         }
     }
 
@@ -379,11 +413,16 @@ fn changed_ranges(
     mapping: &Mapping,
     original: &CpuSourceStamp,
     range: Range<u64>,
+    verified: Option<(&AtomicU64, &AtomicU64, bool)>,
 ) -> Vec<Range<u64>> {
     let checkpoint = mapping.source_epochs.checkpoint();
     let canonical_now = mapping.canonical_epochs.clock;
-    let native_clock = original.verified_native.load(Ordering::Relaxed);
-    let canonical_clock = original.verified_canonical.load(Ordering::Relaxed);
+    let mut native_clock = original.verified_native.load(Ordering::Relaxed);
+    let mut canonical_clock = original.verified_canonical.load(Ordering::Relaxed);
+    if let Some((v_native, v_canon, _)) = verified {
+        native_clock = native_clock.max(v_native.load(Ordering::Relaxed));
+        canonical_clock = canonical_clock.max(v_canon.load(Ordering::Relaxed));
+    }
     if native_clock == checkpoint && canonical_clock == canonical_now {
         return Vec::new();
     }
@@ -397,16 +436,23 @@ fn changed_ranges(
             ranges.push(next);
         }
     };
-    if canonical_clock == canonical_now || mapping.canonical_epochs.is_empty() {
-        mapping
-            .source_epochs
-            .for_each_newer_page(first..last + 1, native_clock, |page| {
-                let start = mapping.addr + page as u64 * PAGE_SIZE;
-                append(
-                    &mut ranges,
-                    range.start.max(start)..range.end.min(start + PAGE_SIZE),
-                );
-            });
+    let canonical_unchanged = canonical_clock == canonical_now
+        || mapping.canonical_epochs.is_empty()
+        || mapping
+            .canonical_epochs
+            .pages_unchanged_since(first, last - first + 1, canonical_clock);
+    if canonical_unchanged {
+        if native_clock != checkpoint {
+            mapping
+                .source_epochs
+                .for_each_newer_page(first..last + 1, native_clock, |page| {
+                    let start = mapping.addr + page as u64 * PAGE_SIZE;
+                    append(
+                        &mut ranges,
+                        range.start.max(start)..range.end.min(start + PAGE_SIZE),
+                    );
+                });
+        }
     } else if native_clock == checkpoint {
         for dirty in mapping.canonical_epochs.newer(range.clone(), canonical_clock) {
             append(
@@ -440,12 +486,19 @@ fn changed_ranges(
             append(&mut ranges, dirty);
         }
     }
-    if ranges.is_empty() && range.start == original.addr && range.end == original.addr + original.len
-    {
-        original.verified_native.fetch_max(checkpoint, Ordering::Relaxed);
-        original
-            .verified_canonical
-            .fetch_max(canonical_now, Ordering::Relaxed);
+    if ranges.is_empty() {
+        if let Some((v_native, v_canon, true)) = verified {
+            v_native.fetch_max(checkpoint, Ordering::Relaxed);
+            v_canon.fetch_max(canonical_now, Ordering::Relaxed);
+        }
+        if range.start == original.addr && range.end == original.addr + original.len {
+            original
+                .verified_native
+                .fetch_max(checkpoint, Ordering::Relaxed);
+            original
+                .verified_canonical
+                .fetch_max(canonical_now, Ordering::Relaxed);
+        }
     }
     ranges
 }
