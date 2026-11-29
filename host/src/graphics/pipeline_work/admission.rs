@@ -14,7 +14,10 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-const MAX_WORKERS: usize = 4;
+fn max_workers() -> usize {
+    let cpus = thread::available_parallelism().map_or(1, usize::from);
+    cpus.saturating_sub(4).clamp(4, 10)
+}
 
 struct Request {
     job: Work,
@@ -67,7 +70,7 @@ impl Pool {
         let recv = Arc::new(Mutex::new(recv));
         let mut pool = Self {
             inbox: Arc::default(),
-            ceiling: guest_shaders::startup_workers(MAX_WORKERS).max(1),
+            ceiling: guest_shaders::startup_workers(max_workers()).max(1),
             threads: Vec::new(),
         };
         let _ = demand.0.set(Arc::downgrade(&pool.inbox));

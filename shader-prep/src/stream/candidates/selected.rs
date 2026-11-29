@@ -98,9 +98,14 @@ pub(in crate::stream) fn compile(
         .map_err(|_| "invalid asset candidate parcel bytes")?;
     let declaration = n::ColdRequest::decode(&bytes, &selection::decode(request_digest)?)?;
     let source = n::Source::load_original(root, &selection::decode(original)?)?;
+    let images_valid = declaration.specialization.images.is_empty()
+        || (device.1 != 0
+            && source.analysis().is_ok_and(|analysis| {
+                n::CanonicalSampledLayout::validates(&analysis, &declaration.specialization)
+            }));
     if !declaration.matches_source(&source)
         || source.info().map_err(|e| e.to_string())?.stage != n::Stage::Vertex
-        || !declaration.specialization.images.is_empty()
+        || !images_valid
         || declaration.specialization.fault_capture
         || n::compilation_identity(&source, &declaration.specialization)
             .map_err(|e| e.to_string())?

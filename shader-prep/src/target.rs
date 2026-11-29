@@ -4,6 +4,7 @@ use shader::native as n;
 #[derive(Clone, Copy, Debug)]
 pub(super) struct CpuPreparationTarget {
     pub(super) compute_subgroup_size: u32,
+    pub(super) graphics_subgroups: [u32; 8],
     pub(super) dynamic_texture_offsets: bool,
     pub(super) cooperative_matrix: bool,
     pub(super) vulkan_memory_model: bool,
@@ -22,12 +23,37 @@ impl CpuPreparationTarget {
         self,
         source: &n::Source,
     ) -> Result<n::Specialization, String> {
-        // Archive-eligible compute uses no typed descriptors.
-        let subgroup = source
-            .info()
-            .map(|info| self.compute_program_subgroup(info.local_size))
-            .unwrap_or(self.compute_subgroup_size);
-        self.project_native(source, Default::default(), subgroup, 0)
+        let info = source.info().map_err(|e| e.to_string())?;
+        let analysis = source.analysis().map_err(|e| e.to_string())?;
+        let subgroup = match info.stage {
+            n::Stage::Compute => self.compute_program_subgroup(info.local_size),
+            n::Stage::Task | n::Stage::Mesh => {
+                self.subgroup_for(self.graphics_subgroups[info.stage.native_index()], info.local_size)
+            }
+            stage => self.graphics_subgroups[stage.native_index()],
+        };
+        if subgroup == 0 || !subgroup.is_power_of_two() || subgroup > 128 {
+            return Err(format!(
+                "execution device has no valid subgroup width for {:?}",
+                info.stage
+            ));
+        }
+        let (readonly_constant_banks, qualified_constant_domain) =
+            n::static_constant_policy(&analysis);
+        let mut spec = n::Specialization {
+            readonly_constant_banks,
+            qualified_constant_domain,
+            ..Default::default()
+        };
+        if !analysis.images.is_empty() {
+            if self.sampled_limit == 0 {
+                return Err("device does not enable runtime sampled descriptor arrays".into());
+            }
+            let layout = n::CanonicalSampledLayout::for_analysis(&analysis)
+                .ok_or("source image uses are not eligible for canonical sampled layout")?;
+            layout.apply(&mut spec);
+        }
+        self.project_native(source, spec, subgroup, self.sampled_limit)
     }
 
     /// Size used when a compute workgroup can be pinned to 32 lanes, otherwise

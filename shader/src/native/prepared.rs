@@ -88,14 +88,20 @@ impl Compiler {
             large,
             bounded,
         } = *policy;
-        let variants = [large, normal, bounded];
-        for key in variants {
+        let optimize = optimizer::mode().uses_optimizer();
+        let variants: &[[u8; 32]] = if optimize {
+            &[large, normal, bounded]
+        } else {
+            std::slice::from_ref(&normal)
+        };
+        for &key in variants {
             if let Some(artifact) = self.cached_artifact(&key)? {
                 return Ok(Some((key, artifact)));
             }
         }
-        for key in variants {
-            let Some(artifact) = self.stored_artifact(&key, source, key == normal)? else {
+        for &key in variants {
+            let Some(artifact) = self.stored_artifact(&key, source, optimize && key == normal)?
+            else {
                 continue;
             };
             return Ok(Some((key, artifact)));

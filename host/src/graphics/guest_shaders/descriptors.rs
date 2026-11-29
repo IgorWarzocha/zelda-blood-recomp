@@ -179,6 +179,7 @@ impl Descriptors<CheckedView> {
         catalogues: &Catalogues,
         witnesses: &[Option<DescriptorWitness>; 2],
         null_supported: bool,
+        runtime_sampled_images: bool,
     ) -> Result<Self, BootFault> {
         let stage = analysis.program.stage;
         let mut result = Self {
@@ -314,10 +315,114 @@ impl Descriptors<CheckedView> {
                     rows,
                 )
             });
+        if runtime_sampled_images && null_supported {
+            result.align_canonical_sampled(analysis)?;
+        }
         if !directory.is_compile_only() {
             result.capture_sampler_uses(analysis, words)?;
         }
         Ok(result)
+    }
+
+    /// Align sampled runtime-array descriptors to the static canonical layout
+    /// derived purely from `analysis.images` whenever every live binding and
+    /// sampler falls within the canonical hardware-sampled domain.
+    ///
+    /// Empty canonical slots carry a single `NullSampledImage` with sentinel
+    /// key `u32::MAX` (unreachable by any 20-bit TIC / 12-bit TSC guest handle),
+    /// preserving exact original fault semantics and zero-overhead segmented
+    /// upload while collapsing per-draw subsets to one offline AOT artifact key.
+    fn align_canonical_sampled(&mut self, analysis: &n::Analysis) -> Result<(), BootFault> {
+        let Some(canonical) = n::CanonicalSampledLayout::for_analysis(analysis) else {
+            return Ok(());
+        };
+        let images_compatible = self.images.iter().all(|g| {
+            !g.null
+                && g.declaration.kind == n::ImageKind::Sampled
+                && g.declaration.access == n::ACCESS_READ
+                && g.declaration.format == 0
+                && !g.declaration.multisampled
+                && g.declaration.texel_swizzle == [2, 3, 4, 5]
+                && canonical
+                    .slot_index(
+                        g.class.shape,
+                        g.class.arrayed,
+                        g.class.component,
+                        g.class.depth,
+                    )
+                    .is_some()
+        });
+        let samplers_compatible = self.samplers.as_ref().is_none_or(|(binding, rows)| {
+            *binding == canonical.sampler.binding
+                && rows.entries.len() <= n::MAX_RUNTIME_SAMPLER_COUNT as usize
+                && rows
+                    .modes
+                    .iter()
+                    .flatten()
+                    .all(|&mode| matches!(mode, 1 | 3 | 5 | 6 | 7))
+        });
+        if !images_compatible || !samplers_compatible {
+            return Ok(());
+        }
+        let mut slots: Vec<Option<Group<CheckedView>>> =
+            (0..canonical.images.len()).map(|_| None).collect();
+        for mut group in self.images.drain(..) {
+            let slot = canonical
+                .slot_index(
+                    group.class.shape,
+                    group.class.arrayed,
+                    group.class.component,
+                    group.class.depth,
+                )
+                .expect("checked canonical slot");
+            group.declaration.binding = canonical.images[slot].binding;
+            group
+                .declaration
+                .instructions
+                .clone_from(&canonical.images[slot].instructions);
+            slots[slot] = Some(group);
+        }
+        self.images = canonical
+            .images
+            .into_iter()
+            .zip(slots)
+            .map(|(decl, existing)| {
+                if let Some(group) = existing {
+                    group
+                } else {
+                    let class = ImageClass {
+                        shape: decl.shape,
+                        component: decl.component,
+                        arrayed: decl.arrayed,
+                        multisampled: false,
+                        depth: decl.depth,
+                        format: 0,
+                        texel_swizzle: decl.texel_swizzle,
+                    };
+                    let mut elements = Rows::narrow();
+                    // Unreachable 20-bit guest TIC sentinel: never matches any
+                    // real handle (0..=0xfffff), preserves exact fault path.
+                    elements.insert(u32::MAX, n::ACCESS_READ, &CheckedView::NullSlot(0));
+                    Group {
+                        declaration: decl,
+                        elements,
+                        class,
+                        null: false,
+                        sampler_views: Default::default(),
+                    }
+                }
+            })
+            .collect();
+        if self.samplers.is_none() {
+            let mut params = [0u8; 44];
+            params[2..5].fill(7);
+            params[6] = 1;
+            let mut entries = BTreeMap::new();
+            entries.insert(u32::MAX, params);
+            let rows = Arc::new(SamplerRows::direct(entries, vec![[7; 3]]));
+            self.samplers = Some((canonical.sampler.binding, rows));
+        }
+        Ok(())
     }
 }
 

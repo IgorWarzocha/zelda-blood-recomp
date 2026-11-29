@@ -21,7 +21,8 @@ from server_producer import ensure
 from server_verified_files import VerifiedFiles
 
 
-BATCH = 16
+BATCH = 64
+SERVER_BATCH = 16
 SELECTION_LIMIT = 4096
 RECORD_LIMIT = 256 * 1024
 
@@ -269,9 +270,10 @@ class Selected:
 
     def claim(self, node):
         with self.ready:
+            batch_cap = SERVER_BATCH if node == "server" else BATCH
             while True:
                 self.session._check()
-                limit = BATCH
+                limit = batch_cap
                 shared = set()
                 if node == "server" or "server" in self.active:
                     shared = {job[0] for job in self.pending if remote_eligible(job[2])}
@@ -291,7 +293,7 @@ class Selected:
             # Partition the work already available when both nodes can take it.
             # A sole shared job is immediately claimable; no fill-to-publish cut.
             if idle_peer and len(shared) > 1:
-                limit = min(BATCH, (len(shared) + 1) // 2)
+                limit = min(batch_cap, (len(shared) + 1) // 2)
             items, files = [], {}
             shared_claimed = 0
             for job in list(self.pending):
@@ -304,7 +306,7 @@ class Selected:
                 items.append(job)
                 files.update(inputs)
                 shared_claimed += canonical in shared
-                if len(items) == BATCH:
+                if len(items) == batch_cap:
                     break
             self.busy.add(node)
             self.ready.notify_all()

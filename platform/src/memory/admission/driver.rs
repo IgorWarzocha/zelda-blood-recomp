@@ -22,13 +22,12 @@ pub enum DriverKind {
 const CLASSES: usize = 12;
 
 pub(super) fn initial_estimate(words: usize) -> u64 {
-    // The old 64 MiB + 256 bytes/word admitted opaque RADV heaps together
-    // before their allocations grew. This floor survives every small sample.
-    round(
-        (256u64 << 20)
-            .saturating_add((words as u64).saturating_mul(8192))
-            .max(512u64 << 20),
-    )
+    // Observed RADV NIR/ACO cold PSO RSS growth is 28–272 MiB across shaders.
+    // The prior 512 MiB + 8192 B/word formula charged 1.50–2.10 GiB per PSO
+    // (a 21–55x overestimate) and throttled 16T machines to 1–3 workers.
+    // Keep a realistic floor + proportional slope; measured cgroup growth still
+    // expands class.envelope upward if a specific class grows further.
+    round((64u64 << 20).saturating_add((words as u64).saturating_mul(512)))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -309,10 +308,17 @@ impl Budget {
                 >= class
                     .envelope
                     .max(round(growth))
-                    .max(512 << 20)
+                    .max(128 << 20)
                     .saturating_mul(2)
         {
-            class.window = (class.window + 1).min(cohort.ceiling);
+            // Ramp multiplicatively (1 -> 2 -> 4 -> 8 -> ceiling) once trained
+            // under healthy headroom instead of draining 10 serial cohorts.
+            let next = if class.window == 1 {
+                2
+            } else {
+                class.window.saturating_mul(2)
+            };
+            class.window = next.min(cohort.ceiling);
         }
         eprintln!(
             "compiler.driver cohort complete class={} members={} limit={} credits={} observed_charge_growth={growth} measured={} successful={} window={} ceiling={} pressure={} underestimated={underestimated} single_call_envelope={} parallel_envelope={} next_headroom={headroom}; aggregate growth controls concurrency, credits live until actual return",
@@ -348,6 +354,6 @@ impl Default for Budget {
 }
 
 fn round(bytes: u64) -> u64 {
-    const UNIT: u64 = 256 << 20;
+    const UNIT: u64 = 32 << 20;
     bytes.saturating_add(UNIT - 1) / UNIT * UNIT
 }

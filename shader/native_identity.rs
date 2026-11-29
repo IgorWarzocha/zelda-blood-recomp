@@ -59,7 +59,7 @@ pub fn identity() -> String {
         .map(PathBuf::from),
     );
     files.sort();
-    let mut bytes = b"DIRECT-RUST-EMISSION-2".to_vec();
+    let mut bytes = b"DIRECT-RUST-EMISSION-3:direct-default-opt-in-spirv-opt".to_vec();
     let lowering = Path::new(crate::LOWERING_MODULE);
     let native = Path::new(crate::NATIVE_MODULE);
     let native_digest = crate::sha256::sha256(&fs::read(native).expect("read native source"));

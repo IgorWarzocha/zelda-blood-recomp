@@ -26,11 +26,73 @@ pub use vertex::{
 
 pub fn compiler_identity() -> &'static str {
     const BASE: &str = env!("ZELDA_DIRECT_COMPILER_ID");
-    static ELECTION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    ELECTION.get_or_init(|| {
-        let input = format!("{BASE}:vertex-r2ur-shared-election");
+    static IDENTITY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    IDENTITY.get_or_init(|| {
+        let mode = super::optimizer::mode().identity_tag();
+        let input = format!("{BASE}:vertex-r2ur-shared-election:{mode}");
         crate::identity::hex_encode(&crate::sha256::sha256(input.as_bytes()))
     })
+}
+
+/// True only when an opt-in external SPIRV-Tools pass (`ZELDA_SPIRV_OPT=1` or
+/// `ZELDA_VALIDATE_SPIRV=1`) requires isolated child-process memory bounds.
+pub fn uses_external_optimizer() -> bool {
+    super::optimizer::mode().uses_validator()
+}
+
+/// Static NVN2 constant-bank policy derived purely from `Analysis`:
+/// returns `(readonly_constant_banks, qualified_constant_domain)` matching the
+/// live non-patched runtime contract (`Launch::Graphics`, `Launch::Compute`).
+pub fn static_constant_policy(analysis: &Analysis) -> (u32, bool) {
+    let info = analysis.program;
+    let mut present = [false; CBUF_COUNT];
+    for usage in &analysis.constants {
+        if let Some(slot) = present.get_mut(usize::from(usage.bank)) {
+            *slot = true;
+        }
+    }
+    let storage = |slot: usize| -> Option<(bool, usize, usize)> {
+        if !present.get(slot).copied().unwrap_or(false) {
+            return None;
+        }
+        match slot {
+            0 => Some((false, 0, if info.stage == Stage::Compute { 0x800 } else { 0x1000 })),
+            1 if info.constants_bytes != 0 => Some((
+                true,
+                info.constants_offset as usize,
+                info.constants_bytes as usize,
+            )),
+            2 if info.stage != Stage::Compute => Some((false, 0, 0x568)),
+            17 if info.stage != Stage::Geometry => Some((false, 0, 256)),
+            _ => None,
+        }
+    };
+    let mut domain = analysis.qualified_constant_bytes.is_some_and(|bytes| {
+        matches!(storage(1), Some((true, offset, len))
+            if offset == info.constants_offset as usize
+                && len == info.constants_bytes as usize
+                && offset.is_multiple_of(4)
+                && len >= bytes as usize)
+    });
+    let mut readonly = 0u32;
+    for used in &analysis.native_constants {
+        let slot = usize::from(used.bank);
+        let (private, covers) = match storage(slot) {
+            Some((true, offset, len)) => (
+                true,
+                offset.is_multiple_of(4) && len >= used.minimum_bytes as usize,
+            ),
+            Some((false, _, len)) if len != 0 => (true, len >= used.minimum_bytes as usize),
+            _ => (false, false),
+        };
+        readonly |= u32::from(private) << slot;
+        domain &= used.minimum_bytes == 0 || covers;
+    }
+    (readonly, domain)
+}
+
+pub fn readonly_constant_banks(analysis: &Analysis) -> u32 {
+    static_constant_policy(analysis).0
 }
 
 pub fn preparation_digest(bytes: &[u8]) -> [u8; 32] {
@@ -83,13 +145,22 @@ impl NativeDeviceSpecialization {
         spec.denorm_flush_32 = self.denorm_flush_32;
         spec.dynamic_texture_offsets = self.dynamic_texture_offsets;
         spec.runtime_sampled_images = self.sampled_limit != 0
-            && matches!(info.stage, Stage::Vertex | Stage::Fragment)
+            && matches!(
+                info.stage,
+                Stage::Vertex | Stage::Fragment | Stage::Task | Stage::Mesh | Stage::Compute
+            )
             && spec.images.iter().any(|b| b.runtime_array(true))
             && spec
                 .images
                 .iter()
                 .filter(|b| b.kind == ImageKind::Sampled)
-                .map(|b| u64::from(b.count))
+                .map(|b| {
+                    if b.count == RUNTIME_SAMPLED_COUNT {
+                        1u64
+                    } else {
+                        u64::from(b.count)
+                    }
+                })
                 .sum::<u64>()
                 <= u64::from(self.sampled_limit);
         spec.fault_capture = false;

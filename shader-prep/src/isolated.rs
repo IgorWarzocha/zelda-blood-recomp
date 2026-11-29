@@ -29,21 +29,38 @@ pub(super) fn original(
     compiler: &mut n::Compiler,
     cancel: &AtomicBool,
 ) -> Result<sources::Outcome, String> {
+    if !n::uses_external_optimizer() {
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return Err("native CPU preparation cancelled".into());
+        }
+        return sources::compile_one_direct(root, digest, target, compiler);
+    }
     let source = n::Source::load_original(root, digest)?;
-    match compiler.archive_eligibility(&source) {
+    let eligibility = match compiler.archive_eligibility(&source) {
         Ok(n::ArchiveEligibility::Typed) => return Ok(sources::Outcome::Typed),
-        Ok(n::ArchiveEligibility::Compute) => (),
+        Ok(eligibility) => eligibility,
         Err(n::CompileFailure::Shader(error)) => {
             return Ok(sources::Outcome::Unavailable(error.to_string()));
         }
         Err(error) => return Err(error.to_string()),
+    };
+    if target.sampled_limit == 0
+        && source
+            .analysis()
+            .is_ok_and(|analysis| !analysis.images.is_empty())
+    {
+        return Ok(sources::Outcome::Typed);
     }
     let spec = target.original_specialization(&source)?;
     if let Some(artifact) = compiler
         .load_prepared(&source, &spec)
         .map_err(|e| e.to_string())?
     {
-        return Ok(sources::Outcome::Compute(artifact));
+        return Ok(match eligibility {
+            n::ArchiveEligibility::Compute => sources::Outcome::Compute(artifact),
+            n::ArchiveEligibility::Graphics => sources::Outcome::Graphics(artifact),
+            n::ArchiveEligibility::Typed => unreachable!(),
+        });
     }
     let weight = source.code().len();
     // The parent's analysis is not needed while a child owns its IR heap.
@@ -53,7 +70,16 @@ pub(super) fn original(
         return Ok(sources::Outcome::Unavailable(decode(detail.trim())?));
     }
     let source = n::Source::load_original(root, digest)?;
-    product(compiler, &source, &spec, &reply).map(sources::Outcome::Compute)
+    match eligibility {
+        n::ArchiveEligibility::Compute => {
+            product(compiler, &source, &spec, &reply).map(sources::Outcome::Compute)
+        }
+        n::ArchiveEligibility::Graphics => {
+            checked_artifact(compiler, &source, &spec, &reply, "graphics\t")
+                .map(sources::Outcome::Graphics)
+        }
+        n::ArchiveEligibility::Typed => unreachable!(),
+    }
 }
 
 pub(super) fn recipe(
@@ -70,6 +96,12 @@ pub(super) fn recipe(
         .map_err(|e| e.to_string())?
     {
         return Ok(artifact);
+    }
+    if !n::uses_external_optimizer() {
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return Err("native CPU preparation cancelled".into());
+        }
+        return compiler.compile(&source, &spec).map_err(|e| e.to_string());
     }
     let identity = n::compilation_identity(&source, &spec).map_err(|e| e.to_string())?;
     let weight = n::cold_source_bytes(&source);
@@ -172,6 +204,15 @@ pub(super) fn asset_candidate(
     {
         return Ok(GraphicsOutcome::Warm);
     }
+    if !n::uses_external_optimizer() {
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return Err("native CPU preparation cancelled".into());
+        }
+        compiler
+            .compile_candidate(&source, spec)
+            .map_err(|e| e.to_string())?;
+        return Ok(GraphicsOutcome::Rebuilt);
+    }
     let weight = n::cold_source_bytes(&source);
     let (root, token) = compiler
         .persist_candidate_request(&source, spec)
@@ -213,6 +254,15 @@ pub(super) fn graphics(
         .is_some()
     {
         return Ok(GraphicsOutcome::Warm);
+    }
+    if !n::uses_external_optimizer() {
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return Err("native CPU preparation cancelled".into());
+        }
+        compiler
+            .compile(&source, &spec)
+            .map_err(|e| e.to_string())?;
+        return Ok(GraphicsOutcome::Rebuilt);
     }
     let weight = n::cold_source_bytes(&source);
     let (request_root, token) = compiler

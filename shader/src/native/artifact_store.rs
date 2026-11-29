@@ -159,8 +159,9 @@ pub(super) fn key(source: &Source, specialization: &Specialization) -> [u8; 32] 
         ordinary
     };
     bytes.extend_from_slice(compiler.as_bytes());
-    // Keep the optimized namespace. Old unoptimized records have distinct keys.
-    bytes.push(1);
+    // Distinguish direct/validate-only products (tag 2) from spirv-opt -O
+    // products (tag 1) so cached artifacts never collide across modes.
+    bytes.push(optimizer::mode().artifact_tag());
     bytes.extend_from_slice(&ABI_VERSION.to_le_bytes());
     bytes.extend_from_slice(&source.identity());
     specialization.put(&mut bytes);

@@ -2,7 +2,7 @@
 use super::{artifact_codec::Codec, *};
 use std::{fs, io::Read, path::Path};
 
-const MAGIC: &[u8; 8] = b"TKNELG01";
+const MAGIC: &[u8; 8] = b"TKNELG02";
 const MAX_BYTES: u64 = 4096;
 
 pub(super) fn key(source: &Source) -> [u8; 32] {
@@ -26,6 +26,7 @@ pub(super) fn path(root: &Path, source: &Source) -> PathBuf {
 pub enum ArchiveEligibility {
     Typed,
     Compute,
+    Graphics,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -68,11 +69,14 @@ impl Compiler {
         }
         self.archive_progress.analyzed += 1;
         let analysis = source.analysis()?;
-        let eligibility = if analysis.program.stage == Stage::Compute && analysis.images.is_empty()
-        {
-            ArchiveEligibility::Compute
-        } else {
-            ArchiveEligibility::Typed
+        let canonical_images = analysis.images.is_empty()
+            || CanonicalSampledLayout::for_analysis(&analysis).is_some();
+        let eligibility = match analysis.program.stage {
+            Stage::Compute if canonical_images => ArchiveEligibility::Compute,
+            Stage::Vertex | Stage::Fragment | Stage::Task | Stage::Mesh if canonical_images => {
+                ArchiveEligibility::Graphics
+            }
+            _ => ArchiveEligibility::Typed,
         };
         if let Some(path) = path {
             let mut bytes = MAGIC.to_vec();
@@ -81,6 +85,7 @@ impl Compiler {
             bytes.push(match eligibility {
                 ArchiveEligibility::Typed => 0,
                 ArchiveEligibility::Compute => 1,
+                ArchiveEligibility::Graphics => 2,
             });
             bytes.extend_from_slice(&crate::sha256::sha256(&bytes));
             crate::ampere::provenance::atomic(&path, &bytes)
@@ -123,6 +128,13 @@ pub(super) fn load(
     match input {
         [0] => Ok(Some(ArchiveEligibility::Typed)),
         [1] if program.stage == Stage::Compute => Ok(Some(ArchiveEligibility::Compute)),
+        [2] if matches!(
+            program.stage,
+            Stage::Vertex | Stage::Fragment | Stage::Task | Stage::Mesh
+        ) =>
+        {
+            Ok(Some(ArchiveEligibility::Graphics))
+        }
         _ => Err("native eligibility classification/trailing bytes mismatch".into()),
     }
 }

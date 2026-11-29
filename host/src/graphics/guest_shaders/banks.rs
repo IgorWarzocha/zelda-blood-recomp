@@ -6,12 +6,6 @@ mod policy {
     //! invocation word values. Only an actual launch patch changes their policy.
     use super::*;
 
-    pub(super) enum Storage {
-        Source { offset: usize, len: usize },
-        Private(usize),
-        Mutable,
-    }
-
     pub(in crate::graphics::guest_shaders) struct Policy {
         readonly: u32,
         domain: bool,
@@ -20,27 +14,8 @@ mod policy {
     }
 
     impl Policy {
-        pub(super) fn new(analysis: &n::Analysis, storage: impl Fn(usize) -> Storage) -> Self {
-            let mut domain = analysis.qualified_constant_bytes.is_some_and(|bytes| {
-                matches!(storage(1), Storage::Source { offset, len }
-                if offset == analysis.program.constants_offset as usize
-                    && len == analysis.program.constants_bytes as usize
-                    && offset.is_multiple_of(4) && len >= bytes as usize)
-            });
-            let mut readonly = 0;
-            for used in &analysis.native_constants {
-                let slot = usize::from(used.bank);
-                let (private, covers) = match storage(slot) {
-                    Storage::Source { offset, len } => (
-                        true,
-                        offset.is_multiple_of(4) && len >= used.minimum_bytes as usize,
-                    ),
-                    Storage::Private(len) if len != 0 => (true, len >= used.minimum_bytes as usize),
-                    _ => (false, false),
-                };
-                readonly |= u32::from(private) << slot;
-                domain &= used.minimum_bytes == 0 || covers;
-            }
+        pub(super) fn new(analysis: &n::Analysis) -> Self {
+            let (readonly, domain) = n::static_constant_policy(analysis);
             Self {
                 readonly,
                 domain,

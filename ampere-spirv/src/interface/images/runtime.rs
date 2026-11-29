@@ -58,7 +58,7 @@ impl ImageBinding {
         enabled
             && self.kind == ImageKind::Sampled
             && self.shape != ImageShape::Buffer
-            && self.count > 1
+            && self.count >= 1
     }
 
     fn same_executable(&self, other: &Self, runtime: bool) -> bool {
@@ -96,7 +96,7 @@ impl SamplerBinding {
     /// device flag. Hardware wrapping remains on the live sampler objects.
     pub fn runtime_array(&self, directory: bool) -> bool {
         directory
-            && (2..=MAX_RUNTIME_SAMPLER_COUNT).contains(&self.count)
+            && (1..=MAX_RUNTIME_SAMPLER_COUNT).contains(&self.count)
             && self.binding % super::super::IMAGE_BINDING_STRIDE == 255
             && self.address_modes.len() == self.count as usize
             && self

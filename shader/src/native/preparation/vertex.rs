@@ -64,6 +64,8 @@ pub fn asset_vertex_candidate(
 pub struct AssetVertexSource<'a> {
     source: &'a Source,
     required_inputs: Vec<(u32, u8)>,
+    constant_policy: (u32, bool),
+    canonical_images: Option<CanonicalSampledLayout>,
 }
 
 impl<'a> AssetVertexSource<'a> {
@@ -72,9 +74,16 @@ impl<'a> AssetVertexSource<'a> {
         if source.info().map_err(Source)?.stage != Stage::Vertex {
             return Err(NotVertex);
         }
-        if !source.analysis().map_err(Source)?.images.is_empty() {
-            return Err(Images);
-        }
+        let analysis = source.analysis().map_err(Source)?;
+        let canonical_images = if analysis.images.is_empty() {
+            None
+        } else {
+            let Some(layout) = CanonicalSampledLayout::for_analysis(&analysis) else {
+                return Err(Images);
+            };
+            Some(layout)
+        };
+        let constant_policy = static_constant_policy(&analysis);
         let required_inputs = required_inputs(source)?;
         if required_inputs.is_empty() {
             return Err(NoStaticInputs);
@@ -82,6 +91,8 @@ impl<'a> AssetVertexSource<'a> {
         Ok(Self {
             source,
             required_inputs,
+            constant_policy,
+            canonical_images,
         })
     }
 
@@ -120,13 +131,16 @@ impl<'a> AssetVertexSource<'a> {
                 });
             }
         }
-        let specialization = Specialization {
+        let (readonly_constant_banks, qualified_constant_domain) = self.constant_policy;
+        let mut specialization = Specialization {
             subgroup_size: device.subgroup_size,
             dynamic_texture_offsets: device.dynamic_texture_offsets,
             cooperative_matrix: device.cooperative_matrix,
             preserved_float16: device.preserved_float16,
             shader_fma: device.shader_fma,
             denorm_flush_32: device.denorm_flush_32,
+            readonly_constant_banks,
+            qualified_constant_domain,
             // A real vertex format determines the scalar class of all four Vulkan
             // input components, including its specified zero/one padding. This does
             // not infer a type for an absent attribute location.
@@ -146,6 +160,9 @@ impl<'a> AssetVertexSource<'a> {
             // these retain the ordinary compiler's unused-field representation.
             ..Specialization::default()
         };
+        if let Some(layout) = &self.canonical_images {
+            layout.apply(&mut specialization);
+        }
         let identity = compilation_identity(source, &specialization).map_err(Canonical)?;
         Ok(AssetVertexCandidate {
             source: source.identity(),

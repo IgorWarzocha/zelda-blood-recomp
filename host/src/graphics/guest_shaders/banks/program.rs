@@ -1,15 +1,8 @@
 //! Source-owned bank layout. Capture writes only invocation values at compiled offsets.
-use super::policy::{Policy, Storage};
+use super::policy::Policy;
 use super::*;
 mod capture;
 pub(in crate::graphics::guest_shaders) use capture::CapturedBanks;
-
-#[derive(Clone, Copy)]
-pub(in crate::graphics::guest_shaders) enum Shape {
-    Empty,
-    Immutable(usize),
-    Guest,
-}
 
 struct Run {
     at: usize,
@@ -152,7 +145,6 @@ impl Program {
         let info = analysis.program;
         validate_layout(info)?;
         let mut operations = Vec::new();
-        let mut shapes = [Shape::Empty; n::CBUF_COUNT];
         let mut seen = [false; n::CBUF_COUNT];
         for usage in &analysis.constants {
             let slot = usize::from(usage.bank);
@@ -181,22 +173,10 @@ impl Program {
                 }),
                 i => Operation::Guest(i - 3),
             };
-            shapes[slot] = match &operation {
-                Operation::Bytes(bytes) => Shape::Immutable(bytes.len),
-                Operation::Source { len, .. } => Shape::Immutable(*len),
-                Operation::Guest(_) => Shape::Guest,
-            };
             operations.push((slot, operation));
         }
         Ok(Self {
-            policy: Policy::new(analysis, |slot| match shapes[slot] {
-                Shape::Immutable(len) if slot == 1 => Storage::Source {
-                    offset: info.constants_offset as usize,
-                    len,
-                },
-                Shape::Immutable(len) => Storage::Private(len),
-                Shape::Guest | Shape::Empty => Storage::Mutable,
-            }),
+            policy: Policy::new(analysis),
             packet: PacketPlan::new(&operations),
             guest_uniforms: operations.iter().fold(0, |mask, (_, op)| match op {
                 Operation::Guest(index) => mask | (1 << index),

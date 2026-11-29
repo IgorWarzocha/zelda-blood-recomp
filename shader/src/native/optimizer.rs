@@ -13,12 +13,56 @@ use std::{
     time::Instant,
 };
 
+static MODE: OnceLock<Mode> = OnceLock::new();
 static VERIFIED: OnceLock<Result<(), String>> = OnceLock::new();
 static COMPILED: AtomicU64 = AtomicU64::new(0);
 static CACHE_HITS: AtomicU64 = AtomicU64::new(0);
 static INPUT_BYTES: AtomicU64 = AtomicU64::new(0);
 static OUTPUT_BYTES: AtomicU64 = AtomicU64::new(0);
 static COMPILE_MS: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::native) enum Mode {
+    Direct,
+    ValidateOnly,
+    Optimize,
+}
+
+impl Mode {
+    pub(in crate::native) fn uses_optimizer(self) -> bool {
+        matches!(self, Self::Optimize)
+    }
+
+    pub(in crate::native) fn uses_validator(self) -> bool {
+        matches!(self, Self::ValidateOnly | Self::Optimize)
+    }
+
+    pub(in crate::native) fn artifact_tag(self) -> u8 {
+        match self {
+            Self::Optimize => 1,
+            Self::Direct | Self::ValidateOnly => 2,
+        }
+    }
+
+    pub(in crate::native) fn identity_tag(self) -> &'static str {
+        match self {
+            Self::Optimize => "spirv-opt",
+            Self::Direct | Self::ValidateOnly => "direct",
+        }
+    }
+}
+
+pub(in crate::native) fn mode() -> Mode {
+    *MODE.get_or_init(|| {
+        if std::env::var_os("ZELDA_SPIRV_OPT").is_some_and(|v| v == "1") {
+            Mode::Optimize
+        } else if std::env::var_os("ZELDA_VALIDATE_SPIRV").is_some_and(|v| v == "1") {
+            Mode::ValidateOnly
+        } else {
+            Mode::Direct
+        }
+    })
+}
 
 pub(super) fn progress() -> super::OptimizerProgress {
     super::OptimizerProgress {
@@ -30,20 +74,33 @@ pub(super) fn progress() -> super::OptimizerProgress {
 
 pub(super) fn verify() -> Result<(), CompileFailure> {
     VERIFIED.get_or_init(|| {
-        // The standalone CLIs contribute build-time pass-list/identity
-        // inputs. Only this owned executable and its libraries execute.
-        for (path, expected) in [
-            (env!("ZELDA_SPIRV_NATIVE_OPT_PATH"), env!("ZELDA_SPIRV_NATIVE_OPT_HASH")),
-            (env!("ZELDA_SPIRV_OPT_LIBRARY_PATH"), env!("ZELDA_SPIRV_OPT_LIBRARY_HASH")),
-            (env!("ZELDA_SPIRV_CORE_LIBRARY_PATH"), env!("ZELDA_SPIRV_CORE_LIBRARY_HASH")),
-        ] {
-            let bytes = std::fs::read(path).map_err(|error| format!("read {path}: {error}"))?;
-            let actual = crate::identity::hex_encode(&crate::sha256::sha256(&bytes));
-            if actual != expected {
-                return Err(format!("SPIRV-Tools input changed since build: {path}; rebuild shader"));
+        let active_mode = mode();
+        if active_mode.uses_validator() {
+            // The standalone CLIs contribute build-time pass-list/identity
+            // inputs. Only this owned executable and its libraries execute.
+            for (path, expected) in [
+                (env!("ZELDA_SPIRV_NATIVE_OPT_PATH"), env!("ZELDA_SPIRV_NATIVE_OPT_HASH")),
+                (env!("ZELDA_SPIRV_OPT_LIBRARY_PATH"), env!("ZELDA_SPIRV_OPT_LIBRARY_HASH")),
+                (env!("ZELDA_SPIRV_CORE_LIBRARY_PATH"), env!("ZELDA_SPIRV_CORE_LIBRARY_HASH")),
+            ] {
+                let bytes = std::fs::read(path).map_err(|error| format!("read {path}: {error}"))?;
+                let actual = crate::identity::hex_encode(&crate::sha256::sha256(&bytes));
+                if actual != expected {
+                    return Err(format!("SPIRV-Tools input changed since build: {path}; rebuild shader"));
+                }
             }
         }
-        eprintln!("native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps={} per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled", ACTIVE);
+        match active_mode {
+            Mode::Direct => eprintln!(
+                "native compiler: mode=direct (ampere-spirv -> RADV NIR/ACO, external spirv-opt/spirv-val bypassed; set ZELDA_SPIRV_OPT=1 or ZELDA_VALIDATE_SPIRV=1 to opt in), typed artifact cache enabled"
+            ),
+            Mode::ValidateOnly => eprintln!(
+                "native compiler: mode=validate-only (ampere-spirv + Vulkan1.4 spirv-val, external spirv-opt bypassed; max_active_validator_heaps={ACTIVE}), typed artifact cache enabled"
+            ),
+            Mode::Optimize => eprintln!(
+                "native compiler: mode=spirv-opt (maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps={ACTIVE} per-process), typed artifact cache enabled"
+            ),
+        }
         Ok(())
     }).clone().map_err(CompileFailure::Optimizer)
 }
@@ -51,7 +108,7 @@ pub(super) fn verify() -> Result<(), CompileFailure> {
 pub(super) fn cache_hit() {
     let count = CACHE_HITS.fetch_add(1, Ordering::Relaxed) + 1;
     if count.is_power_of_two() {
-        eprintln!("native optimizer: optimized typed disk-cache hits={count}");
+        eprintln!("native optimizer: typed disk-cache hits={count}");
     }
 }
 
@@ -60,25 +117,54 @@ pub(super) fn optimize(
     large_cfg: bool,
     dynamic_texture_offsets: bool,
 ) -> Result<(), CompileFailure> {
+    let active_mode = mode();
+    if active_mode == Mode::Direct {
+        if artifact.spirv.len() < 5 || artifact.spirv[0] != 0x07230203 {
+            return Err(CompileFailure::Optimizer(
+                "malformed direct SPIR-V module".into(),
+            ));
+        }
+        let bytes = (artifact.spirv.len() * std::mem::size_of::<u32>()) as u64;
+        INPUT_BYTES.fetch_add(bytes, Ordering::Relaxed);
+        OUTPUT_BYTES.fetch_add(bytes, Ordering::Relaxed);
+        let count = COMPILED.fetch_add(1, Ordering::Relaxed) + 1;
+        if count.is_power_of_two() {
+            eprintln!(
+                "native compiler: direct_emitted={count} bytes={} mode=direct",
+                OUTPUT_BYTES.load(Ordering::Relaxed),
+            );
+        }
+        return Ok(());
+    }
     let _slot = Slot::acquire()?;
     let started = Instant::now();
-    if large_cfg {
-        eprintln!(
-            "native optimizer: large-CFG policy=maintained-O/local-redundancy input_words={} function_blocks>8192; global value-numbering exceeded 19GiB on captured native CFG; input/output validation retained",
-            artifact.spirv.len()
-        );
-    }
-    let (bytes_in, bytes_out) = transform::optimize(artifact, large_cfg, dynamic_texture_offsets)?;
+    let (bytes_in, bytes_out) = match active_mode {
+        Mode::ValidateOnly => {
+            let bytes = transform::validate_only(artifact, dynamic_texture_offsets)?;
+            (bytes, bytes)
+        }
+        Mode::Optimize => {
+            if large_cfg {
+                eprintln!(
+                    "native optimizer: large-CFG policy=maintained-O/local-redundancy input_words={} function_blocks>8192; global value-numbering exceeded 19GiB on captured native CFG; input/output validation retained",
+                    artifact.spirv.len()
+                );
+            }
+            transform::optimize(artifact, large_cfg, dynamic_texture_offsets)?
+        }
+        Mode::Direct => unreachable!(),
+    };
     INPUT_BYTES.fetch_add(bytes_in, Ordering::Relaxed);
     OUTPUT_BYTES.fetch_add(bytes_out, Ordering::Relaxed);
     COMPILE_MS.fetch_add(started.elapsed().as_millis() as u64, Ordering::Relaxed);
     let count = COMPILED.fetch_add(1, Ordering::Relaxed) + 1;
     if count.is_power_of_two() {
         eprintln!(
-            "native optimizer: optimized={count} input_bytes={} output_bytes={} accumulated_cpu_wall_ms={} pipeline=maintained-O-based input_and_output_validated=true",
+            "native optimizer: compiled={count} input_bytes={} output_bytes={} accumulated_cpu_wall_ms={} mode={:?}",
             INPUT_BYTES.load(Ordering::Relaxed),
             OUTPUT_BYTES.load(Ordering::Relaxed),
-            COMPILE_MS.load(Ordering::Relaxed)
+            COMPILE_MS.load(Ordering::Relaxed),
+            active_mode,
         );
     }
     Ok(())

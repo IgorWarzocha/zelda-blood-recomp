@@ -14,8 +14,7 @@ pub(super) use queue::{Demand, Predictions};
 use queue::{Inbox, Job};
 
 type Key = [u8; 32];
-const BASE_LANES: usize = 2;
-const MAX_LANES: usize = 6;
+const BASE_LANES: usize = 6;
 
 #[derive(Clone)]
 pub(super) struct Compiled {
@@ -210,7 +209,8 @@ impl Workers {
         });
         let mut workers = Vec::new();
         let cpus = std::thread::available_parallelism().map_or(1, usize::from);
-        let lanes = cpus.min(BASE_LANES.max(cpus / 2)).min(MAX_LANES);
+        let max_lanes = cpus.saturating_sub(2).clamp(4, 14);
+        let lanes = cpus.min(max_lanes);
         for index in 0..lanes {
             let inbox = inbox.clone();
             let mut compiler = compiler.fork_worker();
@@ -219,7 +219,7 @@ impl Workers {
                 .spawn(move || {
                     let _lane = Lane(inbox.clone());
                     let mut completed = 0;
-                    while let Some((job, permit)) = inbox.next(index >= BASE_LANES, index != 0) {
+                    while let Some((job, permit)) = inbox.next(index != 0) {
                         let Job {
                             request,
                             producer,

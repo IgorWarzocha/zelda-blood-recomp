@@ -50,6 +50,7 @@ pub(super) fn run(
     publish_coverage(&coverage, receipts)?;
     let mut lookup = compiler.fork_worker();
     let mut artifacts = 0;
+    let mut graphics_artifacts = 0;
     let mut events = 0;
     let mut typed = 0;
     let mut unavailable = 0;
@@ -101,10 +102,16 @@ pub(super) fn run(
                             Some(artifact.fingerprint),
                             None,
                         );
-                        artifacts += 1;
+                        let outcome = if artifact.stage == n::Stage::Compute {
+                            artifacts += 1;
+                            "compute"
+                        } else {
+                            graphics_artifacts += 1;
+                            "graphics"
+                        };
                         (
                             index,
-                            "compute",
+                            outcome,
                             Some(hex(&artifact.fingerprint)),
                             None,
                             files,
@@ -173,7 +180,7 @@ pub(super) fn run(
     write(
         receipts,
         &format!(
-            "{{\"kind\":\"done\",{header},\"artifacts\":{artifacts},\"graphics_artifacts\":0,\"generic_graphics_artifacts\":0,\"candidate_artifacts\":{candidate_artifacts},\"candidate_cache_hits\":{candidate_cache_hits},\"typed\":{typed},\"unavailable\":{},\"events\":{events},\"declared_programs\":{},\"declared_stages\":{},\"unresolved_declarations\":{},\"whole_title_ready\":false,\"coverage_files\":{}}}",
+            "{{\"kind\":\"done\",{header},\"artifacts\":{artifacts},\"graphics_artifacts\":{graphics_artifacts},\"generic_graphics_artifacts\":0,\"candidate_artifacts\":{candidate_artifacts},\"candidate_cache_hits\":{candidate_cache_hits},\"typed\":{typed},\"unavailable\":{},\"events\":{events},\"declared_programs\":{},\"declared_stages\":{},\"unresolved_declarations\":{},\"whole_title_ready\":false,\"coverage_files\":{}}}",
             unavailable + candidate_unavailable,
             coverage.programs(),
             coverage.stages(),
@@ -182,7 +189,7 @@ pub(super) fn run(
         ),
     )?;
     eprintln!(
-        "prepare-shaders: complete events={events} compute={artifacts} candidates={candidate_artifacts} elapsed_ms={}; checked CPU products only",
+        "prepare-shaders: complete events={events} compute={artifacts} graphics={graphics_artifacts} candidates={candidate_artifacts} elapsed_ms={}; checked CPU products only",
         started.elapsed().as_millis(),
     );
     Ok(report)

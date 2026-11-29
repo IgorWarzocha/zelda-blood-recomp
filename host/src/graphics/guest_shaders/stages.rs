@@ -136,6 +136,7 @@ impl Cache {
                     catalogues,
                     &witnesses,
                     caps.null_descriptor,
+                    caps.runtime_arrays && caps.sampled_nonuniform && caps.null_descriptor,
                 )?;
                 let witnesses =
                     directory.selection_witnesses(analysis, words, &descriptors, &witnesses)?;

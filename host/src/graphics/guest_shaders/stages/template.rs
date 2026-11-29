@@ -64,6 +64,7 @@ mod fragment_lead {
                 &self.recipes.catalogues,
                 &witnesses,
                 gpu.null_descriptor,
+                gpu.runtime_arrays && gpu.sampled_nonuniform && gpu.null_descriptor,
             ) else {
                 return;
             };

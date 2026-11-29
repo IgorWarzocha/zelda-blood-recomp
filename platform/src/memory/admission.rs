@@ -136,10 +136,18 @@ impl CompilationPermit {
     /// than inferred from an optimizer's temporarily small resident set.
     /// Large expansions may exhaust this class and use the existing retry.
     pub fn cold_initial_estimate(code_bytes: usize) -> u64 {
-        (512u64 << 20)
-            .saturating_add((code_bytes as u64).saturating_mul(8192))
-            .max(1u64 << 30)
-            .min(Self::cold_estimate(code_bytes))
+        let external_opt = std::env::var_os("ZELDA_SPIRV_OPT").is_some_and(|v| v == "1");
+        if external_opt {
+            (512u64 << 20)
+                .saturating_add((code_bytes as u64).saturating_mul(8192))
+                .max(1u64 << 30)
+                .min(Self::cold_estimate(code_bytes))
+        } else {
+            (128u64 << 20)
+                .saturating_add((code_bytes as u64).saturating_mul(2048))
+                .max(256u64 << 20)
+                .min(Self::cold_estimate(code_bytes))
+        }
     }
 
     pub fn cold_headroom(code_bytes: usize) -> u64 {

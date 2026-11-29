@@ -129,15 +129,23 @@ fn admit(
     let canonical = hex(&owner(&digest));
     let state = match compiler.retained_archive_eligibility(&source) {
         Some(n::ArchiveEligibility::Typed) => Some(typed(compiler, &source)?),
-        Some(n::ArchiveEligibility::Compute) => {
-            let spec = target.original_specialization(&source)?;
-            compiler
-                .load_prepared(&source, &spec)
-                .map_err(|e| e.to_string())?
-                .map(|artifact| {
-                    product(compiler, &source, &spec, &artifact.fingerprint).map(State::Warm)
-                })
-                .transpose()?
+        Some(n::ArchiveEligibility::Compute | n::ArchiveEligibility::Graphics) => {
+            if target.sampled_limit == 0
+                && source
+                    .analysis()
+                    .is_ok_and(|analysis| !analysis.images.is_empty())
+            {
+                Some(typed(compiler, &source)?)
+            } else {
+                let spec = target.original_specialization(&source)?;
+                compiler
+                    .load_prepared(&source, &spec)
+                    .map_err(|e| e.to_string())?
+                    .map(|artifact| {
+                        product(compiler, &source, &spec, &artifact.fingerprint).map(State::Warm)
+                    })
+                    .transpose()?
+            }
         }
         None => None,
     };
@@ -165,7 +173,7 @@ pub(super) fn compile(
         return Err("packet differs from its archive source owner".into());
     }
     match isolated::original(root, &digest, target, compiler, cancel)? {
-        sources::Outcome::Compute(artifact) => {
+        sources::Outcome::Compute(artifact) | sources::Outcome::Graphics(artifact) => {
             let source = n::Source::load_original(root, &digest)?;
             let spec = target.original_specialization(&source)?;
             product(compiler, &source, &spec, &artifact.fingerprint).map(State::Ready)

@@ -255,98 +255,265 @@ impl Window {
             self.operation_seals,
         )
     }
+}
 
-    /// Execute one parallelizable step inline end-to-end on a chunk worker core,
-    /// bypassing micro-job dispatch to `RecordingPool`.
-    pub(super) fn execute_chunk_step(
+enum PrefetchedStep {
+    Draw(Result<Option<render::DrawInvocation>, BootFault>),
+    Dispatch(Result<(guest_shaders::StageInvocation, nvn::LaunchPlan), BootFault>),
+}
+
+struct ChunkPrefetch<'a> {
+    slots: Vec<Option<PrefetchedStep>>,
+    warmed: bool,
+    shaders: &'a guest_shaders::State,
+}
+
+impl<'a> ChunkPrefetch<'a> {
+    fn new(shaders: &'a guest_shaders::State) -> Self {
+        Self {
+            slots: Vec::new(),
+            warmed: false,
+            shaders,
+        }
+    }
+
+    fn take(&mut self, index: usize) -> Option<PrefetchedStep> {
+        self.slots.get_mut(index).and_then(Option::take)
+    }
+
+    /// Pre-capture and promote ALL unresolved cold shader invocations across
+    /// the remaining chunk steps BEFORE blocking on the first cold wait, so N
+    /// cold shaders compile in one parallel wave across all compiler lanes.
+    fn warm_suffix(
+        &mut self,
+        steps: &[Step],
+        start: usize,
+        incoming: &Context,
+        owner: &mut Realize<'_>,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) {
+        if self.warmed || start >= steps.len() {
+            return;
+        }
+        self.warmed = true;
+        self.slots.resize_with(steps.len(), || None);
+        for (idx, step) in steps.iter().enumerate().skip(start) {
+            if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                break;
+            }
+            match step {
+                Step::Draw { draw, site, local } => {
+                    let operands = LaunchOperands::new(local, incoming, owner.values);
+                    let sources = render::DrawSources::new(*draw, &operands);
+                    for source in sources.analysis().into_iter().flatten() {
+                        if !source.analysis_result_ready() {
+                            source.nominate_ordered_analysis();
+                            let _ = source.prepared_analysis();
+                        }
+                    }
+                    let capture = site.capture_invocation_inline(
+                        sources,
+                        &operands,
+                        owner.device,
+                        owner.resources,
+                        owner.render,
+                        owner.shaders,
+                        owner.recording_pool,
+                    );
+                    if let Ok(Some(ref invocation)) = capture {
+                        owner.shaders.require_invocations(&invocation.stages);
+                    }
+                    self.slots[idx] = Some(PrefetchedStep::Draw(capture));
+                }
+                Step::Dispatch {
+                    dispatch,
+                    site,
+                    local,
+                } => {
+                    let operands = LaunchOperands::new(local, incoming, owner.values);
+                    if let Some(source) = operands.source(5)
+                        && !source.analysis_result_ready()
+                    {
+                        source.nominate_ordered_analysis();
+                        let _ = source.prepared_analysis();
+                    }
+                    let capture = site.capture_inline(
+                        *dispatch,
+                        &operands,
+                        owner.device,
+                        owner.resources,
+                        owner.shaders,
+                        owner.recording_pool,
+                    );
+                    if let Ok((ref invocation, _)) = capture {
+                        owner.shaders.require_invocation(invocation);
+                    }
+                    self.slots[idx] = Some(PrefetchedStep::Dispatch(capture));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Drop for ChunkPrefetch<'_> {
+    fn drop(&mut self) {
+        for slot in self.slots.drain(..) {
+            match slot {
+                Some(PrefetchedStep::Draw(Ok(Some(mut invocation)))) => {
+                    let inputs = std::mem::take(&mut invocation.stages);
+                    self.shaders.discard_invocations(inputs);
+                }
+                Some(PrefetchedStep::Dispatch(Ok((invocation, _)))) => {
+                    self.shaders
+                        .discard_invocations([Some(invocation), None, None, None]);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Window {
+    /// Execute a slice of parallelizable steps inline end-to-end on a chunk
+    /// worker core. On the warm path this runs directly with zero lookahead;
+    /// the instant any step hits a cold shader, all remaining steps in the
+    /// chunk are pre-submitted to `artifact_flights` before blocking.
+    pub(super) fn execute_chunk_steps(
+        &mut self,
+        steps: &[Step],
+        incoming: &Context,
+        owner: &mut Realize<'_>,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), BootFault> {
+        let mut prefetch = ChunkPrefetch::new(owner.shaders);
+        for (idx, step) in steps.iter().enumerate() {
+            if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                break;
+            }
+            let capacity = nvn::CommandCapacity::current().source_operations;
+            if self
+                .pending
+                .as_ref()
+                .is_some_and(|r| r.native_commands() >= capacity)
+            {
+                self.operation_seals += 1;
+                self.flush_pending_with(owner)?;
+            }
+            match step {
+                Step::Draw { draw, site, local } => {
+                    let operands = LaunchOperands::new(local, incoming, owner.values);
+                    let sources = render::DrawSources::new(*draw, &operands);
+                    let prefetched = match prefetch.take(idx) {
+                        Some(PrefetchedStep::Draw(capture)) => Some(capture),
+                        _ => None,
+                    };
+                    if prefetched.is_none() {
+                        for source in sources.analysis().into_iter().flatten() {
+                            if !source.analysis_result_ready() {
+                                source.nominate_ordered_analysis();
+                                let _ = source.prepared_analysis();
+                            }
+                        }
+                    }
+                    if let Some(test) = sources.condition {
+                        self.execute_conditional_draw_inline(
+                            site,
+                            sources,
+                            &operands,
+                            test,
+                            owner,
+                            prefetched,
+                            |owner| prefetch.warm_suffix(steps, idx + 1, incoming, owner, cancelled),
+                        )?;
+                    } else {
+                        self.execute_draw_inline(
+                            site,
+                            sources,
+                            &operands,
+                            owner,
+                            prefetched,
+                            |owner| prefetch.warm_suffix(steps, idx + 1, incoming, owner, cancelled),
+                        )?;
+                    }
+                }
+                Step::Dispatch {
+                    dispatch,
+                    site,
+                    local,
+                } => {
+                    let (invocation, plan) = match prefetch.take(idx) {
+                        Some(PrefetchedStep::Dispatch(capture)) => capture?,
+                        _ => {
+                            let operands = LaunchOperands::new(local, incoming, owner.values);
+                            if let Some(source) = operands.source(5)
+                                && !source.analysis_result_ready()
+                            {
+                                source.nominate_ordered_analysis();
+                                let _ = source.prepared_analysis();
+                            }
+                            site.capture_inline(
+                                *dispatch,
+                                &operands,
+                                owner.device,
+                                owner.resources,
+                                owner.shaders,
+                                owner.recording_pool,
+                            )?
+                        }
+                    };
+                    self.native.requirements.contextual();
+                    let inputs = [Some(invocation), None, None, None];
+                    if guest_shaders::State::has_pending_stage(&inputs) {
+                        owner.shaders.require_invocations(&inputs);
+                        prefetch.warm_suffix(steps, idx + 1, incoming, owner, cancelled);
+                        self.flush_pending_ready(owner.device)?;
+                    }
+                    let [Some(packet), None, None, None] =
+                        owner
+                            .shaders
+                            .resolve_invocations_inline(owner.device, inputs, None)?
+                    else {
+                        unreachable!("one stage packet per captured dispatch");
+                    };
+                    if !self.pending_gates.is_empty() {
+                        self.flush_pending_with(owner)?;
+                    }
+                    let recording = self
+                        .pending
+                        .get_or_insert_with(|| owner.device.begin_recording());
+                    let marker = dispatch.record_prepared(
+                        &plan,
+                        packet,
+                        owner.shaders,
+                        owner.device,
+                        recording,
+                        &mut self.native.requirements,
+                        owner.scene_enabled,
+                    )?;
+                    self.pending_has_unconditional = true;
+                    if let Some(marker) = marker {
+                        self.flush_pending_with(owner)?;
+                        self.native
+                            .point(self.native.span.programs.len(), &Point::Scene(marker));
+                    }
+                    self.admitted += 1;
+                    self.compute += 1;
+                    self.recorded += 1;
+                }
+                other => self.execute_non_shader_chunk_step(other, incoming, owner)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn execute_non_shader_chunk_step(
         &mut self,
         step: &Step,
         incoming: &Context,
         owner: &mut Realize<'_>,
     ) -> Result<(), BootFault> {
-        let capacity = nvn::CommandCapacity::current().source_operations;
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|r| r.native_commands() >= capacity)
-        {
-            self.operation_seals += 1;
-            self.flush_pending_with(owner)?;
-        }
         match step {
-            Step::Draw { draw, site, local } => {
-                let operands = LaunchOperands::new(local, incoming, owner.values);
-                let sources = render::DrawSources::new(*draw, &operands);
-                for source in sources.analysis().into_iter().flatten() {
-                    if !source.analysis_result_ready() {
-                        source.nominate_ordered_analysis();
-                        let _ = source.prepared_analysis();
-                    }
-                }
-                if let Some(test) = sources.condition {
-                    self.execute_conditional_draw_inline(site, sources, &operands, test, owner)
-                } else {
-                    self.execute_draw_inline(site, sources, &operands, owner)
-                }
-            }
-            Step::Dispatch {
-                dispatch,
-                site,
-                local,
-            } => {
-                let operands = LaunchOperands::new(local, incoming, owner.values);
-                if let Some(source) = operands.source(5)
-                    && !source.analysis_result_ready()
-                {
-                    source.nominate_ordered_analysis();
-                    let _ = source.prepared_analysis();
-                }
-                self.native.requirements.contextual();
-                let (invocation, plan) = site.capture_inline(
-                    *dispatch,
-                    &operands,
-                    owner.device,
-                    owner.resources,
-                    owner.shaders,
-                    owner.recording_pool,
-                )?;
-                let inputs = [Some(invocation), None, None, None];
-                if guest_shaders::State::has_pending_stage(&inputs) {
-                    self.flush_pending_ready(owner.device)?;
-                }
-                let [Some(packet), None, None, None] =
-                    owner
-                        .shaders
-                        .resolve_invocations_inline(owner.device, inputs, None)?
-                else {
-                    unreachable!("one stage packet per captured dispatch");
-                };
-                if !self.pending_gates.is_empty() {
-                    self.flush_pending_with(owner)?;
-                }
-                let recording = self
-                    .pending
-                    .get_or_insert_with(|| owner.device.begin_recording());
-                let marker = dispatch.record_prepared(
-                    &plan,
-                    packet,
-                    owner.shaders,
-                    owner.device,
-                    recording,
-                    &mut self.native.requirements,
-                    owner.scene_enabled,
-                )?;
-                self.pending_has_unconditional = true;
-                if let Some(marker) = marker {
-                    self.flush_pending_with(owner)?;
-                    self.native
-                        .point(self.native.span.programs.len(), &Point::Scene(marker));
-                }
-                self.admitted += 1;
-                self.compute += 1;
-                self.recorded += 1;
-                Ok(())
-            }
             Step::Samples { destination } => {
                 let Some(samples) = owner.samples else {
                     return Err(fault("NVN samples passed needs precise occlusion queries"));
@@ -424,7 +591,9 @@ impl Window {
                 }
                 Ok(())
             }
-            Step::Call { .. } => unreachable!("call step in command chunk"),
+            Step::Draw { .. } | Step::Dispatch { .. } | Step::Call { .. } => {
+                unreachable!("non-shader chunk step")
+            }
         }
     }
 
@@ -434,24 +603,37 @@ impl Window {
         sources: render::DrawSources<'_>,
         operands: &LaunchOperands<'_>,
         owner: &mut Realize<'_>,
+        prefetched: Option<Result<Option<render::DrawInvocation>, BootFault>>,
+        warm_suffix: impl FnOnce(&mut Realize<'_>),
     ) -> Result<(), BootFault> {
         self.native.requirements.contextual();
-        self.native.requirements.modes(owner.modes)?;
-        let Some(mut invocation) = site.capture_invocation_inline(
-            sources,
-            operands,
-            owner.device,
-            owner.resources,
-            owner.render,
-            owner.shaders,
-            owner.recording_pool,
-        )?
-        else {
+        if let Err(error) = self.native.requirements.modes(owner.modes) {
+            if let Some(Ok(Some(mut invocation))) = prefetched {
+                let inputs = std::mem::take(&mut invocation.stages);
+                owner.shaders.discard_invocations(inputs);
+            }
+            return Err(error);
+        }
+        let capture = match prefetched {
+            Some(capture) => capture,
+            None => site.capture_invocation_inline(
+                sources,
+                operands,
+                owner.device,
+                owner.resources,
+                owner.render,
+                owner.shaders,
+                owner.recording_pool,
+            ),
+        };
+        let Some(mut invocation) = capture? else {
             return Ok(());
         };
         let inputs = std::mem::take(&mut invocation.stages);
         let tail_fault = invocation.capture_error.take();
         if guest_shaders::State::has_pending_stage(&inputs) {
+            owner.shaders.require_invocations(&inputs);
+            warm_suffix(owner);
             self.flush_pending_ready(owner.device)?;
         }
         let stages =
@@ -498,25 +680,39 @@ impl Window {
         operands: &LaunchOperands<'_>,
         test: Condition,
         owner: &mut Realize<'_>,
+        prefetched: Option<Result<Option<render::DrawInvocation>, BootFault>>,
+        warm_suffix: impl FnOnce(&mut Realize<'_>),
     ) -> Result<(), BootFault> {
         let mut body = Native::default();
         body.requirements.contextual();
-        let capture = body.requirements.modes(owner.modes).and_then(|()| {
-            site.capture_invocation_inline(
-                sources,
-                operands,
-                owner.device,
-                owner.resources,
-                owner.render,
-                owner.shaders,
-                owner.recording_pool,
-            )
-        });
+        let capture = match body.requirements.modes(owner.modes) {
+            Err(error) => {
+                if let Some(Ok(Some(mut invocation))) = prefetched {
+                    let inputs = std::mem::take(&mut invocation.stages);
+                    owner.shaders.discard_invocations(inputs);
+                }
+                Err(error)
+            }
+            Ok(()) => match prefetched {
+                Some(capture) => capture,
+                None => site.capture_invocation_inline(
+                    sources,
+                    operands,
+                    owner.device,
+                    owner.resources,
+                    owner.render,
+                    owner.shaders,
+                    owner.recording_pool,
+                ),
+            },
+        };
         let (invocation, stages) = match capture {
             Ok(Some(mut invocation)) => {
                 let inputs = std::mem::take(&mut invocation.stages);
                 let tail_fault = invocation.capture_error.take();
                 if guest_shaders::State::has_pending_stage(&inputs) {
+                    owner.shaders.require_invocations(&inputs);
+                    warm_suffix(owner);
                     self.flush_pending_ready(owner.device)?;
                 }
                 match owner

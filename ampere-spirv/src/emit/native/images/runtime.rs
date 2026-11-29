@@ -124,7 +124,7 @@ impl Gen {
             }
             lookup::Count::Runtime { maximum } => {
                 let maximum = self.uconst(maximum);
-                let lower = spv_binary!(self.module, OpUGreaterThan, self.bool_ty, count, self.one);
+                let lower = spv_binary!(self.module, OpUGreaterThan, self.bool_ty, count, self.zero);
                 let upper =
                     spv_binary!(self.module, OpULessThanEqual, self.bool_ty, count, maximum);
                 spv_binary!(self.module, OpLogicalAnd, self.bool_ty, lower, upper)
@@ -220,7 +220,7 @@ impl Gen {
                 // Independent texture20 and sampler12 bounds cover real map
                 // occupancy. Neither bound allocates or authorizes a tail.
                 let maximum = self.uconst(maximum);
-                let lower = spv_binary!(self.module, OpUGreaterThan, self.bool_ty, count, self.one);
+                let lower = spv_binary!(self.module, OpUGreaterThan, self.bool_ty, count, self.zero);
                 let upper =
                     spv_binary!(self.module, OpULessThanEqual, self.bool_ty, count, maximum);
                 spv_binary!(self.module, OpLogicalAnd, self.bool_ty, lower, upper)

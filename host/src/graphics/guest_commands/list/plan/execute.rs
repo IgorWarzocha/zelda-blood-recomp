@@ -382,18 +382,12 @@ impl ExecutionPlan {
                         modes,
                         scene_enabled,
                     };
-                    let mut result = Ok(());
-                    for step in &plan.steps[range] {
-                        if cancelled.load(Ordering::Acquire) {
-                            break;
-                        }
-                        if let Err(error) =
-                            chunk_window.execute_chunk_step(step, &incoming, &mut owner)
-                        {
-                            result = Err(error);
-                            break;
-                        }
-                    }
+                    let mut result = chunk_window.execute_chunk_steps(
+                        &plan.steps[range],
+                        &incoming,
+                        &mut owner,
+                        &cancelled,
+                    );
                     if !cancelled.load(Ordering::Acquire) {
                         if let Err(error) = chunk_window.seal_with(&owner) {
                             if result.is_ok() {

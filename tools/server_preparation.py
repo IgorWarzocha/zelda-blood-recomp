@@ -48,8 +48,8 @@ class Session:
         self.cpu_executable = Path(cpu_executable or self.root / "target/release/prepare-shaders").resolve()
         self.pipeline = None
         self.node_reports = {}
-        if type(cpu_limit) not in (int, float) or not 1 <= cpu_limit <= 75 or cpu_limit != int(cpu_limit):
-            raise ValueError("CPU limit must be an integer percentage from 1 to 75")
+        if type(cpu_limit) not in (int, float) or not 1 <= cpu_limit <= 100 or cpu_limit != int(cpu_limit):
+            raise ValueError("CPU limit must be an integer percentage from 1 to 100")
         cpu_limit = int(cpu_limit)
         self.cpu_limit = cpu_limit
         if type(cold_workers) is not int or not 1 <= cold_workers <= 32:

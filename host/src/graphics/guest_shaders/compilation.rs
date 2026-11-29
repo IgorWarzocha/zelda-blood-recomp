@@ -78,17 +78,19 @@ impl Pending {
         self.flight.subscribe_capture(waker)
     }
 
-    pub fn poll(&self, cx: &mut Context<'_>) -> Poll<()> {
+    pub fn require(&self) {
         if let Some(demand) = &self.demand {
             self.flight.require(demand, self.executable_key());
         }
+    }
+
+    pub fn poll(&self, cx: &mut Context<'_>) -> Poll<()> {
+        self.require();
         self.flight.poll(cx)
     }
 
     pub fn wait_blocking(&self) {
-        if let Some(demand) = &self.demand {
-            self.flight.require(demand, self.executable_key());
-        }
+        self.require();
         let _ = self.flight.wait();
     }
 

@@ -11,11 +11,14 @@ static void message(spv_message_level_t, const char *,
 
 int main(int argc, char **argv) {
   bool offsets = false;
+  bool validate_only = false;
   std::vector<const char *> passes;
   for (int i = 1; i < argc; ++i) {
     const char *arg = argv[i];
     if (!std::strcmp(arg, "--allow-offset-texture-operand")) {
       offsets = true;
+    } else if (!std::strcmp(arg, "--validate-only")) {
+      validate_only = true;
     } else if (!std::strcmp(arg, "--target-env=vulkan1.4") ||
                !std::strcmp(arg, "--preserve-bindings") ||
                !std::strcmp(arg, "--preserve-interface") ||
@@ -28,31 +31,49 @@ int main(int argc, char **argv) {
       passes.push_back(arg);
     }
   }
-  auto optimizer = spvOptimizerCreate(SPV_ENV_VULKAN_1_4);
-  spvOptimizerSetMessageConsumer(optimizer, message);
-  if (passes.empty() ||
-      !spvOptimizerRegisterPassesFromFlagsWhilePreservingTheInterface(
-          optimizer, passes.data(), passes.size())) {
-    spvOptimizerDestroy(optimizer);
-    return 1;
-  }
   std::vector<uint32_t> input;
   uint32_t buffer[4096];
   size_t bytes;
   while ((bytes = std::fread(buffer, 1, sizeof(buffer), stdin)) != 0) {
     if (bytes % sizeof(uint32_t)) {
       std::fputs("unaligned SPIR-V input\n", stderr);
-      spvOptimizerDestroy(optimizer);
       return 1;
     }
     input.insert(input.end(), buffer, buffer + bytes / sizeof(uint32_t));
   }
   if (std::ferror(stdin)) {
-    spvOptimizerDestroy(optimizer);
     return 1;
   }
   auto validator = spvValidatorOptionsCreate();
   spvValidatorOptionsSetAllowOffsetTextureOperand(validator, offsets);
+  if (validate_only) {
+    bool valid = false;
+    const auto context = spvContextCreate(SPV_ENV_VULKAN_1_4);
+    if (context) {
+      spv_const_binary_t binary{input.data(), input.size()};
+      spv_diagnostic diagnostic = nullptr;
+      valid = spvValidateWithOptions(context, validator, &binary, &diagnostic) ==
+              SPV_SUCCESS;
+      if (diagnostic) {
+        spvDiagnosticPrint(diagnostic);
+        spvDiagnosticDestroy(diagnostic);
+      }
+      spvContextDestroy(context);
+    } else {
+      std::fputs("could not create validation context\n", stderr);
+    }
+    spvValidatorOptionsDestroy(validator);
+    return valid ? 0 : 1;
+  }
+  auto optimizer = spvOptimizerCreate(SPV_ENV_VULKAN_1_4);
+  spvOptimizerSetMessageConsumer(optimizer, message);
+  if (passes.empty() ||
+      !spvOptimizerRegisterPassesFromFlagsWhilePreservingTheInterface(
+          optimizer, passes.data(), passes.size())) {
+    spvOptimizerDestroy(optimizer);
+    spvValidatorOptionsDestroy(validator);
+    return 1;
+  }
   auto options = spvOptimizerOptionsCreate();
   spvOptimizerOptionsSetRunValidator(options, true);
   spvOptimizerOptionsSetValidatorOptions(options, validator);

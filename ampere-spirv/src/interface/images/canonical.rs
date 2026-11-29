@@ -1,0 +1,187 @@
+//! Canonical static runtime-sampled descriptor-array layout derived purely from
+//! `Analysis::images`.
+//!
+//! When `runtime_sampled_images` and `null_descriptor` are enabled on the
+//! execution device, live draws align their sampled descriptor bindings to this
+//! static layout so offline AOT precompilation (`shader-prep`) and live
+//! execution produce identical canonical artifact keys regardless of per-draw
+//! texture/sampler subsets.
+use super::*;
+use crate::interface::{Analysis, Specialization};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalSampledLayout {
+    pub images: Vec<ImageBinding>,
+    pub sampler: SamplerBinding,
+}
+
+impl CanonicalSampledLayout {
+    /// Derive the unique canonical sampled descriptor layout purely from
+    /// `analysis.images`. Returns `None` if the shader has no image uses or
+    /// uses storage images, texel buffers, fetches, or dimension-less queries.
+    pub fn for_analysis(analysis: &Analysis) -> Option<Self> {
+        if analysis.images.is_empty() {
+            return None;
+        }
+        // Map (shape_ord, arrayed) -> (shape, arrayed, has_non_comparison)
+        let mut dims: BTreeMap<(u8, bool), (ImageShape, bool, bool)> = BTreeMap::new();
+        for &usage in &analysis.images {
+            if usage.kind != ImageKind::Sampled || usage.access != super::super::ACCESS_READ {
+                return None;
+            }
+            // Only non-buffer, non-multisampled texture sampling ops have exact
+            // static dimensionality and consume a sampler.
+            if !matches!(
+                usage.opcode,
+                0xb60 | 0xf60 | 0x361 | 0xb63 | 0xf63 | 0xb69 | 0xf69 | 0x36a | 0xb6c | 0xf6c
+            ) {
+                return None;
+            }
+            let (shape, arrayed) = sampled_shape(usage.dimension_hint()?)?;
+            let key = (shape_order(shape), arrayed);
+            dims.entry(key)
+                .and_modify(|(_, _, non_cmp)| *non_cmp |= !usage.comparison)
+                .or_insert((shape, arrayed, !usage.comparison));
+        }
+
+        let base = analysis.program.stage.native_index() as u32 * super::super::IMAGE_BINDING_STRIDE;
+        let mut images = Vec::new();
+        for (shape, arrayed, has_non_comparison) in dims.into_values() {
+            let mut classes = Vec::with_capacity(2);
+            if has_non_comparison {
+                classes.push((Scalar::Float, false));
+            }
+            // Vulkan forbids 3D depth images; all other sampled shapes may bind
+            // a physical depth image for both ordinary and Dref sampling.
+            if shape != ImageShape::D3 {
+                classes.push((Scalar::Float, true));
+            }
+            for (component, depth) in classes {
+                let mut binding = ImageBinding {
+                    binding: base + images.len() as u32,
+                    count: 1,
+                    kind: ImageKind::Sampled,
+                    shape,
+                    component,
+                    arrayed,
+                    multisampled: false,
+                    depth,
+                    format: 0,
+                    access: super::super::ACCESS_READ,
+                    instructions: Vec::new(),
+                    texel_swizzle: [2, 3, 4, 5],
+                };
+                for &usage in &analysis.images {
+                    let Some((u_shape, u_arrayed)) =
+                        usage.dimension_hint().and_then(sampled_shape)
+                    else {
+                        continue;
+                    };
+                    if u_shape == shape
+                        && u_arrayed == arrayed
+                        && usage.accepts_binding(&binding)
+                        && binding.instructions.last() != Some(&usage.instruction)
+                    {
+                        binding.instructions.push(usage.instruction);
+                    }
+                }
+                if !binding.instructions.is_empty() {
+                    if images.len() >= 255 {
+                        return None;
+                    }
+                    images.push(binding);
+                }
+            }
+        }
+        if images.is_empty() {
+            return None;
+        }
+        let sampler = SamplerBinding {
+            binding: base + 255,
+            count: 2,
+            address_modes: vec![[7; 3]; 2],
+        };
+        Some(Self { images, sampler })
+    }
+
+    pub fn apply(&self, spec: &mut Specialization) {
+        spec.images.clone_from(&self.images);
+        spec.samplers = vec![self.sampler.clone()];
+    }
+
+    pub fn slot_index(
+        &self,
+        shape: ImageShape,
+        arrayed: bool,
+        component: Scalar,
+        depth: bool,
+    ) -> Option<usize> {
+        self.images.iter().position(|b| {
+            b.shape == shape
+                && b.arrayed == arrayed
+                && b.component == component
+                && b.depth == depth
+        })
+    }
+
+    pub fn validates(analysis: &Analysis, spec: &Specialization) -> bool {
+        let Some(expected) = Self::for_analysis(analysis) else {
+            return false;
+        };
+        if spec.images.len() != expected.images.len() || spec.samplers.len() != 1 {
+            return false;
+        }
+        let images_ok = spec
+            .images
+            .iter()
+            .zip(&expected.images)
+            .all(|(actual, want)| {
+                actual.binding == want.binding
+                    && actual.count >= 1
+                    && actual.kind == want.kind
+                    && actual.shape == want.shape
+                    && actual.component == want.component
+                    && actual.arrayed == want.arrayed
+                    && actual.multisampled == want.multisampled
+                    && actual.depth == want.depth
+                    && actual.format == want.format
+                    && actual.access == want.access
+                    && actual.instructions == want.instructions
+                    && actual.texel_swizzle == want.texel_swizzle
+            });
+        let sampler = &spec.samplers[0];
+        let sampler_ok = sampler.binding == expected.sampler.binding
+            && sampler.count >= 1
+            && sampler.address_modes.len() == sampler.count as usize
+            && sampler
+                .address_modes
+                .iter()
+                .flatten()
+                .all(|&mode| matches!(mode, 1 | 3 | 5 | 6 | 7));
+        images_ok && sampler_ok
+    }
+}
+
+fn sampled_shape(dim: u8) -> Option<(ImageShape, bool)> {
+    match dim {
+        0 => Some((ImageShape::D1, false)),
+        1 => Some((ImageShape::D2, false)),
+        2 => Some((ImageShape::D3, false)),
+        3 => Some((ImageShape::Cube, false)),
+        4 => Some((ImageShape::D1, true)),
+        5 => Some((ImageShape::D2, true)),
+        7 => Some((ImageShape::Cube, true)),
+        _ => None,
+    }
+}
+
+fn shape_order(shape: ImageShape) -> u8 {
+    match shape {
+        ImageShape::D1 => 0,
+        ImageShape::D2 => 1,
+        ImageShape::D3 => 2,
+        ImageShape::Cube => 3,
+        ImageShape::Buffer => 4,
+    }
+}

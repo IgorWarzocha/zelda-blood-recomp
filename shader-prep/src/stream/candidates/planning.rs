@@ -148,6 +148,12 @@ impl Candidates {
                             },
                         )
                         .map_err(|e| e.to_string())?;
+                    if !candidate.specialization.images.is_empty() && sampled_limit == 0 {
+                        return Err(
+                            "image-using vertex candidate requires runtime sampled descriptor arrays"
+                                .into(),
+                        );
+                    }
                     candidate.specialization = target.project_native(
                         &source,
                         candidate.specialization,

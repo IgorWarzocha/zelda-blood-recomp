@@ -37,8 +37,11 @@ impl Queue {
         }
     }
 
-    fn needs_permit(&self, extra: bool) -> bool {
-        extra || (self.required.is_empty() && self.live.is_empty())
+    fn needs_permit(&self) -> bool {
+        // Live and required shader requests fire immediately across all compiler
+        // lanes without permit throttling or 100 ms sleep-poll penalties. Only
+        // speculative background predictions remain permit-gated.
+        self.required.is_empty() && self.live.is_empty()
     }
 }
 
@@ -143,7 +146,6 @@ impl Inbox {
 
     pub(super) fn next(
         &self,
-        extra: bool,
         preview_lane: bool,
     ) -> Option<(Job, Option<CompilationPermit>)> {
         static NOT_CANCELLED: AtomicBool = AtomicBool::new(false);
@@ -158,13 +160,13 @@ impl Inbox {
                 queue = self.ready.wait(queue).unwrap_or_else(|e| e.into_inner());
                 continue;
             }
-            let needs_permit = queue.needs_permit(extra);
+            let needs_permit = queue.needs_permit();
             if let Some(job) = queue.front().front() {
                 if !needs_permit {
                     return queue.front().pop_front().map(|job| (job, None));
                 }
-                // Optional preview work and surplus lanes use the same physical
-                // admission. No speculative job occupies a lane while waiting.
+                // Optional preview work uses physical admission so speculative
+                // background jobs never crowd out live memory headroom.
                 let estimate = CompilationPermit::cold_initial_estimate(n::cold_source_bytes(
                     job.request.source(),
                 ));
@@ -178,7 +180,7 @@ impl Inbox {
                     drop(queue);
                     return None;
                 }
-                if queue.needs_permit(extra) != needs_permit
+                if queue.needs_permit() != needs_permit
                     || queue
                         .front()
                         .front()

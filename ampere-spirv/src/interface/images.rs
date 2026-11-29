@@ -2,6 +2,8 @@
 use super::{GlobalRoot, Scalar, ScalarExpr};
 use std::sync::Arc;
 
+mod canonical;
+pub use canonical::CanonicalSampledLayout;
 mod generic;
 pub use generic::{GenericImageRejection, SingleSampledImage};
 mod runtime;

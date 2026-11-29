@@ -32,6 +32,7 @@ pub(super) enum Event {
 
 pub(super) enum Outcome {
     Compute(Arc<n::Artifact>),
+    Graphics(Arc<n::Artifact>),
     Typed,
     Unavailable(String),
 }
@@ -58,10 +59,8 @@ pub(super) fn compile_filtered(
     }
     let typed_total = assigned.partition_point(|&index| index < recipes.len());
     let source_total = assigned.len() - typed_total;
-    let workers = std::thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(12)
-        .min(assigned.len());
+    let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+    let workers = cpus.saturating_sub(2).clamp(4, 14).min(assigned.len());
     if workers == 0 {
         return Ok(sources);
     }
@@ -100,7 +99,10 @@ pub(super) fn compile_filtered(
                         (digest, isolate_worker(cancel, || isolated::original(root, &digest, target, &mut compiler, cancel)))
                     };
                     jobs += 1;
-                    emitted += usize::from(matches!(&result, Ok(Outcome::Compute(_))));
+                    emitted += usize::from(matches!(
+                        &result,
+                        Ok(Outcome::Compute(_) | Outcome::Graphics(_))
+                    ));
                     if tx.send((index, digest, result)).is_err() { break; }
                 }
                 let eligibility = compiler.archive_progress();
@@ -129,7 +131,7 @@ pub(super) fn compile_filtered(
                         ready += 1;
                     }
                     match result {
-                        Ok(Outcome::Compute(artifact)) => {
+                        Ok(Outcome::Compute(artifact) | Outcome::Graphics(artifact)) => {
                             emitted += 1;
                             consume(Event::Variant { index, artifact })
                         }
@@ -207,17 +209,33 @@ pub(super) fn compile_one_direct(
 ) -> Result<Outcome, String> {
     let source = n::Source::load_original(root, digest)
         .map_err(|error| format!("native original source: {error}"))?;
-    match compiler.archive_eligibility(&source) {
+    let eligibility = match compiler.archive_eligibility(&source) {
         Ok(n::ArchiveEligibility::Typed) => return Ok(Outcome::Typed),
-        Ok(n::ArchiveEligibility::Compute) => (),
+        Ok(eligibility) => eligibility,
         Err(n::CompileFailure::Shader(error)) => {
             return Ok(Outcome::Unavailable(format!("{error:?}")));
         }
         Err(error) => return Err(format!("native original eligibility: {error}")),
+    };
+    if target.sampled_limit == 0
+        && source
+            .analysis()
+            .is_ok_and(|analysis| !analysis.images.is_empty())
+    {
+        return Ok(Outcome::Typed);
     }
     let spec = target.original_specialization(&source)?;
-    match compiler.compile(&source, &spec) {
-        Ok(artifact) => Ok(Outcome::Compute(artifact)),
+    let result = match eligibility {
+        n::ArchiveEligibility::Compute => compiler.compile(&source, &spec),
+        n::ArchiveEligibility::Graphics => compiler.compile_candidate(&source, &spec),
+        n::ArchiveEligibility::Typed => unreachable!(),
+    };
+    match result {
+        Ok(artifact) => Ok(match eligibility {
+            n::ArchiveEligibility::Compute => Outcome::Compute(artifact),
+            n::ArchiveEligibility::Graphics => Outcome::Graphics(artifact),
+            n::ArchiveEligibility::Typed => unreachable!(),
+        }),
         Err(n::CompileFailure::SourcePersistence(error)) => {
             Err(format!("native original source persistence: {error}"))
         }

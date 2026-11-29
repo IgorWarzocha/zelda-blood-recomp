@@ -15,7 +15,7 @@ pub(super) mod receipt;
 pub(crate) use archive::plan_archive;
 
 const SELECTION_LIMIT: usize = 4096;
-const BATCH_LIMIT: usize = 16;
+const BATCH_LIMIT: usize = 128;
 const SOURCE_BYTES: usize = 32 * 1024 * 1024;
 const BATCH_ROW_BYTES: usize = 2 * super::candidates::selected::MAX_PAYLOAD + 256;
 
@@ -280,10 +280,8 @@ fn compile(
         }
         jobs.push((canonical, entry));
     }
-    let workers = std::thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(8)
-        .min(jobs.len());
+    let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+    let workers = cpus.saturating_sub(2).clamp(4, 14).min(jobs.len());
     let cancel = AtomicBool::new(false);
     let next = AtomicUsize::new(0);
     let claims = isolated::RecipeClaims::default();

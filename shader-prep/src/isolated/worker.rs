@@ -9,14 +9,25 @@ pub(super) fn run() -> Result<(), String> {
     let root = Path::new(&args[0]);
     let kind = args[1].to_str().ok_or("invalid job kind")?;
     let token = args[2].to_str().ok_or("invalid job token")?;
-    let vulkan_memory_model = match (kind, &args[12..]) {
-        ("original", [flag]) if flag == "1" => true,
-        ("original", [flag]) if flag == "0" => false,
-        ("exact" | "exact-record" | "candidate", []) => false, // already in the record
+    let (vulkan_memory_model, graphics_subgroups, sampled_limit) = match (kind, &args[12..]) {
+        ("original", [flag, subgroups, limit]) => {
+            let vmm = match flag.to_str() {
+                Some("1") => true,
+                Some("0") => false,
+                _ => return Err("invalid native preparation job target".into()),
+            };
+            let (widths, limit) = request::graphics_device(
+                subgroups.to_str().ok_or("invalid graphics subgroups")?,
+                limit.to_str().ok_or("invalid sampled limit")?,
+            )?;
+            (vmm, widths, limit)
+        }
+        ("exact" | "exact-record" | "candidate", []) => (false, [0; 8], 0), // already in the record
         _ => return Err("invalid native preparation job target".into()),
     };
     let target = CpuPreparationTarget {
-        sampled_limit: 0,
+        sampled_limit,
+        graphics_subgroups,
         compute_subgroup_size: args[3]
             .to_str()
             .ok_or("invalid subgroup")?
@@ -93,11 +104,14 @@ pub(super) fn run() -> Result<(), String> {
                 sources::Outcome::Compute(artifact) => {
                     println!("compute\t{}", hex(&artifact.fingerprint))
                 }
+                sources::Outcome::Graphics(artifact) => {
+                    println!("graphics\t{}", hex(&artifact.fingerprint))
+                }
                 sources::Outcome::Unavailable(detail) => {
                     println!("unavailable\t{}", hex(bounded_detail(&detail).as_bytes()))
                 }
                 sources::Outcome::Typed => {
-                    return Err("compute job became a typed-only source".into());
+                    return Err("original job became a typed-only source".into());
                 }
             }
         }

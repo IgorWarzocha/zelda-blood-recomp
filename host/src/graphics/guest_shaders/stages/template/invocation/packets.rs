@@ -184,6 +184,29 @@ impl State {
             .any(|pending| !pending.ready())
     }
 
+    pub(in crate::graphics) fn require_invocation(&self, invocation: &StageInvocation) {
+        if let Some(pending) = invocation.pending()
+            && !pending.ready()
+        {
+            pending.require();
+        }
+    }
+
+    pub(in crate::graphics) fn require_invocations(&self, invocations: &Captures) {
+        for invocation in invocations.iter().flatten() {
+            self.require_invocation(invocation);
+        }
+    }
+
+    pub(in crate::graphics) fn discard_invocations(&self, invocations: Captures) {
+        for invocation in invocations.into_iter().flatten() {
+            if let Some(pending) = invocation.pending() {
+                pending.install(&self.compilation, &self.artifact_touch_epoch);
+            }
+            StageInvocation::finish(invocation.0.material, &self.recipes);
+        }
+    }
+
     /// Execute stage packet preparation end-to-end on the calling worker core,
     /// bypassing micro-job dispatch to `RecordingPool`.
     pub(in crate::graphics) fn resolve_invocations_inline(
@@ -192,6 +215,7 @@ impl State {
         invocations: Captures,
         tail_fault: Option<BootFault>,
     ) -> Result<[Option<Arc<StagePacket>>; 4], BootFault> {
+        self.require_invocations(&invocations);
         for invocation in invocations.iter().flatten() {
             if let Some(pending) = invocation.pending()
                 && !pending.ready()

@@ -49,6 +49,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
     )?;
     let target = CpuPreparationTarget {
         sampled_limit: graphics.1,
+        graphics_subgroups: graphics.0,
         compute_subgroup_size: value("compute_subgroup_size")?
             .parse()
             .map_err(|_| "invalid compute subgroup")?,

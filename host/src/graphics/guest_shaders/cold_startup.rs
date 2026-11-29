@@ -39,6 +39,16 @@ pub(super) fn product(
     spec: &n::Specialization,
     cancel: &AtomicBool,
 ) -> Result<(bool, Arc<n::Artifact>), BootFault> {
+    if !n::uses_external_optimizer() {
+        if let Some(hit) = compiler.load_prepared(source, spec).map_err(fault)? {
+            return Ok((true, hit));
+        }
+        if cancel.load(Ordering::Acquire) {
+            return Err(fault("native startup shader compilation cancelled"));
+        }
+        let artifact = compiler.compile(source, spec).map_err(fault)?;
+        return Ok((false, artifact));
+    }
     isolated(compiler, root, request, caps, source, cancel, |compiler| {
         compiler.load_prepared(source, spec).map_err(fault)
     })
@@ -52,6 +62,16 @@ pub(super) fn requested_product(
     demand: &n::ExecutableRequest,
     cancel: &AtomicBool,
 ) -> Result<(bool, artifact_flights::Compiled), BootFault> {
+    if !n::uses_external_optimizer() {
+        if let Some((receipt, artifact)) = compiler.load_executable(demand).map_err(fault)? {
+            return Ok((true, artifact_flights::Compiled::new(receipt, artifact)));
+        }
+        if cancel.load(Ordering::Acquire) {
+            return Err(fault("native startup shader compilation cancelled"));
+        }
+        let (receipt, artifact) = compiler.compile_executable(demand).map_err(fault)?;
+        return Ok((false, artifact_flights::Compiled::new(receipt, artifact)));
+    }
     isolated(
         compiler,
         root,
