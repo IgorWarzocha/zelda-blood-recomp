@@ -94,7 +94,7 @@ impl<'a> WordLoan<'a> {
     }
 }
 
-const READ_LIMIT: usize = 8192;
+const READ_LIMIT: usize = 32768;
 const VALUE_LIMIT: usize = READ_LIMIT * 2;
 
 type Key = (usize, u64, u8);

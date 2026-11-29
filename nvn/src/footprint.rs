@@ -172,6 +172,18 @@ pub(crate) fn freeze_ranges(
 #[inline]
 pub(crate) fn push_range(ranges: &mut Vec<(u64, u64)>, compact: &mut usize, start: u64, end: u64) {
     if start < end {
+        if let Some(last) = ranges.last_mut()
+            && start <= last.1
+            && end >= last.0
+        {
+            if start < last.0 {
+                last.0 = start;
+            }
+            if end > last.1 {
+                last.1 = end;
+            }
+            return;
+        }
         ranges.push((start, end));
         if ranges.len() >= (*compact).max(4096) {
             coalesce(ranges);
@@ -184,7 +196,9 @@ fn coalesce(ranges: &mut Vec<(u64, u64)>) {
     if ranges.len() <= 1 {
         return;
     }
-    ranges.sort_unstable_by_key(|&(start, _)| start);
+    if ranges.windows(2).any(|w| w[0].0 > w[1].0) {
+        ranges.sort_unstable_by_key(|&(start, _)| start);
+    }
     let mut write = 0;
     for read in 1..ranges.len() {
         let (start, end) = ranges[read];

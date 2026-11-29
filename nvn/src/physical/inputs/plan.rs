@@ -117,7 +117,7 @@ impl Plan {
 
         let guest_spans: Box<[Range<u64>]> = if slice.span.buffer.guest_origin.get().is_some() {
             let base = slice.span.buffer.address;
-            let mut spans = Vec::<Range<u64>>::new();
+            let mut spans = Vec::<Range<u64>>::with_capacity(1);
             for effect in &mut effects {
                 let start = base + effect.span.offset;
                 let end = start + effect.span.len;
@@ -161,7 +161,7 @@ impl Plan {
         let mut logical_writes: Vec<(u64, u64)> = Vec::new();
         let mut reads_compact = 0usize;
         let mut writes_compact = 0usize;
-        let mut effects = Vec::with_capacity(rows.len());
+        let mut effects = Vec::new();
         let mut guest_writes = false;
         let mut scope = Effects::default();
         for input in rows {
@@ -249,6 +249,9 @@ impl Plan {
             let current = Effects::of(input);
             scope.join(current);
             if current.present {
+                if effects.is_empty() {
+                    effects.reserve(rows.len());
+                }
                 if slice.span.buffer.guest_origin.get().is_some() {
                     guest_writes |= input.write;
                 }
@@ -263,86 +266,105 @@ impl Plan {
         // that boundary once, so aliases, recording and tape entry all borrow
         // the same compact effects instead of revisiting overlapping rows.
         // Read and write roles stay separate, and no gap is filled.
-        effects.sort_unstable_by_key(|effect| {
-            (
-                effect.span.buffer.handle.as_raw(),
-                effect.write,
-                effect.span.offset,
-            )
-        });
-        effects.dedup_by(|next, previous| {
-            if next.span.buffer.handle != previous.span.buffer.handle
-                || next.write != previous.write
-                || next.span.offset > previous.span.offset + previous.span.len
-            {
-                return false;
+        if effects.len() > 1 {
+            let effect_key = |effect: &Effect| {
+                (
+                    effect.span.buffer.handle.as_raw(),
+                    effect.write,
+                    effect.span.offset,
+                )
+            };
+            if effects.windows(2).any(|w| effect_key(&w[0]) > effect_key(&w[1])) {
+                effects.sort_unstable_by_key(effect_key);
             }
-            let end =
-                (previous.span.offset + previous.span.len).max(next.span.offset + next.span.len);
-            previous.span.len = end - previous.span.offset;
-            true
-        });
+            effects.dedup_by(|next, previous| {
+                if next.span.buffer.handle != previous.span.buffer.handle
+                    || next.write != previous.write
+                    || next.span.offset > previous.span.offset + previous.span.len
+                {
+                    return false;
+                }
+                let end = (previous.span.offset + previous.span.len)
+                    .max(next.span.offset + next.span.len);
+                previous.span.len = end - previous.span.offset;
+                true
+            });
+        }
         // Build coalesced per-buffer guest spans (no cross-pool gap bridging)
         // and link each guest-backed effect to its compact envelope index.
         let mut guest_spans: Vec<Range<u64>> = Vec::new();
-        if !scope.write {
-            // All effects have `write == false`, so `effects` is already sorted
-            // by `(handle, offset)` — build `guest_spans` in a single pass with
-            // zero intermediate `guest_rows` allocation or sort.
-            let mut cur_handle = 0u64;
-            for effect in &mut effects {
-                if effect.span.buffer.guest_origin.get().is_none() {
-                    continue;
-                }
-                let handle = effect.span.buffer.handle.as_raw();
-                let start = effect.span.buffer.address + effect.span.offset;
-                let end = start + effect.span.len;
-                if let Some(last) = guest_spans.last_mut()
-                    && handle == cur_handle
-                    && start <= last.end.saturating_add(SPAN_MERGE_GAP)
-                {
-                    last.end = last.end.max(end);
-                    effect.guest_span = (guest_spans.len() - 1) as u32;
-                } else {
-                    cur_handle = handle;
-                    let span_idx = guest_spans.len() as u32;
-                    guest_spans.push(start..end);
-                    effect.guest_span = span_idx;
-                }
-            }
-        } else {
-            let mut guest_rows: Vec<(u64, u64, u64, usize)> = effects
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, effect)| {
-                    effect.span.buffer.guest_origin.get()?;
+        if !effects.is_empty() {
+            if !scope.write {
+                // All effects have `write == false`, so `effects` is already sorted
+                // by `(handle, offset)` — build `guest_spans` in a single pass with
+                // zero intermediate `guest_rows` allocation or sort.
+                let mut cur_handle = 0u64;
+                for effect in &mut effects {
+                    if effect.span.buffer.guest_origin.get().is_none() {
+                        continue;
+                    }
+                    let handle = effect.span.buffer.handle.as_raw();
                     let start = effect.span.buffer.address + effect.span.offset;
                     let end = start + effect.span.len;
-                    Some((effect.span.buffer.handle.as_raw(), start, end, idx))
-                })
-                .collect();
-            guest_rows.sort_unstable_by_key(|&(handle, start, end, _)| (handle, start, end));
-            let mut cur_handle = 0u64;
-            for (handle, start, end, idx) in guest_rows {
-                if let Some(last) = guest_spans.last_mut()
-                    && handle == cur_handle
-                    && start <= last.end.saturating_add(SPAN_MERGE_GAP)
+                    if let Some(last) = guest_spans.last_mut()
+                        && handle == cur_handle
+                        && start <= last.end.saturating_add(SPAN_MERGE_GAP)
+                    {
+                        last.end = last.end.max(end);
+                        effect.guest_span = (guest_spans.len() - 1) as u32;
+                    } else {
+                        cur_handle = handle;
+                        let span_idx = guest_spans.len() as u32;
+                        guest_spans.push(start..end);
+                        effect.guest_span = span_idx;
+                    }
+                }
+            } else {
+                let mut guest_rows: Vec<(u64, u64, u64, usize)> = effects
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, effect)| {
+                        effect.span.buffer.guest_origin.get()?;
+                        let start = effect.span.buffer.address + effect.span.offset;
+                        let end = start + effect.span.len;
+                        Some((effect.span.buffer.handle.as_raw(), start, end, idx))
+                    })
+                    .collect();
+                if guest_rows.len() > 1
+                    && guest_rows
+                        .windows(2)
+                        .any(|w| (w[0].0, w[0].1, w[0].2) > (w[1].0, w[1].1, w[1].2))
                 {
-                    last.end = last.end.max(end);
-                    effects[idx].guest_span = (guest_spans.len() - 1) as u32;
-                } else {
-                    cur_handle = handle;
-                    let span_idx = guest_spans.len() as u32;
-                    guest_spans.push(start..end);
-                    effects[idx].guest_span = span_idx;
+                    guest_rows
+                        .sort_unstable_by_key(|&(handle, start, end, _)| (handle, start, end));
+                }
+                let mut cur_handle = 0u64;
+                for (handle, start, end, idx) in guest_rows {
+                    if let Some(last) = guest_spans.last_mut()
+                        && handle == cur_handle
+                        && start <= last.end.saturating_add(SPAN_MERGE_GAP)
+                    {
+                        last.end = last.end.max(end);
+                        effects[idx].guest_span = (guest_spans.len() - 1) as u32;
+                    } else {
+                        cur_handle = handle;
+                        let span_idx = guest_spans.len() as u32;
+                        guest_spans.push(start..end);
+                        effects[idx].guest_span = span_idx;
+                    }
                 }
             }
         }
+        let logical = if logical_reads.is_empty() && logical_writes.is_empty() {
+            Box::new([])
+        } else {
+            crate::footprint::freeze_ranges(logical_reads, logical_writes)
+        };
         Some(Self {
             context,
             mappings: mappings.into_boxed_slice(),
             uploads: uploads.into_boxed_slice(),
-            logical: crate::footprint::freeze_ranges(logical_reads, logical_writes),
+            logical,
             effects: effects.into_boxed_slice(),
             guest_spans: guest_spans.into_boxed_slice(),
             guest_writes,

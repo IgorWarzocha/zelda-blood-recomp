@@ -24,10 +24,10 @@ impl Retention {
                 })
                 .is_ok()
         };
-        if !take(&RETAINED_HOST, host, 256 << 20) {
+        if !take(&RETAINED_HOST, host, 512 << 20) {
             return None;
         }
-        if !take(&RETAINED_HEAP, heap, 256 << 20) {
+        if !take(&RETAINED_HEAP, heap, 512 << 20) {
             RETAINED_HOST.fetch_sub(host, Ordering::Relaxed);
             return None;
         }

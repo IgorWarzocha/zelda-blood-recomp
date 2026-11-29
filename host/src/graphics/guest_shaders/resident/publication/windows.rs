@@ -55,7 +55,7 @@ pub(super) struct Resolved {
 }
 
 const SMALL_DEDUP_CAP: usize = 32;
-const MAX_CACHED_ROWS: usize = 32;
+const MAX_CACHED_ROWS: usize = 64;
 
 enum RangeDedup {
     Disjoint,
@@ -143,11 +143,27 @@ impl RangeDedup {
 }
 
 impl Windows {
+    fn empty() -> Arc<Resolved> {
+        static EMPTY: std::sync::OnceLock<Arc<Resolved>> = std::sync::OnceLock::new();
+        EMPTY
+            .get_or_init(|| {
+                Arc::new(Resolved {
+                    input: Arc::default(),
+                    uses: nvn::PhysicalInputs::default(),
+                    holes: Vec::new(),
+                })
+            })
+            .clone()
+    }
+
     pub fn bind(
         &mut self,
         input: &Arc<[roots::Window]>,
         device: &Device,
     ) -> Result<Arc<Resolved>, BootFault> {
+        if input.is_empty() {
+            return Ok(Self::empty());
+        }
         let mut work = Work::new(device);
         if let Some(current) = &self.current
             && (Arc::ptr_eq(&current.input, input) || current.input.as_ref() == input.as_ref())

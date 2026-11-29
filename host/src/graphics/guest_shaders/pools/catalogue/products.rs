@@ -12,7 +12,7 @@ use std::{
     sync::{OnceLock, Weak},
 };
 
-const INDEX_BUDGET: usize = 512 * 1024;
+const INDEX_BUDGET: usize = 8 * 1024 * 1024;
 type Rows = CatalogueRows<CheckedView>;
 type Publication = OnceLock<Weak<nvn::SampledRows>>;
 

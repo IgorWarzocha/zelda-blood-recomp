@@ -12,7 +12,7 @@ use std::{
     sync::Weak,
 };
 
-const PRODUCT_LRU: usize = 4;
+const PRODUCT_LRU: usize = 16;
 
 struct Entry {
     context: Weak<Context>,

@@ -278,14 +278,14 @@ impl Executables {
     }
 
     fn retain(&mut self, mut entry: Variant) {
-        const LIMIT: usize = 256 * 1024;
+        const LIMIT: usize = 4 * 1024 * 1024;
         // Retention owns only exact type metadata, never the module, a
         // descriptor scope, or a pending compiler job.
         if let Product::Ready { link, .. } = &entry.product {
             entry.bytes += size_of::<StageLink>() + link.layout.metadata_bytes();
         }
         if entry.bytes <= LIMIT {
-            while self.entries.len() >= 8 || self.bytes + entry.bytes > LIMIT {
+            while self.entries.len() >= 32 || self.bytes + entry.bytes > LIMIT {
                 self.bytes -= self.entries.pop_back().unwrap().bytes;
             }
             self.bytes += entry.bytes;

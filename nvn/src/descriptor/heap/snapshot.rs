@@ -60,7 +60,7 @@ impl<T: Copy + Default, const N: usize> InlineVec<T, N> {
 }
 
 type OccupiedRow = (u32, u32, u32, Option<usize>);
-type Occupied = InlineVec<OccupiedRow, 16>;
+type Occupied = InlineVec<OccupiedRow, 32>;
 
 struct Row<'a> {
     binding: u32,
@@ -214,7 +214,7 @@ impl HeapPlan {
         let resident = self.vk.uses_resident_heap();
         let mut complete: Vec<(u32, &GraphicsHeapBindingArray)> =
             Vec::with_capacity(original_groups.len());
-        let mut complete_bindings = InlineVec::<u32, 16>::default();
+        let mut complete_bindings = InlineVec::<u32, 32>::default();
         for (binding, array) in original_groups {
             let (written, end, _) = occupied_get(&occupied, binding);
             if resident

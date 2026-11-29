@@ -17,21 +17,16 @@ pub(super) fn read_prefixes(uses: &[n::ConstantUse]) -> [usize; n::CBUF_COUNT] {
     prefixes
 }
 
-const SPAN_CACHE_LEN: usize = 4;
+const SPAN_CACHE_LEN: usize = 8;
+const MAPPED_CACHE_LEN: usize = 4;
 
 #[derive(Default)]
 pub(super) struct Binding {
-    state: State,
+    mapped: Vec<Mapped>,
+    private: nvn::DataPublication,
     spans: [Option<nvn::BindingSpan>; SPAN_CACHE_LEN],
 }
 
-#[derive(Default)]
-enum State {
-    #[default]
-    Empty,
-    Mapped(Mapped),
-    Private(nvn::DataPublication),
-}
 pub(super) struct Mapped {
     input: Bank,
     slice: Option<PhysicalSlice>,
@@ -50,6 +45,7 @@ pub(super) struct PrivateSpec {
 pub(super) struct Bound<'a> {
     pub constant: n::ConstantBank,
     pub uses: nvn::PhysicalInputs,
+    pub private_slice: Option<PhysicalSlice>,
     pub holes: &'a [nvn::MapVacancy],
     pub indirect: Option<PhysicalSlice>,
     pub private_spec: Option<PrivateSpec>,
@@ -59,6 +55,7 @@ impl Default for Bound<'_> {
         Self {
             constant: n::ConstantBank::default(),
             uses: Default::default(),
+            private_slice: None,
             holes: &[],
             indirect: None,
             private_spec: None,
@@ -67,7 +64,7 @@ impl Default for Bound<'_> {
 }
 impl Binding {
     pub fn invalidate_reads(&mut self) {
-        if let State::Mapped(mapped) = &mut self.state {
+        for mapped in &mut self.mapped {
             mapped.read_plan = None;
             mapped.reads = Default::default();
         }
@@ -141,18 +138,15 @@ impl Binding {
             && matches!(bank, Bank::Bytes(_))
             && !(slot == 0 && physical_driver_patch.is_some())
         {
-            self.state = State::Empty;
             return Ok(Bound::default());
         }
         if let Bank::Bytes(bytes) = bank {
             if bytes.len() == 0 {
-                self.state = State::Empty;
                 return Ok(Bound::default());
             }
             if slot == 0
                 && let Some((offset, size)) = physical_driver_patch
             {
-                self.state = State::Empty;
                 let bytes = bytes.dense();
                 let slice = if input.artifact.stage == n::Stage::Compute {
                     device.private_data(&bytes)
@@ -200,19 +194,13 @@ impl Binding {
                     }
                 }
             }
-            if !matches!(self.state, State::Private(_)) {
-                self.state = State::Private(Default::default());
-            }
-            let State::Private(data) = &mut self.state else {
-                unreachable!()
-            };
             let fixed = if extra_consumer { None } else { fixed_reads };
             let slice = bytes
-                .publish(data, device, prefix, fixed, ignored)
+                .publish(&mut self.private, device, prefix, fixed, ignored)
                 .map_err(fault)?;
             return Ok(Bound {
                 constant: immutable_constant(slice.address(), slice.size())?,
-                uses: data.inputs(slice, nvn::PhysicalReadRole::Uniform),
+                private_slice: Some(slice),
                 private_spec: Some(PrivateSpec {
                     slot: slot as u8,
                     native_prefix,
@@ -222,20 +210,31 @@ impl Binding {
                 ..Bound::default()
             });
         }
-        let current = match &mut self.state {
-            State::Mapped(mapped) => {
-                mapped.input.same_owner(bank)
-                    && mapped.proof.current_with(device, &mapped.holes, || {
-                        mapped
-                            .slice
-                            .as_ref()
-                            .is_none_or(PhysicalSlice::mappings_current)
-                    })
+        let mut hit_idx = None;
+        let mut stale_idx = None;
+        for (idx, mapped) in self.mapped.iter_mut().enumerate() {
+            if mapped.input.same_owner(bank) {
+                if mapped.proof.current_with(device, &mapped.holes, || {
+                    mapped
+                        .slice
+                        .as_ref()
+                        .is_none_or(PhysicalSlice::mappings_current)
+                }) {
+                    hit_idx = Some(idx);
+                } else {
+                    stale_idx = Some(idx);
+                }
+                break;
             }
-            _ => false,
-        };
-        if !current {
-            self.state = State::Empty;
+        }
+        if let Some(idx) = stale_idx {
+            self.mapped.remove(idx);
+        }
+        if let Some(idx) = hit_idx {
+            if idx != 0 {
+                self.mapped[..=idx].rotate_right(1);
+            }
+        } else {
             let proof = MappingProof::capture(device);
             let mut holes = Vec::new();
             let slice = match bank {
@@ -268,19 +267,23 @@ impl Binding {
             } else {
                 n::ConstantBank::default()
             };
-            self.state = State::Mapped(Mapped {
-                input: bank.clone(),
-                slice,
-                read_plan: None,
-                reads: Default::default(),
-                constant,
-                holes,
-                proof,
-            });
+            if self.mapped.len() >= MAPPED_CACHE_LEN {
+                self.mapped.pop();
+            }
+            self.mapped.insert(
+                0,
+                Mapped {
+                    input: bank.clone(),
+                    slice,
+                    read_plan: None,
+                    reads: Default::default(),
+                    constant,
+                    holes,
+                    proof,
+                },
+            );
         }
-        let State::Mapped(mapped) = &mut self.state else {
-            unreachable!()
-        };
+        let mapped = &mut self.mapped[0];
         // Only the read footprint changes with executable or diagnostics.
         // Declared bounds and the full original mapping remain with the bank.
         if let Some(slice) = &mapped.slice {
@@ -324,6 +327,7 @@ impl Binding {
         Ok(Bound {
             constant: mapped.constant,
             uses: mapped.reads.clone(),
+            private_slice: None,
             holes: &mapped.holes,
             indirect: None,
             private_spec: None,

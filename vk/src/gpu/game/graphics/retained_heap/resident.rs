@@ -12,9 +12,9 @@ use crate::{
 use ash::vk;
 use std::sync::{Arc, Mutex, OnceLock, RwLock, atomic::AtomicU64};
 
-const RESOURCE_BYTES: u64 = 60 * 1024 * 1024;
-const SAMPLER_BYTES: u64 = 4 * 1024 * 1024;
-pub(super) const ARRAY_BYTES: u64 = 128 * 1024 * 1024;
+const RESOURCE_BYTES: u64 = 128 * 1024 * 1024;
+const SAMPLER_BYTES: u64 = 16 * 1024 * 1024;
+pub(super) const ARRAY_BYTES: u64 = 512 * 1024 * 1024;
 const ARRAY_SLAB_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_ARRAY_SLABS: usize = (ARRAY_BYTES / ARRAY_SLAB_BYTES) as usize;
 const SLAB_MIN_SHIFT: u32 = 4;

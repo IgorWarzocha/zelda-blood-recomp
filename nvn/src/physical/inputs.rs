@@ -67,6 +67,15 @@ pub(crate) struct Group {
     guest_span: Option<(Range<u64>, bool)>,
     guest_envelope: Option<Range<u64>>,
     has_guest_access: bool,
+    pure_private: bool,
+}
+
+#[inline]
+fn is_pure_private(row: &PhysicalUse) -> bool {
+    !row.write
+        && row.range.is_private_data()
+        && !row.range.writable
+        && matches!(row.range.origin, super::Origin::Anonymous)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -102,6 +111,12 @@ impl Group {
         self: &Arc<Self>,
         recorder: &mut crate::Recorder<'_>,
     ) -> Result<Option<Effects>, crate::Error> {
+        if self.pure_private {
+            if !Arc::ptr_eq(recorder.ctx, &self.rows[0].range.span.buffer.ctx) {
+                return Err(crate::Error::WrongDevice);
+            }
+            return Ok(Some(Effects::default()));
+        }
         if let [row] = self.rows.as_ref() {
             if !recorder.footprint.has_group(self) {
                 recorder.admit_physical(&row.range, true, row.write, false)?;
@@ -141,9 +156,13 @@ impl Group {
     }
 
     pub fn effect_rows(&self) -> impl Iterator<Item = (&crate::allocation::Span, bool)> + Clone {
-        let (effects, rows): (&[plan::Effect], &[PhysicalUse]) = match self.plan.as_deref() {
-            Some(plan) => (&plan.effects, &[]),
-            None => (&[], &self.rows),
+        let (effects, rows): (&[plan::Effect], &[PhysicalUse]) = if self.pure_private {
+            (&[], &[])
+        } else {
+            match self.plan.as_deref() {
+                Some(plan) => (&plan.effects, &[]),
+                None => (&[], &self.rows),
+            }
         };
         effects
             .iter()
@@ -160,6 +179,9 @@ impl Group {
         &self,
         mut visit: impl FnMut(&crate::allocation::Span, bool) -> std::ops::ControlFlow<B>,
     ) -> std::ops::ControlFlow<B> {
+        if self.pure_private {
+            return std::ops::ControlFlow::Continue(());
+        }
         if let Some(plan) = self.plan.as_deref() {
             for effect in &plan.effects {
                 visit(&effect.span, effect.write)?;
@@ -225,10 +247,16 @@ impl Group {
                 }
                 return;
             }
-            if !plan.guest_writes
-                && let Some(envelope) = &self.guest_envelope
+            if let Some(envelope) = &self.guest_envelope
                 && !may_bridge(envelope.clone())
             {
+                if plan.guest_writes {
+                    for effect in &plan.effects {
+                        if effect.guest_span != u32::MAX && effect.write {
+                            visit(&effect.span, true, false);
+                        }
+                    }
+                }
                 return;
             }
             let mut any_bridge = false;
@@ -303,6 +331,20 @@ impl From<Vec<PhysicalUse>> for PhysicalInputs {
             return Self::single(rows.pop().unwrap());
         }
         let rows = rows.into_boxed_slice();
+        let first_ctx = &rows[0].range.span.buffer.ctx;
+        if rows
+            .iter()
+            .all(|row| is_pure_private(row) && Arc::ptr_eq(&row.range.span.buffer.ctx, first_ctx))
+        {
+            return Self(Inputs::One(Arc::new(Group {
+                rows,
+                plan: None,
+                guest_span: None,
+                guest_envelope: None,
+                has_guest_access: false,
+                pure_private: true,
+            })));
+        }
         let plan = Plan::new(&rows).map(Box::new);
         let (guest_envelope, has_guest_access) = match &plan {
             Some(plan) => (
@@ -321,6 +363,7 @@ impl From<Vec<PhysicalUse>> for PhysicalInputs {
             guest_span: None,
             guest_envelope,
             has_guest_access,
+            pure_private: false,
         })))
     }
 }
@@ -334,7 +377,9 @@ impl FromIterator<PhysicalUse> for PhysicalInputs {
 impl PhysicalInputs {
     /// Construct a single-row group directly without allocating an intermediate `Vec`.
     pub fn single(row: PhysicalUse) -> Self {
-        let guest_span = if plan::effect(&row)
+        let pure_private = is_pure_private(&row);
+        let guest_span = if !pure_private
+            && plan::effect(&row)
             && row.range.span.buffer.guest_origin.get().is_some()
         {
             let start = row.range.address();
@@ -350,6 +395,7 @@ impl PhysicalInputs {
             guest_span,
             guest_envelope,
             has_guest_access,
+            pure_private,
         })))
     }
 
@@ -395,6 +441,16 @@ impl PhysicalInputs {
             return Ok(Self::from(rows));
         }
         let rows = rows.into_boxed_slice();
+        if is_pure_private(&rows[0]) {
+            return Ok(Self(Inputs::One(Arc::new(Group {
+                rows,
+                plan: None,
+                guest_span: None,
+                guest_envelope: None,
+                has_guest_access: false,
+                pure_private: true,
+            }))));
+        }
         let plan = Plan::from_single_slice_reads(slice, &rows).map(Box::new);
         let (guest_envelope, has_guest_access) = match &plan {
             Some(plan) => (
@@ -413,27 +469,68 @@ impl PhysicalInputs {
             guest_span: None,
             guest_envelope,
             has_guest_access,
+            pure_private: false,
         }))))
     }
+
+    /// Append `tail` to `base` in one exact-capacity allocation.
+    pub fn append(base: &Self, tail: Self) -> Self {
+        if tail.is_empty() {
+            return base.clone();
+        }
+        if base.is_empty() {
+            return tail;
+        }
+        let base_groups = base.groups();
+        let tail_groups = tail.groups();
+        let mut groups = Vec::with_capacity(base_groups.len() + tail_groups.len());
+        groups.extend(base_groups.iter().cloned());
+        groups.extend(tail_groups.iter().cloned());
+        Self(Inputs::Joined(Arc::new(Owner {
+            groups: groups.into_boxed_slice(),
+            len: base.len() + tail.len(),
+        })))
+    }
+
     /// Retain each original group in operand order. No row, mapping, upload
     /// owner or canonical effect is rebuilt when another stage is appended.
     pub fn join(inputs: impl IntoIterator<Item = Self>) -> Self {
-        let mut inputs = inputs.into_iter().filter(|input| !input.is_empty());
-        let Some(first) = inputs.next() else {
+        let mut inline: [Option<Self>; 24] = Default::default();
+        let mut inline_len = 0usize;
+        let mut overflow = Vec::new();
+        let mut total_groups = 0usize;
+        let mut total_len = 0usize;
+        for input in inputs {
+            if input.is_empty() {
+                continue;
+            }
+            total_groups += input.groups().len();
+            total_len += input.len();
+            if inline_len < inline.len() {
+                inline[inline_len] = Some(input);
+                inline_len += 1;
+            } else {
+                overflow.push(input);
+            }
+        }
+        if inline_len == 0 {
             return Self::default();
-        };
-        let Some(second) = inputs.next() else {
-            return first;
-        };
-        let mut groups = first.groups().to_vec();
-        let mut len = first.len();
-        for input in std::iter::once(second).chain(inputs) {
-            len += input.len();
+        }
+        if inline_len == 1 {
+            return inline[0].take().unwrap();
+        }
+        let mut groups = Vec::with_capacity(total_groups);
+        for item in &mut inline[..inline_len] {
+            if let Some(input) = item.take() {
+                groups.extend(input.groups().iter().cloned());
+            }
+        }
+        for input in overflow {
             groups.extend(input.groups().iter().cloned());
         }
         Self(Inputs::Joined(Arc::new(Owner {
             groups: groups.into_boxed_slice(),
-            len,
+            len: total_len,
         })))
     }
 
@@ -484,7 +581,7 @@ impl PhysicalInputs {
                     std::mem::size_of::<Group>()
                         + 2 * std::mem::size_of::<usize>()
                         + std::mem::size_of_val(group.rows.as_ref())
-                        + if group.rows.len() == 1 {
+                        + if group.plan.is_none() {
                             0
                         } else {
                             Plan::reserved_bytes(&group.rows)

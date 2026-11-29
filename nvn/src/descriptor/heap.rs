@@ -7,17 +7,20 @@ use native_vk::graphics::{
 };
 use std::{
     collections::BTreeMap,
-    sync::{Mutex, OnceLock, Weak},
+    sync::{
+        Mutex, OnceLock, RwLock, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 type FastMap<K, V> = platform::fast_hash::FastHashMap<K, V>;
 
-const BUFFER_DESCRIPTOR_LIMIT: usize = 8192;
+const BUFFER_DESCRIPTOR_LIMIT: usize = 32768;
 
 #[derive(Default)]
 pub(crate) struct HeapPlans {
     schemas: Mutex<FastMap<Vec<BindingLayout>, Weak<HeapPlan>>>,
-    buffers: Mutex<FastMap<(vk::DescriptorType, u64, u64), HeapDescriptor>>,
+    buffers: RwLock<FastMap<(vk::DescriptorType, u64, u64), HeapDescriptor>>,
 }
 
 impl HeapPlans {
@@ -31,7 +34,7 @@ impl HeapPlans {
         let key = (kind, address, size);
         if let Some(cached) = self
             .buffers
-            .lock()
+            .read()
             .map_err(|_| Error::Invalid("buffer descriptor cache poisoned"))?
             .get(&key)
         {
@@ -41,7 +44,7 @@ impl HeapPlans {
             unsafe { ctx.renderer.encode_heap_buffer(kind, address, size) }.map_err(error)?;
         let mut cache = self
             .buffers
-            .lock()
+            .write()
             .map_err(|_| Error::Invalid("buffer descriptor cache poisoned"))?;
         if let Some(existing) = cache.get(&key) {
             return Ok(existing.clone());
@@ -56,14 +59,14 @@ impl HeapPlans {
 
 pub(crate) struct HeapPlan {
     pub vk: GraphicsHeapPlan,
-    cache: Mutex<Bindings>,
+    cache: RwLock<Bindings>,
     null_sampled: OnceLock<Result<HeapDescriptor, Error>>,
     null_array: OnceLock<native_vk::graphics::GraphicsHeapBindingArray>,
 }
 
-const STRONG_RING_LIMIT: usize = 1024;
+const STRONG_RING_LIMIT: usize = 4096;
 const STRONG_RING_WORDS: usize = STRONG_RING_LIMIT / 64;
-const STRONG_RING_MAX_PRIVATE_BYTES: u64 = 64 * 1024;
+const STRONG_RING_MAX_PRIVATE_BYTES: u64 = 512 * 1024;
 
 struct CacheEntry {
     bound: Weak<Bound>,
@@ -78,7 +81,7 @@ struct RingSlot {
 struct Bindings {
     live: FastMap<Key, CacheEntry>,
     ring: Vec<Option<RingSlot>>,
-    touched: [u64; STRONG_RING_WORDS],
+    touched: [AtomicU64; STRONG_RING_WORDS],
     hand: usize,
     prune_at: usize,
 }
@@ -87,20 +90,24 @@ impl Default for Bindings {
         Self {
             live: FastMap::default(),
             ring: Vec::new(),
-            touched: [0; STRONG_RING_WORDS],
+            touched: std::array::from_fn(|_| AtomicU64::new(0)),
             hand: 0,
-            prune_at: 128,
+            prune_at: 256,
         }
     }
 }
 impl Bindings {
     #[inline]
-    fn touch(&mut self, slot: u16, bound: &Arc<Bound>) {
+    fn touch(&self, slot: u16, bound: &Arc<Bound>) {
         let idx = slot as usize;
         if let Some(Some(entry)) = self.ring.get(idx)
             && Arc::ptr_eq(&entry.bound, bound)
         {
-            self.touched[idx >> 6] |= 1u64 << (idx & 63);
+            let word = &self.touched[idx >> 6];
+            let bit = 1u64 << (idx & 63);
+            if (word.load(Ordering::Relaxed) & bit) == 0 {
+                word.fetch_or(bit, Ordering::Relaxed);
+            }
         }
     }
 
@@ -119,7 +126,7 @@ impl Bindings {
                 if dead {
                     break idx;
                 }
-                let word = &mut self.touched[idx >> 6];
+                let word = self.touched[idx >> 6].get_mut();
                 let bit = 1u64 << (idx & 63);
                 if (*word & bit) != 0 {
                     *word &= !bit;
@@ -130,7 +137,7 @@ impl Bindings {
             self.ring[chosen] = Some(RingSlot { owners, bound });
             chosen
         };
-        self.touched[slot >> 6] |= 1u64 << (slot & 63);
+        *self.touched[slot >> 6].get_mut() |= 1u64 << (slot & 63);
         slot as u16
     }
 
@@ -141,13 +148,13 @@ impl Bindings {
                 .is_some_and(|r| r.owners.iter().flatten().any(|m| !m.is_live()))
             {
                 *slot = None;
-                self.touched[idx >> 6] &= !(1u64 << (idx & 63));
+                *self.touched[idx >> 6].get_mut() &= !(1u64 << (idx & 63));
             }
         }
         self.live.retain(|key, entry| {
             entry.bound.strong_count() != 0 && key.owners.iter().flatten().all(WeakMaterial::is_live)
         });
-        self.prune_at = self.live.len().saturating_mul(2).max(128);
+        self.prune_at = self.live.len().saturating_mul(2).max(256);
     }
 }
 
@@ -264,9 +271,9 @@ impl HeapPlan {
             layouts: layouts.clone(),
         };
         {
-            let mut cache = self
+            let cache = self
                 .cache
-                .lock()
+                .read()
                 .map_err(|_| Error::Invalid("heap material cache poisoned"))?;
             if let Some(entry) = cache.live.get(&key)
                 && let Some(bound) = entry.bound.upgrade()
@@ -293,7 +300,7 @@ impl HeapPlan {
         let bound = Arc::new(Bound::Heap(HeapBound { snapshot }));
         let mut cache = self
             .cache
-            .lock()
+            .write()
             .map_err(|_| Error::Invalid("heap material cache poisoned"))?;
         // Reconcile a parallel publisher before retaining a duplicate wrapper.
         if let Some(entry) = cache.live.get(&key)
@@ -330,27 +337,30 @@ impl HeapPlan {
         materials: impl Iterator<Item = &'a DescriptorMaterial> + Clone,
         live: &Arc<super::layout::Qualified>,
     ) -> Result<Option<GraphicsHeapSnapshot>, Error> {
-        if !self.vk.uses_resident_heap() {
+        if !self.vk.uses_resident_heap() || schema.len() > 32 {
             return Ok(None);
         }
         // A binding split between materials must retain the original joint
         // admission. It cannot be qualified as a complete independent product.
-        let mut supplied = std::collections::BTreeSet::new();
+        let mut supplied = [0u32; 32];
+        let mut supplied_len = 0usize;
         for material in materials.clone() {
             for &binding in material.binding_ids() {
-                if !supplied.insert(binding) {
+                if !schema.contains_key(&binding) || supplied[..supplied_len].contains(&binding) {
                     return Ok(None);
                 }
+                if supplied_len == supplied.len() {
+                    return Ok(None);
+                }
+                supplied[supplied_len] = binding;
+                supplied_len += 1;
             }
         }
-        if supplied.iter().any(|b| !schema.contains_key(b)) {
-            return Ok(None);
-        }
-        if supplied.len() != schema.len() {
+        if supplied_len != schema.len() {
             // Missing bindings are valid only when every missing schema entry
             // is a sparse-empty sampled runtime array (satisfied by empty_indices).
             for (&binding, layout) in schema {
-                if supplied.contains(&binding) {
+                if supplied[..supplied_len].contains(&binding) {
                     continue;
                 }
                 let sparse = materials.clone().any(|m| m.sparse(binding));
@@ -363,7 +373,7 @@ impl HeapPlan {
                 }
             }
         }
-        let mut products = Vec::new();
+        let mut products = Vec::with_capacity(8);
         for material in materials {
             if material.binding_ids().is_empty() {
                 continue;
