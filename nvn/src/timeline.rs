@@ -175,7 +175,7 @@ impl Submission {
         !self.timeline.lost.load(Ordering::Acquire)
             && !self.timeline.ctx.renderer.is_faulted()
             && self.timeline.observed.load(Ordering::Acquire) >= self.value
-            && self.verdict.is_none()
+            && self.verdict.as_ref().is_none_or(|v| v.is_verified_clean())
     }
 
     pub fn completed(&self) -> Result<bool, Error> {

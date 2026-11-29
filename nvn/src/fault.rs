@@ -240,6 +240,11 @@ impl Snapshot {
     pub fn verify(&self) -> Result<(), Error> {
         self.published().check()
     }
+
+    #[inline]
+    pub fn is_verified_clean(&self) -> bool {
+        matches!(self.verdict.get(), Some(Verdict::Clean))
+    }
 }
 
 pub(crate) struct Prepared {

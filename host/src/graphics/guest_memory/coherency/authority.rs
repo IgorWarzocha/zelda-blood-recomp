@@ -8,15 +8,184 @@ use std::sync::{Mutex, MutexGuard};
 #[derive(Clone, Default)]
 pub(in crate::graphics::guest_memory) struct Authority(Arc<Mutex<State>>);
 
-#[derive(Clone)]
-pub(super) struct DirectWrite {
-    pub(super) pool: Arc<Pool>,
-    pub(super) receipt: WriteReceipt,
+struct DirectWritePool {
+    pool: Arc<Pool>,
+    min_start: u64,
+    max_end: u64,
+    ranges: Vec<Range<u64>>,
 }
 
-impl PartialEq for DirectWrite {
-    fn eq(&self, other: &Self) -> bool {
-        self.pool.serial == other.pool.serial && self.receipt == other.receipt
+struct DirectWriteBatch {
+    receipt: WriteReceipt,
+    min_start: u64,
+    max_end: u64,
+    pools: Vec<DirectWritePool>,
+}
+
+#[derive(Default)]
+pub(super) struct DirectWriteLog {
+    batches: Vec<DirectWriteBatch>,
+}
+
+#[inline]
+fn overlaps_sorted(ranges: &[Range<u64>], query: &Range<u64>) -> bool {
+    let idx = ranges.partition_point(|r| r.end <= query.start);
+    idx < ranges.len() && ranges[idx].start < query.end
+}
+
+fn subtract_range(ranges: &mut Vec<Range<u64>>, cut: &Range<u64>) {
+    if cut.is_empty() || ranges.is_empty() {
+        return;
+    }
+    let first = ranges.partition_point(|r| r.end <= cut.start);
+    if first == ranges.len() || ranges[first].start >= cut.end {
+        return;
+    }
+    let mut out = Vec::with_capacity(ranges.len() + 1);
+    out.extend_from_slice(&ranges[..first]);
+    let mut i = first;
+    while i < ranges.len() && ranges[i].start < cut.end {
+        let r = &ranges[i];
+        if r.start < cut.start {
+            out.push(r.start..cut.start);
+        }
+        if r.end > cut.end {
+            out.push(cut.end..r.end);
+        }
+        i += 1;
+    }
+    out.extend_from_slice(&ranges[i..]);
+    *ranges = out;
+}
+
+impl DirectWriteLog {
+    #[inline]
+    pub(super) fn any(&self) -> bool {
+        !self.batches.is_empty()
+    }
+
+    pub(super) fn prune_known_complete(&mut self) {
+        let mut incomplete: Vec<nvn::Submission> = Vec::new();
+        self.batches.retain(|b| {
+            if b.receipt.0.is_known_complete() {
+                return false;
+            }
+            if incomplete.iter().any(|t| t.same_timeline(&b.receipt.0)) {
+                return true;
+            }
+            if b.receipt.0.completed().unwrap_or(false) {
+                false
+            } else {
+                incomplete.push(b.receipt.0.clone());
+                true
+            }
+        });
+    }
+
+    pub(super) fn push_batch(&mut self, receipt: &nvn::Submission, mut direct_writes: Vec<CpuSpan>) {
+        self.prune_known_complete();
+        if direct_writes.is_empty() {
+            return;
+        }
+        direct_writes.sort_unstable_by_key(|w| (w.pool.serial, w.range.start));
+        let mut pools = Vec::new();
+        let mut batch_min = u64::MAX;
+        let mut batch_max = 0u64;
+        let mut i = 0;
+        while i < direct_writes.len() {
+            let serial = direct_writes[i].pool.serial;
+            let pool = direct_writes[i].pool.clone();
+            let mut ranges: Vec<Range<u64>> = Vec::new();
+            while i < direct_writes.len() && direct_writes[i].pool.serial == serial {
+                let r = direct_writes[i].range.clone();
+                if !r.is_empty() {
+                    if let Some(last) = ranges.last_mut()
+                        && r.start <= last.end
+                    {
+                        last.end = last.end.max(r.end);
+                    } else {
+                        ranges.push(r);
+                    }
+                }
+                i += 1;
+            }
+            if let (Some(first), Some(last)) = (ranges.first(), ranges.last()) {
+                let min_start = first.start;
+                let max_end = last.end;
+                batch_min = batch_min.min(min_start);
+                batch_max = batch_max.max(max_end);
+                pools.push(DirectWritePool {
+                    pool,
+                    min_start,
+                    max_end,
+                    ranges,
+                });
+            }
+        }
+        if !pools.is_empty() {
+            self.batches.push(DirectWriteBatch {
+                receipt: WriteReceipt(receipt.clone()),
+                min_start: batch_min,
+                max_end: batch_max,
+                pools,
+            });
+        }
+    }
+
+    pub(super) fn remove(&mut self, cut: Range<u64>) {
+        if cut.is_empty() || self.batches.is_empty() {
+            return;
+        }
+        self.batches.retain_mut(|batch| {
+            if batch.receipt.0.is_known_complete() {
+                return false;
+            }
+            if cut.end <= batch.min_start || cut.start >= batch.max_end {
+                return true;
+            }
+            let mut batch_min = u64::MAX;
+            let mut batch_max = 0u64;
+            batch.pools.retain_mut(|entry| {
+                if cut.end > entry.min_start && cut.start < entry.max_end {
+                    subtract_range(&mut entry.ranges, &cut);
+                    if let (Some(first), Some(last)) = (entry.ranges.first(), entry.ranges.last()) {
+                        entry.min_start = first.start;
+                        entry.max_end = last.end;
+                    } else {
+                        return false;
+                    }
+                }
+                batch_min = batch_min.min(entry.min_start);
+                batch_max = batch_max.max(entry.max_end);
+                true
+            });
+            if batch.pools.is_empty() {
+                false
+            } else {
+                batch.min_start = batch_min;
+                batch.max_end = batch_max;
+                true
+            }
+        });
+    }
+
+    pub(super) fn overlaps(
+        &self,
+        range: Range<u64>,
+    ) -> impl Iterator<Item = (&WriteReceipt, &Arc<Pool>)> + '_ {
+        self.batches.iter().rev().flat_map(move |batch| {
+            let live = !batch.receipt.0.is_known_complete()
+                && range.end > batch.min_start
+                && range.start < batch.max_end;
+            let pools = if live { batch.pools.as_slice() } else { &[] };
+            let query = range.clone();
+            pools.iter().filter_map(move |entry| {
+                (query.end > entry.min_start
+                    && query.start < entry.max_end
+                    && overlaps_sorted(&entry.ranges, &query))
+                .then_some((&batch.receipt, &entry.pool))
+            })
+        })
     }
 }
 
@@ -25,8 +194,7 @@ pub(super) struct State {
     pub(super) guards: residency::Intervals<u64>,
     pub(super) versions: residency::Intervals<WriteReceipt>,
     pub(super) raw: residency::Intervals<Backing>,
-    pub(super) direct_writes: residency::Intervals<DirectWrite>,
-    direct_write_prune_tick: u32,
+    pub(super) direct_writes: DirectWriteLog,
     pub(super) images: BTreeMap<u64, Vec<ImagePage>>,
     pending: Option<PendingWrites>,
     // A Ready gate may pin canonical holes before its input snapshot. The
@@ -152,19 +320,19 @@ impl Authority {
             return Ok(None);
         }
         let mut newest: Option<nvn::Submission> = None;
-        let mut completed: Vec<Range<u64>> = Vec::new();
-        for (span, direct) in state.direct_writes.overlaps(address..end) {
-            if direct.receipt.0.completed().map_err(fault)? {
-                completed.push(span);
+        let mut saw_completed = false;
+        for (receipt, _) in state.direct_writes.overlaps(address..end) {
+            if receipt.0.completed().map_err(fault)? {
+                saw_completed = true;
             } else if newest
                 .as_ref()
-                .is_none_or(|prev| direct.receipt.0.value() > prev.value())
+                .is_none_or(|prev| receipt.0.value() > prev.value())
             {
-                newest = Some(direct.receipt.0.clone());
+                newest = Some(receipt.0.clone());
             }
         }
-        if !completed.is_empty() {
-            state.direct_writes.remove_disjoint(&completed);
+        if saw_completed {
+            state.direct_writes.prune_known_complete();
         }
         Ok(newest)
     }
@@ -226,54 +394,9 @@ impl State {
     fn insert_direct_writes(
         &mut self,
         receipt: &nvn::Submission,
-        mut direct_writes: Vec<CpuSpan>,
+        direct_writes: Vec<CpuSpan>,
     ) {
-        self.direct_write_prune_tick = self.direct_write_prune_tick.wrapping_add(1);
-        if self.direct_write_prune_tick & 127 == 0 && self.direct_writes.any() {
-            let mut completed = Vec::new();
-            for (range, direct) in self.direct_writes.ranges() {
-                if direct.receipt.0.is_known_complete() {
-                    completed.push(range);
-                }
-            }
-            if !completed.is_empty() {
-                self.direct_writes.remove_disjoint(&completed);
-            }
-        }
-        if direct_writes.is_empty() {
-            return;
-        }
-        direct_writes.sort_unstable_by_key(|w| (w.pool.serial, w.range.start));
-        let write_receipt = WriteReceipt(receipt.clone());
-        let mut i = 0;
-        let mut ranges: Vec<Range<u64>> = Vec::new();
-        while i < direct_writes.len() {
-            let serial = direct_writes[i].pool.serial;
-            let pool = direct_writes[i].pool.clone();
-            ranges.clear();
-            while i < direct_writes.len() && direct_writes[i].pool.serial == serial {
-                let r = direct_writes[i].range.clone();
-                if !r.is_empty() {
-                    if let Some(last) = ranges.last_mut()
-                        && r.start <= last.end
-                    {
-                        last.end = last.end.max(r.end);
-                    } else {
-                        ranges.push(r);
-                    }
-                }
-                i += 1;
-            }
-            if !ranges.is_empty() {
-                self.direct_writes.set_disjoint(
-                    &ranges,
-                    DirectWrite {
-                        pool,
-                        receipt: write_receipt.clone(),
-                    },
-                );
-            }
-        }
+        self.direct_writes.push_batch(receipt, direct_writes);
     }
 
     /// The broker can nominate neighbours. Only the same current guard and

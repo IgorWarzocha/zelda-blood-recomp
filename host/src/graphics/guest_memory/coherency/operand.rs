@@ -74,10 +74,10 @@ impl PredicatePreview<'_> {
             // an in-flight accepted GPU raw write still shadows this predicate word.
             let mut in_flight_pool = None;
             let mut had_direct = false;
-            for (_, direct) in self.state.direct_writes.overlaps(bytes.clone()) {
+            for (receipt, pool) in self.state.direct_writes.overlaps(bytes.clone()) {
                 had_direct = true;
-                if !direct.receipt.0.completed().map_err(fault)? {
-                    in_flight_pool = Some(direct.pool.clone());
+                if !receipt.0.completed().map_err(fault)? {
+                    in_flight_pool = Some(pool.clone());
                     break;
                 }
             }
@@ -168,13 +168,13 @@ impl Resources {
             {
                 let mut had_direct = false;
                 let mut direct_pool = None;
-                for (_, direct) in state.direct_writes.overlaps(at..end) {
+                for (receipt, pool) in state.direct_writes.overlaps(at..end) {
                     had_direct = true;
-                    if !direct.receipt.0.completed().map_err(fault)? {
-                        return Ok((Sample::Wait(direct.receipt.0.clone().into()), false));
+                    if !receipt.0.completed().map_err(fault)? {
+                        return Ok((Sample::Wait(receipt.0.clone().into()), false));
                     }
                     if direct_pool.is_none() {
-                        direct_pool = Some(direct.pool.clone());
+                        direct_pool = Some(pool.clone());
                     }
                 }
                 if had_direct

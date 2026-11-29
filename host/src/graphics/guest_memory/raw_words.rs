@@ -36,26 +36,18 @@ mod direct_coherent {
         view: memory::CanonicalView,
     }
 
-    #[derive(Clone)]
-    enum DirectShadow {
-        InFlight(nvn::Submission),
-        Image,
-    }
-
-    impl PartialEq for DirectShadow {
-        fn eq(&self, other: &Self) -> bool {
-            match (self, other) {
-                (Self::Image, Self::Image) => true,
-                (Self::InFlight(a), Self::InFlight(b)) => a.value() == b.value(),
-                _ => false,
-            }
-        }
+    struct InFlightShadow {
+        receipt: nvn::Submission,
+        min_start: u64,
+        max_end: u64,
+        ranges: Vec<Range<u64>>,
     }
 
     #[derive(Default)]
     struct Registry {
         pools: BTreeMap<u64, DirectPool>,
-        shadows: Intervals<DirectShadow>,
+        image_shadows: Intervals<()>,
+        in_flight: Vec<InFlightShadow>,
     }
 
     static POOL_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -66,28 +58,84 @@ mod direct_coherent {
         REGISTRY.get_or_init(|| RwLock::new(Registry::default()))
     }
 
+    #[inline]
+    fn overlaps_sorted(ranges: &[Range<u64>], query: &Range<u64>) -> bool {
+        let idx = ranges.partition_point(|r| r.end <= query.start);
+        idx < ranges.len() && ranges[idx].start < query.end
+    }
+
+    fn subtract_range(ranges: &mut Vec<Range<u64>>, cut: &Range<u64>) {
+        if cut.is_empty() || ranges.is_empty() {
+            return;
+        }
+        let first = ranges.partition_point(|r| r.end <= cut.start);
+        if first == ranges.len() || ranges[first].start >= cut.end {
+            return;
+        }
+        let mut out = Vec::with_capacity(ranges.len() + 1);
+        out.extend_from_slice(&ranges[..first]);
+        let mut i = first;
+        while i < ranges.len() && ranges[i].start < cut.end {
+            let r = &ranges[i];
+            if r.start < cut.start {
+                out.push(r.start..cut.start);
+            }
+            if r.end > cut.end {
+                out.push(cut.end..r.end);
+            }
+            i += 1;
+        }
+        out.extend_from_slice(&ranges[i..]);
+        *ranges = out;
+    }
+
     impl Registry {
         #[inline]
         fn sync_shadow_count(&self) {
-            SHADOW_COUNT.store(usize::from(self.shadows.any()), Ordering::Release);
+            SHADOW_COUNT.store(
+                usize::from(self.image_shadows.any() || !self.in_flight.is_empty()),
+                Ordering::Release,
+            );
         }
 
         fn prune_completed(&mut self) {
-            if !self.shadows.any() {
-                SHADOW_COUNT.store(0, Ordering::Release);
-                return;
-            }
-            let mut completed = Vec::new();
-            for (range, shadow) in self.shadows.ranges() {
-                if let DirectShadow::InFlight(receipt) = shadow
-                    && receipt.completed().unwrap_or(false)
-                {
-                    completed.push(range);
+            let mut incomplete: Vec<nvn::Submission> = Vec::new();
+            self.in_flight.retain(|b| {
+                if b.receipt.is_known_complete() {
+                    return false;
                 }
-            }
-            if !completed.is_empty() {
-                self.shadows.remove_disjoint(&completed);
-            }
+                if incomplete.iter().any(|t| t.same_timeline(&b.receipt)) {
+                    return true;
+                }
+                if b.receipt.completed().unwrap_or(false) {
+                    false
+                } else {
+                    incomplete.push(b.receipt.clone());
+                    true
+                }
+            });
+            self.sync_shadow_count();
+        }
+
+        fn remove_range(&mut self, range: &Range<u64>) {
+            self.image_shadows.remove(range.clone());
+            self.in_flight.retain_mut(|b| {
+                if b.receipt.is_known_complete() {
+                    return false;
+                }
+                if range.end > b.min_start && range.start < b.max_end {
+                    subtract_range(&mut b.ranges, range);
+                    if let (Some(first), Some(last)) = (b.ranges.first(), b.ranges.last()) {
+                        b.min_start = first.start;
+                        b.max_end = last.end;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    true
+                }
+            });
             self.sync_shadow_count();
         }
     }
@@ -119,8 +167,7 @@ mod direct_coherent {
     ) {
         let phys_end = phys_start.saturating_add(view.size());
         let mut guard = registry().write().unwrap_or_else(|e| e.into_inner());
-        guard.shadows.remove(phys_start..phys_end);
-        guard.sync_shadow_count();
+        guard.remove_range(&(phys_start..phys_end));
         let inserted = guard
             .pools
             .insert(
@@ -142,8 +189,7 @@ mod direct_coherent {
             return;
         }
         let mut guard = registry().write().unwrap_or_else(|e| e.into_inner());
-        guard.shadows.remove(phys_range.clone());
-        guard.sync_shadow_count();
+        guard.remove_range(&phys_range);
         if guard.pools.remove(&phys_range.start).is_some() {
             POOL_COUNT.fetch_sub(1, Ordering::Release);
         }
@@ -160,11 +206,17 @@ mod direct_coherent {
         if ranges.is_empty() {
             return;
         }
+        let min_start = ranges.first().unwrap().start;
+        let max_end = ranges.last().unwrap().end;
+        let batch = InFlightShadow {
+            receipt,
+            min_start,
+            max_end,
+            ranges: std::mem::take(ranges),
+        };
         let mut guard = registry().write().unwrap_or_else(|e| e.into_inner());
         guard.prune_completed();
-        guard
-            .shadows
-            .set_disjoint(ranges, DirectShadow::InFlight(receipt));
+        guard.in_flight.push(batch);
         guard.sync_shadow_count();
     }
 
@@ -179,7 +231,7 @@ mod direct_coherent {
             return;
         }
         let mut guard = registry().write().unwrap_or_else(|e| e.into_inner());
-        guard.shadows.set_disjoint(ranges, DirectShadow::Image);
+        guard.image_shadows.set_disjoint(ranges, ());
         guard.sync_shadow_count();
     }
 
@@ -191,8 +243,7 @@ mod direct_coherent {
             return;
         }
         let mut guard = registry().write().unwrap_or_else(|e| e.into_inner());
-        guard.shadows.remove(phys_range.clone());
-        guard.sync_shadow_count();
+        guard.remove_range(phys_range);
     }
 
     pub(in crate::graphics::guest_memory) fn clear_direct_shadows_by_cpu(cpu_range: &Range<u64>) {
@@ -214,10 +265,9 @@ mod direct_coherent {
                 );
             }
         }
-        for range in to_clear {
-            guard.shadows.remove(range);
+        for range in &to_clear {
+            guard.remove_range(range);
         }
-        guard.sync_shadow_count();
     }
 
     pub(in crate::graphics::guest_memory) fn is_direct_coherent_bda(bda: u64, size: u64) -> bool {
@@ -256,9 +306,17 @@ mod direct_coherent {
                 if lo < hi {
                     let phys_lo = phys_start + (lo - pool.guest_start);
                     let phys_hi = phys_start + (hi - pool.guest_start);
-                    for (_, shadow) in guard.shadows.overlaps(phys_lo..phys_hi) {
-                        if let DirectShadow::InFlight(receipt) = shadow {
-                            if receipt.completed().unwrap_or(false) {
+                    let query = phys_lo..phys_hi;
+                    for batch in guard.in_flight.iter().rev() {
+                        if batch.receipt.is_known_complete() {
+                            saw_completed = true;
+                            continue;
+                        }
+                        if query.end > batch.min_start
+                            && query.start < batch.max_end
+                            && overlaps_sorted(&batch.ranges, &query)
+                        {
+                            if batch.receipt.completed().unwrap_or(false) {
                                 saw_completed = true;
                             } else {
                                 found = true;
@@ -279,17 +337,24 @@ mod direct_coherent {
         in_flight
     }
 
-    fn shadowed(shadows: &Intervals<DirectShadow>, range: Range<u64>) -> (bool, bool) {
+    fn shadowed(guard: &Registry, range: Range<u64>) -> (bool, bool) {
+        if guard.image_shadows.any_overlap(range.clone()) {
+            return (true, false);
+        }
         let mut saw_completed = false;
-        for (_, shadow) in shadows.overlaps(range) {
-            match shadow {
-                DirectShadow::Image => return (true, saw_completed),
-                DirectShadow::InFlight(receipt) => {
-                    if receipt.completed().unwrap_or(false) {
-                        saw_completed = true;
-                    } else {
-                        return (true, saw_completed);
-                    }
+        for batch in guard.in_flight.iter().rev() {
+            if batch.receipt.is_known_complete() {
+                saw_completed = true;
+                continue;
+            }
+            if range.end > batch.min_start
+                && range.start < batch.max_end
+                && overlaps_sorted(&batch.ranges, &range)
+            {
+                if batch.receipt.completed().unwrap_or(false) {
+                    saw_completed = true;
+                } else {
+                    return (true, saw_completed);
                 }
             }
         }
@@ -309,7 +374,7 @@ mod direct_coherent {
                 return None;
             }
             if SHADOW_COUNT.load(Ordering::Acquire) != 0 {
-                let (is_shadowed, completed) = shadowed(&guard.shadows, bda..end);
+                let (is_shadowed, completed) = shadowed(&guard, bda..end);
                 saw_completed = completed;
                 if is_shadowed {
                     return None;
@@ -340,7 +405,7 @@ mod direct_coherent {
                 return false;
             }
             if SHADOW_COUNT.load(Ordering::Acquire) != 0 {
-                let (is_shadowed, completed) = shadowed(&guard.shadows, bda..end);
+                let (is_shadowed, completed) = shadowed(&guard, bda..end);
                 saw_completed = completed;
                 if is_shadowed {
                     return false;

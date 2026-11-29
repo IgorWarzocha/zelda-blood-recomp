@@ -462,18 +462,16 @@ impl Resources {
                 .any(|scope| state.guards.overlaps(scope.clone()).next().is_some());
             let mut waits: Vec<nvn::Submission> = Vec::new();
             for scope in &wanted {
-                for (_, direct) in state.direct_writes.overlaps(scope.clone()) {
-                    if !direct.receipt.0.completed().map_err(fault)?
+                for (receipt, _) in state.direct_writes.overlaps(scope.clone()) {
+                    if !receipt.0.completed().map_err(fault)?
                         && !waits.iter().any(|w| {
-                            w.same_timeline(&direct.receipt.0)
-                                && w.value() >= direct.receipt.0.value()
+                            w.same_timeline(&receipt.0) && w.value() >= receipt.0.value()
                         })
                     {
                         waits.retain(|w| {
-                            !(w.same_timeline(&direct.receipt.0)
-                                && w.value() < direct.receipt.0.value())
+                            !(w.same_timeline(&receipt.0) && w.value() < receipt.0.value())
                         });
-                        waits.push(direct.receipt.0.clone());
+                        waits.push(receipt.0.clone());
                     }
                 }
             }
