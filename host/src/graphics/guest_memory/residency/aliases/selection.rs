@@ -303,6 +303,20 @@ impl AliasPoint {
         diag: Option<&mut diag::BridgeDiag>,
     ) -> Option<Vec<Option<Vec<usize>>>> {
         if !self.selection {
+            if let Some(diag) = diag
+                && !self.materials.is_empty()
+            {
+                diag.select_miss.no_selection_materials += self.materials.len();
+                for group in &self.materials {
+                    let group_len: usize = group.effects.iter().map(|e| e.len()).sum();
+                    diag.record_miss_sample(
+                        self.index,
+                        "no_sel",
+                        group_len,
+                        group.material.ordered_count(),
+                    );
+                }
+            }
             return None;
         }
         if let Some(diag) = diag {
@@ -310,9 +324,16 @@ impl AliasPoint {
                 self.materials
                     .iter()
                     .map(|group| {
+                        let group_len: usize = group.effects.iter().map(|e| e.len()).sum();
                         let Some(qualifier) = group.qualifier.as_ref() else {
                             diag.unqualified_groups += 1;
                             diag.record_select_miss(diag::SelectMiss::QualifierNone);
+                            diag.record_miss_sample(
+                                self.index,
+                                "q_none",
+                                group_len,
+                                group.material.ordered_count(),
+                            );
                             return None;
                         };
                         let mut fail = None;
@@ -337,9 +358,20 @@ impl AliasPoint {
                                 }
                             }
                             None => {
+                                let reason = fail.unwrap_or(diag::SelectMiss::TranslateFail);
                                 diag.unqualified_groups += 1;
-                                diag.record_select_miss(
-                                    fail.unwrap_or(diag::SelectMiss::TranslateFail),
+                                diag.record_select_miss(reason);
+                                let tag = match reason {
+                                    diag::SelectMiss::QualifierNone => "q_none",
+                                    diag::SelectMiss::WordMiss => "word",
+                                    diag::SelectMiss::Blocked => "blocked",
+                                    diag::SelectMiss::TranslateFail => "xlat",
+                                };
+                                diag.record_miss_sample(
+                                    self.index,
+                                    tag,
+                                    group_len,
+                                    group.material.ordered_count(),
                                 );
                             }
                         }

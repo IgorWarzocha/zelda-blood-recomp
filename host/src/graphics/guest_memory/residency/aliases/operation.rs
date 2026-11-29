@@ -237,9 +237,44 @@ impl Cut<'_> {
                     None
                 });
                 if bridged
-                    && let Some(reason) = reject
+                    && diag::active()
                 {
-                    self.state.diag.record_direct_reject(reason);
+                    let dst_fmt = image.geometry.region.as_deref().ok().map(|r| r.vk_format());
+                    let (op_index, has_selection, materials_len) = match &images {
+                        Images::Point(point, _) => (point.index, point.selection, point.materials.len()),
+                        Images::Single(_) => (usize::MAX, false, 0),
+                    };
+                    let group_len = group.all().count();
+                    self.state.diag.record_op_bridge(
+                        op_index,
+                        has_selection,
+                        materials_len,
+                        group_len,
+                        dst_fmt,
+                    );
+                    if let Some(reason) = reject {
+                        self.state.diag.record_direct_reject(reason);
+                        let src_fmt = image
+                            .geometry
+                            .ranges
+                            .first()
+                            .and_then(|r| {
+                                self.state
+                                    .pending
+                                    .current
+                                    .at(r.start)
+                                    .or_else(|| self.accepted.current.at(r.start))
+                            })
+                            .and_then(|owner| match owner {
+                                OwnerPlane::Image(src) => {
+                                    src.geometry.region.as_deref().ok().map(|r| r.vk_format())
+                                }
+                                _ => None,
+                            });
+                        self.state
+                            .diag
+                            .record_direct_reject_pair(src_fmt, dst_fmt, reason);
+                    }
                 }
             }
         }

@@ -27,7 +27,8 @@ mod diag {
 
     static ENABLED: OnceLock<bool> = OnceLock::new();
     static LOG_COUNT: AtomicUsize = AtomicUsize::new(0);
-    const MAX_LOGS: usize = 4;
+    const MAX_LOGS: usize = 12;
+    const MIN_BRIDGES: usize = 80;
 
     #[inline]
     pub(super) fn active() -> bool {
@@ -77,6 +78,7 @@ mod diag {
         pub blocked: usize,
         pub translate_fail: usize,
         pub empty_selected: usize,
+        pub no_selection_materials: usize,
     }
 
     #[derive(Default)]
@@ -91,6 +93,10 @@ mod diag {
         pub demand_partial: usize,
         pub direct_reject: DirectRejects,
         pub formats: Vec<(nvn::abi::Format, usize)>,
+        pub miss_samples: Vec<(usize, &'static str, usize, usize, usize)>,
+        pub op_bridges: Vec<(usize, bool, usize, usize, Option<nvn::abi::Format>, usize)>,
+        pub direct_reject_pairs:
+            Vec<(Option<nvn::abi::Format>, Option<nvn::abi::Format>, &'static str, usize)>,
     }
 
     impl BridgeDiag {
@@ -100,6 +106,72 @@ mod diag {
                 SelectMiss::WordMiss => self.select_miss.word_miss += 1,
                 SelectMiss::Blocked => self.select_miss.blocked += 1,
                 SelectMiss::TranslateFail => self.select_miss.translate_fail += 1,
+            }
+        }
+
+        pub(super) fn record_miss_sample(
+            &mut self,
+            op_index: usize,
+            reason: &'static str,
+            effects_len: usize,
+            ordered_count: usize,
+        ) {
+            if let Some(entry) = self.miss_samples.iter_mut().find(|(op, r, el, oc, _)| {
+                *op == op_index && *r == reason && *el == effects_len && *oc == ordered_count
+            }) {
+                entry.4 += 1;
+            } else if self.miss_samples.len() < 12 {
+                self.miss_samples
+                    .push((op_index, reason, effects_len, ordered_count, 1));
+            }
+        }
+
+        pub(super) fn record_op_bridge(
+            &mut self,
+            op_index: usize,
+            has_selection: bool,
+            materials_len: usize,
+            group_len: usize,
+            fmt: Option<nvn::abi::Format>,
+        ) {
+            if let Some(entry) = self.op_bridges.iter_mut().find(|(op, sel, ml, gl, f, _)| {
+                *op == op_index
+                    && *sel == has_selection
+                    && *ml == materials_len
+                    && *gl == group_len
+                    && *f == fmt
+            }) {
+                entry.5 += 1;
+            } else if self.op_bridges.len() < 12 {
+                self.op_bridges
+                    .push((op_index, has_selection, materials_len, group_len, fmt, 1));
+            }
+        }
+
+        pub(super) fn record_direct_reject_pair(
+            &mut self,
+            src_fmt: Option<nvn::abi::Format>,
+            dst_fmt: Option<nvn::abi::Format>,
+            reason: DirectReject,
+        ) {
+            let tag = match reason {
+                DirectReject::Format => "format",
+                DirectReject::Addr => "addr",
+                DirectReject::Layout => "layout",
+                DirectReject::Kind => "kind",
+                DirectReject::Aspect => "aspect",
+                DirectReject::NotImage => "not_image",
+                DirectReject::Coverage => "coverage",
+                DirectReject::Other => "other",
+            };
+            if let Some(entry) = self
+                .direct_reject_pairs
+                .iter_mut()
+                .find(|(sf, df, r, _)| *sf == src_fmt && *df == dst_fmt && *r == tag)
+            {
+                entry.3 += 1;
+            } else if self.direct_reject_pairs.len() < 12 {
+                self.direct_reject_pairs.push((src_fmt, dst_fmt, tag, 1));
             }
         }
 
@@ -126,7 +198,7 @@ mod diag {
 
         pub(super) fn maybe_log(&self) {
             let total = self.to_raw + self.to_image + self.direct;
-            if total < 16 && self.unqualified_groups == 0 {
+            if total < MIN_BRIDGES {
                 return;
             }
             let claimed = LOG_COUNT.try_update(Ordering::AcqRel, Ordering::Relaxed, |n| {
@@ -136,7 +208,7 @@ mod diag {
                 let r = &self.direct_reject;
                 let m = &self.select_miss;
                 eprintln!(
-                    "nvn.alias_diag: bridges={total} to_raw={} to_image={} direct={} unqualified_groups={} select_miss=(qualifier_none={},not_matched={},word_miss={},blocked={},translate_fail={}) select_empty={} demand=(first={},full={},partial={}) direct_reject=(format={},addr={},layout={},kind={},aspect={},not_image={},coverage={},other={}) formats={:?}",
+                    "nvn.alias_diag: bridges={total} to_raw={} to_image={} direct={} unqualified_groups={} select_miss=(qualifier_none={},not_matched={},word_miss={},blocked={},translate_fail={},no_sel_mats={}) select_empty={} demand=(first={},full={},partial={}) direct_reject=(format={},addr={},layout={},kind={},aspect={},not_image={},coverage={},other={}) formats={:?} miss_samples={:?} op_bridges={:?} reject_pairs={:?}",
                     self.to_raw,
                     self.to_image,
                     self.direct,
@@ -146,6 +218,7 @@ mod diag {
                     m.word_miss,
                     m.blocked,
                     m.translate_fail,
+                    m.no_selection_materials,
                     m.empty_selected,
                     self.demand_first,
                     self.demand_full,
@@ -159,6 +232,9 @@ mod diag {
                     r.coverage,
                     r.other,
                     self.formats,
+                    self.miss_samples,
+                    self.op_bridges,
+                    self.direct_reject_pairs,
                 );
             }
         }
