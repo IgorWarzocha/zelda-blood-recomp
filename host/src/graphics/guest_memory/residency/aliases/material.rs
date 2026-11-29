@@ -4,7 +4,8 @@ use super::*;
 use std::collections::HashSet;
 use std::mem::size_of;
 
-const EFFECT_METADATA_LIMIT: usize = 16 * 1024 * 1024;
+const EFFECT_METADATA_LIMIT: usize = 64 * 1024 * 1024;
+const EFFECT_PRUNE_MIN_INTERVAL: u64 = 4096;
 
 #[derive(Clone)]
 pub(super) struct EffectRows {
@@ -54,10 +55,15 @@ struct Effects {
     entries: platform::fast_hash::FastHashMap<(usize, bool), Resolved>,
     bytes: usize,
     builds: u64,
+    last_prune_builds: u64,
 }
 
 impl Effects {
-    fn prune(&mut self) {
+    fn maybe_prune(&mut self) {
+        if self.builds.wrapping_sub(self.last_prune_builds) < EFFECT_PRUNE_MIN_INTERVAL {
+            return;
+        }
+        self.last_prune_builds = self.builds;
         let mut reclaimed = 0;
         self.entries.retain(|_, known| {
             let live = known.source.strong_count() != 0;
@@ -245,7 +251,7 @@ impl Entries {
         if self.materials.effects.builds.is_multiple_of(16384)
             && self.materials.effects.bytes > EFFECT_METADATA_LIMIT / 2
         {
-            self.materials.effects.prune();
+            self.materials.effects.maybe_prune();
         }
         let mut accesses = Vec::new();
         let mut mappings = Vec::new();
@@ -286,7 +292,7 @@ impl Entries {
         let effects = &mut self.materials.effects;
         effects.builds += 1;
         if charge > EFFECT_METADATA_LIMIT.saturating_sub(effects.bytes) {
-            effects.prune();
+            effects.maybe_prune();
         }
         if charge <= EFFECT_METADATA_LIMIT.saturating_sub(effects.bytes) {
             effects.bytes += charge;
