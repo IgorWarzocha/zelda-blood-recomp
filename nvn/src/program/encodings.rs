@@ -5,14 +5,20 @@ use std::{
     collections::VecDeque,
     sync::{
         Mutex,
-        atomic::{AtomicU64, Ordering::Relaxed},
+        atomic::{
+            AtomicBool, AtomicU64,
+            Ordering::{Acquire, Relaxed, Release},
+        },
     },
 };
 
 /// A logical program retains its recent exact physical selections after GPU
 /// retirement. In-flight submissions keep independent owners across eviction.
 #[derive(Default)]
-pub(super) struct Encodings(Mutex<VecDeque<Selection>>);
+pub(super) struct Encodings {
+    populated: AtomicBool,
+    variants: Mutex<VecDeque<Selection>>,
+}
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Key {
@@ -50,9 +56,17 @@ impl Encodings {
         }
     }
 
+    #[inline]
+    pub(super) fn is_populated(&self) -> bool {
+        self.populated.load(Acquire)
+    }
+
     pub(super) fn lookup(&self, key: &Key) -> Result<Option<Program>, Error> {
+        if !self.is_populated() {
+            return Ok(None);
+        }
         let mut variants = self
-            .0
+            .variants
             .lock()
             .map_err(|_| Error::Invalid("ordered encoding cache poisoned"))?;
         let Some(index) = variants.iter().position(|selected| &selected.key == key) else {
@@ -68,7 +82,7 @@ impl Encodings {
         const RECENT_SELECTIONS: usize = 8;
         let retired = {
             let mut variants = self
-                .0
+                .variants
                 .lock()
                 .map_err(|_| Error::Invalid("ordered encoding cache poisoned"))?;
             let prior =
@@ -92,6 +106,7 @@ impl Encodings {
                 program: program.clone(),
                 retention,
             });
+            self.populated.store(true, Release);
             retired
         };
         // Releasing a retired physical recording can reset its command slot.

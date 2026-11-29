@@ -56,7 +56,7 @@ impl Damage {
             return false;
         };
         if self.is_clean() {
-            let mut dirty = Vec::new();
+            let mut dirty = Vec::with_capacity(writes.len().min(geometry.len()).clamp(4, 64));
             dirty.push(first);
             while let Some(range) = clips.next_clip() {
                 push(&mut dirty, range);

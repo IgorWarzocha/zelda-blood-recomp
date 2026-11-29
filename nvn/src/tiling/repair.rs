@@ -43,7 +43,7 @@ impl From<&Region> for DepthLayout {
     }
 }
 
-const REPAIR_CACHE_CAP: usize = 4;
+const REPAIR_CACHE_CAP: usize = 32;
 
 fn hash_ranges(ranges: &[Range<u64>]) -> u64 {
     let mut h = (ranges.len() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);

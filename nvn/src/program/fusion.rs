@@ -80,6 +80,11 @@ impl FragmentSpec {
     }
 }
 
+pub(super) enum CacheKey {
+    Ready(super::encodings::Key),
+    Deferred,
+}
+
 pub(super) enum Linked {
     Cached(Program),
     New(Fragment, Option<super::encodings::Key>),
@@ -87,7 +92,7 @@ pub(super) enum Linked {
 
 pub(super) enum PreparedLink {
     Cached(Program),
-    Deferred(DeferredLink, Option<super::encodings::Key>),
+    Deferred(DeferredLink, Option<CacheKey>),
 }
 
 /// Build in logical order, preserving any existing physical encodings.
@@ -98,7 +103,7 @@ pub struct OrderedBatch {
     recording: recording::Ordered,
     logical: usize,
     pending: Vec<FragmentSpec>,
-    first_cache: Option<(Program, super::encodings::Key)>,
+    first_cache: Option<(Program, CacheKey)>,
     pending_ops: usize,
     cut: Option<u64>,
     waits: Vec<(usize, Submission)>,
@@ -266,7 +271,7 @@ impl OrderedBatch {
             }
             Linked::New(fragment, key) => {
                 let spec = FragmentSpec::Ready(fragment);
-                self.push_spec(device, original, spec, key)
+                self.push_spec(device, original, spec, key.map(CacheKey::Ready))
             }
         }
     }
@@ -276,15 +281,11 @@ impl OrderedBatch {
         device: &Device,
         original: &Program,
         spec: FragmentSpec,
-        key: Option<super::encodings::Key>,
+        key: Option<CacheKey>,
     ) -> Result<bool, Error> {
         let capacity = CommandCapacity::current();
         let count = spec.op_count();
-        // Keep cacheable `bridges == 0` programs standalone on their first miss
-        // so `flush` publishes them into `Encodings` instead of fusing and
-        // discarding `first_cache`.
-        let standalone =
-            !spec.source().can_group() || count > capacity.group_operations || key.is_some();
+        let standalone = !spec.source().can_group() || count > capacity.group_operations;
         let fragments_full = self.pending.len() == capacity.group_fragments;
         let operations_full = self.pending_ops + count > capacity.group_operations;
         if standalone || fragments_full || operations_full {
@@ -313,7 +314,23 @@ impl OrderedBatch {
             self.pending.drain(..).collect()
         };
         let fused = !tail.is_empty();
-        let cache = self.first_cache.take().filter(|_| !fused);
+        let cache = self
+            .first_cache
+            .take()
+            .filter(|_| !fused)
+            .and_then(|(program, key)| {
+                let key = match key {
+                    CacheKey::Ready(key) => key,
+                    CacheKey::Deferred => match &first {
+                        FragmentSpec::Deferred(deferred) => super::encodings::Encodings::key(
+                            &deferred.launches,
+                            deferred.report_cuts.clone(),
+                        ),
+                        FragmentSpec::Ready(_) => return None,
+                    },
+                };
+                Some((program, key))
+            });
         let group = recording::Group { first, tail };
         let independent = group.can_record_independently();
         if let Some(pool) = self.pool.as_deref().filter(|_| independent) {

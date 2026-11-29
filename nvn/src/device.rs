@@ -474,8 +474,14 @@ impl Device {
             launch_cache.refresh_host_budget(host);
         }
         // Sampling headroom and working down the resulting debt are
-        // independent. Each existing issue cut can retire one bounded batch.
-        launch_cache.trim_host_budget();
+        // independent. Each existing issue cut can retire one bounded batch
+        // and offload its Vulkan drops to the background reclaim worker.
+        let retired = launch_cache.trim_host_budget();
+        if !retired.is_empty() {
+            let count = retired.len();
+            self.retirement
+                .release("launch-cache-trim", count, 0, Debt::new(count, 0), retired);
+        }
         Ok(())
     }
 

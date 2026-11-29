@@ -158,19 +158,30 @@ impl Region {
         self.format.format
     }
 
-    /// Prove a coordinate-preserving copy for two interpretations of the
-    /// same physical texels, not merely equal run envelopes or extents.
-    pub(crate) fn same_coordinates(&self, other: &Self) -> bool {
+    pub(crate) fn base(&self) -> u64 {
+        self.geometry.base
+    }
+
+    pub(crate) fn format_info(&self) -> FormatInfo {
+        self.format
+    }
+
+    pub(crate) fn same_block(&self, other: &Self) -> bool {
+        let (a, b) = (self.geometry.block, other.geometry.block);
+        (a.bytes, a.width, a.height) == (b.bytes, b.width, b.height)
+    }
+
+    /// Prove a coordinate-preserving layout for two interpretations of the
+    /// same physical texels, without requiring identical format or relative base.
+    pub(crate) fn same_layout(&self, other: &Self) -> bool {
         let (a, b) = (self.geometry, other.geometry);
-        self.format.format == other.format.format
-            && self.image.offset == other.image.offset
+        self.image.offset == other.image.offset
             && self.image.extent == other.image.extent
             && self.image.aspects == other.image.aspects
             && self.stride == other.stride
-            && (a.base, a.row_bytes, a.rows, a.slices, a.tile_h, a.tile_d)
-                == (b.base, b.row_bytes, b.rows, b.slices, b.tile_h, b.tile_d)
-            && (a.block.bytes, a.block.width, a.block.height)
-                == (b.block.bytes, b.block.width, b.block.height)
+            && (a.row_bytes, a.rows, a.slices, a.tile_h, a.tile_d)
+                == (b.row_bytes, b.rows, b.slices, b.tile_h, b.tile_d)
+            && self.same_block(other)
     }
 
     /// Work the alias kernel would dispatch, not the number of authoritative bytes.

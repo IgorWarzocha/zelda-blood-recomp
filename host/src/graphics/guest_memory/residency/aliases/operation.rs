@@ -102,27 +102,30 @@ impl Cut<'_> {
                 );
             }
         } else {
-            let cur_gen = self.state.pending.current.image_insert_gen();
-            if self.state.no_image_gen != cur_gen {
-                self.state.no_image_cache = [(0, 0); 16];
-                self.state.no_image_gen = cur_gen;
-            }
             let accepted_current = &self.accepted.current;
             let pending_current = &self.state.pending.current;
-            let no_image_cache = &mut self.state.no_image_cache;
+            debug_assert!(
+                accepted_current.image_insert_gen() == accepted_current.image_insert_gen()
+            );
+            let accepted_no_image_cache = &mut self.state.accepted_no_image_cache.0;
             raw.visit(
                 |bounds| {
+                    if pending_has_images && pending_current.may_have_image(&bounds) {
+                        return true;
+                    }
+                    if !accepted_has_images {
+                        return false;
+                    }
                     let key = (bounds.start, bounds.end);
                     let slot = ((key.0 ^ key.1.rotate_left(13))
                         .wrapping_mul(0x9e37_79b9_7f4a_7c15)
-                        >> 60) as usize;
-                    if no_image_cache[slot] == key {
+                        >> 56) as usize;
+                    if accepted_no_image_cache[slot] == key {
                         return false;
                     }
-                    let hit = (accepted_has_images && accepted_current.may_have_image(&bounds))
-                        || (pending_has_images && pending_current.may_have_image(&bounds));
+                    let hit = accepted_current.may_have_image(&bounds);
                     if !hit {
-                        no_image_cache[slot] = key;
+                        accepted_no_image_cache[slot] = key;
                     }
                     hit
                 },
@@ -193,9 +196,18 @@ impl Cut<'_> {
                         (stale, false)
                     }
                 };
+                let mut reject = None;
+                let mut bridged = false;
                 work.acquire_image(image, !whole, |runs| {
-                    if whole && let Some((prior, replica)) = self.direct_replica(image) {
-                        return Some((prior.clone(), replica));
+                    if whole {
+                        match self.direct_replica(image) {
+                            Ok((prior, replica)) => return Some((prior.clone(), replica)),
+                            Err(reason) => {
+                                if diag::active() {
+                                    reject = Some(reason);
+                                }
+                            }
+                        }
                     }
                     self.accepted.current.visible_ranges(
                         &self.state.pending.current,
@@ -215,11 +227,17 @@ impl Cut<'_> {
                                 }
                                 _ => {}
                             }
+                            bridged = true;
                             runs.image(part);
                         },
                     );
                     None
                 });
+                if bridged
+                    && let Some(reason) = reject
+                {
+                    self.state.diag.record_direct_reject(reason);
+                }
             }
         }
         // Both transfer directions see the original operation cut. Publish
@@ -292,27 +310,44 @@ impl Cut<'_> {
     /// runs. Either borrow its retained exact producer certificate or cover
     /// all requested bytes in the accepted+pending plane, including holes
     /// and partial overrides. The native receipt checks coordinate identity.
-    fn direct_replica(&self, dst: &Image) -> Option<(&Arc<Image>, nvn::ImageReplica)> {
+    fn direct_replica(
+        &self,
+        dst: &Image,
+    ) -> Result<(&Arc<Image>, nvn::ImageReplica), diag::DirectReject> {
         let ranges = &dst.geometry.ranges;
-        let first = ranges.first()?.start;
+        let Some(first) = ranges.first().map(|r| r.start) else {
+            return Err(diag::DirectReject::Other);
+        };
         let accepted = &self.accepted.current;
         let pending = &self.state.pending.current;
-        let source = pending.at(first).or_else(|| accepted.at(first))?;
-        let OwnerPlane::Image(src) = source else {
-            return None;
+        let Some(source) = pending.at(first).or_else(|| accepted.at(first)) else {
+            return Err(diag::DirectReject::NotImage);
         };
-        let copy = nvn::ImageReplica::qualify(
-            (
-                &src.surface,
-                &src.geometry.backing,
-                src.geometry.region.as_deref().ok()?,
-            ),
-            (
-                &dst.surface,
-                &dst.geometry.backing,
-                dst.geometry.region.as_deref().ok()?,
-            ),
-        )?;
+        let OwnerPlane::Image(src) = source else {
+            return Err(diag::DirectReject::NotImage);
+        };
+        let (Ok(src_region), Ok(dst_region)) = (
+            src.geometry.region.as_deref(),
+            dst.geometry.region.as_deref(),
+        ) else {
+            return Err(diag::DirectReject::Other);
+        };
+        let copy = match nvn::ImageReplica::qualify_checked(
+            (&src.surface, &src.geometry.backing, src_region),
+            (&dst.surface, &dst.geometry.backing, dst_region),
+        ) {
+            Ok(copy) => copy,
+            Err(reason) => {
+                return Err(match reason {
+                    "format" => diag::DirectReject::Format,
+                    "addr" => diag::DirectReject::Addr,
+                    "layout" => diag::DirectReject::Layout,
+                    "kind" => diag::DirectReject::Kind,
+                    "aspect" => diag::DirectReject::Aspect,
+                    _ => diag::DirectReject::Other,
+                });
+            }
+        };
         if !self.state.replicas.owns(src) {
             let mut owned = 0;
             accepted.visible_ranges(pending, ranges, |part, owner| {
@@ -321,10 +356,10 @@ impl Cut<'_> {
                 }
             });
             if owned != ranges.iter().map(|r| r.end - r.start).sum::<u64>() {
-                return None;
+                return Err(diag::DirectReject::Coverage);
             }
         }
-        Some((src, copy))
+        Ok((src, copy))
     }
 }
 

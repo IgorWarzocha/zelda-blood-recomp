@@ -22,29 +22,55 @@ mod diag {
     //! Zero overhead when unset.
     use std::sync::{
         OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicUsize, Ordering},
     };
 
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    static LOGGED: AtomicBool = AtomicBool::new(false);
+    static LOG_COUNT: AtomicUsize = AtomicUsize::new(0);
+    const MAX_LOGS: usize = 4;
 
     #[inline]
     pub(super) fn active() -> bool {
         let enabled = *ENABLED.get_or_init(|| {
             std::env::var_os("ZELDA_LOG_ALIAS_BRIDGES").is_some_and(|v| v == "1")
         });
-        enabled && !LOGGED.load(Ordering::Relaxed)
+        enabled && LOG_COUNT.load(Ordering::Relaxed) < MAX_LOGS
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) enum DirectReject {
+        Format,
+        Addr,
+        Layout,
+        Kind,
+        Aspect,
+        NotImage,
+        Coverage,
+        Other,
+    }
+
+    #[derive(Default)]
+    pub(super) struct DirectRejects {
+        pub format: usize,
+        pub addr: usize,
+        pub layout: usize,
+        pub kind: usize,
+        pub aspect: usize,
+        pub not_image: usize,
+        pub coverage: usize,
+        pub other: usize,
     }
 
     #[derive(Default)]
     pub(super) struct BridgeDiag {
-        pub selected_none: usize,
+        pub unqualified_groups: usize,
         pub to_raw: usize,
         pub to_image: usize,
         pub direct: usize,
         pub demand_first: usize,
         pub demand_full: usize,
         pub demand_partial: usize,
+        pub direct_reject: DirectRejects,
         pub formats: Vec<(nvn::abi::Format, usize)>,
     }
 
@@ -57,35 +83,46 @@ mod diag {
             }
         }
 
-        pub(super) fn merge(&mut self, other: Self) {
-            self.selected_none += other.selected_none;
-            self.to_raw += other.to_raw;
-            self.to_image += other.to_image;
-            self.direct += other.direct;
-            self.demand_first += other.demand_first;
-            self.demand_full += other.demand_full;
-            self.demand_partial += other.demand_partial;
-            for (fmt, count) in other.formats {
-                if let Some((_, existing)) = self.formats.iter_mut().find(|(f, _)| *f == fmt) {
-                    *existing += count;
-                } else {
-                    self.formats.push((fmt, count));
-                }
+        pub(super) fn record_direct_reject(&mut self, reason: DirectReject) {
+            match reason {
+                DirectReject::Format => self.direct_reject.format += 1,
+                DirectReject::Addr => self.direct_reject.addr += 1,
+                DirectReject::Layout => self.direct_reject.layout += 1,
+                DirectReject::Kind => self.direct_reject.kind += 1,
+                DirectReject::Aspect => self.direct_reject.aspect += 1,
+                DirectReject::NotImage => self.direct_reject.not_image += 1,
+                DirectReject::Coverage => self.direct_reject.coverage += 1,
+                DirectReject::Other => self.direct_reject.other += 1,
             }
         }
 
         pub(super) fn maybe_log(&self) {
             let total = self.to_raw + self.to_image + self.direct;
-            if total > 50 && !LOGGED.swap(true, Ordering::AcqRel) {
+            if total < 100 {
+                return;
+            }
+            let claimed = LOG_COUNT.try_update(Ordering::AcqRel, Ordering::Relaxed, |n| {
+                (n < MAX_LOGS).then_some(n + 1)
+            });
+            if claimed.is_ok() {
+                let r = &self.direct_reject;
                 eprintln!(
-                    "nvn.alias_diag: bridges={total} to_raw={} to_image={} direct={} selected_none={} demand=(first={},full={},partial={}) formats={:?}",
+                    "nvn.alias_diag: bridges={total} to_raw={} to_image={} direct={} unqualified_groups={} demand=(first={},full={},partial={}) direct_reject=(format={},addr={},layout={},kind={},aspect={},not_image={},coverage={},other={}) formats={:?}",
                     self.to_raw,
                     self.to_image,
                     self.direct,
-                    self.selected_none,
+                    self.unqualified_groups,
                     self.demand_first,
                     self.demand_full,
                     self.demand_partial,
+                    r.format,
+                    r.addr,
+                    r.layout,
+                    r.kind,
+                    r.aspect,
+                    r.not_image,
+                    r.coverage,
+                    r.other,
                     self.formats,
                 );
             }
@@ -97,6 +134,14 @@ mod state {
     //! Owned ordered effects survive prefix publication without borrowing Resources.
     use super::*;
 
+    pub(super) struct AcceptedNoImageCache(pub(super) [(u64, u64); 256]);
+
+    impl Default for AcceptedNoImageCache {
+        fn default() -> Self {
+            Self([(0, 0); 256])
+        }
+    }
+
     #[derive(Default)]
     pub(super) struct CutState {
         pub(super) pending: Pending,
@@ -105,10 +150,9 @@ mod state {
         pub(super) replicas: replicas::Replicas,
         // Incremented whenever an operation mutates raw/image word visibility.
         pub(super) words_gen: u64,
-        // Small direct-mapped negative cache for `(start, end)` bounds proven
-        // free of overlapping images under the current `pending.current` insert gen.
-        pub(super) no_image_cache: [(u64, u64); 16],
-        pub(super) no_image_gen: u64,
+        // Direct-mapped negative cache for `(start, end)` bounds proven free of
+        // overlapping images in immutable `accepted.current` for the whole prefix.
+        pub(super) accepted_no_image_cache: AcceptedNoImageCache,
         pub(super) diag: diag::BridgeDiag,
     }
 
@@ -316,7 +360,6 @@ pub(in crate::graphics::guest_memory) struct Aliases {
     replicas: replicas::Replicas,
     words: Words,
     reported: u8,
-    diag: diag::BridgeDiag,
 }
 
 #[derive(Default)]
@@ -470,8 +513,7 @@ impl Aliases {
         self.replicas = batch.replicas;
         self.commit_host_releases(fault_releases, receipt);
         if diag::active() {
-            self.diag.merge(batch.diag);
-            self.diag.maybe_log();
+            batch.diag.maybe_log();
         }
         if batch.bridges != 0 && self.reported < 4 {
             self.reported += 1;

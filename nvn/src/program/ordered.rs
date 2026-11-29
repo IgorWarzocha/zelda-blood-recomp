@@ -1,6 +1,6 @@
 use super::{
     encodings::Encodings,
-    fusion::{DeferredLink, Fragment, Linked, PreparedLink},
+    fusion::{CacheKey, DeferredLink, Fragment, Linked, PreparedLink},
 };
 use crate::{
     DescriptorMaterial, Device, Error, MaterialBinding, PhysicalAccesses, PhysicalSlice, Program,
@@ -156,7 +156,9 @@ impl Device {
             && let super::Product::Linking(Some(cache)) = &program.product
         {
             let key = Encodings::key(launches, report_cuts.clone());
-            if let Some(bound) = cache.lookup(&key)? {
+            if cache.is_populated()
+                && let Some(bound) = cache.lookup(&key)?
+            {
                 return Ok(Linked::Cached(bound));
             }
             Some(key)
@@ -207,11 +209,15 @@ impl Device {
             && !program.source.metadata().has_scene
             && let super::Product::Linking(Some(cache)) = &program.product
         {
-            let key = Encodings::key(&launches, report_cuts.clone());
-            if let Some(bound) = cache.lookup(&key)? {
-                return Ok(PreparedLink::Cached(bound));
+            if cache.is_populated() {
+                let key = Encodings::key(&launches, report_cuts.clone());
+                if let Some(bound) = cache.lookup(&key)? {
+                    return Ok(PreparedLink::Cached(bound));
+                }
+                Some(CacheKey::Ready(key))
+            } else {
+                Some(CacheKey::Deferred)
             }
-            Some(key)
         } else {
             None
         };

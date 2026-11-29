@@ -280,12 +280,15 @@ impl AliasPrefix {
                     chosen.next().unwrap()
                 } else {
                     let slots = cut.select(point, physical, loan, &mut self.word_cache);
+                    if diag::active()
+                        && point.selection
+                        && slots.as_ref().is_some_and(|s| s.iter().any(Option::is_none))
+                    {
+                        cut.state.diag.unqualified_groups += 1;
+                    }
                     loan.finish_operation();
                     slots.map(|s| point.link(s, device, images)).transpose()?
                 };
-                if diag::active() && point.selection && selected.is_none() {
-                    cut.state.diag.selected_none += 1;
-                }
                 let producer = program.raw_producer(point.index);
                 let event_value = producer.as_ref().and_then(|producer| {
                     cut.accepted

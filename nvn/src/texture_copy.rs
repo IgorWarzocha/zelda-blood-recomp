@@ -223,42 +223,82 @@ pub struct ImageReplica(ImageCopy);
 
 impl ImageReplica {
     pub fn qualify(
+        from: (&Surface, &PhysicalSlice, &crate::tiling::Region),
+        to: (&Surface, &PhysicalSlice, &crate::tiling::Region),
+    ) -> Option<Self> {
+        Self::qualify_checked(from, to).ok()
+    }
+
+    pub fn qualify_checked(
         (src, src_raw, from): (&Surface, &PhysicalSlice, &crate::tiling::Region),
         (dst, dst_raw, to): (&Surface, &PhysicalSlice, &crate::tiling::Region),
-    ) -> Option<Self> {
+    ) -> Result<Self, &'static str> {
         let a = &src.0;
         let b = &dst.0;
+        if Arc::ptr_eq(a, b) || !Arc::ptr_eq(&a.ctx, &b.ctx) {
+            return Err("other");
+        }
         let aspect = from.aspect();
-        if Arc::ptr_eq(a, b)
-            || !Arc::ptr_eq(&a.ctx, &b.ctx)
-            || a.format != b.format
-            || a.info.kind != b.info.kind
-            || a.info.samples != 1
+        // Same-format single-aspect depth copies and size-compatible color
+        // copies need no reinterpretation. Their original layout must still
+        // match every coordinate and byte through the same physical base.
+        if (aspect != vk::ImageAspectFlags::COLOR && aspect != vk::ImageAspectFlags::DEPTH)
+            || aspect != to.aspect()
+        {
+            return Err("aspect");
+        }
+        if a.info.kind != b.info.kind {
+            return Err("kind");
+        }
+        if a.info.samples != 1
             || b.info.samples != 1
             || a.astc.is_some()
             || b.astc.is_some()
-            // Same-format single-aspect depth copies need no colour/depth
-            // reinterpretation. Their original layout must still match
-            // every coordinate and byte through the same backing.
-            || (aspect != vk::ImageAspectFlags::COLOR && aspect != vk::ImageAspectFlags::DEPTH)
             || !a.info.usage.contains(vk::ImageUsageFlags::TRANSFER_SRC)
             || !b.info.usage.contains(vk::ImageUsageFlags::TRANSFER_DST)
-            || !src_raw.same_range(dst_raw)
-            || !from.same_coordinates(to)
         {
-            return None;
+            return Err("other");
+        }
+        // Vulkan vkCmdCopyImage (verified against Mesa RADV radv_meta_copy.c)
+        // copies raw texel blocks bit-for-bit for size-compatible COLOR formats
+        // with matching block dimensions; Region::new already guarantees
+        // `!expand_rgb && conversion == None`. Keep strict format equality for DEPTH.
+        let a_info = from.format_info();
+        let b_info = to.format_info();
+        let format_ok = a_info.format == a.format
+            && b_info.format == b.format
+            && (a.format == b.format
+                || (aspect == vk::ImageAspectFlags::COLOR
+                    && !a_info.depth
+                    && !a_info.stencil
+                    && !b_info.depth
+                    && !b_info.stencil
+                    && from.same_block(to)));
+        if !format_ok {
+            return Err("format");
+        }
+        let src_addr = src_raw.address().checked_add(from.base());
+        let dst_addr = dst_raw.address().checked_add(to.base());
+        if !Arc::ptr_eq(&src_raw.span.buffer, &dst_raw.span.buffer)
+            || src_addr.is_none()
+            || src_addr != dst_addr
+        {
+            return Err("addr");
+        }
+        if !from.same_layout(to) {
+            return Err("layout");
         }
         let from = from.texture_region();
         let to = to.texture_region();
-        let source = from.prepare(src).ok()?.copy;
-        let destination = to.prepare(dst).ok()?.copy;
+        let source = from.prepare(src).map_err(|_| "other")?.copy;
+        let destination = to.prepare(dst).map_err(|_| "other")?.copy;
         let region = vk::ImageCopy::default()
             .src_offset(source.image_offset)
             .src_subresource(source.image_subresource)
             .dst_offset(destination.image_offset)
             .dst_subresource(destination.image_subresource)
             .extent(source.image_extent);
-        Some(Self(ImageCopy {
+        Ok(Self(ImageCopy {
             src: src.clone(),
             dst: dst.clone(),
             from,

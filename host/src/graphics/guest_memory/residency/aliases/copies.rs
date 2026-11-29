@@ -1,31 +1,66 @@
 //! Seal each operation's exact transfer footprint once for ownership and encoding.
-use super::{BootFault, Bridge, BridgeMask, Cut, Image, OwnerPlane, unsupported, writes};
+use super::{BootFault, Bridge, BridgeMask, Cut, Image, OwnerPlane, unsupported};
 use platform::fast_hash::{FastHashMap, FastHashSet};
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
+struct RawEntry {
+    key: usize,
+    image: Image,
+    runs: Runs,
+    full: bool,
+}
+
 #[derive(Default)]
 struct RawCopies {
-    entries: Vec<(usize, Image, Runs)>,
+    entries: Vec<RawEntry>,
     last_raw: Option<(usize, usize)>,
 }
 
 impl RawCopies {
     #[inline]
-    fn group(&mut self, image: &Image) -> &mut Runs {
+    fn entry_index(&mut self, image: &Image) -> usize {
         let key = Arc::as_ptr(&image.geometry) as usize;
         if let Some((last_key, idx)) = self.last_raw
             && last_key == key
         {
-            return &mut self.entries[idx].2;
+            return idx;
         }
-        if let Some(idx) = self.entries.iter().position(|(k, _, _)| *k == key) {
+        if let Some(idx) = self.entries.iter().position(|entry| entry.key == key) {
             self.last_raw = Some((key, idx));
-            return &mut self.entries[idx].2;
+            return idx;
         }
         let idx = self.entries.len();
-        self.entries.push((key, image.clone(), Runs::default()));
+        self.entries.push(RawEntry {
+            key,
+            image: image.clone(),
+            runs: Runs::default(),
+            full: false,
+        });
         self.last_raw = Some((key, idx));
-        &mut self.entries[idx].2
+        idx
+    }
+
+    #[inline]
+    fn push(&mut self, image: &Image, range: Range<u64>) {
+        let idx = self.entry_index(image);
+        let entry = &mut self.entries[idx];
+        if entry.full {
+            return;
+        }
+        let geom = &entry.image.geometry.ranges;
+        let hit_end = geom.last().is_some_and(|r| range.end == r.end);
+        entry.runs.push(range);
+        if hit_end {
+            if !entry.runs.run_starts.is_empty() && entry.runs.ranges.len() >= geom.len() {
+                entry.runs.seal();
+            }
+            if entry.runs.run_starts.is_empty()
+                && entry.runs.ranges.len() == geom.len()
+                && entry.runs.ranges == *geom
+            {
+                entry.full = true;
+            }
+        }
     }
 }
 
@@ -54,11 +89,6 @@ impl Runs {
 
     fn seal(&mut self) {
         if self.run_starts.is_empty() {
-            return;
-        }
-        if self.run_starts.len() > 8 {
-            self.run_starts.clear();
-            writes::coalesce(&mut self.ranges);
             return;
         }
         let mut bounds = Vec::with_capacity(self.run_starts.len() + 2);
@@ -141,7 +171,7 @@ pub(super) struct SourceRuns<'a> {
 
 impl SourceRuns<'_> {
     pub(super) fn raw(&mut self, image: &Image, range: Range<u64>) {
-        self.to_raw.group(image).push(range);
+        self.to_raw.push(image, range);
     }
 
     pub(super) fn image(&mut self, range: Range<u64>) {
@@ -172,7 +202,7 @@ struct Import {
 
 impl Copies {
     pub fn raw(&mut self, image: &Image, range: Range<u64>) {
-        self.to_raw.group(image).push(range);
+        self.to_raw.push(image, range);
     }
 
     /// Stream one destination from the original pre-operation planes, then
@@ -224,17 +254,29 @@ impl Copies {
                 }
                 Target::Direct(entry) => {
                     let ranges = &entry.dst.geometry.ranges;
-                    let raw = self.to_raw.group(&entry.src);
-                    let mut runs = Runs::default();
-                    for part in ranges {
-                        raw.push(part.clone());
-                        runs.push(part.clone());
+                    let idx = self.to_raw.entry_index(&entry.src);
+                    let raw = &mut self.to_raw.entries[idx];
+                    if !raw.full {
+                        if entry.src.geometry.ranges == *ranges {
+                            raw.runs.ranges.clear();
+                            raw.runs.ranges.extend_from_slice(ranges);
+                            raw.runs.run_starts.clear();
+                            raw.full = true;
+                        } else {
+                            for part in ranges {
+                                self.to_raw.push(&entry.src, part.clone());
+                            }
+                        }
                     }
+                    let runs = Runs {
+                        ranges: ranges.clone(),
+                        run_starts: Vec::new(),
+                    };
                     (entry.dst, runs, false)
                 }
             };
             runs.seal();
-            let repair = if partial {
+            let repair = if partial && runs.ranges != image.geometry.ranges {
                 cut.depth_repair(&image, &runs.ranges)
             } else {
                 None
@@ -246,10 +288,10 @@ impl Copies {
             });
         }
         if self.to_raw.entries.len() > 1 {
-            self.to_raw.entries.sort_unstable_by_key(|(key, _, _)| *key);
+            self.to_raw.entries.sort_unstable_by_key(|entry| entry.key);
         }
-        for (_, _, runs) in &mut self.to_raw.entries {
-            runs.seal();
+        for entry in &mut self.to_raw.entries {
+            entry.runs.seal();
         }
         SealedCopies {
             to_raw: self.to_raw,
@@ -305,8 +347,8 @@ impl SealedCopies {
         diag.to_raw += self.to_raw.entries.len();
         diag.to_image += self.to_image.len();
         diag.direct += self.direct.len();
-        for (_, image, _) in &self.to_raw.entries {
-            if let Ok(region) = &image.geometry.region {
+        for entry in &self.to_raw.entries {
+            if let Ok(region) = &entry.image.geometry.region {
                 diag.record_format(region.vk_format());
             }
         }
@@ -326,7 +368,7 @@ impl SealedCopies {
         self.to_raw
             .entries
             .iter()
-            .map(|(_, image, runs)| (image, runs.ranges.as_slice(), true))
+            .map(|entry| (&entry.image, entry.runs.ranges.as_slice(), true))
             .chain(
                 self.to_image
                     .iter()
@@ -345,7 +387,7 @@ impl SealedCopies {
             .to_raw
             .entries
             .into_iter()
-            .map(|(_, image, runs)| (true, image, runs, None))
+            .map(|entry| (true, entry.image, entry.runs, None))
             .chain(
                 self.to_image
                     .into_iter()

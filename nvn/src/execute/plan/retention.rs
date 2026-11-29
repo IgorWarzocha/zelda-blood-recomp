@@ -112,6 +112,19 @@ struct Entry {
     watch: WatchGuard,
 }
 
+/// Evicted launch-plan entries handed off for asynchronous Vulkan destruction.
+pub(crate) struct RetiredEntries(Vec<Entry>);
+
+impl RetiredEntries {
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 #[derive(Default)]
 struct Backing {
     bytes: u64,
@@ -218,10 +231,10 @@ impl Cache {
         }
     }
 
-    pub(crate) fn trim_host_budget(&self) {
+    pub(crate) fn trim_host_budget(&self) -> RetiredEntries {
         let mut due = self.host_trim.load(Relaxed);
         if due == 0 {
-            return;
+            return RetiredEntries(Vec::new());
         }
         use platform::frame_trace as trace;
         let event = "nvn_launch_plan_budget";
@@ -253,7 +266,6 @@ impl Cache {
             if !retired.is_empty() {
                 self.trim_cursor.store(((i + 1) % SHARDS) as u8, Relaxed);
                 let rows = retired.len();
-                drop(retired);
                 if let Some((begin_ns, cpu)) = timing {
                     let cpu_ns = cpu
                         .zip(trace::thread_cpu_ns())
@@ -270,6 +282,7 @@ impl Cache {
             }
         }
         self.host_trim.store(due, Relaxed);
+        RetiredEntries(retired)
     }
 
     pub(super) fn host_limit(&self) -> usize {

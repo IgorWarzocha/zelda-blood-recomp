@@ -201,10 +201,8 @@ impl Replicas {
                 if e <= range.start {
                     continue;
                 }
-                let r = self.ready.get(&id).unwrap();
-                if !matches!(r.damage, Damage::Full) {
-                    return true;
-                }
+                debug_assert!(!matches!(self.ready.get(&id).unwrap().damage, Damage::Full));
+                return true;
             }
         }
         false
@@ -310,6 +308,7 @@ impl Replicas {
                 Arc::as_ptr(&image.geometry) as usize,
             )
         });
+        let writing_surface = writing.map(|(surface, _)| surface);
         let mut mask = self.classes_mask;
         while mask != 0 {
             let power = mask.trailing_zeros();
@@ -329,14 +328,19 @@ impl Replicas {
                     continue;
                 }
                 let r = self.ready.get_mut(&id).unwrap();
-                if writing == Some((r.surface, id)) || !retire && matches!(r.damage, Damage::Full) {
+                if writing == Some((r.surface, id))
+                    || (!retire
+                        && Some(r.surface) == writing_surface
+                        && r.producer == Producer::None)
+                {
                     continue;
                 }
+                debug_assert!(!matches!(r.damage, Damage::Full));
                 let Some(geometry) = r.geometry.upgrade() else {
                     stale.push(id);
                     continue;
                 };
-                if retire || Some(r.surface) == writing.map(|(surface, _)| surface) {
+                if retire || Some(r.surface) == writing_surface {
                     if ranges
                         .iter()
                         .any(|range| geometry_intersects(&geometry, range))
@@ -353,12 +357,16 @@ impl Replicas {
                 } else {
                     let clean = r.damage.is_clean();
                     if r.damage.mark(&geometry.ranges, ranges) {
-                        if r.producer != Producer::None {
-                            r.producer = Producer::None;
-                            drop_producer(&mut self.producers, id);
-                        }
-                        if clean {
-                            r.clear_readers(self.identity);
+                        if matches!(r.damage, Damage::Full) {
+                            stale.push(id);
+                        } else {
+                            if r.producer != Producer::None {
+                                r.producer = Producer::None;
+                                drop_producer(&mut self.producers, id);
+                            }
+                            if clean {
+                                r.clear_readers(self.identity);
+                            }
                         }
                     }
                 }
