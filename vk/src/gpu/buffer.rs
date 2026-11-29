@@ -185,3 +185,19 @@ fn buffer_err(result: vk::Result) -> Error {
     eprintln!("vk buffer: {result:?}");
     Error::Memory
 }
+
+/// Create a `vk::Buffer` declared compatible with `VK_EXT_external_memory_host`.
+pub(in crate::gpu) fn create_host_import_buffer(
+    device: &ash::Device,
+    size: vk::DeviceSize,
+    usage: vk::BufferUsageFlags,
+) -> Result<vk::Buffer, vk::Result> {
+    let mut external = vk::ExternalMemoryBufferCreateInfo::default()
+        .handle_types(vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT);
+    let info = vk::BufferCreateInfo::default()
+        .size(size)
+        .usage(usage)
+        .sharing_mode(vk::SharingMode::EXCLUSIVE)
+        .push_next(&mut external);
+    unsafe { device.create_buffer(&info, None) }
+}

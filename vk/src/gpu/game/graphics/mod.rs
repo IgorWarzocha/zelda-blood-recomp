@@ -45,7 +45,7 @@ pub use fixed::GraphicsRecipe;
 pub use packet::{
     ColorState, DepthState, RasterState, ShadingRateState, TextureSpec, TextureUpload,
 };
-pub use retained_device::{GeneratedCommandsCaps, GpuCaps, RetainedDevice};
+pub use retained_device::{GeneratedCommandsCaps, GpuCaps, HostImportedMemory, RetainedDevice};
 pub use retained_heap::{
     GraphicsHeapArray, GraphicsHeapArrayOwner, GraphicsHeapBindingArray,
     GraphicsHeapBindingProduct, GraphicsHeapIdentity, GraphicsHeapPlan, GraphicsHeapSnapshot,

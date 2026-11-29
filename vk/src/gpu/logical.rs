@@ -379,6 +379,9 @@ impl Logical {
             .map(|request| super::pipeline_capture::Capture::new(request, loaded, &device))
             .transpose()?;
         let bda = timeline.buffer_device_address != 0 && supported.shader_int64 != 0;
+        let host_import_alignment = bda.then_some(host_import_alignment).flatten();
+        let external_memory_host = host_import_alignment
+            .map(|_| ash::ext::external_memory_host::Device::new(loaded.instance(), &device));
         Ok(Self {
             fsr: fsr_enabled.then_some(fsr_requirements.facts),
             limits: adapter.limits,
@@ -424,6 +427,8 @@ impl Logical {
             calibrated_timestamps,
             memory_budget,
             dma_buf_storage: dma_buf::qualify(loaded, adapter, dma_buf_storage, bda),
+            host_import_alignment,
+            external_memory_host,
             cooperative_matrix,
             vulkan_memory_model: timeline.vulkan_memory_model != 0
                 && timeline.vulkan_memory_model_device_scope != 0,

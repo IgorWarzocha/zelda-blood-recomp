@@ -31,6 +31,10 @@ impl EventWord {
         self.mapping.has_raw_host_mapping().then_some(&self.mapping)
     }
 
+    pub fn is_direct_coherent(&self) -> bool {
+        self.pool.is_direct_coherent()
+    }
+
     pub fn signal_storage(
         &self,
         device: &nvn::Device,
@@ -98,7 +102,12 @@ impl EventWord {
         } else {
             memory.atomic_store_u32(at, value)
         }
-        .map(Some)
+        .map(|()| {
+            if self.pool.is_direct_coherent() {
+                raw_words::clear_direct_shadows(&(self.physical_address..self.physical_address + 4));
+            }
+            Some(())
+        })
         .map_err(|detail| BootFault::Memory { detail })
     }
 }

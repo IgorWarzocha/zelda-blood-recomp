@@ -58,11 +58,24 @@ impl Words {
             }
             RawProducer::Copy { src, .. } => {
                 let source = src.start + (span.start - original.start);
+                let len = span.end - span.start;
                 let mut copies = Vec::new();
-                accepted.0.visible(
-                    &self.0,
-                    source..source + (span.end - span.start),
-                    |part, view| {
+                let mut cursor = source;
+                accepted
+                    .0
+                    .visible(&self.0, source..source + len, |part, view| {
+                        if part.start > cursor && part.start - cursor <= 4096 {
+                            let mut buf = vec![0u8; (part.start - cursor) as usize];
+                            if direct_coherent::read_direct_bytes(cursor, &mut buf) {
+                                let dst_lo = span.start + (cursor - source);
+                                let dst_hi = span.start + (part.start - source);
+                                copies.push((
+                                    dst_lo..dst_hi,
+                                    Some(View::new(Source::Snapshot(buf.into()), dst_lo)),
+                                ));
+                            }
+                        }
+                        cursor = part.end;
                         if let Some(view) = view {
                             let mut view = view.clone();
                             // A copy has a different physical producer from its source event.
@@ -74,8 +87,19 @@ impl Words {
                                 Some(view),
                             ));
                         }
-                    },
-                );
+                    });
+                let source_end = source + len;
+                if source_end > cursor && source_end - cursor <= 4096 {
+                    let mut buf = vec![0u8; (source_end - cursor) as usize];
+                    if direct_coherent::read_direct_bytes(cursor, &mut buf) {
+                        let dst_lo = span.start + (cursor - source);
+                        let dst_hi = span.start + (source_end - source);
+                        copies.push((
+                            dst_lo..dst_hi,
+                            Some(View::new(Source::Snapshot(buf.into()), dst_lo)),
+                        ));
+                    }
+                }
                 self.invalidate(span);
                 for (dst, view) in copies {
                     self.0.set(dst, view);

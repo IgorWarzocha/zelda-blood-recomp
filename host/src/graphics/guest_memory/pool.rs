@@ -153,6 +153,7 @@ pub(super) struct Pool {
     pub source: Option<u64>,
     physical_registration: Option<nvn::GuestRegistration>,
     native: Option<nvn::Pool>,
+    canonical: Option<memory::CanonicalView>,
     directly_mapped: bool,
     live: AtomicBool,
     largest_buffer: AtomicU64,
@@ -194,8 +195,21 @@ impl Pool {
         self.live.load(Ordering::Acquire)
     }
 
+    pub(super) fn is_direct_coherent(&self) -> bool {
+        self.native
+            .as_ref()
+            .is_some_and(nvn::Pool::is_host_imported)
+    }
+
+    pub(super) fn canonical_view(&self) -> Option<&memory::CanonicalView> {
+        self.canonical.as_ref()
+    }
+
     pub(super) fn direct_cached_seed(&self) -> bool {
-        self.flags == (CPU_CACHED | GPU_CACHED) && self.directly_mapped && self.is_live()
+        !self.is_direct_coherent()
+            && self.flags == (CPU_CACHED | GPU_CACHED)
+            && self.directly_mapped
+            && self.is_live()
     }
 
     pub fn range(&self, offset: u64, size: u64) -> Result<u64, BootFault> {
@@ -242,6 +256,7 @@ pub(super) struct Pools {
     mapped_pages: BTreeMap<u64, BTreeSet<u64>>,
     index: Arc<Index>,
     next_va: u64,
+    shadow_cpu_pools: usize,
     pub(super) descriptor_map: super::descriptor::Generation,
 }
 
@@ -289,6 +304,10 @@ impl Index {
 }
 
 impl Pools {
+    pub fn has_shadow_cpu_pools(&self) -> bool {
+        self.shadow_cpu_pools != 0
+    }
+
     pub fn get(&self, object: u64) -> Result<Arc<Pool>, BootFault> {
         self.entries.require(object)
     }
@@ -348,10 +367,47 @@ impl Pools {
         }
         let serial = add(self.serial, 1)?;
         let directly_mapped = !virtual_ && flags & GPU_NO_ACCESS == 0;
-        let native = (physical || directly_mapped)
-            .then(|| device.pool(size, !gpu_only))
-            .transpose()
-            .map_err(fault)?;
+        let mut canonical = None;
+        let native = if directly_mapped && !gpu_only && !physical {
+            let imported = if let Some(align) = device.host_import_alignment()
+                && guest % align == 0
+                && size % align == 0
+            {
+                let slab_size = device.host_import_slab_size();
+                let lease = crate::active::with_space(|s| {
+                    Ok(s.host_import_lease(memory::GuestAddr::new(guest), size, align, slab_size))
+                })
+                .map_err(fault)?;
+                if let Some(lease) = lease {
+                    let view = lease.view();
+                    let (canon_ptr, len, slab_ptr, slab_size, _offset, slab_owner, pool_pin) =
+                        lease.into_owners();
+                    match device
+                        .pool_host_imported(canon_ptr, len, slab_ptr, slab_size, slab_owner, pool_pin)
+                        .map_err(fault)?
+                    {
+                        Some(pool) => {
+                            canonical = Some(view);
+                            Some(pool)
+                        }
+                        None => None,
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            match imported {
+                Some(pool) => Some(pool),
+                None => Some(device.pool(size, !gpu_only).map_err(fault)?),
+            }
+        } else {
+            (physical || directly_mapped)
+                .then(|| device.pool(size, !gpu_only))
+                .transpose()
+                .map_err(fault)?
+        };
         let physical_registration = native
             .as_ref()
             .map(|pool| pool.guest_registration(serial, source))
@@ -396,10 +452,16 @@ impl Pools {
             source,
             physical_registration,
             native,
+            canonical,
             directly_mapped,
             live: AtomicBool::new(true),
             largest_buffer: Default::default(),
         });
+        if let (Some(native), Some(view)) = (&pool.native, &pool.canonical) {
+            raw_words::register_direct_pool(native.address(), pool.address, view.clone());
+        } else if pool.source.is_some() && pool.native.is_some() {
+            self.shadow_cpu_pools += 1;
+        }
         self.serial = serial;
         if address >= GPU_BASE {
             self.next_va = end;
@@ -438,6 +500,14 @@ impl Pools {
         }
         if pool.directly_mapped {
             device.unmap(pool.address).map_err(fault)?;
+        }
+        if pool.is_direct_coherent() {
+            if let Some(range) = pool.physical_range() {
+                raw_words::unregister_direct_pool(range);
+            }
+            let _ = device.retire();
+        } else if pool.source.is_some() && pool.native.is_some() {
+            self.shadow_cpu_pools = self.shadow_cpu_pools.saturating_sub(1);
         }
         self.addresses.remove(&pool.address);
         if let Some(registration) = &pool.physical_registration {

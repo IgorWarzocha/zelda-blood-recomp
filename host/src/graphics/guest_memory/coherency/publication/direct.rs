@@ -173,7 +173,9 @@ impl State {
         }
         publish_direct(memory, address, patches)?;
         for patch in patches {
-            visible.ranges.remove(patch.range());
+            let range = patch.range();
+            visible.ranges.remove(range.clone());
+            raw_words::clear_direct_shadows(&range);
         }
         drop(visible);
         if !guard

@@ -24,6 +24,7 @@ pub(super) struct CapturedInputs {
 #[derive(Default)]
 struct AdmittedInputs {
     images: ImageWrites,
+    direct_writes: Vec<CpuSpan>,
     sources: sources::Sources,
     operations: usize,
     counts: InputCounts,
@@ -190,9 +191,19 @@ impl IssueInputs {
         // ordinary comparison captures. A newer foreign owner cannot lend bytes.
         let pending = self.writers.raw.overlaps(bytes.clone()).next();
         let from_pending = pending.is_some();
-        let (span, owner) = pending.or_else(|| state.raw.overlaps(bytes.clone()).next())?;
-        (span == bytes && owner.0.serial == word.serial && owner.0.is_live())
-            .then_some(from_pending)
+        if let Some((span, owner)) = pending.or_else(|| state.raw.overlaps(bytes.clone()).next()) {
+            return (span == bytes && owner.0.serial == word.serial && owner.0.is_live())
+                .then_some(from_pending);
+        }
+        if raw_words::is_direct_coherent_bda(word.physical, 8) {
+            let from_direct_pending = self
+                .admitted
+                .direct_writes
+                .iter()
+                .any(|w| w.pool.serial == word.serial && w.range.start < bytes.end && bytes.start < w.range.end);
+            return Some(from_direct_pending);
+        }
+        None
     }
 
     pub(super) fn admit_inline_compare(&mut self, proof: ResidentCompare) {
@@ -232,7 +243,19 @@ impl IssueInputs {
 
     pub(super) fn admit_body(&mut self, input: OperationInput) {
         debug_assert!(input.counts.is_none() && input.seed.is_none());
-        for write in input.plan.writes.iter() {
+        // Direct-coherent raw buffer writes go straight to shared.canonical
+        // without UFFD page guards; keep UFFD guards strictly for shadow pools
+        // and optimal VkImage writes (`image_raw_writes` + `images`).
+        for write in input.plan.buffers.writes.iter() {
+            if write.pool.is_direct_coherent() {
+                self.admitted.direct_writes.push(write.clone());
+            } else {
+                self.writers
+                    .raw
+                    .set(write.range.clone(), Backing(write.pool.clone()));
+            }
+        }
+        for write in input.plan.image_raw_writes.iter() {
             self.writers
                 .raw
                 .set(write.range.clone(), Backing(write.pool.clone()));
@@ -297,6 +320,7 @@ impl Resources {
             admitted:
                 AdmittedInputs {
                     images,
+                    direct_writes,
                     sources,
                     operations,
                     counts:
@@ -325,6 +349,29 @@ impl Resources {
             prearmed.set(range.clone(), ());
             preserved_pages += (range.end - range.start) / PAGE_SIZE;
         }
+        // Track physical ranges of optimal VkImage writes aliasing direct-coherent pools
+        // so `raw_words` never peeks stale `shared.canonical` bytes under a VRAM image.
+        let mut direct_image_shadows = Vec::new();
+        for (range, Backing(pool)) in pending_writes.raw.ranges() {
+            if pool.is_direct_coherent()
+                && let Some(phys) = pool.cpu_physical_range(&range)
+            {
+                direct_image_shadows.push(phys);
+            }
+        }
+        for row in images.values() {
+            for image in row {
+                for part in &*image.parts {
+                    if let Some(pool) =
+                        self.pools.find(part.cpu.start, part.cpu.end - part.cpu.start)
+                        && pool.is_direct_coherent()
+                        && let Some(phys) = pool.cpu_physical_range(&part.cpu)
+                    {
+                        direct_image_shadows.push(phys);
+                    }
+                }
+            }
+        }
         // Only immutable guard geometry overlaps recording. A live observer
         // and PTE changes belong after the original FIFO recording verdict.
         let aliases = aliases.finish()?;
@@ -333,7 +380,14 @@ impl Resources {
             .fault_releases
             .destinations(&pending_writes.raw);
         let mut authority_pending = false;
+        let needs_guard_arming = !guards.is_empty()
+            || !protections.is_empty()
+            || pending_writes.raw.any()
+            || pending_writes.converted.any();
         let prepare = (|| {
+            if !needs_guard_arming {
+                return Ok(());
+            }
             let mut memory = locked_space(space)?;
             for protection in &protections {
                 protection.validate()?;
@@ -389,11 +443,25 @@ impl Resources {
         for protection in protections {
             protection.accept(&mut armed);
         }
+        for write in &direct_writes {
+            if let Some(phys) = write.pool.cpu_physical_range(&write.range) {
+                raw_words::record_direct_raw_write(phys, receipt.clone());
+            }
+        }
+        for phys in direct_image_shadows {
+            raw_words::record_direct_image_write(phys);
+        }
         self.aliases.commit(aliases, &receipt, &releases);
         self.coherence.sources.commit(sources);
-        self.coherence
-            .authority
-            .commit(armed, guards, &receipt, images)?;
+        if authority_pending {
+            self.coherence
+                .authority
+                .commit(armed, guards, &receipt, images, direct_writes)?;
+        } else if !direct_writes.is_empty() {
+            self.coherence
+                .authority
+                .record_direct_writes(&receipt, direct_writes)?;
+        }
         self.publish_fault_cut(device, receipt.value());
         if preservation.gates != 0 {
             platform::frame_trace::event(

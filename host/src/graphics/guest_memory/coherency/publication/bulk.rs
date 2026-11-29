@@ -74,9 +74,11 @@ impl State {
         for (range, owner) in self.raw.overlaps(span.clone()) {
             if owner.0.has_mapped_raw() {
                 let raw = owner.0.cpu_slice(range.start, range.end - range.start)?;
-                releases
-                    .ranges
-                    .remove(raw.address()..raw.address() + raw.size());
+                let phys = raw.address()..raw.address() + raw.size();
+                releases.ranges.remove(phys.clone());
+                if owner.0.is_direct_coherent() {
+                    raw_words::clear_direct_shadows(&phys);
+                }
             }
         }
         drop(releases);
@@ -88,6 +90,8 @@ impl State {
         self.guards.remove(span.clone());
         self.versions.remove(span.clone());
         self.raw.remove(span.clone());
+        self.direct_writes.remove(span.clone());
+        raw_words::clear_direct_shadows_by_cpu(&span);
         if span.end - span.start == PAGE_SIZE {
             self.images.remove(&span.start);
         } else {

@@ -2,8 +2,11 @@
 //! sole owner of queue synchronisation, device destruction and the SDL surface.
 use super::super::{GameRenderer, submission::DeviceLifetime};
 use super::retained_heap::NATIVE_HEAP_END;
-use crate::gpu::{descriptor_heap::Heap, logical::Logical};
+use crate::gpu::{buffer, descriptor_heap::Heap, logical::Logical};
+pub use crate::gpu::memory::HostImportedMemory;
 use ash::vk;
+use std::any::Any;
+use std::ptr::NonNull;
 use std::sync::{Arc, MutexGuard};
 
 /// Limits retained only after EXT generated commands and descriptor heaps are enabled.
@@ -164,6 +167,115 @@ impl RetainedDevice {
     /// It does not qualify a particular fd, memory type, backing or lifetime.
     pub fn graphics_storage_dma_buf(&self) -> Option<&super::GraphicsStorageImport> {
         self.owner.logical.dma_buf_storage.as_ref()
+    }
+
+    /// Required alignment (bytes) for `VK_EXT_external_memory_host` pointer imports,
+    /// or `None` if host pointer import or BDA is unavailable on this device.
+    pub fn host_import_alignment(&self) -> Option<u64> {
+        self.owner.logical.host_import_alignment
+    }
+
+    /// Import a host-aligned `memfd` canonical memory range as one `VkDeviceMemory` BO.
+    ///
+    /// # Safety
+    /// `[ptr, ptr + size)` must stay mapped read-write and committed until `owner` drops
+    /// after `vkFreeMemory`.
+    pub unsafe fn import_host_memory(
+        &self,
+        ptr: NonNull<u8>,
+        size: u64,
+        usage: vk::BufferUsageFlags,
+        owner: Arc<dyn Any + Send + Sync>,
+    ) -> Result<HostImportedMemory, vk::Result> {
+        let alignment = self
+            .owner
+            .logical
+            .host_import_alignment
+            .ok_or(vk::Result::ERROR_EXTENSION_NOT_PRESENT)?;
+        let ext = self
+            .owner
+            .logical
+            .external_memory_host
+            .as_ref()
+            .ok_or(vk::Result::ERROR_EXTENSION_NOT_PRESENT)?;
+        if size == 0
+            || (ptr.as_ptr() as u64) & (alignment - 1) != 0
+            || size & (alignment - 1) != 0
+        {
+            return Err(vk::Result::ERROR_INVALID_EXTERNAL_HANDLE);
+        }
+        let mut external = vk::ExternalMemoryBufferCreateInfo::default()
+            .handle_types(vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT);
+        let buf_info = vk::BufferCreateInfo::default()
+            .size(size)
+            .usage(usage)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE)
+            .push_next(&mut external);
+        let req_info = vk::DeviceBufferMemoryRequirements::default().create_info(&buf_info);
+        let mut reqs = vk::MemoryRequirements2::default();
+        unsafe {
+            self.device()
+                .get_device_buffer_memory_requirements(&req_info, &mut reqs);
+            self.allocator().import_host_memory(
+                self.device(),
+                ext,
+                ptr,
+                size,
+                reqs.memory_requirements.memory_type_bits,
+                owner,
+                self.allocation_owner(),
+            )
+        }
+    }
+
+    /// Create a `vk::Buffer` bound at `memory_offset` within a shared [`HostImportedMemory`].
+    /// Multiple pools inside one slab BO reuse the same `VkDeviceMemory` (1 `global_bo_list` entry).
+    pub fn bind_host_buffer(
+        &self,
+        memory: &HostImportedMemory,
+        memory_offset: u64,
+        size: u64,
+        usage: vk::BufferUsageFlags,
+    ) -> Result<vk::Buffer, vk::Result> {
+        if size == 0 {
+            return Err(vk::Result::ERROR_UNKNOWN);
+        }
+        let handle = buffer::create_host_import_buffer(self.device(), size, usage)?;
+        let reqs = unsafe { self.device().get_buffer_memory_requirements(handle) };
+        let fits = reqs.memory_type_bits & (1 << memory.memory_type) != 0
+            && (reqs.alignment == 0 || memory_offset % reqs.alignment == 0)
+            && memory_offset
+                .checked_add(reqs.size)
+                .is_some_and(|end| end <= memory.size);
+        if !fits {
+            unsafe { self.device().destroy_buffer(handle, None) };
+            return Err(vk::Result::ERROR_INVALID_EXTERNAL_HANDLE);
+        }
+        if let Err(error) = unsafe {
+            self.device()
+                .bind_buffer_memory(handle, memory.memory, memory_offset)
+        } {
+            unsafe { self.device().destroy_buffer(handle, None) };
+            return Err(error);
+        }
+        Ok(handle)
+    }
+
+    /// Import a single host pointer range and bind a `vk::Buffer` at offset 0.
+    ///
+    /// # Safety
+    /// `[ptr, ptr + size)` must stay mapped read-write and committed until `owner` drops
+    /// after `vkFreeMemory`.
+    pub unsafe fn import_host_buffer(
+        &self,
+        ptr: NonNull<u8>,
+        size: u64,
+        usage: vk::BufferUsageFlags,
+        owner: Arc<dyn Any + Send + Sync>,
+    ) -> Result<(vk::Buffer, HostImportedMemory), vk::Result> {
+        let memory = unsafe { self.import_host_memory(ptr, size, usage, owner) }?;
+        let handle = self.bind_host_buffer(&memory, 0, size, usage)?;
+        Ok((handle, memory))
     }
 
     pub fn graphics_descriptor_heap(&self) -> bool {

@@ -176,17 +176,19 @@ impl Device {
             }
         }
         let release_ranges = timestamp_spans.len() + raw.len();
-        let (host_visibility, release_recorded) = if release_ranges != 0 && !tail_host_raw_released
-        {
-            let (program, recorded) = self.raw_host_release(
-                timestamp_spans
-                    .into_iter()
-                    .chain(raw.iter().map(|s| &s.span)),
-            )?;
-            (Some(program), recorded)
-        } else {
-            (None, false)
-        };
+        let needs_host_import_release =
+            !tail_host_raw_released && release_ranges == 0 && writes_host_imported(lists);
+        let (host_visibility, release_recorded) =
+            if (release_ranges != 0 && !tail_host_raw_released) || needs_host_import_release {
+                let (program, recorded) = self.raw_host_release(
+                    timestamp_spans
+                        .into_iter()
+                        .chain(raw.iter().map(|s| &s.span)),
+                )?;
+                (Some(program), recorded)
+            } else {
+                (None, false)
+            };
         waits.remap(|index| {
             if index == 0 {
                 0
@@ -315,7 +317,7 @@ impl Device {
             receipt.host_points = Some(host_points);
         }
         receipt.released_timestamps = released_timestamps;
-        if release_ranges != 0 || tail_host_raw_released {
+        if release_ranges != 0 || tail_host_raw_released || needs_host_import_release {
             self.host_raw_cut = Some(receipt.clone());
             if release_ranges != 0 {
                 trace_raw_host_release(receipt.value(), release_ranges, release_recorded);
@@ -365,4 +367,46 @@ impl Device {
             .fetch_add(programs as u64, Ordering::Relaxed);
         Ok(receipt)
     }
+}
+
+fn writes_host_imported(lists: &[Program]) -> bool {
+    use crate::commands::Op;
+    if !crate::allocation::host_import::has_live_slabs() {
+        return false;
+    }
+    for p in lists {
+        for op in p.0.ops() {
+            let mut found = false;
+            match op {
+                Op::Compare(c) => found = c.result().buffer.memory.is_host_imported(),
+                Op::EventSignal(s) => found = s.destination.buffer.memory.is_host_imported(),
+                Op::Timestamp(r) | Op::SampleReport(_, r) => {
+                    found = r.dst.buffer.memory.is_host_imported();
+                }
+                Op::TileTransfer(t) if !t.to_image() => {
+                    t.visit_raw(|span| found |= span.buffer.memory.is_host_imported());
+                }
+                Op::ReadBlocks(b) => found = b.target.buffer.memory.is_host_imported(),
+                Op::Regions(r) if r.read => {
+                    r.buffer_spans(|span| found |= span.buffer.memory.is_host_imported());
+                }
+                Op::Copy { dst, .. } | Op::Fill { dst, .. } => {
+                    found = dst.buffer.memory.is_host_imported();
+                }
+                Op::CopyRegions(c) => {
+                    c.visit(|_, dst| found |= dst.buffer.memory.is_host_imported());
+                }
+                Op::Launch(launch) => {
+                    launch.visit_buffer_uses(|u| {
+                        found |= u.scope.write && u.span.buffer.memory.is_host_imported();
+                    });
+                }
+                _ => {}
+            }
+            if found {
+                return true;
+            }
+        }
+    }
+    false
 }

@@ -47,7 +47,28 @@ impl HostMap {
     }
 
     pub(crate) fn pinned_overlap(&self, addr: u64, len: u64) -> bool {
-        self.pinned_overlap_if(addr, len, |_| true)
+        self.pinned_overlap_if(addr, len, |_| true) || self.shared_pinned_overlap(addr, len)
+    }
+
+    fn shared_pinned_overlap(&self, addr: u64, len: u64) -> bool {
+        if len == 0 {
+            return false;
+        }
+        let Some(end) = addr.checked_add(len) else {
+            return true;
+        };
+        for index in self.overlapping_maps(addr, end) {
+            let mapping = &self.maps[index];
+            let Some(shared) = &mapping.shared else {
+                continue;
+            };
+            let lo = addr.max(mapping.addr);
+            let hi = end.min(mapping.addr + mapping.len);
+            if lo < hi && shared.pinned_overlap(lo - mapping.addr, hi - lo) {
+                return true;
+            }
+        }
+        false
     }
 
     pub(super) fn pinned_cpu_write(&self, addr: u64, len: u64) -> bool {

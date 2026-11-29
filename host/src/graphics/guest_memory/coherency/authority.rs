@@ -8,11 +8,24 @@ use std::sync::{Mutex, MutexGuard};
 #[derive(Clone, Default)]
 pub(in crate::graphics::guest_memory) struct Authority(Arc<Mutex<State>>);
 
+#[derive(Clone)]
+pub(super) struct DirectWrite {
+    pub(super) pool: Arc<Pool>,
+    pub(super) receipt: WriteReceipt,
+}
+
+impl PartialEq for DirectWrite {
+    fn eq(&self, other: &Self) -> bool {
+        self.pool.serial == other.pool.serial && self.receipt == other.receipt
+    }
+}
+
 #[derive(Default)]
 pub(super) struct State {
     pub(super) guards: residency::Intervals<u64>,
     pub(super) versions: residency::Intervals<WriteReceipt>,
     pub(super) raw: residency::Intervals<Backing>,
+    pub(super) direct_writes: residency::Intervals<DirectWrite>,
     pub(super) images: BTreeMap<u64, Vec<ImagePage>>,
     pending: Option<PendingWrites>,
     // A Ready gate may pin canonical holes before its input snapshot. The
@@ -113,12 +126,73 @@ impl Authority {
         Ok(())
     }
 
+    pub(in crate::graphics::guest_memory) fn clear_direct_writes(
+        &self,
+        range: Range<u64>,
+    ) -> Result<(), BootFault> {
+        let mut state = self.lock()?;
+        state.direct_writes.remove(range);
+        Ok(())
+    }
+
+    pub(super) fn in_flight_direct_write(
+        &self,
+        address: u64,
+        size: u64,
+    ) -> Result<Option<nvn::Submission>, BootFault> {
+        if size == 0 {
+            return Ok(None);
+        }
+        let Some(end) = address.checked_add(size) else {
+            return Ok(None);
+        };
+        let state = self.lock()?;
+        let mut newest: Option<nvn::Submission> = None;
+        for (_, direct) in state.direct_writes.overlaps(address..end) {
+            if !direct.receipt.0.completed().map_err(fault)?
+                && newest
+                    .as_ref()
+                    .is_none_or(|prev| direct.receipt.0.value() > prev.value())
+            {
+                newest = Some(direct.receipt.0.clone());
+            }
+        }
+        Ok(newest)
+    }
+
+    pub(in crate::graphics::guest_memory) fn has_in_flight_direct_write(
+        &self,
+        address: u64,
+        size: u64,
+    ) -> Result<bool, BootFault> {
+        Ok(self.in_flight_direct_write(address, size)?.is_some())
+    }
+
+    pub(super) fn record_direct_writes(
+        &self,
+        receipt: &nvn::Submission,
+        direct_writes: Vec<CpuSpan>,
+    ) -> Result<(), BootFault> {
+        let mut state = self.lock()?;
+        for write in direct_writes {
+            state.direct_writes.set(
+                write.range,
+                DirectWrite {
+                    pool: write.pool,
+                    receipt: WriteReceipt(receipt.clone()),
+                },
+            );
+        }
+        Ok(())
+    }
+
     pub(super) fn commit(
         &self,
         armed: Vec<(Range<u64>, u64)>,
         guards: Vec<Range<u64>>,
         receipt: &nvn::Submission,
         images: BTreeMap<u64, Vec<ImagePage>>,
+        direct_writes: Vec<CpuSpan>,
     ) -> Result<(), BootFault> {
         let mut state = self.lock()?;
         let Some(pending) = state.pending.take() else {
@@ -133,6 +207,15 @@ impl Authority {
             .versions
             .set_disjoint(&guards, WriteReceipt(receipt.clone()));
         state.raw.merge_overlay(pending.raw, |_| true);
+        for write in direct_writes {
+            state.direct_writes.set(
+                write.range,
+                DirectWrite {
+                    pool: write.pool,
+                    receipt: WriteReceipt(receipt.clone()),
+                },
+            );
+        }
         for (page, recorded) in images {
             let row = state.images.entry(page).or_default();
             for image in recorded {

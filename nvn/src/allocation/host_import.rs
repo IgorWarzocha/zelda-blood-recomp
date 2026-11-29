@@ -1,0 +1,273 @@
+//! Direct-coherent guest pool imports via `VK_EXT_external_memory_host`.
+//!
+//! RADV marks every host-imported BO non-local and adds it to `ws->global_bo_list`,
+//! validated by AMDGPU on every `vkQueueSubmit2`. This manager bounds live userptr
+//! BOs strictly (`<= MAX_HOST_IMPORT_BOS`) by importing large pools (`>= 4 MiB`)
+//! directly and coalescing smaller pools into aligned 16 MiB committed canonical slabs.
+use super::{Buffer, GuestOrigin, Memory, Pool};
+use crate::{Device, Error, context::Context};
+use ash::vk;
+use native_vk::graphics::HostImportedMemory;
+use std::{
+    any::Any,
+    ptr::NonNull,
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+};
+
+/// Aligned slab size for coalescing small CPU-accessible pools into shared userptr BOs.
+pub const SLAB_SIZE: u64 = 16 << 20;
+/// Pools at or above this size get their own exact userptr BO unless already covered.
+pub const LARGE_POOL_THRESHOLD: u64 = 4 << 20;
+/// Hard ceiling on live userptr BOs to keep RADV `ws->global_bo_list` small.
+pub const MAX_HOST_IMPORT_BOS: usize = 64;
+
+static LIVE_BOS: AtomicUsize = AtomicUsize::new(0);
+static PEAK_BOS: AtomicUsize = AtomicUsize::new(0);
+static CAP_WARNED: AtomicBool = AtomicBool::new(false);
+static DECLINE_WARNED: AtomicBool = AtomicBool::new(false);
+static REGISTRY: OnceLock<Mutex<Vec<Weak<HostImportSlab>>>> = OnceLock::new();
+
+pub(crate) fn has_live_slabs() -> bool {
+    LIVE_BOS.load(Ordering::Relaxed) != 0
+}
+
+pub(super) struct HostImportSlab {
+    memory: HostImportedMemory,
+    canonical_start: u64,
+    canonical_end: u64,
+    device_id: usize,
+}
+
+impl HostImportSlab {
+    pub(super) fn flags(&self) -> vk::MemoryPropertyFlags {
+        self.memory.flags
+    }
+
+    pub(super) fn memory(&self) -> &HostImportedMemory {
+        &self.memory
+    }
+}
+
+impl Drop for HostImportSlab {
+    fn drop(&mut self) {
+        LIVE_BOS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn registry() -> &'static Mutex<Vec<Weak<HostImportSlab>>> {
+    REGISTRY.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn raw_pool_usage() -> vk::BufferUsageFlags {
+    vk::BufferUsageFlags::TRANSFER_SRC
+        | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
+        | vk::BufferUsageFlags::UNIFORM_BUFFER
+        | vk::BufferUsageFlags::UNIFORM_TEXEL_BUFFER
+        | vk::BufferUsageFlags::STORAGE_TEXEL_BUFFER
+        | vk::BufferUsageFlags::TRANSFER_DST
+        | vk::BufferUsageFlags::STORAGE_BUFFER
+        | vk::BufferUsageFlags::INDIRECT_BUFFER
+        | vk::BufferUsageFlags::VERTEX_BUFFER
+        | vk::BufferUsageFlags::INDEX_BUFFER
+}
+
+/// Acquire an existing live slab covering `[canonical_ptr, canonical_ptr + size)`,
+/// or allocate a new userptr BO (exact for large pools, committed slab for small pools)
+/// while strictly enforcing `MAX_HOST_IMPORT_BOS`.
+fn acquire_or_import(
+    ctx: &Arc<Context>,
+    usage: vk::BufferUsageFlags,
+    canonical_ptr: NonNull<u8>,
+    size: u64,
+    slab_ptr: NonNull<u8>,
+    slab_size: u64,
+    slab_owner: Arc<dyn Any + Send + Sync>,
+) -> Result<Option<(Arc<HostImportSlab>, u64)>, Error> {
+    let device_id = Arc::as_ptr(ctx) as usize;
+    let pool_start = canonical_ptr.as_ptr() as u64;
+    let pool_end = pool_start
+        .checked_add(size)
+        .ok_or(Error::Invalid("host import pool overflow"))?;
+    let mut guard = registry()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let mut found = None;
+    guard.retain(|weak| {
+        let Some(slab) = weak.upgrade() else {
+            return false;
+        };
+        if found.is_none()
+            && slab.device_id == device_id
+            && slab.canonical_start <= pool_start
+            && pool_end <= slab.canonical_end
+        {
+            found = Some(slab);
+        }
+        true
+    });
+    if let Some(slab) = found {
+        let offset = pool_start - slab.canonical_start;
+        return Ok(Some((slab, offset)));
+    }
+    if guard.len() >= MAX_HOST_IMPORT_BOS {
+        if !CAP_WARNED.swap(true, Ordering::Relaxed) {
+            eprintln!(
+                "nvn.host_import: userptr BO cap ({MAX_HOST_IMPORT_BOS}) reached; new pools fall back to device/system allocation"
+            );
+        }
+        return Ok(None);
+    }
+    let (import_ptr, import_size) = if size >= LARGE_POOL_THRESHOLD {
+        (canonical_ptr, size)
+    } else {
+        (slab_ptr, slab_size)
+    };
+    let import_start = import_ptr.as_ptr() as u64;
+    let import_end = import_start
+        .checked_add(import_size)
+        .ok_or(Error::Invalid("host import slab overflow"))?;
+    if pool_start < import_start || pool_end > import_end {
+        return Ok(None);
+    }
+    let memory = match unsafe {
+        ctx.renderer
+            .import_host_memory(import_ptr, import_size, usage, slab_owner)
+    } {
+        Ok(memory) => memory,
+        Err(result) => {
+            if !DECLINE_WARNED.swap(true, Ordering::Relaxed) {
+                eprintln!(
+                    "nvn.host_import: import_host_memory declined ({result:?}) bytes={import_size}; falling back to device/system allocation"
+                );
+            }
+            return Ok(None);
+        }
+    };
+    let memory_type = memory.memory_type;
+    let slab = Arc::new(HostImportSlab {
+        memory,
+        canonical_start: import_start,
+        canonical_end: import_end,
+        device_id,
+    });
+    guard.push(Arc::downgrade(&slab));
+    let live = LIVE_BOS.fetch_add(1, Ordering::Relaxed) + 1;
+    let prev_peak = PEAK_BOS.fetch_max(live, Ordering::Relaxed);
+    if size >= LARGE_POOL_THRESHOLD || live <= 4 || live > prev_peak && live % 8 == 0 {
+        eprintln!(
+            "nvn.host_import: placement=host-import pool_bytes={size} bo_bytes={import_size} memory_type={memory_type} live_userptr_bos={live}/{MAX_HOST_IMPORT_BOS}"
+        );
+    }
+    let offset = pool_start - import_start;
+    Ok(Some((slab, offset)))
+}
+
+impl Buffer {
+    #[track_caller]
+    pub(super) fn host_imported(
+        ctx: &Arc<Context>,
+        canonical_ptr: NonNull<u8>,
+        size: u64,
+        slab_ptr: NonNull<u8>,
+        slab_size: u64,
+        slab_owner: Arc<dyn Any + Send + Sync>,
+        pool_pin: Arc<dyn Any + Send + Sync>,
+    ) -> Result<Option<Arc<Self>>, Error> {
+        if size == 0 {
+            return Err(Error::Invalid("empty allocation"));
+        }
+        let usage = raw_pool_usage();
+        let Some((slab, memory_offset)) = acquire_or_import(
+            ctx,
+            usage,
+            canonical_ptr,
+            size,
+            slab_ptr,
+            slab_size,
+            slab_owner,
+        )?
+        else {
+            return Ok(None);
+        };
+        let handle = match ctx
+            .renderer
+            .bind_host_buffer(slab.memory(), memory_offset, size, usage)
+        {
+            Ok(handle) => handle,
+            Err(result) => {
+                if !DECLINE_WARNED.swap(true, Ordering::Relaxed) {
+                    eprintln!(
+                        "nvn.host_import: bind_host_buffer declined ({result:?}) offset={memory_offset} bytes={size}; falling back"
+                    );
+                }
+                return Ok(None);
+            }
+        };
+        let address = unsafe {
+            ctx.vk
+                .get_buffer_device_address(&vk::BufferDeviceAddressInfo::default().buffer(handle))
+        };
+        if address == 0 {
+            unsafe { ctx.vk.destroy_buffer(handle, None) };
+            return Ok(None);
+        }
+        let memory = Memory::host_imported(ctx, slab, pool_pin, canonical_ptr, size);
+        let buffer = Arc::new(Self {
+            plans: Default::default(),
+            guest_origin: Default::default(),
+            ctx: ctx.clone(),
+            handle,
+            memory,
+            size,
+            address,
+            conditional: false,
+            host: true,
+            raw_host: Some(canonical_ptr.as_ptr() as usize),
+            arena: Default::default(),
+            publication: Default::default(),
+        });
+        buffer
+            .guest_origin
+            .get_or_init(|| Arc::new(GuestOrigin::new(buffer.address, buffer.size)));
+        Ok(Some(buffer))
+    }
+}
+
+impl Device {
+    /// Minimum alignment required for direct-coherent host pointer imports, or `None`.
+    pub fn host_import_alignment(&self) -> Option<u64> {
+        self.context().renderer.host_import_alignment()
+    }
+
+    /// Preferred slab coalescing size for small CPU-accessible direct-coherent pools.
+    pub fn host_import_slab_size(&self) -> u64 {
+        SLAB_SIZE
+    }
+
+    /// Create a direct-coherent pool backed by `shared.canonical` via `VK_EXT_external_memory_host`.
+    /// Returns `Ok(None)` when the 64-BO userptr cap or driver qualification declines import.
+    #[track_caller]
+    pub fn pool_host_imported(
+        &self,
+        canonical_ptr: NonNull<u8>,
+        size: u64,
+        slab_ptr: NonNull<u8>,
+        slab_size: u64,
+        slab_owner: Arc<dyn Any + Send + Sync>,
+        pool_pin: Arc<dyn Any + Send + Sync>,
+    ) -> Result<Option<Pool>, Error> {
+        Ok(Buffer::host_imported(
+            self.context(),
+            canonical_ptr,
+            size,
+            slab_ptr,
+            slab_size,
+            slab_owner,
+            pool_pin,
+        )?
+        .map(Pool))
+    }
+}

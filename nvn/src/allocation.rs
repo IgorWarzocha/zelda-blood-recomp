@@ -6,6 +6,7 @@ pub(crate) use guest::GuestOrigin;
 pub use guest::{CpuPool, GuestRegistration};
 #[cfg(target_os = "linux")]
 pub(crate) mod dma_buf;
+pub(crate) mod host_import;
 mod memory;
 mod placement {
     //! GPU-consumed raw pools prefer local bandwidth while preserving image headroom.
@@ -85,6 +86,10 @@ impl Pool {
 
     pub fn has_raw_host_mapping(&self) -> bool {
         self.0.raw_host.is_some()
+    }
+
+    pub fn is_host_imported(&self) -> bool {
+        self.0.memory.is_host_imported()
     }
 
     pub fn memory_properties(&self) -> vk::MemoryPropertyFlags {

@@ -46,6 +46,11 @@ impl Resources {
                     .remove(device, call, obj, &mut self.descriptors)?
                 {
                     self.coherence.retire(p.serial)?;
+                    if p.is_direct_coherent() {
+                        self.coherence
+                            .authority
+                            .clear_direct_writes(p.address..add(p.address, p.size)?)?;
+                    }
                     self.images.retire_imports(p.serial)?;
                     if let Some(range) = p.physical_range() {
                         self.aliases.retire(range);

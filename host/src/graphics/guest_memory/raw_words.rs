@@ -11,6 +11,230 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
+mod direct_coherent {
+    //! Lock-free-fast-path canonical word reads for direct-coherent pools.
+    //!
+    //! For host-imported pools backed by `shared.canonical`, CPU writes are
+    //! already visible in `shared.canonical` without `SmallSeeds` or `CpuSeed`
+    //! double-harvests, and completed GPU raw writes are host-visible after
+    //! the trailing `HOST_READ` barrier. In-flight GPU writes and live VRAM
+    //! `VkImage` writes shadow their physical BDA range until completed/cleared.
+    use super::Intervals;
+    use std::{
+        collections::BTreeMap,
+        ops::Range,
+        sync::{
+            OnceLock, RwLock,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    #[derive(Clone)]
+    struct DirectPool {
+        phys_end: u64,
+        guest_start: u64,
+        view: memory::CanonicalView,
+    }
+
+    #[derive(Clone)]
+    enum DirectShadow {
+        InFlight(nvn::Submission),
+        Image,
+    }
+
+    impl PartialEq for DirectShadow {
+        fn eq(&self, other: &Self) -> bool {
+            match (self, other) {
+                (Self::Image, Self::Image) => true,
+                (Self::InFlight(a), Self::InFlight(b)) => a.value() == b.value(),
+                _ => false,
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct Registry {
+        pools: BTreeMap<u64, DirectPool>,
+        shadows: Intervals<DirectShadow>,
+    }
+
+    static POOL_COUNT: AtomicUsize = AtomicUsize::new(0);
+    static REGISTRY: OnceLock<RwLock<Registry>> = OnceLock::new();
+
+    fn registry() -> &'static RwLock<Registry> {
+        REGISTRY.get_or_init(|| RwLock::new(Registry::default()))
+    }
+
+    pub(in crate::graphics::guest_memory) fn register_direct_pool(
+        phys_start: u64,
+        guest_start: u64,
+        view: memory::CanonicalView,
+    ) {
+        let phys_end = phys_start.saturating_add(view.size());
+        let mut guard = registry().write().unwrap_or_else(|e| e.into_inner());
+        guard.shadows.remove(phys_start..phys_end);
+        let inserted = guard
+            .pools
+            .insert(
+                phys_start,
+                DirectPool {
+                    phys_end,
+                    guest_start,
+                    view,
+                },
+            )
+            .is_none();
+        if inserted {
+            POOL_COUNT.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    pub(in crate::graphics::guest_memory) fn unregister_direct_pool(phys_range: Range<u64>) {
+        if POOL_COUNT.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let mut guard = registry().write().unwrap_or_else(|e| e.into_inner());
+        guard.shadows.remove(phys_range.clone());
+        if guard.pools.remove(&phys_range.start).is_some() {
+            POOL_COUNT.fetch_sub(1, Ordering::Release);
+        }
+    }
+
+    pub(in crate::graphics::guest_memory) fn record_direct_raw_write(
+        phys_range: Range<u64>,
+        receipt: nvn::Submission,
+    ) {
+        if POOL_COUNT.load(Ordering::Acquire) == 0 || phys_range.is_empty() {
+            return;
+        }
+        let mut guard = registry().write().unwrap_or_else(|e| e.into_inner());
+        guard.shadows.set(phys_range, DirectShadow::InFlight(receipt));
+    }
+
+    pub(in crate::graphics::guest_memory) fn record_direct_image_write(phys_range: Range<u64>) {
+        if POOL_COUNT.load(Ordering::Acquire) == 0 || phys_range.is_empty() {
+            return;
+        }
+        let mut guard = registry().write().unwrap_or_else(|e| e.into_inner());
+        guard.shadows.set(phys_range, DirectShadow::Image);
+    }
+
+    pub(in crate::graphics::guest_memory) fn clear_direct_shadows(phys_range: &Range<u64>) {
+        if POOL_COUNT.load(Ordering::Acquire) == 0 || phys_range.is_empty() {
+            return;
+        }
+        let mut guard = registry().write().unwrap_or_else(|e| e.into_inner());
+        guard.shadows.remove(phys_range.clone());
+    }
+
+    pub(in crate::graphics::guest_memory) fn clear_direct_shadows_by_cpu(cpu_range: &Range<u64>) {
+        if POOL_COUNT.load(Ordering::Acquire) == 0 || cpu_range.is_empty() {
+            return;
+        }
+        let mut guard = registry().write().unwrap_or_else(|e| e.into_inner());
+        let mut to_clear = Vec::new();
+        for (&phys_start, pool) in &guard.pools {
+            let guest_end = pool.guest_start + (pool.phys_end - phys_start);
+            let lo = cpu_range.start.max(pool.guest_start);
+            let hi = cpu_range.end.min(guest_end);
+            if lo < hi {
+                to_clear.push((phys_start + (lo - pool.guest_start))..(phys_start + (hi - pool.guest_start)));
+            }
+        }
+        for range in to_clear {
+            guard.shadows.remove(range);
+        }
+    }
+
+    pub(in crate::graphics::guest_memory) fn is_direct_coherent_bda(bda: u64, size: u64) -> bool {
+        if POOL_COUNT.load(Ordering::Acquire) == 0 || size == 0 {
+            return false;
+        }
+        let Some(end) = bda.checked_add(size) else {
+            return false;
+        };
+        let guard = registry().read().unwrap_or_else(|e| e.into_inner());
+        guard
+            .pools
+            .range(..=bda)
+            .next_back()
+            .is_some_and(|(_, pool)| end <= pool.phys_end)
+    }
+
+    pub(in crate::graphics) fn has_in_flight_direct_cpu_write(address: u64, size: u64) -> bool {
+        if POOL_COUNT.load(Ordering::Acquire) == 0 || size == 0 {
+            return false;
+        }
+        let Some(end) = address.checked_add(size) else {
+            return false;
+        };
+        let guard = registry().read().unwrap_or_else(|e| e.into_inner());
+        for (&phys_start, pool) in &guard.pools {
+            let guest_end = pool.guest_start + (pool.phys_end - phys_start);
+            let lo = address.max(pool.guest_start);
+            let hi = end.min(guest_end);
+            if lo < hi {
+                let phys_lo = phys_start + (lo - pool.guest_start);
+                let phys_hi = phys_start + (hi - pool.guest_start);
+                if guard
+                    .shadows
+                    .overlaps(phys_lo..phys_hi)
+                    .any(|(_, shadow)| match shadow {
+                        DirectShadow::Image => false,
+                        DirectShadow::InFlight(receipt) => !receipt.completed().unwrap_or(false),
+                    })
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn shadowed(shadows: &Intervals<DirectShadow>, range: Range<u64>) -> bool {
+        shadows.overlaps(range).any(|(_, shadow)| match shadow {
+            DirectShadow::Image => true,
+            DirectShadow::InFlight(receipt) => !receipt.completed().unwrap_or(false),
+        })
+    }
+
+    pub(super) fn read_direct_u32(bda: u64) -> Option<u32> {
+        if POOL_COUNT.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let end = bda.checked_add(4)?;
+        let guard = registry().read().unwrap_or_else(|e| e.into_inner());
+        let (&start, pool) = guard.pools.range(..=bda).next_back()?;
+        if end > pool.phys_end || shadowed(&guard.shadows, bda..end) {
+            return None;
+        }
+        pool.view.read_u32(bda - start)
+    }
+
+    pub(super) fn read_direct_bytes(bda: u64, out: &mut [u8]) -> bool {
+        if POOL_COUNT.load(Ordering::Acquire) == 0 || out.is_empty() {
+            return false;
+        }
+        let Some(end) = bda.checked_add(out.len() as u64) else {
+            return false;
+        };
+        let guard = registry().read().unwrap_or_else(|e| e.into_inner());
+        let Some((&start, pool)) = guard.pools.range(..=bda).next_back() else {
+            return false;
+        };
+        if end > pool.phys_end || shadowed(&guard.shadows, bda..end) {
+            return false;
+        }
+        pool.view.read_bytes(bda - start, out)
+    }
+}
+pub(in crate::graphics) use direct_coherent::has_in_flight_direct_cpu_write;
+pub(in crate::graphics::guest_memory) use direct_coherent::{
+    clear_direct_shadows, clear_direct_shadows_by_cpu, is_direct_coherent_bda,
+    record_direct_image_write, record_direct_raw_write, register_direct_pool,
+    unregister_direct_pool,
+};
+
 mod events {
     //! Optional exact values of accepted device event producers. They authorize
     //! queue ordering and completed SDK scalar reads only; guest RAM visibility
@@ -257,6 +481,7 @@ enum Source {
     // A real event producer with no proved result; no byte prediction.
     UnknownEvent,
     Repeat([u8; 4]),
+    Snapshot(Arc<[u8]>),
     Bytes {
         upload: Option<UploadWitness>,
         original: Option<CpuSeed>,
@@ -413,6 +638,23 @@ impl View {
                 }
                 Ok(())
             }
+            Source::Snapshot(bytes) => {
+                let start = usize::try_from(offset).ok();
+                if let Some(start) = start
+                    && let Some(slice) =
+                        start.checked_add(out.len()).and_then(|end| bytes.get(start..end))
+                {
+                    out.copy_from_slice(slice);
+                    Ok(())
+                } else {
+                    Err(SourceMiss {
+                        offset,
+                        upload: None,
+                        cpu: None,
+                        small: "outside_snapshot",
+                    })
+                }
+            }
             Source::Bytes {
                 upload,
                 original,
@@ -544,26 +786,29 @@ impl Words {
                 }),
             };
         }
-        if !pending.0.any_overlap(range.clone())
-            && let Some((_, view)) = self.0.at_covering(&range)
-        {
-            return match view {
-                Some(view) => view
-                    .read(&self.1, loan, bda, &mut bytes, &mut proof)
-                    .map(|()| (u32::from_le_bytes(bytes), proof))
-                    .map_err(|source| WordMiss {
+        if !pending.0.any_overlap(range.clone()) {
+            if let Some(word) = direct_coherent::read_direct_u32(bda) {
+                return Ok((word, proof));
+            }
+            if let Some((_, view)) = self.0.at_covering(&range) {
+                return match view {
+                    Some(view) => view
+                        .read(&self.1, loan, bda, &mut bytes, &mut proof)
+                        .map(|()| (u32::from_le_bytes(bytes), proof))
+                        .map_err(|source| WordMiss {
+                            pending: false,
+                            unknown_write: false,
+                            fragment: range,
+                            source: Some(source),
+                        }),
+                    None => Err(WordMiss {
                         pending: false,
-                        unknown_write: false,
+                        unknown_write: true,
                         fragment: range,
-                        source: Some(source),
+                        source: None,
                     }),
-                None => Err(WordMiss {
-                    pending: false,
-                    unknown_write: true,
-                    fragment: range,
-                    source: None,
-                }),
-            };
+                };
+            }
         }
         let mut at = bda;
         let mut miss = None;

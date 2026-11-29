@@ -356,7 +356,9 @@ impl Resources {
         }
         if self.canonical_operand(at, 8) {
             mem.canonical_read(va, &mut word)
-        } else if mem.cpu_guard().is_some_and(|g| g.overlaps(at, 8)) {
+        } else if mem.cpu_guard().is_some_and(|g| g.overlaps(at, 8))
+            || self.has_in_flight_direct_write(at, 8)?
+        {
             return Ok(None);
         } else {
             mem.read(va, &mut word)

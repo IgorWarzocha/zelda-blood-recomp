@@ -44,7 +44,9 @@ impl Resources {
     ) -> Result<(OperationInput, WordLoan<'a>, Option<PreservedInput>), InputFailure> {
         let mut staged = Staging::new(device);
         let reads = &plan.buffers.reads;
-        let needs_loan = !reads.is_empty() || plan.aliases.has_word_selectors();
+        let has_shadow_reads = reads.iter().any(|(pool, _)| !pool.is_direct_coherent());
+        let needs_loan = has_shadow_reads
+            || (plan.aliases.has_word_selectors() && self.pools.has_shadow_cpu_pools());
         let mut memory = needs_loan.then(|| locked_space(space)).transpose()?;
         let mut holes = std::mem::take(&mut self.coherence.capture_holes);
         let admitted = (|| -> Result<_, InputFailure> {
@@ -67,16 +69,42 @@ impl Resources {
                 )?;
                 let wanted = gated
                     .map(|(prefix, preserve_raw)| {
-                        let writes: &[CpuSpan] = if preserve_raw {
-                            &plan.writes
+                        if preserve_raw {
+                            let filtered: Vec<CpuSpan>;
+                            let writes: &[CpuSpan] = if plan
+                                .buffers
+                                .writes
+                                .iter()
+                                .any(|w| w.pool.is_direct_coherent())
+                            {
+                                filtered = plan
+                                    .buffers
+                                    .writes
+                                    .iter()
+                                    .filter(|w| !w.pool.is_direct_coherent())
+                                    .chain(plan.image_raw_writes.iter())
+                                    .cloned()
+                                    .collect();
+                                &filtered
+                            } else {
+                                &plan.writes
+                            };
+                            Wanted::select(&self.aliases, &state, writes, pending, prefix)
                         } else {
-                            &plan.image_raw_writes
-                        };
-                        Wanted::select(&self.aliases, &state, writes, pending, prefix)
+                            Wanted::select(
+                                &self.aliases,
+                                &state,
+                                &plan.image_raw_writes,
+                                pending,
+                                prefix,
+                            )
+                        }
                     })
                     .transpose()
                     .map_err(InputFailure::Preservation)?;
-                pending.prepare_holes(&state, reads, &mut holes);
+                if has_shadow_reads {
+                    pending.prepare_holes(&state, reads, &mut holes);
+                }
                 wanted
             };
             let mut preserved = None;
@@ -105,7 +133,9 @@ impl Resources {
                 }
                 preserved = Some(receipt);
             }
-            if let Some(memory) = memory.as_deref_mut() {
+            if !holes.is_empty()
+                && let Some(memory) = memory.as_deref_mut()
+            {
                 let _capture = platform::frame_trace::Span::begin(
                     "nvn_input_capture",
                     format_args!("reads={}", reads.len()),
@@ -138,9 +168,14 @@ impl Resources {
             && program.needs_linking()
             && program.has_observation_writes()
         {
-            self.coherence
-                .fault_releases
-                .blocked_destinations(plan.writes.iter().map(|write| (&write.pool, &write.range)))
+            self.coherence.fault_releases.blocked_destinations(
+                plan.buffers
+                    .writes
+                    .iter()
+                    .filter(|w| !w.pool.is_direct_coherent())
+                    .chain(plan.image_raw_writes.iter())
+                    .map(|write| (&write.pool, &write.range)),
+            )
         } else {
             Vec::new()
         };
@@ -169,7 +204,10 @@ impl IssueInputs {
     ) {
         let mut committed = state.raw.hole_cursor();
         let mut pending = self.writers.hole_cursor();
-        for (row, (_, range)) in reads.iter().enumerate() {
+        for (row, (pool, range)) in reads.iter().enumerate() {
+            if pool.is_direct_coherent() {
+                continue;
+            }
             let _ = committed.try_visit::<Infallible>(range, |gap| {
                 pending.try_visit(&gap, |hole| {
                     holes.push((row, hole));

@@ -1,7 +1,138 @@
 //! Explicit internal access to shared bytes, never CPU visibility admission.
 use super::{Fail, HostMap};
 use crate::PAGE_SIZE;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::any::Any;
+use std::ptr::NonNull;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, AtomicU32, Ordering},
+};
+
+/// Safe, bounds-checked reader into a pinned `Shared::canonical` guest range.
+/// Holds the underlying pin lease so the canonical mapping stays mapped and
+/// committed for the lifetime of this view.
+#[derive(Clone)]
+pub struct CanonicalView {
+    base: u64,
+    size: u64,
+    _pin: Arc<dyn Any + Send + Sync>,
+}
+
+impl CanonicalView {
+    pub fn canonical_base(&self) -> u64 {
+        self.base
+    }
+
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// Read a little-endian `u32` directly from `shared.canonical` without locking
+    /// `AddressSpace`. Uses an aligned atomic load when 4-byte aligned.
+    #[inline]
+    pub fn read_u32(&self, offset: u64) -> Option<u32> {
+        if offset.checked_add(4)? > self.size {
+            return None;
+        }
+        let ptr = self.base + offset;
+        if ptr & 3 == 0 {
+            Some(unsafe { AtomicU32::from_ptr(ptr as *mut u32) }.load(Ordering::Acquire))
+        } else {
+            let mut bytes = [0u8; 4];
+            for (i, dst) in bytes.iter_mut().enumerate() {
+                *dst = unsafe { AtomicU8::from_ptr((ptr + i as u64) as *mut u8) }
+                    .load(Ordering::Acquire);
+            }
+            Some(u32::from_le_bytes(bytes))
+        }
+    }
+
+    /// Copy `out.len()` bytes directly from `shared.canonical` at `offset`.
+    #[inline]
+    pub fn read_bytes(&self, offset: u64, out: &mut [u8]) -> bool {
+        let len = out.len() as u64;
+        if offset.checked_add(len).is_none_or(|end| end > self.size) {
+            return false;
+        }
+        if out.is_empty() {
+            return true;
+        }
+        let ptr = (self.base + offset) as *const u8;
+        unsafe { std::ptr::copy_nonoverlapping(ptr, out.as_mut_ptr(), out.len()) };
+        true
+    }
+}
+
+/// Owned host-import lease for a committed `Shared` (`memfd`) canonical range.
+///
+/// `slab_owner` retains `Arc<Shared>` so `shared.canonical` cannot unmap until
+/// after `vkFreeMemory`. `pool_pin` pins the exact pool range against guest
+/// `decommit`/`protect(None)`/`fallocate(PUNCH_HOLE)` without locking `AddressSpace`
+/// on drop.
+pub struct HostImportLease {
+    canonical_ptr: NonNull<u8>,
+    size: u64,
+    slab_ptr: NonNull<u8>,
+    slab_size: u64,
+    slab_offset: u64,
+    slab_owner: Arc<dyn Any + Send + Sync>,
+    pool_pin: Arc<dyn Any + Send + Sync>,
+}
+
+unsafe impl Send for HostImportLease {}
+unsafe impl Sync for HostImportLease {}
+
+impl HostImportLease {
+    pub fn canonical_ptr(&self) -> NonNull<u8> {
+        self.canonical_ptr
+    }
+
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn slab_ptr(&self) -> NonNull<u8> {
+        self.slab_ptr
+    }
+
+    pub fn slab_size(&self) -> u64 {
+        self.slab_size
+    }
+
+    pub fn slab_offset(&self) -> u64 {
+        self.slab_offset
+    }
+
+    pub fn view(&self) -> CanonicalView {
+        CanonicalView {
+            base: self.canonical_ptr.as_ptr() as u64,
+            size: self.size,
+            _pin: self.pool_pin.clone(),
+        }
+    }
+
+    pub fn into_owners(
+        self,
+    ) -> (
+        NonNull<u8>,
+        u64,
+        NonNull<u8>,
+        u64,
+        u64,
+        Arc<dyn Any + Send + Sync>,
+        Arc<dyn Any + Send + Sync>,
+    ) {
+        (
+            self.canonical_ptr,
+            self.size,
+            self.slab_ptr,
+            self.slab_size,
+            self.slab_offset,
+            self.slab_owner,
+            self.pool_pin,
+        )
+    }
+}
 
 impl HostMap {
     /// A CPU store through a shared view is still a CPU mutation, not a GPU
@@ -176,5 +307,100 @@ impl HostMap {
             }
         }
         Ok(generation)
+    }
+
+    /// Acquire a `Shared` (`memfd`) canonical host-import lease for `[addr, addr + len)`.
+    ///
+    /// Returns `None` when the range is not aligned to `alignment`, not backed by a
+    /// `Shared` canonical alias (never imports guest VA), or not fully committed `ST_RW`.
+    /// When `slab_size != 0 && len < slab_size` and the range lies within one `slab_size`
+    /// window, expands the suggested slab window only across contiguous committed `ST_RW`
+    /// pages (never uncommitted sparse `memfd` holes).
+    pub(crate) fn host_import_lease(
+        &mut self,
+        addr: u64,
+        len: u64,
+        alignment: u64,
+        slab_size: u64,
+    ) -> Option<HostImportLease> {
+        if len == 0
+            || !alignment.is_power_of_two()
+            || addr & (alignment - 1) != 0
+            || len & (alignment - 1) != 0
+        {
+            return None;
+        }
+        let end = addr.checked_add(len)?;
+        let (index, first, count) = self.find_span(addr, len).ok()?;
+        if !self.maps[index].state.allow(first, count, true) {
+            return None;
+        }
+        let shared = self.maps[index].shared.as_ref()?.clone();
+        let map_addr = self.maps[index].addr;
+        let map_end = map_addr + self.maps[index].len;
+        let (slab_addr, slab_end) = if slab_size != 0
+            && slab_size.is_power_of_two()
+            && slab_size >= alignment
+            && len < slab_size
+        {
+            let win_lo = addr & !(slab_size - 1);
+            let win_hi = end.checked_next_multiple_of(slab_size);
+            if win_hi == win_lo.checked_add(slab_size) {
+                let bound_lo = win_lo.max(map_addr);
+                let bound_hi = win_lo.saturating_add(slab_size).min(map_end);
+                let state = &self.maps[index].state;
+                let mut lo_page = first;
+                let min_page = ((bound_lo - map_addr) / PAGE_SIZE) as usize;
+                // Expand downward in coarse steps then single pages, only across committed ST_RW.
+                while lo_page > min_page {
+                    let step = (lo_page - min_page).min(512);
+                    if state.allow(lo_page - step, step, true) {
+                        lo_page -= step;
+                    } else if step > 1 && state.allow(lo_page - 1, 1, true) {
+                        lo_page -= 1;
+                    } else {
+                        break;
+                    }
+                }
+                let mut hi_page = first + count;
+                let max_page = ((bound_hi - map_addr) / PAGE_SIZE) as usize;
+                while hi_page < max_page {
+                    let step = (max_page - hi_page).min(512);
+                    if state.allow(hi_page, step, true) {
+                        hi_page += step;
+                    } else if step > 1 && state.allow(hi_page, 1, true) {
+                        hi_page += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let mut s_lo = map_addr + (lo_page as u64) * PAGE_SIZE;
+                let mut s_hi = map_addr + (hi_page as u64) * PAGE_SIZE;
+                if alignment > PAGE_SIZE {
+                    s_lo = s_lo.checked_next_multiple_of(alignment)?.min(addr);
+                    s_hi = (s_hi & !(alignment - 1)).max(end);
+                }
+                (s_lo, s_hi)
+            } else {
+                (addr, end)
+            }
+        } else {
+            (addr, end)
+        };
+        let _ = self.preserve_cpu_generations(addr, len);
+        self.invalidate_source_receipts_for(addr, end, "host-import-lease");
+        let canonical_ptr = NonNull::new(shared.address(addr - map_addr) as *mut u8)?;
+        let slab_ptr = NonNull::new(shared.address(slab_addr - map_addr) as *mut u8)?;
+        let pool_pin: Arc<dyn Any + Send + Sync> = Arc::new(shared.pin_range(addr - map_addr, len));
+        let slab_owner: Arc<dyn Any + Send + Sync> = shared;
+        Some(HostImportLease {
+            canonical_ptr,
+            size: len,
+            slab_ptr,
+            slab_size: slab_end - slab_addr,
+            slab_offset: addr - slab_addr,
+            slab_owner,
+            pool_pin,
+        })
     }
 }

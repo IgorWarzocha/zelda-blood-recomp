@@ -24,6 +24,7 @@ mod synchronous;
 pub(crate) use bytes::{
     load_u8, load_u16, load_u32, load_u64, store_u8, store_u16, store_u32, store_u64,
 };
+pub use canonical::{CanonicalView, HostImportLease};
 pub(crate) use cpu_watch::ReadGeneration;
 pub use cpu_watch::{
     CpuAsyncWatchSpan, CpuSourceBytes, CpuSourceChanges, CpuSourceLease, CpuSourceStamp,
@@ -96,7 +97,7 @@ struct Mapping {
     cpu_receipt_bounds: Option<(u64, u64)>,
     source_epochs: cpu_watch::PageEpochs,
     canonical_epochs: cpu_watch::CanonicalEpochs,
-    shared: Option<shared::Shared>,
+    shared: Option<std::sync::Arc<shared::Shared>>,
 }
 
 /// Reservations owned by one address space. Drop releases them.

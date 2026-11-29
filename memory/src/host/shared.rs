@@ -4,6 +4,10 @@ use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::raw::c_int;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, AtomicUsize, Ordering},
+};
 
 use super::{MAP_NORESERVE, PROT_READ, PROT_WRITE, exclude_from_core, mmap, mmap_failed, munmap};
 
@@ -18,10 +22,35 @@ pub(super) struct Shared {
     fd: File,
     canonical: u64,
     len: u64,
+    pin_count: AtomicUsize,
+    next_pin: AtomicU64,
+    pins: Mutex<Vec<(u64, u64, u64)>>,
+}
+
+/// Independent lock-free-on-fast-path range pin on a [`Shared`] canonical view.
+/// Dropping this lease never locks `AddressSpace`, avoiding lock inversions when
+/// GPU allocations retire, while keeping `canonical` mapped until `Arc<Shared>` drops.
+pub(super) struct SharedPinLease {
+    shared: Arc<Shared>,
+    id: u64,
+}
+
+impl Drop for SharedPinLease {
+    fn drop(&mut self) {
+        let mut pins = self
+            .shared
+            .pins
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(pos) = pins.iter().position(|&(id, _, _)| id == self.id) {
+            pins.swap_remove(pos);
+            self.shared.pin_count.fetch_sub(1, Ordering::Release);
+        }
+    }
 }
 
 impl Shared {
-    pub fn new(len: u64) -> io::Result<Self> {
+    pub fn new(len: u64) -> io::Result<Arc<Self>> {
         let size = i64::try_from(len).map_err(|_| io::Error::other("memfd length overflow"))?;
         let fd = unsafe { memfd_create(c"guest-pages".as_ptr().cast(), 1) };
         if fd < 0 {
@@ -48,11 +77,14 @@ impl Shared {
             unsafe { munmap(view, len as usize) };
             return Err(error);
         }
-        Ok(Self {
+        Ok(Arc::new(Self {
             fd,
             canonical: view as u64,
             len,
-        })
+            pin_count: AtomicUsize::new(0),
+            next_pin: AtomicU64::new(1),
+            pins: Mutex::new(Vec::new()),
+        }))
     }
 
     pub fn fd(&self) -> c_int {
@@ -61,6 +93,30 @@ impl Shared {
 
     pub fn address(&self, offset: u64) -> u64 {
         self.canonical + offset
+    }
+
+    pub fn pin_range(self: &Arc<Self>, offset: u64, len: u64) -> SharedPinLease {
+        let id = self.next_pin.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut pins = self.pins.lock().unwrap_or_else(|error| error.into_inner());
+            pins.push((id, offset, offset + len));
+            self.pin_count.fetch_add(1, Ordering::Release);
+        }
+        SharedPinLease {
+            shared: self.clone(),
+            id,
+        }
+    }
+
+    pub fn pinned_overlap(&self, offset: u64, len: u64) -> bool {
+        if len == 0 || self.pin_count.load(Ordering::Acquire) == 0 {
+            return false;
+        }
+        let Some(end) = offset.checked_add(len) else {
+            return true;
+        };
+        let pins = self.pins.lock().unwrap_or_else(|error| error.into_inner());
+        pins.iter().any(|&(_, lo, hi)| offset < hi && lo < end)
     }
 
     /// Shared mappings retain bytes after MADV_DONTNEED. Punching the backing

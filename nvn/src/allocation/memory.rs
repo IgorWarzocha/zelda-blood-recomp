@@ -23,6 +23,12 @@ enum Backing {
         #[cfg(target_os = "linux")]
         _credit: Option<super::dma_buf::Credit>,
     },
+    /// Direct-coherent `VK_EXT_external_memory_host` pool backing.
+    /// `_slab` drops BEFORE `_pool_pin` so `vkFreeMemory` runs before unpinning.
+    HostImported {
+        _slab: Arc<super::host_import::HostImportSlab>,
+        _pool_pin: Arc<dyn std::any::Any + Send + Sync>,
+    },
 }
 
 impl Drop for Memory {
@@ -34,6 +40,10 @@ impl Drop for Memory {
 }
 
 impl Memory {
+    pub(crate) fn is_host_imported(&self) -> bool {
+        matches!(self.backing, Backing::HostImported { .. })
+    }
+
     pub(crate) fn imported_readonly(&self) -> bool {
         matches!(self.backing, Backing::Imported { .. })
     }
@@ -41,7 +51,7 @@ impl Memory {
     pub(crate) fn imported_memory(&self) -> Option<vk::DeviceMemory> {
         match self.backing {
             Backing::Imported { raw, .. } => Some(raw),
-            Backing::Vma { .. } => None,
+            Backing::Vma { .. } | Backing::HostImported { .. } => None,
         }
     }
 
@@ -98,6 +108,27 @@ impl Memory {
                 device: ctx.vk.clone(),
                 raw,
                 _credit: credit,
+            },
+            _device: ctx.renderer.allocation_owner(),
+        }
+    }
+
+    pub(super) fn host_imported(
+        ctx: &Context,
+        slab: Arc<super::host_import::HostImportSlab>,
+        pool_pin: Arc<dyn std::any::Any + Send + Sync>,
+        canonical_ptr: NonNull<u8>,
+        bytes: u64,
+    ) -> Self {
+        let flags = slab.flags();
+        Self {
+            bytes,
+            host_cached: flags.contains(vk::MemoryPropertyFlags::HOST_CACHED),
+            flags,
+            mapped: Some(canonical_ptr.as_ptr() as usize),
+            backing: Backing::HostImported {
+                _slab: slab,
+                _pool_pin: pool_pin,
             },
             _device: ctx.renderer.allocation_owner(),
         }

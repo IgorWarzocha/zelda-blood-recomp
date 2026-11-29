@@ -53,7 +53,9 @@ impl Call<'_> {
         timestamp: bool,
     ) -> Result<[u8; N], BootFault> {
         let at = GuestAddr::new(address);
-        if let Some(bytes) = with_memory(|s| ordinary(s, at))? {
+        if !guest_memory::has_in_flight_direct_cpu_write(address, N as u64)
+            && let Some(bytes) = with_memory(|s| ordinary(s, at))?
+        {
             platform::frame_trace::event("nvn_operand", format_args!("bytes={N} source=ordinary"));
             return Ok(bytes);
         }
@@ -155,9 +157,20 @@ impl guest_memory::Resources {
             platform::frame_trace::event("nvn_operand", format_args!("bytes={N} source=canonical"));
             return Ok(Sample::Value(bytes));
         }
-        match ordinary(&memory, address).map_err(|detail| BootFault::Memory { detail })? {
-            Some(value) => Ok(Sample::Value(value)),
-            None => self.sample_raw::<N>(&memory, address.get()),
+        if !self.has_in_flight_direct_write(address.get(), N as u64)? {
+            if let Some(value) =
+                ordinary(&memory, address).map_err(|detail| BootFault::Memory { detail })?
+            {
+                return Ok(Sample::Value(value));
+            }
+        } else if !memory.readable(address, N as u64) {
+            return Err(BootFault::Memory {
+                detail: memory::Error::Unreadable {
+                    addr: address.get(),
+                    size: N as u64,
+                },
+            });
         }
+        self.sample_raw::<N>(&memory, address.get())
     }
 }

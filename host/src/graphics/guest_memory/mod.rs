@@ -153,6 +153,7 @@ pub(super) use descriptor::{
 };
 pub(super) use pool::EventWord;
 pub(in crate::graphics) use pool::{BufferDirectory, BufferObjects};
+pub(in crate::graphics) use raw_words::has_in_flight_direct_cpu_write;
 pub(super) use residency::SceneImageKey;
 pub(in crate::graphics) use texture::UnpackagedTexture;
 pub(super) use texture::{ClearRegion, PreparedTextureView, TextureBinding, TextureUsage};

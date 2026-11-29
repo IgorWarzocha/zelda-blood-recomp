@@ -68,6 +68,24 @@ impl Resources {
             .cpu_guard()
             .is_some_and(|guard| guard.overlaps(address, 4))
         {
+            if device_order && word.is_direct_coherent() {
+                if let Some((value, receipt)) =
+                    self.aliases.event_observation(word.physical_address())
+                    && !receipt.completed().map_err(fault)?
+                {
+                    return Ok(match value {
+                        Some(value) => EventValue::Device(value, receipt),
+                        None => EventValue::Pending(receipt),
+                    });
+                }
+                if let Some(receipt) = self
+                    .coherence
+                    .authority
+                    .in_flight_direct_write(address, 4)?
+                {
+                    return Ok(EventValue::Pending(receipt));
+                }
+            }
             return memory.atomic_load_u32(at).map(EventValue::Cpu).map_err(mem);
         }
         if !memory.readable(at, 4) {

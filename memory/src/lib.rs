@@ -20,9 +20,10 @@ mod space;
 pub use addr::GuestAddr;
 pub use error::Error;
 pub use host::{
-    CpuAsyncWatchSpan, CpuGuard, CpuGuardBroker, CpuGuardFault, CpuGuardOwner, CpuGuardProgress,
-    CpuGuardWake, CpuSourceBytes, CpuSourceChanges, CpuSourceLease, CpuSourceStamp,
-    CpuSourceStatus, CpuWatchCounts, CpuWriteCheckpoint, CpuWriteObservation, CpuWriteStamp,
+    CanonicalView, CpuAsyncWatchSpan, CpuGuard, CpuGuardBroker, CpuGuardFault, CpuGuardOwner,
+    CpuGuardProgress, CpuGuardWake, CpuSourceBytes, CpuSourceChanges, CpuSourceLease,
+    CpuSourceStamp, CpuSourceStatus, CpuWatchCounts, CpuWriteCheckpoint, CpuWriteObservation,
+    CpuWriteStamp, HostImportLease,
 };
 pub use space::{AddressSpace, CpuMemoryCopy, CpuReadGeneration, PinnedHostRange};
 

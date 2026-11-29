@@ -70,7 +70,28 @@ impl PredicatePreview<'_> {
             }
             return Ok(Some(PreviewWord::Device(address)));
         } else {
-            self.memory.read(va, &mut value)
+            // Direct-coherent raw GPU writes are not UFFD-guarded. Check whether
+            // an in-flight accepted GPU raw write still shadows this predicate word.
+            let mut in_flight_pool = None;
+            let mut had_direct = false;
+            for (_, direct) in self.state.direct_writes.overlaps(bytes.clone()) {
+                had_direct = true;
+                if !direct.receipt.0.completed().map_err(fault)? {
+                    in_flight_pool = Some(direct.pool.clone());
+                    break;
+                }
+            }
+            if let Some(pool) = in_flight_pool {
+                let slice = pool.cpu_slice(at, 8)?;
+                return Ok(Some(PreviewWord::Device(slice.address())));
+            }
+            self.memory.read(va, &mut value).map_err(mem)?;
+            let word = u64::from_le_bytes(value);
+            return Ok(Some(if had_direct {
+                PreviewWord::Released(word)
+            } else {
+                PreviewWord::Cpu(word)
+            }));
         }
         .map_err(mem)?;
         Ok(Some(PreviewWord::Cpu(u64::from_le_bytes(value))))
@@ -141,6 +162,33 @@ impl Resources {
     ) -> Result<(Sample<N>, bool), BootFault> {
         let state = self.coherence.authority.lock()?;
         let Some(slice) = state.raw_operand::<N>(mem, at)? else {
+            if let Some(end) = at.checked_add(N as u64)
+                && N != 0
+                && mem.readable(GuestAddr::new(at), N as u64)
+            {
+                let mut had_direct = false;
+                let mut direct_pool = None;
+                for (_, direct) in state.direct_writes.overlaps(at..end) {
+                    had_direct = true;
+                    if !direct.receipt.0.completed().map_err(fault)? {
+                        return Ok((Sample::Wait(direct.receipt.0.clone().into()), false));
+                    }
+                    if direct_pool.is_none() {
+                        direct_pool = Some(direct.pool.clone());
+                    }
+                }
+                if had_direct
+                    && let Some(pool) = direct_pool
+                    && let Some(view) = pool.canonical_view()
+                    && let Some(base) = pool.source
+                    && let Some(offset) = at.checked_sub(base)
+                {
+                    let mut value = [0u8; N];
+                    if view.read_bytes(offset, &mut value) {
+                        return Ok((Sample::Value(value), true));
+                    }
+                }
+            }
             return Ok((Sample::Unavailable, false));
         };
         if !slice.has_raw_host_mapping() {

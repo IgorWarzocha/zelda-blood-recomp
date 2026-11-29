@@ -51,6 +51,9 @@ mod image_seed {
                             "guarded image backing has a GPU producer missing from its physical alias ledger",
                         ));
                     }
+                    if pool.is_direct_coherent() {
+                        continue;
+                    }
                     self.capture(
                         &mut memory,
                         pool,
@@ -211,6 +214,48 @@ impl Coherence {
     ) -> Result<(), BootFault> {
         let _flush =
             platform::frame_trace::Span::begin("nvn_mapped_flush", format_args!("bytes={size}"));
+        if pool.is_direct_coherent() {
+            // Vulkan §7.9 guarantees host writes to HOST_COHERENT memory before
+            // vkQueueSubmit2 are visible to GPU automatically. Only invalidate
+            // CPU-owned gaps that overlap live optimal VkImage replicas/planes
+            // or prior GPU raw-write shadows, never touching GPU-owned image pages.
+            let end = add(start, size)?;
+            let gaps: Vec<_> = {
+                let mut state = self.authority.lock()?;
+                let mut gaps: Vec<_> = state.raw.gaps(start..end);
+                let first_page = start & !(PAGE_SIZE - 1);
+                if state.images.range(first_page..end).next().is_some() {
+                    let mut converted = residency::Intervals::default();
+                    for (_, images) in state.images.range(first_page..end) {
+                        for image in images {
+                            for part in &*image.parts {
+                                converted.set(part.cpu.clone(), ());
+                            }
+                        }
+                    }
+                    gaps = gaps
+                        .into_iter()
+                        .flat_map(|gap| converted.gaps(gap))
+                        .collect();
+                }
+                for gap in &gaps {
+                    state.direct_writes.remove(gap.clone());
+                }
+                gaps
+            };
+            let base = pool.cpu_slice(start, size)?.address();
+            for gap in gaps {
+                let phys_start = base + (gap.start - start);
+                let phys_range = phys_start..phys_start + (gap.end - gap.start);
+                raw_words::clear_direct_shadows(&phys_range);
+                if aliases.may_have_image(&phys_range)
+                    || aliases.replicas_overlap(None, &phys_range)
+                {
+                    aliases.retire(phys_range);
+                }
+            }
+            return Ok(());
+        }
         let space = shared_space();
         let mut staged = Staging::new(device);
         let physical = pool.cpu_slice(start, size)?.address();
@@ -256,6 +301,16 @@ impl Coherence {
 impl Resources {
     pub(in crate::graphics) fn canonical_operand(&self, address: u64, size: u64) -> bool {
         self.coherence.authority.canonical_operand(address, size)
+    }
+
+    pub(in crate::graphics) fn has_in_flight_direct_write(
+        &self,
+        address: u64,
+        size: u64,
+    ) -> Result<bool, BootFault> {
+        self.coherence
+            .authority
+            .has_in_flight_direct_write(address, size)
     }
 
     #[track_caller]
@@ -400,17 +455,44 @@ impl Resources {
     ) -> Result<bool, BootFault> {
         let origin = std::panic::Location::caller();
         let wanted = publication::scopes(ranges)?;
-        if {
+        let (has_guards, direct_waits) = {
             let state = self.coherence.authority.lock()?;
-            wanted
+            let has_guards = wanted
                 .iter()
-                .all(|scope| state.guards.overlaps(scope.clone()).next().is_none())
-        } {
+                .any(|scope| state.guards.overlaps(scope.clone()).next().is_some());
+            let mut waits: Vec<nvn::Submission> = Vec::new();
+            for scope in &wanted {
+                for (_, direct) in state.direct_writes.overlaps(scope.clone()) {
+                    if !direct.receipt.0.completed().map_err(fault)?
+                        && !waits.iter().any(|w| {
+                            w.same_timeline(&direct.receipt.0)
+                                && w.value() >= direct.receipt.0.value()
+                        })
+                    {
+                        waits.retain(|w| {
+                            !(w.same_timeline(&direct.receipt.0)
+                                && w.value() < direct.receipt.0.value())
+                        });
+                        waits.push(direct.receipt.0.clone());
+                    }
+                }
+            }
+            (has_guards, waits)
+        };
+        if !has_guards && direct_waits.is_empty() {
             return Ok(false);
         }
         let (space, owner) =
             active::with_rest(|rest| (rest.space.clone(), rest.native_graphics.clone()));
         let publish = move || {
+            for receipt in &direct_waits {
+                if !receipt.wait_timeout(u64::MAX).map_err(fault)? {
+                    return Err(fault("direct-coherent GPU write did not complete"));
+                }
+            }
+            if !has_guards {
+                return Ok(());
+            }
             for scope in &wanted {
                 trace_cpu_observation("sdk_observe", origin, scope.start, scope.end - scope.start);
             }

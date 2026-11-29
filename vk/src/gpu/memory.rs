@@ -5,10 +5,46 @@
 //! DMA-BUF and host-pointer imports stay direct `vkAllocateMemory`.
 
 use ash::vk;
+use std::any::Any;
+use std::ptr::NonNull;
 use std::sync::{Arc, RwLock};
 use vk_mem::{Alloc, AllocationCreateFlags, AllocationCreateInfo, MemoryUsage};
 
 use crate::error::Error;
+
+/// Direct `vkAllocateMemory` import of a host pointer via `VK_EXT_external_memory_host`.
+///
+/// `Drop` always runs `vkFreeMemory` BEFORE dropping `_owner` (the `memfd` canonical
+/// mapping lease) and `_device_owner` (keeping `VkDevice` alive).
+pub struct HostImportedMemory {
+    device: ash::Device,
+    pub memory: vk::DeviceMemory,
+    pub size: u64,
+    pub memory_type: u32,
+    pub flags: vk::MemoryPropertyFlags,
+    pub host_ptr: usize,
+    _owner: Arc<dyn Any + Send + Sync>,
+    _device_owner: Arc<dyn Send + Sync>,
+}
+
+impl Drop for HostImportedMemory {
+    fn drop(&mut self) {
+        if self.memory != vk::DeviceMemory::null() {
+            unsafe { self.device.free_memory(self.memory, None) };
+            self.memory = vk::DeviceMemory::null();
+        }
+    }
+}
+
+impl std::fmt::Debug for HostImportedMemory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostImportedMemory")
+            .field("memory", &self.memory)
+            .field("size", &self.size)
+            .field("memory_type", &self.memory_type)
+            .finish()
+    }
+}
 
 struct Inner {
     allocator: vk_mem::Allocator,
@@ -244,6 +280,75 @@ impl DeviceAllocator {
         }?;
         unsafe { lease.bind_image(image) }?;
         Ok(lease)
+    }
+
+    /// Direct `vkAllocateMemory` host-pointer import (`VK_EXT_external_memory_host`).
+    ///
+    /// # Safety
+    /// `[ptr, ptr + size)` must remain mapped read-write and valid until `_owner` drops
+    /// after `vkFreeMemory`, and both `ptr` and `size` must be aligned to
+    /// `minImportedHostPointerAlignment`.
+    pub(in crate::gpu) unsafe fn import_host_memory(
+        &self,
+        device: &ash::Device,
+        ext: &ash::ext::external_memory_host::Device,
+        ptr: NonNull<u8>,
+        size: u64,
+        required_type_bits: u32,
+        owner: Arc<dyn Any + Send + Sync>,
+        device_owner: Arc<dyn Send + Sync>,
+    ) -> Result<HostImportedMemory, vk::Result> {
+        let mut host_props = vk::MemoryHostPointerPropertiesEXT::default();
+        unsafe {
+            (ext.fp().get_memory_host_pointer_properties_ext)(
+                ext.device(),
+                vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT,
+                ptr.as_ptr().cast(),
+                &mut host_props,
+            )
+        }
+        .result()?;
+        let compatible = if required_type_bits != 0 {
+            host_props.memory_type_bits & required_type_bits
+        } else {
+            host_props.memory_type_bits
+        };
+        let coherent =
+            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+        let cached_coherent = coherent | vk::MemoryPropertyFlags::HOST_CACHED;
+        let pick = |required: vk::MemoryPropertyFlags| {
+            (0..self.props.memory_type_count).find(|&index| {
+                compatible & (1 << index) != 0
+                    && self.props.memory_types[index as usize]
+                        .property_flags
+                        .contains(required)
+            })
+        };
+        let memory_type = pick(cached_coherent)
+            .or_else(|| pick(coherent))
+            .ok_or(vk::Result::ERROR_FEATURE_NOT_PRESENT)?;
+        let flags = self.props.memory_types[memory_type as usize].property_flags;
+        let mut alloc_flags =
+            vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
+        let mut import_info = vk::ImportMemoryHostPointerInfoEXT::default()
+            .handle_type(vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT)
+            .host_pointer(ptr.as_ptr().cast());
+        let alloc_info = vk::MemoryAllocateInfo::default()
+            .allocation_size(size)
+            .memory_type_index(memory_type)
+            .push_next(&mut alloc_flags)
+            .push_next(&mut import_info);
+        let memory = unsafe { device.allocate_memory(&alloc_info, None) }?;
+        Ok(HostImportedMemory {
+            device: device.clone(),
+            memory,
+            size,
+            memory_type,
+            flags,
+            host_ptr: ptr.as_ptr() as usize,
+            _owner: owner,
+            _device_owner: device_owner,
+        })
     }
 }
 
