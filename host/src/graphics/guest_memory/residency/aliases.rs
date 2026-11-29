@@ -61,9 +61,28 @@ mod diag {
         pub other: usize,
     }
 
+    #[derive(Clone, Copy)]
+    pub(super) enum SelectMiss {
+        QualifierNone,
+        WordMiss,
+        Blocked,
+        TranslateFail,
+    }
+
+    #[derive(Default)]
+    pub(super) struct SelectMisses {
+        pub qualifier_none: usize,
+        pub not_matched: usize,
+        pub word_miss: usize,
+        pub blocked: usize,
+        pub translate_fail: usize,
+        pub empty_selected: usize,
+    }
+
     #[derive(Default)]
     pub(super) struct BridgeDiag {
         pub unqualified_groups: usize,
+        pub select_miss: SelectMisses,
         pub to_raw: usize,
         pub to_image: usize,
         pub direct: usize,
@@ -75,6 +94,15 @@ mod diag {
     }
 
     impl BridgeDiag {
+        pub(super) fn record_select_miss(&mut self, reason: SelectMiss) {
+            match reason {
+                SelectMiss::QualifierNone => self.select_miss.qualifier_none += 1,
+                SelectMiss::WordMiss => self.select_miss.word_miss += 1,
+                SelectMiss::Blocked => self.select_miss.blocked += 1,
+                SelectMiss::TranslateFail => self.select_miss.translate_fail += 1,
+            }
+        }
+
         pub(super) fn record_format(&mut self, fmt: nvn::abi::Format) {
             if let Some((_, count)) = self.formats.iter_mut().find(|(f, _)| *f == fmt) {
                 *count += 1;
@@ -98,7 +126,7 @@ mod diag {
 
         pub(super) fn maybe_log(&self) {
             let total = self.to_raw + self.to_image + self.direct;
-            if total < 100 {
+            if total < 16 && self.unqualified_groups == 0 {
                 return;
             }
             let claimed = LOG_COUNT.try_update(Ordering::AcqRel, Ordering::Relaxed, |n| {
@@ -106,12 +134,19 @@ mod diag {
             });
             if claimed.is_ok() {
                 let r = &self.direct_reject;
+                let m = &self.select_miss;
                 eprintln!(
-                    "nvn.alias_diag: bridges={total} to_raw={} to_image={} direct={} unqualified_groups={} demand=(first={},full={},partial={}) direct_reject=(format={},addr={},layout={},kind={},aspect={},not_image={},coverage={},other={}) formats={:?}",
+                    "nvn.alias_diag: bridges={total} to_raw={} to_image={} direct={} unqualified_groups={} select_miss=(qualifier_none={},not_matched={},word_miss={},blocked={},translate_fail={}) select_empty={} demand=(first={},full={},partial={}) direct_reject=(format={},addr={},layout={},kind={},aspect={},not_image={},coverage={},other={}) formats={:?}",
                     self.to_raw,
                     self.to_image,
                     self.direct,
                     self.unqualified_groups,
+                    m.qualifier_none,
+                    m.not_matched,
+                    m.word_miss,
+                    m.blocked,
+                    m.translate_fail,
+                    m.empty_selected,
                     self.demand_first,
                     self.demand_full,
                     self.demand_partial,

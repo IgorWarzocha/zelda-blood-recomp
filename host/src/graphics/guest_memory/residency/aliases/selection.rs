@@ -300,9 +300,53 @@ impl AliasPoint {
         &self,
         blocked: impl Fn(u64) -> bool,
         mut read: impl FnMut(nvn::TextureInput) -> Option<u32>,
+        diag: Option<&mut diag::BridgeDiag>,
     ) -> Option<Vec<Option<Vec<usize>>>> {
         if !self.selection {
             return None;
+        }
+        if let Some(diag) = diag {
+            return Some(
+                self.materials
+                    .iter()
+                    .map(|group| {
+                        let Some(qualifier) = group.qualifier.as_ref() else {
+                            diag.unqualified_groups += 1;
+                            diag.record_select_miss(diag::SelectMiss::QualifierNone);
+                            return None;
+                        };
+                        let mut fail = None;
+                        let chosen = qualifier.select(&mut |input| {
+                            if blocked(input.physical) {
+                                fail.get_or_insert(diag::SelectMiss::Blocked);
+                                None
+                            } else {
+                                match read(input) {
+                                    Some(word) => Some(word),
+                                    None => {
+                                        fail.get_or_insert(diag::SelectMiss::WordMiss);
+                                        None
+                                    }
+                                }
+                            }
+                        });
+                        match &chosen {
+                            Some(slots) => {
+                                if slots.is_empty() {
+                                    diag.select_miss.empty_selected += 1;
+                                }
+                            }
+                            None => {
+                                diag.unqualified_groups += 1;
+                                diag.record_select_miss(
+                                    fail.unwrap_or(diag::SelectMiss::TranslateFail),
+                                );
+                            }
+                        }
+                        chosen
+                    })
+                    .collect(),
+            );
         }
         Some(
             self.materials
@@ -389,7 +433,7 @@ impl Cut<'_> {
     }
 
     pub(super) fn select(
-        &self,
+        &mut self,
         point: &AliasPoint,
         physical: &nvn::PhysicalAccesses,
         loan: &mut WordLoan<'_>,
@@ -410,39 +454,51 @@ impl Cut<'_> {
     }
 
     pub(super) fn select_blocked(
-        &self,
+        &mut self,
         point: &AliasPoint,
         loan: &mut WordLoan<'_>,
         blocked: impl Fn(u64) -> bool,
     ) -> Option<Vec<Option<Vec<usize>>>> {
-        point.selected(blocked, |input| {
-            self.accepted
-                .words
-                .read_checked(&self.state.pending.words, loan, input.physical)
-                .ok()
-                .map(|(word, _)| word)
-        })
+        let pending_words = &self.state.pending.words;
+        let diag = diag::active().then_some(&mut self.state.diag);
+        point.selected(
+            blocked,
+            |input| {
+                self.accepted
+                    .words
+                    .read_checked(pending_words, loan, input.physical)
+                    .ok()
+                    .map(|(word, _)| word)
+            },
+            diag,
+        )
     }
 
     pub(super) fn select_blocked_cached(
-        &self,
+        &mut self,
         point: &AliasPoint,
         loan: &mut WordLoan<'_>,
         blocked: impl Fn(u64) -> bool,
         cache: &mut platform::fast_hash::FastHashMap<u64, u32>,
     ) -> Option<Vec<Option<Vec<usize>>>> {
-        point.selected(blocked, |input| {
-            if let Some(&word) = cache.get(&input.physical) {
-                return Some(word);
-            }
-            let word = self
-                .accepted
-                .words
-                .read_checked(&self.state.pending.words, loan, input.physical)
-                .ok()
-                .map(|(word, _)| word)?;
-            cache.insert(input.physical, word);
-            Some(word)
-        })
+        let pending_words = &self.state.pending.words;
+        let diag = diag::active().then_some(&mut self.state.diag);
+        point.selected(
+            blocked,
+            |input| {
+                if let Some(&word) = cache.get(&input.physical) {
+                    return Some(word);
+                }
+                let word = self
+                    .accepted
+                    .words
+                    .read_checked(pending_words, loan, input.physical)
+                    .ok()
+                    .map(|(word, _)| word)?;
+                cache.insert(input.physical, word);
+                Some(word)
+            },
+            diag,
+        )
     }
 }

@@ -328,24 +328,25 @@ impl nvn::TextureQualifier for BoundSelector {
 
     fn project(&self, read: &mut dyn FnMut(TextureInput) -> Option<u32>) {
         for pick in &self.selector.plan.picks {
-            let _ = self.visit(&pick.source, read, |_| Some(()));
+            let _ = self.visit(&pick.source, read, |_| {});
         }
     }
 
     fn select(&self, read: &mut dyn FnMut(TextureInput) -> Option<u32>) -> Option<Vec<usize>> {
         let mut selected = self.selector.fixed.clone();
         for pick in &self.selector.plan.picks {
+            // Native sampling resolves the masked handle only through these
+            // groups' directories, built from the same material keys. A proven
+            // handle absent from every group binds no row and faults in the
+            // shader: an exact empty choice, not the material's whole footprint.
             self.visit(&pick.source, read, |word| {
                 let key = word & TIC_MASK;
-                let mut matched = false;
                 for &index in &pick.groups {
                     let group = &self.selector.groups[index];
                     if let Ok(index) = group.keys.binary_search(&key) {
-                        matched = true;
                         selected.push(group.first + index);
                     }
                 }
-                matched.then_some(())
             })?;
         }
         selected.sort_unstable();
@@ -374,7 +375,7 @@ impl BoundSelector {
         &self,
         source: &n::ImageHandleValue,
         read: &mut dyn FnMut(TextureInput) -> Option<u32>,
-        mut accept: impl FnMut(u32) -> Option<()>,
+        mut accept: impl FnMut(u32),
     ) -> Option<()> {
         let cbuf = |bank, byte, read: &mut dyn FnMut(TextureInput) -> Option<u32>| match self
             .lookup_word((bank, byte))?
@@ -384,7 +385,7 @@ impl BoundSelector {
         };
         match source {
             n::ImageHandleValue::Scalar(expr) => {
-                accept(expr.eval_queued_uniform(&mut |bank, byte| cbuf(bank, byte, read))?)?;
+                accept(expr.eval_queued_uniform(&mut |bank, byte| cbuf(bank, byte, read))?);
             }
             n::ImageHandleValue::Loaded(loads) => {
                 for load in loads.iter() {
@@ -399,7 +400,9 @@ impl BoundSelector {
                         Some((value, value))
                     })?;
                     // Validate the entire load against the device page table,
-                    // even when only one register supplies the handle.
+                    // even when only one register supplies the handle. Every
+                    // may-producer must resolve: no word read through an
+                    // unmapped candidate is proven absent from the keys.
                     let guest = pointer.checked_add_signed(displacement.min)?;
                     let bytes = u64::from(root.extent.bytes);
                     let base = self.page_table.translate_host(guest, bytes, root.access)?;
@@ -416,7 +419,7 @@ impl BoundSelector {
                             width: root.extent.bytes,
                             word_offset: load.word_offset,
                         },
-                    })?)?;
+                    })?);
                 }
             }
         }

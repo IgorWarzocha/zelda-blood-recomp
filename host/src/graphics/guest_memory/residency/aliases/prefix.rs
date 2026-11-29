@@ -196,7 +196,7 @@ impl AliasPrefix {
             points: Vec::with_capacity(points.len()),
             launches: Vec::new(),
         };
-        let cut = Cut::new(accepted, &mut self.state);
+        let mut cut = Cut::new(accepted, &mut self.state);
         // The gate has not executed the body and denies every selector
         // overlap with its possible writers. Consume the actual choices
         // directly under the original loan, no predictive selector replay.
@@ -280,12 +280,6 @@ impl AliasPrefix {
                     chosen.next().unwrap()
                 } else {
                     let slots = cut.select(point, physical, loan, &mut self.word_cache);
-                    if diag::active()
-                        && point.selection
-                        && slots.as_ref().is_some_and(|s| s.iter().any(Option::is_none))
-                    {
-                        cut.state.diag.unqualified_groups += 1;
-                    }
                     loan.finish_operation();
                     slots.map(|s| point.link(s, device, images)).transpose()?
                 };
