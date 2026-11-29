@@ -106,56 +106,40 @@ def _publish_files(session, records, verified, root, node):
     parents.validate(allow_additions=True)
     if not checked:
         return
-    with tempfile.TemporaryDirectory(prefix="transport-", dir=session.directory) as temporary:
-        stage = Path(temporary) / "payload"
-        stage.mkdir()
-        for relative, expected in checked:
-            session._check()
-            source = stage.joinpath(*relative.parts)
-            source.parent.mkdir(parents=True, exist_ok=True)
-            if node == "desktop":
-                local = safe_destination(session.source_root, relative)
-                with local.open("rb") as incoming, source.open("xb") as output:
-                    while chunk := incoming.read(1024 * 1024):
-                        session._check()
-                        output.write(chunk)
-            else:
-                session.fetch_file(relative, source)
-            if not source.is_file() or source.is_symlink():
-                raise ValueError(f"producer file absent or not regular: {relative}")
-            with source.open("rb") as stream:
-                actual = hashlib.file_digest(stream, "sha256").hexdigest()
+    for relative, expected in checked:
+        session._check()
+        target = safe_destination(root, relative)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # Stream directly beside the final destination and hash in one pass
+        # for atomic visibility without staging copies or per-file fsync.
+        fd, temporary = tempfile.mkstemp(prefix=".transport-", dir=target.parent)
+        try:
+            with os.fdopen(fd, "wb") as output:
+                if node == "desktop":
+                    local = safe_destination(session.source_root, relative)
+                    digest = hashlib.sha256()
+                    with local.open("rb") as incoming:
+                        while chunk := incoming.read(1024 * 1024):
+                            session._check()
+                            digest.update(chunk)
+                            output.write(chunk)
+                    actual = digest.hexdigest()
+                else:
+                    actual = session.fetch_file(relative, output)
+                output.flush()
+                stamp = identity(os.fstat(output.fileno()))
             if actual != expected:
                 raise ValueError(f"producer file checksum mismatch: {relative}")
-        for relative, expected in checked:
-            session._check()
-            target = safe_destination(root, relative)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            # Cache and session may be on different filesystems. The replacement
-            # file must live beside its final destination for atomic visibility.
-            fd, temporary = tempfile.mkstemp(prefix=".transport-", dir=target.parent)
-            try:
-                digest = hashlib.sha256()
-                with os.fdopen(fd, "wb") as output, stage.joinpath(*relative.parts).open("rb") as source:
-                    while chunk := source.read(1024 * 1024):
-                        session._check()
-                        digest.update(chunk)
-                        output.write(chunk)
-                    output.flush()
-                    os.fsync(output.fileno())
-                    stamp = identity(os.fstat(output.fileno()))
-                if digest.hexdigest() != expected:
-                    raise ValueError(f"producer file changed during publication: {relative}")
-                os.replace(temporary, target)
-                # Rename may update ctime; verify the published object is still
-                # the inode whose copied bytes were checked, then retain it.
-                published = identity(target.stat())
-                if published[:4] != stamp[:4]:
-                    raise ValueError(f"producer destination replaced during publication: {relative}")
-                verified.remember(target, expected, published)
-            finally:
-                if os.path.exists(temporary):
-                    os.unlink(temporary)
+            os.replace(temporary, target)
+            # Rename may update ctime; verify the published object is still
+            # the inode whose copied bytes were checked, then retain it.
+            published = identity(target.stat())
+            if published[:4] != stamp[:4]:
+                raise ValueError(f"producer destination replaced during publication: {relative}")
+            verified.remember(target, expected, published)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
 
 
 def parse_request(path, expected, *, recorded_exact=False):

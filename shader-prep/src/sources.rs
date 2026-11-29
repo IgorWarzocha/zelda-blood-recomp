@@ -60,7 +60,7 @@ pub(super) fn compile_filtered(
     let typed_total = assigned.partition_point(|&index| index < recipes.len());
     let source_total = assigned.len() - typed_total;
     let cpus = std::thread::available_parallelism().map_or(1, usize::from);
-    let workers = cpus.saturating_sub(2).clamp(4, 14).min(assigned.len());
+    let workers = cpus.clamp(1, 32).min(assigned.len());
     if workers == 0 {
         return Ok(sources);
     }

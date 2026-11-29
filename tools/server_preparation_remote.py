@@ -173,19 +173,28 @@ def safe_source(cache, value):
 
 
 def configure_quota(cpu_limit, slice_name):
-    if not 1 <= cpu_limit <= 75 or not re.fullmatch(r"zelda_cpu-shader[0-9a-f]{32}\.slice", slice_name):
+    if not 1 <= cpu_limit <= 100 or not re.fullmatch(r"zelda_cpu-shader[0-9a-f]{32}\.slice", slice_name):
         raise ValueError("invalid server workload CPU envelope")
-    cpu_envelope.configure_parent()
+    cpu_envelope.configure_parent(cpu_limit)
     cpus = len(os.sched_getaffinity(0))
     quota_percent = cpu_limit * cpus
-    subprocess.run(["systemctl", "--user", "set-property", "--runtime", slice_name,
-                    f"CPUQuota={quota_percent}%"], check=True, stdout=sys.stderr)
+    if cpu_limit >= 100:
+        subprocess.run(["systemctl", "--user", "set-property", "--runtime", slice_name,
+                        "CPUQuota="], check=True, stdout=sys.stderr)
+    else:
+        subprocess.run(["systemctl", "--user", "set-property", "--runtime", slice_name,
+                        f"CPUQuota={quota_percent}%"], check=True, stdout=sys.stderr)
     group = subprocess.check_output(["systemctl", "--user", "show", "--value", "-p", "ControlGroup", slice_name], text=True).strip()
     if not group.startswith("/") or ".." in group.split("/"):
         raise ValueError("invalid server workload cgroup path")
-    limit, period = (Path("/sys/fs/cgroup") / group.lstrip("/") / "cpu.max").read_text().split()
-    if limit == "max" or int(limit) * 100 > quota_percent * int(period):
-        raise RuntimeError("server common cgroup CPU quota was not applied")
+    cpu_max = Path("/sys/fs/cgroup") / group.lstrip("/") / "cpu.max"
+    if cpu_limit >= 100:
+        if cpu_max.exists() and cpu_max.read_text().split()[0] != "max":
+            raise RuntimeError("server common cgroup CPU quota could not be uncapped")
+    else:
+        limit, period = cpu_max.read_text().split()
+        if limit == "max" or int(limit) * 100 > quota_percent * int(period):
+            raise RuntimeError("server common cgroup CPU quota was not applied")
     return dict(cpu_limit=cpu_limit, cpus=cpus, quota_percent=quota_percent, slice=slice_name,
                 common_parent=cpu_envelope.COMMON)
 

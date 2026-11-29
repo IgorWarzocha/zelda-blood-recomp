@@ -8,9 +8,9 @@ import sys
 import tarfile
 
 
-MAX_BYTES = 64 * 1024**2
-MAX_FILES = 384
-CONTROL_BYTES = {"request.tsv": 8192, "batch.tsv": 256 * 1024}
+MAX_BYTES = 128 * 1024**2
+MAX_FILES = 2048
+CONTROL_BYTES = {"request.tsv": 8192, "batch.tsv": 2 * 1024**2}
 FREE_RESERVE = 2 * 1024**3
 # At most 16 output owners, using the native artifact store's 64 MiB
 # per-record limit. Allow room for commit temporaries and helper receipts.

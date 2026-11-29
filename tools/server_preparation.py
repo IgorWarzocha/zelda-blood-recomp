@@ -1,4 +1,5 @@
 """Offline CPU preparation, joined and released before any game launch."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -247,15 +248,28 @@ class Session:
         size = self._lease_header().get("size")
         if type(size) is not int or not 0 <= size <= max_bytes:
             raise ValueError("invalid remote file extent")
-        with target.open("xb") as output:
-            while size:
+        digest = hashlib.sha256()
+
+        def stream_into(output):
+            remaining = size
+            while remaining:
                 self._check()
                 if not self.lease_buffer:
                     self._lease_read()
-                count = min(size, len(self.lease_buffer))
-                output.write(self.lease_buffer[:count])
+                count = min(remaining, len(self.lease_buffer))
+                chunk = memoryview(self.lease_buffer)[:count]
+                digest.update(chunk)
+                output.write(chunk)
+                chunk.release()
                 del self.lease_buffer[:count]
-                size -= count
+                remaining -= count
+
+        if hasattr(target, "write"):
+            stream_into(target)
+        else:
+            with target.open("xb") as output:
+                stream_into(output)
+        return digest.hexdigest()
 
     def _owned(self, command, *, setup=None):
         self.run(self._owned_command(command), setup=setup)

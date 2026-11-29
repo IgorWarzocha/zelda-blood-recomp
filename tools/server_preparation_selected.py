@@ -21,8 +21,8 @@ from server_producer import ensure
 from server_verified_files import VerifiedFiles
 
 
-BATCH = 64
-SERVER_BATCH = 16
+BATCH = 512
+SERVER_BATCH = 512
 SELECTION_LIMIT = 4096
 RECORD_LIMIT = 256 * 1024
 
@@ -143,8 +143,8 @@ class Selected:
                 raise ValueError("invalid archive eligibility outcome")
         elif state != "unavailable" or files or fingerprint is not None or not isinstance(detail, str):
             raise ValueError("invalid selected preparation outcome")
+        publish_files(session, files, node=node, verified=verified)
         with self.publish_lock:
-            publish_files(session, files, node=node, verified=verified)
             self.journal.write(json.dumps(dict(canonical=canonical, source=source, node=node, **result)) + "\n")
             now = time.monotonic()
             if now - self.journal_sync_at >= 1:
@@ -295,19 +295,37 @@ class Selected:
             if idle_peer and len(shared) > 1:
                 limit = min(batch_cap, (len(shared) + 1) // 2)
             items, files = [], {}
+            file_count = 0
+            file_bytes = 0
+            max_files = MAX_FILES - len(CONTROL)
+            max_bytes = MAX_BYTES - sum(CONTROL_BYTES.values())
             shared_claimed = 0
-            for job in list(self.pending):
+            remaining = deque()
+            for job in self.pending:
+                if len(items) == batch_cap:
+                    remaining.append(job)
+                    continue
                 canonical, _, inputs = job
-                if node == "server" and not remote_eligible(files | inputs):
+                in_shared = canonical in shared
+                if in_shared and shared_claimed == limit:
+                    remaining.append(job)
                     continue
-                if canonical in shared and shared_claimed == limit:
-                    continue
-                self.pending.remove(job)
+                if node == "server":
+                    add_count = 0
+                    add_bytes = 0
+                    for name, row in inputs.items():
+                        if name not in files:
+                            add_count += 1
+                            add_bytes += row[1]
+                    if file_count + add_count > max_files or file_bytes + add_bytes > max_bytes:
+                        remaining.append(job)
+                        continue
+                    file_count += add_count
+                    file_bytes += add_bytes
                 items.append(job)
                 files.update(inputs)
-                shared_claimed += canonical in shared
-                if len(items) == batch_cap:
-                    break
+                shared_claimed += in_shared
+            self.pending = remaining
             self.busy.add(node)
             self.ready.notify_all()
             return items, files

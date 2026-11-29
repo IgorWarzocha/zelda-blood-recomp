@@ -56,10 +56,15 @@ class Desktop:
         group = output.read_text().strip()
         if not group.startswith("/") or ".." in group.split("/"):
             raise ValueError("desktop CPU envelope has no active cgroup")
-        limit, period = (Path("/sys/fs/cgroup") / group.lstrip("/") / "cpu.max").read_text().split()
-        maximum = len(os.sched_getaffinity(0)) * self.session.cpu_limit
-        if limit == "max" or int(limit) * 100 > maximum * int(period):
-            raise ValueError("desktop aggregate CPU quota was not applied")
+        cpu_max = Path("/sys/fs/cgroup") / group.lstrip("/") / "cpu.max"
+        if self.session.cpu_limit >= 100:
+            if cpu_max.exists() and cpu_max.read_text().split()[0] != "max":
+                raise ValueError("desktop aggregate CPU quota could not be uncapped")
+        else:
+            limit, period = cpu_max.read_text().split()
+            maximum = len(os.sched_getaffinity(0)) * self.session.cpu_limit
+            if limit == "max" or int(limit) * 100 > maximum * int(period):
+                raise ValueError("desktop aggregate CPU quota was not applied")
 
     def close(self):
         if not self.configured:

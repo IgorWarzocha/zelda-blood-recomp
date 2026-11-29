@@ -155,7 +155,7 @@ impl Candidates {
         mut consume: impl FnMut(Event) -> Result<(), Error>,
     ) -> Result<Vec<n::Compiler>, Error> {
         let cpus = std::thread::available_parallelism().map_or(1, usize::from);
-        let workers = cpus.saturating_sub(2).clamp(4, 14).min(assigned.len());
+        let workers = cpus.clamp(1, 32).min(assigned.len());
         let next = AtomicUsize::new(0);
         let cancel = AtomicBool::new(false);
         let (tx, rx) = mpsc::sync_channel(workers.max(1) * 2);
