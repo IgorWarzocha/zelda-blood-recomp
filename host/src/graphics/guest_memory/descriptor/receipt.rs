@@ -5,7 +5,17 @@ use std::sync::Weak;
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(in crate::graphics) enum DescriptorIdentity {
     Directory(u64),
+    Class { pool: u64, class: u8 },
     Slot { pool: u64, index: u32 },
+    SlotBucket { pool: u64, phys: u64, bucket: u8 },
+}
+
+#[derive(Clone, Copy)]
+enum WitnessKind {
+    Directory,
+    Class(u8),
+    Slot(Slot),
+    SlotBucket { phys: u64, bucket: u8 },
 }
 
 /// A sealed packet names the generations it consulted without owning them.
@@ -14,7 +24,7 @@ pub(in crate::graphics) struct DescriptorWitness {
     identity: DescriptorIdentity,
     key: [u64; 3],
     backing: u64,
-    slot: Option<Slot>,
+    kind: WitnessKind,
     virtual_pool: bool,
     pub(super) indices: [Option<Weak<cache::Index>>; 3],
 }
@@ -27,7 +37,7 @@ impl DescriptorStamp {
         Self(DescriptorWitness {
             identity: DescriptorIdentity::Directory(pool.identity()),
             backing: pool.0.pool.serial,
-            slot: None,
+            kind: WitnessKind::Directory,
             virtual_pool: pool.0.pool.is_virtual(),
             key: [
                 pool.identity(),
@@ -47,7 +57,7 @@ impl DescriptorStamp {
 pub(super) struct Qualification {
     key: [u64; 3],
     backing: u64,
-    slot: Option<Slot>,
+    kind: WitnessKind,
     virtual_pool: bool,
     indices: [Option<Weak<cache::Index>>; 3],
 }
@@ -55,7 +65,7 @@ pub(super) struct Qualification {
 fn current_indices(
     key: [u64; 3],
     backing: u64,
-    slot: Option<Slot>,
+    kind: WitnessKind,
     virtual_pool: bool,
     indices: &[Option<Weak<cache::Index>>; 3],
     book: &Book,
@@ -78,8 +88,8 @@ fn current_indices(
     if !same(2, virtual_pool.then_some(&mapping.index)) {
         return false;
     }
-    match slot {
-        Some(slot) => {
+    match kind {
+        WitnessKind::Slot(slot) => {
             let Some(entry) = book.slots.get(&slot) else {
                 return false;
             };
@@ -88,17 +98,43 @@ fn current_indices(
                     .as_ref()
                     .zip(entry.generation.index_ptr())
                     .is_some_and(|(actual, expected)| std::ptr::eq(actual.as_ptr(), expected))
-                && same(1, virtual_pool.then_some(&backing.index))
+                && same(1, virtual_pool.then_some(&backing.all.index))
         }
-        None => {
+        WitnessKind::SlotBucket { phys, bucket } => {
+            let Some(phys) = book.physical.get(&phys) else {
+                return false;
+            };
+            let stamp = &phys.buckets[usize::from(bucket)];
+            stamp.number == key[1]
+                && same(0, Some(&stamp.index))
+                && same(1, virtual_pool.then_some(&backing.all.index))
+        }
+        WitnessKind::Class(class) => {
+            let stamp = if virtual_pool {
+                &book.virtual_slots.classes[usize::from(class)]
+            } else {
+                &backing.classes[usize::from(class)]
+            };
+            key[1] == stamp.number
+                && same(
+                    0,
+                    Some(if virtual_pool {
+                        &backing.all.index
+                    } else {
+                        &stamp.index
+                    }),
+                )
+                && same(1, virtual_pool.then_some(&stamp.index))
+        }
+        WitnessKind::Directory => {
             key[1]
                 == if virtual_pool {
-                    book.virtual_slots.number
+                    book.virtual_slots.all.number
                 } else {
-                    backing.number
+                    backing.all.number
                 }
-                && same(0, Some(&backing.index))
-                && same(1, virtual_pool.then_some(&book.virtual_slots.index))
+                && same(0, Some(&backing.all.index))
+                && same(1, virtual_pool.then_some(&book.virtual_slots.all.index))
         }
     }
 }
@@ -108,7 +144,7 @@ impl Qualification {
         current_indices(
             self.key,
             self.backing,
-            self.slot,
+            self.kind,
             self.virtual_pool,
             &self.indices,
             book,
@@ -122,7 +158,7 @@ impl DescriptorWitness {
         current_indices(
             self.key,
             self.backing,
-            self.slot,
+            self.kind,
             self.virtual_pool,
             &self.indices,
             book,
@@ -134,7 +170,7 @@ impl DescriptorWitness {
         Qualification {
             key: self.key,
             backing: self.backing,
-            slot: self.slot,
+            kind: self.kind,
             virtual_pool: self.virtual_pool,
             indices: self.indices.clone(),
         }
@@ -151,7 +187,7 @@ impl DescriptorWitness {
 
 impl ReadOwners {
     /// Only an existing typed slot can qualify. Missing/null selections keep
-    /// directory ownership so later membership changes still invalidate them.
+    /// bucket or directory ownership so later membership changes still invalidate them.
     pub(in crate::graphics) fn descriptor_slot_witness(
         &self,
         pool: &DescriptorPool,
@@ -173,7 +209,7 @@ impl ReadOwners {
             let Some(backing) = self.descriptors.physical.get(&pool.0.pool.serial) else {
                 return Ok(None);
             };
-            Some(backing)
+            Some(&backing.all)
         } else {
             None
         };
@@ -184,7 +220,7 @@ impl ReadOwners {
                 index,
             },
             backing: pool.0.pool.serial,
-            slot: Some(slot),
+            kind: WitnessKind::Slot(slot),
             virtual_pool,
             key: [
                 pool.identity(),
@@ -197,5 +233,92 @@ impl ReadOwners {
                 map.map(|g| g.index.clone()),
             ],
         }))
+    }
+
+    /// Scoped witness for an absent/null/incompatible slot: invalidates whenever
+    /// any slot sharing its physical bucket changes, without coupling to unrelated slots.
+    pub(in crate::graphics) fn descriptor_slot_bucket_witness(
+        &self,
+        pool: &DescriptorPool,
+        index: u32,
+    ) -> Result<Option<DescriptorWitness>, BootFault> {
+        if index >= pool.count() {
+            return Ok(None);
+        }
+        let slot = self.descriptor_slot(pool, index)?;
+        let Some(phys) = self.descriptors.physical.get(&slot.0) else {
+            return Ok(None);
+        };
+        let bucket = book::slot_bucket(slot.1);
+        let stamp = &phys.buckets[bucket];
+        let virtual_pool = pool.0.pool.is_virtual();
+        let backing = if virtual_pool {
+            let Some(backing) = self.descriptors.physical.get(&pool.0.pool.serial) else {
+                return Ok(None);
+            };
+            Some(&backing.all)
+        } else {
+            None
+        };
+        let map = virtual_pool.then_some(&self.pools.mapping);
+        Ok(Some(DescriptorWitness {
+            identity: DescriptorIdentity::SlotBucket {
+                pool: pool.identity(),
+                phys: slot.0,
+                bucket: bucket as u8,
+            },
+            backing: pool.0.pool.serial,
+            kind: WitnessKind::SlotBucket {
+                phys: slot.0,
+                bucket: bucket as u8,
+            },
+            virtual_pool,
+            key: [pool.identity(), stamp.number, map.map_or(0, |g| g.number)],
+            indices: [
+                Some(stamp.index.clone()),
+                backing.map(|g| g.index.clone()),
+                map.map(|g| g.index.clone()),
+            ],
+        }))
+    }
+
+    /// Scoped witness for one coarse texture class in a texture pool: invalidates
+    /// only when a texture matching `class` is registered, replaced, or retired.
+    pub(in crate::graphics) fn descriptor_class_witness(
+        &self,
+        pool: &DescriptorPool,
+        class: u8,
+    ) -> Option<DescriptorWitness> {
+        let class_idx = usize::from(class);
+        if class_idx >= book::TEXTURE_CLASS_COUNT {
+            return None;
+        }
+        let backing = self.descriptors.physical.get(&pool.0.pool.serial)?;
+        let virtual_pool = pool.0.pool.is_virtual();
+        let stamp = if virtual_pool {
+            &self.descriptors.virtual_slots.classes[class_idx]
+        } else {
+            &backing.classes[class_idx]
+        };
+        let map = virtual_pool.then_some(&self.pools.mapping);
+        Some(DescriptorWitness {
+            identity: DescriptorIdentity::Class {
+                pool: pool.identity(),
+                class,
+            },
+            backing: pool.0.pool.serial,
+            kind: WitnessKind::Class(class),
+            virtual_pool,
+            key: [pool.identity(), stamp.number, map.map_or(0, |g| g.number)],
+            indices: if virtual_pool {
+                [
+                    Some(backing.all.index.clone()),
+                    Some(stamp.index.clone()),
+                    map.map(|g| g.index.clone()),
+                ]
+            } else {
+                [Some(stamp.index.clone()), None, None]
+            },
+        })
     }
 }

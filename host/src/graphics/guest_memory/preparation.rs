@@ -72,6 +72,26 @@ impl ReadResources {
         self.capture(|r| r.descriptor_slot_witness(pool, index))
     }
 
+    pub fn descriptor_slot_bucket_witness(
+        &self,
+        pool: &DescriptorPool,
+        index: u32,
+    ) -> Result<Option<DescriptorWitness>, BootFault> {
+        self.capture(|r| r.descriptor_slot_bucket_witness(pool, index))
+    }
+
+    pub fn descriptor_class_witness(
+        &self,
+        pool: &DescriptorPool,
+        class: u8,
+    ) -> Result<Option<DescriptorWitness>, BootFault> {
+        self.capture(|r| Ok(r.descriptor_class_witness(pool, class)))
+    }
+
+    pub fn descriptor_usage_class_mask(usage: shader::native::ImageUse) -> Option<u16> {
+        ReadOwners::descriptor_usage_class_mask(usage)
+    }
+
     pub fn texture_descriptor(
         &self,
         pool: &DescriptorPool,

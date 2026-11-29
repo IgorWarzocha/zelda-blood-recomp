@@ -49,10 +49,13 @@ mod retirement {
     impl Descriptors {
         pub fn retire(&mut self, serial: u64) -> Result<(), BootFault> {
             self.physical.remove(&serial);
-            let next = add(self.virtual_slots.number(), 1)?;
+            let next = add(self.virtual_slots.all.number(), 1)?;
             let registered = self.retiring.slots;
             let removed = self.retiring.dependents.remove(&serial).unwrap_or_default();
             let mut external = 0;
+            let mut touched: BTreeMap<u64, (u16, u64)> = BTreeMap::new();
+            let mut retired_classes = 0u16;
+            let mut retired_buckets = 0u64;
             for &slot in &removed {
                 let entry = self
                     .book
@@ -60,23 +63,48 @@ mod retirement {
                     .get(&slot)
                     .expect("live descriptor membership");
                 entry.generation.revoke_shared();
+                let class_mask = texture_class::for_registered(&entry.value);
+                let bucket = book::slot_bucket(slot.1);
+                let bucket_bit = 1u64 << bucket;
                 if slot.0 != serial {
-                    self.physical.get_mut(&slot.0).unwrap().advance(next);
+                    let delta = touched.entry(slot.0).or_insert((0, 0));
+                    delta.0 |= class_mask;
+                    delta.1 |= bucket_bit;
                     external += 1;
                 }
+                retired_classes |= class_mask;
+                retired_buckets |= bucket_bit;
                 self.retiring.remove(slot, &entry.value);
             }
+            for (&phys_serial, &(classes, buckets)) in &touched {
+                self.physical
+                    .get_mut(&phys_serial)
+                    .unwrap()
+                    .advance_many(next, classes, buckets);
+            }
             if !removed.is_empty() {
-                self.virtual_slots.advance(next);
+                self.virtual_slots
+                    .advance_many(next, retired_classes, retired_buckets);
             }
             let book = Arc::make_mut(&mut self.book);
             book.physical.remove(&serial);
-            book.virtual_slots = self.virtual_slots.stamp();
+            if !removed.is_empty() {
+                self.virtual_slots.refresh_stamp_many(
+                    &mut book.virtual_slots,
+                    retired_classes,
+                    retired_buckets,
+                );
+            }
             let candidates = removed.len();
             for slot in removed {
                 book.slots.remove(slot);
-                if let Some(generation) = self.physical.get(&slot.0) {
-                    book.physical.insert(slot.0, generation.stamp());
+            }
+            for (phys_serial, (classes, buckets)) in touched {
+                if let (Some(backing), Some(stamp)) = (
+                    self.physical.get(&phys_serial),
+                    book.physical.get_mut(&phys_serial),
+                ) {
+                    backing.refresh_stamp_many(stamp, classes, buckets);
                 }
             }
             eprintln!(
@@ -84,6 +112,160 @@ mod retirement {
             );
             Ok(())
         }
+    }
+}
+mod texture_class {
+    //! Coarse texture-class partition kept side by side between producer
+    //! registration and consumer wide-sampled selection so they cannot drift.
+    use super::*;
+    use shader::native as n;
+    use nvn::abi as vk;
+
+    const D1_COLOR: u16 = 1 << 0;
+    const D1_ARRAY_COLOR: u16 = 1 << 1;
+    const D2_COLOR: u16 = 1 << 2;
+    const D2_DEPTH: u16 = 1 << 3;
+    const D2_MS: u16 = 1 << 4;
+    const D2_ARRAY_COLOR: u16 = 1 << 5;
+    const D2_ARRAY_DEPTH: u16 = 1 << 6;
+    const D3: u16 = 1 << 7;
+    const CUBE_COLOR: u16 = 1 << 8;
+    const CUBE_DEPTH: u16 = 1 << 9;
+    const CUBE_ARRAY: u16 = 1 << 10;
+    const OTHER: u16 = 1 << 11;
+    const ALL: u16 = (1 << book::TEXTURE_CLASS_COUNT) - 1;
+
+    pub(super) fn for_registered(value: &Registered) -> u16 {
+        let Registered::Texture(binding) = value else {
+            return 0;
+        };
+        if binding.descriptor_target() == 10 {
+            return OTHER;
+        }
+        let Ok(info) = binding.view_info(TextureUsage::Sampled) else {
+            // Preserve exact first-fault visibility if a malformed texture is registered.
+            return ALL;
+        };
+        let depth = info.aspects.contains(vk::ImageAspectFlags::DEPTH);
+        let ms = binding.desc.samples > 1;
+        match (info.kind, depth, ms) {
+            (vk::ImageViewType::TYPE_1D, false, false) => D1_COLOR,
+            (vk::ImageViewType::TYPE_1D_ARRAY, false, false) => D1_ARRAY_COLOR,
+            (vk::ImageViewType::TYPE_2D, false, false) => {
+                D2_COLOR
+                    | if info.layers.len() == 1 {
+                        D2_ARRAY_COLOR
+                    } else {
+                        0
+                    }
+            }
+            (vk::ImageViewType::TYPE_2D, true, false) => {
+                D2_DEPTH
+                    | if info.layers.len() == 1 {
+                        D2_ARRAY_DEPTH
+                    } else {
+                        0
+                    }
+            }
+            (vk::ImageViewType::TYPE_2D | vk::ImageViewType::TYPE_2D_ARRAY, _, true) => D2_MS,
+            (vk::ImageViewType::TYPE_2D_ARRAY, false, false) => D2_ARRAY_COLOR,
+            (vk::ImageViewType::TYPE_2D_ARRAY, true, false) => D2_ARRAY_DEPTH,
+            (vk::ImageViewType::TYPE_3D, _, _) => D3,
+            (vk::ImageViewType::CUBE, false, _) => CUBE_COLOR,
+            (vk::ImageViewType::CUBE, true, _) => CUBE_DEPTH,
+            (vk::ImageViewType::CUBE_ARRAY, _, _) => CUBE_ARRAY,
+            _ => OTHER,
+        }
+    }
+
+    /// Exact superset of texture classes accepted by `ImageClass::matches` and
+    /// `ImageUse::accepts_binding` for read-only wide-sampled uses.
+    pub(in crate::graphics) fn for_usage(usage: n::ImageUse) -> Option<u16> {
+        if usage.kind != n::ImageKind::Sampled || usage.access != n::ACCESS_READ {
+            return None;
+        }
+        let dim = usage.dimension_hint()?;
+        if matches!(usage.opcode, 0xb66 | 0xf66 | 0x367) && dim == 0 {
+            return Some(D1_COLOR | OTHER);
+        }
+        let filtered_op = matches!(
+            usage.opcode,
+            0xb60 | 0xf60 | 0x361 | 0xb63 | 0xf63 | 0xb69 | 0xf69 | 0x36a | 0xb6c | 0xf6c
+        );
+        let d2_only_op = matches!(usage.opcode, 0xb63 | 0xf63 | 0xb6c | 0xf6c);
+        let non_array_op = matches!(usage.opcode, 0xb69 | 0xf69 | 0x36a);
+        let depth_comp_op = matches!(usage.opcode, 0xb60 | 0xf60 | 0x361 | 0xb63 | 0xf63);
+        Some(match dim {
+            0 => {
+                if d2_only_op {
+                    0
+                } else {
+                    D1_COLOR | OTHER
+                }
+            }
+            1 => {
+                if filtered_op {
+                    if depth_comp_op && usage.comparison {
+                        D2_DEPTH
+                    } else {
+                        D2_COLOR | D2_DEPTH
+                    }
+                } else {
+                    D2_COLOR | D2_DEPTH | D2_MS
+                }
+            }
+            2 => {
+                if d2_only_op {
+                    0
+                } else {
+                    D3
+                }
+            }
+            3 => {
+                if d2_only_op {
+                    0
+                } else if depth_comp_op && usage.comparison {
+                    CUBE_DEPTH
+                } else {
+                    CUBE_COLOR | CUBE_DEPTH
+                }
+            }
+            4 => {
+                if d2_only_op || non_array_op {
+                    0
+                } else {
+                    D1_ARRAY_COLOR | OTHER
+                }
+            }
+            5 => {
+                if non_array_op {
+                    0
+                } else if filtered_op {
+                    if depth_comp_op && usage.comparison {
+                        D2_ARRAY_DEPTH
+                    } else {
+                        D2_ARRAY_COLOR | D2_ARRAY_DEPTH
+                    }
+                } else {
+                    D2_ARRAY_COLOR | D2_ARRAY_DEPTH | D2_MS
+                }
+            }
+            6 => {
+                if filtered_op {
+                    0
+                } else {
+                    OTHER
+                }
+            }
+            7 => {
+                if d2_only_op || non_array_op {
+                    0
+                } else {
+                    CUBE_ARRAY
+                }
+            }
+            _ => 0,
+        })
     }
 }
 mod texture {
@@ -201,15 +383,15 @@ pub(super) use book::Book;
 pub(super) struct Descriptors {
     objects: BTreeMap<u64, DescriptorPool>,
     book: Arc<Book>,
-    physical: BTreeMap<u64, Generation>,
+    physical: BTreeMap<u64, book::Backing>,
     retiring: retirement::Index,
-    virtual_slots: Generation,
+    virtual_slots: book::Backing,
     next_pool: u64,
 }
 
 impl Default for Descriptors {
     fn default() -> Self {
-        let virtual_slots = Generation::default();
+        let virtual_slots = book::Backing::default();
         Self {
             objects: BTreeMap::new(),
             book: Arc::new(Book::new(virtual_slots.stamp())),
@@ -227,11 +409,11 @@ impl Descriptors {
     }
 
     pub fn install_backing(&mut self, serial: u64) {
-        let generation = Generation::default();
+        let backing = book::Backing::default();
         Arc::make_mut(&mut self.book)
             .physical
-            .insert(serial, generation.stamp());
-        self.physical.insert(serial, generation);
+            .insert(serial, backing.stamp());
+        self.physical.insert(serial, backing);
     }
 
     fn register(&mut self, slot: Slot, value: Registered) -> Result<(), BootFault> {
@@ -243,9 +425,20 @@ impl Descriptors {
         {
             return Ok(());
         }
-        let next = add(self.virtual_slots.number(), 1)?;
-        self.physical.get_mut(&slot.0).unwrap().advance(next);
-        self.virtual_slots.advance(next);
+        let old_mask = self
+            .book
+            .slots
+            .get(&slot)
+            .map_or(0, |entry| texture_class::for_registered(&entry.value));
+        let new_mask = texture_class::for_registered(&value);
+        let class_mask = old_mask | new_mask;
+        let bucket = book::slot_bucket(slot.1);
+        let next = add(self.virtual_slots.all.number(), 1)?;
+        self.physical
+            .get_mut(&slot.0)
+            .unwrap()
+            .advance(next, class_mask, bucket);
+        self.virtual_slots.advance(next, class_mask, bucket);
         if let Some(entry) = self.book.slots.get(&slot) {
             entry.generation.revoke_shared();
             self.retiring.remove(slot, &entry.value);
@@ -254,8 +447,13 @@ impl Descriptors {
         let mut generation = Generation::default();
         generation.advance(next);
         let book = Arc::make_mut(&mut self.book);
-        book.physical.insert(slot.0, self.physical[&slot.0].stamp());
-        book.virtual_slots = self.virtual_slots.stamp();
+        if let Some(stamp) = book.physical.get_mut(&slot.0) {
+            self.physical[&slot.0].refresh_stamp(stamp, class_mask, bucket);
+        } else {
+            book.physical.insert(slot.0, self.physical[&slot.0].stamp());
+        }
+        self.virtual_slots
+            .refresh_stamp(&mut book.virtual_slots, class_mask, bucket);
         book.slots.insert(
             slot,
             Arc::new(RegisteredSlot {
@@ -287,14 +485,24 @@ impl ReadOwners {
     }
 
     pub(in crate::graphics) fn descriptor_stamp(&self, pool: &DescriptorPool) -> DescriptorStamp {
-        let backing = self.descriptors.physical.get(&pool.0.pool.serial);
+        let backing = self
+            .descriptors
+            .physical
+            .get(&pool.0.pool.serial)
+            .map(|b| &b.all);
         let virtual_slots = pool
             .0
             .pool
             .is_virtual()
-            .then_some(&self.descriptors.virtual_slots);
+            .then_some(&self.descriptors.virtual_slots.all);
         let virtual_map = pool.0.pool.is_virtual().then_some(&self.pools.mapping);
         DescriptorStamp::new(pool, [backing, virtual_slots, virtual_map])
+    }
+
+    pub(in crate::graphics) fn descriptor_usage_class_mask(
+        usage: shader::native::ImageUse,
+    ) -> Option<u16> {
+        texture_class::for_usage(usage)
     }
 
     fn descriptor_slot(&self, pool: &DescriptorPool, index: u32) -> Result<Slot, BootFault> {

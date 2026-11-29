@@ -205,7 +205,11 @@ const SHARDS: usize = 16;
 const MAX_ENTRIES: usize = 65536;
 const SHARD_MAX_ENTRIES: usize = MAX_ENTRIES / SHARDS;
 const SHARD_METADATA_BYTES: usize = retention::METADATA_BYTES / SHARDS;
-const SHARD_STORAGE_BYTES: u64 = retention::STORAGE_BYTES / (SHARDS as u64);
+// Upload-arena backing buffers are shared across all shards (slices from every
+// shard pack into the same 64 KiB..1 MiB pages). Dividing STORAGE_BYTES by
+// SHARDS overcounts shared buffers 16x and triggers continuous Shard::trim
+// evictions of live exact-slot materials.
+const SHARD_STORAGE_BYTES: u64 = retention::STORAGE_BYTES;
 
 fn shard_index(key: &Key) -> usize {
     use std::hash::{Hash, Hasher};
@@ -283,6 +287,7 @@ impl Selections {
             matches!(
                 witness.identity(),
                 crate::graphics::guest_memory::DescriptorIdentity::Slot { .. }
+                    | crate::graphics::guest_memory::DescriptorIdentity::SlotBucket { .. }
             )
         });
         let material = Arc::new(material);
@@ -297,74 +302,78 @@ impl Selections {
                 .as_ref()
                 .map_or(0, |(_, rows)| rows.entries.len());
 
-        let mut shard = shard_lock.write().unwrap();
-        if let Some(entry) = shard.entries.get_mut(&key)
-            && let Some(hit) = entry.material.clone_in_scope(scope)
+        let mut dropped = Vec::new();
         {
-            entry.referenced.store(true, Relaxed);
-            shard.hits.fetch_add(1, Relaxed);
-            if !hit.witnesses.is_empty() {
-                if hit.exact {
-                    shard.exact_hits.fetch_add(1, Relaxed);
-                } else {
-                    shard.directory_hits.fetch_add(1, Relaxed);
+            let mut shard = shard_lock.write().unwrap();
+            if let Some(entry) = shard.entries.get_mut(&key)
+                && let Some(hit) = entry.material.clone_in_scope(scope)
+            {
+                entry.referenced.store(true, Relaxed);
+                shard.hits.fetch_add(1, Relaxed);
+                if !hit.witnesses.is_empty() {
+                    if hit.exact {
+                        shard.exact_hits.fetch_add(1, Relaxed);
+                    } else {
+                        shard.directory_hits.fetch_add(1, Relaxed);
+                    }
                 }
+                return Ok(hit);
             }
-            return Ok(hit);
-        }
-        if exact {
-            shard.slot_receipts += witnesses.len() as u64;
-        } else {
-            shard.directory_receipts += witnesses.len() as u64;
-        }
-        let (key, position) = match shard.entries.get_key_value(&key) {
-            Some((key, entry)) => (key.clone(), Some(entry.position)),
-            None => (Arc::new(key), None),
-        };
-        shard.builds += 1;
-        shard.built_rows += rows as u64;
-        let selected = Selected {
-            product: Arc::new(Product {
-                cache_key: key.clone(),
-                material,
-                witnesses: witnesses.into(),
-                charged_revision: Default::default(),
-            }),
-            exact,
-            _retirement: None,
-        };
-        let mut cached = selected.clone();
-        cached._retirement = Some(shard.retirements.watch(&key, &selected.material));
-        let cached = DescriptorCached::new(cached, &*selected.witnesses, scope);
-        let charge = Charge::from_material(
-            &selected.material,
-            &key,
-            selected.witnesses.len(),
-            cached.retained_metadata_bytes(),
-        );
-        selected.charged(charge.revision);
-        if charge.oversized_for(SHARD_METADATA_BYTES, SHARD_STORAGE_BYTES) {
-            // An oversized material still executes, without cache ownership.
+            if exact {
+                shard.slot_receipts += witnesses.len() as u64;
+            } else {
+                shard.directory_receipts += witnesses.len() as u64;
+            }
+            let (key, position) = match shard.entries.get_key_value(&key) {
+                Some((key, entry)) => (key.clone(), Some(entry.position)),
+                None => (Arc::new(key), None),
+            };
+            shard.builds += 1;
+            shard.built_rows += rows as u64;
+            let selected = Selected {
+                product: Arc::new(Product {
+                    cache_key: key.clone(),
+                    material,
+                    witnesses: witnesses.into(),
+                    charged_revision: Default::default(),
+                }),
+                exact,
+                _retirement: None,
+            };
+            let mut cached = selected.clone();
+            cached._retirement = Some(shard.retirements.watch(&key, &selected.material));
+            let cached = DescriptorCached::new(cached, &*selected.witnesses, scope);
+            let charge = Charge::from_material(
+                &selected.material,
+                &key,
+                selected.witnesses.len(),
+                cached.retained_metadata_bytes(),
+            );
+            selected.charged(charge.revision);
+            if charge.oversized_for(SHARD_METADATA_BYTES, SHARD_STORAGE_BYTES) {
+                // An oversized material still executes, without cache ownership.
+                return Ok(selected);
+            }
+            let entry = Entry {
+                material: cached,
+                charge,
+                referenced: std::sync::atomic::AtomicBool::new(true),
+                position: position.unwrap_or_else(|| shard.place(key.clone())),
+            };
+            shard.retained.retain(&entry.charge);
+            if let Some(revoked) = shard.entries.insert(key, entry) {
+                shard.retained.release(&revoked.charge);
+                dropped.push(revoked.material);
+            }
+            shard.maintenance_ticks = shard.maintenance_ticks.wrapping_add(1);
+            if shard.maintenance_ticks.is_multiple_of(64) || shard.entries.len() > SHARD_MAX_ENTRIES
+            {
+                shard.trim(scope, &mut dropped);
+            }
+            drop(shard);
+            drop(dropped);
             return Ok(selected);
         }
-        let entry = Entry {
-            material: cached,
-            charge,
-            referenced: std::sync::atomic::AtomicBool::new(true),
-            position: position.unwrap_or_else(|| shard.place(key.clone())),
-        };
-        shard.retained.retain(&entry.charge);
-        if let Some(revoked) = shard.entries.insert(key, entry) {
-            // Release product ownership before observing whether backing
-            // storage remains live in another cache, allocator or pending job.
-            drop(revoked.material);
-            shard.retained.release(&revoked.charge);
-        }
-        shard.maintenance_ticks = shard.maintenance_ticks.wrapping_add(1);
-        if shard.maintenance_ticks.is_multiple_of(64) || shard.entries.len() > SHARD_MAX_ENTRIES {
-            shard.trim(scope);
-        }
-        Ok(selected)
     }
 
     pub fn maintain_retention(&self) {
@@ -412,9 +421,13 @@ impl Selections {
         material: &Arc<resident::Material>,
         scope: &DescriptorScope,
     ) {
-        let shard_lock = &self.shards[shard_index(key)];
-        let mut shard = shard_lock.write().unwrap();
-        shard.finish(key, material, scope);
+        let mut dropped = Vec::new();
+        {
+            let shard_lock = &self.shards[shard_index(key)];
+            let mut shard = shard_lock.write().unwrap();
+            shard.finish(key, material, scope, &mut dropped);
+        }
+        drop(dropped);
     }
 }
 
@@ -451,6 +464,7 @@ impl Shard {
         key: &Arc<Key>,
         material: &Arc<resident::Material>,
         scope: &DescriptorScope,
+        dropped: &mut Vec<DescriptorCached<Selected>>,
     ) {
         let Some(entry) = self.entries.get_mut(key) else {
             return;
@@ -481,7 +495,7 @@ impl Shard {
         entry.charge = charge;
         self.maintenance_ticks = self.maintenance_ticks.wrapping_add(1);
         if self.maintenance_ticks.is_multiple_of(64) || self.over_budget() {
-            self.trim(scope);
+            self.trim(scope, dropped);
         }
     }
 
@@ -502,7 +516,7 @@ impl Shard {
             || self.retained.storage_bytes() > SHARD_STORAGE_BYTES
     }
 
-    fn trim(&mut self, scope: &DescriptorScope) {
+    fn trim(&mut self, scope: &DescriptorScope, dropped: &mut Vec<DescriptorCached<Selected>>) {
         self.release_retired();
         while self.over_budget() {
             let Some((_, key)) = self.order.pop_first() else {
@@ -530,8 +544,8 @@ impl Shard {
                 self.order.insert(position, key);
             } else {
                 let entry = self.entries.remove(&key).unwrap();
-                drop(entry.material);
                 self.retained.release(&entry.charge);
+                dropped.push(entry.material);
             }
         }
     }

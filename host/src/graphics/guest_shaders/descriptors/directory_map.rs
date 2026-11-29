@@ -87,6 +87,98 @@ impl DirectoryMap {
     }
 }
 
+struct CachedSlice {
+    id: u64,
+    bytes: Box<[u8]>,
+    slice: nvn::PhysicalSlice,
+    charge: usize,
+    referenced: bool,
+}
+
+#[derive(Default)]
+struct SliceCache {
+    entries: platform::fast_hash::FastHashMap<u64, smallvec::SmallVec<[CachedSlice; 1]>>,
+    order: VecDeque<(u64, u64)>,
+    next_id: u64,
+    retained: usize,
+}
+
+impl SliceCache {
+    fn hash_bytes(bytes: &[u8]) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = platform::fast_hash::FastHasher::default();
+        bytes.hash(&mut h);
+        h.finish()
+    }
+
+    fn get_or_upload(
+        &mut self,
+        bytes: &[u8],
+        device: &nvn::Preparation,
+        budget: usize,
+    ) -> Result<(nvn::PhysicalSlice, bool), BootFault> {
+        const MIN_CHARGE: usize = 256;
+        let hash = Self::hash_bytes(bytes);
+        let mut stale_id = None;
+        if let Some(bucket) = self.entries.get_mut(&hash)
+            && let Some(pos) = bucket.iter().position(|e| e.bytes.as_ref() == bytes)
+        {
+            if device.owns_physical(&bucket[pos].slice) {
+                bucket[pos].referenced = true;
+                return Ok((bucket[pos].slice.clone(), true));
+            }
+            let old = bucket.swap_remove(pos);
+            self.retained -= old.charge;
+            stale_id = Some(old.id);
+            if bucket.is_empty() {
+                self.entries.remove(&hash);
+            }
+        }
+        if let Some(old_id) = stale_id
+            && let Some(at) = self
+                .order
+                .iter()
+                .position(|&(h, id)| h == hash && id == old_id)
+        {
+            self.order.remove(at);
+        }
+        let slice = device.retained_constant(bytes).map_err(fault)?;
+        let charge = bytes.len().max(MIN_CHARGE);
+        if charge <= budget {
+            while self.retained > budget - charge {
+                let (old_hash, old_id) = self.order.pop_front().unwrap();
+                let Some(bucket) = self.entries.get_mut(&old_hash) else {
+                    continue;
+                };
+                let Some(pos) = bucket.iter().position(|e| e.id == old_id) else {
+                    continue;
+                };
+                if std::mem::take(&mut bucket[pos].referenced) {
+                    self.order.push_back((old_hash, old_id));
+                    continue;
+                }
+                let old = bucket.swap_remove(pos);
+                if bucket.is_empty() {
+                    self.entries.remove(&old_hash);
+                }
+                self.retained -= old.charge;
+            }
+            let id = self.next_id;
+            self.next_id = id.checked_add(1).expect("directory slice clock exhausted");
+            self.retained += charge;
+            self.order.push_back((hash, id));
+            self.entries.entry(hash).or_default().push(CachedSlice {
+                id,
+                bytes: bytes.into(),
+                slice: slice.clone(),
+                charge,
+                referenced: true,
+            });
+        }
+        Ok((slice, false))
+    }
+}
+
 #[derive(Default)]
 pub(in crate::graphics::guest_shaders) struct Directories {
     maps: VecDeque<(DirectoryMap, nvn::PhysicalSlice)>,
@@ -94,6 +186,8 @@ pub(in crate::graphics::guest_shaders) struct Directories {
     reused: u64,
     uploaded_bytes: u64,
     rows: resident::Rows,
+    inline_blocks: SliceCache,
+    headers: SliceCache,
     segmented_headers: u64,
     segmented_header_bytes: u64,
 }
@@ -163,14 +257,18 @@ impl Directories {
                 .into_iter()
                 .flat_map(u32::to_le_bytes),
         );
+        const INLINE_BUDGET: usize = 4 * 1024 * 1024;
+        const HEADER_BUDGET: usize = 8 * 1024 * 1024;
         let mut slices = Vec::with_capacity(map.groups.len());
         for (&(binding, count), block) in map.groups.iter().zip(&map.blocks) {
             let (slice, uploaded) = match block {
                 Block::Wide { rows, .. } => self.rows.lend(rows, device)?,
-                Block::Inline(bytes) => (
-                    device.retained_constant(bytes).map_err(fault)?,
-                    bytes.len() as u64,
-                ),
+                Block::Inline(bytes) => {
+                    let (slice, hit) =
+                        self.inline_blocks
+                            .get_or_upload(bytes, device, INLINE_BUDGET)?;
+                    (slice, if hit { 0 } else { bytes.len() as u64 })
+                }
             };
             self.uploaded_bytes += uploaded;
             words.extend(
@@ -185,10 +283,14 @@ impl Directories {
             );
             slices.push(slice);
         }
-        let header = device.retained_constant(&words).map_err(fault)?;
-        self.uploaded_bytes += words.len() as u64;
-        self.segmented_headers += 1;
-        self.segmented_header_bytes += words.len() as u64;
+        let (header, hit) = self.headers.get_or_upload(&words, device, HEADER_BUDGET)?;
+        if hit {
+            self.reused += 1;
+        } else {
+            self.uploaded_bytes += words.len() as u64;
+            self.segmented_headers += 1;
+            self.segmented_header_bytes += words.len() as u64;
+        }
         Ok(Some((header, slices)))
     }
 

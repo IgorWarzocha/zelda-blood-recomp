@@ -69,10 +69,131 @@ impl Slots {
     }
 }
 
+pub(in crate::graphics) const TEXTURE_CLASS_COUNT: usize = 12;
+pub(in crate::graphics) const SLOT_BUCKET_COUNT: usize = 64;
+
+pub(super) fn slot_bucket(offset: u64) -> usize {
+    ((offset / 32) as usize) & (SLOT_BUCKET_COUNT - 1)
+}
+
+pub(super) struct Backing {
+    pub(super) all: Generation,
+    pub(super) classes: Box<[Generation; TEXTURE_CLASS_COUNT]>,
+    pub(super) buckets: Box<[Generation; SLOT_BUCKET_COUNT]>,
+}
+
+impl Default for Backing {
+    fn default() -> Self {
+        Self {
+            all: Generation::default(),
+            classes: Box::new(std::array::from_fn(|_| Generation::default())),
+            buckets: Box::new(std::array::from_fn(|_| Generation::default())),
+        }
+    }
+}
+
+impl Backing {
+    pub(super) fn stamp(&self) -> BackingStamp {
+        BackingStamp {
+            all: self.all.stamp(),
+            classes: Arc::new(std::array::from_fn(|i| self.classes[i].stamp())),
+            buckets: Arc::new(std::array::from_fn(|i| self.buckets[i].stamp())),
+        }
+    }
+
+    pub(super) fn advance(&mut self, number: u64, class_mask: u16, bucket: usize) {
+        self.all.advance(number);
+        let mut mask = class_mask;
+        while mask != 0 {
+            let class = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            if class < TEXTURE_CLASS_COUNT {
+                self.classes[class].advance(number);
+            }
+        }
+        self.buckets[bucket].advance(number);
+    }
+
+    pub(super) fn advance_many(&mut self, number: u64, class_mask: u16, bucket_mask: u64) {
+        self.all.advance(number);
+        let mut mask = class_mask;
+        while mask != 0 {
+            let class = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            if class < TEXTURE_CLASS_COUNT {
+                self.classes[class].advance(number);
+            }
+        }
+        let mut buckets = bucket_mask;
+        while buckets != 0 {
+            let bucket = buckets.trailing_zeros() as usize;
+            buckets &= buckets - 1;
+            self.buckets[bucket].advance(number);
+        }
+    }
+
+    pub(super) fn refresh_stamp(
+        &self,
+        target: &mut BackingStamp,
+        class_mask: u16,
+        bucket: usize,
+    ) {
+        target.all = self.all.stamp();
+        if class_mask != 0 {
+            let classes = Arc::make_mut(&mut target.classes);
+            let mut mask = class_mask;
+            while mask != 0 {
+                let class = mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                if class < TEXTURE_CLASS_COUNT {
+                    classes[class] = self.classes[class].stamp();
+                }
+            }
+        }
+        Arc::make_mut(&mut target.buckets)[bucket] = self.buckets[bucket].stamp();
+    }
+
+    pub(super) fn refresh_stamp_many(
+        &self,
+        target: &mut BackingStamp,
+        class_mask: u16,
+        bucket_mask: u64,
+    ) {
+        target.all = self.all.stamp();
+        if class_mask != 0 {
+            let classes = Arc::make_mut(&mut target.classes);
+            let mut mask = class_mask;
+            while mask != 0 {
+                let class = mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                if class < TEXTURE_CLASS_COUNT {
+                    classes[class] = self.classes[class].stamp();
+                }
+            }
+        }
+        if bucket_mask != 0 {
+            let buckets = Arc::make_mut(&mut target.buckets);
+            let mut mask = bucket_mask;
+            while mask != 0 {
+                let bucket = mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                buckets[bucket] = self.buckets[bucket].stamp();
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct BackingStamp {
+    pub(super) all: GenerationStamp,
+    pub(super) classes: Arc<[GenerationStamp; TEXTURE_CLASS_COUNT]>,
+    pub(super) buckets: Arc<[GenerationStamp; SLOT_BUCKET_COUNT]>,
+}
+
 pub(in crate::graphics::guest_memory) struct Book {
     pub(super) slots: Slots,
-    pub(super) physical: BTreeMap<u64, GenerationStamp>,
-    pub(super) virtual_slots: GenerationStamp,
+    pub(super) physical: BTreeMap<u64, BackingStamp>,
+    pub(super) virtual_slots: BackingStamp,
     scope: std::sync::Mutex<std::sync::Weak<cache::Scope>>,
 }
 
@@ -101,7 +222,7 @@ impl Book {
         Ok(scope)
     }
 
-    pub(super) fn new(virtual_slots: GenerationStamp) -> Self {
+    pub(super) fn new(virtual_slots: BackingStamp) -> Self {
         Self {
             slots: Slots::default(),
             physical: BTreeMap::new(),

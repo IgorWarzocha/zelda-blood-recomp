@@ -8,8 +8,9 @@ use std::{
 };
 
 pub(in crate::graphics::guest_shaders) struct PackedRows {
-    pub(super) keys: Arc<[u32]>,
-    pub(super) policies: Option<Arc<[u32]>>,
+    pub(in crate::graphics::guest_shaders::descriptors) hash: u64,
+    pub(in crate::graphics::guest_shaders::descriptors) keys: Arc<[u32]>,
+    pub(in crate::graphics::guest_shaders::descriptors) policies: Option<Arc<[u32]>>,
     pub(super) values: Mutex<VecDeque<(u32, Arc<[u8]>)>>,
     pub(in crate::graphics::guest_shaders) arrays: nvn::SampledArrayOwner,
 }
@@ -69,6 +70,7 @@ impl PackedRows {
             return rows;
         }
         let rows = Arc::new(Self {
+            hash,
             keys: keys.collect(),
             policies: policies.map(Iterator::collect),
             values: Default::default(),
@@ -89,6 +91,19 @@ impl PackedRows {
 
     pub(in crate::graphics::guest_shaders::descriptors) fn len(&self) -> usize {
         self.keys.len() * 16
+    }
+
+    pub(in crate::graphics::guest_shaders::descriptors) fn same_content(
+        &self,
+        keys: &Arc<[u32]>,
+        policies: Option<&Arc<[u32]>>,
+    ) -> bool {
+        (Arc::ptr_eq(&self.keys, keys) || self.keys.as_ref() == keys.as_ref())
+            && match (&self.policies, policies) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a.as_ref() == b.as_ref(),
+                _ => false,
+            }
     }
 
     /// The resident layout qualifies binding once in its group header. Its

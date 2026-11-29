@@ -1,19 +1,26 @@
 //! Original scalar-layout residency. A composition never owns another complete
-//! copy of a wide row set. Weak identity prevents a recycled pointer from lending it.
+//! copy of a wide row set. Content-keyed scalar identity reuses uploaded row
+//! buffers across catalogue rebuilds without pinning GraphicsHeapArray owners.
 use super::*;
-use std::collections::HashMap;
+use platform::fast_hash::FastHashMap;
+use smallvec::SmallVec;
 use std::sync::Weak;
 
 struct Entry {
+    id: u64,
     source: Weak<PackedRows>,
+    keys: Arc<[u32]>,
+    policies: Option<Arc<[u32]>>,
     slice: nvn::PhysicalSlice,
     charge: usize,
     referenced: bool,
 }
 #[derive(Default)]
 pub(super) struct Rows {
-    entries: HashMap<usize, Entry>,
-    order: VecDeque<usize>,
+    entries: FastHashMap<u64, SmallVec<[Entry; 1]>>,
+    order: VecDeque<(u64, u64)>,
+    next_id: u64,
+    count: usize,
     bytes: usize,
     payload: usize,
     builds: u64,
@@ -31,31 +38,54 @@ impl Rows {
         rows: &Arc<PackedRows>,
         device: &nvn::Preparation,
     ) -> Result<(nvn::PhysicalSlice, u64), BootFault> {
-        const BUDGET: usize = 64 * 1024 * 1024;
+        const BUDGET: usize = 128 * 1024 * 1024;
         const MIN_CHARGE: usize = 16 * 1024;
-        let key = Arc::as_ptr(rows) as usize;
-        if let Some(entry) = self.entries.get_mut(&key) {
-            if entry
-                .source
-                .upgrade()
-                .is_some_and(|owner| Arc::ptr_eq(&owner, rows))
-                && device.owns_physical(&entry.slice)
-            {
-                entry.referenced = true;
-                self.lends += 1;
-                self.lent_bytes += entry.slice.size();
-                return Ok((entry.slice.clone(), 0));
+        let hash = rows.hash;
+        let mut stale_id = None;
+        if let Some(bucket) = self.entries.get_mut(&hash) {
+            if let Some(pos) = bucket.iter().position(|entry| {
+                entry
+                    .source
+                    .upgrade()
+                    .is_some_and(|owner| Arc::ptr_eq(&owner, rows))
+                    || rows.same_content(&entry.keys, entry.policies.as_ref())
+            }) {
+                if device.owns_physical(&bucket[pos].slice) {
+                    let entry = &mut bucket[pos];
+                    if !entry
+                        .source
+                        .upgrade()
+                        .is_some_and(|owner| Arc::ptr_eq(&owner, rows))
+                    {
+                        entry.source = Arc::downgrade(rows);
+                        entry.keys = rows.keys.clone();
+                        entry.policies = rows.policies.clone();
+                    }
+                    entry.referenced = true;
+                    self.lends += 1;
+                    self.lent_bytes += entry.slice.size();
+                    return Ok((entry.slice.clone(), 0));
+                }
+                // A changed device cannot borrow this receipt. Remove its one
+                // queue record; ordinary hits and insertions never sweep the index.
+                let old = bucket.swap_remove(pos);
+                self.replaced += 1;
+                self.count -= 1;
+                self.bytes -= old.charge;
+                self.payload -= old.slice.size() as usize;
+                stale_id = Some(old.id);
+                if bucket.is_empty() {
+                    self.entries.remove(&hash);
+                }
             }
-            // A changed device or dead incarnation cannot borrow this receipt.
-            // This rare replacement removes its one queue record; ordinary hits
-            // and insertions never sweep the whole index.
-            self.replaced += 1;
-            let old = self.entries.remove(&key).unwrap();
-            self.bytes -= old.charge;
-            self.payload -= old.slice.size() as usize;
-            if let Some(at) = self.order.iter().position(|&old| old == key) {
-                self.order.remove(at);
-            }
+        }
+        if let Some(old_id) = stale_id
+            && let Some(at) = self
+                .order
+                .iter()
+                .position(|&(h, id)| h == hash && id == old_id)
+        {
+            self.order.remove(at);
         }
         let bytes = rows.resident_bytes();
         let slice = device.retained_constant(&bytes).map_err(fault)?;
@@ -65,31 +95,43 @@ impl Rows {
         let charge = bytes.len().max(MIN_CHARGE);
         if charge <= BUDGET {
             while self.bytes > BUDGET - charge {
-                let old = self.order.pop_front().unwrap();
-                let entry = self.entries.get_mut(&old).unwrap();
-                let live = entry.source.strong_count() != 0;
-                if std::mem::take(&mut entry.referenced) && live {
-                    self.order.push_back(old);
+                let (old_hash, old_id) = self.order.pop_front().unwrap();
+                let Some(bucket) = self.entries.get_mut(&old_hash) else {
+                    continue;
+                };
+                let Some(pos) = bucket.iter().position(|entry| entry.id == old_id) else {
+                    continue;
+                };
+                let live = bucket[pos].source.strong_count() != 0;
+                if std::mem::take(&mut bucket[pos].referenced) && live {
+                    self.order.push_back((old_hash, old_id));
                     continue;
                 }
-                let entry = self.entries.remove(&old).unwrap();
+                let entry = bucket.swap_remove(pos);
+                if bucket.is_empty() {
+                    self.entries.remove(&old_hash);
+                }
+                self.count -= 1;
                 self.bytes -= entry.charge;
                 self.payload -= entry.slice.size() as usize;
                 self.evicted += 1;
                 self.expired += u64::from(!live);
             }
+            let id = self.next_id;
+            self.next_id = id.checked_add(1).expect("directory row clock exhausted");
+            self.count += 1;
             self.bytes += charge;
             self.payload += bytes.len();
-            self.order.push_back(key);
-            self.entries.insert(
-                key,
-                Entry {
-                    source: Arc::downgrade(rows),
-                    slice: slice.clone(),
-                    charge,
-                    referenced: true,
-                },
-            );
+            self.order.push_back((hash, id));
+            self.entries.entry(hash).or_default().push(Entry {
+                id,
+                source: Arc::downgrade(rows),
+                keys: rows.keys.clone(),
+                policies: rows.policies.clone(),
+                slice: slice.clone(),
+                charge,
+                referenced: true,
+            });
         } else {
             self.refused += 1;
         }
@@ -107,7 +149,7 @@ impl std::fmt::Display for Rows {
             self.lends,
             self.uploaded,
             self.lent_bytes,
-            self.entries.len(),
+            self.count,
             self.bytes,
             self.payload,
             self.refused,
