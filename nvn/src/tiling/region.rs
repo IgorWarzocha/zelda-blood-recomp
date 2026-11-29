@@ -172,12 +172,12 @@ impl Region {
     }
 
     /// Prove a coordinate-preserving layout for two interpretations of the
-    /// same physical texels, without requiring identical format or relative base.
+    /// same physical texels, without requiring identical format, aspect or
+    /// relative base. The copy qualifier owns the aspect/format pairing.
     pub(crate) fn same_layout(&self, other: &Self) -> bool {
         let (a, b) = (self.geometry, other.geometry);
         self.image.offset == other.image.offset
             && self.image.extent == other.image.extent
-            && self.image.aspects == other.image.aspects
             && self.stride == other.stride
             && (a.row_bytes, a.rows, a.slices, a.tile_h, a.tile_d)
                 == (b.row_bytes, b.rows, b.slices, b.tile_h, b.tile_d)

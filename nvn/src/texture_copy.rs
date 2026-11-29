@@ -200,6 +200,21 @@ fn offsets(r: TextureRegion) -> Result<[vk::Offset3D; 2], Error> {
     };
     Ok([xyz(false)?, xyz(true)?])
 }
+
+/// VK_KHR_maintenance8 depth/color size-compatible copy pairs, matching
+/// RADV radv_get_compat_color_ds_format. Combined depth/stencil never reaches
+/// here: alias regions are single-aspect.
+fn depth_color_pair(depth: vk::Format, color: vk::Format) -> bool {
+    use vk::Format as F;
+    match depth {
+        F::D32_SFLOAT => matches!(color, F::R32_SFLOAT | F::R32_UINT | F::R32_SINT),
+        F::D16_UNORM => matches!(
+            color,
+            F::R16_UNORM | F::R16_SNORM | F::R16_UINT | F::R16_SINT | F::R16_SFLOAT
+        ),
+        _ => false,
+    }
+}
 #[derive(Clone)]
 enum Command {
     Blocks(Arc<crate::astc::Decode>),
@@ -238,13 +253,25 @@ impl ImageReplica {
         if Arc::ptr_eq(a, b) || !Arc::ptr_eq(&a.ctx, &b.ctx) {
             return Err("other");
         }
-        let aspect = from.aspect();
-        // Same-format single-aspect depth copies and size-compatible color
-        // copies need no reinterpretation. Their original layout must still
-        // match every coordinate and byte through the same physical base.
-        if (aspect != vk::ImageAspectFlags::COLOR && aspect != vk::ImageAspectFlags::DEPTH)
-            || aspect != to.aspect()
-        {
+        // Same-format single-aspect depth copies, size-compatible color copies
+        // and maintenance8 depth<->color bit copies need no reinterpretation.
+        // Their original layout must still match every coordinate and byte
+        // through the same physical base.
+        let (src_aspect, dst_aspect) = (from.aspect(), to.aspect());
+        let single = |x| x == vk::ImageAspectFlags::COLOR || x == vk::ImageAspectFlags::DEPTH;
+        if !single(src_aspect) || !single(dst_aspect) {
+            return Err("aspect");
+        }
+        // VK_KHR_maintenance8 permits DEPTH<->COLOR vkCmdCopyImage only for
+        // its size-compatible pairs. RADV radv_get_compat_color_ds_format
+        // is UNREACHABLE for any other color format, so the table is exact.
+        let cross = src_aspect != dst_aspect;
+        let (depth, color) = if src_aspect == vk::ImageAspectFlags::DEPTH {
+            (a.format, b.format)
+        } else {
+            (b.format, a.format)
+        };
+        if cross && (!a.ctx.caps.dynamic_texture_offsets || !depth_color_pair(depth, color)) {
             return Err("aspect");
         }
         if a.info.kind != b.info.kind {
@@ -262,13 +289,15 @@ impl ImageReplica {
         // Vulkan vkCmdCopyImage (verified against Mesa RADV radv_meta_copy.c)
         // copies raw texel blocks bit-for-bit for size-compatible COLOR formats
         // with matching block dimensions; Region::new already guarantees
-        // `!expand_rgb && conversion == None`. Keep strict format equality for DEPTH.
+        // `!expand_rgb && conversion == None`. Keep strict format equality for
+        // DEPTH. A cross-aspect pair was qualified by the exact table above.
         let a_info = from.format_info();
         let b_info = to.format_info();
         let format_ok = a_info.format == a.format
             && b_info.format == b.format
-            && (a.format == b.format
-                || (aspect == vk::ImageAspectFlags::COLOR
+            && (cross
+                || a.format == b.format
+                || (src_aspect == vk::ImageAspectFlags::COLOR
                     && !a_info.depth
                     && !a_info.stencil
                     && !b_info.depth

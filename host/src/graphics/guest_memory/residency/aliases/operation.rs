@@ -199,13 +199,16 @@ impl Cut<'_> {
                 let mut reject = None;
                 let mut bridged = false;
                 work.acquire_image(image, !whole, |runs| {
-                    if whole {
-                        match self.direct_replica(image) {
-                            Ok((prior, replica)) => return Some((prior.clone(), replica)),
-                            Err(reason) => {
-                                if diag::active() {
-                                    reject = Some(reason);
-                                }
+                    // direct_replica proves one live Image producer owns every
+                    // destination byte, not just the stale runs. Undamaged
+                    // replica bytes then already equal that producer's bytes,
+                    // so one whole-subresource copy also serves Partial demand
+                    // without a raw export and DepthRepair.
+                    match self.direct_replica(image) {
+                        Ok((prior, replica)) => return Some((prior.clone(), replica)),
+                        Err(reason) => {
+                            if diag::active() {
+                                reject = Some(reason);
                             }
                         }
                     }
