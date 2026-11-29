@@ -142,7 +142,7 @@ impl Cache {
                     directory.selection_witnesses(analysis, words, &descriptors, &witnesses)?;
                 let material = match program {
                     Some(program) => resident::Material::new_prepared(descriptors, program, words),
-                    None => resident::Material::new(descriptors, analysis, words),
+                    None => resident::Material::new(source, descriptors, analysis, words),
                 };
                 Ok((material, witnesses))
             })

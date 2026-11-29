@@ -47,7 +47,7 @@ pub(in crate::graphics::guest_shaders) struct AccessProgram {
 }
 
 impl AccessProgram {
-    pub fn new(analysis: &n::Analysis) -> Self {
+    pub fn new(analysis: &n::Analysis, written_ssbo_mask: Option<u32>) -> Self {
         let access = analysis.global_access & ACCESS;
         let bounds: Box<[_]> = (0..usize::from(analysis.program.driver.uniform_buffers))
             .filter(|_| access & n::ACCESS_READ != 0)
@@ -55,7 +55,15 @@ impl AccessProgram {
             .chain(
                 (0..usize::from(analysis.program.driver.storage_buffers))
                     .filter(|_| access != 0)
-                    .map(|i| Bound::Storage(i, access)),
+                    .filter_map(|i| {
+                        let slot_access = match written_ssbo_mask {
+                            Some(mask) if i < 32 && (mask & (1u32 << i)) == 0 => {
+                                access & !n::ACCESS_WRITE
+                            }
+                            _ => access,
+                        };
+                        (slot_access != 0).then_some(Bound::Storage(i, slot_access))
+                    }),
             )
             .collect();
         let mask = bounds.iter().fold(0, |mask, bound| {

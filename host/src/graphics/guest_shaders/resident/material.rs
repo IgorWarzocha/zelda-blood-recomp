@@ -139,11 +139,16 @@ impl Material {
     }
 
     pub(in crate::graphics::guest_shaders) fn new(
+        source: &n::Source,
         descriptors: Descriptors<CheckedView>,
         analysis: &n::Analysis,
         words: &[Option<u32>],
     ) -> Self {
-        Self::new_prepared(descriptors, &qualification::Program::new(analysis), words)
+        Self::new_prepared(
+            descriptors,
+            &qualification::Program::new(source, analysis),
+            words,
+        )
     }
 
     pub(in crate::graphics::guest_shaders) fn new_prepared(

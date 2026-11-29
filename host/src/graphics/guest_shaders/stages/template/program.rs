@@ -29,8 +29,8 @@ impl Program {
         scalar: n::ScalarProgram,
     ) -> Result<Self, BootFault> {
         let banks = BankProgram::new(&analysis)?;
-        let windows = roots::AccessProgram::new(&analysis);
-        let qualification = resident::QualificationProgram::new(&analysis);
+        let qualification = resident::QualificationProgram::new(source, &analysis);
+        let windows = roots::AccessProgram::new(&analysis, qualification.written_ssbo_mask());
         let handles: Box<[Handle]> = analysis
             .images
             .iter()

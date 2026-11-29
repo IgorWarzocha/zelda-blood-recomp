@@ -5,30 +5,85 @@ use nvn::{
     metadata::{arc, tree},
 };
 use std::collections::{BTreeMap, BTreeSet};
+mod strided_storage;
+use strided_storage::StridedLoad;
+
+#[derive(Clone, PartialEq)]
+enum PickSource {
+    Handle(n::ImageHandleValue),
+    Strided(StridedLoad),
+}
+
 mod program {
     //! Descriptor-use expressions and dependencies belong to the source, not selected TIC values.
     use super::*;
 
-    type Origin = (n::ImageHandleValue, Box<[BankWord]>);
+    type Origin = (PickSource, Box<[BankWord]>);
     pub(in crate::graphics::guest_shaders) struct Program {
         images: Box<[n::ImageUse]>,
         origins: Box<[Option<Origin>]>,
+        written_ssbo_mask: Option<u32>,
     }
 
     impl Program {
-        pub(in crate::graphics::guest_shaders) fn new(analysis: &n::Analysis) -> Self {
-            let origins = analysis
+        pub(in crate::graphics::guest_shaders) fn new(
+            source: &n::Source,
+            analysis: &n::Analysis,
+        ) -> Self {
+            let mut origins: Vec<Option<Origin>> = analysis
                 .images
                 .iter()
                 .map(|usage| {
                     uniform_origin(*usage, analysis)
-                        .map(|(value, words)| (value, words.into_boxed_slice()))
+                        .map(|(value, words)| (PickSource::Handle(value), words.into_boxed_slice()))
                 })
                 .collect();
+            let unresolved: Vec<(u32, u8)> = analysis
+                .images
+                .iter()
+                .zip(&origins)
+                .filter_map(|(usage, origin)| {
+                    if origin.is_none()
+                        && usage.kind == n::ImageKind::Sampled
+                        && let n::ImageHandle::Register {
+                            index,
+                            uniform: false,
+                        } = usage.handle
+                    {
+                        Some((usage.instruction, index))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            let mut written_ssbo_mask = None;
+            if !unresolved.is_empty() {
+                let recovered = strided_storage::analyze(source, analysis, &unresolved);
+                written_ssbo_mask = recovered.written_ssbo_mask;
+                if !recovered.loads.is_empty() {
+                    for (usage, origin) in analysis.images.iter().zip(&mut origins) {
+                        if origin.is_none()
+                            && let Some(&load) = recovered.loads.get(&usage.instruction)
+                            && let (Some(hi), Some(sz)) =
+                                (load.ssbo_byte.checked_add(4), load.ssbo_byte.checked_add(8))
+                        {
+                            *origin = Some((
+                                PickSource::Strided(load),
+                                Box::new([(0, load.ssbo_byte), (0, hi), (0, sz)]),
+                            ));
+                        }
+                    }
+                }
+            }
             Self {
                 images: analysis.images.clone().into_boxed_slice(),
-                origins,
+                origins: origins.into_boxed_slice(),
+                written_ssbo_mask,
             }
+        }
+
+        pub(in crate::graphics::guest_shaders) fn written_ssbo_mask(&self) -> Option<u32> {
+            self.written_ssbo_mask
         }
 
         pub(in crate::graphics::guest_shaders::resident) fn bind(
@@ -116,7 +171,7 @@ pub(super) struct Plan {
 #[derive(PartialEq)]
 struct Pick {
     groups: Vec<usize>,
-    source: n::ImageHandleValue,
+    source: PickSource,
 }
 
 impl Plan {
@@ -334,20 +389,48 @@ impl nvn::TextureQualifier for BoundSelector {
 
     fn select(&self, read: &mut dyn FnMut(TextureInput) -> Option<u32>) -> Option<Vec<usize>> {
         let mut selected = self.selector.fixed.clone();
+        let mut widened = Vec::new();
         for pick in &self.selector.plan.picks {
             // Native sampling resolves the masked handle only through these
             // groups' directories, built from the same material keys. A proven
             // handle absent from every group binds no row and faults in the
             // shader: an exact empty choice, not the material's whole footprint.
-            self.visit(&pick.source, read, |word| {
+            let mut matched = 0usize;
+            let ok = self.visit(&pick.source, read, |word| {
                 let key = word & TIC_MASK;
                 for &index in &pick.groups {
                     let group = &self.selector.groups[index];
-                    if let Ok(index) = group.keys.binary_search(&key) {
-                        selected.push(group.first + index);
+                    if let (Some(&lo), Some(&hi)) = (group.keys.first(), group.keys.last())
+                        && key >= lo
+                        && key <= hi
+                        && let Ok(pos) = group.keys.binary_search(&key)
+                    {
+                        selected.push(group.first + pos);
+                        matched += 1;
                     }
                 }
-            })?;
+            });
+            if let PickSource::Strided(load) = &pick.source {
+                strided_select_diag_log(load, ok.is_some(), matched);
+            }
+            if ok.is_none() {
+                // If all groups belong to this pick, bail out cleanly; otherwise
+                // widen only this pick's groups so unrelated qualified groups in
+                // the same shader stay qualified.
+                if pick.groups.len() >= self.selector.groups.len() {
+                    return None;
+                }
+                for &index in &pick.groups {
+                    if !widened.contains(&index) {
+                        widened.push(index);
+                        let group = &self.selector.groups[index];
+                        selected.extend(group.first..group.first + group.keys.len());
+                    }
+                }
+            }
+        }
+        if widened.len() >= self.selector.groups.len() {
+            return None;
         }
         selected.sort_unstable();
         selected.dedup();
@@ -373,7 +456,7 @@ impl BoundSelector {
 
     fn visit(
         &self,
-        source: &n::ImageHandleValue,
+        source: &PickSource,
         read: &mut dyn FnMut(TextureInput) -> Option<u32>,
         mut accept: impl FnMut(u32),
     ) -> Option<()> {
@@ -384,10 +467,10 @@ impl BoundSelector {
             Input::Queued(address) => read(*address),
         };
         match source {
-            n::ImageHandleValue::Scalar(expr) => {
+            PickSource::Handle(n::ImageHandleValue::Scalar(expr)) => {
                 accept(expr.eval_queued_uniform(&mut |bank, byte| cbuf(bank, byte, read))?);
             }
-            n::ImageHandleValue::Loaded(loads) => {
+            PickSource::Handle(n::ImageHandleValue::Loaded(loads)) => {
                 for load in loads.iter() {
                     let mut cbuf = |bank, byte| cbuf(bank, byte, read);
                     let root = &load.root;
@@ -422,8 +505,110 @@ impl BoundSelector {
                     })?);
                 }
             }
+            PickSource::Strided(load) => {
+                const MAX_STRIDED_SCAN: u64 = 4096;
+                let low = cbuf(0, load.ssbo_byte, read)?;
+                let high = cbuf(0, load.ssbo_byte.checked_add(4)?, read)?;
+                let size = cbuf(0, load.ssbo_byte.checked_add(8)?, read)?;
+                let pointer = u64::from(low) | (u64::from(high) << 32);
+                if pointer == 0 && size == 0 {
+                    return self
+                        .page_table
+                        .translate_host(0, 4, n::ACCESS_READ)
+                        .is_none()
+                        .then_some(());
+                }
+                if pointer == 0 || size == 0 {
+                    return None;
+                }
+                let size_u64 = u64::from(size);
+                let first = u64::from(load.start).checked_add(u64::from(load.word_offset))?;
+                if first.checked_add(4)? > size_u64 {
+                    return Some(());
+                }
+                let count = (size_u64 - first - 4) / u64::from(load.step) + 1;
+                let admitted = count <= MAX_STRIDED_SCAN;
+                strided_diag_log(load, pointer, size, count, admitted);
+                if !admitted {
+                    return None;
+                }
+                let contiguous = self
+                    .page_table
+                    .translate_host(pointer, size_u64, n::ACCESS_READ)
+                    .filter(|&base| {
+                        base != 0
+                            && base.is_multiple_of(4)
+                            && base.checked_add(size_u64).is_some()
+                    });
+                for k in 0..count {
+                    let off = first + k * u64::from(load.step);
+                    let guest = pointer.checked_add(off)?;
+                    let physical = if let Some(base) = contiguous {
+                        base + off
+                    } else {
+                        let p = self.page_table.translate_host(guest, 4, n::ACCESS_READ)?;
+                        if p == 0 || !p.is_multiple_of(4) || p.checked_add(4).is_none() {
+                            return None;
+                        }
+                        p
+                    };
+                    accept(read(TextureInput {
+                        physical,
+                        guest,
+                        origin: TextureInputOrigin::GlobalLoad {
+                            instruction: load.instruction,
+                            width: load.width,
+                            word_offset: load.word_offset,
+                        },
+                    })?);
+                }
+            }
         }
         Some(())
+    }
+}
+
+fn strided_select_diag_log(load: &StridedLoad, ok: bool, matched: usize) {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ENABLED
+        .get_or_init(|| std::env::var_os("ZELDA_LOG_ALIAS_BRIDGES").is_some_and(|v| v == "1"))
+    {
+        return;
+    }
+    static SEEN: std::sync::OnceLock<
+        std::sync::Mutex<platform::fast_hash::FastHashSet<(u32, bool, usize)>>,
+    > = std::sync::OnceLock::new();
+    let lock = SEEN.get_or_init(Default::default);
+    if let Ok(mut set) = lock.lock()
+        && set.len() < 16
+        && set.insert((load.ssbo_byte, ok, matched))
+    {
+        eprintln!(
+            "nvn.strided_select: ssbo_byte=0x{:x} ok={} matched_keys={}",
+            load.ssbo_byte, ok, matched
+        );
+    }
+}
+
+fn strided_diag_log(load: &StridedLoad, addr: u64, size: u32, count: u64, admitted: bool) {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ENABLED
+        .get_or_init(|| std::env::var_os("ZELDA_LOG_ALIAS_BRIDGES").is_some_and(|v| v == "1"))
+    {
+        return;
+    }
+    static SEEN: std::sync::OnceLock<
+        std::sync::Mutex<platform::fast_hash::FastHashSet<(u32, u32, u32, u64, bool)>>,
+    > = std::sync::OnceLock::new();
+    let lock = SEEN.get_or_init(Default::default);
+    if let Ok(mut set) = lock.lock()
+        && set.len() < 16
+        && set.insert((load.ssbo_byte, size, load.step, count, admitted))
+    {
+        eprintln!(
+            "nvn.strided_diag: ssbo_byte=0x{:x} addr=0x{:x} size={} step={} start={} word_off={} count={} admitted={}",
+            load.ssbo_byte, addr, size, load.step, load.start, load.word_offset, count, admitted,
+        );
     }
 }
 
