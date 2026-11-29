@@ -302,9 +302,8 @@ impl Ordered {
             Output::Ready(program, released) => (program, released),
             Output::Encoding { job, publication } => {
                 self.outstanding -= 1;
-                // Wait for the worker cohort rather than stealing queued work back
-                // onto `nvn-queue-owner` while worker threads are actively running.
-                let (result, released) = job.finish_waiting()?;
+                let (result, _) = job.finish_claimed();
+                let (result, released) = result?;
                 let program = result?;
                 // Recording owns immutable inputs only. Cache mutation and its
                 // possible failure stay at this occurrence's ordered result.

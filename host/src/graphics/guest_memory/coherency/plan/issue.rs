@@ -27,47 +27,6 @@ impl Resources {
             "nvn_issue",
             format_args!("programs={}", logical.len() - preparation.prepared),
         );
-        // Pre-project upcoming unprojected programs on worker threads while
-        // `nvn-queue-owner` processes the current prefix.
-        if logical.len() > preparation.prepared + 1
-            && let Some(workers) = preparation.workers.as_ref()
-        {
-            preparation.plan_jobs.retain(|job| !job.ready());
-            if preparation.plan_jobs.len() < 4 {
-                let revision = self.pools.descriptor_map_revision();
-                let unprojected: Vec<nvn::Program> = logical[preparation.prepared + 1..]
-                    .iter()
-                    .filter(|p| {
-                        p.sealed_cpu_inputs().is_some()
-                            && !p
-                                .client_plan::<Plan>()
-                                .is_some_and(|plan| plan.requalify(revision, &self.images).is_some())
-                            && !self
-                                .coherence
-                                .plans
-                                .entries
-                                .get(&p.source_lifetime_key().0)
-                                .is_some_and(|plan| plan.requalify(revision, &self.images).is_some())
-                    })
-                    .take(32)
-                    .cloned()
-                    .collect();
-                if !unprojected.is_empty() {
-                    let chunk_size = unprojected.len().div_ceil(2).max(4);
-                    for chunk in unprojected.chunks(chunk_size) {
-                        let batch = chunk.to_vec();
-                        let projection =
-                            PlanProjection::new(self.pools.reader(), self.images.clone());
-                        let count = batch.len();
-                        preparation.plan_jobs.push(workers.prepare_owned(
-                            "plan_projection",
-                            count,
-                            move || projection.build_batch(&batch),
-                        ));
-                    }
-                }
-            }
-        }
         while let Some(program) = logical.get(preparation.prepared) {
             if self.has_pending_image_import(program) {
                 if !preparation.is_empty() || wait_pending {
@@ -164,9 +123,6 @@ impl Resources {
         preparation: &mut IssuePreparation,
         producer: Option<&nvn::Submission>,
     ) -> Result<nvn::Submission, BootFault> {
-        for job in preparation.plan_jobs.drain(..) {
-            job.cancel_deferred();
-        }
         let prefix = preparation
             .aliases
             .take()

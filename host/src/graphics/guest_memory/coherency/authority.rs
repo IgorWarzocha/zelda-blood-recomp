@@ -26,6 +26,7 @@ pub(super) struct State {
     pub(super) versions: residency::Intervals<WriteReceipt>,
     pub(super) raw: residency::Intervals<Backing>,
     pub(super) direct_writes: residency::Intervals<DirectWrite>,
+    direct_write_prune_tick: u32,
     pub(super) images: BTreeMap<u64, Vec<ImagePage>>,
     pending: Option<PendingWrites>,
     // A Ready gate may pin canonical holes before its input snapshot. The
@@ -227,7 +228,8 @@ impl State {
         receipt: &nvn::Submission,
         mut direct_writes: Vec<CpuSpan>,
     ) {
-        if self.direct_writes.any() {
+        self.direct_write_prune_tick = self.direct_write_prune_tick.wrapping_add(1);
+        if self.direct_write_prune_tick & 127 == 0 && self.direct_writes.any() {
             let mut completed = Vec::new();
             for (range, direct) in self.direct_writes.ranges() {
                 if direct.receipt.0.is_known_complete() {

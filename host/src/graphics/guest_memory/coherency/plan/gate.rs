@@ -85,7 +85,6 @@ pub(in crate::graphics) struct IssuePreparation {
     pub(super) leading_seeds: Vec<(nvn::PhysicalSlice, nvn::PhysicalSlice)>,
     pub(super) chunk_touched: TouchedRanges,
     pub(super) link_cache: LinkImagesCache,
-    pub(super) plan_jobs: Vec<nvn::PreparedMetadata<()>>,
     pub(super) prepared: usize,
 }
 

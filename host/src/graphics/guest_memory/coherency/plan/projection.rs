@@ -48,52 +48,6 @@ impl PlanProjection {
         plan.ok().map(|plan| (source, plan))
     }
 
-    pub(super) fn build_batch(&self, programs: &[nvn::Program]) {
-        if !self.pools.mapping.current() {
-            return;
-        }
-        let pools = self.pools.geometry();
-        let revision = pools.revision;
-        for program in programs {
-            if let Some(existing) = program.client_plan::<Plan>()
-                && existing.requalify(revision, &self.images).is_some()
-            {
-                continue;
-            }
-            let Some(inputs) = program.sealed_cpu_inputs() else {
-                continue;
-            };
-            if !self.pools.mapping.current() {
-                break;
-            }
-            let (source, lifetime) = program.source_lifetime_key();
-            let Ok(buffers) = buffers::Buffers::new(pools.index, inputs) else {
-                continue;
-            };
-            let Ok(mut entries) = self.images.entries() else {
-                break;
-            };
-            let epoch = self.images.install_epoch();
-            let plan = Plan::build(
-                pools,
-                &mut entries,
-                program,
-                Arc::new(buffers),
-                lifetime,
-                epoch,
-            );
-            drop(entries);
-            if let Ok(plan) = plan
-                && program.set_client_plan(plan)
-            {
-                platform::frame_trace::event(
-                    "nvn_input_plan_prepared",
-                    format_args!("source={source} role=submitted"),
-                );
-            }
-        }
-    }
-
     pub(in crate::graphics) fn finish(self, target: IssuePlan, program: &nvn::Program) {
         if let Some((source, plan)) = self.build_plan(program, "conditional") {
             let _ = program.set_client_plan(plan.clone());
