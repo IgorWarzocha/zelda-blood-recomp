@@ -272,6 +272,7 @@ impl Device {
             size,
             crate::page_table::PTE_READ | crate::page_table::PTE_WRITE,
         ) {
+            self.page_table.unmap(guest, size);
             let _ = self.maps.unmap(guest);
             return Err(err);
         }

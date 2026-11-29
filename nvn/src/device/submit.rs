@@ -397,9 +397,13 @@ fn writes_host_imported(lists: &[Program]) -> bool {
                     c.visit(|_, dst| found |= dst.buffer.memory.is_host_imported());
                 }
                 Op::Launch(launch) => {
-                    launch.visit_buffer_uses(|u| {
-                        found |= u.scope.write && u.span.buffer.memory.is_host_imported();
-                    });
+                    if launch.shader_storage_writes() {
+                        found = true;
+                    } else {
+                        launch.visit_buffer_uses(|u| {
+                            found |= u.scope.write && u.span.buffer.memory.is_host_imported();
+                        });
+                    }
                 }
                 _ => {}
             }

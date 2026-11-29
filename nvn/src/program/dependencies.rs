@@ -73,7 +73,7 @@ impl Pending {
             // Only this full read/write dependency publishes every tracked
             // destination domain. A scoped barrier must not erase hazards.
             seen.clear();
-            self.external_ordered = 7;
+            self.external_ordered = 7 | 0x08 | 0x20;
             self.storage_writes = false;
             return;
         }
@@ -99,18 +99,13 @@ impl Pending {
             return;
         }
         let bits = barrier.guest_bits().unwrap();
-        let mask = if self.storage_writes {
-            7 | 0x08 | 0x20
-        } else {
-            7
-        };
-        let relevant = bits & mask;
+        let relevant = bits & (7 | 0x08 | 0x20);
         self.order |= relevant;
         self.work[5] += u64::from(relevant != 0);
         // Texture descriptors are immutable and Vulkan owns depth-cache metadata.
-        // Indirect (0x08) and shader-invalidate (0x20) bits are honored whenever
-        // prior shader/bindless storage writes occurred so page-table writers are
-        // strictly ordered against subsequent shader/vertex/index/indirect reads.
+        // Indirect (0x08) and shader-invalidate (0x20) bits are honored unconditionally
+        // so cross-program and standalone barriers strictly order page-table stores
+        // against subsequent shader/vertex/index/indirect reads.
     }
 
     pub fn before(
