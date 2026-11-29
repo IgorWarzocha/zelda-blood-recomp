@@ -257,7 +257,12 @@ fn optimizer_inputs(identity: &mut Vec<u8>) {
         let digest =
             crate::sha256::sha256(&fs::read(&path).expect("read SPIRV-Tools compiler input"));
         let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-        identity.extend_from_slice(&digest);
+        // Exclude host-compiled native-spirv-opt ELF bytes from cross-machine compiler identity
+        // (optimizer.cpp source and SPIRV-Tools shared libraries are already hashed above, and
+        // Mode::Direct bypasses spirv-opt). Keep ZELDA_SPIRV_NATIVE_OPT_HASH for local verification.
+        if name != "NATIVE_OPT" {
+            identity.extend_from_slice(&digest);
+        }
         println!("cargo:rustc-env=ZELDA_SPIRV_{name}_PATH={}", path.display());
         println!("cargo:rustc-env=ZELDA_SPIRV_{name}_HASH={hex}");
     }
