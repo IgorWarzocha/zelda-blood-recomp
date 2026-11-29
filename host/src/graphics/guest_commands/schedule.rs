@@ -114,13 +114,118 @@ mod pump {
             accepted_submission: false,
         }
         .advance(queue)?;
+        let cross_queue_wait = matches!(
+            &advance,
+            Advance::Blocked(
+                Block::Issue("queue-sync" | "embedded-sync", _)
+                    | Block::GuestWord(_)
+                    | Block::Publish(_)
+                    | Block::Physical(_, "event-condition" | "event-value")
+            )
+        );
+        if cross_queue_wait {
+            let mut flushed_other = false;
+            let other_addresses: Vec<u64> = queues
+                .iter()
+                .filter(|&(&other, q)| other != address && !q.ready.is_empty())
+                .map(|(&other, _)| other)
+                .collect();
+            for other in other_addresses {
+                if let Some(other_queue) = queues.get_mut(&other) {
+                    let mut gpu = Gpu {
+                        demand: render_demand,
+                        device: &mut guest.device,
+                        renderer: &mut guest.renderer,
+                        window: &mut guest.window,
+                        resources: &mut guest.resources,
+                        scene: &mut guest.scene,
+                        space,
+                        progress,
+                        wake,
+                        recording_pool: recording_pool.as_ref(),
+                        event_demands,
+                        accepted_submission: false,
+                    };
+                    let mut native = std::mem::take(&mut other_queue.ready);
+                    native.ensure_workers(gpu.recording_pool);
+                    let result = flush(other_queue, &mut gpu, &mut native, "cross-queue-observer");
+                    other_queue.ready = native;
+                    result?;
+                    flushed_other = true;
+                }
+            }
+            if flushed_other {
+                return Ok(Advance::Runnable);
+            }
+        }
         if matches!(&advance, Advance::Complete) {
             pending.remove(&address);
         }
         Ok(advance)
     }
+
+    pub(in crate::graphics::guest_commands) fn flush_queue(
+        guest: &mut GuestDevice,
+        space: &SharedSpace,
+        progress: &crate::graphics::Progress,
+        address: u64,
+        cause: &'static str,
+    ) -> Result<(), BootFault> {
+        let _fault_cut = guest.resources.native_fault_cut_window();
+        let State {
+            queues,
+            wake,
+            render_demand,
+            recording_pool,
+            event_demands,
+            ..
+        } = &mut guest.commands;
+        let queue = queues
+            .get_mut(&address)
+            .ok_or_else(|| fault(("invalid NVN queue", address)))?;
+        if queue.ready.is_empty() {
+            return Ok(());
+        }
+        let mut gpu = Gpu {
+            demand: render_demand,
+            device: &mut guest.device,
+            renderer: &mut guest.renderer,
+            window: &mut guest.window,
+            resources: &mut guest.resources,
+            scene: &mut guest.scene,
+            space,
+            progress,
+            wake,
+            recording_pool: recording_pool.as_ref(),
+            event_demands,
+            accepted_submission: false,
+        };
+        let mut native = std::mem::take(&mut queue.ready);
+        native.ensure_workers(gpu.recording_pool);
+        let result = flush(queue, &mut gpu, &mut native, cause);
+        queue.ready = native;
+        result
+    }
+
+    pub(in crate::graphics::guest_commands) fn flush_for_issue(
+        guest: &mut GuestDevice,
+        space: &SharedSpace,
+        progress: &crate::graphics::Progress,
+        target: &Issue,
+    ) -> Result<(), BootFault> {
+        let address = guest
+            .commands
+            .queues
+            .iter()
+            .find(|&(_, queue)| queue.ready.contains_end(target))
+            .map(|(&address, _)| address);
+        if let Some(address) = address {
+            flush_queue(guest, space, progress, address, "sync-wait-observer")?;
+        }
+        Ok(())
+    }
 }
-pub(super) use pump::pump_one;
+pub(super) use pump::{flush_for_issue, flush_queue, pump_one};
 mod present {
     //! Queue ownership ends at the real texture-copy receipt, not a display count.
     use super::*;
@@ -428,16 +533,24 @@ impl Cursor {
                 }
                 Point::Event(action) => events::advance(action, queue, gpu, native)?,
                 Point::Scene(marker) => {
-                    flush(queue, gpu, native, "scene-marker")?;
+                    if matches!(&**marker, native_scene::Marker::Composite { .. })
+                        && native.has_scene_op
+                    {
+                        // Composite::camera_pending requires the Origin capture
+                        // receipt to have been accepted before observing it.
+                        flush(queue, gpu, native, "scene-origin")?;
+                    }
                     let Some(scene) = gpu.scene.as_mut() else {
                         return Err(fault("native FSR marker on a disabled scene"));
                     };
                     match marker.materialize(scene, gpu.device, gpu.resources)? {
                         Materialize::Unrelated => None,
                         Materialize::SlotBusy(receipt) => {
+                            flush(queue, gpu, native, "scene-slot")?;
                             Some(Block::Physical(receipt, "scene-slot"))
                         }
                         Materialize::CameraPending(receipt) => {
+                            flush(queue, gpu, native, "scene-camera")?;
                             Some(Block::Physical(receipt, "scene-camera"))
                         }
                         Materialize::Native {
@@ -445,12 +558,14 @@ impl Cursor {
                             publishes_canvas: false,
                         } => {
                             native.push(program);
+                            native.has_scene_op = true;
                             None
                         }
                         Materialize::Native {
                             program,
                             publishes_canvas: true,
                         } => {
+                            flush(queue, gpu, native, "scene-canvas")?;
                             let receipt =
                                 gpu.resources.submit_on(gpu.device, gpu.space, &[program])?;
                             gpu.accepted_submission = true;
@@ -523,16 +638,27 @@ impl Gpu<'_> {
     }
 
     pub fn advance(&mut self, queue: &mut Queue) -> Result<Advance, BootFault> {
-        let mut native = Ready::new(self.recording_pool.cloned());
+        let mut native = std::mem::take(&mut queue.ready);
+        native.ensure_workers(self.recording_pool);
+        let result = self.advance_with(queue, &mut native);
+        queue.ready = native;
+        result
+    }
+
+    fn advance_with(&mut self, queue: &mut Queue, native: &mut Ready) -> Result<Advance, BootFault> {
+        if native.flush_requested {
+            native.flush_requested = false;
+            flush(queue, self, native, "pool-retirement")?;
+        }
         while let Some(mut work) = queue.work.pop_front() {
             let advance = match &mut work {
-                Work::Preparing(prepared) => prepared.drive(queue, self, &mut native)?,
+                Work::Preparing(prepared) => prepared.drive(queue, self, native)?,
                 Work::Present { job, end } => {
-                    flush(queue, self, &mut native, "queued-present")?;
+                    flush(queue, self, native, "queued-present")?;
                     self.issue_present(queue, job, end)?
                 }
                 Work::Wait { source, end } => {
-                    if queue_wait(queue, self, &mut native, source)? {
+                    if queue_wait(queue, self, native, source)? {
                         native.reservation_end(end, queue, self)?;
                         Advance::Complete
                     } else {
@@ -541,17 +667,19 @@ impl Gpu<'_> {
                 }
             };
             if !matches!(&advance, Advance::Complete) {
-                debug_assert!(native.is_empty());
-                native.retire_owners(self);
+                debug_assert!(native.preparation.is_empty());
+                if native.is_empty() {
+                    native.retire_owners(self);
+                }
                 queue.work.push_front(work);
                 return Ok(advance);
             }
-            if self.completed_cut(&native) && !queue.work.is_empty() {
+            if self.completed_cut(native) && !queue.work.is_empty() {
                 native.retire_owners(self);
                 return Ok(Advance::Runnable);
             }
         }
-        issue::idle(queue, self, &mut native)?;
+        issue::idle(queue, self, native)?;
         Ok(Advance::Complete)
     }
 }

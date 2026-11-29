@@ -6,7 +6,7 @@ use crate::{
 use std::sync::Arc;
 pub(super) mod commands;
 mod recording;
-pub(super) use recording::record_owned;
+pub(super) use recording::{record_owned, with_tail_host_raw_release};
 mod tiling {
     //! Pack a consecutive run without crossing a pending report consumer.
     use super::{Hazards, Images, Op, outputs};
@@ -157,6 +157,11 @@ impl<'a> Prepared<'a> {
         cache: &Arc<tapes::Cache>,
         tape_work: &mut [u64; tapes::WORK],
     ) -> Result<(), Error> {
+        // Tiny draw islands (2-7 draws) inside a mixed stream pay a primary-CB
+        // chain break and RADV DGC PFP_SYNC_ME cost that exceeds tape savings.
+        // Keep them inline on the surrounding recorder; the whole-programme
+        // tape path has already had first refusal.
+        const MIN_RETAINED_ISLAND_DRAWS: usize = 8;
         let mut at = 0;
         while at < self.entries.len() {
             let pairable = |entry: &Entry<'_>| {
@@ -164,17 +169,17 @@ impl<'a> Prepared<'a> {
                     && matches!(entry.op, Op::Launch(launch) if launch.draw().is_some()
                         && launch.readonly_storage())
             };
-            // An isolated draw inside a mixed stream cannot share a native
-            // draw body. Keep it on the surrounding recorder: otherwise one
-            // original draw creates its own tape, command-chain break, and
-            // potentially a separate generated-command preprocess primary.
-            // The whole-programme tape path has already had first refusal.
-            if pairable(&self.entries[at])
-                && self.entries.get(at + 1).is_none_or(|next| !pairable(next))
-            {
-                self.declined[8] += 1;
-                at += 1;
-                continue;
+            if pairable(&self.entries[at]) {
+                let run = self.entries[at..]
+                    .iter()
+                    .take(MIN_RETAINED_ISLAND_DRAWS)
+                    .take_while(|entry| pairable(entry))
+                    .count();
+                if run < MIN_RETAINED_ISLAND_DRAWS {
+                    self.declined[8] += run as u64;
+                    at += run;
+                    continue;
+                }
             }
             let count = tapes::draw_count(ctx, &self.entries[at..]);
             if count == 0 {
@@ -202,11 +207,11 @@ impl<'a> Prepared<'a> {
                 at += 1;
                 continue;
             }
-            if count == 1 {
-                // The next draw could share a tape structurally, but lacked
-                // native admission. Keep this isolated draw inline as well.
-                self.declined[8] += 1;
-                at += 1;
+            if count < MIN_RETAINED_ISLAND_DRAWS {
+                // Too few consecutive native-eligible draws to justify a
+                // primary-CB split; keep this small island inline.
+                self.declined[8] += count as u64;
+                at += count;
                 continue;
             }
             let entries = &self.entries[at..at + count];

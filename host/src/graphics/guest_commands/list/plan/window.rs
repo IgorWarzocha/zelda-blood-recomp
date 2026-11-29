@@ -221,15 +221,15 @@ impl Window {
         runtime: &mut Realization<'_>,
         output: &mut Output<'_>,
     ) -> Result<(), BootFault> {
-        let has_work = self
+        let capacity = nvn::CommandCapacity::current().source_operations;
+        let full = self
             .pending
             .as_ref()
-            .is_some_and(|recording| recording.native_commands() != 0);
-        if has_work && output.wants_prefix() {
+            .is_some_and(|recording| recording.native_commands() >= capacity);
+        if full && output.wants_prefix() {
             self.flush_pending_ready(runtime.device)?;
-            self.publish(output)?;
         }
-        Ok(())
+        self.publish(output)
     }
 
     pub(super) async fn advance(
@@ -265,9 +265,9 @@ impl Window {
                     .packets()
                     .and_then(|packets| packets.require_head(runtime.recording_pool));
                 let suspending = drain || full;
-                // A running speculative producer is not a recording cut.
-                // Seal only before suspending or at a head that lacked a producer.
-                let prefix_ops = if suspending || started.is_some() {
+                // Only seal when actually suspending at a drain/window boundary;
+                // never split a small recording just because a head job started.
+                let prefix_ops = if suspending {
                     self.pending
                         .as_ref()
                         .map_or(0, nvn::Recording::native_commands)

@@ -2,7 +2,10 @@
 //! Original completion identities and admitted owners remain with this prefix.
 use super::*;
 use crate::graphics::guest_commands::{list::Native, queue::ReadyRun};
-use crate::graphics::guest_memory::{BoundGate, IssuePreparation, PredicatePrefix, PreparedIssue};
+use crate::graphics::guest_memory::{
+    BoundGate, IssuePreparation, PoolUse, PredicatePrefix, PreparedIssue,
+};
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(in crate::graphics::guest_commands) struct Ready {
@@ -17,13 +20,21 @@ pub(in crate::graphics::guest_commands) struct Ready {
     gpu_gates: usize,
     producer: Option<nvn::Submission>,
     pub preparation: IssuePreparation,
+    has_workers: bool,
+    pub(super) has_scene_op: bool,
+    pub(super) has_event_signal: bool,
+    pub(super) flush_requested: bool,
+    opened_at: Option<Instant>,
 }
 
 impl Ready {
-    pub fn new(workers: Option<Arc<nvn::RecordingPool>>) -> Self {
-        Self {
-            preparation: IssuePreparation::recording(workers),
-            ..Self::default()
+    pub(super) fn ensure_workers(&mut self, workers: Option<&Arc<nvn::RecordingPool>>) {
+        if !self.has_workers
+            && self.preparation.is_empty()
+            && let Some(pool) = workers
+        {
+            self.preparation = IssuePreparation::recording(Some(pool.clone()));
+            self.has_workers = true;
         }
     }
 
@@ -39,8 +50,50 @@ impl Ready {
         self.completed_spans + self.ends.len() >= nvn::CommandCapacity::current().ready_prefixes
     }
 
+    fn mark_opened(&mut self) {
+        if self.opened_at.is_none() && !self.programs.is_empty() {
+            self.opened_at = Some(Instant::now());
+        }
+    }
+
     pub fn push(&mut self, program: nvn::Program) {
         self.programs.push(program);
+        self.mark_opened();
+    }
+
+    pub(super) fn contains_end(&self, target: &Issue) -> bool {
+        let key = target.trace_key();
+        self.ends.iter().any(|end| end.trace_key() == key)
+    }
+
+    pub(super) fn gpu_feed_expired(
+        &self,
+        tail: Option<&nvn::Submission>,
+    ) -> Result<bool, BootFault> {
+        const WATERMARK: Duration = Duration::from_millis(3);
+        let Some(opened) = self.opened_at else {
+            return Ok(false);
+        };
+        if opened.elapsed() < WATERMARK {
+            return Ok(false);
+        }
+        let gpu_idle = match tail {
+            None => true,
+            Some(receipt) => receipt.completed().map_err(fault)?,
+        };
+        Ok(gpu_idle)
+    }
+
+    /// Arm a pool-retirement cut if any unsubmitted program parked in Ready
+    /// still references this closing pool, and request an immediate flush.
+    pub(super) fn cut(&mut self, query: &PoolUse<'_>) -> Option<PoolIssue> {
+        if !self.programs.iter().any(|p| p.refers_to(query)) {
+            return None;
+        }
+        let issue = Issue::pending();
+        self.ends.push(issue.clone());
+        self.flush_requested = true;
+        Some(PoolIssue::from_issue(issue))
     }
 
     pub fn wait_after(&mut self, receipt: nvn::Submission) {
@@ -110,6 +163,7 @@ impl Ready {
             bound,
         )?;
         self.programs.push(body);
+        self.mark_opened();
         self.gpu_gates += 1;
         Ok(())
     }
@@ -201,6 +255,7 @@ pub(super) fn ready_prefix(
         batch
             .programs
             .extend_from_slice(&list.programs[start..*program]);
+        batch.mark_opened();
         if batch.full() {
             flush(queue, gpu, batch, "ready-limit")?;
             return Ok(Some(Advance::Runnable));
@@ -319,6 +374,10 @@ fn finish(queue: &Queue, gpu: &Gpu<'_>, batch: &mut Ready) -> Result<(), BootFau
     }
     batch.programs.clear();
     batch.gpu_gates = 0;
+    batch.has_scene_op = false;
+    batch.has_event_signal = false;
+    batch.flush_requested = false;
+    batch.opened_at = None;
     batch.prefix = PredicatePrefix::default();
     batch.retire_owners(gpu);
     Ok(())

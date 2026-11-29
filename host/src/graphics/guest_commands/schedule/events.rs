@@ -96,6 +96,7 @@ pub(super) fn advance(
                 }
             };
             native.push(program);
+            native.has_event_signal = true;
             // Only prepare an ADD early if another queue actually needs this
             // word. Borrow the result of the original ordered atomic from the
             // pending alias overlay; never read or apply ADD on the CPU here.

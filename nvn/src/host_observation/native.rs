@@ -21,17 +21,13 @@ pub(super) fn supported(ctx: &Context) -> bool {
         ctx.instance
             .get_physical_device_queue_family_properties(ctx.physical)
     };
-    let version = "Mesa 26.2.5";
-    let source = info == version
-        || info
-            .strip_prefix(version)
-            .is_some_and(|suffix| suffix.starts_with(' ') || suffix.starts_with('-'));
+    let source = mesa_at_least(&info, (26, 2, 5));
     let supported = cfg!(all(
         target_os = "linux",
         target_arch = "x86_64",
         target_endian = "little"
     )) && driver.driver_id == vk::DriverId::MESA_RADV
-        && properties.driver_version == vk::make_api_version(0, 26, 2, 5)
+        && properties.driver_version >= vk::make_api_version(0, 26, 2, 5)
         && properties.device_type == vk::PhysicalDeviceType::DISCRETE_GPU
         && name.ends_with("(RADV GFX1201)")
         && source
@@ -45,6 +41,22 @@ pub(super) fn supported(ctx: &Context) -> bool {
         driver.driver_id, properties.driver_version, ctx.family
     );
     supported
+}
+
+fn mesa_at_least(info: &str, min: (u32, u32, u32)) -> bool {
+    let Some(rest) = info.strip_prefix("Mesa ") else {
+        return false;
+    };
+    let ver = rest.split([' ', '-']).next().unwrap_or("");
+    let mut parts = ver.split('.');
+    let (Some(major), Some(minor), Some(patch)) = (
+        parts.next().and_then(|s| s.parse::<u32>().ok()),
+        parts.next().and_then(|s| s.parse::<u32>().ok()),
+        parts.next().and_then(|s| s.parse::<u32>().ok()),
+    ) else {
+        return false;
+    };
+    parts.next().is_none() && (major, minor, patch) >= min
 }
 
 /// The event/observed-ready load may be WB while mapped payload loads are WC.

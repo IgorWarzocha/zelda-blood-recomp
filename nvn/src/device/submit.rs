@@ -84,6 +84,18 @@ impl Device {
         raw: &[crate::PhysicalSlice],
         blocked: usize,
     ) -> Result<Submission, Error> {
+        self.submit_after_releasing_with_tail_release(lists, producer, interior, raw, blocked, false)
+    }
+
+    pub(crate) fn submit_after_releasing_with_tail_release(
+        &mut self,
+        lists: &[Program],
+        producer: Option<&Submission>,
+        interior: &[(usize, Submission)],
+        raw: &[crate::PhysicalSlice],
+        blocked: usize,
+        tail_host_raw_released: bool,
+    ) -> Result<Submission, Error> {
         if lists.is_empty() {
             return Err(Error::Invalid("empty submission"));
         }
@@ -164,7 +176,8 @@ impl Device {
             }
         }
         let release_ranges = timestamp_spans.len() + raw.len();
-        let (host_visibility, release_recorded) = if release_ranges != 0 {
+        let (host_visibility, release_recorded) = if release_ranges != 0 && !tail_host_raw_released
+        {
             let (program, recorded) = self.raw_host_release(
                 timestamp_spans
                     .into_iter()
@@ -302,9 +315,11 @@ impl Device {
             receipt.host_points = Some(host_points);
         }
         receipt.released_timestamps = released_timestamps;
-        if release_ranges != 0 {
+        if release_ranges != 0 || tail_host_raw_released {
             self.host_raw_cut = Some(receipt.clone());
-            trace_raw_host_release(receipt.value(), release_ranges, release_recorded);
+            if release_ranges != 0 {
+                trace_raw_host_release(receipt.value(), release_ranges, release_recorded);
+            }
         }
         if let Some(producer) = producer {
             platform::frame_trace::event(

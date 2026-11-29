@@ -15,7 +15,46 @@ use crate::{
     },
 };
 use ash::vk;
-use std::sync::Arc;
+use std::{cell::Cell, sync::Arc};
+
+// 0 = inactive, 1 = requested for final primary CB tail, 2 = emitted inline.
+std::thread_local! {
+    static TAIL_HOST_RAW_RELEASE: Cell<u8> = const { Cell::new(0) };
+}
+
+struct TailHostReleaseGuard(u8);
+
+impl Drop for TailHostReleaseGuard {
+    fn drop(&mut self) {
+        TAIL_HOST_RAW_RELEASE.with(|cell| cell.set(self.0));
+    }
+}
+
+pub(in crate::program) fn with_tail_host_raw_release<T>(
+    enabled: bool,
+    f: impl FnOnce() -> T,
+) -> (T, bool) {
+    if !enabled {
+        return (f(), false);
+    }
+    let prev = TAIL_HOST_RAW_RELEASE.with(|cell| cell.replace(1));
+    let guard = TailHostReleaseGuard(prev);
+    let result = f();
+    let emitted = TAIL_HOST_RAW_RELEASE.with(|cell| cell.get() == 2);
+    drop(guard);
+    (result, emitted)
+}
+
+fn take_tail_host_raw_release() -> bool {
+    TAIL_HOST_RAW_RELEASE.with(|cell| {
+        if cell.get() == 1 {
+            cell.set(2);
+            true
+        } else {
+            false
+        }
+    })
+}
 
 pub(in crate::program) fn record_owned<'a>(
     ctx: &Arc<Context>,
@@ -340,11 +379,24 @@ fn record_prepared<'a>(
                 .writes()
                 .map(|surface| surface.0.shader_read_release())
                 .collect::<Vec<_>>();
-            if !releases.is_empty() {
+            let raw_release = take_tail_host_raw_release();
+            if !releases.is_empty() || raw_release {
+                let memory = vk::MemoryBarrier2::default()
+                    .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                    .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
+                    .dst_stage_mask(vk::PipelineStageFlags2::HOST)
+                    .dst_access_mask(vk::AccessFlags2::HOST_READ);
+                let memory_barriers = if raw_release {
+                    std::slice::from_ref(&memory)
+                } else {
+                    &[]
+                };
                 unsafe {
                     ctx.vk.cmd_pipeline_barrier2(
                         cmd,
-                        &vk::DependencyInfo::default().image_memory_barriers(&releases),
+                        &vk::DependencyInfo::default()
+                            .memory_barriers(memory_barriers)
+                            .image_memory_barriers(&releases),
                     );
                 }
             }

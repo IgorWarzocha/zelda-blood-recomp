@@ -93,11 +93,11 @@ mod command_capacity {
             &Self {
                 launch_window: 256,
                 entry_window: 1024,
-                source_operations: 256,
+                source_operations: 1024,
                 ready_programs: 1024,
                 ready_prefixes: 2048,
-                group_fragments: 64,
-                group_operations: 256,
+                group_fragments: 256,
+                group_operations: 1024,
                 ordered_recordings: 16,
                 publication_charge: 512 << 20,
             }

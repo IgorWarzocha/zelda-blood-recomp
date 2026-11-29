@@ -52,16 +52,23 @@ impl Group {
         self.first.op_count() + self.tail.iter().map(Fragment::op_count).sum::<usize>()
     }
 
-    fn record(self, device: &Device, trace: Option<Trace>) -> Result<Program, Error> {
-        encode(self, trace, |group| {
-            Compiled::build_streams(
-                device.context(),
-                group.first,
-                group.tail,
-                device.maps.revision(),
-                device.timestamps.as_ref().map(|clock| &clock.engine),
-                Some(&device.native_tapes),
-            )
+    fn record(
+        self,
+        device: &Device,
+        trace: Option<Trace>,
+        tail_host_release: bool,
+    ) -> (Result<Program, Error>, bool) {
+        crate::program::stream::with_tail_host_raw_release(tail_host_release, || {
+            encode(self, trace, |group| {
+                Compiled::build_streams(
+                    device.context(),
+                    group.first,
+                    group.tail,
+                    device.maps.revision(),
+                    device.timestamps.as_ref().map(|clock| &clock.engine),
+                    Some(&device.native_tapes),
+                )
+            })
         })
     }
 }
@@ -101,11 +108,11 @@ fn encode(
     result
 }
 
-type Encoding = PreparedMetadata<Result<Program, Error>>;
+type Encoding = PreparedMetadata<(Result<Program, Error>, bool)>;
 type Publication = Option<(Program, super::super::encodings::Key)>;
 
 enum Output {
-    Ready(Program),
+    Ready(Program, bool),
     Encoding {
         job: Encoding,
         publication: Publication,
@@ -125,6 +132,7 @@ fn publish(publication: Publication, program: &Program) -> Result<(), Error> {
 #[derive(Default)]
 pub(super) struct Ordered {
     pub(super) programs: Vec<Program>,
+    pub(super) tail_host_raw_released: bool,
     trace_cut: u64,
     trace_ordinal: usize,
     pending: VecDeque<Output>,
@@ -175,9 +183,9 @@ impl Ordered {
             if required {
                 // A full window already has work. Encode its independent tail
                 // here while the older workers run, as on a poolless cut.
-                let program =
+                let (program, released) =
                     self.record_inline(device, group, Inline::FullWindow, publication, true)?;
-                self.lend(program);
+                self.lend_with_release(program, released);
                 return Ok(());
             }
             self.next()?;
@@ -189,16 +197,19 @@ impl Ordered {
         let clock = device.timestamps.as_ref().map(|clock| clock.engine.clone());
         let tapes = device.native_tapes.clone();
         let revision = device.maps.revision();
+        let tail_host_release = required && publication.is_none();
         let job = pool.prepare_claimable("ordered_encoding", count, required, move || {
-            encode(group, trace, |group| {
-                Compiled::build_streams(
-                    &context,
-                    group.first,
-                    group.tail,
-                    revision,
-                    clock.as_ref(),
-                    Some(&tapes),
-                )
+            crate::program::stream::with_tail_host_raw_release(tail_host_release, || {
+                encode(group, trace, |group| {
+                    Compiled::build_streams(
+                        &context,
+                        group.first,
+                        group.tail,
+                        revision,
+                        clock.as_ref(),
+                        Some(&tapes),
+                    )
+                })
             })
         });
         self.pending
@@ -214,26 +225,32 @@ impl Ordered {
         reason: Inline,
         publication: Publication,
         terminal: bool,
-    ) -> Result<Program, Error> {
+    ) -> Result<(Program, bool), Error> {
         if matches!(reason, Inline::OrderedState) {
             // Scene/window recording still consumes its ordered host state.
             self.drain()?;
         }
         let trace = self.encoding_trace(&group, Some(reason), terminal);
-        let product = group.record(device, trace);
+        let tail_host_release = terminal && publication.is_none();
+        let (product, released) = group.record(device, trace, tail_host_release);
         // Issue can encode the independent tail while workers finish earlier
         // groups, but an earlier failure still wins.
         self.drain()?;
         let program = product?;
         publish(publication, &program)?;
-        Ok(program)
+        Ok((program, released))
     }
 
     pub(super) fn lend(&mut self, program: Program) {
+        self.lend_with_release(program, false);
+    }
+
+    pub(super) fn lend_with_release(&mut self, program: Program, released: bool) {
         if self.pending.is_empty() {
             self.programs.push(program);
+            self.tail_host_raw_released = released;
         } else {
-            self.pending.push_back(Output::Ready(program));
+            self.pending.push_back(Output::Ready(program, released));
         }
     }
 
@@ -249,7 +266,7 @@ impl Ordered {
 
     fn drain_ready(&mut self) -> Result<(), Error> {
         while self.pending.front().is_some_and(|slot| match slot {
-            Output::Ready(_) => true,
+            Output::Ready(..) => true,
             Output::Encoding { job, .. } => job.ready(),
         }) {
             self.next()?;
@@ -258,30 +275,32 @@ impl Ordered {
     }
 
     fn next(&mut self) -> Result<(), Error> {
-        let program = match self.take_next() {
-            Ok(program) => program,
+        let (program, released) = match self.take_next() {
+            Ok(result) => result,
             Err(error) => {
                 self.failure = Some(error.clone());
                 return Err(error);
             }
         };
         self.programs.push(program);
+        self.tail_host_raw_released = released;
         Ok(())
     }
 
-    fn take_next(&mut self) -> Result<Program, Error> {
-        let program = match self.pending.pop_front().unwrap() {
-            Output::Ready(program) => program,
+    fn take_next(&mut self) -> Result<(Program, bool), Error> {
+        let result = match self.pending.pop_front().unwrap() {
+            Output::Ready(program, released) => (program, released),
             Output::Encoding { job, publication } => {
                 self.outstanding -= 1;
                 let (result, _) = job.finish_claimed();
-                let program = result??;
+                let (result, released) = result?;
+                let program = result?;
                 // Recording owns immutable inputs only. Cache mutation and its
                 // possible failure stay at this occurrence's ordered result.
                 publish(publication, &program)?;
-                program
+                (program, released)
             }
         };
-        Ok(program)
+        Ok(result)
     }
 }

@@ -256,6 +256,21 @@ fn admit_batch(
         }
         (body, None)
     };
+    if choices
+        .iter()
+        .all(|(_, _, _, choice)| matches!(choice, Choice::Cpu(true)))
+    {
+        return Ok(BatchGate::RunUnconditional(body.clone()));
+    }
+    let operands_written_by_body = |operands: &[nvn::PredicateOperand; 2]| {
+        operands.iter().any(|op| {
+            matches!(
+                op,
+                nvn::PredicateOperand::Device(slice)
+                    if body.writes_predicate_operand(slice.address(), slice.address() + 8)
+            )
+        })
+    };
     let ranges: Vec<_> = choices
         .iter()
         .map(|(_, range, _, _)| range.clone())
@@ -265,6 +280,20 @@ fn admit_batch(
         nvn::PredicatePreparation::Metadata(wait) => return Ok(BatchGate::Metadata(wait)),
         nvn::PredicatePreparation::Declined("draw-pipeline-pending" | "draw-upload-pending") => {
             return Ok(BatchGate::WaitPreparation(body.clone()));
+        }
+        nvn::PredicatePreparation::Declined("uninitialized-target") => {
+            if let Some((index, _, test, _)) = choices.iter().find(|(_, _, _, c)| {
+                matches!(c, Choice::Device(_, operands) if !operands_written_by_body(operands))
+            }) {
+                return Ok(BatchGate::NeedCpu {
+                    index: *index,
+                    test: *test,
+                });
+            }
+            return Err(fault((
+                "batched conditional draw declined",
+                "uninitialized-target",
+            )));
         }
         nvn::PredicatePreparation::Declined(reason) => {
             return Err(fault(("batched conditional draw declined", reason)));
@@ -307,7 +336,7 @@ fn admit_batch(
             },
             Choice::Device(words, operands) => {
                 let resident = resident_predicate(words);
-                let inline = resident.is_some();
+                let inline = resident.is_some() || operands_written_by_body(&operands);
                 if let Some(proof) = resident {
                     residents.push(proof);
                 }

@@ -81,6 +81,7 @@ pub(super) struct Queue {
     context: Arc<Mutex<Context>>,
     pub(super) engine: u8,
     pub(super) work: VecDeque<Work>,
+    pub(super) ready: schedule::Ready,
     pub(super) event_wait: schedule::DelayedWait,
 }
 
@@ -111,7 +112,7 @@ impl State {
     }
     pub(crate) fn queue_tail(&self, queue: u64) -> Result<Option<nvn::Submission>, BootFault> {
         let queue = self.queue(queue)?;
-        if !queue.work.is_empty() {
+        if !queue.work.is_empty() || !queue.ready.is_empty() {
             return Err(fault("NVN queue has an unissued logical suffix"));
         }
         Ok(queue.tail.clone())
@@ -126,7 +127,7 @@ impl State {
             .queues
             .get_mut(&queue)
             .ok_or_else(|| fault("invalid NVN present queue"))?;
-        if !queue.work.is_empty() {
+        if !queue.work.is_empty() || !queue.ready.is_empty() {
             return Err(fault("NVN present before unissued commands"));
         }
         queue.tail = Some(copy);
@@ -241,6 +242,7 @@ pub(super) fn invoke(
                     context: Arc::default(),
                     engine: 0,
                     work: VecDeque::new(),
+                    ready: schedule::Ready::default(),
                     event_wait: schedule::DelayedWait::default(),
                 },
             );
@@ -255,6 +257,13 @@ pub(super) fn invoke(
                 }
                 return Ok(true);
             }
+            if !state.queue(x[0])?.ready.is_empty() {
+                let (space, progress) = active::with_rest(|rest| {
+                    (rest.space.clone(), rest.workers.graphics_progress().clone())
+                });
+                schedule::flush_queue(guest, &space, &progress, x[0], "queue-finish")?;
+            }
+            let state = &mut guest.commands;
             if let Some(tail) = state.queue_tail(x[0])? {
                 if !tail.completed().map_err(fault)? {
                     sync::defer_wait(call, tail, u64::MAX, false)?;
@@ -271,10 +280,15 @@ pub(super) fn invoke(
             }
         }
         "nvnQueueFlush" => {
-            state.queue(x[0])?;
+            if !state.queue(x[0])?.ready.is_empty() {
+                let (space, progress) = active::with_rest(|rest| {
+                    (rest.space.clone(), rest.workers.graphics_progress().clone())
+                });
+                schedule::flush_queue(guest, &space, &progress, x[0], "queue-flush")?;
+            }
             // Submission already reserved its logical order. Reap completed
             // physical work without draining a pending preparation or event.
-            device.retire().map_err(fault)?;
+            guest.device.retire().map_err(fault)?;
         }
         "nvnQueueFenceSync" => {
             fence_parameters(x[2], x[3])?;
@@ -326,7 +340,16 @@ pub(super) fn invoke(
             state.syncs.remove(&x[0]);
         }
         "nvnSyncWait" => {
-            sync::sync_wait(call, state.sync(x[0])?.issue()?, x[1])?;
+            let issue = state.sync(x[0])?.issue()?;
+            if let Some(target) = &issue
+                && target.receipt()?.is_none()
+            {
+                let (space, progress) = active::with_rest(|rest| {
+                    (rest.space.clone(), rest.workers.graphics_progress().clone())
+                });
+                schedule::flush_for_issue(guest, &space, &progress, target)?;
+            }
+            sync::sync_wait(call, issue, x[1])?;
         }
         _ => return Ok(false),
     }

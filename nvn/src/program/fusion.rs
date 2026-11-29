@@ -213,10 +213,10 @@ impl OrderedBatch {
             } else {
                 recording::Inline::OrderedState
             };
-            let program = self
+            let (program, released) = self
                 .recording
                 .record_inline(device, group, reason, cache, tail_cut)?;
-            self.recording.lend(program);
+            self.recording.lend_with_release(program, released);
         }
         self.pending_ops = 0;
         Ok(())
@@ -245,6 +245,7 @@ impl BatchRecording {
         Ok(LinkedBatch {
             programs: batch.recording.programs,
             waits: batch.waits,
+            tail_host_raw_released: batch.recording.tail_host_raw_released,
         })
     }
 }
@@ -253,6 +254,7 @@ impl BatchRecording {
 pub struct LinkedBatch {
     programs: Vec<Program>,
     waits: Vec<(usize, Submission)>,
+    tail_host_raw_released: bool,
 }
 
 impl LinkedBatch {
@@ -286,6 +288,7 @@ impl LinkedBatch {
         blocked: usize,
         leading_seed: Option<Program>,
     ) -> Result<Submission, Error> {
+        let tail_released = self.tail_host_raw_released && !self.programs.is_empty();
         if let Some(seed) = leading_seed {
             let mut programs = Vec::with_capacity(self.programs.len() + 1);
             programs.push(seed);
@@ -295,9 +298,23 @@ impl LinkedBatch {
                 .iter()
                 .map(|(index, sub)| (*index + 1, sub.clone()))
                 .collect();
-            device.submit_after_releasing(&programs, producer, &waits, raw, blocked)
+            device.submit_after_releasing_with_tail_release(
+                &programs,
+                producer,
+                &waits,
+                raw,
+                blocked,
+                tail_released,
+            )
         } else {
-            device.submit_after_releasing(&self.programs, producer, &self.waits, raw, blocked)
+            device.submit_after_releasing_with_tail_release(
+                &self.programs,
+                producer,
+                &self.waits,
+                raw,
+                blocked,
+                tail_released,
+            )
         }
     }
 

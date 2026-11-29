@@ -84,7 +84,7 @@ impl Product {
     ) -> Option<Arc<Self>> {
         // This is optional procedure storage. Oversized lists retain their
         // original recorder cells and take the ordinary preparation path.
-        if draft.parts.len() > 4096 {
+        if draft.parts.len() > 16384 {
             return None;
         }
         let cells: Vec<_> = draft

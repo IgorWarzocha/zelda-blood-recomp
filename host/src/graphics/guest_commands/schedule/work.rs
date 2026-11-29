@@ -65,7 +65,23 @@ impl ReservedWork {
                         return Err(error);
                     }
                     Published::Waiting => {
-                        flush(queue, gpu, ready, "prefix-unavailable")?;
+                        // Keep unprepared ready prefixes open across preparation
+                        // waits instead of splitting into 1-program submits.
+                        // Prepared prefixes still close before releasing SDK lock
+                        // so alias/guard/map state cannot drift under CPU faults.
+                        if !ready.is_empty() {
+                            if !ready.preparation.is_empty() {
+                                flush(queue, gpu, ready, "prefix-unavailable-prepared")?;
+                            } else if ready.has_scene_op {
+                                flush(queue, gpu, ready, "scene-origin")?;
+                            } else if ready.has_event_signal {
+                                flush(queue, gpu, ready, "event-signal")?;
+                            } else if ready.programs.len() >= 128 {
+                                flush(queue, gpu, ready, "prefix-watermark")?;
+                            } else if ready.gpu_feed_expired(queue.tail.as_ref())? {
+                                flush(queue, gpu, ready, "prefix-gpu-idle")?;
+                            }
+                        }
                         return Ok(Advance::Blocked(Block::Issue(
                             "reservation",
                             self.reservation.end.trace_key() as u64,
