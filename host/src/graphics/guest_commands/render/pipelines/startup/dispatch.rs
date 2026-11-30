@@ -19,6 +19,7 @@ pub(super) struct Dispatcher<'a> {
     stages: HashMap<Request, Stage>,
     idle: VecDeque<Request>,
     seen: HashSet<Key>,
+    pub covered_requests: HashSet<Request>,
     trace: bool,
     pub totals: Totals,
 }
@@ -85,6 +86,7 @@ impl<'a> Dispatcher<'a> {
             stages: Default::default(),
             idle: Default::default(),
             seen: Default::default(),
+            covered_requests: Default::default(),
             trace: std::env::var_os("ZELDA_FRAME_CAUSAL_TRACE").is_some(),
             totals: Default::default(),
         }
@@ -317,10 +319,16 @@ impl<'a> Dispatcher<'a> {
                 }
                 match result {
                     Ok(Install::Created(pipeline)) if resident => {
+                        self.covered_requests
+                            .extend(job.record.requests.iter().copied());
                         cache.insert(job.key, pipeline);
                         self.totals.installed += 1;
                     }
-                    Ok(Install::Created(_)) => self.totals.driver_only += 1,
+                    Ok(Install::Created(_)) => {
+                        self.covered_requests
+                            .extend(job.record.requests.iter().copied());
+                        self.totals.driver_only += 1;
+                    }
                     Ok(Install::Pressure(_)) if !self.retry => self.parked.push_back(job),
                     Ok(Install::Pressure(wait)) => {
                         eprintln!(

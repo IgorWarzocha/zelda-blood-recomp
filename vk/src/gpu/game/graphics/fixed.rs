@@ -41,6 +41,7 @@ impl FixedStorage {
         recipe: &GraphicsRecipe<'_>,
         dynamic_color_blend: bool,
         dynamic_logic_op_enable: bool,
+        dynamic_logic_op: bool,
     ) -> Self {
         Self {
             colors: recipe.colors.iter().map(|c| c.format).collect(),
@@ -56,7 +57,11 @@ impl FixedStorage {
                 })
                 .collect(),
             masks: [recipe.sample_mask; 2],
-            logic_op: recipe.logic_op,
+            logic_op: if dynamic_logic_op {
+                None
+            } else {
+                recipe.logic_op
+            },
             logic_op_enable: !dynamic_logic_op_enable && recipe.logic_op.is_some(),
             clip: vk::PipelineViewportDepthClipControlCreateInfoEXT::default()
                 .negative_one_to_one(recipe.negative_one_to_one),
@@ -143,6 +148,7 @@ impl FixedStorage {
             blend,
             dynamic,
             rendering,
+            empty_rendering: vk::PipelineRenderingCreateInfo::default(),
         }
     }
 }
@@ -158,6 +164,7 @@ pub(super) struct FixedState<'a> {
     blend: vk::PipelineColorBlendStateCreateInfo<'a>,
     dynamic: vk::PipelineDynamicStateCreateInfo<'a>,
     rendering: vk::PipelineRenderingCreateInfo<'a>,
+    empty_rendering: vk::PipelineRenderingCreateInfo<'a>,
 }
 
 impl FixedState<'_> {
@@ -186,5 +193,43 @@ impl FixedState<'_> {
             }
         }
         info
+    }
+
+    pub fn library_info<'a>(
+        &'a mut self,
+        part: super::GraphicsLibraryPart,
+        stages: &'a [vk::PipelineShaderStageCreateInfo<'a>],
+        layout: vk::PipelineLayout,
+        mesh: bool,
+    ) -> vk::GraphicsPipelineCreateInfo<'a> {
+        use super::GraphicsLibraryPart as Part;
+        let info = vk::GraphicsPipelineCreateInfo::default()
+            .dynamic_state(&self.dynamic)
+            .layout(layout);
+        match part {
+            Part::VertexInput => info
+                .vertex_input_state(&self.vertex)
+                .input_assembly_state(&self.assembly),
+            Part::PreRaster => {
+                let mut info = info
+                    .stages(stages)
+                    .viewport_state(&self.viewport)
+                    .rasterization_state(&self.raster)
+                    .push_next(&mut self.empty_rendering);
+                if !mesh && self.tessellation.patch_control_points != 0 {
+                    info = info.tessellation_state(&self.tessellation);
+                }
+                info
+            }
+            Part::FragmentShader => info
+                .stages(stages)
+                .multisample_state(&self.multisample)
+                .depth_stencil_state(&self.depth)
+                .push_next(&mut self.empty_rendering),
+            Part::FragmentOutput => info
+                .multisample_state(&self.multisample)
+                .color_blend_state(&self.blend)
+                .push_next(&mut self.rendering),
+        }
     }
 }

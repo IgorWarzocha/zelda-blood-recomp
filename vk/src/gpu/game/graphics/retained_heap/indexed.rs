@@ -65,8 +65,8 @@ impl Indexed {
             heap: heap.clone(),
             _arrays: Vec::with_capacity(groups.len()),
             products: Vec::new(),
-            roots: vec![0; plan.0.bindings.len() * 8].into_boxed_slice(),
-            operands: vec![OrdinalOperand::default(); plan.0.bindings.len()].into_boxed_slice(),
+            roots: vec![0; plan.0.push_slots * 8].into_boxed_slice(),
+            operands: vec![OrdinalOperand::default(); plan.0.push_slots].into_boxed_slice(),
         };
         for root in snapshot.roots.chunks_exact_mut(8) {
             root.copy_from_slice(&heap.empty_indices.to_ne_bytes());
@@ -193,13 +193,12 @@ impl Indexed {
         let Some(heap) = plan.0.resident.as_ref() else {
             return Ok(None);
         };
-        let mut used = vec![false; plan.0.bindings.len()];
-        let mut roots = vec![0; plan.0.bindings.len() * 8].into_boxed_slice();
+        let mut used = vec![false; plan.0.push_slots];
+        let mut roots = vec![0; plan.0.push_slots * 8].into_boxed_slice();
         for root in roots.chunks_exact_mut(8) {
             root.copy_from_slice(&heap.empty_indices.to_ne_bytes());
         }
-        let mut operands =
-            vec![OrdinalOperand::default(); plan.0.bindings.len()].into_boxed_slice();
+        let mut operands = vec![OrdinalOperand::default(); plan.0.push_slots].into_boxed_slice();
         for product in products {
             if !Arc::ptr_eq(heap, &product.0.heap) {
                 return Ok(None);

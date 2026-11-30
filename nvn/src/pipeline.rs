@@ -16,6 +16,7 @@ mod compute_job;
 pub use compute_job::ComputeJob;
 mod deferred;
 mod diagnostic;
+pub(crate) mod gpl;
 mod layout;
 pub use deferred::{GraphicsJob, GraphicsStage};
 pub use diagnostic::GraphicsIdentity;
@@ -291,6 +292,7 @@ impl PipelineCompiler {
         self.create_graphics(
             recipe,
             stages,
+            &[],
             bindings,
             samples,
             sample_shading,
@@ -302,18 +304,39 @@ impl PipelineCompiler {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn guest_graphics(
         &self,
         recipe: &GraphicsRecipe<'_>,
         stages: &[DeviceShaderStage<'_>],
+        stage_fingerprints: &[[u8; 32]],
         bindings: &[BindingLayout],
         samples: vk::SampleCountFlags,
         rate_op: vk::FragmentShadingRateCombinerOpKHR,
         identity: Option<GraphicsIdentity>,
     ) -> Result<Pipeline, Error> {
         self.create_graphics(
-            recipe, stages, bindings, samples, false, 0, rate_op, true, identity, false,
+            recipe,
+            stages,
+            stage_fingerprints,
+            bindings,
+            samples,
+            false,
+            0,
+            rate_op,
+            true,
+            identity,
+            false,
         )
+    }
+
+    pub fn prewarm_graphics_stage(
+        &self,
+        stage: &DeviceShaderStage<'_>,
+        fingerprint: [u8; 32],
+        bindings: &[BindingLayout],
+    ) -> Result<bool, Error> {
+        self.0.gpl.prewarm_stage(&self.0, stage, fingerprint, bindings)
     }
 
     pub(crate) fn stencil_mask(
@@ -352,6 +375,7 @@ impl PipelineCompiler {
             &recipe,
             &stages,
             &[],
+            &[],
             samples,
             false,
             0,
@@ -368,10 +392,12 @@ impl PipelineCompiler {
         Ok(pipeline)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn create_graphics(
         &self,
         recipe: &GraphicsRecipe<'_>,
         stages: &[DeviceShaderStage<'_>],
+        stage_fingerprints: &[[u8; 32]],
         bindings: &[BindingLayout],
         samples: vk::SampleCountFlags,
         sample_shading: bool,
@@ -397,9 +423,27 @@ impl PipelineCompiler {
             rate_op,
             dynamic_stencil_mask,
         );
-        let result = unsafe {
-            create_device_graphics(&self.0.vk, recipe, stages, &options, self.0.artifacts.get())
-        }?;
+        let result = if gpl::GplCache::eligible(
+            &self.0,
+            &pipeline.0,
+            stages,
+            stage_fingerprints,
+            &options,
+        ) {
+            self.0.gpl.create_or_link(
+                &self.0,
+                &pipeline.0,
+                recipe,
+                stages,
+                stage_fingerprints,
+                &options,
+                false,
+            )?
+        } else {
+            unsafe {
+                create_device_graphics(&self.0.vk, recipe, stages, &options, self.0.artifacts.get())
+            }?
+        };
         pipeline.0.executable.set(Ok(result)).unwrap();
         Ok(pipeline)
     }

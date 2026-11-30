@@ -188,7 +188,10 @@ pub(super) mod extensions {
         pub depth_clip_control: bool,
         pub view_2d: bool,
         pub dynamic_vertex_input: bool,
+        pub extended_dynamic_state2: bool,
         pub extended_dynamic_state3: bool,
+        pub pipeline_library: bool,
+        pub graphics_pipeline_library: bool,
         pub shading_rate: bool,
         pub generated_commands: bool,
     }
@@ -238,8 +241,17 @@ pub(super) mod extensions {
                     ash::ext::vertex_input_dynamic_state::NAME,
                 ),
                 (
+                    self.extended_dynamic_state2,
+                    ash::ext::extended_dynamic_state2::NAME,
+                ),
+                (
                     self.extended_dynamic_state3,
                     ash::ext::extended_dynamic_state3::NAME,
+                ),
+                (self.pipeline_library, ash::khr::pipeline_library::NAME),
+                (
+                    self.graphics_pipeline_library,
+                    ash::ext::graphics_pipeline_library::NAME,
                 ),
                 (self.shading_rate, ash::khr::fragment_shading_rate::NAME),
                 (self.generated_commands, super::super::generated::NAME),

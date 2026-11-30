@@ -1,0 +1,698 @@
+//! Cached 4-part Graphics Pipeline Libraries and fast-linking (VK_EXT_graphics_pipeline_library).
+use super::*;
+use crate::context::Context;
+use ash::vk::{self, Handle};
+use native_vk::graphics::{
+    DeviceGraphicsOptions, DeviceShaderStage, GraphicsLibraryPart, GraphicsRecipe,
+    create_device_graphics_library, link_device_graphics_libraries,
+};
+use platform::fast_hash::FastHashMap;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
+
+struct Slot {
+    handle: AtomicU64,
+    build: Mutex<()>,
+}
+
+impl Slot {
+    fn new() -> Self {
+        Self {
+            handle: AtomicU64::new(0),
+            build: Mutex::new(()),
+        }
+    }
+}
+
+struct PartCache<K> {
+    entries: Mutex<FastHashMap<K, Arc<Slot>>>,
+}
+
+impl<K> Default for PartCache<K> {
+    fn default() -> Self {
+        Self {
+            entries: Mutex::new(FastHashMap::default()),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum HitKind {
+    Memory,
+    Disk,
+    Compiled,
+}
+
+impl<K: Eq + std::hash::Hash> PartCache<K> {
+    fn get_or_create(
+        &self,
+        key: K,
+        cache_only: bool,
+        build: impl FnOnce(bool) -> Result<vk::Pipeline, vk::Result>,
+    ) -> Result<(vk::Pipeline, HitKind), vk::Result> {
+        let slot = {
+            let mut map = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+            map.entry(key).or_insert_with(|| Arc::new(Slot::new())).clone()
+        };
+        let raw = slot.handle.load(Ordering::Acquire);
+        if raw != 0 {
+            return Ok((vk::Pipeline::from_raw(raw), HitKind::Memory));
+        }
+        let _guard = slot.build.lock().unwrap_or_else(|p| p.into_inner());
+        let raw = slot.handle.load(Ordering::Acquire);
+        if raw != 0 {
+            return Ok((vk::Pipeline::from_raw(raw), HitKind::Memory));
+        }
+        let handle = build(cache_only)?;
+        slot.handle.store(handle.as_raw(), Ordering::Release);
+        let kind = if cache_only {
+            HitKind::Disk
+        } else {
+            HitKind::Compiled
+        };
+        Ok((handle, kind))
+    }
+
+    fn destroy(&self, vk: &ash::Device) {
+        let mut map = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        for (_, slot) in map.drain() {
+            let raw = slot.handle.swap(0, Ordering::AcqRel);
+            if raw != 0 {
+                unsafe { vk.destroy_pipeline(vk::Pipeline::from_raw(raw), None) };
+            }
+        }
+    }
+}
+
+#[derive(Eq, Hash, PartialEq)]
+struct ViKey {
+    topology: i32,
+    dynamic_vertex_input: bool,
+    dynamic_raster_values: bool,
+    bindings: Box<[[u32; 3]]>,
+    attributes: Box<[[u32; 4]]>,
+    primitive_restart: bool,
+}
+
+#[derive(Eq, Hash, PartialEq)]
+struct StageKey {
+    stage: u32,
+    fingerprint: [u8; 32],
+    specialization: Box<[(u32, u32)]>,
+    subgroup32: bool,
+    full_subgroups: bool,
+}
+
+impl StageKey {
+    fn from_stage(stage: &DeviceShaderStage<'_>, fingerprint: [u8; 32]) -> Self {
+        Self {
+            stage: stage.stage.as_raw(),
+            fingerprint,
+            specialization: stage.specialization.into(),
+            subgroup32: stage.subgroup32,
+            full_subgroups: stage.full_subgroups,
+        }
+    }
+}
+
+#[derive(Eq, Hash, PartialEq)]
+struct PreRasterKey {
+    stages: Box<[StageKey]>,
+    bindings: Box<[BindingLayout]>,
+    rate_op: Option<i32>,
+    patch_control_points: u32,
+    depth_clamp: bool,
+    polygon: i32,
+    provoking_last: bool,
+    negative_one_to_one: bool,
+}
+
+#[derive(Eq, Hash, PartialEq)]
+struct FsKey {
+    stage: Option<StageKey>,
+    bindings: Box<[BindingLayout]>,
+    rate_op: Option<i32>,
+    samples: u32,
+    sample_shading: bool,
+    sample_mask: u32,
+    alpha_to_coverage: bool,
+    dynamic_stencil_mask: bool,
+}
+
+#[derive(Eq, Hash, PartialEq)]
+struct FoKey {
+    colors: Box<[i32]>,
+    depth_format: i32,
+    stencil_format: i32,
+    samples: u32,
+    sample_shading: bool,
+    sample_mask: u32,
+    alpha_to_coverage: bool,
+    logic_op_enable: bool,
+    logic_op: Option<i32>,
+    static_blends: Box<[[i32; 8]]>,
+}
+
+#[derive(Default)]
+pub(crate) struct GplCache {
+    vi: PartCache<ViKey>,
+    pre_raster: PartCache<PreRasterKey>,
+    fragment_shader: PartCache<FsKey>,
+    fragment_output: PartCache<FoKey>,
+    fast_links: AtomicU64,
+    stage_compiles: AtomicU64,
+    stage_mem_hits: AtomicU64,
+    stage_disk_hits: AtomicU64,
+    vi_built: AtomicU64,
+    fo_built: AtomicU64,
+    logged: AtomicBool,
+}
+
+impl GplCache {
+    pub(crate) fn eligible(
+        ctx: &Context,
+        pipeline: &Installed,
+        stages: &[DeviceShaderStage<'_>],
+        fingerprints: &[[u8; 32]],
+        options: &DeviceGraphicsOptions<'_>,
+    ) -> bool {
+        ctx.caps.graphics_pipeline_library
+            && pipeline.raster_values.is_some()
+            && options.capture.is_none()
+            && stages.len() == fingerprints.len()
+            && !stages.is_empty()
+            && pipeline
+                .heap
+                .as_ref()
+                .is_some_and(|h| h.vk.uses_stage_windows())
+    }
+
+    pub(crate) fn create_or_link(
+        &self,
+        ctx: &Context,
+        pipeline: &Installed,
+        recipe: &GraphicsRecipe<'_>,
+        stages: &[DeviceShaderStage<'_>],
+        fingerprints: &[[u8; 32]],
+        options: &DeviceGraphicsOptions<'_>,
+        cache_only: bool,
+    ) -> Result<vk::Pipeline, vk::Result> {
+        let mut pre_stages = Vec::with_capacity(stages.len());
+        let mut pre_keys = Vec::with_capacity(stages.len());
+        let mut fs_stage = None;
+        let mut fs_key = None;
+        for (stage, &fp) in stages.iter().zip(fingerprints) {
+            if stage.stage == vk::ShaderStageFlags::FRAGMENT {
+                fs_key = Some(StageKey::from_stage(stage, fp));
+                fs_stage = Some(clone_stage(stage));
+            } else {
+                pre_keys.push(StageKey::from_stage(stage, fp));
+                pre_stages.push(clone_stage(stage));
+            }
+        }
+        let mesh = pre_stages
+            .iter()
+            .any(|s| s.stage == vk::ShaderStageFlags::MESH_EXT);
+
+        let mut pre_slots = BTreeMap::new();
+        let mut fs_slots = BTreeMap::new();
+        for (&slot, &binding) in &pipeline.bindings {
+            if binding.stages == vk::ShaderStageFlags::FRAGMENT {
+                fs_slots.insert(slot, binding);
+            } else if !binding.stages.contains(vk::ShaderStageFlags::FRAGMENT) {
+                pre_slots.insert(slot, binding);
+            } else {
+                return Err(vk::Result::ERROR_INITIALIZATION_FAILED);
+            }
+        }
+        let pre_bindings: Box<[BindingLayout]> = pre_slots.values().copied().collect();
+        let fs_bindings: Box<[BindingLayout]> = fs_slots.values().copied().collect();
+
+        let eds3 = if options.dynamic_raster_values {
+            options.dynamic_state3
+        } else {
+            native_vk::graphics::DynamicState3Caps::default()
+        };
+        let pre_key = PreRasterKey {
+            stages: pre_keys.into_boxed_slice(),
+            bindings: pre_bindings,
+            rate_op: options.rate_op.map(|op| op.as_raw()),
+            patch_control_points: options.patch_control_points,
+            depth_clamp: if eds3.depth_clamp_enable {
+                false
+            } else {
+                recipe.raster.depth_clamp
+            },
+            polygon: if eds3.polygon_mode {
+                vk::PolygonMode::FILL.as_raw()
+            } else {
+                recipe.raster.polygon.as_raw()
+            },
+            provoking_last: if eds3.provoking_vertex_mode {
+                false
+            } else {
+                recipe.raster.provoking_vertex_last
+            },
+            negative_one_to_one: if eds3.depth_clip_negative_one_to_one {
+                false
+            } else {
+                recipe.negative_one_to_one
+            },
+        };
+        let fs_key = FsKey {
+            stage: fs_key,
+            bindings: fs_bindings,
+            rate_op: options.rate_op.map(|op| op.as_raw()),
+            samples: if eds3.rasterization_samples {
+                vk::SampleCountFlags::TYPE_1.as_raw()
+            } else {
+                options.samples.as_raw()
+            },
+            sample_shading: options.sample_shading,
+            sample_mask: if eds3.sample_mask {
+                u32::MAX
+            } else {
+                recipe.sample_mask
+            },
+            alpha_to_coverage: if eds3.alpha_to_coverage_enable {
+                false
+            } else {
+                recipe.alpha_to_coverage
+            },
+            dynamic_stencil_mask: options.dynamic_stencil_mask,
+        };
+
+        let (pre_lib, pre_hit) = self.pre_raster.get_or_create(pre_key, cache_only, |probe| {
+            let plan = ctx
+                .heap_plans
+                .get(ctx, &pre_slots)
+                .map_err(|_| vk::Result::ERROR_INITIALIZATION_FAILED)?;
+            let pre_opts = DeviceGraphicsOptions {
+                cache_only: probe,
+                heap: Some(&plan.vk),
+                layout: vk::PipelineLayout::null(),
+                capture: None,
+                trace_id: None,
+                ..*options
+            };
+            unsafe {
+                create_device_graphics_library(
+                    &ctx.vk,
+                    GraphicsLibraryPart::PreRaster,
+                    recipe,
+                    &pre_stages,
+                    &pre_opts,
+                    ctx.artifacts.get(),
+                )
+            }
+        })?;
+        self.record_stage_hit(pre_hit);
+
+        let fs_stage_slice: &[DeviceShaderStage<'_>] = match &fs_stage {
+            Some(s) => std::slice::from_ref(s),
+            None => &[],
+        };
+        let (fs_lib, fs_hit) = self
+            .fragment_shader
+            .get_or_create(fs_key, cache_only, |probe| {
+                let plan = ctx
+                    .heap_plans
+                    .get(ctx, &fs_slots)
+                    .map_err(|_| vk::Result::ERROR_INITIALIZATION_FAILED)?;
+                let fs_opts = DeviceGraphicsOptions {
+                    cache_only: probe,
+                    heap: Some(&plan.vk),
+                    layout: vk::PipelineLayout::null(),
+                    capture: None,
+                    trace_id: None,
+                    ..*options
+                };
+                unsafe {
+                    create_device_graphics_library(
+                        &ctx.vk,
+                        GraphicsLibraryPart::FragmentShader,
+                        recipe,
+                        fs_stage_slice,
+                        &fs_opts,
+                        ctx.artifacts.get(),
+                    )
+                }
+            })?;
+        if !fs_stage_slice.is_empty() {
+            self.record_stage_hit(fs_hit);
+        }
+
+        let fo_key = FoKey {
+            colors: recipe.colors.iter().map(|c| c.format.as_raw()).collect(),
+            depth_format: recipe.depth_format.as_raw(),
+            stencil_format: recipe.stencil_format.as_raw(),
+            samples: if eds3.rasterization_samples {
+                vk::SampleCountFlags::TYPE_1.as_raw()
+            } else {
+                options.samples.as_raw()
+            },
+            sample_shading: options.sample_shading,
+            sample_mask: if eds3.sample_mask {
+                u32::MAX
+            } else {
+                recipe.sample_mask
+            },
+            alpha_to_coverage: if eds3.alpha_to_coverage_enable {
+                false
+            } else {
+                recipe.alpha_to_coverage
+            },
+            logic_op_enable: !eds3.logic_op_enable && recipe.logic_op.is_some(),
+            logic_op: if eds3.logic_op {
+                None
+            } else {
+                recipe.logic_op.map(|op| op.as_raw())
+            },
+            static_blends: if eds3.dynamic_color_blend() {
+                Box::default()
+            } else {
+                recipe
+                    .colors
+                    .iter()
+                    .map(|c| {
+                        let b = &c.blend;
+                        [
+                            b.blend_enable as i32,
+                            b.src_color_blend_factor.as_raw(),
+                            b.dst_color_blend_factor.as_raw(),
+                            b.color_blend_op.as_raw(),
+                            b.src_alpha_blend_factor.as_raw(),
+                            b.dst_alpha_blend_factor.as_raw(),
+                            b.alpha_blend_op.as_raw(),
+                            b.color_write_mask.as_raw() as i32,
+                        ]
+                    })
+                    .collect()
+            },
+        };
+        let (fo_lib, fo_hit) = self.fragment_output.get_or_create(fo_key, false, |_| {
+            let fo_opts = DeviceGraphicsOptions {
+                cache_only: false,
+                capture: None,
+                trace_id: None,
+                ..*options
+            };
+            unsafe {
+                create_device_graphics_library(
+                    &ctx.vk,
+                    GraphicsLibraryPart::FragmentOutput,
+                    recipe,
+                    &[],
+                    &fo_opts,
+                    None,
+                )
+            }
+        })?;
+        if matches!(fo_hit, HitKind::Compiled) {
+            self.fo_built.fetch_add(1, Ordering::Relaxed);
+        }
+
+        if mesh {
+            let libs = [pre_lib, fs_lib, fo_lib];
+            let linked = unsafe { link_device_graphics_libraries(&ctx.vk, &libs, true) }?;
+            self.fast_links.fetch_add(1, Ordering::Relaxed);
+            return Ok(linked);
+        }
+
+        let vi_key = ViKey {
+            topology: if !options.dynamic_raster_values {
+                recipe.topology.as_raw()
+            } else if eds3.primitive_topology_unrestricted {
+                vk::PrimitiveTopology::TRIANGLE_LIST.as_raw()
+            } else {
+                canonical_topology_class(recipe.topology).as_raw()
+            },
+            dynamic_vertex_input: options.dynamic_vertex_input,
+            dynamic_raster_values: options.dynamic_raster_values,
+            bindings: if options.dynamic_vertex_input {
+                Box::default()
+            } else {
+                recipe
+                    .vertex_bindings
+                    .iter()
+                    .map(|b| [b.binding, b.stride, b.input_rate.as_raw() as u32])
+                    .collect()
+            },
+            attributes: if options.dynamic_vertex_input {
+                Box::default()
+            } else {
+                recipe
+                    .vertex_attributes
+                    .iter()
+                    .map(|a| [a.location, a.binding, a.format.as_raw() as u32, a.offset])
+                    .collect()
+            },
+            primitive_restart: !options.dynamic_raster_values && recipe.primitive_restart,
+        };
+        let (vi_lib, vi_hit) = self.vi.get_or_create(vi_key, false, |_| {
+            let vi_opts = DeviceGraphicsOptions {
+                cache_only: false,
+                capture: None,
+                trace_id: None,
+                ..*options
+            };
+            unsafe {
+                create_device_graphics_library(
+                    &ctx.vk,
+                    GraphicsLibraryPart::VertexInput,
+                    recipe,
+                    &[],
+                    &vi_opts,
+                    None,
+                )
+            }
+        })?;
+        if matches!(vi_hit, HitKind::Compiled) {
+            self.vi_built.fetch_add(1, Ordering::Relaxed);
+        }
+
+        let libs = [vi_lib, pre_lib, fs_lib, fo_lib];
+        let linked = unsafe { link_device_graphics_libraries(&ctx.vk, &libs, true) }?;
+        self.fast_links.fetch_add(1, Ordering::Relaxed);
+        Ok(linked)
+    }
+
+    pub(crate) fn prewarm_stage(
+        &self,
+        ctx: &Context,
+        stage: &DeviceShaderStage<'_>,
+        fingerprint: [u8; 32],
+        bindings: &[BindingLayout],
+    ) -> Result<bool, Error> {
+        if !ctx.caps.graphics_pipeline_library || !ctx.caps.graphics_descriptor_heap {
+            return Ok(false);
+        }
+        let part = match stage.stage {
+            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::MESH_EXT => {
+                GraphicsLibraryPart::PreRaster
+            }
+            vk::ShaderStageFlags::FRAGMENT => GraphicsLibraryPart::FragmentShader,
+            _ => return Ok(false),
+        };
+        let mut slots = BTreeMap::new();
+        for &b in bindings {
+            if (b.count == 0) != b.runtime
+                || !stage.stage.contains(b.stages)
+                || slots.insert(b.binding, b).is_some()
+            {
+                return Ok(false);
+            }
+        }
+        let plan = ctx.heap_plans.get(ctx, &slots)?;
+        if !plan.vk.uses_stage_windows() {
+            return Ok(false);
+        }
+        let sorted_bindings: Box<[BindingLayout]> = slots.values().copied().collect();
+        let mesh = stage.stage == vk::ShaderStageFlags::MESH_EXT;
+        let dynamic_vertex_input = !mesh && ctx.caps.dynamic_vertex_input;
+        let eds3 = ctx.caps.dynamic_state3;
+        let recipe = GraphicsRecipe {
+            vertex_bindings: &[],
+            vertex_attributes: &[],
+            topology: vk::PrimitiveTopology::TRIANGLE_LIST,
+            primitive_restart: false,
+            raster: native_vk::graphics::RasterState {
+                polygon: vk::PolygonMode::FILL,
+                cull: vk::CullModeFlags::NONE,
+                front: vk::FrontFace::COUNTER_CLOCKWISE,
+                depth_clamp: false,
+                discard: false,
+                depth_bias: None,
+                line_width: 1.0,
+                provoking_vertex_last: false,
+            },
+            depth: native_vk::graphics::DepthState::default(),
+            depth_bounds: None,
+            colors: &[],
+            depth_format: vk::Format::UNDEFINED,
+            stencil_format: vk::Format::UNDEFINED,
+            logic_op: None,
+            blend_constants: [0.0; 4],
+            sample_mask: u32::MAX,
+            alpha_to_coverage: false,
+            negative_one_to_one: false,
+        };
+        let options = DeviceGraphicsOptions {
+            cache_only: false,
+            dynamic_vertex_input,
+            dynamic_raster_values: true,
+            dynamic_state3: eds3,
+            trace_id: None,
+            capture: None,
+            rate_op: None,
+            layout: vk::PipelineLayout::null(),
+            heap: Some(&plan.vk),
+            samples: vk::SampleCountFlags::TYPE_1,
+            sample_shading: false,
+            patch_control_points: 0,
+            dynamic_stencil_mask: false,
+        };
+        let stage_slice = std::slice::from_ref(stage);
+        let probe = |cache_only| -> Result<HitKind, vk::Result> {
+            let res = match part {
+                GraphicsLibraryPart::PreRaster => {
+                    let key = PreRasterKey {
+                        stages: vec![StageKey::from_stage(stage, fingerprint)].into_boxed_slice(),
+                        bindings: sorted_bindings.clone(),
+                        rate_op: None,
+                        patch_control_points: 0,
+                        depth_clamp: false,
+                        polygon: vk::PolygonMode::FILL.as_raw(),
+                        provoking_last: false,
+                        negative_one_to_one: false,
+                    };
+                    self.pre_raster.get_or_create(key, cache_only, |p| {
+                        let mut opts = DeviceGraphicsOptions {
+                            cache_only: p,
+                            ..options
+                        };
+                        opts.heap = Some(&plan.vk);
+                        unsafe {
+                            create_device_graphics_library(
+                                &ctx.vk,
+                                GraphicsLibraryPart::PreRaster,
+                                &recipe,
+                                stage_slice,
+                                &opts,
+                                ctx.artifacts.get(),
+                            )
+                        }
+                    })
+                }
+                GraphicsLibraryPart::FragmentShader => {
+                    let key = FsKey {
+                        stage: Some(StageKey::from_stage(stage, fingerprint)),
+                        bindings: sorted_bindings.clone(),
+                        rate_op: None,
+                        samples: vk::SampleCountFlags::TYPE_1.as_raw(),
+                        sample_shading: false,
+                        sample_mask: u32::MAX,
+                        alpha_to_coverage: false,
+                        dynamic_stencil_mask: false,
+                    };
+                    self.fragment_shader.get_or_create(key, cache_only, |p| {
+                        let mut opts = DeviceGraphicsOptions {
+                            cache_only: p,
+                            ..options
+                        };
+                        opts.heap = Some(&plan.vk);
+                        unsafe {
+                            create_device_graphics_library(
+                                &ctx.vk,
+                                GraphicsLibraryPart::FragmentShader,
+                                &recipe,
+                                stage_slice,
+                                &opts,
+                                ctx.artifacts.get(),
+                            )
+                        }
+                    })
+                }
+                _ => unreachable!(),
+            };
+            res.map(|(_, hit)| hit)
+        };
+        if ctx.caps.pipeline_cache_control {
+            match probe(true) {
+                Ok(hit) => {
+                    self.record_stage_hit(hit);
+                    return Ok(false);
+                }
+                Err(vk::Result::PIPELINE_COMPILE_REQUIRED) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let hit = probe(false)?;
+        self.record_stage_hit(hit);
+        Ok(matches!(hit, HitKind::Compiled))
+    }
+
+    fn record_stage_hit(&self, hit: HitKind) {
+        match hit {
+            HitKind::Memory => {
+                self.stage_mem_hits.fetch_add(1, Ordering::Relaxed);
+            }
+            HitKind::Disk => {
+                self.stage_disk_hits.fetch_add(1, Ordering::Relaxed);
+            }
+            HitKind::Compiled => {
+                self.stage_compiles.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub(crate) fn log_stats(&self) {
+        if self.logged.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let fast_links = self.fast_links.load(Ordering::Relaxed);
+        let stage_compiles = self.stage_compiles.load(Ordering::Relaxed);
+        let stage_mem_hits = self.stage_mem_hits.load(Ordering::Relaxed);
+        let stage_disk_hits = self.stage_disk_hits.load(Ordering::Relaxed);
+        let vi = self.vi_built.load(Ordering::Relaxed);
+        let fo = self.fo_built.load(Ordering::Relaxed);
+        if fast_links != 0 || stage_compiles != 0 || stage_mem_hits != 0 || stage_disk_hits != 0 {
+            eprintln!(
+                "nvn.gpl_stats fast_links={fast_links} stage_compiles={stage_compiles} stage_mem_hits={stage_mem_hits} stage_disk_hits={stage_disk_hits} vi={vi} fo={fo}"
+            );
+        }
+    }
+
+    pub(crate) fn destroy(&self, vk: &ash::Device) {
+        self.log_stats();
+        self.vi.destroy(vk);
+        self.pre_raster.destroy(vk);
+        self.fragment_shader.destroy(vk);
+        self.fragment_output.destroy(vk);
+    }
+}
+
+fn clone_stage<'a>(stage: &DeviceShaderStage<'a>) -> DeviceShaderStage<'a> {
+    DeviceShaderStage {
+        stage: stage.stage,
+        spirv: stage.spirv,
+        specialization: stage.specialization,
+        subgroup32: stage.subgroup32,
+        full_subgroups: stage.full_subgroups,
+    }
+}
+
+fn canonical_topology_class(topology: vk::PrimitiveTopology) -> vk::PrimitiveTopology {
+    use vk::PrimitiveTopology as T;
+    match topology {
+        T::PATCH_LIST => T::PATCH_LIST,
+        T::POINT_LIST => T::POINT_LIST,
+        T::LINE_LIST
+        | T::LINE_STRIP
+        | T::LINE_LIST_WITH_ADJACENCY
+        | T::LINE_STRIP_WITH_ADJACENCY => T::LINE_LIST,
+        _ => T::TRIANGLE_LIST,
+    }
+}

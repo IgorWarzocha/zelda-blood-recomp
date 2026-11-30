@@ -58,6 +58,7 @@ pub struct GpuCaps {
     pub dynamic_vertex_input: bool,
     pub vertex_divisors: super::VertexDivisorCaps,
     pub dynamic_state3: super::DynamicState3Caps,
+    pub graphics_pipeline_library: bool,
     pub validation_layers: bool,
     pub cooperative_matrix: bool,
     pub vulkan_memory_model: bool,
@@ -145,6 +146,7 @@ impl GameRenderer {
                 dynamic_vertex_input: l.vertex_input.is_some(),
                 vertex_divisors: l.vertex_divisors,
                 dynamic_state3: l.dynamic_state3,
+                graphics_pipeline_library: l.graphics_pipeline_library,
                 validation_layers: l.validation_layers,
                 cooperative_matrix: l.cooperative_matrix,
                 vulkan_memory_model: l.vulkan_memory_model,
@@ -335,6 +337,10 @@ impl RetainedDevice {
 
     pub fn vertex_input(&self) -> Option<&ash::ext::vertex_input_dynamic_state::Device> {
         self.owner.logical.vertex_input.as_ref()
+    }
+
+    pub fn extended_dynamic_state2(&self) -> Option<&ash::ext::extended_dynamic_state2::Device> {
+        self.owner.logical.extended_dynamic_state2.as_ref()
     }
 
     pub fn extended_dynamic_state3(&self) -> Option<&ash::ext::extended_dynamic_state3::Device> {

@@ -147,7 +147,9 @@ impl Fixed {
             } else {
                 std::array::from_fn(|i| g.blend(i).unwrap_or(BLEND) & !7)
             },
-            color: if dynamic_color_blend {
+            color: if dynamic_color_blend && eds3.logic_op_enable && eds3.logic_op {
+                0
+            } else if dynamic_color_blend {
                 raw_color & 0xf00
             } else {
                 raw_color
@@ -302,11 +304,18 @@ impl Key {
     ) -> Result<Installed, InstallError> {
         let p = &self.fixed;
         let identity = self.diagnostic(Some(recipe_identity));
+        let fingerprints: Vec<_> = e
+            .artifacts
+            .into_iter()
+            .flatten()
+            .map(|a| a.fingerprint)
+            .collect();
         let pipeline = self.prepare(device.caps(), e, |recipe, shaders| {
             device
                 .guest_graphics(
                     recipe,
                     shaders,
+                    &fingerprints,
                     &self.descriptors,
                     p.samples,
                     p.rate.op,

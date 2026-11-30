@@ -40,6 +40,7 @@ pub struct RasterValues {
     pub(crate) depth_clamp: bool,
     pub(crate) alpha_to_coverage: bool,
     pub(crate) logic_op_enable: bool,
+    pub(crate) logic_op: u8,
     pub(crate) provoking_vertex_last: bool,
     pub(crate) negative_one_to_one: bool,
 }
@@ -105,6 +106,7 @@ impl RasterValues {
         sample_mask: u32,
         alpha_to_coverage: bool,
         logic_op_enable: bool,
+        logic_op: vk::LogicOp,
         color_blend_enable: u8,
         color_write_masks: [u8; 8],
         color_blend_equations: [[u8; 6]; 8],
@@ -146,6 +148,7 @@ impl RasterValues {
             depth_clamp,
             alpha_to_coverage,
             logic_op_enable,
+            logic_op: logic_op.as_raw() as u8,
             provoking_vertex_last,
             negative_one_to_one,
         }
@@ -215,6 +218,11 @@ impl RasterValues {
     #[inline]
     fn polygon_mode(&self) -> vk::PolygonMode {
         vk::PolygonMode::from_raw(i32::from(self.polygon_mode))
+    }
+
+    #[inline]
+    fn logic_op(&self) -> vk::LogicOp {
+        vk::LogicOp::from_raw(i32::from(self.logic_op))
     }
 
     #[inline]
@@ -477,6 +485,12 @@ impl RasterDeclaration {
             }
             if p.is_none_or(|p| p.depth_bias_enable != values.depth_bias_enable) {
                 device.cmd_set_depth_bias_enable(command, values.depth_bias_enable);
+            }
+            if self.eds3.logic_op
+                && let Some(eds2) = ctx.renderer.extended_dynamic_state2()
+                && p.is_none_or(|p| p.logic_op != values.logic_op)
+            {
+                eds2.cmd_set_logic_op(command, values.logic_op());
             }
 
             // VK_EXT_extended_dynamic_state3

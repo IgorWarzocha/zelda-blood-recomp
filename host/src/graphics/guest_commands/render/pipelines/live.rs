@@ -36,7 +36,7 @@ impl Compiler {
                     .into_iter()
                     .flatten()
                     .zip(shaders)
-                    .map(|(a, s)| GraphicsStage::new(Words(Arc::clone(a)), s))
+                    .map(|(a, s)| GraphicsStage::new(Words(Arc::clone(a)), s, a.fingerprint))
                     .collect();
                 device
                     .defer_graphics(

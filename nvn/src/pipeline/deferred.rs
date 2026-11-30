@@ -5,6 +5,7 @@ use native_vk::graphics::ColorState;
 /// Own the validated SPIR-V through the driver's actual creation call.
 pub struct GraphicsStage<S> {
     words: S,
+    fingerprint: [u8; 32],
     stage: vk::ShaderStageFlags,
     constants: Box<[(u32, u32)]>,
     subgroup32: bool,
@@ -12,9 +13,10 @@ pub struct GraphicsStage<S> {
 }
 
 impl<S: AsRef<[u32]>> GraphicsStage<S> {
-    pub fn new(words: S, stage: &DeviceShaderStage<'_>) -> Self {
+    pub fn new(words: S, stage: &DeviceShaderStage<'_>, fingerprint: [u8; 32]) -> Self {
         Self {
             words,
+            fingerprint,
             stage: stage.stage,
             constants: stage.specialization.into(),
             subgroup32: stage.subgroup32,
@@ -144,8 +146,23 @@ impl<S: AsRef<[u32]>> GraphicsJob<S> {
             .iter()
             .map(GraphicsStage::borrow)
             .collect::<Vec<_>>();
+        let fingerprints = self.stages.iter().map(|s| s.fingerprint).collect::<Vec<_>>();
         let ctx = &self.pipeline.0.ctx;
-        unsafe { create_device_graphics(&ctx.vk, &recipe, &stages, &options, ctx.artifacts.get()) }
+        if gpl::GplCache::eligible(ctx, &self.pipeline.0, &stages, &fingerprints, &options) {
+            ctx.gpl.create_or_link(
+                ctx,
+                &self.pipeline.0,
+                &recipe,
+                &stages,
+                &fingerprints,
+                &options,
+                cache_only,
+            )
+        } else {
+            unsafe {
+                create_device_graphics(&ctx.vk, &recipe, &stages, &options, ctx.artifacts.get())
+            }
+        }
     }
 
     fn publish(&self, result: Result<vk::Pipeline, Error>) {

@@ -21,7 +21,40 @@ use ash::vk;
 use std::{collections::BTreeMap, sync::Arc};
 
 pub(super) const NATIVE_HEAP_BASE: u32 = 64;
-pub(super) const NATIVE_HEAP_END: u64 = 128;
+pub(super) const NATIVE_HEAP_END: u64 = 256;
+const RECORD_BYTES: u32 = 8;
+const FRAGMENT_HEAP_BASE: u32 = NATIVE_HEAP_BASE;
+const FRAGMENT_HEAP_SLOTS: usize = 12;
+const PRERASTER_HEAP_BASE: u32 = FRAGMENT_HEAP_BASE + FRAGMENT_HEAP_SLOTS as u32 * RECORD_BYTES;
+const PRERASTER_HEAP_SLOTS: usize = 8;
+const TASK_HEAP_BASE: u32 = PRERASTER_HEAP_BASE + PRERASTER_HEAP_SLOTS as u32 * RECORD_BYTES;
+const TASK_HEAP_SLOTS: usize = 4;
+
+#[derive(Clone, Copy)]
+enum StageWindow {
+    Fragment,
+    PreRaster,
+    Task,
+}
+
+fn stage_window(users: vk::ShaderStageFlags) -> Option<StageWindow> {
+    const PRERASTER: vk::ShaderStageFlags = vk::ShaderStageFlags::from_raw(
+        vk::ShaderStageFlags::VERTEX.as_raw()
+            | vk::ShaderStageFlags::TESSELLATION_CONTROL.as_raw()
+            | vk::ShaderStageFlags::TESSELLATION_EVALUATION.as_raw()
+            | vk::ShaderStageFlags::GEOMETRY.as_raw()
+            | vk::ShaderStageFlags::MESH_EXT.as_raw(),
+    );
+    if users == vk::ShaderStageFlags::FRAGMENT {
+        Some(StageWindow::Fragment)
+    } else if users == vk::ShaderStageFlags::TASK_EXT {
+        Some(StageWindow::Task)
+    } else if !users.is_empty() && (users & !PRERASTER).is_empty() {
+        Some(StageWindow::PreRaster)
+    } else {
+        None
+    }
+}
 
 fn stage_index(stage: vk::ShaderStageFlags) -> Result<usize, Error> {
     match stage {
@@ -38,7 +71,6 @@ fn stage_index(stage: vk::ShaderStageFlags) -> Result<usize, Error> {
 }
 
 const STAGES: usize = 8;
-const RECORD_BYTES: u32 = 8;
 
 /// Device-qualified canonical shader mappings. Counts and resource identities
 /// are launch facts; neither is part of a graphics executable's heap ABI.
@@ -50,6 +82,8 @@ struct Plan {
     mappings: [Vec<Mapping>; STAGES],
     stages: vk::ShaderStageFlags,
     bindings: BTreeMap<u32, Binding>,
+    push_slots: usize,
+    stage_windows: bool,
     resources: bool,
     samplers: bool,
     resident: Option<Arc<resident::ResidentHeap>>,
@@ -90,11 +124,50 @@ impl RetainedDevice {
             stages |= stage;
         }
 
-        let push_bytes = (schema.len() as u64)
-            .checked_mul(8)
-            .and_then(|n| n.checked_add(u64::from(NATIVE_HEAP_BASE)))
-            .ok_or(Error::Memory)?;
-        let resident = if !schema.is_empty() && push_bytes <= props.max_push_data {
+        let mut counts = [0usize; 3];
+        let mut all_partitioned = true;
+        for &(kind, users) in schema.values() {
+            let _ = kind;
+            match stage_window(users) {
+                Some(StageWindow::Fragment) => counts[0] += 1,
+                Some(StageWindow::PreRaster) => counts[1] += 1,
+                Some(StageWindow::Task) => counts[2] += 1,
+                None => {
+                    all_partitioned = false;
+                    break;
+                }
+            }
+        }
+        let use_windows = all_partitioned
+            && counts[0] <= FRAGMENT_HEAP_SLOTS
+            && counts[1] <= PRERASTER_HEAP_SLOTS
+            && counts[2] <= TASK_HEAP_SLOTS;
+
+        let mut next = [FRAGMENT_HEAP_BASE, PRERASTER_HEAP_BASE, TASK_HEAP_BASE];
+        let mut max_push_end = u64::from(NATIVE_HEAP_BASE);
+        let mut entries = Vec::with_capacity(schema.len());
+        for (index, (binding, (kind, users))) in schema.into_iter().enumerate() {
+            let push = if use_windows {
+                let slot = match stage_window(users).expect("partitioned window") {
+                    StageWindow::Fragment => &mut next[0],
+                    StageWindow::PreRaster => &mut next[1],
+                    StageWindow::Task => &mut next[2],
+                };
+                let push = *slot;
+                *slot += RECORD_BYTES;
+                push
+            } else {
+                u32::try_from(index)
+                    .ok()
+                    .and_then(|i| i.checked_mul(RECORD_BYTES))
+                    .and_then(|offset| NATIVE_HEAP_BASE.checked_add(offset))
+                    .ok_or(Error::Memory)?
+            };
+            max_push_end = max_push_end.max(u64::from(push) + u64::from(RECORD_BYTES));
+            entries.push((index, binding, kind, users, push));
+        }
+
+        let resident = if !entries.is_empty() && max_push_end <= props.max_push_data {
             match self.resident_heap() {
                 Ok(heap) => Some(heap),
                 Err(Error::Memory) => {
@@ -106,14 +179,25 @@ impl RetainedDevice {
         } else {
             None
         };
+        let stage_windows = use_windows && (entries.is_empty() || resident.is_some());
+        let push_slots = if entries.is_empty() || resident.is_none() {
+            entries.len()
+        } else {
+            ((max_push_end - u64::from(NATIVE_HEAP_BASE)) / u64::from(RECORD_BYTES)) as usize
+        };
         let mut mappings: [Vec<_>; STAGES] = std::array::from_fn(|_| Vec::new());
         let mut bindings = BTreeMap::new();
         let (mut resources, mut samplers) = (false, false);
-        for (index, (binding, (kind, users))) in schema.into_iter().enumerate() {
+        for (index, binding, kind, users, window_push) in entries {
             let record = u32::try_from(index)
                 .ok()
                 .and_then(|index| index.checked_mul(RECORD_BYTES))
                 .ok_or(Error::Memory)?;
+            let push = if resident.is_some() {
+                window_push
+            } else {
+                NATIVE_HEAP_BASE + record
+            };
             let (size, alignment) = descriptor_geometry(props, kind)?;
             samplers |= kind == vk::DescriptorType::SAMPLER;
             resources |= kind != vk::DescriptorType::SAMPLER;
@@ -122,17 +206,12 @@ impl RetainedDevice {
                 let stage = users.trailing_zeros();
                 users &= users - 1;
                 mappings[stage as usize].push(if resident.is_some() {
-                    Mapping::indirect_array(
-                        binding,
-                        kind,
-                        NATIVE_HEAP_BASE + index as u32 * 8,
-                        props,
-                    )?
+                    Mapping::indirect_array(binding, kind, push, props)?
                 } else {
                     Mapping::indirect_at(
                         binding,
                         kind,
-                        NATIVE_HEAP_BASE + stage * 8,
+                        NATIVE_HEAP_BASE + stage * RECORD_BYTES,
                         record,
                         props,
                     )?
@@ -145,7 +224,7 @@ impl RetainedDevice {
                     record,
                     size,
                     alignment,
-                    push: NATIVE_HEAP_BASE + index as u32 * 8,
+                    push,
                 },
             );
         }
@@ -154,6 +233,8 @@ impl RetainedDevice {
             mappings,
             stages,
             bindings,
+            push_slots,
+            stage_windows,
             resources,
             samplers,
             resident,
@@ -164,6 +245,10 @@ impl RetainedDevice {
 impl GraphicsHeapPlan {
     pub fn uses_resident_heap(&self) -> bool {
         self.0.resident.is_some()
+    }
+
+    pub fn uses_stage_windows(&self) -> bool {
+        self.0.stage_windows
     }
 
     pub(super) fn check_pipeline(

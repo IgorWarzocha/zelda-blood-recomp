@@ -144,6 +144,7 @@ pub(crate) struct Context {
     pub programs: crate::program::storage::Storage,
     pub(crate) color_pipelines: crate::color_clear::Cache,
     pub(crate) stencil_pipelines: crate::pipeline::StencilCache,
+    pub(crate) gpl: crate::pipeline::gpl::GplCache,
     pub tape_commands: Arc<crate::program::tapes::CommandRecycler>,
     pub tape_retirement: std::sync::OnceLock<std::sync::Weak<crate::program::tapes::Cache>>,
     pub owner_retirement: std::sync::OnceLock<std::sync::Weak<crate::retirement::Progress>>,
@@ -176,6 +177,7 @@ impl Context {
             programs: Default::default(),
             color_pipelines: Default::default(),
             stencil_pipelines: Default::default(),
+            gpl: Default::default(),
             tape_commands: Default::default(),
             tape_retirement: Default::default(),
             owner_retirement: Default::default(),
@@ -206,5 +208,11 @@ impl Context {
             heaps: lease.heaps,
             renderer: lease,
         })
+    }
+}
+
+impl Drop for Context {
+    fn drop(&mut self) {
+        self.gpl.destroy(&self.vk);
     }
 }

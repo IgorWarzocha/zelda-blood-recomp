@@ -712,6 +712,7 @@ pub(in crate::gpu) mod dynamic_state3 {
         pub alpha_to_coverage_enable: bool,
         pub alpha_to_one_enable: bool,
         pub logic_op_enable: bool,
+        pub logic_op: bool,
         pub color_blend_enable: bool,
         pub color_blend_equation: bool,
         pub color_write_mask: bool,
@@ -756,6 +757,7 @@ pub(in crate::gpu) mod dynamic_state3 {
             available: bool,
             provoking_last: bool,
             depth_clip_control: bool,
+            dynamic_logic_op: bool,
         ) -> Self {
             let mut queried = vk::PhysicalDeviceExtendedDynamicState3FeaturesEXT::default();
             let mut props = vk::PhysicalDeviceExtendedDynamicState3PropertiesEXT::default();
@@ -787,6 +789,7 @@ pub(in crate::gpu) mod dynamic_state3 {
                 alpha_to_one_enable: available
                     && queried.extended_dynamic_state3_alpha_to_one_enable != 0,
                 logic_op_enable: available && queried.extended_dynamic_state3_logic_op_enable != 0,
+                logic_op: dynamic_logic_op,
                 color_blend_enable: color_bundle,
                 color_blend_equation: color_bundle,
                 color_write_mask: color_bundle,

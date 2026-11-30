@@ -74,6 +74,11 @@ impl Logical {
         let dynamic_texture_offsets = maintenance8.enabled != 0;
         let mut matrix = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default();
         let has_matrix = has(ash::khr::cooperative_matrix::NAME);
+        let has_eds2 = has(ash::ext::extended_dynamic_state2::NAME);
+        let mut eds2_query = vk::PhysicalDeviceExtendedDynamicState2FeaturesEXT::default();
+        let has_gpl =
+            has(ash::khr::pipeline_library::NAME) && has(ash::ext::graphics_pipeline_library::NAME);
+        let mut gpl_query = vk::PhysicalDeviceGraphicsPipelineLibraryFeaturesEXT::default();
         let mut query = vk::PhysicalDeviceFeatures2::default()
             .push_next(&mut supported11)
             .push_next(&mut supported12)
@@ -98,6 +103,8 @@ impl Logical {
         query = policy::select(query, has_feedback, &mut feedback);
         query = policy::select(query, has_robustness2, &mut robustness2);
         query = policy::select(query, has_conditional, &mut conditional_query);
+        query = policy::select(query, has_eds2, &mut eds2_query);
+        query = policy::select(query, has_gpl, &mut gpl_query);
         unsafe {
             loaded
                 .instance()
@@ -153,12 +160,17 @@ impl Logical {
             subgroup.subgroup_size
         );
         let depth_clip_control = has_clip && clip.depth_clip_control != 0;
+        let dynamic_logic_op = has_eds2
+            && eds2_query.extended_dynamic_state2 != 0
+            && eds2_query.extended_dynamic_state2_logic_op != 0;
+        eprintln!("vk: VK_EXT_extended_dynamic_state2 logic_op enabled={dynamic_logic_op}");
         let mut dynamic_state3 = dynamic_state3::Features::query(
             loaded,
             adapter,
             has(ash::ext::extended_dynamic_state3::NAME),
             provoking_last,
             depth_clip_control,
+            dynamic_logic_op,
         );
         let dynamic_state3_caps = dynamic_state3.caps();
         let validation_layers = ["VK_INSTANCE_LAYERS", "VK_LOADER_LAYERS_ENABLE"]
@@ -182,6 +194,26 @@ impl Logical {
             && super::native_graphics::supported(loaded, adapter);
         eprintln!(
             "vk: descriptor-heap capability={native_graphics} (decoupled from GPL)"
+        );
+        let mut gpl_props = vk::PhysicalDeviceGraphicsPipelineLibraryPropertiesEXT::default();
+        if has_gpl {
+            let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut gpl_props);
+            unsafe {
+                loaded
+                    .instance()
+                    .get_physical_device_properties2(adapter.physical, &mut props);
+            }
+        }
+        let gpl_fast_linking = gpl_props.graphics_pipeline_library_fast_linking != 0;
+        let gpl_independent_interpolation =
+            gpl_props.graphics_pipeline_library_independent_interpolation_decoration != 0;
+        let graphics_pipeline_library = has_gpl
+            && gpl_query.graphics_pipeline_library != 0
+            && gpl_fast_linking
+            && native_graphics
+            && std::env::var_os("ZELDA_DISABLE_GPL").is_none();
+        eprintln!(
+            "vk: VK_EXT_graphics_pipeline_library enabled={graphics_pipeline_library} fast_linking={gpl_fast_linking} independent_interpolation={gpl_independent_interpolation}"
         );
         let (mut generated_features, generated_commands) = generated::query(
             loaded.instance(),
@@ -243,7 +275,10 @@ impl Logical {
             depth_clip_control,
             view_2d: adapter.view_2d,
             dynamic_vertex_input,
+            extended_dynamic_state2: dynamic_logic_op,
             extended_dynamic_state3: dynamic_state3.enabled(),
+            pipeline_library: graphics_pipeline_library,
+            graphics_pipeline_library,
             shading_rate: shading_rate.is_some(),
             generated_commands: generated_commands.is_some(),
         }
@@ -306,6 +341,13 @@ impl Logical {
         features = policy::select(features, maintenance10, &mut depth_copy);
         features = vertex_input.enable(features);
         features = dynamic_state3.enable(features);
+        let mut eds2_features = vk::PhysicalDeviceExtendedDynamicState2FeaturesEXT::default()
+            .extended_dynamic_state2(dynamic_logic_op)
+            .extended_dynamic_state2_logic_op(dynamic_logic_op);
+        let mut gpl_features = vk::PhysicalDeviceGraphicsPipelineLibraryFeaturesEXT::default()
+            .graphics_pipeline_library(graphics_pipeline_library);
+        features = policy::select(features, dynamic_logic_op, &mut eds2_features);
+        features = policy::select(features, graphics_pipeline_library, &mut gpl_features);
         features = policy::select(features, fault_reporting, &mut fault_features);
         features = policy::select(features, capture_request.is_some(), &mut capture_features);
         features = policy::select(features, conditional_rendering, &mut conditional);
@@ -425,10 +467,14 @@ impl Logical {
                 ash::ext::vertex_input_dynamic_state::Device::new(loaded.instance(), &device)
             }),
             vertex_divisors,
+            extended_dynamic_state2: dynamic_logic_op.then(|| {
+                ash::ext::extended_dynamic_state2::Device::new(loaded.instance(), &device)
+            }),
             extended_dynamic_state3: dynamic_state3.enabled().then(|| {
                 ash::ext::extended_dynamic_state3::Device::new(loaded.instance(), &device)
             }),
             dynamic_state3: dynamic_state3_caps,
+            graphics_pipeline_library,
             validation_layers,
             pipeline_cache_control: supported13.pipeline_creation_cache_control != 0,
             buffer_int64_atomics: supported12.shader_buffer_int64_atomics != 0,

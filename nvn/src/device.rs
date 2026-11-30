@@ -608,6 +608,7 @@ impl Drop for Device {
             }
         }
         self.preparation.0.seeds.release_closed();
+        self.ctx.gpl.log_stats();
         crate::publication::release_thread_local();
     }
 }

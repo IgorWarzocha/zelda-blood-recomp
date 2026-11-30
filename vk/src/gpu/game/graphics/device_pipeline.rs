@@ -49,6 +49,25 @@ pub struct DeviceShaderStage<'a> {
     pub full_subgroups: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum GraphicsLibraryPart {
+    VertexInput,
+    PreRaster,
+    FragmentShader,
+    FragmentOutput,
+}
+
+impl GraphicsLibraryPart {
+    pub(super) fn vk_flag(self) -> vk::GraphicsPipelineLibraryFlagsEXT {
+        match self {
+            Self::VertexInput => vk::GraphicsPipelineLibraryFlagsEXT::VERTEX_INPUT_INTERFACE,
+            Self::PreRaster => vk::GraphicsPipelineLibraryFlagsEXT::PRE_RASTERIZATION_SHADERS,
+            Self::FragmentShader => vk::GraphicsPipelineLibraryFlagsEXT::FRAGMENT_SHADER,
+            Self::FragmentOutput => vk::GraphicsPipelineLibraryFlagsEXT::FRAGMENT_OUTPUT_INTERFACE,
+        }
+    }
+}
+
 pub struct DeviceGraphicsOptions<'a> {
     pub cache_only: bool,
     pub dynamic_vertex_input: bool,
@@ -155,8 +174,173 @@ fn pipeline_result(
 /// Cache-only creation requires enabled pipeline creation cache control.
 /// A diagnostic capture must belong to this same device.
 /// Pipeline lifetime and submission synchronization are the caller's responsibility.
-pub unsafe fn create_device_graphics(
+fn collect_dynamic_states(
+    part: Option<GraphicsLibraryPart>,
+    mesh: bool,
+    options: &DeviceGraphicsOptions<'_>,
+) -> Vec<vk::DynamicState> {
+    use GraphicsLibraryPart as Part;
+    let include = |p: Part| part.is_none() || part == Some(p);
+    let include_msaa =
+        part.is_none() || matches!(part, Some(Part::FragmentShader | Part::FragmentOutput));
+    let eds3 = if options.dynamic_raster_values {
+        options.dynamic_state3
+    } else {
+        super::DynamicState3Caps::default()
+    };
+    let mut dynamic = Vec::with_capacity(36);
+    if include(Part::PreRaster) {
+        dynamic.extend(DYNAMIC_RECTANGLES);
+    }
+    if include(Part::VertexInput) && options.dynamic_vertex_input {
+        dynamic.extend([
+            vk::DynamicState::VERTEX_INPUT_EXT,
+            vk::DynamicState::VERTEX_INPUT_BINDING_STRIDE,
+        ]);
+    }
+    if options.dynamic_raster_values {
+        if include(Part::VertexInput) && !mesh {
+            dynamic.extend([
+                vk::DynamicState::PRIMITIVE_TOPOLOGY,
+                vk::DynamicState::PRIMITIVE_RESTART_ENABLE,
+            ]);
+        }
+        if include(Part::PreRaster) {
+            dynamic.extend([
+                vk::DynamicState::LINE_WIDTH,
+                vk::DynamicState::DEPTH_BIAS,
+                vk::DynamicState::CULL_MODE,
+                vk::DynamicState::FRONT_FACE,
+                vk::DynamicState::RASTERIZER_DISCARD_ENABLE,
+                vk::DynamicState::DEPTH_BIAS_ENABLE,
+            ]);
+            if eds3.depth_clamp_enable {
+                dynamic.push(vk::DynamicState::DEPTH_CLAMP_ENABLE_EXT);
+            }
+            if eds3.depth_clip_enable {
+                dynamic.push(vk::DynamicState::DEPTH_CLIP_ENABLE_EXT);
+            }
+            if eds3.polygon_mode {
+                dynamic.push(vk::DynamicState::POLYGON_MODE_EXT);
+            }
+            if eds3.provoking_vertex_mode {
+                dynamic.push(vk::DynamicState::PROVOKING_VERTEX_MODE_EXT);
+            }
+            if eds3.depth_clip_negative_one_to_one {
+                dynamic.push(vk::DynamicState::DEPTH_CLIP_NEGATIVE_ONE_TO_ONE_EXT);
+            }
+        }
+        if include(Part::FragmentShader) {
+            dynamic.extend([
+                vk::DynamicState::DEPTH_BOUNDS,
+                vk::DynamicState::STENCIL_COMPARE_MASK,
+                vk::DynamicState::STENCIL_REFERENCE,
+                vk::DynamicState::STENCIL_WRITE_MASK,
+                vk::DynamicState::DEPTH_TEST_ENABLE,
+                vk::DynamicState::DEPTH_WRITE_ENABLE,
+                vk::DynamicState::DEPTH_COMPARE_OP,
+                vk::DynamicState::DEPTH_BOUNDS_TEST_ENABLE,
+                vk::DynamicState::STENCIL_TEST_ENABLE,
+                vk::DynamicState::STENCIL_OP,
+            ]);
+        }
+        if include_msaa {
+            if eds3.rasterization_samples {
+                dynamic.push(vk::DynamicState::RASTERIZATION_SAMPLES_EXT);
+            }
+            if eds3.sample_mask {
+                dynamic.push(vk::DynamicState::SAMPLE_MASK_EXT);
+            }
+            if eds3.alpha_to_coverage_enable {
+                dynamic.push(vk::DynamicState::ALPHA_TO_COVERAGE_ENABLE_EXT);
+            }
+            if eds3.alpha_to_one_enable {
+                dynamic.push(vk::DynamicState::ALPHA_TO_ONE_ENABLE_EXT);
+            }
+        }
+        if include(Part::FragmentOutput) {
+            dynamic.push(vk::DynamicState::BLEND_CONSTANTS);
+            if eds3.logic_op_enable {
+                dynamic.push(vk::DynamicState::LOGIC_OP_ENABLE_EXT);
+            }
+            if eds3.logic_op {
+                dynamic.push(vk::DynamicState::LOGIC_OP_EXT);
+            }
+            if eds3.dynamic_color_blend() {
+                dynamic.extend([
+                    vk::DynamicState::COLOR_BLEND_ENABLE_EXT,
+                    vk::DynamicState::COLOR_BLEND_EQUATION_EXT,
+                    vk::DynamicState::COLOR_WRITE_MASK_EXT,
+                ]);
+            }
+        }
+    }
+    if include(Part::FragmentShader) && options.dynamic_stencil_mask {
+        for state in [
+            vk::DynamicState::STENCIL_WRITE_MASK,
+            vk::DynamicState::STENCIL_REFERENCE,
+        ] {
+            if !dynamic.contains(&state) {
+                dynamic.push(state);
+            }
+        }
+    }
+    dynamic
+}
+
+fn canonicalize_recipe<'a>(
+    recipe: &'a GraphicsRecipe<'a>,
+    static_recipe: &'a mut Option<GraphicsRecipe<'a>>,
+    mesh: bool,
+    options: &DeviceGraphicsOptions<'_>,
+) -> &'a GraphicsRecipe<'a> {
+    if !(options.dynamic_vertex_input || options.dynamic_raster_values) {
+        return recipe;
+    }
+    let eds3 = options.dynamic_state3;
+    let mut r = *recipe;
+    if options.dynamic_vertex_input {
+        r.vertex_bindings = &[];
+        r.vertex_attributes = &[];
+    }
+    if options.dynamic_raster_values {
+        if !mesh {
+            r.primitive_restart = false;
+        }
+        r.depth_bounds = None;
+        r.raster.discard = false;
+        r.raster.cull = vk::CullModeFlags::NONE;
+        r.raster.front = vk::FrontFace::COUNTER_CLOCKWISE;
+        r.raster.line_width = 1.0;
+        r.raster.depth_bias = None;
+        r.depth = Default::default();
+        r.blend_constants = [0.0; 4];
+        if eds3.depth_clamp_enable {
+            r.raster.depth_clamp = false;
+        }
+        if eds3.polygon_mode {
+            r.raster.polygon = vk::PolygonMode::FILL;
+        }
+        if eds3.provoking_vertex_mode {
+            r.raster.provoking_vertex_last = false;
+        }
+        if eds3.depth_clip_negative_one_to_one {
+            r.negative_one_to_one = false;
+        }
+        if eds3.alpha_to_coverage_enable {
+            r.alpha_to_coverage = false;
+        }
+        if eds3.sample_mask {
+            r.sample_mask = u32::MAX;
+        }
+    }
+    *static_recipe = Some(r);
+    static_recipe.as_ref().unwrap()
+}
+
+unsafe fn create_graphics_inner(
     device: &ash::Device,
+    part: Option<GraphicsLibraryPart>,
     recipe: &GraphicsRecipe<'_>,
     stages: &[DeviceShaderStage<'_>],
     options: &DeviceGraphicsOptions<'_>,
@@ -166,11 +350,32 @@ pub unsafe fn create_device_graphics(
         return Err(vk::Result::ERROR_INITIALIZATION_FAILED);
     }
     if let Some(plan) = options.heap {
-        plan.check_pipeline(device, stages)?;
+        if part.is_some() && !plan.uses_stage_windows() {
+            return Err(vk::Result::ERROR_INITIALIZATION_FAILED);
+        }
+        if part.is_none_or(|p| {
+            matches!(
+                p,
+                GraphicsLibraryPart::PreRaster | GraphicsLibraryPart::FragmentShader
+            )
+        }) {
+            plan.check_pipeline(device, stages)?;
+        }
     }
-    let shard = artifacts
-        .map(|a| a.shaders(device, stages.iter().map(|s| (s.stage, s.spirv))))
-        .transpose()?;
+    let cache_shaders = !stages.is_empty()
+        && part.is_none_or(|p| {
+            matches!(
+                p,
+                GraphicsLibraryPart::PreRaster | GraphicsLibraryPart::FragmentShader
+            )
+        });
+    let shard = if cache_shaders {
+        artifacts
+            .map(|a| a.shaders(device, stages.iter().map(|s| (s.stage, s.spirv))))
+            .transpose()?
+    } else {
+        None
+    };
     let source_stages = stages;
     let mut stages = stages
         .iter()
@@ -210,141 +415,25 @@ pub unsafe fn create_device_graphics(
             info
         })
         .collect::<Vec<_>>();
-    let mut dynamic = DYNAMIC_RECTANGLES.to_vec();
-    if options.dynamic_vertex_input {
-        dynamic.extend([
-            vk::DynamicState::VERTEX_INPUT_EXT,
-            vk::DynamicState::VERTEX_INPUT_BINDING_STRIDE,
-        ]);
-    }
+    let dynamic = collect_dynamic_states(part, mesh, options);
     let eds3 = if options.dynamic_raster_values {
         options.dynamic_state3
     } else {
         super::DynamicState3Caps::default()
     };
-    if options.dynamic_raster_values {
-        dynamic.extend([
-            vk::DynamicState::LINE_WIDTH,
-            vk::DynamicState::DEPTH_BIAS,
-            vk::DynamicState::BLEND_CONSTANTS,
-            vk::DynamicState::DEPTH_BOUNDS,
-            vk::DynamicState::STENCIL_COMPARE_MASK,
-            vk::DynamicState::STENCIL_REFERENCE,
-            vk::DynamicState::STENCIL_WRITE_MASK,
-            vk::DynamicState::CULL_MODE,
-            vk::DynamicState::FRONT_FACE,
-            vk::DynamicState::DEPTH_TEST_ENABLE,
-            vk::DynamicState::DEPTH_WRITE_ENABLE,
-            vk::DynamicState::DEPTH_COMPARE_OP,
-            vk::DynamicState::DEPTH_BOUNDS_TEST_ENABLE,
-            vk::DynamicState::STENCIL_TEST_ENABLE,
-            vk::DynamicState::STENCIL_OP,
-            vk::DynamicState::RASTERIZER_DISCARD_ENABLE,
-            vk::DynamicState::DEPTH_BIAS_ENABLE,
-        ]);
-        if !mesh {
-            dynamic.extend([
-                vk::DynamicState::PRIMITIVE_TOPOLOGY,
-                vk::DynamicState::PRIMITIVE_RESTART_ENABLE,
-            ]);
-        }
-        if eds3.depth_clamp_enable {
-            dynamic.push(vk::DynamicState::DEPTH_CLAMP_ENABLE_EXT);
-        }
-        if eds3.depth_clip_enable {
-            dynamic.push(vk::DynamicState::DEPTH_CLIP_ENABLE_EXT);
-        }
-        if eds3.polygon_mode {
-            dynamic.push(vk::DynamicState::POLYGON_MODE_EXT);
-        }
-        if eds3.rasterization_samples {
-            dynamic.push(vk::DynamicState::RASTERIZATION_SAMPLES_EXT);
-        }
-        if eds3.sample_mask {
-            dynamic.push(vk::DynamicState::SAMPLE_MASK_EXT);
-        }
-        if eds3.alpha_to_coverage_enable {
-            dynamic.push(vk::DynamicState::ALPHA_TO_COVERAGE_ENABLE_EXT);
-        }
-        if eds3.alpha_to_one_enable {
-            dynamic.push(vk::DynamicState::ALPHA_TO_ONE_ENABLE_EXT);
-        }
-        if eds3.logic_op_enable {
-            dynamic.push(vk::DynamicState::LOGIC_OP_ENABLE_EXT);
-        }
-        if eds3.dynamic_color_blend() {
-            dynamic.extend([
-                vk::DynamicState::COLOR_BLEND_ENABLE_EXT,
-                vk::DynamicState::COLOR_BLEND_EQUATION_EXT,
-                vk::DynamicState::COLOR_WRITE_MASK_EXT,
-            ]);
-        }
-        if eds3.provoking_vertex_mode {
-            dynamic.push(vk::DynamicState::PROVOKING_VERTEX_MODE_EXT);
-        }
-        if eds3.depth_clip_negative_one_to_one {
-            dynamic.push(vk::DynamicState::DEPTH_CLIP_NEGATIVE_ONE_TO_ONE_EXT);
-        }
-    }
-    if options.dynamic_stencil_mask {
-        for state in [
-            vk::DynamicState::STENCIL_WRITE_MASK,
-            vk::DynamicState::STENCIL_REFERENCE,
-        ] {
-            if !dynamic.contains(&state) {
-                dynamic.push(state);
-            }
-        }
-    }
-    let static_recipe;
-    let recipe = if options.dynamic_vertex_input || options.dynamic_raster_values {
-        let mut r = *recipe;
-        if options.dynamic_vertex_input {
-            r.vertex_bindings = &[];
-            r.vertex_attributes = &[];
-        }
-        if options.dynamic_raster_values {
-            if !mesh {
-                r.primitive_restart = false;
-            }
-            r.depth_bounds = None;
-            r.raster.discard = false;
-            r.raster.cull = vk::CullModeFlags::NONE;
-            r.raster.front = vk::FrontFace::COUNTER_CLOCKWISE;
-            r.raster.line_width = 1.0;
-            r.raster.depth_bias = None;
-            r.depth = Default::default();
-            r.blend_constants = [0.0; 4];
-            if eds3.depth_clamp_enable {
-                r.raster.depth_clamp = false;
-            }
-            if eds3.polygon_mode {
-                r.raster.polygon = vk::PolygonMode::FILL;
-            }
-            if eds3.provoking_vertex_mode {
-                r.raster.provoking_vertex_last = false;
-            }
-            if eds3.depth_clip_negative_one_to_one {
-                r.negative_one_to_one = false;
-            }
-            if eds3.alpha_to_coverage_enable {
-                r.alpha_to_coverage = false;
-            }
-            if eds3.sample_mask {
-                r.sample_mask = u32::MAX;
-            }
-        }
-        static_recipe = r;
-        &static_recipe
-    } else {
-        recipe
-    };
+    let mut static_recipe = None;
+    let recipe = canonicalize_recipe(recipe, &mut static_recipe, mesh, options);
     let samples = if eds3.rasterization_samples {
         vk::SampleCountFlags::TYPE_1
     } else {
         options.samples
     };
-    let mut fixed = FixedStorage::new(recipe, eds3.dynamic_color_blend(), eds3.logic_op_enable);
+    let mut fixed = FixedStorage::new(
+        recipe,
+        eds3.dynamic_color_blend(),
+        eds3.logic_op_enable,
+        eds3.logic_op,
+    );
     let mut fixed = fixed.state(
         recipe,
         samples,
@@ -353,7 +442,15 @@ pub unsafe fn create_device_graphics(
         recipe.negative_one_to_one,
         &dynamic,
     );
-    let mut info = fixed.info(&stage_infos, options.layout, mesh);
+    let mut info = match part {
+        None => fixed.info(&stage_infos, options.layout, mesh),
+        Some(lib_part) => fixed.library_info(lib_part, &stage_infos, options.layout, mesh),
+    };
+    let mut gpl_info = vk::GraphicsPipelineLibraryCreateInfoEXT::default();
+    if let Some(lib_part) = part {
+        gpl_info = gpl_info.flags(lib_part.vk_flag());
+        info = info.push_next(&mut gpl_info);
+    }
     if let Some(capture) = options.capture {
         info.flags |= capture.flags();
     }
@@ -365,17 +462,34 @@ pub unsafe fn create_device_graphics(
             width: 1,
             height: 1,
         });
-    if let Some(op) = options.rate_op {
+    if let Some(op) = options.rate_op
+        && part.is_none_or(|p| {
+            matches!(
+                p,
+                GraphicsLibraryPart::PreRaster | GraphicsLibraryPart::FragmentShader
+            )
+        })
+    {
         rates.combiner_ops = [vk::FragmentShadingRateCombinerOpKHR::REPLACE, op];
         info.flags |= vk::PipelineCreateFlags::RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT_KHR;
         info = info.push_next(&mut rates);
     }
-    // Flags2 replaces, rather than augments, flags. Preserve cache-only and
-    // rendering and capture flags or a cache probe can compile on the gameplay path.
-    let mut flags2 = vk::PipelineCreateFlags2CreateInfoKHR::default().flags(
-        vk::PipelineCreateFlags2KHR::from_raw(u64::from(info.flags.as_raw()) | PIPELINE_FLAG),
-    );
-    if options.heap.is_some() {
+    // Flags2 replaces, rather than augments, flags. Preserve cache-only,
+    // rendering, library and capture flags cleanly.
+    let raw_flags2 = u64::from(info.flags.as_raw())
+        | if options.heap.is_some() {
+            PIPELINE_FLAG
+        } else {
+            0
+        }
+        | if part.is_some() {
+            vk::PipelineCreateFlags2KHR::LIBRARY.as_raw()
+        } else {
+            0
+        };
+    let mut flags2 = vk::PipelineCreateFlags2CreateInfoKHR::default()
+        .flags(vk::PipelineCreateFlags2KHR::from_raw(raw_flags2));
+    if options.heap.is_some() || part.is_some() {
         info = info
             .push_next(&mut flags2)
             .flags(vk::PipelineCreateFlags::empty());
@@ -394,10 +508,74 @@ pub unsafe fn create_device_graphics(
             },
         },
     )?;
-    if let Some(capture) = options.capture {
+    if part.is_none()
+        && let Some(capture) = options.capture
+    {
         capture.complete(device, pipeline, source_stages, options);
     }
     Ok(pipeline)
+}
+
+/// Create a dynamic-rendering pipeline with dynamic viewport and scissor.
+/// Shader modules are transient; the caller owns the returned pipeline and layout.
+///
+/// # Safety
+/// The caller must supply Vulkan-valid, device-qualified state and prepared
+/// stages whose interface matches the live layout or heap plan on `device`. Required
+/// features must be enabled, including dynamic rendering and, when requested,
+/// depth clip control, last provoking vertex, and per-stage subgroup size control.
+/// Cache-only creation requires enabled pipeline creation cache control.
+/// A diagnostic capture must belong to this same device.
+/// Pipeline lifetime and submission synchronization are the caller's responsibility.
+pub unsafe fn create_device_graphics(
+    device: &ash::Device,
+    recipe: &GraphicsRecipe<'_>,
+    stages: &[DeviceShaderStage<'_>],
+    options: &DeviceGraphicsOptions<'_>,
+    artifacts: Option<&super::DeviceArtifacts>,
+) -> Result<vk::Pipeline, vk::Result> {
+    unsafe { create_graphics_inner(device, None, recipe, stages, options, artifacts) }
+}
+
+/// Create one graphics pipeline library subset (`VI`, `PreRaster`, `FragmentShader`,
+/// or `FragmentOutput`) with LTO disabled so final linking uses driver fast-linking.
+///
+/// # Safety
+/// Same safety preconditions as [`create_device_graphics`], plus enabled
+/// `VK_EXT_graphics_pipeline_library` and valid stage-window descriptor mappings.
+pub unsafe fn create_device_graphics_library(
+    device: &ash::Device,
+    part: GraphicsLibraryPart,
+    recipe: &GraphicsRecipe<'_>,
+    stages: &[DeviceShaderStage<'_>],
+    options: &DeviceGraphicsOptions<'_>,
+    artifacts: Option<&super::DeviceArtifacts>,
+) -> Result<vk::Pipeline, vk::Result> {
+    unsafe { create_graphics_inner(device, Some(part), recipe, stages, options, artifacts) }
+}
+
+/// Fast-link complete graphics pipeline libraries without link-time optimization.
+///
+/// # Safety
+/// Every handle in `libraries` must be a valid graphics pipeline library on `device`
+/// forming a complete pipeline interface under null layout (when `use_heap` is true).
+pub unsafe fn link_device_graphics_libraries(
+    device: &ash::Device,
+    libraries: &[vk::Pipeline],
+    use_heap: bool,
+) -> Result<vk::Pipeline, vk::Result> {
+    let mut library_info = vk::PipelineLibraryCreateInfoKHR::default().libraries(libraries);
+    let mut flags2 = vk::PipelineCreateFlags2CreateInfoKHR::default()
+        .flags(vk::PipelineCreateFlags2KHR::from_raw(PIPELINE_FLAG));
+    let mut info = vk::GraphicsPipelineCreateInfo::default()
+        .layout(vk::PipelineLayout::null())
+        .push_next(&mut library_info);
+    if use_heap {
+        info = info.push_next(&mut flags2);
+    }
+    pipeline_result(device, unsafe {
+        device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
+    })
 }
 
 /// Create a compute pipeline with the same prepared shader ABI as graphics.

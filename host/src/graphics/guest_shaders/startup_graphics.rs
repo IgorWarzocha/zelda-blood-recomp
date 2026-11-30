@@ -94,8 +94,8 @@ use std::{path::PathBuf, sync::atomic::AtomicBool};
 
 pub(in crate::graphics) struct GraphicsStartupProduct {
     pub(super) source: [u8; 32],
-    pub(super) spec: n::Specialization,
-    pub(super) artifact: Arc<n::Artifact>,
+    pub(in crate::graphics) spec: n::Specialization,
+    pub(in crate::graphics) artifact: Arc<n::Artifact>,
 }
 
 impl GraphicsStartupProduct {

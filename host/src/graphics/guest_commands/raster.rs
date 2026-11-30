@@ -187,7 +187,9 @@ pub(super) fn values(
 
     let color = state.color().unwrap_or(COLOR);
     let channel_mask = state.channel_mask().unwrap_or(u32::MAX);
-    let logic_op_enable = ((color >> 8) & 15) != 3;
+    let logic_op_raw = (color >> 8) & 15;
+    let logic_op_enable = logic_op_raw != 3;
+    let logic_op = vk::LogicOp::from_raw(logic_op_raw as i32);
     let default_eq = nvn::RasterValues::encode_blend_equation(
         vk::BlendFactor::ONE,
         vk::BlendFactor::ZERO,
@@ -247,6 +249,7 @@ pub(super) fn values(
         state.sample_mask().unwrap_or(u32::MAX),
         state.alpha_to_coverage().unwrap_or(false),
         logic_op_enable,
+        logic_op,
         color_blend_enable,
         color_write_masks,
         color_blend_equations,
