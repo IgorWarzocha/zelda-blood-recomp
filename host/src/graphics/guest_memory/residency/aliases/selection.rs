@@ -279,8 +279,115 @@ enum Operands {
 }
 
 pub(super) type StridedCacheKey = (u64, u32, u64, u32, u32, u32);
-pub(super) type StridedCache =
-    platform::fast_hash::FastHashMap<StridedCacheKey, smallvec::SmallVec<[u32; 32]>>;
+
+pub(super) struct WordCache {
+    map: platform::fast_hash::FastHashMap<u64, u32>,
+    min: u64,
+    max: u64,
+}
+
+impl Default for WordCache {
+    fn default() -> Self {
+        Self {
+            map: Default::default(),
+            min: u64::MAX,
+            max: 0,
+        }
+    }
+}
+
+impl WordCache {
+    pub(super) fn clear(&mut self) {
+        self.map.clear();
+        self.min = u64::MAX;
+        self.max = 0;
+    }
+
+    #[inline]
+    pub(super) fn get(&self, addr: u64) -> Option<u32> {
+        self.map.get(&addr).copied()
+    }
+
+    #[inline]
+    pub(super) fn insert(&mut self, addr: u64, word: u32) {
+        self.min = self.min.min(addr);
+        self.max = self.max.max(addr.saturating_add(4));
+        self.map.insert(addr, word);
+    }
+
+    pub(super) fn invalidate_ranges(&mut self, ranges: &[Range<u64>]) {
+        if self.map.is_empty() {
+            return;
+        }
+        if !ranges
+            .iter()
+            .any(|r| r.start < self.max && self.min < r.end)
+        {
+            return;
+        }
+        self.map.retain(|&addr, _| {
+            let end = addr.saturating_add(4);
+            !ranges.iter().any(|r| r.start < end && addr < r.end)
+        });
+        if self.map.is_empty() {
+            self.min = u64::MAX;
+            self.max = 0;
+        }
+    }
+}
+
+pub(super) struct StridedCache {
+    map: platform::fast_hash::FastHashMap<StridedCacheKey, smallvec::SmallVec<[u32; 32]>>,
+    min: u64,
+    max: u64,
+}
+
+impl Default for StridedCache {
+    fn default() -> Self {
+        Self {
+            map: Default::default(),
+            min: u64::MAX,
+            max: 0,
+        }
+    }
+}
+
+impl StridedCache {
+    pub(super) fn clear(&mut self) {
+        self.map.clear();
+        self.min = u64::MAX;
+        self.max = 0;
+    }
+
+    #[inline]
+    fn span(physical: u64, step: u32, count: u64) -> (u64, u64) {
+        if count == 0 {
+            return (physical, physical);
+        }
+        let end = physical.saturating_add((count - 1).saturating_mul(u64::from(step))).saturating_add(4);
+        (physical, end)
+    }
+
+    pub(super) fn invalidate_ranges(&mut self, ranges: &[Range<u64>]) {
+        if self.map.is_empty() {
+            return;
+        }
+        if !ranges
+            .iter()
+            .any(|r| r.start < self.max && self.min < r.end)
+        {
+            return;
+        }
+        self.map.retain(|&(physical, step, count, ..), _| {
+            let (start, end) = Self::span(physical, step, count);
+            !ranges.iter().any(|r| r.start < end && start < r.end)
+        });
+        if self.map.is_empty() {
+            self.min = u64::MAX;
+            self.max = 0;
+        }
+    }
+}
 
 impl AliasPoint {
     pub(in crate::graphics::guest_memory) fn touches(&self, surfaces: &HashSet<u64>) -> bool {
@@ -491,7 +598,7 @@ impl Cut<'_> {
         &self,
         points: impl Iterator<Item = &'p AliasPoint>,
         loan: &mut WordLoan<'_>,
-        cache: &mut platform::fast_hash::FastHashMap<u64, u32>,
+        cache: &mut WordCache,
     ) {
         if !loan.start_projection() {
             return;
@@ -505,11 +612,11 @@ impl Cut<'_> {
             accepted: &'a crate::graphics::guest_memory::raw_words::Words,
             pending: &'a crate::graphics::guest_memory::raw_words::Words,
             loan: &'a mut WordLoan<'l>,
-            cache: &'a mut platform::fast_hash::FastHashMap<u64, u32>,
+            cache: &'a mut WordCache,
         }
         impl nvn::TextureWordReader for ProjectReader<'_, '_> {
             fn read_word(&mut self, input: nvn::TextureInput) -> Option<u32> {
-                if let Some(&word) = self.cache.get(&input.physical) {
+                if let Some(word) = self.cache.get(input.physical) {
                     return Some(word);
                 }
                 let word = self
@@ -558,7 +665,7 @@ impl Cut<'_> {
         point: &AliasPoint,
         physical: &nvn::PhysicalAccesses,
         loan: &mut WordLoan<'_>,
-        cache: &mut platform::fast_hash::FastHashMap<u64, u32>,
+        cache: &mut WordCache,
         strided_cache: &mut StridedCache,
     ) -> Option<Vec<Option<Vec<usize>>>> {
         self.select_blocked_cached(
@@ -615,7 +722,7 @@ impl Cut<'_> {
         point: &AliasPoint,
         loan: &mut WordLoan<'_>,
         blocked: impl Fn(u64, u64) -> bool,
-        cache: &mut platform::fast_hash::FastHashMap<u64, u32>,
+        cache: &mut WordCache,
         strided_cache: &mut StridedCache,
     ) -> Option<Vec<Option<Vec<usize>>>> {
         let accepted_words = &self.accepted.words;
@@ -624,7 +731,7 @@ impl Cut<'_> {
         point.selected(
             blocked,
             |input| {
-                if let Some(&word) = cache.get(&input.physical) {
+                if let Some(word) = cache.get(input.physical) {
                     return Some(word);
                 }
                 let word = accepted_words
@@ -665,7 +772,7 @@ fn visit_strided_cached(
     match (key_range, accept) {
         (Some((lo, hi, mask)), Some(accept)) => {
             let key = (physical, step, count, lo, hi, mask);
-            if let Some(cached) = strided_cache.get(&key) {
+            if let Some(cached) = strided_cache.map.get(&key) {
                 for &word in cached {
                     accept(word);
                 }
@@ -690,7 +797,10 @@ fn visit_strided_cached(
             for &word in &filtered {
                 accept(word);
             }
-            strided_cache.insert(key, filtered);
+            let (span_start, span_end) = StridedCache::span(physical, step, count);
+            strided_cache.min = strided_cache.min.min(span_start);
+            strided_cache.max = strided_cache.max.max(span_end);
+            strided_cache.map.insert(key, filtered);
             true
         }
         (_, accept) => {

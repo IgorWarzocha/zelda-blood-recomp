@@ -56,21 +56,40 @@ pub(in crate::graphics) use resident::ResidentCompare;
 
 /// Coalesced set of physical byte ranges touched in the current chunk.
 #[derive(Default)]
-pub(super) struct TouchedRanges(residency::Intervals<()>);
+pub(super) struct TouchedRanges {
+    intervals: residency::Intervals<()>,
+    recent: [(u64, u64); 8],
+}
 
 impl TouchedRanges {
     pub(super) fn clear(&mut self) {
-        self.0.clear();
+        self.intervals.clear();
+        self.recent = [(0, 0); 8];
     }
 
     #[inline]
     pub(super) fn any_overlap(&self, range: &Range<u64>) -> bool {
-        self.0.any_overlap(range.clone())
+        self.intervals.any_overlap(range.clone())
     }
 
     #[inline]
     pub(super) fn insert(&mut self, range: Range<u64>) {
-        self.0.set(range, ());
+        if range.is_empty() {
+            return;
+        }
+        if let Some(pos) = self
+            .recent
+            .iter()
+            .position(|&(s, e)| s < e && s <= range.start && range.end <= e)
+        {
+            if pos > 0 {
+                self.recent[..=pos].rotate_right(1);
+            }
+            return;
+        }
+        self.recent.rotate_right(1);
+        self.recent[0] = (range.start, range.end);
+        self.intervals.set(range, ());
     }
 }
 

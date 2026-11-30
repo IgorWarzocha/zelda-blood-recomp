@@ -111,6 +111,61 @@ impl ScalarProgram {
         true
     }
 
+    /// Evaluate a compiled uniform scalar DAG with a stack memo table, avoiding
+    /// recursive `Arc`/`Cow<Node>` clones and drop glue on queued command reads.
+    pub fn eval_queued_uniform(
+        &self,
+        expression: &ScalarExpr,
+        read: &mut impl FnMut(u8, u32) -> Option<u32>,
+    ) -> Option<u32> {
+        let Some(root) = self.0.existing(expression) else {
+            return expression.eval_queued_uniform(read);
+        };
+        let mut memo = [(usize::MAX, 0u32); 64];
+        fn eval_node(
+            nodes: &Rows<Record>,
+            words: &Rows<(u8, u32)>,
+            memo: &mut [(usize, u32); 64],
+            id: usize,
+            read: &mut impl FnMut(u8, u32) -> Option<u32>,
+        ) -> Option<u32> {
+            let slot = id & 63;
+            if memo[slot].0 == id {
+                return Some(memo[slot].1);
+            }
+            let val = match nodes[id].operation {
+                Operation::Constant(value) => value,
+                Operation::Cbuf(word) => {
+                    let (bank, byte) = words[word];
+                    read(bank, byte)?
+                }
+                Operation::Binary(op, a, b) => {
+                    let va = eval_node(nodes, words, memo, a, read)?;
+                    let vb = eval_node(nodes, words, memo, b, read)?;
+                    super::super::exact(op, va, vb)
+                }
+                Operation::Float(op, value) => {
+                    let v = eval_node(nodes, words, memo, value, read)?;
+                    super::unary(op, v)?
+                }
+                Operation::Compare(cmp, signed, a, b) => {
+                    let va = eval_node(nodes, words, memo, a, read)?;
+                    let vb = eval_node(nodes, words, memo, b, read)?;
+                    super::super::comparison(cmp, signed, va, vb)
+                }
+                Operation::Conditional { condition, yes, no } => {
+                    let cond = eval_node(nodes, words, memo, condition, read)?;
+                    let branch = if cond != 0 { yes } else { no };
+                    eval_node(nodes, words, memo, branch, read)?
+                }
+                Operation::Variable(_) | Operation::Select { .. } => return None,
+            };
+            memo[slot] = (id, val);
+            Some(val)
+        }
+        eval_node(&self.0.plan.nodes, &self.0.plan.words, &mut memo, root, read)
+    }
+
     /// Immutable dependency membership, including every conditional arm.
     /// This supplies no word values or authority to observe mutable banks.
     pub fn constant_banks(&self) -> u32 {

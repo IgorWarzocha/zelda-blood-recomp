@@ -29,6 +29,7 @@ mod program {
         images: Box<[n::ImageUse]>,
         origins: Box<[Option<Origin>]>,
         written_ssbos: Option<WrittenSsbos>,
+        scalar: n::ScalarProgram,
     }
 
     impl Program {
@@ -111,10 +112,24 @@ mod program {
                     }
                 }
             }
+            let scalar_exprs = origins.iter().flatten().flat_map(|(source, _)| match source {
+                PickSource::Handle(n::ImageHandleValue::Scalar(expr)) => {
+                    Box::new(std::iter::once(expr)) as Box<dyn Iterator<Item = &n::ScalarExpr> + '_>
+                }
+                PickSource::Handle(n::ImageHandleValue::Loaded(loads)) => Box::new(
+                    loads
+                        .iter()
+                        .filter_map(|load| load.root.extent.displacement.as_ref())
+                        .flat_map(|disp| disp.terms.iter()),
+                ),
+                PickSource::Strided { .. } => Box::new(std::iter::empty()),
+            });
+            let scalar = n::ScalarProgram::new(scalar_exprs);
             Self {
                 images: analysis.images.clone().into_boxed_slice(),
                 origins: origins.into_boxed_slice(),
                 written_ssbos,
+                scalar,
             }
         }
 
@@ -135,6 +150,7 @@ mod program {
                 whole: BTreeSet::new(),
                 picks: Vec::new(),
                 dependencies: BTreeSet::new(),
+                scalar: self.scalar.clone(),
             };
             for (index, group) in descriptors.images.iter().enumerate() {
                 if group.declaration.kind != n::ImageKind::Sampled {
@@ -202,6 +218,7 @@ pub(super) struct Plan {
     whole: BTreeSet<usize>,
     picks: Vec<Pick>,
     dependencies: BTreeSet<BankWord>,
+    scalar: n::ScalarProgram,
 }
 
 #[derive(PartialEq)]
@@ -418,8 +435,23 @@ impl nvn::TextureQualifier for BoundSelector {
     }
 
     fn project(&self, reader: &mut dyn nvn::TextureWordReader) {
+        let mut touched_words = false;
         for pick in &self.selector.plan.picks {
-            let _ = self.visit(&pick.source, reader, None, None);
+            match &pick.source {
+                PickSource::Handle(n::ImageHandleValue::Scalar(_)) => {
+                    if !touched_words {
+                        touched_words = true;
+                        for (_, input) in &self.words {
+                            if let Input::Queued(address) = input {
+                                let _ = reader.read_word(*address);
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    let _ = self.visit(&pick.source, reader, None, None);
+                }
+            }
         }
     }
 
@@ -551,7 +583,11 @@ impl BoundSelector {
         };
         match source {
             PickSource::Handle(n::ImageHandleValue::Scalar(expr)) => {
-                let word = expr.eval_queued_uniform(&mut |bank, byte| cbuf(bank, byte, reader))?;
+                let word = self
+                    .selector
+                    .plan
+                    .scalar
+                    .eval_queued_uniform(expr, &mut |bank, byte| cbuf(bank, byte, reader))?;
                 if let Some(f) = accept.as_deref_mut() {
                     f(word);
                 }
@@ -565,7 +601,11 @@ impl BoundSelector {
                     let pointer = u64::from(low) | (u64::from(high) << 32);
                     let offset = root.extent.displacement.as_ref()?;
                     let displacement = offset.evaluate_with(|term| {
-                        let value = term.eval_queued_uniform(&mut cbuf)?;
+                        let value = self
+                            .selector
+                            .plan
+                            .scalar
+                            .eval_queued_uniform(term, &mut cbuf)?;
                         Some((value, value))
                     })?;
                     // Validate the entire load against the device page table,

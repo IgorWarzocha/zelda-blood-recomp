@@ -93,6 +93,65 @@ impl Action {
         }
     }
 }
+#[derive(Clone, Copy, Default)]
+pub(crate) struct GuestSummary {
+    pub(crate) min_addr: u64,
+    pub(crate) max_addr: u64,
+    pub(crate) has_envelope: bool,
+    pub(crate) known_complete: bool,
+    pub(crate) writes: bool,
+    pub(crate) any_access: bool,
+}
+
+fn summarize_guest(
+    packet: &ShaderPacket,
+    operands: &[crate::hazards::Use],
+) -> GuestSummary {
+    let mut summary = GuestSummary {
+        min_addr: u64::MAX,
+        max_addr: 0,
+        has_envelope: false,
+        known_complete: true,
+        writes: false,
+        any_access: false,
+    };
+    for group in buffers::groups(packet) {
+        if !group.has_guest_access() {
+            continue;
+        }
+        summary.any_access = true;
+        if group.has_guest_writes() {
+            summary.writes = true;
+        }
+        if let Some(env) = group.guest_envelope() {
+            if !env.is_empty() {
+                summary.min_addr = summary.min_addr.min(env.start);
+                summary.max_addr = summary.max_addr.max(env.end);
+                summary.has_envelope = true;
+            }
+        } else {
+            summary.known_complete = false;
+        }
+    }
+    for operand in operands {
+        if let Some(origin) = operand.span.buffer.guest_origin.get() {
+            let start = operand.span.buffer.address + operand.span.offset;
+            if origin.contains(start, operand.span.len) {
+                summary.any_access = true;
+                if operand.scope.write {
+                    summary.writes = true;
+                }
+                if operand.span.len != 0 {
+                    summary.min_addr = summary.min_addr.min(start);
+                    summary.max_addr = summary.max_addr.max(start + operand.span.len);
+                    summary.has_envelope = true;
+                }
+            }
+        }
+    }
+    summary
+}
+
 pub(crate) struct Launch {
     pub samples: Option<crate::Samples>,
     pipeline: Pipeline,
@@ -102,12 +161,17 @@ pub(crate) struct Launch {
     buffer_writes: bool,
     buffer_scope: crate::hazards::BufferScope,
     buffer_operands: Option<Arc<[crate::hazards::Use]>>,
+    guest_summary: GuestSummary,
     resources: plan::Invocation,
     plan: Option<plan::WeakPlan>,
     generated: std::sync::OnceLock<Result<crate::generated::Shape, &'static str>>,
     native_state: std::sync::OnceLock<Option<Arc<GeneratedIdentity>>>,
 }
 impl Launch {
+    #[inline]
+    pub(crate) fn guest_summary(&self) -> GuestSummary {
+        self.guest_summary
+    }
     pub(crate) fn kind(&self) -> &'static str {
         match self.action {
             Action::Dispatch(_) => "dispatch",
@@ -173,6 +237,7 @@ impl Launch {
         let resources =
             self.resources
                 .rebind(plan.as_ref(), &self.pipeline, &packet, &self.action)?;
+        let guest_summary = summarize_guest(&packet, self.buffer_operands());
         Ok(Arc::new(Self {
             resources,
             plan: self.plan.clone(),
@@ -186,6 +251,7 @@ impl Launch {
             buffer_writes: self.buffer_writes,
             buffer_scope: self.buffer_scope,
             buffer_operands: self.buffer_operands.clone(),
+            guest_summary,
         }))
     }
     pub(crate) fn local_accesses(&self) -> Option<crate::TextureEffectRows<'_>> {
@@ -355,6 +421,7 @@ impl Recorder<'_> {
             _ => {}
         }
         let resources = LaunchPlan::prepare(plan, p, &packet, &action)?;
+        let guest_summary = summarize_guest(&packet, &operands);
         let launch = Arc::new(Launch {
             resources,
             plan: plan.map(LaunchPlan::downgrade),
@@ -368,6 +435,7 @@ impl Recorder<'_> {
             buffer_writes,
             buffer_scope,
             buffer_operands: (!operands.is_empty()).then(|| operands.into()),
+            guest_summary,
         });
         self.ops.push(Op::Launch(launch));
         if !p.installed()

@@ -132,7 +132,7 @@ impl Program {
             .map(|handle| match handle {
                 Handle::Constant(bank, byte) => read(*bank, *byte),
                 Handle::Unknown => None,
-                Handle::Scalar(term) => term.eval_queued_uniform(&mut read).or_else(|| {
+                Handle::Scalar(term) => self.scalar.eval_queued_uniform(term, &mut read).or_else(|| {
                     uses_compute |= self.analysis.program.stage == n::Stage::Compute;
                     if let Launch::Compute(groups) = launch {
                         self.scalar

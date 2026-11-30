@@ -71,6 +71,31 @@ impl Damage {
         let Self::Partial(dirty) = self else {
             unreachable!()
         };
+        // Fast pre-scan: if every intersecting run is already covered by `dirty`,
+        // avoid cloning/taking `dirty` into a new Vec.
+        let mut uncovered = None;
+        {
+            let mut di = 0usize;
+            let mut scan = Intersections::new(writes, geometry);
+            if scan.next_clip().as_ref() == Some(&first) {
+                let mut cur = Some(first.clone());
+                while let Some(clip) = cur {
+                    while di < dirty.len() && dirty[di].end <= clip.start {
+                        di += 1;
+                    }
+                    if di >= dirty.len() || dirty[di].start > clip.start || dirty[di].end < clip.end
+                    {
+                        uncovered = Some(clip);
+                        break;
+                    }
+                    cur = scan.next_clip();
+                }
+                if uncovered.is_none() {
+                    return false;
+                }
+            }
+        }
+        let _ = uncovered;
         if let Some(second) = clips.next_clip() {
             if dirty.last().is_none_or(|last| last.end <= first.start) {
                 push(dirty, first);

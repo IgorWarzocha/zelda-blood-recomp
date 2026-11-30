@@ -8,7 +8,7 @@ pub(in crate::graphics::guest_memory) struct AliasPrefix {
     initialized: bool,
     encoding: encoding::Encoding,
     raw_writes: Vec<Range<u64>>,
-    word_cache: platform::fast_hash::FastHashMap<u64, u32>,
+    word_cache: selection::WordCache,
     strided_cache: selection::StridedCache,
 }
 
@@ -54,7 +54,7 @@ impl Aliases {
             initialized: false,
             encoding: encoding::Encoding::new(workers),
             raw_writes: Vec::new(),
-            word_cache: platform::fast_hash::FastHashMap::default(),
+            word_cache: selection::WordCache::default(),
             strided_cache: selection::StridedCache::default(),
         }
     }
@@ -270,6 +270,7 @@ impl AliasPrefix {
             let mut bridges = Vec::new();
             self.word_cache.clear();
             self.strided_cache.clear();
+            cut.state.reset_word_invalidations();
             let mut word_cache_gen = cut.state.words_gen;
             // Earlier points can change the producer for a later consumer.
             // Preserve that path's fragment projection and fresh selection.
@@ -280,8 +281,16 @@ impl AliasPrefix {
             }
             for point in points {
                 if cut.state.words_gen != word_cache_gen {
-                    self.word_cache.clear();
-                    self.strided_cache.clear();
+                    if cut.state.invalidated_words_overflow {
+                        self.word_cache.clear();
+                        self.strided_cache.clear();
+                    } else if !cut.state.invalidated_words_ranges.is_empty() {
+                        self.word_cache
+                            .invalidate_ranges(&cut.state.invalidated_words_ranges);
+                        self.strided_cache
+                            .invalidate_ranges(&cut.state.invalidated_words_ranges);
+                    }
+                    cut.state.reset_word_invalidations();
                     word_cache_gen = cut.state.words_gen;
                 }
                 let physical = &program.access_points()[point.source_point].physical;

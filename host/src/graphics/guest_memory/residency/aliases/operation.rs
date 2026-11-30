@@ -61,10 +61,33 @@ impl Cut<'_> {
         // This is positive authority for every byte, not absence of a writer.
         // The accepted ledger stays borrowed for the entire cut. Any pending
         // overlap keeps the ordered overlay path, including Image producers.
-        let retained = !self.state.pending.current.any_overlap(range.clone())
-            && self.accepted.current.covers(&range, &plane);
+        let retained = if !self.state.pending.current.any_overlap(range.clone()) {
+            if matches!(plane, OwnerPlane::Raw) {
+                let mru = &mut self.state.accepted_covers_raw_mru;
+                if let Some(pos) = mru
+                    .iter()
+                    .position(|&(s, e, _)| s == range.start && e == range.end)
+                {
+                    let entry = mru[pos];
+                    if pos > 0 {
+                        mru[..=pos].rotate_right(1);
+                    }
+                    entry.2
+                } else {
+                    let covered = self.accepted.current.covers(&range, &plane);
+                    mru.rotate_right(1);
+                    mru[0] = (range.start, range.end, covered);
+                    covered
+                }
+            } else {
+                self.accepted.current.covers(&range, &plane)
+            }
+        } else {
+            false
+        };
         if invalidate_words {
             self.state.pending.words.invalidate(range.clone());
+            self.state.record_word_invalidation(range.clone());
         }
         self.state.replicas.invalidate(&range, None);
         if retained {
@@ -103,31 +126,50 @@ impl Cut<'_> {
             }
         } else {
             let accepted_current = &self.accepted.current;
-            let pending_current = &self.state.pending.current;
-            debug_assert!(
-                accepted_current.image_insert_gen() == accepted_current.image_insert_gen()
-            );
-            let accepted_no_image_cache = &mut self.state.accepted_no_image_cache.0;
+            let state = &mut self.state;
+            let pending_current = &state.pending.current;
+            let pending_gen = pending_current.image_insert_gen();
+            if state.pending_gap_gen != pending_gen {
+                state.pending_gap_mru = [(0, 0); 8];
+                state.pending_gap_gen = pending_gen;
+            }
+            let pending_gap_mru = &mut state.pending_gap_mru;
+            let accepted_gap_mru = &mut state.accepted_gap_mru;
             raw.visit(
                 |bounds| {
-                    if pending_has_images && pending_current.may_have_image(&bounds) {
-                        return true;
+                    if pending_has_images {
+                        if let Some(pos) = pending_gap_mru
+                            .iter()
+                            .position(|&(lo, hi)| lo < hi && lo <= bounds.start && bounds.end <= hi)
+                        {
+                            if pos > 0 {
+                                pending_gap_mru[..=pos].rotate_right(1);
+                            }
+                        } else if let Some(gap) = pending_current.image_free_gap(&bounds) {
+                            pending_gap_mru.rotate_right(1);
+                            pending_gap_mru[0] = (gap.start, gap.end);
+                        } else {
+                            return true;
+                        }
                     }
                     if !accepted_has_images {
                         return false;
                     }
-                    let key = (bounds.start, bounds.end);
-                    let slot = ((key.0 ^ key.1.rotate_left(13))
-                        .wrapping_mul(0x9e37_79b9_7f4a_7c15)
-                        >> 56) as usize;
-                    if accepted_no_image_cache[slot] == key {
+                    if let Some(pos) = accepted_gap_mru
+                        .iter()
+                        .position(|&(lo, hi)| lo < hi && lo <= bounds.start && bounds.end <= hi)
+                    {
+                        if pos > 0 {
+                            accepted_gap_mru[..=pos].rotate_right(1);
+                        }
                         return false;
                     }
-                    let hit = accepted_current.may_have_image(&bounds);
-                    if !hit {
-                        accepted_no_image_cache[slot] = key;
+                    if let Some(gap) = accepted_current.image_free_gap(&bounds) {
+                        accepted_gap_mru.rotate_right(1);
+                        accepted_gap_mru[0] = (gap.start, gap.end);
+                        return false;
                     }
-                    hit
+                    true
                 },
                 |bytes, bridge| {
                     let span = bytes.address..bytes.address + bytes.size;
@@ -317,19 +359,32 @@ impl Cut<'_> {
                 self.write_raw_plane(range.clone(), OwnerPlane::Raw);
             }
         }
+        let mut seen_invalidations: smallvec::SmallVec<[Range<u64>; 4]> = smallvec::SmallVec::new();
+        let mut seen_geometries: smallvec::SmallVec<[usize; 4]> = smallvec::SmallVec::new();
         for access in unready.iter().copied().flat_map(rows::Group::writes) {
             words_mutated = true;
             let retained = self.state.replicas.begin_write(&access.image);
             let bounds = replicas::bounds(&access.image);
-            self.state.pending.words.invalidate(bounds.clone());
+            if !seen_invalidations
+                .iter()
+                .any(|r| r.start <= bounds.start && bounds.end <= r.end)
+            {
+                seen_invalidations.push(bounds.clone());
+                self.state.pending.words.invalidate(bounds.clone());
+                self.state.record_word_invalidation(bounds);
+            }
             if retained {
                 // The same canonical producer can keep its byte ledger even
                 // after another image took a read copy. begin_write revoked
                 // any such copies at their actual intersection.
-                self.state
-                    .pending
-                    .image_writes
-                    .record(&access.image.geometry);
+                let geom_id = Arc::as_ptr(&access.image.geometry) as usize;
+                if !seen_geometries.contains(&geom_id) {
+                    seen_geometries.push(geom_id);
+                    self.state
+                        .pending
+                        .image_writes
+                        .record(&access.image.geometry);
+                }
             } else {
                 let ranges = &access.image.geometry.ranges;
                 self.state

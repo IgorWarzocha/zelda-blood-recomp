@@ -245,14 +245,6 @@ mod state {
     //! Owned ordered effects survive prefix publication without borrowing Resources.
     use super::*;
 
-    pub(super) struct AcceptedNoImageCache(pub(super) [(u64, u64); 256]);
-
-    impl Default for AcceptedNoImageCache {
-        fn default() -> Self {
-            Self([(0, 0); 256])
-        }
-    }
-
     #[derive(Default)]
     pub(super) struct CutState {
         pub(super) pending: Pending,
@@ -261,9 +253,15 @@ mod state {
         pub(super) replicas: replicas::Replicas,
         // Incremented whenever an operation mutates raw/image word visibility.
         pub(super) words_gen: u64,
-        // Direct-mapped negative cache for `(start, end)` bounds proven free of
-        // overlapping images in immutable `accepted.current` for the whole prefix.
-        pub(super) accepted_no_image_cache: AcceptedNoImageCache,
+        pub(super) invalidated_words_overflow: bool,
+        pub(super) invalidated_words_ranges: smallvec::SmallVec<[Range<u64>; 8]>,
+        // 8-entry gap MRUs proving `[lo, hi)` free of images in immutable
+        // `accepted.current` or the current `pending.current` generation.
+        pub(super) accepted_gap_mru: [(u64, u64); 8],
+        pub(super) pending_gap_mru: [(u64, u64); 8],
+        pub(super) pending_gap_gen: u64,
+        // 8-entry MRU of `(start, end, covered)` for `accepted.current.covers(&range, &Raw)`.
+        pub(super) accepted_covers_raw_mru: [(u64, u64, bool); 8],
         pub(super) diag: diag::BridgeDiag,
     }
 
@@ -279,6 +277,32 @@ mod state {
     }
 
     impl CutState {
+        #[inline]
+        pub(super) fn record_word_invalidation(&mut self, range: Range<u64>) {
+            if range.is_empty() || self.invalidated_words_overflow {
+                return;
+            }
+            if let Some(existing) = self
+                .invalidated_words_ranges
+                .iter_mut()
+                .find(|r| r.start <= range.end && range.start <= r.end)
+            {
+                existing.start = existing.start.min(range.start);
+                existing.end = existing.end.max(range.end);
+                return;
+            }
+            if self.invalidated_words_ranges.len() < 8 {
+                self.invalidated_words_ranges.push(range);
+            } else {
+                self.invalidated_words_overflow = true;
+            }
+        }
+
+        pub(super) fn reset_word_invalidations(&mut self) {
+            self.invalidated_words_ranges.clear();
+            self.invalidated_words_overflow = false;
+        }
+
         pub(super) fn finish(mut self) -> (Pending, replicas::Replicas) {
             self.pending.raw_writes.seal();
             (self.pending, self.replicas)

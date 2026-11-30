@@ -116,13 +116,7 @@ impl PhysicalAccesses {
         match &self.0 {
             Owner::Empty => true,
             Owner::Recording(rows, range) => rows[range.clone()].is_empty(),
-            Owner::Launch(launch) => {
-                !launch.input_groups().any(|group| group.has_guest_access())
-                    && !launch
-                        .buffer_operands()
-                        .iter()
-                        .any(|operand| operand.span.buffer.guest_origin.get().is_some())
-            }
+            Owner::Launch(launch) => !launch.guest_summary().any_access,
         }
     }
 
@@ -132,6 +126,15 @@ impl PhysicalAccesses {
         mut visit: impl FnMut(PhysicalAccess, bool),
     ) {
         if let Owner::Launch(launch) = &self.0 {
+            let summary = launch.guest_summary();
+            if !summary.any_access {
+                return;
+            }
+            if summary.known_complete && !summary.writes && summary.has_envelope {
+                if !may_bridge(summary.min_addr..summary.max_addr) {
+                    return;
+                }
+            }
             let mut live = |span: &Span, write, bridge| {
                 if let Some(origin) = span.buffer.guest_origin.get() {
                     let value = launch_access(span, write);

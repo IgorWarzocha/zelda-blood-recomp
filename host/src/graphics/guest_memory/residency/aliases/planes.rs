@@ -73,6 +73,36 @@ impl Planes {
             .is_some_and(|ext| ext.start < range.end)
     }
 
+    /// Return the maximal gap disjoint from all tracked image extents around `range`,
+    /// or `None` if an image extent overlaps `range`.
+    #[inline]
+    pub(super) fn image_free_gap(&self, range: &Range<u64>) -> Option<Range<u64>> {
+        if range.is_empty() {
+            return None;
+        }
+        if self.image_extents.is_empty() {
+            return Some(0..u64::MAX);
+        }
+        let idx = self
+            .image_extents
+            .partition_point(|ext| ext.end <= range.start);
+        if self
+            .image_extents
+            .get(idx)
+            .is_some_and(|ext| ext.start < range.end)
+        {
+            return None;
+        }
+        let prev_end = idx
+            .checked_sub(1)
+            .map_or(0, |prev| self.image_extents[prev].end);
+        let next_start = self
+            .image_extents
+            .get(idx)
+            .map_or(u64::MAX, |ext| ext.start);
+        Some(prev_end..next_start)
+    }
+
     fn insert_image_extent(&mut self, range: Range<u64>) {
         if range.is_empty() {
             return;

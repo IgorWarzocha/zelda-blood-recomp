@@ -223,6 +223,24 @@ impl Group {
         self.has_guest_access
     }
 
+    #[inline]
+    pub(crate) fn guest_envelope(&self) -> Option<&Range<u64>> {
+        self.guest_envelope
+            .as_ref()
+            .or_else(|| self.guest_span.as_ref().map(|(span, _)| span))
+    }
+
+    #[inline]
+    pub(crate) fn has_guest_writes(&self) -> bool {
+        if let Some(plan) = self.plan.as_deref() {
+            plan.guest_writes
+        } else if self.rows.len() == 1 {
+            self.guest_span.as_ref().is_some_and(|(_, write)| *write)
+        } else {
+            self.has_guest_access
+        }
+    }
+
     /// An envelope can prove there is no representation bridge, never that
     /// bytes are covered or that a guest pool is still registered.
     pub(crate) fn visit_alias_rows(
