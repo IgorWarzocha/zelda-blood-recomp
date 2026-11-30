@@ -369,9 +369,10 @@ impl Material {
             return Ok(entries);
         }
         self.descriptors.qualify_sampler_uses(device)?;
-        let mut descriptors = Vec::new();
-        let mut groups = Vec::new();
-        let mut arrays = Vec::new();
+        let image_groups = self.descriptors.images.len();
+        let mut descriptors = Vec::with_capacity(image_groups.saturating_mul(2).min(64));
+        let mut groups = Vec::with_capacity(image_groups);
+        let mut arrays = Vec::with_capacity(image_groups);
         let mut first = 0;
         for (index, group) in self.descriptors.images.iter().enumerate() {
             let spec = &group.declaration;

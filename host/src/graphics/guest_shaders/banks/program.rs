@@ -92,13 +92,13 @@ impl Output {
         Ok(())
     }
 
-    fn finish(self, len: usize) -> Result<Payload, BootFault> {
-        Ok(match self {
+    fn finish(self, len: usize) -> Payload {
+        match self {
             Self::Dense(bytes) => Payload::Dense(bytes.into()),
             Self::Sparse(words) => {
-                Payload::Sparse(nvn::SparseData::new(len, words).map_err(fault)?)
+                Payload::Sparse(nvn::SparseData::new_prevalidated_sorted(len, words))
             }
-        })
+        }
     }
 }
 enum Operation {
@@ -266,12 +266,16 @@ fn driver(info: n::ProgramInfo) -> Result<Bytes, BootFault> {
         return Err(fault("invalid NVN graphics driver layout"));
     };
     let storage = storage_byte as usize;
+    let mut runs = [
+        Run::new(0x210, BindingTable::Uniform, 16, 16),
+        Run::new(storage, BindingTable::Storage, 16, 16),
+    ];
+    if storage < 0x210 {
+        runs.swap(0, 1);
+    }
     Ok(Bytes {
         len: 0x1000,
-        runs: Box::new([
-            Run::new(0x210, BindingTable::Uniform, 16, 16),
-            Run::new(storage, BindingTable::Storage, 16, 16),
-        ]),
+        runs: Box::new(runs),
         launch: &[0x644, 0x648, 0x8e0, 0x8e4, 0x8e8, 0x8f0],
         driver_literal: true,
         // A sparse patch cannot elide a zero that overwrites another bank

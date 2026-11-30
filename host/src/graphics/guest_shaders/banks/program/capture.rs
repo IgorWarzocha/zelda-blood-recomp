@@ -124,21 +124,27 @@ impl Bytes {
             Some(Bank::Bytes(Payload::Sparse(prior))) if sparse => Some(prior.words()),
             _ => None,
         };
-        let leading_launch = sparse
-            && !self.launch.is_empty()
-            && self
-                .runs
-                .first()
-                .is_some_and(|r| *self.launch.last().unwrap() < r.at);
+        let mut literal_emitted = false;
+        let mut launch_cursor = 0usize;
+        let emit_before = |out: &mut Output,
+                           limit: usize,
+                           literal_emitted: &mut bool,
+                           launch_cursor: &mut usize| {
+            // 0x610 strictly precedes all graphics launch offsets [0x644..=0x8f0].
+            if self.driver_literal && !*literal_emitted && 0x610 < limit {
+                out.word(0x610, 2047f32.to_bits());
+                *literal_emitted = true;
+            }
+            while let Some(&at) = self.launch.get(*launch_cursor)
+                && at < limit
+            {
+                out.word(at, launch[*launch_cursor]);
+                *launch_cursor += 1;
+            }
+        };
         let allocate = || {
             if sparse {
-                let mut out = Output::Sparse(Vec::with_capacity(prior.map_or(64, |p| p.len().max(32))));
-                if leading_launch {
-                    for (&at, value) in self.launch.iter().zip(launch) {
-                        out.word(at, value);
-                    }
-                }
-                out
+                Output::Sparse(Vec::with_capacity(prior.map_or(64, |p| p.len() + 8)))
             } else {
                 Output::Dense(vec![0; self.len])
             }
@@ -155,6 +161,14 @@ impl Bytes {
                 if out.is_none() {
                     let mut rebuilt = allocate();
                     for unchanged in &self.runs[..i] {
+                        if sparse {
+                            emit_before(
+                                &mut rebuilt,
+                                unchanged.at,
+                                &mut literal_emitted,
+                                &mut launch_cursor,
+                            );
+                        }
                         if let Some(prior) = prior {
                             unchanged.copy_sparse(&mut rebuilt, prior);
                         } else {
@@ -167,6 +181,9 @@ impl Bytes {
                 }
             }
             if let Some(out) = &mut out {
+                if sparse {
+                    emit_before(out, run.at, &mut literal_emitted, &mut launch_cursor);
+                }
                 if same && let Some(prior) = prior {
                     run.copy_sparse(out, prior);
                 } else {
@@ -178,10 +195,12 @@ impl Bytes {
         let Some(mut out) = out else {
             return Ok((None, false));
         };
-        if self.driver_literal {
-            out.word(0x610, 2047f32.to_bits());
-        }
-        if !leading_launch {
+        if sparse {
+            emit_before(&mut out, usize::MAX, &mut literal_emitted, &mut launch_cursor);
+        } else {
+            if self.driver_literal {
+                out.word(0x610, 2047f32.to_bits());
+            }
             for (&at, value) in self.launch.iter().zip(launch) {
                 out.word(at, value);
             }
@@ -191,7 +210,7 @@ impl Bytes {
             stats.dense_bytes += self.len as u64;
             stats.words += words.len() as u64;
         }
-        Ok((Some(out.finish(self.len)?), data_changed))
+        Ok((Some(out.finish(self.len)), data_changed))
     }
 }
 

@@ -41,6 +41,27 @@ impl SparseData {
         })))
     }
 
+    /// Construct from statically validated strictly sorted, disjoint, 4-byte
+    /// aligned `(offset, word)` pairs within `len`.
+    pub fn new_prevalidated_sorted(len: usize, words: Vec<(u16, u32)>) -> Self {
+        debug_assert!(len.is_multiple_of(4) && len <= u32::MAX as usize);
+        debug_assert!({
+            let mut prev = None;
+            words.iter().all(|&(offset, _)| {
+                let ok = offset.is_multiple_of(4)
+                    && usize::from(offset) + 4 <= len
+                    && prev.is_none_or(|p| offset > p);
+                prev = Some(offset);
+                ok
+            })
+        });
+        Self(Arc::new(Value {
+            len,
+            words,
+            trace: AtomicU64::new(0),
+        }))
+    }
+
     /// Diagnostic identity for the exact immutable value, independent of
     /// allocator-address reuse. Call only for sampled capture values.
     pub fn nominate_capture_trace(&self) -> u64 {

@@ -12,12 +12,18 @@ pub(crate) use storage::{PhysicalCharge, Registry, Store, release_thread_local};
 
 const STACK_SCRATCH_BYTES: usize = 4096;
 
+#[derive(Clone)]
+enum RootWords {
+    Inline([u32; 88]),
+    Dynamic(Arc<[u32]>),
+}
+
 /// Original CPU-published words for a shader root whose address is private
 /// and whose header cannot be patched by a GPU producer.
 #[derive(Clone)]
 pub struct ImmutableRoot {
     pub(crate) source_address: u64,
-    pub(crate) words: Arc<[u32]>,
+    words: RootWords,
     pub(crate) len: usize,
 }
 
@@ -25,12 +31,23 @@ impl ImmutableRoot {
     pub(crate) fn bytes(&self) -> &[u8] {
         // Publication's exact words in the runtime's little-endian ABI.
         assert!(cfg!(target_endian = "little"));
-        unsafe { std::slice::from_raw_parts(self.words.as_ptr().cast(), self.len) }
+        let words: &[u32] = match &self.words {
+            RootWords::Inline(words) => words,
+            RootWords::Dynamic(words) => words,
+        };
+        unsafe { std::slice::from_raw_parts(words.as_ptr().cast(), self.len) }
+    }
+
+    pub(crate) fn same_storage(&self, other: &Self) -> bool {
+        match (&self.words, &other.words) {
+            (RootWords::Dynamic(a), RootWords::Dynamic(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
     }
 }
 
 /// Lightweight publication handle. Holds zero GPU buffers or slab references;
-/// retains only the last CPU root words so `ImmutableRoot` reuses its `Arc<[u32]>`.
+/// retains only the last CPU root words for dynamic non-88 root sizes.
 #[derive(Default)]
 pub struct DataPublication {
     last_root: Option<Arc<[u32]>>,
@@ -230,17 +247,22 @@ impl DataPublication {
                 std::ptr::copy_nonoverlapping(words.as_ptr().cast::<u8>(), dst, len);
             }
         })?;
-        let shared = match &self.last_root {
-            Some(prior) if prior.as_ref() == words.as_slice() => prior.clone(),
-            _ => {
-                let arc: Arc<[u32]> = Arc::from(words);
-                self.last_root = Some(arc.clone());
-                arc
-            }
+        let words = if WORDS == 88 {
+            RootWords::Inline(std::array::from_fn(|i| words[i]))
+        } else {
+            let shared = match &self.last_root {
+                Some(prior) if prior.as_ref() == words.as_slice() => prior.clone(),
+                _ => {
+                    let arc: Arc<[u32]> = Arc::from(words);
+                    self.last_root = Some(arc.clone());
+                    arc
+                }
+            };
+            RootWords::Dynamic(shared)
         };
         let receipt = ImmutableRoot {
             source_address: root.address(),
-            words: shared,
+            words,
             len,
         };
         Ok((root, Some(receipt)))

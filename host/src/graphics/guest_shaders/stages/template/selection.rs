@@ -133,7 +133,7 @@ impl StageSite {
         let nominated = selected.nominate();
         entries
             .retain(|prior| prior.product.strong_count() != 0 && !prior.product.ptr_eq(&nominated));
-        if entries.len() == 4 {
+        if entries.len() == 16 {
             entries.pop();
         }
         entries.insert(

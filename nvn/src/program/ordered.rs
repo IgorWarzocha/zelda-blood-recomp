@@ -376,7 +376,7 @@ pub(super) struct Publication {
     pub report_outputs: OnceLock<super::observation::ReportOutputs>,
     pub local: Vec<Surface>,
     pub materials: Vec<Arc<[Surface]>>,
-    pub import_materials: Vec<Arc<[Surface]>>,
+    pub import_materials: Vec<crate::descriptor::SurfaceSlice>,
     pub writes: Vec<TextureAccess>,
 }
 
@@ -455,9 +455,8 @@ pub(super) fn collect(
             .filter(|g| seen_materials.insert(g.identity()))
         {
             for surfaces in group.import_surfaces() {
-                let key = Arc::as_ptr(surfaces).cast::<Surface>();
-                if !surfaces.is_empty() && seen_imports.insert(key) {
-                    publication.import_materials.push(surfaces.clone());
+                if !surfaces.is_empty() && seen_imports.insert(surfaces.dedup_key()) {
+                    publication.import_materials.push(surfaces);
                 }
             }
             for surfaces in group

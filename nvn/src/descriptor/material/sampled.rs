@@ -20,6 +20,83 @@ impl SampledRow {
     }
 }
 
+#[derive(Clone)]
+pub(crate) enum SurfaceSlice {
+    Dense(Arc<[Surface]>),
+    Excluding {
+        surfaces: Arc<[Surface]>,
+        excluded: Arc<[usize]>,
+    },
+}
+
+impl From<Arc<[Surface]>> for SurfaceSlice {
+    fn from(surfaces: Arc<[Surface]>) -> Self {
+        Self::Dense(surfaces)
+    }
+}
+
+impl SurfaceSlice {
+    pub(crate) fn is_empty(&self) -> bool {
+        match self {
+            Self::Dense(surfaces) => surfaces.is_empty(),
+            Self::Excluding { surfaces, excluded } => surfaces.len() <= excluded.len(),
+        }
+    }
+
+    pub(crate) fn dedup_key(&self) -> (usize, usize) {
+        match self {
+            Self::Dense(surfaces) => (Arc::as_ptr(surfaces) as *const Surface as usize, 0),
+            Self::Excluding { surfaces, excluded } => (
+                Arc::as_ptr(surfaces) as *const Surface as usize,
+                Arc::as_ptr(excluded) as *const usize as usize,
+            ),
+        }
+    }
+
+    pub(crate) fn iter(&self) -> SurfaceSliceIter<'_> {
+        match self {
+            Self::Dense(surfaces) => SurfaceSliceIter {
+                surfaces,
+                excluded: &[],
+                index: 0,
+                ex_index: 0,
+            },
+            Self::Excluding { surfaces, excluded } => SurfaceSliceIter {
+                surfaces,
+                excluded,
+                index: 0,
+                ex_index: 0,
+            },
+        }
+    }
+}
+
+pub(crate) struct SurfaceSliceIter<'a> {
+    surfaces: &'a [Surface],
+    excluded: &'a [usize],
+    index: usize,
+    ex_index: usize,
+}
+
+impl<'a> Iterator for SurfaceSliceIter<'a> {
+    type Item = &'a Surface;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        while let Some(&skip) = self.excluded.get(self.ex_index) {
+            if self.index == skip {
+                self.index += 1;
+                self.ex_index += 1;
+            } else {
+                break;
+            }
+        }
+        let surface = self.surfaces.get(self.index)?;
+        self.index += 1;
+        Some(surface)
+    }
+}
+
 pub struct SampledRows {
     // The original scalar lookup identity lives exactly as long as its product.
     _lookup: Arc<dyn crate::metadata::ScalarOwner>,
@@ -38,7 +115,8 @@ impl SampledRows {
         lookup: Arc<dyn crate::metadata::ScalarOwner>,
         arrays: &SampledArrayOwner,
     ) -> Self {
-        let mut surfaces = platform::fast_hash::FastHashMap::default();
+        let mut surfaces =
+            platform::fast_hash::FastHashMap::with_capacity_and_hasher(rows.len(), Default::default());
         let mut deferred = 0;
         for row in &rows {
             match row {
@@ -70,7 +148,10 @@ impl SampledRows {
         self.rows.get(element)
     }
 
-    fn excluding_surfaces(&self, exceptions: &[usize]) -> Arc<[Surface]> {
+    fn excluding_surfaces(&self, exceptions: &[usize]) -> Option<Arc<[usize]>> {
+        if exceptions.is_empty() {
+            return None;
+        }
         let mut excluded = exceptions
             .iter()
             .filter_map(|&i| match &self.rows[i] {
@@ -87,15 +168,7 @@ impl SampledRows {
             .chunk_by(|a, b| a == b)
             .filter_map(|run| (run.len() == self.surface_rows[run[0]]).then_some(run[0]))
             .collect::<Vec<_>>();
-        if removed.is_empty() {
-            return self.surfaces.clone();
-        }
-        let mut removed = removed.into_iter().peekable();
-        self.surfaces
-            .iter()
-            .enumerate()
-            .filter_map(|(i, surface)| removed.next_if_eq(&i).is_none().then(|| surface.clone()))
-            .collect()
+        (!removed.is_empty()).then(|| removed.into())
     }
 }
 
@@ -106,10 +179,10 @@ pub struct SampledGroup {
     binding: u32,
     first: usize,
     exceptions: Box<[usize]>,
-    // Excepted ordinals are supplied by the material's concrete descriptors.
+    // Sorted indices into `rows.surfaces` whose every occurrence is excepted.
     // The shared catalogue may retain their old physical views, but this group
     // cannot execute them or import their backing.
-    surfaces: Arc<[Surface]>,
+    excluded_surfaces: Option<Arc<[usize]>>,
     deferred: usize,
 }
 
@@ -127,14 +200,14 @@ impl SampledGroup {
         {
             return Err(Error::Invalid("invalid shared sampled material group"));
         }
-        let surfaces = rows.excluding_surfaces(&exceptions);
+        let excluded_surfaces = rows.excluding_surfaces(&exceptions);
         Ok(Self {
             deferred: rows.deferred
                 - exceptions
                     .iter()
                     .filter(|&&i| rows.rows[i].deferred())
                     .count(),
-            surfaces,
+            excluded_surfaces,
             rows,
             binding,
             first,
@@ -205,8 +278,14 @@ impl SampledGroup {
         self.binding
     }
 
-    pub(super) fn surfaces(&self) -> &Arc<[Surface]> {
-        &self.surfaces
+    pub(super) fn surfaces(&self) -> SurfaceSlice {
+        match &self.excluded_surfaces {
+            None => SurfaceSlice::Dense(self.rows.surfaces.clone()),
+            Some(excluded) => SurfaceSlice::Excluding {
+                surfaces: self.rows.surfaces.clone(),
+                excluded: excluded.clone(),
+            },
+        }
     }
 
     pub(super) fn refers_to(&self, query: &impl crate::ResourceQuery) -> bool {
@@ -232,10 +311,9 @@ impl SampledRows {
 impl SampledGroup {
     pub(super) fn private_bytes(&self) -> usize {
         std::mem::size_of_val(self.exceptions.as_ref())
-            + if Arc::ptr_eq(&self.surfaces, &self.rows.surfaces) {
-                0
-            } else {
-                crate::metadata::arc(&self.surfaces)
-            }
+            + self
+                .excluded_surfaces
+                .as_ref()
+                .map_or(0, crate::metadata::arc)
     }
 }

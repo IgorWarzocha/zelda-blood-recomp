@@ -173,6 +173,10 @@ impl Preparation {
         &self.0.ctx.caps
     }
 
+    pub fn generated_commands_enabled(&self) -> bool {
+        self.0.ctx.generated.is_some()
+    }
+
     /// Read-only invalidation receipt. This does not grant address resolution.
     pub fn mapping_revision(&self) -> u64 {
         self.0.mappings.revision()

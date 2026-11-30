@@ -2,7 +2,6 @@
 use crate::{Error, context::Context};
 use ash::vk;
 use std::{
-    collections::BTreeMap,
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -26,7 +25,7 @@ pub(crate) struct Storage([Mutex<Lane>; LANES]);
 
 #[derive(Default)]
 struct Lane {
-    ready: BTreeMap<u64, Ready>,
+    ready: Vec<(u64, Ready)>,
     serial: u64,
     created_pages: u64,
     borrowed_pages: u64,
@@ -93,14 +92,13 @@ impl Storage {
             if lane.idle_pages == 0 {
                 continue;
             }
-            let candidate = lane.ready.iter().find_map(|(&id, entry)| {
-                (entry.free.len() == entry.page.capacity.load(Ordering::Relaxed)
+            let pos = lane.ready.iter().position(|(_, entry)| {
+                entry.free.len() == entry.page.capacity.load(Ordering::Relaxed)
                     && Arc::strong_count(&entry.page) == 1
-                    && Arc::weak_count(&entry.page) == 0)
-                    .then_some(id)
+                    && Arc::weak_count(&entry.page) == 0
             });
-            if let Some(id) = candidate {
-                let mut entry = lane.ready.remove(&id).unwrap();
+            if let Some(pos) = pos {
+                let (_, mut entry) = lane.ready.swap_remove(pos);
                 let page = Arc::get_mut(&mut entry.page).expect("exclusive idle command pool");
                 page.lane = index;
                 page.serial = serial;
@@ -134,8 +132,7 @@ impl Context {
                 ),
             );
         }
-        if let Some(mut entry) = lane.ready.last_entry() {
-            let ready = entry.get_mut();
+        if let Some((_, ready)) = lane.ready.last_mut() {
             let was_idle = ready.free.len() == ready.page.capacity.load(Ordering::Relaxed);
             let buffer = ready
                 .free
@@ -143,7 +140,7 @@ impl Context {
                 .expect("ready command pool has a free slot");
             let page = ready.page.clone();
             if ready.free.is_empty() {
-                entry.remove();
+                lane.ready.pop();
             }
             lane.idle_pages -= usize::from(was_idle);
             return Ok(Slot { page, buffer });
@@ -161,7 +158,7 @@ impl Context {
             let mut lane = self.programs.0[index].lock().unwrap();
             lane.borrowed_pages += 1;
             if !ready.free.is_empty() {
-                lane.ready.insert(serial, ready);
+                lane.ready.push((serial, ready));
             }
             return Ok(Slot { page, buffer });
         }
@@ -200,13 +197,13 @@ impl Context {
         let buffer = free.pop().expect("allocated command pool tranche");
         let mut lane = self.programs.0[index].lock().unwrap();
         lane.created_pages += 1;
-        lane.ready.insert(
+        lane.ready.push((
             serial,
             Ready {
                 page: page.clone(),
                 free,
             },
-        );
+        ));
         Ok(Slot { page, buffer })
     }
 
@@ -235,26 +232,29 @@ impl Context {
             page.capacity.fetch_sub(1, Ordering::Relaxed) - 1
         };
         if reset {
-            lane.ready
-                .entry(serial)
-                .or_insert_with(|| Ready {
-                    page,
-                    free: Vec::new(),
-                })
-                .free
-                .push(buffer);
+            if let Some((_, ready)) = lane.ready.iter_mut().find(|(id, _)| *id == serial) {
+                ready.free.push(buffer);
+            } else {
+                lane.ready.push((
+                    serial,
+                    Ready {
+                        page,
+                        free: vec![buffer],
+                    },
+                ));
+            }
         }
-        if lane
+        if let Some(pos) = lane
             .ready
-            .get(&serial)
-            .is_some_and(|entry| entry.free.len() == capacity)
+            .iter()
+            .position(|(id, entry)| *id == serial && entry.free.len() == capacity)
         {
             if lane.idle_pages < IDLE_PAGES_PER_LANE {
                 lane.idle_pages += 1;
             } else {
                 // A full free list certifies no recording or physical
                 // submission still has a slot. Release outside the lane lock.
-                let retired = lane.ready.remove(&serial);
+                let retired = lane.ready.swap_remove(pos);
                 lane.retired_pages += 1;
                 drop(lane);
                 drop(retired);

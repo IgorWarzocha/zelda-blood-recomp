@@ -204,7 +204,7 @@ pub(crate) struct StagePacket {
     pub driver_copy_words: u8,
     pub indirect_first_group: Option<PhysicalSlice>,
     pub subgroup32: bool,
-    pub holes: Vec<nvn::MapVacancy>,
+    pub holes: Arc<[nvn::MapVacancy]>,
     pub(super) scene: Option<Box<scene::Original>>,
     pub(super) scene_origin_reader: bool,
 }

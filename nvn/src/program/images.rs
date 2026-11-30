@@ -52,30 +52,63 @@ impl Images {
             if continue_rendering && use_.attachment_only {
                 // Attachment accesses are raster ordered inside one instance.
                 work[2] += 1;
-            } else if use_.shader_read && !self.visibility.contains_key(&image.handle) {
-                work[0] += 1;
-                // Preserve absence: the producer published only shader visibility.
+                self.visibility.insert(
+                    image.handle,
+                    if write {
+                        Visibility::Written
+                    } else {
+                        Visibility::AllReaders
+                    },
+                );
                 continue;
-            } else if write || !self.reader_ready(use_) {
-                let (stages, access) = if write {
-                    work[1] += 1;
-                    (use_.stages, use_.access)
-                } else {
-                    (
-                        vk::PipelineStageFlags2::ALL_COMMANDS,
-                        vk::AccessFlags2::MEMORY_READ,
-                    )
-                };
-                image.barrier(cmd, false, stages, access);
             }
-            self.visibility.insert(
-                image.handle,
-                if write {
-                    Visibility::Written
-                } else {
-                    Visibility::AllReaders
-                },
-            );
+            use std::collections::hash_map::Entry;
+            match self.visibility.entry(image.handle) {
+                Entry::Vacant(slot) if !write && use_.shader_read => {
+                    work[0] += 1;
+                    // Preserve absence: the producer published only shader visibility.
+                    drop(slot);
+                }
+                Entry::Vacant(slot) => {
+                    let (stages, access) = if write {
+                        work[1] += 1;
+                        (use_.stages, use_.access)
+                    } else {
+                        (
+                            vk::PipelineStageFlags2::ALL_COMMANDS,
+                            vk::AccessFlags2::MEMORY_READ,
+                        )
+                    };
+                    image.barrier(cmd, false, stages, access);
+                    slot.insert(if write {
+                        Visibility::Written
+                    } else {
+                        Visibility::AllReaders
+                    });
+                }
+                Entry::Occupied(mut slot) => {
+                    let ready = matches!(slot.get(), Visibility::AllReaders);
+                    if write || !ready {
+                        let (stages, access) = if write {
+                            work[1] += 1;
+                            (use_.stages, use_.access)
+                        } else {
+                            (
+                                vk::PipelineStageFlags2::ALL_COMMANDS,
+                                vk::AccessFlags2::MEMORY_READ,
+                            )
+                        };
+                        image.barrier(cmd, false, stages, access);
+                        slot.insert(if write {
+                            Visibility::Written
+                        } else {
+                            Visibility::AllReaders
+                        });
+                    } else {
+                        slot.insert(Visibility::AllReaders);
+                    }
+                }
+            }
         }
         work
     }

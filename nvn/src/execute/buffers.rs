@@ -55,6 +55,13 @@ pub(super) fn admit(
     _graphics: bool,
 ) -> Result<(P, bool, BufferScope), Error> {
     let mut effects = crate::physical::InputEffects::default();
+    for product in packet.uses.products() {
+        for slab in product.private_slabs().iter().flatten() {
+            if !std::sync::Arc::ptr_eq(recorder.ctx, &slab.ctx) {
+                return Err(Error::WrongDevice);
+            }
+        }
+    }
     for group in groups(packet) {
         if let Some(scope) = group.admit(recorder)? {
             effects.join(scope);

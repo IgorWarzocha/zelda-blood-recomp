@@ -215,7 +215,7 @@ impl Source {
                         .position(|material| {
                             material
                                 .import_surfaces()
-                                .any(|group| Arc::ptr_eq(group, images))
+                                .any(|group| group.dedup_key() == images.dedup_key())
                         })
                         .map(|material| (point.index, material))
                 });

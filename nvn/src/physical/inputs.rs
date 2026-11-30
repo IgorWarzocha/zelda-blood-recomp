@@ -8,7 +8,10 @@ mod plan;
 use plan::Plan;
 
 #[derive(Clone, Default)]
-pub struct PhysicalInputs(Inputs);
+pub struct PhysicalInputs {
+    groups: Inputs,
+    private_slabs: [Option<Arc<crate::allocation::Buffer>>; 3],
+}
 
 /// A launch lends each completed stage's groups in original order instead of
 /// flattening them into another allocation. Compute and internal helpers use
@@ -336,7 +339,7 @@ impl From<Vec<PhysicalUse>> for PhysicalInputs {
             .iter()
             .all(|row| is_pure_private(row) && Arc::ptr_eq(&row.range.span.buffer.ctx, first_ctx))
         {
-            return Self(Inputs::One(Arc::new(Group {
+            return Self::from_groups(Inputs::One(Arc::new(Group {
                 rows,
                 plan: None,
                 guest_span: None,
@@ -357,7 +360,7 @@ impl From<Vec<PhysicalUse>> for PhysicalInputs {
                     .any(|row| plan::effect(row) && row.range.span.buffer.guest_origin.get().is_some()),
             ),
         };
-        Self(Inputs::One(Arc::new(Group {
+        Self::from_groups(Inputs::One(Arc::new(Group {
             rows,
             plan,
             guest_span: None,
@@ -375,6 +378,61 @@ impl FromIterator<PhysicalUse> for PhysicalInputs {
 }
 
 impl PhysicalInputs {
+    fn from_groups(groups: Inputs) -> Self {
+        Self {
+            groups,
+            private_slabs: Default::default(),
+        }
+    }
+
+    pub(crate) fn private_slabs(&self) -> &[Option<Arc<crate::allocation::Buffer>>; 3] {
+        &self.private_slabs
+    }
+
+    /// Attach transient pure-private ReBAR slices inline without heap allocation.
+    pub fn with_private_slices(base: &Self, slices: &[PhysicalSlice]) -> Self {
+        let mut out = base.clone();
+        'outer: for slice in slices {
+            let pure = !slice.writable
+                && slice.is_private_data()
+                && matches!(slice.origin, super::Origin::Anonymous);
+            if !pure {
+                let tail: Self = slices
+                    .iter()
+                    .cloned()
+                    .map(|range| PhysicalUse {
+                        range,
+                        write: false,
+                        read_role: super::PhysicalReadRole::Private,
+                    })
+                    .collect();
+                return Self::append(base, tail);
+            }
+            let buf = &slice.span.buffer;
+            for slot in &mut out.private_slabs {
+                match slot {
+                    Some(existing) if Arc::ptr_eq(existing, buf) => continue 'outer,
+                    Some(_) => {}
+                    None => {
+                        *slot = Some(buf.clone());
+                        continue 'outer;
+                    }
+                }
+            }
+            let tail: Self = slices
+                .iter()
+                .cloned()
+                .map(|range| PhysicalUse {
+                    range,
+                    write: false,
+                    read_role: super::PhysicalReadRole::Private,
+                })
+                .collect();
+            return Self::append(base, tail);
+        }
+        out
+    }
+
     /// Construct a single-row group directly without allocating an intermediate `Vec`.
     pub fn single(row: PhysicalUse) -> Self {
         let pure_private = is_pure_private(&row);
@@ -389,7 +447,7 @@ impl PhysicalInputs {
         };
         let guest_envelope = guest_span.as_ref().map(|(span, _)| span.clone());
         let has_guest_access = guest_span.is_some();
-        Self(Inputs::One(Arc::new(Group {
+        Self::from_groups(Inputs::One(Arc::new(Group {
             rows: Box::new([row]),
             plan: None,
             guest_span,
@@ -442,7 +500,7 @@ impl PhysicalInputs {
         }
         let rows = rows.into_boxed_slice();
         if is_pure_private(&rows[0]) {
-            return Ok(Self(Inputs::One(Arc::new(Group {
+            return Ok(Self::from_groups(Inputs::One(Arc::new(Group {
                 rows,
                 plan: None,
                 guest_span: None,
@@ -463,7 +521,7 @@ impl PhysicalInputs {
                     .any(|row| plan::effect(row) && row.range.span.buffer.guest_origin.get().is_some()),
             ),
         };
-        Ok(Self(Inputs::One(Arc::new(Group {
+        Ok(Self::from_groups(Inputs::One(Arc::new(Group {
             rows,
             plan,
             guest_span: None,
@@ -481,12 +539,13 @@ impl PhysicalInputs {
         if base.is_empty() {
             return tail;
         }
+        debug_assert!(base.private_slabs[0].is_none() && tail.private_slabs[0].is_none());
         let base_groups = base.groups();
         let tail_groups = tail.groups();
         let mut groups = Vec::with_capacity(base_groups.len() + tail_groups.len());
         groups.extend(base_groups.iter().cloned());
         groups.extend(tail_groups.iter().cloned());
-        Self(Inputs::Joined(Arc::new(Owner {
+        Self::from_groups(Inputs::Joined(Arc::new(Owner {
             groups: groups.into_boxed_slice(),
             len: base.len() + tail.len(),
         })))
@@ -504,6 +563,7 @@ impl PhysicalInputs {
             if input.is_empty() {
                 continue;
             }
+            debug_assert!(input.private_slabs[0].is_none());
             total_groups += input.groups().len();
             total_len += input.len();
             if inline_len < inline.len() {
@@ -528,14 +588,14 @@ impl PhysicalInputs {
         for input in overflow {
             groups.extend(input.groups().iter().cloned());
         }
-        Self(Inputs::Joined(Arc::new(Owner {
+        Self::from_groups(Inputs::Joined(Arc::new(Owner {
             groups: groups.into_boxed_slice(),
             len: total_len,
         })))
     }
 
     pub fn len(&self) -> usize {
-        match &self.0 {
+        match &self.groups {
             Inputs::Empty => 0,
             Inputs::One(group) => group.rows.len(),
             Inputs::Joined(owner) => owner.len,
@@ -543,7 +603,7 @@ impl PhysicalInputs {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.len() == 0 && self.private_slabs[0].is_none()
     }
 
     pub fn last(&self) -> Option<&PhysicalUse> {
@@ -555,7 +615,7 @@ impl PhysicalInputs {
     }
 
     pub(crate) fn groups(&self) -> &[Arc<Group>] {
-        match &self.0 {
+        match &self.groups {
             Inputs::Empty => &[],
             Inputs::One(group) => std::slice::from_ref(group),
             Inputs::Joined(owner) => &owner.groups,
@@ -565,7 +625,7 @@ impl PhysicalInputs {
     /// Charge the owned rows and a bound on their lazy admission metadata.
     /// Compositions share their child groups rather than duplicating rows.
     pub(crate) fn metadata_bytes(&self) -> usize {
-        let joined = match &self.0 {
+        let joined = match &self.groups {
             Inputs::Joined(owner) => {
                 std::mem::size_of::<Owner>()
                     + 2 * std::mem::size_of::<usize>()

@@ -136,8 +136,9 @@ impl StageInvocation {
         touch_epoch: u64,
     ) -> Result<Arc<StagePacket>, BootFault> {
         let values = &self.0;
-        let (artifact, link, _) = match &values.executable {
-            Selection::Ready(ready) => ready.clone(),
+        let pending_resolved;
+        let (artifact, link) = match &values.executable {
+            Selection::Ready((artifact, link, _)) => (artifact, link),
             Selection::Pending(pending) => {
                 let (artifact, link, receipt) = pending.resolve(device.caps())?;
                 values
@@ -155,14 +156,15 @@ impl StageInvocation {
                     receipt,
                     touch_epoch,
                 )?;
-                (artifact, link, receipt)
+                pending_resolved = (artifact, link);
+                (&pending_resolved.0, &pending_resolved.1)
             }
         };
         values.admit_result.as_ref().map_err(Clone::clone)?;
         let inputs = resident::PacketInputs {
             source: &values.template.source,
             analysis: &values.template.program.analysis,
-            artifact: &artifact,
+            artifact,
             layout: &link.layout,
             graphics_request: link.graphics_request,
             rate_selector: link.rate_selector,

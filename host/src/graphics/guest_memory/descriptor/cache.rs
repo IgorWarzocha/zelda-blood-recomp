@@ -5,7 +5,7 @@ use platform::fast_hash::FastHashMap;
 use smallvec::SmallVec;
 use std::sync::{
     Arc, Mutex, OnceLock, Weak,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 mod scope {
     //! The immutable admitted book owns local reuse. Its last reader revokes only
@@ -13,7 +13,10 @@ mod scope {
     use super::super::{Book, GenerationStamp};
     use super::*;
 
+    static NEXT_SCOPE_ID: AtomicU64 = AtomicU64::new(1);
+
     pub(in crate::graphics) struct Scope {
+        id: u64,
         book: Arc<Book>,
         mapping: GenerationStamp,
         index: Arc<Index>,
@@ -25,10 +28,15 @@ mod scope {
             mapping: GenerationStamp,
         ) -> Self {
             Self {
+                id: NEXT_SCOPE_ID.fetch_add(1, Ordering::Relaxed),
                 book,
                 mapping,
                 index: Arc::default(),
             }
+        }
+
+        pub(super) fn id(&self) -> u64 {
+            self.id
         }
 
         pub(in crate::graphics::guest_memory) fn same_mapping(
@@ -236,6 +244,7 @@ impl Drop for Subscription {
 
 struct Slot<T> {
     qualifications: Box<[Qualification]>,
+    qualified_scope: AtomicU64,
     metadata_bytes: AtomicUsize,
     state: Mutex<Stored<T>>,
 }
@@ -279,6 +288,7 @@ impl<T: Send> Revoke for Slot<T> {
     fn revoke(&self) {
         let retired = {
             let mut state = self.state.lock().unwrap();
+            self.qualified_scope.store(0, Ordering::Release);
             state.live = false;
             if state.scopes.is_empty() {
                 state.binding_capacity = 0;
@@ -339,6 +349,7 @@ impl<T: Send + 'static> Cached<T> {
         }
         let slot = Arc::new(Slot {
             qualifications,
+            qualified_scope: AtomicU64::new(scope.id()),
             metadata_bytes: AtomicUsize::new(0),
             state: Mutex::new(Stored {
                 live: true,
@@ -421,13 +432,23 @@ impl<T: Send + 'static> Cached<T> {
     {
         match &self.0 {
             Product::Independent(product) => Some(product.clone()),
-            Product::Tracked(slot) if scope.qualifies(&slot.qualifications) => slot
-                .state
-                .lock()
-                .unwrap()
-                .product
-                .as_ref()
-                .map(|(product, _)| product.clone()),
+            Product::Tracked(slot) => {
+                if slot.qualified_scope.load(Ordering::Acquire) == scope.id() {
+                    let state = slot.state.lock().unwrap();
+                    if state.live || scope.qualifies(&slot.qualifications) {
+                        return state.product.as_ref().map(|(product, _)| product.clone());
+                    }
+                    return None;
+                }
+                if !scope.qualifies(&slot.qualifications) {
+                    return None;
+                }
+                let state = slot.state.lock().unwrap();
+                if state.live {
+                    slot.qualified_scope.store(scope.id(), Ordering::Release);
+                }
+                state.product.as_ref().map(|(product, _)| product.clone())
+            }
             _ => None,
         }
     }

@@ -16,7 +16,7 @@ mod receipts {
     use super::super::descriptors::{Descriptors, consumes_sampler};
     use super::*;
     use crate::graphics::guest_memory::DescriptorIdentity;
-    use std::collections::BTreeSet;
+    use smallvec::SmallVec;
 
     impl Pools<'_> {
         pub(in crate::graphics::guest_shaders) fn selection_witnesses(
@@ -31,9 +31,9 @@ mod receipts {
             }
             let mut tex_dir = false;
             let mut tex_classes = 0u16;
-            let mut tex_slots = BTreeSet::new();
+            let mut tex_slots: SmallVec<[u32; 16]> = SmallVec::new();
             let mut samp_dir = false;
-            let mut samp_slots = BTreeSet::new();
+            let mut samp_slots: SmallVec<[u32; 16]> = SmallVec::new();
 
             for (&usage, &word) in analysis.images.iter().zip(words) {
                 let Some(word) = word else {
@@ -55,7 +55,7 @@ mod receipts {
                     continue;
                 };
                 let image = word & ((1 << 20) - 1);
-                tex_slots.insert(image);
+                tex_slots.push(image);
                 if consumes_sampler(usage)
                     && selected.images.iter().any(|group| {
                         group.declaration.shape != n::ImageShape::Buffer
@@ -63,8 +63,16 @@ mod receipts {
                             && group.elements.get(&image).is_some()
                     })
                 {
-                    samp_slots.insert(word >> 20);
+                    samp_slots.push(word >> 20);
                 }
+            }
+            if tex_slots.len() > 1 {
+                tex_slots.sort_unstable();
+                tex_slots.dedup();
+            }
+            if samp_slots.len() > 1 {
+                samp_slots.sort_unstable();
+                samp_slots.dedup();
             }
 
             let mut witnesses =
@@ -76,16 +84,14 @@ mod receipts {
                     witnesses.push(dir.clone());
                 }
             } else if let Some(pool) = self.textures {
-                let mut seen = BTreeSet::<DescriptorIdentity>::new();
+                let mut seen_buckets: SmallVec<[DescriptorIdentity; 8]> = SmallVec::new();
                 let mut fallback = false;
                 let mut mask = tex_classes;
                 while mask != 0 {
                     let class = mask.trailing_zeros() as u8;
                     mask &= mask - 1;
                     if let Some(w) = self.resources.descriptor_class_witness(pool, class)? {
-                        if seen.insert(w.identity()) {
-                            witnesses.push(w);
-                        }
+                        witnesses.push(w);
                     } else {
                         fallback = true;
                         break;
@@ -102,7 +108,11 @@ mod receipts {
                             None => self.resources.descriptor_slot_bucket_witness(pool, slot)?,
                         };
                         if let Some(w) = w {
-                            if seen.insert(w.identity()) {
+                            let id = w.identity();
+                            if !matches!(id, DescriptorIdentity::SlotBucket { .. }) {
+                                witnesses.push(w);
+                            } else if !seen_buckets.contains(&id) {
+                                seen_buckets.push(id);
                                 witnesses.push(w);
                             }
                         } else {
@@ -126,7 +136,7 @@ mod receipts {
                     witnesses.push(dir.clone());
                 }
             } else if let Some(pool) = self.samplers {
-                let mut seen = BTreeSet::<DescriptorIdentity>::new();
+                let mut seen_buckets: SmallVec<[DescriptorIdentity; 8]> = SmallVec::new();
                 let mut fallback = false;
                 for slot in samp_slots {
                     if slot >= pool.count() {
@@ -138,7 +148,11 @@ mod receipts {
                         None => self.resources.descriptor_slot_bucket_witness(pool, slot)?,
                     };
                     if let Some(w) = w {
-                        if seen.insert(w.identity()) {
+                        let id = w.identity();
+                        if !matches!(id, DescriptorIdentity::SlotBucket { .. }) {
+                            witnesses.push(w);
+                        } else if !seen_buckets.contains(&id) {
+                            seen_buckets.push(id);
                             witnesses.push(w);
                         }
                     } else {

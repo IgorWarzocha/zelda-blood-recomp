@@ -239,7 +239,7 @@ struct CachedPacket {
     proof: MappingProof,
     witnesses: Arc<[DescriptorWitness]>,
     null_checks: Arc<[nvn::NullCheck]>,
-    holes: Vec<nvn::MapVacancy>,
+    holes: Arc<[nvn::MapVacancy]>,
     artifact: Arc<n::Artifact>,
     graphics_request: Option<[u8; 32]>,
     rate_selector: nvn::graphics::rate_palette::Selector,
@@ -352,57 +352,8 @@ impl Publication {
         state.flags = input.words.flags;
         state.alpha_reference = input.words.alpha_reference;
         state.first_mesh_group = input.words.first_mesh_group;
-        let extra_inputs = if cached.private_banks.is_empty() {
-            let root_words = state.words();
-            let (root_slice, immutable_root) = if cached.emit_immutable_root {
-                root.publish_root(device, root_words).ok()?
-            } else {
-                (
-                    root.publish_rows(device, std::slice::from_ref(&root_words), |w| *w)
-                        .ok()?,
-                    None,
-                )
-            };
-            let address = root_slice.address();
-            let root_use = nvn::PhysicalInputs::single(PhysicalUse {
-                range: root_slice,
-                write: false,
-                read_role: nvn::PhysicalReadRole::Private,
-            });
-            let bound_qualifier = if cached.qualifier_recheck {
-                qualifier.bind(
-                    cached.selector.as_ref(),
-                    input,
-                    &state.constants,
-                    device.page_table(),
-                )
-            } else {
-                cached.qualifier.clone()
-            };
-            let uses = nvn::PhysicalInputs::append(&cached.static_uses, root_use);
-            return Some(Arc::new(StagePacket {
-                witnesses: cached.witnesses.clone(),
-                diagnostic_source: None,
-                null_checks: cached.null_checks.clone(),
-                holes: cached.holes.clone(),
-                artifact: cached.artifact.clone(),
-                graphics_request: cached.graphics_request,
-                rate_selector: cached.rate_selector,
-                root: address,
-                immutable_root,
-                uses,
-                layout: cached.layout.clone(),
-                material: cached.material_native.clone(),
-                qualifier: bound_qualifier,
-                indirect_driver: None,
-                driver_copy_words: 0,
-                indirect_first_group: None,
-                subgroup32: cached.subgroup32,
-                scene: None,
-                scene_origin_reader: false,
-            }));
-        } else {
-            let mut extra = Vec::with_capacity(cached.private_banks.len() + 1);
+        let mut transient_slices: smallvec::SmallVec<[PhysicalSlice; 4]> = smallvec::SmallVec::new();
+        if !cached.private_banks.is_empty() {
             let mut scratch = nvn::DataPublication::default();
             for spec in &cached.private_banks {
                 let slot = spec.slot as usize;
@@ -424,14 +375,9 @@ impl Publication {
                     .ok()?;
                 state.constants[slot] =
                     banks::immutable_constant(slice.address(), slice.size()).ok()?;
-                extra.push(PhysicalUse {
-                    range: slice,
-                    write: false,
-                    read_role: nvn::PhysicalReadRole::Uniform,
-                });
+                transient_slices.push(slice);
             }
-            extra
-        };
+        }
         let root_words = state.words();
         let (root_slice, immutable_root) = if cached.emit_immutable_root {
             root.publish_root(device, root_words).ok()?
@@ -443,12 +389,7 @@ impl Publication {
             )
         };
         let address = root_slice.address();
-        let mut extra = extra_inputs;
-        extra.push(PhysicalUse {
-            range: root_slice,
-            write: false,
-            read_role: nvn::PhysicalReadRole::Private,
-        });
+        transient_slices.push(root_slice);
         let bound_qualifier = if cached.qualifier_recheck {
             qualifier.bind(
                 cached.selector.as_ref(),
@@ -459,7 +400,7 @@ impl Publication {
         } else {
             cached.qualifier.clone()
         };
-        let uses = nvn::PhysicalInputs::append(&cached.static_uses, extra.into());
+        let uses = nvn::PhysicalInputs::with_private_slices(&cached.static_uses, &transient_slices);
         Some(Arc::new(StagePacket {
             witnesses: cached.witnesses.clone(),
             diagnostic_source: None,
@@ -556,7 +497,7 @@ impl Publication {
         let mut scene_driver_use = None;
         let mut indirect_driver = None;
         let mut private_banks = Vec::new();
-        let mut transient_uses = Vec::new();
+        let mut transient_slices: smallvec::SmallVec<[PhysicalSlice; 4]> = smallvec::SmallVec::new();
         let mut private_mask = 0u32;
         let active_slots = input
             .bank_plan
@@ -615,16 +556,15 @@ impl Publication {
                 };
             }
             if let Some(slice) = bank.private_slice {
-                let private_use = PhysicalUse {
-                    range: slice,
-                    write: false,
-                    read_role: nvn::PhysicalReadRole::Uniform,
-                };
                 bank_uses += 1;
                 if can_cache {
-                    transient_uses.push(private_use);
+                    transient_slices.push(slice);
                 } else {
-                    groups[slot] = nvn::PhysicalInputs::single(private_use);
+                    groups[slot] = nvn::PhysicalInputs::single(PhysicalUse {
+                        range: slice,
+                        write: false,
+                        read_role: nvn::PhysicalReadRole::Uniform,
+                    });
                 }
             } else {
                 bank_uses += bank.uses.len();
@@ -646,7 +586,8 @@ impl Publication {
         let memory = (device.page_table_bda(), device.page_table_l1_entries());
         let state = roots::state(constants, memory, image, facts.fault, input.words);
         let root_words = state.words();
-        let emit_immutable_root = input.graphics_request.is_some() && can_cache;
+        let emit_immutable_root =
+            device.generated_commands_enabled() && input.graphics_request.is_some() && can_cache;
         let (root, immutable_root) = if input.patch_first_group {
             (
                 device
@@ -679,16 +620,11 @@ impl Publication {
             .transpose()
             .map_err(fault)?;
         let address = root.address();
-        let root_input = PhysicalUse {
-            range: root,
-            write: false,
-            read_role: nvn::PhysicalReadRole::Private,
-        };
         let (static_uses, uses) = if can_cache {
             // Join ONLY non-slab physical uses (Guest/Source banks, declared
             // buffer owners, and lookup) ONCE. Transient ReBAR slices stay out
             // of `static_uses` so `CachedPacket` never pins a slab across frames,
-            // and join via a single exact-capacity `append` (pure-private group).
+            // and retain their slab `Arc<Buffer>` inline without heap allocation.
             let windows_uses = std::mem::take(&mut groups[n::CBUF_COUNT]);
             let lookup_uses = std::mem::take(&mut groups[n::CBUF_COUNT + 1]);
             let mut static_slots = active_slots & !private_mask;
@@ -702,11 +638,15 @@ impl Publication {
             })
             .chain([windows_uses, lookup_uses]);
             let static_uses = nvn::PhysicalInputs::join(static_groups);
-            transient_uses.push(root_input);
-            let uses = nvn::PhysicalInputs::append(&static_uses, transient_uses.into());
+            transient_slices.push(root);
+            let uses = nvn::PhysicalInputs::with_private_slices(&static_uses, &transient_slices);
             (Some(static_uses), uses)
         } else {
-            groups[n::CBUF_COUNT + 2] = nvn::PhysicalInputs::single(root_input);
+            groups[n::CBUF_COUNT + 2] = nvn::PhysicalInputs::single(PhysicalUse {
+                range: root,
+                write: false,
+                read_role: nvn::PhysicalReadRole::Private,
+            });
             (None, nvn::PhysicalInputs::join(groups))
         };
         let defer = input.runtime_directory
@@ -735,6 +675,7 @@ impl Publication {
             .or_else(|| native.material.clone());
         holes.sort_unstable_by_key(nvn::MapVacancy::identity);
         holes.dedup_by_key(|hole| hole.identity());
+        let holes: Arc<[nvn::MapVacancy]> = holes.into();
         let subgroup32 = crate::graphics::guest_shaders::startup::ShaderCaps::from(device.caps())
             .pins_subgroup32(facts.stage, input.artifact.local_size);
         let qualifier_recheck = can_cache
@@ -790,8 +731,6 @@ impl Publication {
                     emit_immutable_root,
                 },
             );
-        } else {
-            self.cached.clear();
         }
         let packet = Arc::new(StagePacket {
             witnesses: input.witnesses.clone(),

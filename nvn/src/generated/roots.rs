@@ -95,7 +95,7 @@ impl Roots {
             if slot
                 .previous
                 .as_ref()
-                .is_none_or(|old| !Arc::ptr_eq(&old.words, &input.words))
+                .is_none_or(|old| !old.same_storage(input))
             {
                 if slot
                     .previous

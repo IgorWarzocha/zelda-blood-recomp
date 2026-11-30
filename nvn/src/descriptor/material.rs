@@ -158,6 +158,7 @@ mod samplers;
 pub use arrays::{SampledArray, SampledBinding, SampledPage};
 pub use heap::SampledArrayOwner;
 pub use sampled::{SampledGroup, SampledRow, SampledRows};
+pub(crate) use sampled::SurfaceSlice;
 pub use samplers::{SamplerArray, SamplerGroup};
 
 /// A checked sampled view whose backing can be realized during ordered alias
@@ -430,9 +431,14 @@ impl DescriptorMaterial {
         &self.0.surfaces
     }
 
-    pub(crate) fn import_surfaces(&self) -> impl Iterator<Item = &Arc<[Surface]>> {
-        std::iter::once(self.surfaces())
-            .chain(self.0.arrays.iter().map(SampledBinding::surfaces))
+    pub(crate) fn import_surfaces(&self) -> impl Iterator<Item = SurfaceSlice> + '_ {
+        std::iter::once(SurfaceSlice::Dense(self.surfaces().clone()))
+            .chain(
+                self.0
+                    .arrays
+                    .iter()
+                    .map(|array| SurfaceSlice::Dense(array.surfaces().clone())),
+            )
             .chain(
                 self.0
                     .ordered

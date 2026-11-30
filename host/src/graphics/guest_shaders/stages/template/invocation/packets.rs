@@ -244,11 +244,7 @@ impl State {
         let mut failure = None;
         let packets = invocations.map(|invocation| {
             let invocation = invocation?;
-            let packet = if let Some(cached) = invocation.try_cached_packet(device) {
-                Ok(cached)
-            } else {
-                invocation.packet(native, device, touch_epoch)
-            };
+            let packet = invocation.packet(native, device, touch_epoch);
             if let Some(install) = invocation.pending() {
                 install.install(&self.compilation, &self.artifact_touch_epoch);
             }
