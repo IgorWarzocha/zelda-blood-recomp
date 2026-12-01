@@ -119,7 +119,7 @@ use std::{
     ops::Deref,
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 use stream::Stream;
@@ -135,13 +135,21 @@ impl Program {
     /// Called only after the accepted physical receipt has completed. Shared
     /// logical Programs keep their executable; an exclusive owner cannot escape
     /// the opaque retired wrapper and may return its private tape immediately.
-    pub(crate) fn retire_physical(mut self, returns: &mut tapes::Returns) -> RetiredProgram {
-        if let Some(compiled) = Arc::get_mut(&mut self.0)
-            && let Product::Ready(encoding) = &mut compiled.product
-        {
-            for tape in &mut encoding._tapes {
-                returns.collect(tape);
+    pub(crate) fn retire_physical(
+        mut self,
+        completed: u64,
+        returns: &mut tapes::Returns,
+    ) -> RetiredProgram {
+        if let Some(compiled) = Arc::get_mut(&mut self.0) {
+            if let Product::Ready(encoding) = &mut compiled.product {
+                for tape in &mut encoding._tapes {
+                    returns.collect(tape);
+                }
             }
+        } else if let Product::Ready(encoding) = &self.0.product {
+            // A shared/cached program will not drop here; host-reset its
+            // retired query slots so any later replay sees clean slots.
+            encoding.retire_host_reset_queries(completed);
         }
         RetiredProgram { _program: self }
     }
@@ -429,10 +437,98 @@ enum Product {
     Recording(preparation::Completion),
 }
 
+/// Compact summary of recorded work counters retained on `Encoding` for
+/// `nvn_recorded_work` causal tracing (zero overhead when tracing is inactive).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct WorkSummary {
+    pub rendering_instances: u64,
+    pub rendering_continued: u64,
+    pub rendering_cuts: u64,
+    pub cut_target: u64,
+    pub cut_image_dep: u64,
+    pub cut_buffer_dep: u64,
+    pub cut_query: u64,
+    pub cut_command: u64,
+    pub cut_finish: u64,
+    pub sample_queries: u64,
+    pub query_flushes: u64,
+    pub sample_reports: u64,
+    pub timestamps: u64,
+    pub sample_resets: u64,
+    pub report_dispatches: u64,
+    pub wait_copies: u64,
+    pub query_values: u64,
+    pub entry_barriers: u64,
+    pub buffer_barriers: u64,
+    pub dep_barriers: u64,
+    pub image_releases: u64,
+    pub native_cold: u64,
+    pub native_reused: u64,
+}
+
+impl WorkSummary {
+    fn from_recorded(r: &stream::Recorded) -> Self {
+        Self {
+            rendering_instances: r.rendering_work[0],
+            rendering_continued: r.rendering_work[1],
+            rendering_cuts: r.rendering_cuts[..7].iter().sum(),
+            cut_target: r.rendering_cuts[0],
+            cut_image_dep: r.rendering_cuts[1],
+            cut_buffer_dep: r.rendering_cuts[2],
+            cut_query: r.rendering_cuts[3],
+            cut_command: r.rendering_cuts[4],
+            cut_finish: r.rendering_cuts[5],
+            sample_queries: r.samples.slots.len() as u64,
+            query_flushes: r.query_work[3],
+            sample_reports: r.query_work[0],
+            timestamps: r.query_work[1],
+            sample_resets: r.query_work[2],
+            report_dispatches: r.report_work[0],
+            wait_copies: r.report_work[1],
+            query_values: r.report_work[2],
+            entry_barriers: r.buffer_work[0],
+            buffer_barriers: r.buffer_work[1],
+            dep_barriers: r.dependency_work[6],
+            image_releases: r.reader_releases,
+            native_cold: r.native_work[0],
+            native_reused: r.native_work[1],
+        }
+    }
+
+    pub(crate) fn add(&mut self, other: &Self) {
+        self.rendering_instances += other.rendering_instances;
+        self.rendering_continued += other.rendering_continued;
+        self.rendering_cuts += other.rendering_cuts;
+        self.cut_target += other.cut_target;
+        self.cut_image_dep += other.cut_image_dep;
+        self.cut_buffer_dep += other.cut_buffer_dep;
+        self.cut_query += other.cut_query;
+        self.cut_command += other.cut_command;
+        self.cut_finish += other.cut_finish;
+        self.sample_queries += other.sample_queries;
+        self.query_flushes += other.query_flushes;
+        self.sample_reports += other.sample_reports;
+        self.timestamps += other.timestamps;
+        self.sample_resets += other.sample_resets;
+        self.report_dispatches += other.report_dispatches;
+        self.wait_copies += other.wait_copies;
+        self.query_values += other.query_values;
+        self.entry_barriers += other.entry_barriers;
+        self.buffer_barriers += other.buffer_barriers;
+        self.dep_barriers += other.dep_barriers;
+        self.image_releases += other.image_releases;
+        self.native_cold += other.native_cold;
+        self.native_reused += other.native_reused;
+    }
+}
+
 pub(crate) struct Encoding {
     pub(crate) samples: Arc<crate::samples::Effects>,
     _tapes: Vec<tapes::Lease>,
     last_generated_use: AtomicU64,
+    has_host_reset_queries: bool,
+    last_query_use: AtomicU64,
+    queries_dirty: AtomicBool,
     _reports: Vec<outputs::ReportBatch>,
     pub(crate) report_cuts: Vec<observation::ReportCut>,
     pub has_shaders: bool,
@@ -443,6 +539,7 @@ pub(crate) struct Encoding {
     generated_commands: Vec<vk::CommandBuffer>,
     writes: Vec<Surface>,
     pub(crate) seed_images: Vec<Surface>,
+    pub(crate) work: WorkSummary,
 }
 impl Drop for Compiled {
     fn drop(&mut self) {
@@ -477,6 +574,23 @@ impl Encoding {
             .then(|| self.last_generated_use.load(Ordering::Acquire))
     }
 
+    pub(crate) fn pending_host_query_reset(&self) -> Option<u64> {
+        (self.has_host_reset_queries && self.queries_dirty.load(Ordering::Acquire))
+            .then(|| self.last_query_use.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn retire_host_reset_queries(&self, completed: u64) {
+        if !self.has_host_reset_queries || !self.queries_dirty.load(Ordering::Acquire) {
+            return;
+        }
+        if self.last_query_use.load(Ordering::Acquire) <= completed
+            && self.queries_dirty.swap(false, Ordering::AcqRel)
+        {
+            self.samples.host_reset_consumed();
+            self.timestamps.host_reset();
+        }
+    }
+
     pub fn has_scene(&self) -> bool {
         !self.scene.is_empty()
     }
@@ -492,6 +606,10 @@ impl Encoding {
         let value = receipt.value();
         if !self.generated_commands.is_empty() {
             self.last_generated_use.store(value, Ordering::Release);
+        }
+        if self.has_host_reset_queries {
+            self.last_query_use.store(value, Ordering::Release);
+            self.queries_dirty.store(true, Ordering::Release);
         }
         for scene in &self.scene {
             scene.accepted(receipt);

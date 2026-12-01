@@ -1,17 +1,22 @@
-//! Keep immediately ready Native prefixes together until a real issue cut.
-//! Original completion identities and admitted owners remain with this prefix.
+//! Keep immediately ready Native prefixes together in one device-level batch
+//! until a real issue cut. Original completion identities and admitted owners
+//! remain with this prefix across interleaving guest queues on timeline=1.
 use super::*;
 use crate::graphics::guest_commands::{list::Native, queue::ReadyRun};
 use crate::graphics::guest_memory::{
     BoundGate, IssuePreparation, PoolUse, PredicatePrefix, PreparedIssue,
 };
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(in crate::graphics::guest_commands) struct Ready {
     pub programs: Vec<nvn::Program>,
     pub prefix: PredicatePrefix,
-    ends: Vec<Issue>,
+    pub(super) ends: Vec<Issue>,
+    participating: Vec<u64>,
+    pending_tails: Vec<(u64, nvn::Submission)>,
+    pub(in crate::graphics::guest_commands) last_tail: Option<nvn::Submission>,
     retained: Vec<Arc<Native>>,
     owned_programs: Vec<nvn::Program>,
     owned_points: Vec<(usize, Point)>,
@@ -23,6 +28,7 @@ pub(in crate::graphics::guest_commands) struct Ready {
     has_workers: bool,
     pub(super) has_scene_op: bool,
     pub(super) has_event_signal: bool,
+    pub(super) has_observed_end: bool,
     pub(super) flush_requested: bool,
     opened_at: Option<Instant>,
 }
@@ -56,6 +62,34 @@ impl Ready {
         }
     }
 
+    pub fn note_queue(&mut self, address: u64) {
+        if !self.participating.contains(&address) {
+            self.participating.push(address);
+        }
+    }
+
+    pub(in crate::graphics::guest_commands) fn has_queue(&self, address: u64) -> bool {
+        !self.is_empty() && self.participating.contains(&address)
+    }
+
+    pub(in crate::graphics::guest_commands) fn push_observed_end(
+        &mut self,
+        address: u64,
+        end: Issue,
+    ) {
+        self.note_queue(address);
+        self.has_observed_end = true;
+        self.ends.push(end);
+    }
+
+    pub(super) fn apply_pending_tails(&mut self, queues: &mut BTreeMap<u64, Queue>) {
+        for (address, receipt) in self.pending_tails.drain(..) {
+            if let Some(queue) = queues.get_mut(&address) {
+                queue.tail = Some(receipt);
+            }
+        }
+    }
+
     pub fn push(&mut self, program: nvn::Program) {
         self.programs.push(program);
         self.mark_opened();
@@ -66,22 +100,29 @@ impl Ready {
         self.ends.iter().any(|end| end.trace_key() == key)
     }
 
+    pub(super) fn gpu_idle(
+        &self,
+        tail: Option<&nvn::Submission>,
+    ) -> Result<bool, BootFault> {
+        let tail = tail.or(self.last_tail.as_ref());
+        match tail {
+            None => Ok(true),
+            Some(receipt) => receipt.completed().map_err(fault),
+        }
+    }
+
     pub(super) fn gpu_feed_expired(
         &self,
         tail: Option<&nvn::Submission>,
     ) -> Result<bool, BootFault> {
-        const WATERMARK: Duration = Duration::from_millis(3);
+        const WATERMARK: Duration = Duration::from_millis(1);
         let Some(opened) = self.opened_at else {
             return Ok(false);
         };
         if opened.elapsed() < WATERMARK {
             return Ok(false);
         }
-        let gpu_idle = match tail {
-            None => true,
-            Some(receipt) => receipt.completed().map_err(fault)?,
-        };
-        Ok(gpu_idle)
+        self.gpu_idle(tail)
     }
 
     /// Arm a pool-retirement cut if any unsubmitted program parked in Ready
@@ -92,6 +133,7 @@ impl Ready {
         }
         let issue = Issue::pending();
         self.ends.push(issue.clone());
+        self.has_observed_end = true;
         self.flush_requested = true;
         Some(PoolIssue::from_issue(issue))
     }
@@ -188,27 +230,23 @@ impl Ready {
         Ok(())
     }
 
-    /// A dead superseded sync occurrence has no external observer. Its
-    /// receipt may retire with the ready prefix. Live fences and queue ends
-    /// still publish at their exact original command boundary.
+    /// Keep fence and reservation ends in the unified DeviceBatch so a
+    /// consuming queue in the same sweep observes them in FIFO order without
+    /// forcing an intermediate Vulkan submit. Observed ends flush before park.
     pub fn reservation_end(
         &mut self,
         end: &Issue,
         queue: &mut Queue,
         gpu: &mut Gpu<'_>,
     ) -> Result<(), BootFault> {
-        // Holding the SDK owner excludes new observers; existing ones keep
-        // their original cut. Queue FIFO and ready-limit bound coalesced work.
-        if end.has_observers() {
-            flush(queue, gpu, self, "reservation-observer")?;
-            return gpu.publish(end, queue.tail.clone());
-        }
         if self.is_empty() {
             return gpu.publish(end, queue.tail.clone());
         }
-        // No observer can acquire this particular Issue after its owning
-        // reservation/sync occurrence is released. The original effect is
-        // already admitted; only unobserved bookkeeping shares the tail.
+        self.note_queue(queue.address);
+        if end.has_observers() {
+            self.has_observed_end = true;
+            gpu.woke_sync_consumer = true;
+        }
         self.ends.push(end.clone());
         if self.prefixes_full() {
             flush(queue, gpu, self, "ready-limit")?;
@@ -246,18 +284,29 @@ pub(super) fn ready_prefix(
             return Ok(Some(Advance::Runnable));
         }
         let start = *program;
-        let limit =
-            end.min(start + nvn::CommandCapacity::current().ready_programs - batch.programs.len());
+        let idle_kick_cap = if batch.programs.len() < 24 && batch.gpu_idle(queue.tail.as_ref())? {
+            24
+        } else {
+            nvn::CommandCapacity::current().ready_programs
+        };
+        let limit = end.min(start + idle_kick_cap.saturating_sub(batch.programs.len()).max(1));
         *program += list.programs[start..limit]
             .iter()
             .take_while(|p| !p.has_retained_preparation())
             .count();
-        batch
-            .programs
-            .extend_from_slice(&list.programs[start..*program]);
-        batch.mark_opened();
+        if *program > start {
+            batch.note_queue(queue.address);
+            batch
+                .programs
+                .extend_from_slice(&list.programs[start..*program]);
+            batch.mark_opened();
+        }
         if batch.full() {
             flush(queue, gpu, batch, "ready-limit")?;
+            return Ok(Some(Advance::Runnable));
+        }
+        if batch.programs.len() >= 24 && batch.gpu_idle(queue.tail.as_ref())? {
+            flush(queue, gpu, batch, "gpu-idle-kick")?;
             return Ok(Some(Advance::Runnable));
         }
         if *program == end {
@@ -265,6 +314,7 @@ pub(super) fn ready_prefix(
         }
         match list.programs[*program].prepared(Some(&|pso| gpu.demand.pipeline(pso))) {
             Ok(Some(ready)) => {
+                batch.note_queue(queue.address);
                 batch.push(ready);
                 *program += 1;
             }
@@ -295,8 +345,46 @@ pub(in crate::graphics::guest_commands) fn flush(
         return Ok(());
     }
     if batch.wait_only() {
-        return defer_wait(queue, gpu, batch, cause);
+        return defer_wait(Some(queue), gpu, batch, cause);
     }
+    let receipt = submit_batch(Some(queue.identity), gpu, batch, cause)?;
+    queue.tail = Some(receipt.clone());
+    record_other_tails(Some(queue.address), batch, &receipt);
+    finish(&receipt, gpu, batch)
+}
+
+pub(super) fn flush_device(
+    queues: &mut BTreeMap<u64, Queue>,
+    gpu: &mut Gpu<'_>,
+    batch: &mut Ready,
+    cause: &'static str,
+) -> Result<bool, BootFault> {
+    batch.apply_pending_tails(queues);
+    if batch.is_empty() {
+        batch.retire_owners(gpu);
+        return Ok(false);
+    }
+    if batch.wait_only() {
+        defer_wait(None, gpu, batch, cause)?;
+        batch.apply_pending_tails(queues);
+        return Ok(true);
+    }
+    let receipt = submit_batch(None, gpu, batch, cause)?;
+    for address in batch.participating.drain(..) {
+        if let Some(queue) = queues.get_mut(&address) {
+            queue.tail = Some(receipt.clone());
+        }
+    }
+    finish(&receipt, gpu, batch)?;
+    Ok(true)
+}
+
+fn submit_batch(
+    queue_identity: Option<u32>,
+    gpu: &mut Gpu<'_>,
+    batch: &mut Ready,
+    cause: &'static str,
+) -> Result<nvn::Submission, BootFault> {
     let prepared = batch.prepare(gpu)?;
     let producer = batch.producer.take();
     let input = batch.preparation.take();
@@ -317,7 +405,7 @@ pub(in crate::graphics::guest_commands) fn flush(
         "nvn_issue_cut",
         format_args!(
             "cause={cause} queue_identity={} batch={} programs={} reservation_ends={} retained_prefixes={} gpu_gates={} wait_producer={:?} ready_slot_bytes={}",
-            queue.identity,
+            queue_identity.unwrap_or(0),
             receipt.value(),
             batch.programs.len(),
             batch.ends.len(),
@@ -331,51 +419,71 @@ pub(in crate::graphics::guest_commands) fn flush(
                 + batch.owned_points.capacity() * size_of::<(usize, Point)>(),
         ),
     );
-    queue.tail = Some(receipt);
-    finish(queue, gpu, batch)
+    Ok(receipt)
 }
 
-pub(super) fn idle(
-    queue: &mut Queue,
-    gpu: &mut Gpu<'_>,
-    batch: &mut Ready,
-) -> Result<(), BootFault> {
-    flush(queue, gpu, batch, "queue-idle")
+fn record_other_tails(current: Option<u64>, batch: &mut Ready, receipt: &nvn::Submission) {
+    for address in batch.participating.drain(..) {
+        if Some(address) != current {
+            batch.pending_tails.push((address, receipt.clone()));
+        }
+    }
 }
 
 fn defer_wait(
-    queue: &mut Queue,
+    queue: Option<&mut Queue>,
     gpu: &mut Gpu<'_>,
     batch: &mut Ready,
     cause: &'static str,
 ) -> Result<(), BootFault> {
     let producer = batch.producer.take().expect("wait-only prefix");
+    let predecessor = queue
+        .as_deref()
+        .and_then(|q| q.tail.as_ref())
+        .or(batch.last_tail.as_ref());
     let receipt = gpu
         .device
-        .defer_graphics_wait(&producer, queue.tail.as_ref())
+        .defer_graphics_wait(&producer, predecessor)
         .map_err(fault)?;
+    let (identity, current) = match queue {
+        Some(queue) => {
+            queue.tail = Some(receipt.clone());
+            (queue.identity, Some(queue.address))
+        }
+        None => (0, None),
+    };
     platform::frame_trace::event(
         "nvn_issue_idle_wait",
         format_args!(
             "queue_identity={} producer={} receipt={} reservation_ends={} cause={cause}",
-            queue.identity,
+            identity,
             producer.value(),
             receipt.value(),
             batch.ends.len(),
         ),
     );
-    queue.tail = Some(receipt);
-    finish(queue, gpu, batch)
+    record_other_tails(current, batch, &receipt);
+    finish(&receipt, gpu, batch)
 }
 
-fn finish(queue: &Queue, gpu: &Gpu<'_>, batch: &mut Ready) -> Result<(), BootFault> {
+fn finish(
+    receipt: &nvn::Submission,
+    gpu: &Gpu<'_>,
+    batch: &mut Ready,
+) -> Result<(), BootFault> {
+    batch.last_tail = Some(receipt.clone());
+    let had_event_signal = batch.has_event_signal;
     for end in batch.ends.drain(..) {
-        gpu.publish(&end, queue.tail.clone())?;
+        gpu.publish(&end, Some(receipt.clone()))?;
+    }
+    if had_event_signal {
+        gpu.wake.notify();
     }
     batch.programs.clear();
     batch.gpu_gates = 0;
     batch.has_scene_op = false;
     batch.has_event_signal = false;
+    batch.has_observed_end = false;
     batch.flush_requested = false;
     batch.opened_at = None;
     batch.prefix = PredicatePrefix::default();

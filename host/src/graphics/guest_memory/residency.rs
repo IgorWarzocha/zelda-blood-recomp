@@ -252,6 +252,10 @@ impl Registry {
         self.0.lock().map_err(fault)
     }
 
+    pub(super) fn try_entries(&self) -> Option<std::sync::MutexGuard<'_, Entries>> {
+        self.0.try_lock().ok()
+    }
+
     pub fn retire_imports(&self, pool: u64) -> Result<(), BootFault> {
         self.1.retire(pool)
     }

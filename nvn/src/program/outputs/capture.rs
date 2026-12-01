@@ -199,6 +199,9 @@ impl Pending {
                 });
             }
             batch.dense = dense && !chunk.is_empty();
+            batch.direct_counter = (batch.dense && reset && chunk.len() == 1)
+                .then(|| counter.map(|owner| owner.words().clone()))
+                .flatten();
             batch.words.extend([
                 kind,
                 counter_address,

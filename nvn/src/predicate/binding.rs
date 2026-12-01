@@ -6,6 +6,7 @@ use std::{ops::Range, sync::Arc};
 
 #[derive(Clone)]
 pub(crate) enum Binding {
+    Skip,
     Separate(Arc<Gate>),
     Inline(Arc<Op>),
 }
@@ -52,14 +53,31 @@ impl Gates {
     }
 
     #[inline]
+    pub(crate) fn skipped_count(&self) -> usize {
+        match self {
+            Self::None | Self::Whole(_) => 0,
+            Self::Ops(rows) => rows
+                .iter()
+                .filter(|(_, binding)| matches!(binding, Binding::Skip))
+                .map(|(range, _)| range.len())
+                .sum(),
+        }
+    }
+
+    #[inline]
     pub(crate) fn is_predicated(&self, op_index: usize) -> bool {
-        self.gate_for(op_index).is_some()
+        let rows = self.operations();
+        let i = rows.partition_point(|(r, _)| r.end <= op_index);
+        match rows.get(i) {
+            Some((r, _)) if r.contains(&op_index) => true,
+            _ => self.whole_gate().is_some(),
+        }
     }
 
     #[inline]
     pub(crate) fn whole_gate(&self) -> Option<&Gate> {
         match self {
-            Self::Whole(binding) => Some(binding.gate()),
+            Self::Whole(binding) => binding.gate(),
             Self::None | Self::Ops(_) => None,
         }
     }
@@ -69,16 +87,6 @@ impl Gates {
         match self {
             Self::Ops(rows) => rows,
             Self::None | Self::Whole(_) => &[],
-        }
-    }
-
-    #[inline]
-    fn gate_for(&self, op_index: usize) -> Option<&Gate> {
-        let rows = self.operations();
-        let i = rows.partition_point(|(r, _)| r.end <= op_index);
-        match rows.get(i) {
-            Some((r, binding)) if r.contains(&op_index) => Some(binding.gate()),
-            _ => self.whole_gate(),
         }
     }
 
@@ -101,16 +109,17 @@ impl Binding {
         Self::Inline(Arc::new(Op::Compare(comparison)))
     }
 
-    pub(crate) fn gate(&self) -> &Gate {
+    pub(crate) fn gate(&self) -> Option<&Gate> {
         match self {
-            Self::Separate(gate) => gate,
-            Self::Inline(op) => comparison(op).gate(),
+            Self::Skip => None,
+            Self::Separate(gate) => Some(gate),
+            Self::Inline(op) => Some(comparison(op).gate()),
         }
     }
 
     pub(crate) fn prelude(&self) -> Option<&Op> {
         match self {
-            Self::Separate(_) => None,
+            Self::Skip | Self::Separate(_) => None,
             Self::Inline(op) => Some(op),
         }
     }
@@ -152,6 +161,9 @@ impl crate::Device {
             prior_end = range.end;
             match pred {
                 super::OpPredicate::Run => {}
+                super::OpPredicate::Skip => {
+                    op_gates.push((range, Binding::Skip));
+                }
                 super::OpPredicate::Device {
                     operands,
                     not_equal,

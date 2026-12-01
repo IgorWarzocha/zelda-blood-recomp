@@ -121,17 +121,92 @@ mod devices;
 mod operand;
 mod ownership {
     //! SDK guards drop before any nested wait can restore guest execution.
-    use super::GuestDevice;
+    use super::{GuestDevice, Owners};
     use crate::{active, fault::BootFault};
-    use std::sync::{Mutex, TryLockError};
+    use std::sync::{
+        Condvar, Mutex, MutexGuard, TryLockError,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    };
+    use std::time::Duration;
 
-    pub(super) fn with_owner<T, S>(
-        cpu: &mut cpu::Cpu,
-        device: &Mutex<S>,
-        what: &'static str,
-        body: impl FnOnce(&mut S, &mut cpu::Cpu) -> Result<T, BootFault>,
-    ) -> Result<T, BootFault> {
-        with_owner_marked(cpu, device, what, |state, cpu, _| body(state, cpu))
+    #[derive(Default)]
+    pub(super) struct GpuFairness {
+        waiters: AtomicUsize,
+        turns: AtomicU64,
+        worker_yielding: AtomicBool,
+        handoff: (Mutex<()>, Condvar),
+    }
+
+    struct WaiterGuard<'a> {
+        fairness: &'a GpuFairness,
+        acquired: bool,
+    }
+
+    impl Drop for WaiterGuard<'_> {
+        fn drop(&mut self) {
+            self.fairness.waiters.fetch_sub(1, Ordering::Release);
+            if self.acquired {
+                self.fairness.turns.fetch_add(1, Ordering::Release);
+            }
+            if self.fairness.worker_yielding.load(Ordering::Acquire) {
+                let _guard = self
+                    .fairness
+                    .handoff
+                    .0
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                self.fairness.handoff.1.notify_all();
+            }
+        }
+    }
+
+    impl GpuFairness {
+        #[inline]
+        pub(super) fn has_waiters(&self) -> bool {
+            self.waiters.load(Ordering::Acquire) != 0
+        }
+
+        pub(super) fn lock<'a>(
+            &'a self,
+            gpu: &'a Mutex<GuestDevice>,
+        ) -> Result<MutexGuard<'a, GuestDevice>, BootFault> {
+            let poisoned = BootFault::Poisoned {
+                what: "native NVN device",
+            };
+            match gpu.try_lock() {
+                Ok(guard) => Ok(guard),
+                Err(TryLockError::Poisoned(_)) => Err(poisoned),
+                Err(TryLockError::WouldBlock) => {
+                    self.waiters.fetch_add(1, Ordering::Release);
+                    let mut guard = WaiterGuard {
+                        fairness: self,
+                        acquired: false,
+                    };
+                    let locked = gpu.lock().map_err(|_| poisoned)?;
+                    guard.acquired = true;
+                    drop(guard);
+                    Ok(locked)
+                }
+            }
+        }
+
+        pub(super) fn yield_to_waiters(&self) {
+            if !self.has_waiters() {
+                return;
+            }
+            let turn = self.turns.load(Ordering::Acquire);
+            self.worker_yielding.store(true, Ordering::Release);
+            let guard = self.handoff.0.lock().unwrap_or_else(|e| e.into_inner());
+            if self.has_waiters() && self.turns.load(Ordering::Acquire) == turn {
+                let _ = self
+                    .handoff
+                    .1
+                    .wait_timeout(guard, Duration::from_micros(50));
+            } else {
+                drop(guard);
+            }
+            self.worker_yielding.store(false, Ordering::Release);
+        }
     }
 
     pub(super) fn with_owner_marked<T, S>(
@@ -162,12 +237,40 @@ mod ownership {
         })
     }
 
+    pub(super) fn with_gpu_marked<T>(
+        cpu: &mut cpu::Cpu,
+        owners: &Owners,
+        body: impl FnOnce(&mut GuestDevice, &mut cpu::Cpu, bool) -> Result<T, BootFault>,
+    ) -> Result<T, BootFault> {
+        crate::native_threads::with_host_owners(cpu, |cpu| {
+            let poisoned = BootFault::Poisoned {
+                what: "native NVN device",
+            };
+            match owners.gpu.try_lock() {
+                Ok(mut device) => return body(&mut device, cpu, false),
+                Err(TryLockError::Poisoned(_)) => return Err(poisoned),
+                Err(TryLockError::WouldBlock) => {}
+            }
+            let mut registers = cpu::Cpu::new();
+            registers.x = cpu.x;
+            registers.v = cpu.v;
+            let workers = active::with_rest(|rest| rest.workers.clone());
+            let result = workers.wait_host_once(cpu, || {
+                let mut device = owners.gpu_fairness.lock(&owners.gpu)?;
+                body(&mut device, &mut registers, true)
+            });
+            cpu.x = registers.x;
+            cpu.v = registers.v;
+            result
+        })
+    }
+
     /// Admit both native and exact SDK owners without holding GuestDevice across
     /// contention. Call without another SDK guard. The callback runs exactly once,
     /// after both owners are held, so byte observations and effects are not replayed.
     pub(super) fn with_native_owner<T, S>(
         cpu: &mut cpu::Cpu,
-        gpu: &Mutex<GuestDevice>,
+        owners: &Owners,
         owner: &Mutex<S>,
         what: &'static str,
         body: impl FnOnce(&mut GuestDevice, &mut S, &mut cpu::Cpu, bool) -> Result<T, BootFault>,
@@ -175,7 +278,7 @@ mod ownership {
         let mut body = Some(body);
         let mut waited = false;
         loop {
-            let completed = with_owner_marked(cpu, gpu, "native NVN device", |gpu, cpu, _| {
+            let completed = with_gpu_marked(cpu, owners, |gpu, cpu, _| {
                 let mut state = match owner.try_lock() {
                     Ok(state) => state,
                     Err(TryLockError::WouldBlock) => return Ok(None),
@@ -194,7 +297,7 @@ mod ownership {
         }
     }
 }
-use ownership::{with_owner, with_owner_marked};
+use ownership::{GpuFairness, with_gpu_marked, with_owner_marked};
 mod preparation;
 pub(in crate::graphics) use preparation::{Counts as PreparationCounts, Preparation};
 mod metadata;
@@ -228,10 +331,9 @@ mod texture_initialization {
         // Consume the exact builder whose missing package was established above.
         // Pool selection, liveness, layout validation and object publication remain
         // under GuestDevice, while older commands retain their original bindings.
-        admit(
+        admit_gpu(
             cpu,
-            &device.gpu,
-            "native NVN device",
+            device,
             can_retry,
             |gpu, call| builder.initialize(&mut gpu.resources, &mut gpu.device, call),
         )
@@ -248,7 +350,10 @@ use super::{
     fault, guest_commands, guest_memory, guest_shaders, native_scene, native_window, read, write,
 };
 use crate::{active, fault::BootFault};
-use std::sync::{Arc, Mutex, TryLockError};
+use std::sync::{
+    Arc, Mutex, TryLockError,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+};
 use std::time::Instant;
 
 pub(super) use devices::{DeviceModes, DeviceRef};
@@ -258,9 +363,16 @@ pub(crate) type SharedDevice = Arc<Owners>;
 
 pub(crate) struct Owners {
     gpu: Mutex<GuestDevice>,
+    gpu_fairness: GpuFairness,
     buffers: guest_memory::BufferObjects,
     recorders: Arc<Mutex<guest_commands::Recorders>>,
     lists: guest_commands::ListMap,
+    events: guest_commands::SharedEvents,
+    queue_wake: Arc<crate::native_threads::Wake>,
+    present_inbox: guest_commands::PresentInbox,
+    windows: native_window::SharedWindows,
+    present_pending: Arc<AtomicUsize>,
+    has_closing_pools: AtomicBool,
     device_abi: devices::SharedDevices,
     sealing: nvn::Sealing,
     programs: guest_shaders::SharedPrograms,
@@ -281,16 +393,35 @@ impl Owners {
             buffers: gpu.resources.buffer_objects(),
             recorders: gpu.commands.recorders.clone(),
             lists,
+            events: gpu.commands.shared_events.clone(),
+            queue_wake: gpu.commands.wake_handle(),
+            present_inbox: gpu.commands.present_inbox.clone(),
+            windows: gpu.window.shared_windows(),
+            present_pending: gpu.window.present_pending(),
+            has_closing_pools: AtomicBool::new(false),
             device_abi: gpu.device_abi.shared(),
             sealing: gpu.device.sealing(),
             programs: gpu.shaders.shared_programs(),
             descriptor_objects: gpu.resources.descriptor_objects(),
             gpu: Mutex::new(gpu),
+            gpu_fairness: GpuFairness::default(),
             submissions: std::sync::OnceLock::new(),
             metadata: Arc::default(),
             admitting: Mutex::new(()),
             recorder_operations: std::sync::OnceLock::new(),
         }))
+    }
+
+    pub(in crate::graphics) fn has_gpu_waiters(&self) -> bool {
+        self.gpu_fairness.has_waiters()
+    }
+
+    pub(in crate::graphics) fn yield_to_gpu_waiters(&self) {
+        self.gpu_fairness.yield_to_waiters();
+    }
+
+    pub(super) fn note_closing_pools(&self, has_closing: bool) {
+        self.has_closing_pools.store(has_closing, Ordering::Release);
     }
 }
 
@@ -387,12 +518,12 @@ impl Call<'_> {
     }
 
     pub(crate) fn read_into(&self, address: u64, dst: &mut [u8]) -> Result<(), BootFault> {
-        with_memory(|space| space.read(memory::GuestAddr::new(address), dst))
+        active::read_guest(address, dst).map_err(|detail| BootFault::Memory { detail })
     }
 
     pub(crate) fn read_array<const N: usize>(&self, address: u64) -> Result<[u8; N], BootFault> {
         let mut bytes = [0; N];
-        with_memory(|space| space.read(memory::GuestAddr::new(address), &mut bytes))?;
+        active::read_guest(address, &mut bytes).map_err(|detail| BootFault::Memory { detail })?;
         Ok(bytes)
     }
 
@@ -580,9 +711,72 @@ fn invoke_checked(meta: &'static ProcMeta, cpu: &mut cpu::Cpu) -> Result<(), Boo
             return Ok(());
         }
     }
+    if matches!(
+        name,
+        "nvnEventBuilderSetDefaults"
+            | "nvnEventBuilderSetStorage"
+            | "nvnEventBuilderGetMemoryPool"
+            | "nvnEventBuilderGetMemoryOffset"
+            | "nvnEventBuilderGetStorage"
+            | "nvnEventGetMemoryPool"
+            | "nvnEventGetMemoryOffset"
+            | "nvnEventGetValue"
+            | "nvnEventSignal"
+    ) {
+        let handled = crate::native_threads::with_host_owners(cpu, |cpu| {
+            let _metadata = match device.metadata.try_read()? {
+                Some(read) => read,
+                None => {
+                    let workers = active::with_rest(|rest| rest.workers.clone());
+                    workers.wait_host_once(cpu, || device.metadata.read())?
+                }
+            };
+            let mut call = Call {
+                cpu,
+                deferred: None,
+                can_retry: false,
+            };
+            guest_commands::try_fast_event(&device.events, &device.queue_wake, &mut call, name)
+        })?;
+        if handled {
+            return Ok(());
+        }
+    }
     let mut retry = false;
     loop {
-        let deferred = if matches!(owner, Owner::Recorder) {
+        let deferred = if name == "nvnQueuePresentTexture" {
+            let progress = active::with_rest(|rest| rest.workers.graphics_progress().clone());
+            let fast = crate::native_threads::with_host_owners(cpu, |cpu| {
+                let _metadata = match device.metadata.try_read()? {
+                    Some(read) => read,
+                    None => {
+                        let workers = active::with_rest(|rest| rest.workers.clone());
+                        workers.wait_host_once(cpu, || device.metadata.read())?
+                    }
+                };
+                let mut call = Call {
+                    cpu,
+                    deferred: None,
+                    can_retry: !retry,
+                };
+                let handled = native_window::try_enqueue_shared(
+                    &device.windows,
+                    &device.present_pending,
+                    &device.present_inbox,
+                    &device.queue_wake,
+                    device.has_closing_pools.load(Ordering::Acquire),
+                    &mut call,
+                    &progress,
+                )?;
+                Ok(handled.then_some(call.deferred))
+            })?;
+            match fast {
+                Some(deferred) => deferred,
+                None => admit_gpu(cpu, &device, !retry, |gpu, call| {
+                    gpu.dispatch(owner, name, call)
+                })?,
+            }
+        } else if matches!(owner, Owner::Recorder) {
             recording::invoke(cpu, &device, meta, !retry)?
         } else if matches!(owner, Owner::NativeRecorder) {
             recording::invoke_native(cpu, &device, meta, !retry)?
@@ -593,13 +787,9 @@ fn invoke_checked(meta: &'static ProcMeta, cpu: &mut cpu::Cpu) -> Result<(), Boo
         } else if meta.mutation_required {
             mutation::invoke(cpu, &device, owner, name, !retry)?
         } else {
-            admit(
-                cpu,
-                &device.gpu,
-                "native NVN device",
-                !retry,
-                |gpu, call| gpu.dispatch(owner, name, call),
-            )?
+            admit_gpu(cpu, &device, !retry, |gpu, call| {
+                gpu.dispatch(owner, name, call)
+            })?
         };
         match deferred {
             None => return Ok(()),
@@ -673,9 +863,21 @@ pub(super) fn publish_native_cpu_range(address: u64, size: u64) -> Result<(), Bo
 pub(super) fn lock_device(
     owner: &SharedDevice,
 ) -> Result<std::sync::MutexGuard<'_, GuestDevice>, BootFault> {
+    owner.gpu_fairness.lock(&owner.gpu)
+}
+
+pub(in crate::graphics) fn lock_worker_device(
+    owner: &SharedDevice,
+) -> Result<std::sync::MutexGuard<'_, GuestDevice>, BootFault> {
     owner.gpu.lock().map_err(|_| BootFault::Poisoned {
         what: "native NVN device",
     })
+}
+
+pub(super) fn lock_gpu_fair(
+    owner: &SharedDevice,
+) -> Result<std::sync::MutexGuard<'_, GuestDevice>, BootFault> {
+    owner.gpu_fairness.lock(&owner.gpu)
 }
 
 /// Trace only contention: normal preparation boundaries keep the original owner.
@@ -701,14 +903,13 @@ pub(in crate::graphics) fn lock_preparation_device<'a>(
     }
 }
 
-fn admit<S>(
+fn admit_gpu(
     cpu: &mut cpu::Cpu,
-    owner: &Mutex<S>,
-    what: &'static str,
+    owners: &Owners,
     can_retry: bool,
-    dispatch: impl FnOnce(&mut S, &mut Call<'_>) -> Result<(), BootFault>,
+    dispatch: impl FnOnce(&mut GuestDevice, &mut Call<'_>) -> Result<(), BootFault>,
 ) -> Result<Option<Deferred>, BootFault> {
-    with_owner(cpu, owner, what, |state, cpu| {
+    with_gpu_marked(cpu, owners, |state, cpu, _| {
         let mut call = Call {
             cpu,
             deferred: None,

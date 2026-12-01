@@ -10,13 +10,13 @@ mod materials {
     use super::*;
 
     impl AliasPoint {
-        pub(in crate::graphics::guest_memory::residency::aliases) fn link(
+        pub(in crate::graphics::guest_memory::residency::aliases) fn link_slice(
             &self,
-            selected: Vec<Option<Vec<usize>>>,
+            selected: &mut [Option<Vec<usize>>],
             device: &mut nvn::Device,
             images: &mut LinkImages<'_>,
         ) -> Result<Prepared, BootFault> {
-            self.link_with(selected, images, |material, selected| {
+            self.link_with_slice(selected, images, |material, selected| {
                 material.resolve(device, selected).map(Some).map_err(fault)
             })?
             .ok_or_else(|| fault("required ordered material is unavailable"))
@@ -31,8 +31,9 @@ mod materials {
             device: &mut nvn::Device,
             images: &mut LinkImages<'_>,
         ) -> Result<Result<Prepared, &'static str>, BootFault> {
+            let mut selected = selected;
             let mut unavailable = "selected-material-cold";
-            let result = self.link_with(selected, images, |material, selected| {
+            let result = self.link_with_slice(&mut selected, images, |material, selected| {
                 if let Some(binding) = material.resolve_ready(selected).map_err(fault)? {
                     return Ok(Some(binding));
                 }
@@ -45,9 +46,9 @@ mod materials {
             Ok(result.ok_or(unavailable))
         }
 
-        fn link_with(
+        fn link_with_slice(
             &self,
-            selected: Vec<Option<Vec<usize>>>,
+            selected: &mut [Option<Vec<usize>>],
             images: &mut LinkImages<'_>,
             mut resolve: impl FnMut(
                 &nvn::DescriptorMaterial,
@@ -59,7 +60,7 @@ mod materials {
             }
             let mut bindings = Vec::new();
             let mut groups = Vec::with_capacity(selected.len());
-            for (group, selected) in self.materials.iter().zip(selected) {
+            for (group, selected) in self.materials.iter().zip(selected.iter_mut()) {
                 if group.material.ordered_count() != 0 {
                     let Some(binding) = resolve(&group.material, selected.as_deref())? else {
                         return Ok(None);
@@ -74,7 +75,7 @@ mod materials {
                     bindings.push(binding);
                     continue;
                 }
-                let surfaces = selected.map(|slots| {
+                let surfaces = selected.take().map(|slots| {
                     let mut ids: Vec<_> = slots
                         .into_iter()
                         .filter_map(|slot| group.material.texture_identity(slot))
@@ -97,6 +98,17 @@ pub(super) struct Bound {
     pub qualifier: Option<Arc<dyn nvn::TextureQualifier>>,
 }
 
+/// Worker-prepared static CPU-authored selector result, validated on
+/// `nvn-queue-progr` via O(1) writer-disjointness + word checks.
+pub(super) struct Preselected {
+    words: smallvec::SmallVec<[(u64, u32); 8]>,
+    strided: smallvec::SmallVec<[(u64, u32, u64); 2]>,
+    whole_program_safe: bool,
+    mapping_revision: u64,
+    image_epoch: u64,
+    prepared: Prepared,
+}
+
 pub(in crate::graphics::guest_memory) struct AliasPoint {
     pub(super) index: usize,
     pub(super) source_point: usize,
@@ -106,6 +118,11 @@ pub(in crate::graphics::guest_memory) struct AliasPoint {
     pub(super) materials: Vec<Bound>,
     pub(super) writers: Option<replicas::WriterProof>,
     pub(super) selector_writers: OnceLock<ImageWriters>,
+    pub(super) raw_pools: smallvec::SmallVec<[u64; 4]>,
+    pub(super) raw_pools_complete: bool,
+    pub(super) has_raw_writes: bool,
+    pub(super) raw_envelope: Option<Range<u64>>,
+    pub(super) preselected: std::sync::Mutex<Option<Preselected>>,
 }
 
 struct CachedMaterial {
@@ -407,7 +424,203 @@ impl AliasPoint {
         })
     }
 
-    pub(super) fn selected(
+    pub(super) fn preselect(
+        &self,
+        pools: GeometryPools<'_>,
+        images: &super::super::Registry,
+        program: &nvn::Program,
+        all_points: &AliasPoints,
+        image_epoch: u64,
+    ) {
+        if !self.selection {
+            return;
+        }
+        let physical = &program.access_points()[self.source_point].physical;
+        let empty_words = Words::default();
+        let mut loan = WordLoan::new(None, None);
+        let mut recorded_words: smallvec::SmallVec<[(u64, u32); 8]> = smallvec::SmallVec::new();
+        let mut recorded_strided: smallvec::SmallVec<[(u64, u32, u64); 2]> =
+            smallvec::SmallVec::new();
+        let whole_program_safe = std::cell::Cell::new(true);
+        let mut all_ok = true;
+        let mut selected: Vec<Option<Vec<usize>>> = Vec::with_capacity(self.materials.len());
+        {
+            let point_raw = self
+                .raw_writers
+                .get_or_init(|| RawWriters::new(physical.potential_writers()));
+            let point_images = self.image_writers();
+            let blocked = |start: u64, end: u64| {
+                point_raw.blocks_range(start, end) || point_images.blocks_range(start, end)
+            };
+            let ok = self.selected_into(
+                blocked,
+                |input| {
+                    let end = input.physical.checked_add(4)?;
+                    if whole_program_safe.get()
+                        && (program.writes_raw(input.physical, end)
+                            || all_points.image_writers().blocks_range(input.physical, end))
+                    {
+                        whole_program_safe.set(false);
+                    }
+                    if let Some(&(_, w)) = recorded_words.iter().find(|&&(a, _)| a == input.physical)
+                    {
+                        return Some(w);
+                    }
+                    let (word, _) = empty_words
+                        .read_checked(&empty_words, &mut loan, input.physical)
+                        .ok()?;
+                    recorded_words.push((input.physical, word));
+                    Some(word)
+                },
+                |phys, step, count, key_range, accept| {
+                    if count == 0 {
+                        return true;
+                    }
+                    let Some(end) = (count - 1)
+                        .checked_mul(u64::from(step))
+                        .and_then(|span| phys.checked_add(span))
+                        .and_then(|v| v.checked_add(4))
+                    else {
+                        return false;
+                    };
+                    if whole_program_safe.get()
+                        && (program.writes_raw(phys, end)
+                            || all_points.image_writers().blocks_range(phys, end))
+                    {
+                        whole_program_safe.set(false);
+                    }
+                    let visited = match (key_range, accept) {
+                        (Some((lo, hi, mask)), Some(accept)) => {
+                            let mut filtered_accept = move |word: u32| {
+                                let masked = word & mask;
+                                if masked >= lo && masked <= hi {
+                                    accept(word);
+                                }
+                            };
+                            empty_words.visit_direct_strided(
+                                &empty_words,
+                                phys,
+                                step,
+                                count,
+                                Some(&mut filtered_accept),
+                            )
+                        }
+                        (_, accept) => empty_words.visit_direct_strided(
+                            &empty_words,
+                            phys,
+                            step,
+                            count,
+                            accept,
+                        ),
+                    };
+                    if !visited {
+                        return false;
+                    }
+                    if !recorded_strided.contains(&(phys, step, count)) {
+                        recorded_strided.push((phys, step, count));
+                    }
+                    true
+                },
+                None,
+                &mut selected,
+            );
+            if !ok {
+                return;
+            }
+        }
+        // Only cache preselection when every material with a qualifier resolved cleanly
+        // (or has no ordered realization needed). Run all selection and material resolution
+        // completely lock-free; acquire `images.try_entries()` only if an ordered material
+        // actually requires `effect_only`, aborting without blocking if contended.
+        let mut bindings = Vec::new();
+        let mut groups = Vec::with_capacity(selected.len());
+        let mut entries_guard: Option<std::sync::MutexGuard<'_, Entries>> = None;
+        for (group, chosen) in self.materials.iter().zip(selected) {
+            if group.qualifier.is_some() && chosen.is_none() {
+                all_ok = false;
+                break;
+            }
+            if group.material.ordered_count() != 0 {
+                let Ok(Some(binding)) = group.material.resolve_ready(chosen.as_deref()) else {
+                    all_ok = false;
+                    break;
+                };
+                let surfaces = binding.selected_surfaces();
+                let writers_only = binding.material().ordered_count() != 0;
+                let mut matched = Vec::new();
+                let mut filtered = false;
+                if surfaces.as_deref() == Some(&[]) {
+                    filtered = true;
+                } else {
+                    for source_effect in binding.material().texture_effects() {
+                        if let Some(sids) = surfaces.as_deref() {
+                            let Some(first) = source_effect.accesses().first() else {
+                                continue;
+                            };
+                            if sids.binary_search(&first.surface.identity()).is_err() {
+                                continue;
+                            }
+                            filtered = true;
+                        }
+                        let rows = nvn::TextureEffectRows::from(source_effect);
+                        let entries = match entries_guard.as_mut() {
+                            Some(guard) => guard,
+                            None => match images.try_entries() {
+                                Some(guard) => entries_guard.insert(guard),
+                                None => {
+                                    all_ok = false;
+                                    break;
+                                }
+                            },
+                        };
+                        let Ok(effect) = entries.effect_only(pools, rows, writers_only) else {
+                            all_ok = false;
+                            break;
+                        };
+                        if effect.len() != 0 {
+                            matched.push(effect);
+                        }
+                    }
+                }
+                if !all_ok {
+                    break;
+                }
+                let replacement = rows::material(matched);
+                groups.push(Operands::Ordered {
+                    replacement,
+                    surfaces: (!filtered).then_some(surfaces).flatten(),
+                });
+                bindings.push(binding);
+            } else {
+                let surfaces = chosen.map(|slots| {
+                    let mut ids: Vec<_> = slots
+                        .into_iter()
+                        .filter_map(|slot| group.material.texture_identity(slot))
+                        .collect();
+                    ids.sort_unstable();
+                    ids.dedup();
+                    ids
+                });
+                groups.push(Operands::Existing(surfaces));
+            }
+        }
+        drop(entries_guard);
+        if !all_ok {
+            return;
+        }
+        if let Ok(mut slot) = self.preselected.lock() {
+            *slot = Some(Preselected {
+                words: recorded_words,
+                strided: recorded_strided,
+                whole_program_safe: whole_program_safe.get(),
+                mapping_revision: pools.revision,
+                image_epoch,
+                prepared: Prepared { groups, bindings },
+            });
+        }
+    }
+
+    pub(super) fn selected_into(
         &self,
         blocked: impl Fn(u64, u64) -> bool,
         mut read: impl FnMut(nvn::TextureInput) -> Option<u32>,
@@ -419,7 +632,9 @@ impl AliasPoint {
             Option<&mut dyn FnMut(u32)>,
         ) -> bool,
         diag: Option<&mut diag::BridgeDiag>,
-    ) -> Option<Vec<Option<Vec<usize>>>> {
+        out: &mut Vec<Option<Vec<usize>>>,
+    ) -> bool {
+        out.clear();
         if !self.selection {
             if let Some(diag) = diag
                 && !self.materials.is_empty()
@@ -435,7 +650,7 @@ impl AliasPoint {
                     );
                 }
             }
-            return None;
+            return false;
         }
         struct Reader<'a, B, R, S> {
             blocked: &'a B,
@@ -496,79 +711,92 @@ impl AliasPoint {
                 (self.strided)(physical, step, count, key_range, accept)
             }
         }
+        out.reserve(self.materials.len());
         if let Some(diag) = diag {
-            return Some(
-                self.materials
-                    .iter()
-                    .map(|group| {
-                        let group_len: usize = group.effects.iter().map(|e| e.len()).sum();
-                        let Some(qualifier) = group.qualifier.as_ref() else {
-                            diag.unqualified_groups += 1;
-                            diag.record_select_miss(diag::SelectMiss::QualifierNone);
-                            diag.record_miss_sample(
-                                self.index,
-                                "q_none",
-                                group_len,
-                                group.material.ordered_count(),
-                            );
-                            return None;
-                        };
-                        let mut fail = None;
-                        let mut reader = Reader {
-                            blocked: &blocked,
-                            read: &mut read,
-                            strided: &mut strided,
-                            fail: Some(&mut fail),
-                        };
-                        let chosen = qualifier.select(&mut reader);
-                        match &chosen {
-                            Some(slots) => {
-                                if slots.is_empty() {
-                                    diag.select_miss.empty_selected += 1;
-                                }
-                            }
-                            None => {
-                                let reason = fail.unwrap_or(diag::SelectMiss::TranslateFail);
-                                diag.unqualified_groups += 1;
-                                diag.record_select_miss(reason);
-                                let tag = match reason {
-                                    diag::SelectMiss::QualifierNone => "q_none",
-                                    diag::SelectMiss::WordMiss => "word",
-                                    diag::SelectMiss::Blocked => "blocked",
-                                    diag::SelectMiss::TranslateFail => "xlat",
-                                };
-                                diag.record_miss_sample(
-                                    self.index,
-                                    tag,
-                                    group_len,
-                                    group.material.ordered_count(),
-                                );
-                            }
+            for group in &self.materials {
+                let group_len: usize = group.effects.iter().map(|e| e.len()).sum();
+                let Some(qualifier) = group.qualifier.as_ref() else {
+                    diag.unqualified_groups += 1;
+                    diag.record_select_miss(diag::SelectMiss::QualifierNone);
+                    diag.record_miss_sample(
+                        self.index,
+                        "q_none",
+                        group_len,
+                        group.material.ordered_count(),
+                    );
+                    out.push(None);
+                    continue;
+                };
+                let mut fail = None;
+                let mut reader = Reader {
+                    blocked: &blocked,
+                    read: &mut read,
+                    strided: &mut strided,
+                    fail: Some(&mut fail),
+                };
+                let chosen = qualifier.select(&mut reader);
+                match &chosen {
+                    Some(slots) => {
+                        if slots.is_empty() {
+                            diag.select_miss.empty_selected += 1;
                         }
-                        chosen
-                    })
-                    .collect(),
-            );
-        }
-        Some(
-            self.materials
-                .iter()
-                .map(|group| {
-                    group.qualifier.as_ref().and_then(|qualifier| {
-                        // A second invocation of this command could write the selector
-                        // before the first invocation reads it. A pre-op value is not a
-                        // proof in that case, even if the raw producer is known.
-                        let mut reader = Reader {
-                            blocked: &blocked,
-                            read: &mut read,
-                            strided: &mut strided,
-                            fail: None,
+                    }
+                    None => {
+                        let reason = fail.unwrap_or(diag::SelectMiss::TranslateFail);
+                        diag.unqualified_groups += 1;
+                        diag.record_select_miss(reason);
+                        let tag = match reason {
+                            diag::SelectMiss::QualifierNone => "q_none",
+                            diag::SelectMiss::WordMiss => "word",
+                            diag::SelectMiss::Blocked => "blocked",
+                            diag::SelectMiss::TranslateFail => "xlat",
                         };
-                        qualifier.select(&mut reader)
-                    })
-                })
-                .collect(),
-        )
+                        diag.record_miss_sample(
+                            self.index,
+                            tag,
+                            group_len,
+                            group.material.ordered_count(),
+                        );
+                    }
+                }
+                out.push(chosen);
+            }
+            return true;
+        }
+        for group in &self.materials {
+            let chosen = group.qualifier.as_ref().and_then(|qualifier| {
+                // A second invocation of this command could write the selector
+                // before the first invocation reads it. A pre-op value is not a
+                // proof in that case, even if the raw producer is known.
+                let mut reader = Reader {
+                    blocked: &blocked,
+                    read: &mut read,
+                    strided: &mut strided,
+                    fail: None,
+                };
+                qualifier.select(&mut reader)
+            });
+            out.push(chosen);
+        }
+        true
+    }
+
+    pub(super) fn selected(
+        &self,
+        blocked: impl Fn(u64, u64) -> bool,
+        read: impl FnMut(nvn::TextureInput) -> Option<u32>,
+        strided: impl FnMut(
+            u64,
+            u32,
+            u64,
+            Option<(u32, u32, u32)>,
+            Option<&mut dyn FnMut(u32)>,
+        ) -> bool,
+        diag: Option<&mut diag::BridgeDiag>,
+    ) -> Option<Vec<Option<Vec<usize>>>> {
+        let mut out = Vec::new();
+        self.selected_into(blocked, read, strided, diag, &mut out)
+            .then_some(out)
     }
 
     pub(super) fn visit_groups<'a>(
@@ -660,17 +888,88 @@ impl Cut<'_> {
         loan.finish_projection();
     }
 
-    pub(super) fn select(
+    pub(super) fn try_take_preselected(
+        &mut self,
+        point: &AliasPoint,
+        images: &LinkImages<'_>,
+        loan: &mut WordLoan<'_>,
+        cache: &mut WordCache,
+        require_whole_program: bool,
+    ) -> Option<Prepared> {
+        if !point.selection {
+            return None;
+        }
+        let mut guard = point.preselected.lock().ok()?;
+        let pre = guard.as_ref()?;
+        if require_whole_program && !pre.whole_program_safe {
+            return None;
+        }
+        if pre.mapping_revision != images.pools.descriptor_map_revision()
+            || pre.image_epoch != images.registry.install_epoch()
+        {
+            *guard = None;
+            return None;
+        }
+        let accepted_words = &self.accepted.words;
+        let pending_words = &self.state.pending.words;
+        for &(phys, step, count) in &pre.strided {
+            if !accepted_words.visit_direct_strided(pending_words, phys, step, count, None) {
+                return None;
+            }
+        }
+        for &(bda, expected) in &pre.words {
+            let actual = if let Some(word) = cache.get(bda) {
+                word
+            } else {
+                let (word, _) = accepted_words.read_checked(pending_words, loan, bda).ok()?;
+                cache.insert(bda, word);
+                word
+            };
+            if actual != expected {
+                return None;
+            }
+        }
+        // Only consume (take) when `bindings` is non-empty (MaterialBinding is not Clone).
+        // When `bindings` is empty, clone the lightweight `Operands::Existing` groups so
+        // repeated executions of the same Program continue hitting O(1)!
+        if pre.prepared.bindings.is_empty() {
+            let groups = pre
+                .prepared
+                .groups
+                .iter()
+                .map(|g| match g {
+                    Operands::Ordered {
+                        replacement,
+                        surfaces,
+                    } => Operands::Ordered {
+                        replacement: replacement.clone(),
+                        surfaces: surfaces.clone(),
+                    },
+                    Operands::Existing(s) => Operands::Existing(s.clone()),
+                })
+                .collect();
+            Some(Prepared {
+                groups,
+                bindings: Vec::new(),
+            })
+        } else {
+            guard.take().map(|p| p.prepared)
+        }
+    }
+
+    pub(super) fn select_into(
         &mut self,
         point: &AliasPoint,
         physical: &nvn::PhysicalAccesses,
         loan: &mut WordLoan<'_>,
         cache: &mut WordCache,
         strided_cache: &mut StridedCache,
-    ) -> Option<Vec<Option<Vec<usize>>>> {
-        self.select_blocked_cached(
-            point,
-            loan,
+        out: &mut Vec<Option<Vec<usize>>>,
+    ) -> bool {
+        let accepted_words = &self.accepted.words;
+        let pending_words = &self.state.pending.words;
+        let diag = diag::active().then_some(&mut self.state.diag);
+        point.selected_into(
             |start, end| {
                 point
                     .raw_writers
@@ -678,8 +977,31 @@ impl Cut<'_> {
                     .blocks_range(start, end)
                     || point.image_writers().blocks_range(start, end)
             },
-            cache,
-            strided_cache,
+            |input| {
+                if let Some(word) = cache.get(input.physical) {
+                    return Some(word);
+                }
+                let word = accepted_words
+                    .read_checked(pending_words, loan, input.physical)
+                    .ok()
+                    .map(|(word, _)| word)?;
+                cache.insert(input.physical, word);
+                Some(word)
+            },
+            |physical, step, count, key_range, accept| {
+                visit_strided_cached(
+                    accepted_words,
+                    pending_words,
+                    strided_cache,
+                    physical,
+                    step,
+                    count,
+                    key_range,
+                    accept,
+                )
+            },
+            diag,
+            out,
         )
     }
 
@@ -700,46 +1022,6 @@ impl Cut<'_> {
                     .read_checked(pending_words, loan, input.physical)
                     .ok()
                     .map(|(word, _)| word)
-            },
-            |physical, step, count, key_range, accept| {
-                visit_strided_cached(
-                    accepted_words,
-                    pending_words,
-                    strided_cache,
-                    physical,
-                    step,
-                    count,
-                    key_range,
-                    accept,
-                )
-            },
-            diag,
-        )
-    }
-
-    pub(super) fn select_blocked_cached(
-        &mut self,
-        point: &AliasPoint,
-        loan: &mut WordLoan<'_>,
-        blocked: impl Fn(u64, u64) -> bool,
-        cache: &mut WordCache,
-        strided_cache: &mut StridedCache,
-    ) -> Option<Vec<Option<Vec<usize>>>> {
-        let accepted_words = &self.accepted.words;
-        let pending_words = &self.state.pending.words;
-        let diag = diag::active().then_some(&mut self.state.diag);
-        point.selected(
-            blocked,
-            |input| {
-                if let Some(word) = cache.get(input.physical) {
-                    return Some(word);
-                }
-                let word = accepted_words
-                    .read_checked(pending_words, loan, input.physical)
-                    .ok()
-                    .map(|(word, _)| word)?;
-                cache.insert(input.physical, word);
-                Some(word)
             },
             |physical, step, count, key_range, accept| {
                 visit_strided_cached(

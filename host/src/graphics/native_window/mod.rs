@@ -151,7 +151,7 @@ mod preparation {
 }
 mod queued;
 pub(super) use preparation::Screen;
-pub(super) use queued::PresentJob;
+pub(super) use queued::{PresentJob, try_enqueue_shared};
 
 use super::guest_commands::QueueIssue;
 use super::{
@@ -162,13 +162,34 @@ use super::{
 use crate::fault::BootFault;
 use input::window::{GameWindow, GraphicsPtr};
 use std::collections::BTreeMap;
-use std::sync::{Arc, atomic::AtomicUsize};
+use std::sync::{Arc, Mutex, atomic::AtomicUsize};
+
+#[derive(Clone, Default)]
+pub(in crate::graphics) struct SharedWindows(Arc<Mutex<BTreeMap<u64, Window>>>);
+
+impl SharedWindows {
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, BTreeMap<u64, Window>>, BootFault> {
+        self.0
+            .lock()
+            .map_err(|_| fault("NVN window registry poisoned"))
+    }
+}
 
 #[derive(Default)]
 pub(super) struct State {
-    windows: BTreeMap<u64, Window>,
+    windows: SharedWindows,
     display: frames::Display,
     present_pending: Arc<AtomicUsize>,
+}
+
+impl State {
+    pub(in crate::graphics) fn shared_windows(&self) -> SharedWindows {
+        self.windows.clone()
+    }
+
+    pub(in crate::graphics) fn present_pending(&self) -> Arc<AtomicUsize> {
+        self.present_pending.clone()
+    }
 }
 
 struct Window {
@@ -244,24 +265,28 @@ pub(super) fn invoke(
             crop: None,
             textures,
         };
-        if guest.window.windows.contains_key(&x[0]) {
+        let mut windows = guest.window.windows.lock()?;
+        if windows.contains_key(&x[0]) {
             return Err(fault(("NVN window already initialized", x[0])));
         }
         call.write(x[0], b"WIND")?;
-        guest.window.windows.insert(x[0], w);
+        windows.insert(x[0], w);
         call.cpu.x[0] = 1;
         return Ok(true);
     }
-    let w = guest
-        .window
-        .windows
+    let mut windows = guest.window.windows.lock()?;
+    if op == "Finalize" {
+        if !windows.contains_key(&x[0]) {
+            return Err(fault(("unknown NVN window", x[0])));
+        }
+        call.write(x[0], &[0; 4])?;
+        windows.remove(&x[0]);
+        return Ok(true);
+    }
+    let w = windows
         .get_mut(&x[0])
         .ok_or_else(|| fault(("unknown NVN window", x[0])))?;
     match op {
-        "Finalize" => {
-            call.write(x[0], &[0; 4])?;
-            guest.window.windows.remove(&x[0]);
-        }
         "GetNativeWindow" => call.cpu.x[0] = w.native,
         "GetPresentInterval" => call.cpu.x[0] = u64::from(w.interval),
         "GetNumTextures" => call.cpu.x[0] = w.textures.len() as u64,
@@ -327,33 +352,46 @@ impl Window {
 }
 
 impl State {
-    fn present_slot(&self, window: u64, index: u64) -> Result<(&Window, &TextureSlot), BootFault> {
-        let owner = self
-            .windows
-            .get(&window)
-            .ok_or_else(|| fault(("unknown NVN window", window)))?;
-        let index = index as u32 as usize;
-        let slot = owner
-            .textures
-            .get(index)
-            .filter(|slot| slot.acquired)
-            .ok_or_else(|| {
-                fault((
-                    "NVN QueuePresentTexture: texture not acquired",
-                    window,
-                    index,
-                ))
-            })?;
-        Ok((owner, slot))
+    fn accept_present(&mut self, window: u64, index: u64, issue: QueueIssue) -> Result<(), BootFault> {
+        let mut windows = self.windows.lock()?;
+        accept_present_in(&mut windows, window, index, issue);
+        Ok(())
     }
+}
 
-    fn accept_present(&mut self, window: u64, index: u64, issue: QueueIssue) {
-        let slot = &mut self
-            .windows
-            .get_mut(&window)
-            .expect("validated window")
-            .textures[index as u32 as usize];
-        slot.consumer = Some(issue);
-        slot.acquired = false;
-    }
+fn present_slot_in(
+    windows: &BTreeMap<u64, Window>,
+    window: u64,
+    index: u64,
+) -> Result<(&Window, &TextureSlot), BootFault> {
+    let owner = windows
+        .get(&window)
+        .ok_or_else(|| fault(("unknown NVN window", window)))?;
+    let index = index as u32 as usize;
+    let slot = owner
+        .textures
+        .get(index)
+        .filter(|slot| slot.acquired)
+        .ok_or_else(|| {
+            fault((
+                "NVN QueuePresentTexture: texture not acquired",
+                window,
+                index,
+            ))
+        })?;
+    Ok((owner, slot))
+}
+
+fn accept_present_in(
+    windows: &mut BTreeMap<u64, Window>,
+    window: u64,
+    index: u64,
+    issue: QueueIssue,
+) {
+    let slot = &mut windows
+        .get_mut(&window)
+        .expect("validated window")
+        .textures[index as u32 as usize];
+    slot.consumer = Some(issue);
+    slot.acquired = false;
 }

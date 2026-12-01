@@ -51,6 +51,14 @@ impl SceneHdr {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct CameraCpuLocation {
+    pub cpu_address: u64,
+    pub pool_serial: u64,
+    pub pool_offset: u64,
+    pub physical_address: u64,
+}
+
 impl SceneOrigin {
     pub fn hdr_surface(&self) -> &crate::Surface {
         self.hdr.surface()
@@ -62,6 +70,26 @@ impl SceneOrigin {
 
     pub fn diagnostic_camera(&self) -> &PhysicalSlice {
         &self.camera
+    }
+
+    /// Guest CPU location of the contiguous 336-byte camera UBO when backed by
+    /// a single current CPU-accessible mapping. Grants geometry only; caller
+    /// must verify no active GPU writer overlaps the interval.
+    pub fn camera_cpu_location(&self) -> Option<CameraCpuLocation> {
+        let mut witnesses = self.camera.mapping_witnesses();
+        let witness = witnesses.next()?;
+        if witnesses.next().is_some() || !witness.0.current() {
+            return None;
+        }
+        let (origin, _) = witness.0.cpu_origin()?;
+        let physical_address = self.camera.address();
+        let (pool_serial, cpu_address) = origin.cpu_alias(physical_address, CAMERA_BYTES)?;
+        Some(CameraCpuLocation {
+            cpu_address,
+            pool_serial,
+            pool_offset: self.camera.span.offset,
+            physical_address,
+        })
     }
 
     /// The camera is consumed by the scene marker before its ordinary draw.

@@ -12,7 +12,7 @@ use crate::{
 use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
 use std::sync::Arc;
 
-pub(super) const MAX_ROWS: usize = 256;
+pub(super) const MAX_ROWS: usize = 2048;
 pub(super) const MAX_QUERY_VALUES: usize = 4096;
 
 /// Sources, sample Effects and timestamp Batches retain the original operands.
@@ -28,6 +28,8 @@ pub(super) struct Batch {
     pub patches: Vec<Patch>,
     // Counter identity is fixed by the original sample owner, including tapes.
     pub reset: Option<Span>,
+    // Direct 1:1 query -> counter overwrite destination when reset=true & count=1.
+    pub direct_counter: Option<Span>,
     // One counter-only row already owns a contiguous run of original results.
     pub dense: bool,
 }
@@ -109,6 +111,7 @@ impl Batch {
         target: &mut Target<'_>,
         buffer_work: &mut [u64; 4],
         comparison: Option<Comparison<'_>>,
+        single_batch: bool,
     ) -> Result<bool, Error> {
         // An isolated reset has no query input or timestamp conversion. Keep
         // the native fill instead of uploading a table and dispatching the report shader.
@@ -145,6 +148,51 @@ impl Batch {
             .as_ref()
             .ok_or(Error::Invalid("native tape report engine"))?;
         if comparison.is_none() && self.dense {
+            // Direct 1:1 query -> counter overwrite skips raw scratch, COPY->COMPUTE
+            // barrier, and reports.comp compute dispatch completely when the entire
+            // flush is one isolated query.
+            if single_batch
+                && self.words[0] == 0
+                && self.words[6] == 1
+                && self.copies.len() == 1
+                && let Some(counter) = self.direct_counter.take()
+            {
+                let copy = &self.copies[0];
+                let scope = Scope::new(P::COPY, A::TRANSFER_WRITE, true);
+                match target {
+                    Target::Ordinary(seen) => {
+                        let dependencies = seen.access(|visit| visit(&counter, scope));
+                        synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
+                    }
+                    Target::Retained(_, stages) => {
+                        data::memory(
+                            ctx,
+                            cmd,
+                            *stages,
+                            A::MEMORY_WRITE,
+                            scope.stages,
+                            scope.access,
+                        );
+                        buffer_work[1] += 1;
+                    }
+                }
+                unsafe {
+                    ctx.vk.cmd_copy_query_pool_results(
+                        cmd,
+                        copy.pool,
+                        copy.slot,
+                        1,
+                        counter.buffer.handle,
+                        counter.offset,
+                        8,
+                        vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
+                    );
+                }
+                pending.report_work[1] += 1;
+                pending.report_work[2] += 1;
+                pending.report_work[4] = pending.report_work[4].max(1);
+                return Ok(false);
+            }
             // Original query pages already provide dense storage. The fixed
             // counter and query owners survive this recording and tape replay;
             // guest report destinations and fused comparisons keep their tables.

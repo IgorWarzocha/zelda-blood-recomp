@@ -10,7 +10,7 @@ use query::{Query, Slots};
 pub(crate) use recording::{Effects, Recording};
 use std::sync::{Arc, Mutex};
 
-pub(crate) const BATCH_QUERIES: usize = 128;
+pub(crate) const BATCH_QUERIES: usize = 4096;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Boundary {

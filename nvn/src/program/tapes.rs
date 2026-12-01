@@ -228,6 +228,10 @@ mod returns {
             let Some(mut template) = loan.template.take() else {
                 return;
             };
+            // Physical retirement guarantees no in-flight GPU reads/writes of
+            // this tape's timestamp slots or tape-local consumed sample slots.
+            template.timestamps.host_reset();
+            template.facts.samples.host_reset_consumed();
             template.physically_retired = true;
             template.preprocessed = true;
             template.protected |= loan.reused;
@@ -327,6 +331,7 @@ pub(super) struct Product {
     pub lease: Lease,
     pub command: vk::CommandBuffer,
     pub preprocess: Option<vk::CommandBuffer>,
+    pub secondary: bool,
     pub timestamps: Batches,
     pub recorded: Recorded,
 }
@@ -460,9 +465,11 @@ impl Cache {
         let recorded = template.facts.recorded(&template.identity, reused);
         let reuse_of_retired = reused && template.physically_retired;
         template.physically_retired = false;
+        let secondary = template.command.is_secondary();
         Product {
             command: template.command.buffer(),
             preprocess,
+            secondary,
             timestamps: template.timestamps.clone(),
             recorded,
             lease: Lease {

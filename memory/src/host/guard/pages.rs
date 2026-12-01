@@ -91,6 +91,46 @@ impl GuardedPages {
         (self.min, self.max)
     }
 
+    pub(in crate::host) fn copy_coalesced_runs(&self, out: &mut Vec<(u64, u64)>) -> [u64; 4] {
+        out.clear();
+        let mut buckets = [0u64; 4];
+        let mut push = |start: u64, end: u64| {
+            if start >= end {
+                return;
+            }
+            if let Some(last) = out.last_mut()
+                && start <= last.1
+            {
+                last.1 = last.1.max(end);
+            } else {
+                out.push((start, end));
+            }
+            let first = start >> 16;
+            let last = (end - 1) >> 16;
+            if last - first >= 255 {
+                buckets = [u64::MAX; 4];
+            } else {
+                for b in first..=last {
+                    let idx = (b & 255) as usize;
+                    buckets[idx >> 6] |= 1u64 << (idx & 63);
+                }
+            }
+        };
+        match &self.backing {
+            Backing::Flat(v) => {
+                for &(hi, run) in v {
+                    push(run.start, hi);
+                }
+            }
+            Backing::Tree(m) => {
+                for (&hi, &run) in m {
+                    push(run.start, hi);
+                }
+            }
+        }
+        buckets
+    }
+
     #[inline]
     fn outside(&self, start: u64, end: u64) -> bool {
         start >= end || end <= self.min || start >= self.max

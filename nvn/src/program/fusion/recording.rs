@@ -135,11 +135,14 @@ enum Output {
 }
 
 fn publish(publication: Publication, program: &Program) -> Result<(), Error> {
-    if let Some((source, key)) = publication
-        && program.0.encoding()?.generated_use().is_none()
-        && let crate::program::Product::Linking(Some(cache)) = &source.0.product
-    {
-        cache.insert(key, program)?;
+    if let Some((source, key)) = publication {
+        let encoding = program.0.encoding()?;
+        if encoding.generated_use().is_none()
+            && encoding.samples.has_no_trailing()
+            && let crate::program::Product::Linking(Some(cache)) = &source.0.product
+        {
+            cache.insert(key, program)?;
+        }
     }
     Ok(())
 }

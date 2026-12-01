@@ -34,17 +34,16 @@ impl PlanProjection {
         }
         let pools = self.pools.geometry();
         let buffers = buffers::Buffers::new(pools.index, inputs).ok()?;
-        let mut entries = self.images.entries().ok()?;
         let epoch = self.images.install_epoch();
         let plan = Plan::build(
             pools,
-            &mut entries,
+            &self.images,
             program,
             Arc::new(buffers),
             lifetime,
             epoch,
+            true,
         );
-        drop(entries);
         plan.ok().map(|plan| (source, plan))
     }
 

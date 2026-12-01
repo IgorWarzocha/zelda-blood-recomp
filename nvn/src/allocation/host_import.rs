@@ -17,18 +17,15 @@ use std::{
     },
 };
 
-/// Aligned slab size for coalescing CPU-accessible pools into shared DMA-BUF BOs.
+/// Coarse committed-arena slab size for coalescing CPU-accessible pools into shared DMA-BUF BOs.
+/// `memory::HostMap::host_import_lease` only spans contiguous committed `ST_RW` pages, so
+/// uncommitted sparse holes are never pinned into GTT.
 pub const SLAB_SIZE: u64 = 64 << 20;
 /// Pools at or above this size get their own exact DMA-BUF BO unless already covered.
 pub const LARGE_POOL_THRESHOLD: u64 = SLAB_SIZE;
 /// Hard ceiling on live imported DMA-BUF BOs to bound AMDGPU resident BO count and
-/// RADV `ws->global_bo_list` submission validation overhead.
-pub const MAX_HOST_IMPORT_BOS: usize = 64;
-/// Minimum BO size eligible for standalone import after the small-BO reserve is full.
-const MIN_STANDALONE_BO_BYTES: u64 = 1 << 20;
-/// Reserve for early isolated (< 1 MiB) DMA-BUF BOs before restricting new BOs to
-/// coalesced/large >= 1 MiB regions.
-pub const SMALL_BO_CAP: usize = 24;
+/// RADV `ws->global_bo_list` submission validation overhead without forcing shadow pools.
+pub const MAX_HOST_IMPORT_BOS: usize = 256;
 
 fn disabled_by_env() -> bool {
     static DISABLED: OnceLock<bool> = OnceLock::new();
@@ -38,7 +35,6 @@ fn disabled_by_env() -> bool {
 static LIVE_BOS: AtomicUsize = AtomicUsize::new(0);
 static PEAK_BOS: AtomicUsize = AtomicUsize::new(0);
 static CAP_WARNED: AtomicBool = AtomicBool::new(false);
-static SMALL_CAP_WARNED: AtomicBool = AtomicBool::new(false);
 static DECLINE_WARNED: AtomicBool = AtomicBool::new(false);
 static REGISTRY: OnceLock<Mutex<Vec<Weak<HostImportSlab>>>> = OnceLock::new();
 
@@ -117,18 +113,23 @@ fn acquire_or_import(
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     let mut found = None;
+    let mut same_memfd: Vec<(u64, u64)> = Vec::new();
     guard.retain(|weak| {
         let Some(slab) = weak.upgrade() else {
             return false;
         };
-        if found.is_none()
-            && slab.device_id == device_id
+        if slab.device_id == device_id
             && slab.memfd == memfd
             && slab.discard_epoch == discard_epoch
-            && slab.canonical_start <= pool_start
-            && pool_end <= slab.canonical_end
         {
-            found = Some(slab);
+            if found.is_none()
+                && slab.canonical_start <= pool_start
+                && pool_end <= slab.canonical_end
+            {
+                found = Some(slab);
+            } else {
+                same_memfd.push((slab.canonical_start, slab.canonical_end));
+            }
         }
         true
     });
@@ -136,11 +137,12 @@ fn acquire_or_import(
         let offset = pool_start - slab.canonical_start;
         return Ok(Some((slab, offset)));
     }
-    let (import_ptr, import_file_offset, import_size) = if size >= LARGE_POOL_THRESHOLD {
-        (canonical_ptr, file_offset, size)
-    } else {
-        (slab_ptr, slab_file_offset, slab_size)
-    };
+    let (mut import_start, mut import_file_offset, mut import_size) =
+        if size >= LARGE_POOL_THRESHOLD {
+            (pool_start, file_offset, size)
+        } else {
+            (slab_ptr.as_ptr() as u64, slab_file_offset, slab_size)
+        };
     if guard.len() >= MAX_HOST_IMPORT_BOS {
         if !CAP_WARNED.swap(true, Ordering::Relaxed) {
             eprintln!(
@@ -149,22 +151,38 @@ fn acquire_or_import(
         }
         return Ok(None);
     }
-    if import_size < MIN_STANDALONE_BO_BYTES && guard.len() >= SMALL_BO_CAP {
-        if !SMALL_CAP_WARNED.swap(true, Ordering::Relaxed) {
-            eprintln!(
-                "nvn.host_import: small dma-buf BO cap ({SMALL_BO_CAP}/{MAX_HOST_IMPORT_BOS}) reached; reserving remaining BO slots for >= {} MiB pools/slabs",
-                MIN_STANDALONE_BO_BYTES >> 20,
-            );
-        }
-        return Ok(None);
-    }
-    let import_start = import_ptr.as_ptr() as u64;
-    let import_end = import_start
+    let mut import_end = import_start
         .checked_add(import_size)
         .ok_or(Error::Invalid("host import slab overflow"))?;
     if pool_start < import_start || pool_end > import_end {
         return Ok(None);
     }
+    // Clip the suggested arena against existing live slabs on the same memfd/epoch
+    // so growing heaps never double-pin overlapping GTT ranges while still covering
+    // `[pool_start, pool_end)` with page-aligned bounds.
+    let align = ctx.renderer.host_import_alignment().unwrap_or(4096).max(4096);
+    for &(existing_start, existing_end) in &same_memfd {
+        if existing_end <= pool_start && existing_end > import_start {
+            let clipped = existing_end.next_multiple_of(align).min(pool_start);
+            if clipped > import_start {
+                let delta = clipped - import_start;
+                import_start = clipped;
+                import_file_offset += delta;
+            }
+        }
+        if existing_start >= pool_end && existing_start < import_end {
+            let clipped = (existing_start & !(align - 1)).max(pool_end);
+            if clipped < import_end {
+                import_end = clipped;
+            }
+        }
+    }
+    import_size = import_end.saturating_sub(import_start);
+    if import_size == 0 || pool_start < import_start || pool_end > import_end {
+        return Ok(None);
+    }
+    let import_ptr = NonNull::new(import_start as *mut u8)
+        .ok_or(Error::Invalid("host import null slab pointer"))?;
     let memory = match unsafe {
         ctx.renderer.import_host_memory(
             memfd,

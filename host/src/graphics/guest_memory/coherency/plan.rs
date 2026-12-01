@@ -138,17 +138,15 @@ impl Plans {
         } else {
             Arc::new(buffers::Buffers::new(pools, inputs)?)
         };
-        let plan = {
-            let mut entries = images.entries()?;
-            Plan::build(
-                pools.geometry(),
-                &mut entries,
-                program,
-                buffers,
-                lifetime,
-                image_epoch,
-            )?
-        };
+        let plan = Plan::build(
+            pools.geometry(),
+            images,
+            program,
+            buffers,
+            lifetime,
+            image_epoch,
+            false,
+        )?;
         if !program.set_client_plan(plan.clone()) {
             self.inserted = self.inserted.wrapping_add(1);
             if self.inserted % 2048 == 0 {
@@ -188,13 +186,15 @@ impl Plan {
         Some(changed)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build(
         pools: GeometryPools<'_>,
-        images: &mut residency::Entries,
+        images: &residency::Registry,
         program: &nvn::Program,
         buffers: Arc<buffers::Buffers>,
         lifetime: Weak<dyn Send + Sync>,
         image_epoch: u64,
+        preselect: bool,
     ) -> Result<Arc<Self>, BootFault> {
         let mut plan = Self {
             lifetime,
@@ -211,14 +211,41 @@ impl Plan {
             pools: Vec::new(),
         };
         let mut image_writes = Vec::new();
-        let writes_mapping = images.append_writes(
-            pools.index,
+        let has_tex_writes = !program.texture_writes().is_empty();
+        let needs_alias_entries = residency::AliasPoints::needs_image_entries(program);
+        let (writes_mapping, alias_meta) = if has_tex_writes || needs_alias_entries {
+            let mut entries = images.entries()?;
+            let writes_mapping = if has_tex_writes {
+                entries.append_writes(
+                    pools.index,
+                    program,
+                    &mut plan.images,
+                    &mut plan.pools,
+                    &mut image_writes,
+                )?
+            } else {
+                residency::MappingProof::default()
+            };
+            let alias_meta = if needs_alias_entries {
+                entries.collect_alias_metadata(pools, program)?
+            } else {
+                Default::default()
+            };
+            // Drop the global `images.entries()` mutex immediately before physical
+            // pool classification, WriterProof::admit, and selector preselection.
+            drop(entries);
+            (writes_mapping, alias_meta)
+        } else {
+            (residency::MappingProof::default(), Default::default())
+        };
+        let aliases = residency::AliasPoints::finalize(
+            pools,
+            images,
             program,
-            &mut plan.images,
-            &mut plan.pools,
-            &mut image_writes,
-        )?;
-        let aliases = images.alias_points(pools, program)?;
+            alias_meta,
+            image_epoch,
+            preselect,
+        );
         plan.aliases = aliases.points;
         plan.missing_image = aliases.missing;
         plan.missing_surfaces = aliases.missing_surfaces;

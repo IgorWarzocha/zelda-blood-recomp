@@ -110,11 +110,24 @@ fn record_prepared<'a>(
     let mut at = 0;
     let mut retained = native.iter().peekable();
     let mut buffers = BufferScope::default();
+    let mut host_write_stages = vk::PipelineStageFlags2::empty();
+    let mut host_write_access = vk::AccessFlags2::empty();
+    let host_reset = crate::timestamp::host_query_reset(ctx);
+    let sample_policies = super::sample_policies(&entries);
     let query_owners = std::iter::from_fn(|| {
         while at < entries.len() {
-            if let Some((range, _)) = retained.next_if(|(range, _)| range.start == at) {
-                // The retained primary acquires its own original inputs when
-                // this span actually executes in the physical command chain.
+            if let Some((range, product)) = retained.next_if(|(range, _)| range.start == at) {
+                if product.secondary {
+                    // Secondary draw islands execute inside this primary CB without
+                    // their own entry barrier, so fold their read scopes into the
+                    // primary's single BufferScope::entry barrier.
+                    for entry in &entries[range.clone()] {
+                        buffers.join(buffers::scope(entry.op, entry.gate));
+                        if let Some(use_) = entry.gate.and_then(|gate| gate.read_for(entry.op)) {
+                            buffers.add(&use_.span, use_.scope);
+                        }
+                    }
+                }
                 at = range.end;
                 continue;
             }
@@ -122,7 +135,13 @@ fn record_prepared<'a>(
             at += 1;
             has_shaders |= entry.gate.is_some() && crate::predicate::transfer::is_action(entry.op);
             match entry.op {
-                Op::Launch(_) => has_shaders = true,
+                Op::Launch(launch) => {
+                    has_shaders = true;
+                    if launch.shader_storage_writes() {
+                        host_write_stages |= crate::texture::shader_stages(&ctx.caps);
+                        host_write_access |= vk::AccessFlags2::SHADER_STORAGE_WRITE;
+                    }
+                }
                 Op::Scene(op) => scene.push(op.clone()),
                 Op::Copy { origin, .. } => copy_work[origin.stat_index()] += 1,
                 Op::CopyRegions(_) => {
@@ -131,19 +150,39 @@ fn record_prepared<'a>(
                 _ => {}
             }
             buffers.join(buffers::scope(entry.op, entry.gate));
+            if buffers::scope(entry.op, entry.gate).scope.write {
+                buffers::visit_execution(entry.op, entry.gate, |span, scope| {
+                    if scope.write
+                        && (span.buffer.raw_host.is_some()
+                            || span.buffer.memory.is_host_imported())
+                    {
+                        host_write_stages |= scope.stages;
+                        host_write_access |= scope.access
+                            & (vk::AccessFlags2::SHADER_STORAGE_WRITE
+                                | vk::AccessFlags2::TRANSFER_WRITE
+                                | vk::AccessFlags2::MEMORY_WRITE);
+                    }
+                });
+            }
             if let Some(use_) = entry.gate.and_then(|gate| gate.read_for(entry.op)) {
                 buffers.add(&use_.span, use_.scope);
             }
             if let Op::Launch(launch) = entry.op
                 && let Some(owner) = &launch.samples
+                && sample_policies.get(at - 1).copied() != Some(super::SamplePolicy::Skip)
             {
                 return Some(owner);
             }
         }
         None
     });
-    let mut samples = crate::samples::Recording::new(query_owners, None)?;
+    let mut samples = if host_reset {
+        crate::samples::Recording::preallocated(query_owners)?
+    } else {
+        crate::samples::Recording::new(query_owners, None)?
+    };
     let mut leases = Vec::with_capacity(native.len());
+    let mut executed_secondaries = Vec::new();
     let mut native = native.into_iter().peekable();
     let mut outputs = outputs::Pending::default();
     let mut dependencies = dependencies::Pending::default();
@@ -183,7 +222,12 @@ fn record_prepared<'a>(
                 let entry = entries[entry_index];
                 let op = entry.op;
                 let timestamps = timestamps.for_source(entry.source);
-                if let Some((range, _)) = native.peek().filter(|(r, _)| r.start == entry_index) {
+                if let Some((range, product_ref)) =
+                    native.peek().filter(|(r, _)| r.start == entry_index)
+                {
+                    let is_secondary = product_ref.secondary;
+                    let range = range.clone();
+                    samples.end_draw(cmd);
                     let draws = &entries[range.clone()];
                     if let Some(cause) = draws
                         .iter()
@@ -201,6 +245,80 @@ fn record_prepared<'a>(
                     }
                     dependencies.before(op, ctx, cmd, &mut rendering);
                     rendering.end(ctx, cmd, Cut::Command(Command::IslandEntry));
+                    if is_secondary {
+                        // Emit exact in-CB buffer hazards before executing the
+                        // reusable secondary CB inline (zero primary CB split).
+                        let deps = seen.read_only(|visit| {
+                            for entry in draws {
+                                let Op::Launch(launch) = entry.op else {
+                                    unreachable!()
+                                };
+                                launch.visit_buffer_uses(|use_| visit(use_.span, use_.scope));
+                                if let Some(gate) = entry.gate {
+                                    visit(
+                                        &gate.read().span,
+                                        crate::hazards::Scope::new(
+                                            vk::PipelineStageFlags2::COMPUTE_SHADER,
+                                            vk::AccessFlags2::SHADER_STORAGE_READ,
+                                            false,
+                                        ),
+                                    );
+                                }
+                            }
+                        });
+                        super::super::encode::synchronize_buffers(
+                            ctx,
+                            cmd,
+                            &deps,
+                            &mut buffer_work,
+                        );
+                        for entry in draws {
+                            let Op::Launch(launch) = entry.op else {
+                                unreachable!()
+                            };
+                            images.launch(
+                                cmd,
+                                launch
+                                    .image_uses()
+                                    .iter()
+                                    .filter(|use_| !use_.attachment_only),
+                                false,
+                            );
+                        }
+                        let (_, product) = native.next().unwrap();
+                        unsafe { ctx.vk.cmd_execute_commands(cmd, &[product.command]) };
+                        executed_secondaries.push(product.command);
+                        let recorded = product.recorded;
+                        samples.adopt(&recorded.samples)?;
+                        for surface in &recorded.writes {
+                            images.initialize(surface);
+                        }
+                        for surface in &recorded.seed_images {
+                            images.seed(surface);
+                        }
+                        has_shaders |= recorded.has_shaders;
+                        for (sum, value) in native_work.iter_mut().zip(recorded.native_work) {
+                            *sum += value;
+                        }
+                        for (sum, value) in generated_work.iter_mut().zip(recorded.generated_work) {
+                            *sum += value;
+                        }
+                        for (sum, value) in rendering.work.iter_mut().zip(recorded.rendering_work) {
+                            *sum += value;
+                        }
+                        for (sum, value) in rendering.cuts.iter_mut().zip(recorded.rendering_cuts) {
+                            *sum += value;
+                        }
+                        for (sum, value) in buffer_work.iter_mut().zip(recorded.buffer_work) {
+                            *sum += value;
+                        }
+                        published_reads += recorded.published_reads;
+                        rendering.finished_region();
+                        leases.push(product.lease);
+                        dependencies.record(op);
+                        entry_index = range.end;
+                        continue;
+                    }
                     // The tape's retained entry barrier publishes these exact
                     // read stages. Keep their original ranges for subsequent
                     // write-after-read hazards, without rebuilding barriers.
@@ -238,6 +356,7 @@ fn record_prepared<'a>(
                     return Ok(Some(Boundary::Retained));
                 }
                 if let Some(batch) = batches.next_if(|batch| batch.head == entry_index) {
+                    samples.end_draw(cmd);
                     dependencies.before(op, ctx, cmd, &mut rendering);
                     rendering.end(ctx, cmd, Cut::Command(Command::Compare));
                     outputs.reports.push(batch.record(
@@ -253,6 +372,7 @@ fn record_prepared<'a>(
                 let moved = emitted
                     .as_mut()
                     .is_some_and(|rows| rows.next_if_eq(&entry_index).is_some());
+                let cur_index = entry_index;
                 entry_index += 1;
                 if moved {
                     dependencies.record(op);
@@ -269,6 +389,7 @@ fn record_prepared<'a>(
                 );
                 if let Op::Barrier(barrier) = op {
                     if barrier.global_scope() {
+                        samples.end_draw(cmd);
                         outputs.flush(
                             ctx,
                             cmd,
@@ -278,12 +399,16 @@ fn record_prepared<'a>(
                             outputs::Cause::Barrier,
                             None,
                         )?;
+                    } else if barrier.tiled_action().is_some_and(|a| (2..=4).contains(&a)) {
+                        samples.end_draw(cmd);
                     }
                     dependencies.queue(*barrier, ctx, cmd, &mut seen, &mut rendering);
                 } else if semantic {
+                    samples.end_draw(cmd);
                     outputs.queue(cmd, op, timestamps, &mut samples, None)?;
                 } else {
                     if let Some(cause) = outputs.before(op, entry.gate) {
+                        samples.end_draw(cmd);
                         let compare = (matches!(cause, outputs::Cause::Compare)
                             && !entry.report_cut
                             && !dependencies.has_order())
@@ -301,10 +426,14 @@ fn record_prepared<'a>(
                             continue;
                         }
                     }
+                    if dependencies.will_emit(op) {
+                        samples.end_draw(cmd);
+                    }
                     dependencies.before(op, ctx, cmd, &mut rendering);
                     if !entry.report_cut
                         && let Some(run) = tiling::select(op, &mut ops, &outputs)
                     {
+                        samples.end_draw(cmd);
                         rendering.end(ctx, cmd, Cut::Command(Command::ImageTransfer));
                         entry_index += run.len() - 1;
                         tiling::record(run, cmd, &mut seen, &mut images, &mut detile_work);
@@ -312,6 +441,7 @@ fn record_prepared<'a>(
                         continue;
                     }
                     if matches!(op, Op::SampleReduce(_)) {
+                        samples.end_draw(cmd);
                         outputs.queue(cmd, op, None, &mut samples, None)?;
                         // Issued slots must be copied before a following native
                         // command resets them, even without a counter reader.
@@ -325,6 +455,10 @@ fn record_prepared<'a>(
                             None,
                         )?;
                     } else {
+                        let policy = sample_policies
+                            .get(cur_index)
+                            .copied()
+                            .unwrap_or(super::SamplePolicy::Skip);
                         record_op(
                             ctx,
                             cmd,
@@ -335,6 +469,8 @@ fn record_prepared<'a>(
                             &mut published_reads,
                             &mut buffer_work,
                             &mut samples,
+                            policy,
+                            host_reset,
                             entry.gate,
                             || {},
                         )?;
@@ -342,6 +478,7 @@ fn record_prepared<'a>(
                     dependencies.record(op);
                 }
                 if entry.report_cut {
+                    samples.end_draw(cmd);
                     let cut = planned.next_if(|cut| cut.entry == entry_index - 1).ok_or(
                         Error::Invalid("recorded observation lost its whole publication interval"),
                     )?;
@@ -364,6 +501,7 @@ fn record_prepared<'a>(
                     return Ok(Some(Boundary::Report(cut)));
                 }
             }
+            samples.end_draw(cmd);
             outputs.flush(
                 ctx,
                 cmd,
@@ -375,15 +513,14 @@ fn record_prepared<'a>(
             )?;
             dependencies.finish(ctx, cmd, &mut rendering);
             rendering.end(ctx, cmd, Cut::Finish);
-            let releases = images
-                .writes()
-                .map(|surface| surface.0.shader_read_release())
-                .collect::<Vec<_>>();
-            let raw_release = take_tail_host_raw_release();
+            let releases = images.tail_releases();
+            // Emit host visibility release ONLY when this stream actually wrote
+            // host-mappable buffers, using exact producer stages (never ALL_COMMANDS).
+            let raw_release = !host_write_stages.is_empty() && take_tail_host_raw_release();
             if !releases.is_empty() || raw_release {
                 let memory = vk::MemoryBarrier2::default()
-                    .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-                    .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
+                    .src_stage_mask(host_write_stages)
+                    .src_access_mask(host_write_access)
                     .dst_stage_mask(vk::PipelineStageFlags2::HOST)
                     .dst_access_mask(vk::AccessFlags2::HOST_READ);
                 let memory_barriers = if raw_release {
@@ -441,6 +578,9 @@ fn record_prepared<'a>(
         reader_releases += recorded.reader_releases;
         rendering.finished_region();
         leases.push(product.lease);
+    }
+    for cmd in executed_secondaries {
+        chain.track_secondary(cmd);
     }
     let (writes, seed_images) = images.finish();
     let samples = Arc::new(samples.finish()?);

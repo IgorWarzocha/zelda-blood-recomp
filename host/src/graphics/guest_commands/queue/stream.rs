@@ -116,6 +116,7 @@ pub(super) fn admit<C, W>(
         commands,
         ..
     } = &mut *guest;
+    commands.drain_present_inbox()?;
     let queue = commands
         .queues
         .get_mut(&address)

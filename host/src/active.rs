@@ -142,6 +142,40 @@ pub(crate) fn with_space<R>(
     body(&mut space)
 }
 
+/// Fast-path guest read bypassing the global `SharedSpace` mutex via
+/// `CpuGuard::try_fast_read` when unguarded and covered by a committed region.
+#[inline]
+pub(crate) fn read_guest(addr: u64, out: &mut [u8]) -> Result<(), memory::Error> {
+    if out.is_empty() {
+        return Ok(());
+    }
+    if with_rest(|rest| {
+        rest.cpu_guard
+            .as_ref()
+            .is_some_and(|guard| guard.try_fast_read(addr, out))
+    }) {
+        return Ok(());
+    }
+    with_space(|space| space.read(memory::GuestAddr::new(addr), out))
+}
+
+/// Fast-path guest write bypassing the global `SharedSpace` mutex and
+/// `HostMap::record_write_pages` when unguarded and outside watched ranges.
+#[inline]
+pub(crate) fn write_guest(addr: u64, data: &[u8]) -> Result<(), memory::Error> {
+    if data.is_empty() {
+        return Ok(());
+    }
+    if with_rest(|rest| {
+        rest.cpu_guard
+            .as_ref()
+            .is_some_and(|guard| guard.try_fast_write(addr, data))
+    }) {
+        return Ok(());
+    }
+    with_space(|space| space.write(memory::GuestAddr::new(addr), data))
+}
+
 fn current() -> *mut Boot {
     ACTIVE.with(|slot| {
         let boot = slot.get();

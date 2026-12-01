@@ -14,6 +14,8 @@ mod recorder;
 
 /// `compiled-guest` rejects a larger checkpoint grant than this.
 pub(crate) const GRANT_NS: u64 = 250_000;
+const HOST_CLOCK_STRIDE: u8 = 16;
+const HOST_CLOCK_MARGIN: Duration = Duration::from_nanos(24_000);
 
 pub(crate) fn call(cpu: &mut cpu::Cpu, entry: u64, args: &[u64]) -> Result<u64, BootFault> {
     if args.len() > 8 {
@@ -62,6 +64,8 @@ struct Callbacks {
     workers: std::sync::Arc<crate::native_threads::Workers>,
     registry: std::sync::Arc<host_cb::HostRegistry>,
     covered_until: Instant,
+    last_now: Instant,
+    clock_stride: u8,
     recorder: crate::graphics::native_backend::recorder_service::Service,
     nnmain: u64,
     nnmain_entered: bool,
@@ -80,18 +84,49 @@ impl Callbacks {
         });
         let recorder =
             crate::graphics::native_backend::recorder_service::Service::new(owners, &registry);
+        let now = Instant::now();
         Self {
             workers,
             registry,
-            covered_until: Instant::now(),
+            covered_until: now,
+            last_now: now,
+            clock_stride: 0,
             recorder,
             nnmain,
             nnmain_entered,
         }
     }
 
-    fn grant_remaining(&self) -> Option<u64> {
-        let left = self.covered_until.checked_duration_since(Instant::now())?;
+    #[inline]
+    pub(super) fn cached_now(&mut self) -> Instant {
+        if self.clock_stride != 0
+            && self.covered_until.saturating_duration_since(self.last_now) > HOST_CLOCK_MARGIN
+        {
+            self.clock_stride -= 1;
+            return self.last_now;
+        }
+        self.refresh_now()
+    }
+
+    #[inline]
+    pub(super) fn refresh_now(&mut self) -> Instant {
+        let now = Instant::now();
+        self.last_now = now;
+        self.clock_stride = if self.covered_until.saturating_duration_since(now) > HOST_CLOCK_MARGIN
+        {
+            HOST_CLOCK_STRIDE - 1
+        } else {
+            0
+        };
+        now
+    }
+
+    fn grant_remaining(&mut self) -> Option<u64> {
+        let now = self.cached_now();
+        let left = self.covered_until.checked_duration_since(now)?;
+        if left <= HOST_CLOCK_MARGIN {
+            self.clock_stride = 0;
+        }
         let ns = u64::try_from(left.as_nanos())
             .unwrap_or(GRANT_NS)
             .min(GRANT_NS);
@@ -99,7 +134,10 @@ impl Callbacks {
     }
 
     fn cover(&mut self) {
-        self.covered_until = Instant::now() + Duration::from_nanos(GRANT_NS);
+        let now = Instant::now();
+        self.last_now = now;
+        self.covered_until = now + Duration::from_nanos(GRANT_NS);
+        self.clock_stride = HOST_CLOCK_STRIDE - 1;
     }
 
     /// Drive deadlines and yield, then cover non-blocking calls.
@@ -114,17 +152,24 @@ impl Callbacks {
             return Ok(Some(ns));
         }
         let start = Instant::now();
+        self.last_now = start;
         let remaining = active::with_rest(|r| {
             r.dispatch_lease
                 .as_ref()
-                .map_or(0, |lease| lease.remaining(self.workers.now()))
+                .map_or(0, |lease| lease.remaining(self.workers.now_at(start)))
         })
         .min(GRANT_NS);
         if remaining == 0 {
+            self.clock_stride = 0;
             return Ok(None);
         }
         self.workers.check_stop(pc)?;
         self.covered_until = start + Duration::from_nanos(remaining);
+        self.clock_stride = if Duration::from_nanos(remaining) > HOST_CLOCK_MARGIN {
+            HOST_CLOCK_STRIDE - 1
+        } else {
+            0
+        };
         if platform::frame_trace::event_enabled("guest_core_lease") {
             platform::frame_trace::event(
                 "guest_core_lease",
@@ -389,8 +434,11 @@ impl Callbacks {
             return Err(error);
         }
         // core_back can return without the core. A non-blocking call that
-        // stayed inside the grant does not settle again.
-        if blocking || self.grant_remaining().is_none() {
+        // stayed comfortably inside the grant does not settle again.
+        if blocking
+            || (self.covered_until.saturating_duration_since(self.last_now) <= HOST_CLOCK_MARGIN
+                && self.grant_remaining().is_none())
+        {
             self.drive(cpu)?;
         }
         Ok(cpu.x[0])

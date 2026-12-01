@@ -371,45 +371,51 @@ impl HostMap {
         {
             let win_lo = addr & !(slab_size - 1);
             let win_hi = end.checked_next_multiple_of(slab_size);
-            if win_hi == win_lo.checked_add(slab_size) {
-                let bound_lo = win_lo.max(map_addr);
-                let bound_hi = win_lo.saturating_add(slab_size).min(map_end);
-                let state = &self.maps[index].state;
-                let mut lo_page = first;
-                let min_page = ((bound_lo - map_addr) / PAGE_SIZE) as usize;
-                // Expand downward in coarse steps then single pages, only across committed ST_RW.
-                while lo_page > min_page {
-                    let step = (lo_page - min_page).min(512);
-                    if state.allow(lo_page - step, step, true) {
-                        lo_page -= step;
-                    } else if step > 1 && state.allow(lo_page - 1, 1, true) {
-                        lo_page -= 1;
-                    } else {
-                        break;
-                    }
-                }
-                let mut hi_page = first + count;
-                let max_page = ((bound_hi - map_addr) / PAGE_SIZE) as usize;
-                while hi_page < max_page {
-                    let step = (max_page - hi_page).min(512);
-                    if state.allow(hi_page, step, true) {
-                        hi_page += step;
-                    } else if step > 1 && state.allow(hi_page, 1, true) {
-                        hi_page += 1;
-                    } else {
-                        break;
-                    }
-                }
-                let mut s_lo = map_addr + (lo_page as u64) * PAGE_SIZE;
-                let mut s_hi = map_addr + (hi_page as u64) * PAGE_SIZE;
-                if alignment > PAGE_SIZE {
-                    s_lo = s_lo.checked_next_multiple_of(alignment)?.min(addr);
-                    s_hi = (s_hi & !(alignment - 1)).max(end);
-                }
-                (s_lo, s_hi)
+            let (bound_lo, bound_hi) = if win_hi == win_lo.checked_add(slab_size) {
+                (
+                    win_lo.max(map_addr),
+                    win_lo.saturating_add(slab_size).min(map_end),
+                )
             } else {
-                (addr, end)
+                // Pool straddles a `slab_size` alignment boundary: center a sliding
+                // `slab_size` arena around `[addr, end)` instead of emitting a tiny BO.
+                let pad = (slab_size - len) / 2;
+                let lo = addr.saturating_sub(pad).max(map_addr) & !(alignment - 1);
+                let hi = lo.saturating_add(slab_size).min(map_end).max(end);
+                (lo.min(addr), hi)
+            };
+            let state = &self.maps[index].state;
+            let mut lo_page = first;
+            let min_page = ((bound_lo - map_addr) / PAGE_SIZE) as usize;
+            // Expand downward strictly across contiguous committed ST_RW pages
+            // (never pinning uncommitted sparse memfd holes into GTT).
+            for &stride in &[2048usize, 256, 32, 1] {
+                while lo_page >= min_page + stride {
+                    if state.allow(lo_page - stride, stride, true) {
+                        lo_page -= stride;
+                    } else {
+                        break;
+                    }
+                }
             }
+            let mut hi_page = first + count;
+            let max_page = ((bound_hi - map_addr) / PAGE_SIZE) as usize;
+            for &stride in &[2048usize, 256, 32, 1] {
+                while hi_page + stride <= max_page {
+                    if state.allow(hi_page, stride, true) {
+                        hi_page += stride;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            let mut s_lo = map_addr + (lo_page as u64) * PAGE_SIZE;
+            let mut s_hi = map_addr + (hi_page as u64) * PAGE_SIZE;
+            if alignment > PAGE_SIZE {
+                s_lo = s_lo.checked_next_multiple_of(alignment)?.min(addr);
+                s_hi = (s_hi & !(alignment - 1)).max(end);
+            }
+            (s_lo, s_hi)
         } else {
             (addr, end)
         };

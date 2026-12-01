@@ -44,6 +44,7 @@ impl HostMap {
             merge(&mut rounded);
             for (lo, hi) in rounded {
                 self.harvest(index, lo, hi - lo)?;
+                self.mark_watched_pages(index, lo, hi);
             }
         }
         let mut mappings: Vec<_> = grouped

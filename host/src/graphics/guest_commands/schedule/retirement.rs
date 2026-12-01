@@ -178,10 +178,9 @@ impl State {
         &mut self,
         pool: &PoolUse<'_>,
     ) -> Result<Vec<PoolIssue>, BootFault> {
+        self.drain_present_inbox()?;
         let mut issues = Vec::new();
-        let mut wake_queues = Vec::new();
-        for (&address, queue) in &mut self.queues {
-            let mut found = false;
+        for queue in self.queues.values_mut() {
             for work in queue.work.iter_mut().rev() {
                 let issue = match work {
                     Work::Preparing(prepared) => prepared.cut(pool)?,
@@ -193,19 +192,12 @@ impl State {
                 };
                 if let Some(issue) = issue {
                     issues.push(issue);
-                    found = true;
                     break;
                 }
             }
-            if !found && let Some(issue) = queue.ready.cut(pool) {
-                issues.push(issue);
-                wake_queues.push(address);
-            }
         }
-        if !wake_queues.is_empty() {
-            for address in wake_queues {
-                self.pending.insert(address);
-            }
+        if let Some(issue) = self.batch.cut(pool) {
+            issues.push(issue);
             self.wake.notify();
         }
         Ok(issues)

@@ -83,6 +83,12 @@ impl<'a> Chain<'a> {
         }
     }
 
+    /// Secondary draw-island CBs execute inside an existing primary CB via
+    /// `vkCmdExecuteCommands`; track exclusivity without pushing to `handles`.
+    pub fn track_secondary(&mut self, cmd: vk::CommandBuffer) {
+        self.generated.push(cmd);
+    }
+
     pub fn finish(mut self) -> Commands {
         Commands {
             slots: std::mem::take(&mut self.slots),

@@ -209,9 +209,10 @@ impl SceneOp {
                         )
                         .map_err(scene_error)?;
                 }
-                // Existing origin submission also publishes the narrow SDK camera
-                // packet. No extra command buffer, queue submit or idle wait.
-                {
+                // Only copy and publish the 28-byte SDK camera packet back to
+                // the host when the CPU-authoritative fast path was declined
+                // (e.g. GPU-written camera UBO).
+                if state.camera.is_none() {
                     let stage = Span {
                         buffer: frame.camera_packet.clone(),
                         offset: 0,

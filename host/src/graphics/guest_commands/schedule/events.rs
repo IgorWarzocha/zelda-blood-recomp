@@ -95,31 +95,43 @@ pub(super) fn advance(
                     return Err(error);
                 }
             };
+            native.note_queue(queue.address);
             native.push(program);
             native.has_event_signal = true;
-            // Only prepare an ADD early if another queue actually needs this
-            // word. Borrow the result of the original ordered atomic from the
-            // pending alias overlay; never read or apply ADD on the CPU here.
+            gpu.event_demands
+                .record_device_signal(word.physical_address());
+            // Check whether another blocked queue can now observe this signal
+            // inside the SAME unified DeviceBatch without flushing. Only an
+            // unknown ADD result requires submitting to the GPU first.
             let nominated = gpu.event_demands.needs_signal(
                 queue.identity,
                 word,
                 if *add { None } else { Some(*value) },
             );
-            let result = if !*add {
-                Some(*value)
-            } else if nominated && native.prepare(gpu)? {
-                native
-                    .preparation
-                    .pending_event_value(word.physical_address())
-            } else {
-                None
-            };
-            if nominated && (!*add || gpu.event_demands.needs_signal(queue.identity, word, result))
-            {
-                // Unknown ADD is a potential release, not a decision. Submit
-                // through the actual atomic and let the blocked queue recheck.
-                flush(queue, gpu, native, "event-consumer-demand")?;
-            } else if native.full() {
+            if nominated {
+                if !*add {
+                    gpu.woke_event_consumer = true;
+                } else if native.prepare(gpu)? {
+                    let result = native
+                        .preparation
+                        .pending_event_value(word.physical_address());
+                    if result.is_some() {
+                        if gpu
+                            .event_demands
+                            .needs_signal(queue.identity, word, result)
+                        {
+                            gpu.woke_event_consumer = true;
+                        }
+                    } else {
+                        flush(queue, gpu, native, "event-consumer-demand")?;
+                        gpu.woke_event_consumer = true;
+                    }
+                } else {
+                    flush(queue, gpu, native, "guarded-image-import")?;
+                    gpu.woke_event_consumer = true;
+                }
+            }
+            if native.full() {
                 flush(queue, gpu, native, "ready-limit")?;
             }
             platform::frame_trace::event(
@@ -133,44 +145,151 @@ pub(super) fn advance(
             Ok(None)
         }
         Action::Wait { word, wrap, value } => {
-            if native.wait_only()
-                && let Ok(EventValue::Device(current, producer)) =
-                    gpu.resources.observe_event(gpu.space, word, true)
-                && matches_wait(current, *value, *wrap)
-                && native.join_wait(&producer)
-            {
-                // Both original operands were qualified independently under
-                // the SDK owner. With no intervening native work, one leading
-                // dependency covers them without an empty physical submission.
-                device_wait(
-                    queue, word, *value, *wrap, current, &producer, true, false, true,
-                );
-                queue.event_wait.clear();
-                return Ok(None);
+            word.check_live()?;
+            if native.wait_only() {
+                match gpu.resources.observe_event(gpu.space, word, true)? {
+                    EventValue::Cpu(current) if matches_wait(current, *value, *wrap) => {
+                        trace_cpu_event(queue, word, *value, *wrap, Some(true));
+                        queue.event_wait.clear();
+                        return Ok(None);
+                    }
+                    EventValue::Device(current, producer)
+                        if matches_wait(current, *value, *wrap) && native.join_wait(&producer) =>
+                    {
+                        device_wait(
+                            queue, word, *value, *wrap, current, &producer, true, false, true,
+                        );
+                        queue.event_wait.clear();
+                        return Ok(None);
+                    }
+                    _ => {}
+                }
             }
-            if !native.programs.is_empty()
-                && gpu
-                    .resources
-                    .event_producer_hint(word)
-                    .is_some_and(|current| matches_wait(current, *value, *wrap))
-                && native.prepare(gpu)?
-                && !native.preparation.changes_event(word.physical_address())
-                && let Ok(EventValue::Device(current, producer)) =
-                    gpu.resources.observe_event(gpu.space, word, true)
-                && matches_wait(current, *value, *wrap)
-            {
-                // The pending alias overlay proved this word unchanged. Only
-                // commands after this original position acquire the receipt.
-                device_wait(
-                    queue, word, *value, *wrap, current, &producer, true, true, false,
-                );
-                queue.event_wait.clear();
-                native.preparation.wait_before_suffix(producer);
-                return Ok(None);
+            if !native.programs.is_empty() {
+                if !native.prepare(gpu)? {
+                    flush(queue, gpu, native, "guarded-image-import")?;
+                } else if native.preparation.changes_event(word.physical_address()) {
+                    if let Some(current) = native
+                        .preparation
+                        .pending_event_value(word.physical_address())
+                    {
+                        if matches_wait(current, *value, *wrap) {
+                            // A predecessor in this same DeviceBatch already
+                            // signaled a matching value; FIFO order guarantees
+                            // visibility without flushing or semaphore waits.
+                            platform::frame_trace::event(
+                                "nvn_event_device_wait",
+                                format_args!(
+                                    "word={} queue_identity={} producer=0 current={current} value={value} wrap={wrap} ready=true interior=true joined=false in_batch=true",
+                                    word.address(),
+                                    queue.identity,
+                                ),
+                            );
+                            queue.event_wait.clear();
+                            return Ok(None);
+                        }
+                        // Pending value in DeviceBatch has not reached expected
+                        // yet; yield to other queues in the same sweep without
+                        // flushing DeviceBatch prematurely.
+                        gpu.event_demands
+                            .blocked(queue.identity, word, *value, *wrap);
+                        return Ok(Some(Block::DeviceEvent(word.address())));
+                    }
+                    // Unknown ADD or non-event raw write in this batch must
+                    // execute on GPU before observation.
+                    flush(queue, gpu, native, "wait-event")?;
+                } else {
+                    // Word is unchanged by this DeviceBatch: observe both
+                    // Device and Cpu values without flushing.
+                    match gpu.resources.observe_event(gpu.space, word, true)? {
+                        EventValue::Cpu(current) if matches_wait(current, *value, *wrap) => {
+                            trace_cpu_event(queue, word, *value, *wrap, Some(true));
+                            queue.event_wait.clear();
+                            return Ok(None);
+                        }
+                        EventValue::Device(current, producer)
+                            if matches_wait(current, *value, *wrap) =>
+                        {
+                            device_wait(
+                                queue, word, *value, *wrap, current, &producer, true, true, false,
+                            );
+                            queue.event_wait.clear();
+                            native.preparation.wait_before_suffix(producer);
+                            return Ok(None);
+                        }
+                        EventValue::Device(current, producer) => {
+                            // `producer` already has proved value `current != expected`
+                            // and can never satisfy this wait upon retirement. Park on
+                            // event-driven `Block::DeviceEvent` instead of GPU-parking
+                            // on the in-flight batch.
+                            gpu.event_demands
+                                .record_device_signal(word.physical_address());
+                            blocked(
+                                queue,
+                                gpu,
+                                word,
+                                *value,
+                                *wrap,
+                                Some(current),
+                                "device-proof",
+                                Some((producer.value(), producer.is_known_complete())),
+                            );
+                            gpu.event_demands
+                                .blocked(queue.identity, word, *value, *wrap);
+                            return Ok(Some(Block::DeviceEvent(word.address())));
+                        }
+                        EventValue::Pending(producer) => {
+                            gpu.event_demands
+                                .record_device_signal(word.physical_address());
+                            blocked(
+                                queue,
+                                gpu,
+                                word,
+                                *value,
+                                *wrap,
+                                None,
+                                "unknown-add",
+                                Some((producer.value(), false)),
+                            );
+                            gpu.event_demands
+                                .blocked(queue.identity, word, *value, *wrap);
+                            return Ok(Some(Block::Physical(producer, "event-value")));
+                        }
+                        EventValue::Cpu(current) => {
+                            trace_cpu_event(queue, word, *value, *wrap, Some(false));
+                            blocked(
+                                queue,
+                                gpu,
+                                word,
+                                *value,
+                                *wrap,
+                                Some(current),
+                                "canonical",
+                                None,
+                            );
+                            gpu.event_demands
+                                .blocked(queue.identity, word, *value, *wrap);
+                            return Ok(Some(
+                                if gpu.event_demands.is_device_signaled(word.physical_address()) {
+                                    Block::DeviceEvent(word.address())
+                                } else {
+                                    Block::GuestWord(word.address())
+                                },
+                            ));
+                        }
+                        EventValue::Publish => {
+                            trace_cpu_event(queue, word, *value, *wrap, None);
+                            blocked(queue, gpu, word, *value, *wrap, None, "publication", None);
+                            gpu.event_demands
+                                .blocked(queue.identity, word, *value, *wrap);
+                            return Ok(Some(Block::Publish(word.address())));
+                        }
+                    }
+                }
             }
-            // A locally written, unknown or unresolved word still needs the
-            // actual preceding work to release it before observation.
-            flush(queue, gpu, native, "wait-event")?;
+            if native.wait_only() {
+                flush(queue, gpu, native, "wait-event")?;
+            }
             let observed = gpu.resources.observe_event(gpu.space, word, true)?;
             let observed = match observed {
                 EventValue::Device(current, producer) => {
@@ -180,10 +299,15 @@ pub(super) fn advance(
                     );
                     if ready {
                         queue.event_wait.clear();
+                        native.note_queue(queue.address);
                         native.wait_after(producer);
                         return Ok(None);
                     }
-                    let completed = producer.completed().map_err(fault)?;
+                    // `producer` already has proved value `current != expected`
+                    // and can never satisfy this wait upon retirement. Wait for
+                    // the next signal via `Block::DeviceEvent` without GPU-parking.
+                    gpu.event_demands
+                        .record_device_signal(word.physical_address());
                     blocked(
                         queue,
                         gpu,
@@ -192,17 +316,15 @@ pub(super) fn advance(
                         *wrap,
                         Some(current),
                         "device-proof",
-                        Some((producer.value(), completed)),
+                        Some((producer.value(), producer.is_known_complete())),
                     );
                     gpu.event_demands
                         .blocked(queue.identity, word, *value, *wrap);
-                    return Ok(Some(if completed {
-                        Block::GuestWord(word.address())
-                    } else {
-                        Block::Physical(producer, "event-condition")
-                    }));
+                    return Ok(Some(Block::DeviceEvent(word.address())));
                 }
                 EventValue::Pending(producer) => {
+                    gpu.event_demands
+                        .record_device_signal(word.physical_address());
                     blocked(
                         queue,
                         gpu,
@@ -220,18 +342,7 @@ pub(super) fn advance(
                 EventValue::Cpu(current) => Some((current, matches_wait(current, *value, *wrap))),
                 EventValue::Publish => None,
             };
-            if platform::frame_trace::event_enabled("nvn_event") {
-                let queue_id = queue.identity;
-                let tail = queue.tail.as_ref().map(nvn::Submission::value);
-                let ready = observed.map(|(_, ready)| ready);
-                platform::frame_trace::event(
-                    "nvn_event",
-                    format_args!(
-                        "word={} signal=false ready={ready:?} queue_identity={queue_id} tail={tail:?} value={value} mode={wrap}",
-                        word.address()
-                    ),
-                );
-            }
+            trace_cpu_event(queue, word, *value, *wrap, observed.map(|(_, ready)| ready));
             match observed {
                 Some((_, true)) => {
                     queue.event_wait.clear();
@@ -250,7 +361,13 @@ pub(super) fn advance(
                     );
                     gpu.event_demands
                         .blocked(queue.identity, word, *value, *wrap);
-                    Ok(Some(Block::GuestWord(word.address())))
+                    Ok(Some(
+                        if gpu.event_demands.is_device_signaled(word.physical_address()) {
+                            Block::DeviceEvent(word.address())
+                        } else {
+                            Block::GuestWord(word.address())
+                        },
+                    ))
                 }
                 None => {
                     blocked(queue, gpu, word, *value, *wrap, None, "publication", None);
@@ -260,6 +377,26 @@ pub(super) fn advance(
                 }
             }
         }
+    }
+}
+
+fn trace_cpu_event(
+    queue: &Queue,
+    word: &EventWord,
+    value: u32,
+    wrap: bool,
+    ready: Option<bool>,
+) {
+    if platform::frame_trace::event_enabled("nvn_event") {
+        let queue_id = queue.identity;
+        let tail = queue.tail.as_ref().map(nvn::Submission::value);
+        platform::frame_trace::event(
+            "nvn_event",
+            format_args!(
+                "word={} signal=false ready={ready:?} queue_identity={queue_id} tail={tail:?} value={value} mode={wrap}",
+                word.address()
+            ),
+        );
     }
 }
 

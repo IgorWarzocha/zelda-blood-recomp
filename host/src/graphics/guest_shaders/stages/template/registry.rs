@@ -147,6 +147,8 @@ impl Registry {
             graphics,
             program,
             executables: Default::default(),
+            packets: Default::default(),
+            materials: Default::default(),
             counts: self.counts.clone(),
         });
         slot.templates.push(Arc::downgrade(&template));

@@ -58,6 +58,7 @@ impl Cache {
             sources,
             Some(engine),
             exact_key,
+            false,
             work,
         )? {
             Some(product) => Ok(Preparation::Retained(product)),
@@ -71,7 +72,7 @@ impl Cache {
         entries: &[Entry<'_>],
         work: &mut [u64; WORK],
     ) -> Result<Option<Product>, Error> {
-        self.prepare_entries(ctx, entries, Vec::new(), None, None, work)
+        self.prepare_entries(ctx, entries, Vec::new(), None, None, true, work)
     }
 
     fn prepare_entries(
@@ -81,6 +82,7 @@ impl Cache {
         sources: Vec<u32>,
         engine: Option<&Arc<Engine>>,
         exact_key: Option<Vec<u64>>,
+        prefer_secondary: bool,
         work: &mut [u64; WORK],
     ) -> Result<Option<Product>, Error> {
         let (hash, gates) = match identity::key(entries, &sources) {
@@ -98,7 +100,7 @@ impl Cache {
         let mut dynamic_indirect = Vec::new();
         let diagnose = platform::frame_trace::event_enabled("nvn_ordered_batch");
         let mut reason = None;
-        let (prior, last_use, in_flight) = {
+        let (prior, last_use, in_flight, admitted) = {
             let mut idle = self
                 .idle
                 .lock()
@@ -111,11 +113,18 @@ impl Cache {
                     let row = &rows[index];
                     // A successful match names every fixed weak owner through
                     // its current live operand. No separate liveness walk.
-                    let difference = if match (&row._engine, engine) {
-                        (Some(old), Some(now)) => Arc::ptr_eq(old, now),
-                        (None, None) => true,
-                        _ => false,
-                    } {
+                    let level_ok = if prefer_secondary {
+                        row.command.is_secondary() || row.command.preprocess().is_some()
+                    } else {
+                        !row.command.is_secondary()
+                    };
+                    let difference = if level_ok
+                        && match (&row._engine, engine) {
+                            (Some(old), Some(now)) => Arc::ptr_eq(old, now),
+                            (None, None) => true,
+                            _ => false,
+                        }
+                    {
                         row.identity.difference(entries, &sources, &gates)
                     } else {
                         Some(20)
@@ -156,14 +165,22 @@ impl Cache {
             } else {
                 Vec::new()
             };
+            let admitted = if selected.is_some() || !in_flight.is_empty() || !discarded.is_empty() {
+                true
+            } else {
+                idle.admit_cold(hash)
+            };
             if idle.rows.get(&hash).is_some_and(Vec::is_empty) {
                 idle.rows.remove(&hash);
             }
             idle.report(work);
-            (selected, last_use, in_flight)
+            (selected, last_use, in_flight, admitted)
         };
         // Expired fixed operands cannot be revived; release native owners unlocked.
         drop(discarded);
+        if !admitted {
+            return Ok(None);
+        }
         for identity in in_flight {
             // In-flight immutable plans can nominate dynamic draws, not an
             // executable loan. Inspect them outside the cache ownership cut.
@@ -220,6 +237,7 @@ impl Cache {
                     engine.cloned(),
                     draws,
                     copy_engine,
+                    prefer_secondary,
                 )?;
                 let mut idle = self
                     .idle

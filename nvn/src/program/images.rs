@@ -1,20 +1,38 @@
-//! Reader visibility is a stage-specific proof. A transfer acquire does not
-//! publish the same bytes to shader or attachment readers.
-use crate::{Surface, execute::ImageUse, surface::Transfer};
-use ash::vk;
+//! Exact per-image producer/consumer stage and access tracking.
+//! Replaces coarse `ALL_COMMANDS + MEMORY_WRITE|READ` barriers with exact
+//! `LastWrite { stages, access }` transitions and batched `vkCmdPipelineBarrier2`.
+use crate::{
+    Surface,
+    execute::ImageUse,
+    surface::Transfer,
+    texture::{IMAGE_WRITE_ACCESS, image_all_stages, shader_stages},
+};
+use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
 use platform::fast_hash::FastHashMap;
+use std::collections::hash_map::Entry;
 
 #[derive(Clone, Copy)]
-enum Visibility {
-    AllReaders,
-    CopyReaders,
-    OtherReader,
-    Written,
+pub(crate) struct LastWrite {
+    pub(crate) stages: P,
+    pub(crate) access: A,
+}
+
+#[derive(Clone, Copy)]
+struct ImageState {
+    /// Exact producer of the latest write in this stream, or `None` if last
+    /// written before this stream started.
+    last_write: Option<LastWrite>,
+    /// Reader stages since `last_write` (needed for exact WAR execution order).
+    readers: P,
+    /// Consumer stages to which `last_write` (or prior external write) is visible.
+    visible_to: P,
+    /// True once written inside this stream (tracks `written()` for rate reopen).
+    written_in_stream: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Images {
-    visibility: FastHashMap<vk::Image, Visibility>,
+    state: FastHashMap<vk::Image, ImageState>,
     // A later read changes visibility, never the earlier release obligation.
     writes: FastHashMap<vk::Image, Surface>,
     seeds: FastHashMap<vk::Image, Surface>,
@@ -22,14 +40,16 @@ pub(super) struct Images {
 
 impl Images {
     pub(super) fn written(&self, image: vk::Image) -> bool {
-        matches!(self.visibility.get(&image), Some(Visibility::Written))
+        self.state
+            .get(&image)
+            .is_some_and(|s| s.written_in_stream && s.visible_to.is_empty())
     }
 
     pub(super) fn reader_ready(&self, use_: &ImageUse) -> bool {
-        matches!(
-            self.visibility.get(&use_.surface.0.handle),
-            Some(Visibility::AllReaders)
-        ) || use_.shader_read && !self.visibility.contains_key(&use_.surface.0.handle)
+        match self.state.get(&use_.surface.0.handle) {
+            None => use_.shader_read,
+            Some(state) => state.visible_to.contains(use_.stages),
+        }
     }
 
     // Returns published shader reads, scoped acquires, and attachment acquires removed.
@@ -40,6 +60,8 @@ impl Images {
         continue_rendering: bool,
     ) -> [u64; 3] {
         let mut work = [0; 3];
+        let mut barriers = Vec::new();
+        let mut barrier_ctx: Option<&crate::context::Context> = None;
         for use_ in uses {
             let image = &use_.surface.0;
             let write = use_.writes();
@@ -52,65 +74,199 @@ impl Images {
             if continue_rendering && use_.attachment_only {
                 // Attachment accesses are raster ordered inside one instance.
                 work[2] += 1;
-                self.visibility.insert(
-                    image.handle,
-                    if write {
-                        Visibility::Written
-                    } else {
-                        Visibility::AllReaders
-                    },
-                );
+                match self.state.entry(image.handle) {
+                    Entry::Occupied(mut slot) => {
+                        let s = slot.get_mut();
+                        if write {
+                            let lw = s.last_write.get_or_insert(LastWrite {
+                                stages: P::empty(),
+                                access: A::empty(),
+                            });
+                            lw.stages |= use_.stages;
+                            lw.access |= write_access_only(use_.access);
+                            s.readers = P::empty();
+                            s.visible_to = P::empty();
+                            s.written_in_stream = true;
+                        } else {
+                            s.readers |= use_.stages;
+                        }
+                    }
+                    Entry::Vacant(slot) => {
+                        slot.insert(if write {
+                            ImageState {
+                                last_write: Some(LastWrite {
+                                    stages: use_.stages,
+                                    access: write_access_only(use_.access),
+                                }),
+                                readers: P::empty(),
+                                visible_to: P::empty(),
+                                written_in_stream: true,
+                            }
+                        } else {
+                            ImageState {
+                                last_write: None,
+                                readers: use_.stages,
+                                visible_to: use_.stages,
+                                written_in_stream: false,
+                            }
+                        });
+                    }
+                }
                 continue;
             }
-            use std::collections::hash_map::Entry;
-            match self.visibility.entry(image.handle) {
+            let ext_stages = image_all_stages(&image.ctx.caps);
+            let shaders = shader_stages(&image.ctx.caps);
+            match self.state.entry(image.handle) {
                 Entry::Vacant(slot) if !write && use_.shader_read => {
                     work[0] += 1;
-                    // Preserve absence: the producer published only shader visibility.
-                    drop(slot);
+                    // Prior batch tail already released written images to shader stages.
+                    slot.insert(ImageState {
+                        last_write: None,
+                        readers: use_.stages,
+                        visible_to: shaders,
+                        written_in_stream: false,
+                    });
                 }
                 Entry::Vacant(slot) => {
-                    let (stages, access) = if write {
+                    if write {
                         work[1] += 1;
-                        (use_.stages, use_.access)
-                    } else {
-                        (
-                            vk::PipelineStageFlags2::ALL_COMMANDS,
-                            vk::AccessFlags2::MEMORY_READ,
-                        )
-                    };
-                    image.barrier(cmd, false, stages, access);
+                    }
+                    barrier_ctx = Some(&image.ctx);
+                    barriers.push(image.barrier_exact_info(
+                        false,
+                        ext_stages,
+                        IMAGE_WRITE_ACCESS,
+                        use_.stages,
+                        use_.access,
+                        image.full_range(),
+                    ));
                     slot.insert(if write {
-                        Visibility::Written
+                        ImageState {
+                            last_write: Some(LastWrite {
+                                stages: use_.stages,
+                                access: write_access_only(use_.access),
+                            }),
+                            readers: P::empty(),
+                            visible_to: P::empty(),
+                            written_in_stream: true,
+                        }
                     } else {
-                        Visibility::AllReaders
+                        ImageState {
+                            last_write: None,
+                            readers: use_.stages,
+                            visible_to: use_.stages,
+                            written_in_stream: false,
+                        }
                     });
                 }
                 Entry::Occupied(mut slot) => {
-                    let ready = matches!(slot.get(), Visibility::AllReaders);
-                    if write || !ready {
-                        let (stages, access) = if write {
-                            work[1] += 1;
-                            (use_.stages, use_.access)
+                    let s = slot.get_mut();
+                    if !write {
+                        if s.visible_to.contains(use_.stages) {
+                            s.readers |= use_.stages;
                         } else {
-                            (
-                                vk::PipelineStageFlags2::ALL_COMMANDS,
-                                vk::AccessFlags2::MEMORY_READ,
-                            )
-                        };
-                        image.barrier(cmd, false, stages, access);
-                        slot.insert(if write {
-                            Visibility::Written
-                        } else {
-                            Visibility::AllReaders
-                        });
+                            let (src_stages, src_access) = match s.last_write {
+                                Some(lw) => (lw.stages, lw.access),
+                                None => (ext_stages, IMAGE_WRITE_ACCESS),
+                            };
+                            if !src_stages.is_empty() {
+                                barrier_ctx = Some(&image.ctx);
+                                barriers.push(image.barrier_exact_info(
+                                    false,
+                                    src_stages,
+                                    src_access,
+                                    use_.stages,
+                                    use_.access,
+                                    image.full_range(),
+                                ));
+                            }
+                            s.visible_to |= use_.stages;
+                            s.readers |= use_.stages;
+                        }
                     } else {
-                        slot.insert(Visibility::AllReaders);
+                        work[1] += 1;
+                        let (mut src_stages, src_access) = match s.last_write {
+                            Some(lw) => (lw.stages, lw.access),
+                            // Prior write occurred before this stream; include
+                            // external image writers so RMW/WAW stays ordered.
+                            None => (ext_stages, IMAGE_WRITE_ACCESS),
+                        };
+                        // WAR only needs execution dependency on prior reader stages.
+                        src_stages |= s.readers;
+                        if !src_stages.is_empty() {
+                            barrier_ctx = Some(&image.ctx);
+                            barriers.push(image.barrier_exact_info(
+                                false,
+                                src_stages,
+                                src_access,
+                                use_.stages,
+                                use_.access,
+                                image.full_range(),
+                            ));
+                        }
+                        s.last_write = Some(LastWrite {
+                            stages: use_.stages,
+                            access: write_access_only(use_.access),
+                        });
+                        s.readers = P::empty();
+                        s.visible_to = P::empty();
+                        s.written_in_stream = true;
                     }
                 }
             }
         }
+        if let Some(ctx) = barrier_ctx
+            && !barriers.is_empty()
+        {
+            unsafe {
+                ctx.vk.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&barriers),
+                );
+            }
+        }
         work
+    }
+
+    /// Emit exact write acquire for standalone clear/mask helpers using tracked
+    /// `LastWrite` + prior readers instead of `ALL_COMMANDS`.
+    pub(super) fn acquire_write(
+        &mut self,
+        cmd: vk::CommandBuffer,
+        surface: &Surface,
+        dst_stages: P,
+        dst_access: A,
+    ) {
+        self.seed(surface);
+        self.publish(surface);
+        let image = &surface.0;
+        let ext_stages = image_all_stages(&image.ctx.caps);
+        let (src_stages, src_access) = match self.state.get(&image.handle) {
+            None => (ext_stages, IMAGE_WRITE_ACCESS),
+            Some(s) => {
+                let (mut st, ac) = match s.last_write {
+                    Some(lw) => (lw.stages, lw.access),
+                    None => (ext_stages, IMAGE_WRITE_ACCESS),
+                };
+                st |= s.readers;
+                (st, ac)
+            }
+        };
+        if !src_stages.is_empty() {
+            image.barrier_exact(cmd, false, src_stages, src_access, dst_stages, dst_access);
+        }
+        self.state.insert(
+            image.handle,
+            ImageState {
+                last_write: Some(LastWrite {
+                    stages: dst_stages,
+                    access: write_access_only(dst_access),
+                }),
+                readers: P::empty(),
+                visible_to: P::empty(),
+                written_in_stream: true,
+            },
+        );
     }
 
     pub(super) fn seed(&mut self, surface: &Surface) {
@@ -130,48 +286,132 @@ impl Images {
     pub(super) fn initialize(&mut self, surface: &Surface) {
         // Explicit initializers and retained publications own their seed cuts.
         self.publish(surface);
-        self.visibility
-            .insert(surface.0.handle, Visibility::Written);
+        let ext_stages = image_all_stages(&surface.0.ctx.caps);
+        self.state.insert(
+            surface.0.handle,
+            ImageState {
+                last_write: Some(LastWrite {
+                    stages: ext_stages,
+                    access: IMAGE_WRITE_ACCESS,
+                }),
+                readers: P::empty(),
+                visible_to: P::empty(),
+                written_in_stream: true,
+            },
+        );
+    }
+
+    pub(super) fn initialize_undefined(&mut self, surface: &Surface) {
+        self.publish(surface);
+        let all = image_all_stages(&surface.0.ctx.caps);
+        self.state.insert(
+            surface.0.handle,
+            ImageState {
+                last_write: Some(LastWrite {
+                    stages: P::NONE,
+                    access: A::NONE,
+                }),
+                readers: P::empty(),
+                visible_to: all,
+                written_in_stream: false,
+            },
+        );
+    }
+
+    pub(super) fn write_with(&mut self, surface: &Surface, stages: P, access: A) {
+        self.seed(surface);
+        self.publish(surface);
+        self.state.insert(
+            surface.0.handle,
+            ImageState {
+                last_write: Some(LastWrite {
+                    stages,
+                    access: write_access_only(access),
+                }),
+                readers: P::empty(),
+                visible_to: P::empty(),
+                written_in_stream: true,
+            },
+        );
     }
 
     pub(super) fn write(&mut self, surface: &Surface) {
-        self.seed(surface);
-        self.initialize(surface);
+        let ext_stages = image_all_stages(&surface.0.ctx.caps);
+        self.write_with(surface, ext_stages, IMAGE_WRITE_ACCESS);
     }
 
     pub(super) fn copy_read(&mut self, surface: &Surface) {
-        self.read(surface, true);
+        self.read_with(surface, P::COPY);
     }
 
     pub(super) fn other_read(&mut self, surface: &Surface) {
-        self.read(surface, false);
+        let stages = image_all_stages(&surface.0.ctx.caps);
+        self.read_with(surface, stages);
     }
 
-    fn read(&mut self, surface: &Surface, copy: bool) {
+    pub(super) fn read_with(&mut self, surface: &Surface, stages: P) {
         self.seed(surface);
         let image = surface.0.handle;
-        let previous = self.visibility.get(&image).copied();
-        let next = match previous {
-            Some(ready @ (Visibility::AllReaders | Visibility::CopyReaders)) => ready,
-            _ if copy => Visibility::CopyReaders,
-            _ => Visibility::OtherReader,
-        };
-        self.visibility.insert(image, next);
+        match self.state.entry(image) {
+            Entry::Occupied(mut slot) => {
+                let s = slot.get_mut();
+                s.readers |= stages;
+                s.visible_to |= stages;
+            }
+            Entry::Vacant(slot) => {
+                slot.insert(ImageState {
+                    last_write: None,
+                    readers: stages,
+                    visible_to: stages,
+                    written_in_stream: false,
+                });
+            }
+        }
     }
 
     pub(super) fn copied(&self, image: vk::Image) -> Option<Transfer> {
-        matches!(
-            self.visibility.get(&image),
-            Some(Visibility::AllReaders | Visibility::CopyReaders)
-        )
-        .then_some(Transfer::Read)
+        self.state
+            .get(&image)
+            .is_some_and(|s| s.visible_to.contains(P::COPY))
+            .then_some(Transfer::Read)
     }
 
-    pub(super) fn writes(&self) -> impl Iterator<Item = &Surface> {
-        self.writes.values()
+    /// Emit exact `shader_read_release_exact` barriers ONLY for sampleable/storage
+    /// images written in this stream whose latest write is not already visible to
+    /// shader stages.
+    pub(super) fn tail_releases(&self) -> Vec<vk::ImageMemoryBarrier2<'static>> {
+        let mut barriers = Vec::new();
+        for (handle, surface) in &self.writes {
+            if !surface
+                .0
+                .info
+                .usage
+                .intersects(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::STORAGE)
+            {
+                continue;
+            }
+            let Some(state) = self.state.get(handle) else {
+                continue;
+            };
+            let shaders = shader_stages(&surface.0.ctx.caps);
+            if state.visible_to.contains(shaders) {
+                continue;
+            }
+            if let Some(lw) = state.last_write
+                && !lw.stages.is_empty()
+            {
+                barriers.push(surface.0.shader_read_release_exact(lw.stages, lw.access));
+            }
+        }
+        barriers
     }
 
     pub(super) fn finish(self) -> (impl Iterator<Item = Surface>, impl Iterator<Item = Surface>) {
         (self.writes.into_values(), self.seeds.into_values())
     }
+}
+
+#[inline]
+fn write_access_only(access: A) -> A {
+    access & IMAGE_WRITE_ACCESS
 }

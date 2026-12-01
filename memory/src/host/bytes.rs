@@ -234,6 +234,11 @@ impl super::HostMap {
         let base = self.maps[index].addr;
         let first = ((addr - base) / PAGE_SIZE) as usize;
         let last = ((end - 1 - base) / PAGE_SIZE) as usize;
+        self.mark_watched_pages(
+            index,
+            base + first as u64 * PAGE_SIZE,
+            base + (last + 1) as u64 * PAGE_SIZE,
+        );
         self.harvest(
             index,
             base + first as u64 * PAGE_SIZE,

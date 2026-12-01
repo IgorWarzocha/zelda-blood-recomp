@@ -115,6 +115,7 @@ pub(in crate::program) fn entries<'a>(
         for entry in stream.positioned() {
             let mut destinations = Vec::new();
             if let Some(index) = entry.original {
+                while selected.next_if(|cut| cut.after < index).is_some() {}
                 while let Some(cut) = selected.next_if(|cut| cut.after == index) {
                     destinations.push(cut.destination(stream.source));
                 }

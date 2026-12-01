@@ -71,12 +71,15 @@ pub(super) fn invoke(
         if let Some(_metadata) = device.metadata.try_write()? {
             // The outer host-owner scope keeps this lease ahead of restoration,
             // including a contended nested owner or a dispatch failure.
-            return admit(
+            return admit_gpu(
                 cpu,
-                &device.gpu,
-                "native NVN device",
+                device,
                 can_retry,
-                |gpu, call| gpu.dispatch(owner, name, call),
+                |gpu, call| {
+                    let result = gpu.dispatch(owner, name, call);
+                    device.note_closing_pools(gpu.resources.has_closing_pools());
+                    result
+                },
             );
         }
         // Only the ABI register payload crosses the wait. Copying Cpu ownership
@@ -94,13 +97,15 @@ pub(super) fn invoke(
             drop(waiting);
             // This lock order is shared with preparation: no caller waits for
             // metadata while holding GuestDevice. The GPU worker takes no lease.
-            let mut gpu = lock_device(device)?;
+            let mut gpu = lock_gpu_fair(device)?;
             let mut call = Call {
                 cpu: &mut registers,
                 deferred: None,
                 can_retry,
             };
-            gpu.dispatch(owner, name, &mut call)?;
+            let result = gpu.dispatch(owner, name, &mut call);
+            device.note_closing_pools(gpu.resources.has_closing_pools());
+            result?;
             Ok(call.deferred)
         });
         // A handler may have committed ABI results before reporting a fault.

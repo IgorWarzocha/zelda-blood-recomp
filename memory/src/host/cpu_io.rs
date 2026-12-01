@@ -38,7 +38,7 @@ pub(super) const READ_BATCH_LIMIT: usize = 64;
 /// Race-free relaxed copy from a verified committed, unguarded canonical or
 /// unwatched guest mapping without constructing a Rust slice over guest RAM.
 #[inline]
-unsafe fn atomic_read_bytes(mut src: u64, mut dst: &mut [u8]) {
+pub(super) unsafe fn atomic_read_bytes(mut src: u64, mut dst: &mut [u8]) {
     while !dst.is_empty() && (src & 7) != 0 {
         dst[0] = unsafe { &*(src as *const AtomicU8) }.load(Ordering::Relaxed);
         src += 1;
@@ -82,7 +82,7 @@ unsafe fn atomic_read_uninit(mut src: u64, dst: &mut [MaybeUninit<u8>]) -> &[u8]
 /// Race-free relaxed store to a verified committed, writable, unguarded
 /// canonical or unwatched guest mapping.
 #[inline]
-unsafe fn atomic_write_bytes(mut dst: u64, mut src: &[u8]) {
+pub(super) unsafe fn atomic_write_bytes(mut dst: u64, mut src: &[u8]) {
     while !src.is_empty() && (dst & 7) != 0 {
         unsafe { &*(dst as *const AtomicU8) }.store(src[0], Ordering::Relaxed);
         dst += 1;

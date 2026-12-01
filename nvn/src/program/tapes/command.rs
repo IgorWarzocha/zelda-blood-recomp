@@ -11,7 +11,8 @@ const MAX_IDLE_PER_KIND: usize = 16;
 
 #[derive(Default)]
 pub(crate) struct Recycler {
-    bins: Mutex<[Vec<Native>; 2]>,
+    // 0 = primary, 1 = primary + preprocess, 2 = reusable secondary (draw island).
+    bins: Mutex<[Vec<Native>; 3]>,
     created: AtomicU64,
     reused: AtomicU64,
     requests: AtomicU64,
@@ -27,17 +28,20 @@ struct Native {
     pool: vk::CommandPool,
     body: vk::CommandBuffer,
     preprocess: Option<vk::CommandBuffer>,
+    secondary: bool,
 }
 
 impl Command {
-    pub fn new(ctx: &Context, preprocess: bool) -> Result<Self, Error> {
+    pub fn new(ctx: &Context, preprocess: bool, secondary: bool) -> Result<Self, Error> {
+        debug_assert!(!(secondary && preprocess));
+        let kind = if secondary { 2 } else { usize::from(preprocess) };
         let recycler = &ctx.tape_commands;
-        let cached = recycler.bins.lock().unwrap()[usize::from(preprocess)].pop();
+        let cached = recycler.bins.lock().unwrap()[kind].pop();
         let native = if let Some(native) = cached {
             recycler.reused.fetch_add(1, Relaxed);
             native
         } else {
-            let native = Native::new(ctx, preprocess)?;
+            let native = Native::new(ctx, preprocess, secondary)?;
             recycler.created.fetch_add(1, Relaxed);
             native
         };
@@ -65,6 +69,10 @@ impl Command {
     pub fn preprocess(&self) -> Option<vk::CommandBuffer> {
         self.native.as_ref().unwrap().preprocess
     }
+
+    pub fn is_secondary(&self) -> bool {
+        self.native.as_ref().unwrap().secondary
+    }
 }
 
 impl Drop for Command {
@@ -73,7 +81,11 @@ impl Drop for Command {
         let Some(recycler) = self.recycler.upgrade() else {
             return;
         };
-        let kind = usize::from(native.preprocess.is_some());
+        let kind = if native.secondary {
+            2
+        } else {
+            usize::from(native.preprocess.is_some())
+        };
         if recycler.bins.lock().unwrap()[kind].len() >= MAX_IDLE_PER_KIND {
             return;
         }
@@ -97,7 +109,7 @@ impl Drop for Command {
 }
 
 impl Native {
-    fn new(ctx: &Context, preprocess: bool) -> Result<Self, Error> {
+    fn new(ctx: &Context, preprocess: bool, secondary: bool) -> Result<Self, Error> {
         let pool = unsafe {
             ctx.vk.create_command_pool(
                 &vk::CommandPoolCreateInfo::default().queue_family_index(ctx.family),
@@ -109,12 +121,18 @@ impl Native {
             pool,
             body: vk::CommandBuffer::null(),
             preprocess: None,
+            secondary,
+        };
+        let level = if secondary {
+            vk::CommandBufferLevel::SECONDARY
+        } else {
+            vk::CommandBufferLevel::PRIMARY
         };
         let buffers = unsafe {
             ctx.vk.allocate_command_buffers(
                 &vk::CommandBufferAllocateInfo::default()
                     .command_pool(pool)
-                    .level(vk::CommandBufferLevel::PRIMARY)
+                    .level(level)
                     .command_buffer_count(1 + u32::from(preprocess)),
             )
         }?;

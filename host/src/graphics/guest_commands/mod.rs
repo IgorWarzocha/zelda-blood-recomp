@@ -311,12 +311,14 @@ use super::{
 pub(crate) use buffer::Decline as RecorderDecline;
 pub(in crate::graphics) use buffer::{
     RecorderEvent, RecorderOwner, RecorderResources, ScalarOperation, cached_recorder,
-    record_native, retain_recorder,
+    record_event, record_native, retain_recorder,
 };
+pub(in crate::graphics) use events::{SharedEvents, try_fast_event};
 use list::List;
 pub(super) async fn yield_realizer() {
     list::yield_owner().await;
 }
+pub(in crate::graphics) use queue::PresentInbox;
 pub(super) use queue::{Accepted, Admission, Cancellation, PreparationActor, Prepared};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -349,12 +351,15 @@ pub(crate) struct State {
     next_queue_identity: u32,
     syncs: BTreeMap<u64, sync::SyncPoint>,
     events: BTreeMap<u64, events::Event>,
+    pub(in crate::graphics) shared_events: events::SharedEvents,
     event_demands: schedule::EventDemands,
+    batch: schedule::Ready,
     render: render::Cache,
     render_demand: render::Demand,
     recording_pool: Option<Arc<nvn::RecordingPool>>,
     pending: BTreeSet<u64>,
     wake: Arc<crate::native_threads::Wake>,
+    pub(in crate::graphics) present_inbox: queue::PresentInbox,
 }
 
 #[derive(Clone)]

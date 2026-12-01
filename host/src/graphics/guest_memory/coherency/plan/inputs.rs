@@ -470,6 +470,7 @@ impl Resources {
         if !direct_image_shadows.is_empty() {
             raw_words::record_direct_image_writes_batch(&mut direct_image_shadows);
         }
+        self.aliases.sync_pools(&self.pools);
         self.aliases.commit(aliases, &receipt, &releases);
         self.coherence.sources.commit(sources);
         if authority_pending {

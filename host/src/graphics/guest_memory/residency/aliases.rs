@@ -498,6 +498,8 @@ enum OwnerPlane {
 #[derive(Default)]
 pub(in crate::graphics::guest_memory) struct Aliases {
     current: Planes,
+    pool_index: planes::PoolIndex,
+    pool_index_rev: u64,
     coverage_epoch: planes::CoverageEpoch,
     pub(in crate::graphics::guest_memory) host_visible: HostReleases,
     replicas: replicas::Replicas,
@@ -599,10 +601,14 @@ impl Resources {
         work: nvn::Program,
     ) -> Result<(), BootFault> {
         self.import_guarded_images(device, work.texture_surfaces())?;
-        let plan = self
-            .images
-            .entries()?
-            .alias_points(self.pools.geometry(), &work)?;
+        self.aliases.sync_pools(&self.pools);
+        let plan = AliasPoints::build(
+            self.pools.geometry(),
+            &self.images,
+            &work,
+            0,
+            false,
+        )?;
         let programs = [work];
         let batch = self.aliases.prepare(
             device,
@@ -743,8 +749,27 @@ impl Aliases {
         }
     }
 
+    pub(in crate::graphics::guest_memory) fn sync_pools(&mut self, pools: &super::super::pool::Index) {
+        let rev = pools.physical_ranges_rev();
+        if self.pool_index_rev == rev {
+            return;
+        }
+        self.pool_index_rev = rev;
+        let mut added = false;
+        for &(start, end, serial) in pools.physical_ranges() {
+            let phys = start..end;
+            if self.pool_index.register(serial, phys.clone()) {
+                self.current.on_pool_registered(serial, &phys);
+                added = true;
+            }
+        }
+        if added && self.current.has_unmapped_images() {
+            self.current.reclassify_images(&self.pool_index);
+        }
+    }
+
     fn accept(&mut self, pending: Pending, receipt: Option<&nvn::Submission>) {
-        self.current.commit(pending.current);
+        self.current.commit(pending.current, &self.pool_index);
         self.words.commit(pending.words, receipt);
     }
 
@@ -752,8 +777,9 @@ impl Aliases {
         self.host_visible.lock().ranges.remove(range.clone());
         self.words.retire(range.clone());
         self.replicas.retire(&range);
-        self.current.remove(range);
-        self.current.maybe_refresh_image_extents();
+        self.current.remove(range.clone(), &self.pool_index);
+        self.pool_index.retire(&range);
+        self.current.maybe_refresh_image_extents(&self.pool_index);
         self.coverage_epoch = planes::CoverageEpoch::default();
     }
 
@@ -773,13 +799,13 @@ impl Aliases {
             self.write_raw_plane(seed.range.clone(), OwnerPlane::CpuSeed);
             self.words.seed(seed);
         }
-        self.current.maybe_refresh_image_extents();
+        self.current.maybe_refresh_image_extents(&self.pool_index);
     }
 
     fn write_raw_plane(&mut self, range: Range<u64>, plane: OwnerPlane) {
         self.words.invalidate(range.clone());
         self.replicas.invalidate(&range, None);
-        self.current.set(range, plane);
+        self.current.set(range, plane, &self.pool_index);
     }
 
     pub fn prepare<'p>(

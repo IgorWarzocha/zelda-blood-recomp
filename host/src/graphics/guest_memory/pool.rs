@@ -266,6 +266,8 @@ pub(super) struct Index {
     addresses: BTreeMap<u64, Arc<Pool>>,
     pages: BTreeMap<u64, (Arc<Pool>, u64)>,
     cpu_pages: BTreeSet<u64>,
+    physical_ranges: Vec<(u64, u64, u64)>,
+    physical_ranges_rev: u64,
     pub(super) serial: u64,
 }
 
@@ -298,6 +300,16 @@ impl Index {
     pub fn lookup(&self, address: u64, size: u64) -> Result<&Arc<Pool>, BootFault> {
         self.find(address, size)
             .ok_or_else(|| fault(("NVN GPU address outside a live pool", address, size)))
+    }
+
+    #[inline]
+    pub(in crate::graphics::guest_memory) fn physical_ranges(&self) -> &[(u64, u64, u64)] {
+        &self.physical_ranges
+    }
+
+    #[inline]
+    pub(in crate::graphics::guest_memory) fn physical_ranges_rev(&self) -> u64 {
+        self.physical_ranges_rev
     }
 }
 
@@ -516,6 +528,14 @@ impl Pools {
             self.next_va = end;
         }
         self.addresses.insert(address, pool.clone());
+        if let Some(range) = pool.physical_range() {
+            let pos = self
+                .physical_ranges
+                .partition_point(|&(s, _, _)| s < range.start);
+            self.physical_ranges
+                .insert(pos, (range.start, range.end, pool.serial));
+            self.physical_ranges_rev = self.physical_ranges_rev.wrapping_add(1);
+        }
         if let Some(registration) = &pool.physical_registration {
             registration.publish(&pool);
         }
@@ -559,6 +579,13 @@ impl Pools {
             self.shadow_cpu_pools = self.shadow_cpu_pools.saturating_sub(1);
         }
         self.addresses.remove(&pool.address);
+        if pool.physical_range().is_some() {
+            let before = self.physical_ranges.len();
+            self.physical_ranges.retain(|&(_, _, s)| s != pool.serial);
+            if self.physical_ranges.len() != before {
+                self.physical_ranges_rev = self.physical_ranges_rev.wrapping_add(1);
+            }
+        }
         if let Some(registration) = &pool.physical_registration {
             registration.retire();
         }

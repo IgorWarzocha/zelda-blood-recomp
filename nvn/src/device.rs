@@ -155,6 +155,7 @@ pub struct Device {
     pub(crate) maps: Maps,
     pub(crate) readbacks: crate::readback::Arena,
     faults: Faults,
+    batch_timestamps: submit::BatchTimestamps,
     host_points: crate::host_observation::Points,
     pub(crate) predicates: crate::predicate::Admission,
     pub(crate) events: Option<Arc<crate::event::Engine>>,
@@ -218,6 +219,7 @@ impl Device {
             timestamps: None,
             report_executor: None,
             faults: Default::default(),
+            batch_timestamps: Default::default(),
             host_points: crate::host_observation::Points::new(&ctx),
             predicates: Default::default(),
             events: None,
@@ -516,7 +518,7 @@ impl Device {
             let completed = self
                 .pending
                 .drain(..count)
-                .map(|(_, program)| program.retire_physical(&mut returns))
+                .map(|(_, program)| program.retire_physical(value, &mut returns))
                 .collect::<Vec<_>>();
             let detached = begin.map(|_| trace::now_ns());
             let discarded = returns.publish();
@@ -536,6 +538,7 @@ impl Device {
                 .release("physical", count, value, debt, (discarded, completed));
         }
         self.host_points.retire(value);
+        self.batch_timestamps.retire(value);
         self.timeline.track(self.faults.retire(value))
     }
 

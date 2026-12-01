@@ -181,7 +181,7 @@ impl Windows {
         let key = SharedWindows::key(input);
         if let Some((current, proof)) = shared.lend(key, input, device) {
             work.product_lends = 1;
-            self.proof = proof;
+            self.proof = proof.clone();
             self.current = Some(current.clone());
             return Ok(current);
         }
@@ -212,7 +212,7 @@ impl Windows {
             let mapping = match ranges.entry(window.range) {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => {
-                    let admission = if let Some(mut old) = prior.remove(&window.range)
+                    let admission = if let Some(old) = prior.remove(&window.range)
                         && old.proof.current_with(device, &old.mapped.holes, || {
                             old.mapped.mappings_current()
                         }) {
@@ -254,7 +254,7 @@ impl Windows {
                 dedup.record(range, slice.clone(), write, &mut uses, piece_uses);
             }
         }
-        self.proof = proof;
+        self.proof = proof.clone();
         let current = Arc::new(Resolved {
             input: input.clone(),
             uses: uses.into(),
@@ -354,7 +354,7 @@ impl SharedWindows {
                 .current(device, resolved.uses.iter(), &[], &resolved.holes)
         {
             product.last_used = tick;
-            return Some((resolved.clone(), product.proof));
+            return Some((resolved.clone(), product.proof.clone()));
         }
         slot.remove();
         None

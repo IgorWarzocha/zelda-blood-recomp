@@ -73,8 +73,10 @@ impl Batches {
     }
 
     pub fn begin(&self, cmd: vk::CommandBuffer) {
-        // Reset contiguous leased spans only; no rounded-up slot or
-        // source-local timestamp index changes ownership.
+        if self.0.first().is_some_and(|(_, b)| b.host_reset_supported()) {
+            return;
+        }
+        // Fallback for devices without Vulkan 1.2 hostQueryReset.
         let mut batches = self.0.iter().map(|(_, batch)| batch).peekable();
         while let Some(batch) = batches.next() {
             let (pool, first, mut count) = batch.slots();
@@ -87,6 +89,26 @@ impl Batches {
                 batches.next();
             }
             batch.reset_run(cmd, count);
+        }
+    }
+
+    /// Host-reset all timestamp slots owned by a physically retired retained tape.
+    pub fn host_reset(&self) {
+        if !self.0.first().is_some_and(|(_, b)| b.host_reset_supported()) {
+            return;
+        }
+        let mut batches = self.0.iter().map(|(_, batch)| batch).peekable();
+        while let Some(batch) = batches.next() {
+            let (pool, first, mut count) = batch.slots();
+            while let Some(next) = batches.peek() {
+                let (next_pool, next_first, next_count) = next.slots();
+                if (next_pool, next_first) != (pool, first + count) {
+                    break;
+                }
+                count += next_count;
+                batches.next();
+            }
+            batch.host_reset_run(count);
         }
     }
 }

@@ -120,7 +120,11 @@ impl StageInvocation {
             witnesses: &values.material.selected.witnesses,
             bank_plan: Some(values.template.program.banks.packet_plan()),
         };
-        let packet = values.site.try_cached_packet(&inputs, device)?;
+        let packet = values
+            .template
+            .packets
+            .try_materialize(&inputs, device)
+            .or_else(|| values.site.try_cached_packet(&inputs, device))?;
         values
             .template
             .counts
@@ -183,7 +187,13 @@ impl StageInvocation {
             witnesses: &values.material.selected.witnesses,
             bank_plan: Some(values.template.program.banks.packet_plan()),
         };
-        let packet = values.site.packet(&inputs, cache, device)?;
+        let packet = if let Some(packet) = values.template.packets.try_materialize(&inputs, device) {
+            packet
+        } else {
+            values
+                .site
+                .packet(&inputs, cache, &values.template.packets, device)?
+        };
         use std::sync::atomic::Ordering::Relaxed;
         let counts = &values.template.counts;
         counts.indexed_packets.fetch_add(1, Relaxed);

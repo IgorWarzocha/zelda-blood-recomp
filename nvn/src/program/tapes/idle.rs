@@ -6,9 +6,11 @@ use crate::{
 };
 use ash::vk::Handle;
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     sync::{Arc, Weak},
 };
+
+const ADMISSION_HISTORY: usize = 2048;
 
 const MIB: u64 = 1 << 20;
 const BASE: u64 = 320 * MIB;
@@ -43,6 +45,10 @@ pub(super) struct Idle {
     pub(super) clock: u64,
     // Only borrowed/recorded templates. Idle identities already have rows.
     pub(super) in_flight: HashMap<u64, Vec<Weak<identity::Identity>>>,
+    // 2-hit structural hash admission filter: prevents one-shot frustum-culled
+    // draw islands from allocating a VkCommandPool and recording cold tapes.
+    seen_hashes: HashSet<u64>,
+    seen_order: VecDeque<u64>,
     pub(super) live: u64,
     pub(super) largest: u64,
     recency: BTreeSet<Recency>,
@@ -83,6 +89,8 @@ impl Default for Idle {
             exact: HashMap::new(),
             clock: 0,
             in_flight: HashMap::new(),
+            seen_hashes: HashSet::new(),
+            seen_order: VecDeque::new(),
             live: 0,
             largest: 0,
             recency: BTreeSet::new(),
@@ -104,6 +112,23 @@ impl Default for Idle {
 }
 
 impl Idle {
+    /// Returns `true` if this structural hash has already been observed before
+    /// (admitting it for tape recording on its 2nd+ occurrence). On first sight
+    /// it records the hash in a bounded FIFO and returns `false`.
+    pub(super) fn admit_cold(&mut self, hash: u64) -> bool {
+        if self.seen_hashes.contains(&hash) {
+            return true;
+        }
+        if self.seen_order.len() >= ADMISSION_HISTORY
+            && let Some(oldest) = self.seen_order.pop_front()
+        {
+            self.seen_hashes.remove(&oldest);
+        }
+        self.seen_hashes.insert(hash);
+        self.seen_order.push_back(hash);
+        false
+    }
+
     pub(super) fn take_exact(&mut self, key: &[u64], engine: &Arc<Engine>) -> Option<Template> {
         let (_, _, hash, command) = *self.exact.get(key)?;
         let rows = self.rows.get_mut(&hash)?;

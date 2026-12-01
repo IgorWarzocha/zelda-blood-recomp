@@ -31,6 +31,7 @@ pub(super) fn record<'a>(
     dependencies: &mut dependencies::Pending,
     images: &mut Images,
     samples: &mut Recording,
+    sample_policy: crate::program::stream::SamplePolicy,
     buffers: &mut [u64; 4],
     published_reads: &mut u64,
     helper_wrote: &mut bool,
@@ -107,7 +108,14 @@ pub(super) fn record<'a>(
         rendering.prior_draw(),
         None,
         || {
-            query.begin(cmd, launch, samples)?;
+            if sample_policy != crate::program::stream::SamplePolicy::Skip {
+                query.begin(
+                    cmd,
+                    launch,
+                    samples,
+                    sample_policy == crate::program::stream::SamplePolicy::Precise,
+                )?;
+            }
             if let Some(gate) = gate {
                 unsafe {
                     (conditional.fp().cmd_begin_conditional_rendering_ext)(
@@ -124,7 +132,9 @@ pub(super) fn record<'a>(
     if gate.is_some() {
         unsafe { (conditional.fp().cmd_end_conditional_rendering_ext)(cmd) };
     }
-    query.end(cmd, samples);
+    if sample_policy != crate::program::stream::SamplePolicy::Skip {
+        query.end(cmd, samples);
+    }
     rendering.accept(launch, DrawScope::from_continued(continued), heap);
     dependencies.record(entry.op);
     Ok(())

@@ -21,34 +21,83 @@ pub(super) const WORK_NAMES: [&str; 12] = [
     "barrier_readonly_crossings",
 ];
 
+const ALL_ORDER_BITS: u32 = 7 | 0x08 | 0x10 | 0x20;
+
 #[derive(Default)]
 pub(super) struct Pending {
     order: u32,
     external_ordered: u32,
-    storage_writes: bool,
+    storage_dirty_bits: u32,
     pub work: [u64; 12],
 }
 
-fn destinations(bits: u32) -> P {
-    let mut stages = P::empty();
-    if bits & 1 != 0 {
-        stages |= P::ALL_GRAPHICS | P::COMPUTE_SHADER;
+fn barrier_masks(bits: u32, caps: &crate::GpuCaps) -> (P, A, P, A) {
+    let shaders = crate::texture::shader_stages(caps);
+    let has_prim = bits & 0x01 != 0;
+    let has_frag = bits & 0x06 != 0;
+    let has_indirect = bits & 0x08 != 0;
+    let has_tex = bits & 0x10 != 0;
+    let has_shader = bits & 0x20 != 0;
+
+    // Only flush CB/DB when attachment/primitive/texture domains are requested.
+    // Indirect (0x08) and shader-cache (0x20) barriers touch buffer/shader
+    // domains only and must not stall color/depth render backends.
+    let mut src = shaders | P::ALL_TRANSFER;
+    let mut src_access = A::SHADER_STORAGE_WRITE | A::TRANSFER_WRITE;
+    if has_prim || has_frag || has_tex {
+        src |= P::COLOR_ATTACHMENT_OUTPUT | P::EARLY_FRAGMENT_TESTS | P::LATE_FRAGMENT_TESTS;
+        src_access |= A::COLOR_ATTACHMENT_WRITE | A::DEPTH_STENCIL_ATTACHMENT_WRITE;
     }
-    if bits & 6 != 0 {
-        stages |= P::FRAGMENT_SHADER
+
+    let mut dst = P::empty();
+    let mut dst_access = A::empty();
+    if has_prim {
+        dst |= shaders | P::VERTEX_ATTRIBUTE_INPUT | P::INDEX_INPUT;
+        dst_access |=
+            A::SHADER_READ | A::SHADER_WRITE | A::VERTEX_ATTRIBUTE_READ | A::INDEX_READ;
+    }
+    if has_frag {
+        dst |= P::FRAGMENT_SHADER
             | P::EARLY_FRAGMENT_TESTS
             | P::LATE_FRAGMENT_TESTS
             | P::COLOR_ATTACHMENT_OUTPUT;
+        dst_access |= A::SHADER_READ
+            | A::SHADER_WRITE
+            | A::COLOR_ATTACHMENT_READ
+            | A::COLOR_ATTACHMENT_WRITE
+            | A::DEPTH_STENCIL_ATTACHMENT_READ
+            | A::DEPTH_STENCIL_ATTACHMENT_WRITE;
     }
-    if bits & (0x08 | 0x10 | 0x20) != 0 {
-        stages |= P::DRAW_INDIRECT | P::ALL_GRAPHICS | P::COMPUTE_SHADER;
+    if has_indirect {
+        dst |= P::DRAW_INDIRECT | P::INDEX_INPUT | P::VERTEX_ATTRIBUTE_INPUT;
+        dst_access |= A::INDIRECT_COMMAND_READ | A::INDEX_READ | A::VERTEX_ATTRIBUTE_READ;
     }
-    stages
+    if has_tex {
+        dst |= shaders;
+        dst_access |= A::SHADER_SAMPLED_READ | A::SHADER_STORAGE_READ;
+    }
+    if has_shader {
+        dst |= shaders | P::VERTEX_ATTRIBUTE_INPUT;
+        dst_access |= A::SHADER_READ
+            | A::SHADER_WRITE
+            | A::UNIFORM_READ
+            | A::VERTEX_ATTRIBUTE_READ;
+    }
+    (src, src_access, dst, dst_access)
 }
 
 impl Pending {
     pub fn has_order(&self) -> bool {
         self.order != 0
+    }
+
+    pub fn will_emit(&self, op: &Op) -> bool {
+        if self.order == 0 {
+            return false;
+        }
+        let readonly_draw = matches!(op, Op::Launch(l)
+            if l.draw().is_some() && !l.shader_storage_writes());
+        !(readonly_draw && (self.order & (self.storage_dirty_bits | !self.external_ordered)) == 0)
     }
 
     pub fn queue(
@@ -69,37 +118,39 @@ impl Pending {
         if barrier.global_scope() {
             self.work[8] += u64::from(barrier.unknown());
             self.order = 0;
-            self.emit(ctx, cmd, rendering, P::ALL_COMMANDS, P::ALL_COMMANDS);
+            self.emit(
+                ctx,
+                cmd,
+                rendering,
+                P::ALL_COMMANDS,
+                A::MEMORY_WRITE,
+                P::ALL_COMMANDS,
+                A::MEMORY_READ | A::MEMORY_WRITE,
+            );
             // Only this full read/write dependency publishes every tracked
             // destination domain. A scoped barrier must not erase hazards.
             seen.clear();
-            self.external_ordered = 7 | 0x08 | 0x10 | 0x20;
-            self.storage_writes = false;
+            self.external_ordered = ALL_ORDER_BITS;
+            self.storage_dirty_bits = 0;
             return;
         }
         if let Some(action) = barrier.tiled_action() {
             self.work[9] += 1;
             if (2..=4).contains(&action) {
                 self.work[10] += 1;
-                let dst = destinations(self.order)
-                    | P::ALL_GRAPHICS
-                    | P::COMPUTE_SHADER
-                    | P::ALL_TRANSFER;
+                let flushed = self.order | 0x06 | 0x10;
+                let (src, src_access, dst, dst_access) = barrier_masks(flushed, &ctx.caps);
                 self.order = 0;
-                self.emit(
-                    ctx,
-                    cmd,
-                    rendering,
-                    P::ALL_GRAPHICS | P::COMPUTE_SHADER | P::ALL_TRANSFER,
-                    dst,
-                );
+                self.emit(ctx, cmd, rendering, src, src_access, dst, dst_access);
+                self.storage_dirty_bits &= !flushed;
+                self.external_ordered |= flushed;
             }
             // Enable and binning controls select a Tegra implementation mode.
             // Vulkan owns native binning; they do not observe memory contents.
             return;
         }
         let bits = barrier.guest_bits().unwrap();
-        let relevant = bits & (7 | 0x08 | 0x10 | 0x20);
+        let relevant = bits & ALL_ORDER_BITS;
         self.order |= relevant;
         self.work[5] += u64::from(relevant != 0);
         // Texture descriptors are immutable and Vulkan owns depth-cache metadata.
@@ -118,13 +169,7 @@ impl Pending {
         if self.order == 0 {
             return;
         }
-        let readonly_draw = matches!(op, Op::Launch(l)
-            if l.draw().is_some() && !l.shader_storage_writes());
-        // Attachment-only draws are raster ordered within one rendering
-        // instance. Retained hazards still acquire any actual sampled feedback
-        // or overlapping buffer writer. A later storage writer must also wait
-        // for the earlier readers, even if no earlier shader wrote memory.
-        if readonly_draw && !self.storage_writes && self.order & !self.external_ordered == 0 {
+        if !self.will_emit(op) {
             self.work[11] += 1;
             return;
         }
@@ -132,16 +177,29 @@ impl Pending {
     }
 
     pub fn record(&mut self, op: &Op) {
-        self.storage_writes |= match op {
+        let untracked_write = match op {
             Op::Launch(launch) => launch.shader_storage_writes(),
-            // Private query outputs keep their original exact write hazards.
-            // Their implementation kernels are not guest storage writers.
-            Op::Timestamp(_) | Op::SampleReport(..) | Op::SampleBoundary(..) | Op::Barrier(_) => {
-                false
-            }
-            // Opaque helper/global effects retain the conservative ordering path.
+            // Image-only helpers, private query outputs, and tracked predicate
+            // compares carry exact `Images`/`Hazards` edges without writing
+            // untracked shader storage.
+            Op::Clear(_)
+            | Op::ColorMask(_)
+            | Op::StencilMask(_)
+            | Op::CopyImage(_)
+            | Op::ClearTexture(_)
+            | Op::InitializeImage(_)
+            | Op::Compare(_)
+            | Op::Timestamp(_)
+            | Op::SampleReport(..)
+            | Op::SampleBoundary(..)
+            | Op::Barrier(_) => false,
+            // Buffer transfers and opaque helpers retain conservative ordering
+            // until the next scoped barrier flushes each requested domain bit.
             _ => true,
         };
+        if untracked_write {
+            self.storage_dirty_bits = ALL_ORDER_BITS;
+        }
     }
 
     pub fn finish(&mut self, ctx: &Context, cmd: vk::CommandBuffer, rendering: &mut Rendering<'_>) {
@@ -149,13 +207,9 @@ impl Pending {
             return;
         }
         let bits = std::mem::take(&mut self.order);
-        self.emit(
-            ctx,
-            cmd,
-            rendering,
-            P::ALL_GRAPHICS | P::COMPUTE_SHADER | P::ALL_TRANSFER,
-            destinations(bits),
-        );
+        let (src, src_access, dst, dst_access) = barrier_masks(bits, &ctx.caps);
+        self.emit(ctx, cmd, rendering, src, src_access, dst, dst_access);
+        self.storage_dirty_bits &= !bits;
         self.external_ordered |= bits;
     }
 
@@ -165,7 +219,9 @@ impl Pending {
         cmd: vk::CommandBuffer,
         rendering: &mut Rendering<'_>,
         src: P,
+        src_access: A,
         dst: P,
+        dst_access: A,
     ) {
         self.work[6] += 1;
         self.work[7] += u64::from(rendering.active());
@@ -173,8 +229,8 @@ impl Pending {
         let memory = [vk::MemoryBarrier2::default()
             .src_stage_mask(src)
             .dst_stage_mask(dst)
-            .src_access_mask(A::MEMORY_READ | A::MEMORY_WRITE)
-            .dst_access_mask(A::MEMORY_READ | A::MEMORY_WRITE)];
+            .src_access_mask(src_access)
+            .dst_access_mask(dst_access)];
         unsafe {
             ctx.vk.cmd_pipeline_barrier2(
                 cmd,

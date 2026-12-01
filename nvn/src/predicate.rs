@@ -174,6 +174,7 @@ pub(crate) use binding::{Binding, Gates};
 
 pub enum OpPredicate {
     Run,
+    Skip,
     Device {
         operands: [PredicateOperand; 2],
         not_equal: bool,

@@ -166,7 +166,8 @@ def parse_causal(run_dir: pathlib.Path, tid_names: dict[str, str]) -> dict:
     sdk_cnt: collections.Counter[str] = collections.Counter()
     ep_collapsed = ep_split = submits = copies = copied = unchanged = first_write = 0
     reg_snaps: list[tuple[int, int]] = []
-    gpu_batch_ms: list[tuple[int, float]] = []
+    gpu_batch_rows: list[tuple[int, int, int, int, int, int, int]] = []
+    recorded_work_rows: list[tuple[int, dict[str, int]]] = []
 
     with tsv.open() as f:
         for line in f:
@@ -225,10 +226,26 @@ def parse_causal(run_dir: pathlib.Path, tid_names: dict[str, str]) -> dict:
                 m = re.search(r"registry_calls=(\d+)\s+registry_waits=(\d+)", kv)
                 if m:
                     reg_snaps.append((int(m.group(1)), int(m.group(2))))
+            elif ev == "nvn_gpu_batch":
+                fields = dict(re.findall(r"(\w+)=(\d+)", kv))
+                if "batch" in fields and "gpu_ns" in fields:
+                    gpu_batch_rows.append((
+                        int(fields.get("submitted_ns", 0)) or ts,
+                        int(fields["batch"]),
+                        int(fields.get("timeline", 0)),
+                        int(fields.get("cbs", 0)),
+                        int(fields["gpu_ns"]),
+                        int(fields.get("begin_gpu_ns", 0)),
+                        int(fields.get("end_gpu_ns", 0)),
+                    ))
             elif ev == "nvn_gpu_batch_timing":
                 m = re.search(r"batch=(\d+).*?gpu_ns=(\d+)", kv)
                 if m:
-                    gpu_batch_ms.append((int(m.group(1)), int(m.group(2)) / 1e6))
+                    gpu_batch_rows.append((ts, int(m.group(1)), 0, 0, int(m.group(2)), 0, 0))
+            elif ev == "nvn_recorded_work":
+                fields = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", kv)}
+                if fields:
+                    recorded_work_rows.append((ts, fields))
 
     if len(presents) < 2:
         return {}
@@ -258,6 +275,46 @@ def parse_causal(run_dir: pathlib.Path, tid_names: dict[str, str]) -> dict:
             (reg_snaps[-1][1] - reg_snaps[0][1]) / n_f,
         )
 
+    gpu_batch_summary = None
+    win_gpu = [r for r in gpu_batch_rows if t0 <= r[0] <= t1] or gpu_batch_rows
+    if win_gpu:
+        total_gpu_ms_f = sum(r[4] for r in win_gpu) / 1e6 / n_f
+        by_tl: dict[int, list[tuple[int, int]]] = collections.defaultdict(list)
+        for _, _, tl, _, _, b_ns, e_ns in win_gpu:
+            if e_ns > 0 or b_ns > 0:
+                by_tl[tl].append((b_ns, e_ns))
+        bubble_ns = 0
+        for intervals in by_tl.values():
+            intervals.sort()
+            cur_end = intervals[0][1]
+            for b_ns, e_ns in intervals[1:]:
+                if b_ns > cur_end:
+                    bubble_ns += b_ns - cur_end
+                if e_ns > cur_end:
+                    cur_end = e_ns
+        top_batches = sorted(
+            ((r[1], r[4] / 1e6, r[3]) for r in win_gpu),
+            key=lambda x: -x[1],
+        )[:6]
+        gpu_batch_summary = {
+            "count_f": len(win_gpu) / n_f,
+            "busy_ms_f": total_gpu_ms_f,
+            "bubble_ms_f": bubble_ns / 1e6 / n_f,
+            "top": top_batches,
+        }
+
+    recorded_work = None
+    win_rw = [f for ts_row, f in recorded_work_rows if t0 <= ts_row <= t1] or [
+        f for _, f in recorded_work_rows
+    ]
+    if win_rw:
+        agg: collections.Counter[str] = collections.Counter()
+        for f in win_rw:
+            for k, v in f.items():
+                if k != "batch":
+                    agg[k] += v
+        recorded_work = {k: v / n_f for k, v in agg.items()}
+
     return {
         "frames": n_f,
         "traced_ms_f": win_ms / n_f,
@@ -273,7 +330,8 @@ def parse_causal(run_dir: pathlib.Path, tid_names: dict[str, str]) -> dict:
         "queue_cnt_f": {k: v / n_f for k, v in q_cnt.items()},
         "sdk_top": [(k, v / 1e6 / n_f, sdk_cnt[k] / n_f) for k, v in sdk_ns.most_common(8)],
         "reg_delta": reg_delta,
-        "gpu_batches": gpu_batch_ms,
+        "gpu_batches": gpu_batch_summary,
+        "recorded_work": recorded_work,
     }
 
 
@@ -431,6 +489,31 @@ def print_single(s: dict) -> None:
             print("Top nvn_sdk stalls (ms/f):")
             for k, ms, cnt in c["sdk_top"][:6]:
                 print(f"  {k:38s}: {ms:6.2f} ms/f  (cnt={cnt:4.1f}/f)")
+        gb = c.get("gpu_batches")
+        if gb:
+            print(
+                f"GPU Batches  : busy={gb['busy_ms_f']:.2f} ms/f | bubbles={gb['bubble_ms_f']:.2f} ms/f | batches={gb['count_f']:.1f}/f"
+            )
+            if gb["top"]:
+                top_s = ", ".join(f"b{b}={ms:.2f}ms({cbs}cb)" for b, ms, cbs in gb["top"][:5])
+                print(f"  top batches: {top_s}")
+        rw = c.get("recorded_work")
+        if rw:
+            print(
+                f"Recorded/f   : rp={rw.get('rp', 0):.1f} (cont={rw.get('rp_cont', 0):.1f}) cuts={rw.get('cuts', 0):.1f} "
+                f"[tgt={rw.get('cut_target', 0):.1f} img={rw.get('cut_img', 0):.1f} buf={rw.get('cut_buf', 0):.1f} "
+                f"qry={rw.get('cut_query', 0):.1f} cmd={rw.get('cut_cmd', 0):.1f} fin={rw.get('cut_fin', 0):.1f}]"
+            )
+            print(
+                f"  queries/f  : occ={rw.get('queries', 0):.1f} flushes={rw.get('q_flushes', 0):.1f} "
+                f"wait_copies={rw.get('wait_copies', 0):.1f} vals={rw.get('q_vals', 0):.1f} "
+                f"disp={rw.get('r_disp', 0):.1f} reports={rw.get('q_reports', 0):.1f} ts={rw.get('q_ts', 0):.1f} resets={rw.get('q_resets', 0):.1f}"
+            )
+            print(
+                f"  barriers/f : entry={rw.get('entry_bar', 0):.1f} buf={rw.get('buf_bar', 0):.1f} "
+                f"dep={rw.get('dep_bar', 0):.1f} img_rel={rw.get('img_rel', 0):.1f} | "
+                f"tapes reused={rw.get('native_reused', 0):.1f} cold={rw.get('native_cold', 0):.1f}"
+            )
 
 
 def print_compare(a: dict, b: dict) -> None:
@@ -447,6 +530,24 @@ def print_compare(a: dict, b: dict) -> None:
     row("Traced FPS", a["causal"].get("traced_fps", 0), b["causal"].get("traced_fps", 0), "FPS", True)
     row("Traced frame time", a["causal"].get("traced_ms_f", 0), b["causal"].get("traced_ms_f", 0), "ms/f")
     row("GPU drm-engine-gfx", a["gpu"].get("ms_f", 0), b["gpu"].get("ms_f", 0), "ms/f")
+    gba, gbb = a["causal"].get("gpu_batches") or {}, b["causal"].get("gpu_batches") or {}
+    if gba or gbb:
+        row("GPU batch busy", gba.get("busy_ms_f", 0), gbb.get("busy_ms_f", 0), "ms/f")
+        row("GPU inter-batch bubbles", gba.get("bubble_ms_f", 0), gbb.get("bubble_ms_f", 0), "ms/f")
+    rwa, rwb = a["causal"].get("recorded_work") or {}, b["causal"].get("recorded_work") or {}
+    if rwa or rwb:
+        for label, key in (
+            ("Rendering cuts", "cuts"),
+            ("Occlusion queries", "queries"),
+            ("Query WAIT copies", "wait_copies"),
+            ("Entry+buf+dep barriers", None),
+        ):
+            if key is None:
+                va = rwa.get("entry_bar", 0) + rwa.get("buf_bar", 0) + rwa.get("dep_bar", 0)
+                vb = rwb.get("entry_bar", 0) + rwb.get("buf_bar", 0) + rwb.get("dep_bar", 0)
+            else:
+                va, vb = rwa.get(key, 0), rwb.get(key, 0)
+            row(label, va, vb, "/f")
     for k in (
         "nvn_queue_owner",
         "nvn_issue(submit)",

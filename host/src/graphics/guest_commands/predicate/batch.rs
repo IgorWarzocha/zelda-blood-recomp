@@ -50,7 +50,6 @@ impl BatchCursor {
         if let Some(program) =
             predicate.metadata_dependency(queue.identity, point, ordinal, gates[0].1)
         {
-            debug_assert!(native.is_empty());
             return Ok(BatchStep::Return(Advance::Blocked(Block::Issue(
                 "predicate-metadata",
                 program,
@@ -85,12 +84,17 @@ impl BatchCursor {
             body,
             &mut native.prefix,
             &native.programs,
-            queue.tail.as_ref().map(nvn::Submission::value),
+            queue
+                .tail
+                .as_ref()
+                .or(native.last_tail.as_ref())
+                .map(nvn::Submission::value),
             &mut native.preparation,
             input_plan,
             cpu_slice,
         )? {
             BatchGate::Ready(bound) => {
+                native.note_queue(queue.address);
                 native.push_gate(bound, gpu)?;
                 self.state = None;
                 Ok(BatchStep::AdvanceProgram)
@@ -114,6 +118,7 @@ impl BatchCursor {
                 } else {
                     body
                 };
+                native.note_queue(queue.address);
                 native.push(ready);
                 self.state = None;
                 Ok(BatchStep::AdvanceProgram)
@@ -246,38 +251,26 @@ fn admit_batch(
         };
         choices.push((idx, range.clone(), *test, decision));
     }
-    // Classification belongs to the original positions. Only a CPU-false
-    // range changes the source; all other batches borrow the original plan.
-    let mut skips = Vec::new();
-    let mut removed = 0;
-    choices.retain_mut(|(_, range, _, choice)| {
-        if matches!(choice, Choice::Cpu(false)) {
-            removed += range.len();
-            skips.push(range.clone());
-            false
-        } else {
-            range.start -= removed;
-            range.end -= removed;
-            true
+    // Retain the original Program and IssuePlan with a compact OpPredicate::Skip
+    // mask instead of rebuilding Program + Footprint synchronously on the queue
+    // owner. Recording workers skip masked ops directly during encoding.
+    let mut skipped_ops = 0usize;
+    let mut has_skips = false;
+    let mut has_device = false;
+    for (_, range, _, choice) in &choices {
+        match choice {
+            Choice::Cpu(false) => {
+                skipped_ops += range.len();
+                has_skips = true;
+            }
+            Choice::Cpu(true) => {}
+            Choice::IntraDevice(_) | Choice::Device(..) => has_device = true,
         }
-    });
-    let filtered;
-    let (body, input_plan) = if skips.is_empty() {
-        (body, input_plan)
-    } else {
-        filtered = body.without_cpu_skips(gpu.device, &skips).map_err(fault)?;
-        let Some(body) = filtered.as_ref() else {
-            return Ok(BatchGate::SkipAll);
-        };
-        if choices.is_empty() {
-            return Ok(BatchGate::RunUnconditional(body.clone()));
-        }
-        (body, None)
-    };
-    if choices
-        .iter()
-        .all(|(_, _, _, choice)| matches!(choice, Choice::Cpu(true)))
-    {
+    }
+    if skipped_ops == body.native_commands() {
+        return Ok(BatchGate::SkipAll);
+    }
+    if !has_skips && !has_device {
         return Ok(BatchGate::RunUnconditional(body.clone()));
     }
     let operands_written_by_body = |operands: &[nvn::PredicateOperand; 2]| {
@@ -289,11 +282,25 @@ fn admit_batch(
             )
         })
     };
-    let ranges: Vec<_> = choices
+    let device_ranges: Vec<_> = choices
         .iter()
+        .filter(|(_, _, _, choice)| {
+            matches!(choice, Choice::IntraDevice(_) | Choice::Device(..))
+        })
         .map(|(_, range, _, _)| range.clone())
         .collect();
-    let source = match body.prepare_predicate_batch(gpu.device, &ranges) {
+    let fallback_without_skips = |gpu: &Gpu<'_>| -> Result<BatchGate, BootFault> {
+        let skips: Vec<_> = choices
+            .iter()
+            .filter(|(_, _, _, choice)| matches!(choice, Choice::Cpu(false)))
+            .map(|(_, range, _, _)| range.clone())
+            .collect();
+        match body.without_cpu_skips(gpu.device, &skips).map_err(fault)? {
+            Some(filtered) => Ok(BatchGate::RunUnconditional(filtered)),
+            None => Ok(BatchGate::SkipAll),
+        }
+    };
+    let source = match body.prepare_predicate_batch(gpu.device, &device_ranges) {
         nvn::PredicatePreparation::Ready(source) => source,
         nvn::PredicatePreparation::Metadata(wait) => return Ok(BatchGate::Metadata(wait)),
         nvn::PredicatePreparation::Declined("draw-pipeline-pending" | "draw-upload-pending") => {
@@ -308,12 +315,18 @@ fn admit_batch(
                     test: *test,
                 });
             }
+            if !has_device && has_skips {
+                return fallback_without_skips(gpu);
+            }
             return Err(fault((
                 "batched conditional draw declined",
                 "uninitialized-target",
             )));
         }
         nvn::PredicatePreparation::Declined(reason) => {
+            if !has_device && has_skips {
+                return fallback_without_skips(gpu);
+            }
             return Err(fault(("batched conditional draw declined", reason)));
         }
     };
@@ -336,6 +349,9 @@ fn admit_batch(
                     test: *test,
                 });
             }
+            if has_skips {
+                return fallback_without_skips(gpu);
+            }
             return Ok(BatchGate::RunUnconditional(body.clone()));
         }
     };
@@ -345,7 +361,7 @@ fn admit_batch(
     for (_, range, test, choice) in choices {
         let op = match choice {
             Choice::Cpu(true) => nvn::OpPredicate::Run,
-            Choice::Cpu(false) => unreachable!("CPU skip already removed its original piece"),
+            Choice::Cpu(false) => nvn::OpPredicate::Skip,
             Choice::IntraDevice(operands) => nvn::OpPredicate::Device {
                 operands,
                 not_equal: test.not_equal,

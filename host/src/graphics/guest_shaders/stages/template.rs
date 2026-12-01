@@ -104,6 +104,8 @@ pub(in crate::graphics) struct StageTemplate {
     graphics: Option<Arc<GraphicsInterface>>,
     program: Arc<program::Program>,
     executables: RwLock<executable::Executables>,
+    packets: resident::TemplateCache,
+    materials: selection::TemplateMaterials,
     counts: Arc<registry::Counts>,
 }
 
@@ -163,12 +165,15 @@ impl State {
             .capture_geometry(source, program, input.bindings, input.launch)?;
         let directory = Pools::new(resources, input.textures, input.samplers, records);
         let scope = resources.descriptor_scope();
-        let selected = if let Some(selected) = input.site.lend(
-            &words,
-            directory.identities(program.descriptors),
-            device.caps().null_descriptor,
-            scope,
-        ) {
+        let dir_ids = directory.identities(program.descriptors);
+        let selected = if let Some(selected) = input
+            .site
+            .lend(&words, dir_ids, device.caps().null_descriptor, scope)
+            .or_else(|| {
+                template
+                    .materials
+                    .lend(&words, dir_ids, device.caps().null_descriptor, scope)
+            }) {
             template
                 .counts
                 .indexed_material_lends
@@ -185,6 +190,7 @@ impl State {
                 Some(&program.qualification),
             )?;
             input.site.remember(&selected, scope, &words);
+            template.materials.remember(&selected, scope, &words);
             selected
         };
         let constant_policy = program.banks.policy.project(input.launch, device.caps());

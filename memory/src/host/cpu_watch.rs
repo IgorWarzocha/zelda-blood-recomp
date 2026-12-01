@@ -298,6 +298,7 @@ impl HostMap {
                     && !mapping.watch_failed
             })
         {
+            self.mark_watched_pages(hit.map_index, start, page_end);
             return Ok(Some(ObservedSpan {
                 mapping: &self.maps[hit.map_index],
                 addr: start,
@@ -311,6 +312,7 @@ impl HostMap {
             return Ok(None);
         }
         self.observe_cpu_range(index, start, size, observation)?;
+        self.mark_watched_pages(index, start, page_end);
         Ok(Some(ObservedSpan {
             mapping: &self.maps[index],
             addr: start,
@@ -506,7 +508,11 @@ impl HostMap {
             "tracked-cpu-write-admission"
         };
         self.invalidate_source_receipts_in(selected.clone(), addr, end, reason);
+        let has_receipts = self.has_cpu_source_receipts;
         for mapping in &mut self.maps[selected] {
+            if !canonical && !mapping.has_watched_pages && !has_receipts {
+                continue;
+            }
             let lo = addr.max(mapping.addr);
             let hi = end.min(mapping.addr + mapping.len);
             if lo >= hi {

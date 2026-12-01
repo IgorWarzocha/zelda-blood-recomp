@@ -71,11 +71,13 @@ impl Resources {
                 )?;
             }
         }
+        self.aliases.sync_pools(&self.pools);
         let images = rows::Effect::new(images);
         let mut state = CutState {
             replicas: std::mem::take(&mut self.aliases.replicas),
             ..CutState::default()
         };
+        state.replicas.advance_exclusive_prefix();
         let mut cut = Cut::new(&self.aliases, &mut state);
         let mut bridges = Vec::new();
         cut.operation(

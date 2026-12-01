@@ -45,27 +45,41 @@ mod native {
                 },
             );
         }
-        // The original event and mode fault precedes recorder lookup. Select its
-        // immutable backing once and retain it through any owner wait.
-        let event = if meta.recorder_event {
-            with_owner_marked(cpu, &owners.gpu, "native NVN device", |gpu, cpu, _| {
-                guest_commands::RecorderEvent::capture(
-                    gpu,
-                    &Call {
+        // Event recording uses the shared RwLock mirror and per-recorder lock
+        // without acquiring owners.gpu, preserving exact event-before-recorder
+        // fault ordering.
+        if meta.recorder_event {
+            let event = guest_commands::RecorderEvent::capture_shared(
+                &owners.events,
+                &Call {
+                    cpu,
+                    deferred: None,
+                    can_retry,
+                },
+                meta.name,
+            )?;
+            let (recorder, hit) = select(cpu, owners, meta.special, can_retry)?;
+            return with_owner_marked(
+                cpu,
+                recorder.state(),
+                "NVN command buffer",
+                |state, cpu, waited| {
+                    state.note_local(waited, hit);
+                    let mut call = Call {
                         cpu,
                         deferred: None,
                         can_retry,
-                    },
-                    meta.name,
-                )
-            })?
-        } else {
-            guest_commands::RecorderEvent::empty()
-        };
+                    };
+                    guest_commands::record_event(state, &mut call, event)?;
+                    Ok(call.deferred)
+                },
+            );
+        }
+        let event = guest_commands::RecorderEvent::empty();
         let (recorder, hit) = select(cpu, owners, meta.special, can_retry)?;
         with_native_owner(
             cpu,
-            &owners.gpu,
+            owners,
             recorder.state(),
             "NVN command buffer",
             |gpu, state, cpu, waited| {

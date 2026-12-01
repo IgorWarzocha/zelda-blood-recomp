@@ -146,15 +146,27 @@ impl State {
         })
     }
 
+    /// True when the active branch still awaits GPU camera readback and needs
+    /// its Origin capture flushed before Composite can observe it.
+    pub(crate) fn needs_origin_flush(&self) -> bool {
+        self.branch
+            .as_ref()
+            .is_some_and(|branch| !branch.frame.has_camera())
+    }
+
     /// Called at the exact original reader's ordered position, before its
     /// draw. Repeated origin-reader use cannot capture another frame mid-epoch.
-    fn begin_origin(&mut self, facts: &SceneOrigin) -> Result<Capture, BootFault> {
+    fn begin_origin(
+        &mut self,
+        facts: &SceneOrigin,
+        cpu_camera: Option<&[u8; nvn::scene::CAMERA_BYTES as usize]>,
+    ) -> Result<Capture, BootFault> {
         if self.branch.is_some() {
             return Ok(Capture::Unrelated);
         }
         match self
             .native
-            .begin(facts.clone(), self.epoch)
+            .begin_with_cpu_camera(facts.clone(), self.epoch, cpu_camera)
             .map_err(fault)?
         {
             SceneAdmission::Retire(receipt) => Ok(Capture::SlotBusy(receipt)),

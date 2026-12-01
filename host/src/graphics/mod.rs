@@ -305,17 +305,13 @@ pub(super) fn run(cpu: *mut cpu::Cpu, body: impl FnOnce(&mut cpu::Cpu) -> Result
 }
 
 pub(super) fn read(address: u64, size: usize) -> Result<Vec<u8>, BootFault> {
-    active::with_space(|space| {
-        let mut bytes = vec![0; size];
-        space.read(memory::GuestAddr::new(address), &mut bytes)?;
-        Ok(bytes)
-    })
-    .map_err(|detail| BootFault::Memory { detail })
+    let mut bytes = vec![0; size];
+    active::read_guest(address, &mut bytes).map_err(|detail| BootFault::Memory { detail })?;
+    Ok(bytes)
 }
 
 pub(super) fn write(address: u64, bytes: &[u8]) -> Result<(), BootFault> {
-    active::with_space(|space| space.write(memory::GuestAddr::new(address), bytes))
-        .map_err(|detail| BootFault::Memory { detail })
+    active::write_guest(address, bytes).map_err(|detail| BootFault::Memory { detail })
 }
 
 fn name<'a>(

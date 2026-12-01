@@ -145,6 +145,8 @@ impl Compiled {
                 stream::record_owned(ctx, streams, prepared, &timestamps, tapes, &mut tape_work)?;
             (commands, recorded, timestamps)
         };
+        let has_host_reset_queries = crate::timestamp::host_query_reset(ctx)
+            && (!recorded.samples.slots.is_empty() || !timestamps.is_empty());
         Ok(Program(Arc::new(Self {
             source,
             _bridges: bridges,
@@ -154,9 +156,13 @@ impl Compiled {
             gate_original: None,
             tail,
             product: Product::Ready(Encoding {
+                work: WorkSummary::from_recorded(&recorded),
                 samples: recorded.samples,
                 _tapes: recorded.tapes,
                 last_generated_use: AtomicU64::new(0),
+                has_host_reset_queries,
+                last_query_use: AtomicU64::new(0),
+                queries_dirty: AtomicBool::new(false),
                 _reports: recorded.reports,
                 report_cuts: recorded.report_cuts,
                 has_shaders: recorded.has_shaders || !recorded.scene.is_empty(),

@@ -1,6 +1,7 @@
 //! Accept retained programs and their deferred query reductions in queue order.
 use super::*;
 mod enqueue;
+pub(in crate::device) use enqueue::BatchTimestamps;
 pub(super) mod event_points;
 mod imports {
     //! Opt-in accounting of the original imported owners in an accepted body.
@@ -141,6 +142,23 @@ impl Device {
                         ));
                     }
                 }
+            }
+            if let Some(prior) = encoding.pending_host_query_reset() {
+                if prior != 0 {
+                    let progress = match completed {
+                        Some(value) => value,
+                        None => {
+                            let value = self.timeline.completed()?;
+                            completed = Some(value);
+                            value
+                        }
+                    };
+                    if prior > progress {
+                        self.timeline.wait_value(prior)?;
+                        completed = Some(prior);
+                    }
+                }
+                encoding.retire_host_reset_queries(u64::MAX);
             }
             shaders |= encoding.has_shaders;
             timestamps |= encoding.has_timestamps();
@@ -354,6 +372,44 @@ impl Device {
                 receipt.trace_accepted_ns,
             ),
         );
+        if platform::frame_trace::active() {
+            let mut work = crate::program::WorkSummary::default();
+            for p in &samples.programs {
+                if let Ok(enc) = p.0.encoding() {
+                    work.add(&enc.work);
+                }
+            }
+            platform::frame_trace::event(
+                "nvn_recorded_work",
+                format_args!(
+                    "batch={} rp={} rp_cont={} cuts={} cut_target={} cut_img={} cut_buf={} cut_query={} cut_cmd={} cut_fin={} queries={} q_flushes={} q_reports={} q_ts={} q_resets={} r_disp={} wait_copies={} q_vals={} entry_bar={} buf_bar={} dep_bar={} img_rel={} native_cold={} native_reused={}",
+                    receipt.value,
+                    work.rendering_instances,
+                    work.rendering_continued,
+                    work.rendering_cuts,
+                    work.cut_target,
+                    work.cut_image_dep,
+                    work.cut_buffer_dep,
+                    work.cut_query,
+                    work.cut_command,
+                    work.cut_finish,
+                    work.sample_queries,
+                    work.query_flushes,
+                    work.sample_reports,
+                    work.timestamps,
+                    work.sample_resets,
+                    work.report_dispatches,
+                    work.wait_copies,
+                    work.query_values,
+                    work.entry_barriers,
+                    work.buffer_barriers,
+                    work.dep_barriers,
+                    work.image_releases,
+                    work.native_cold,
+                    work.native_reused,
+                ),
+            );
+        }
         self.new_images.clear();
         self.pending.extend(
             self.samples

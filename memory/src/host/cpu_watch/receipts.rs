@@ -87,9 +87,13 @@ impl HostMap {
         }
         for (&(index, _, _, _), &(lo, hi)) in checked.iter().zip(&ranges) {
             self.maps[index].note_source_receipt(lo, hi);
+            self.maps[index].has_watched_pages = true;
+            guard.mark_watched_range(lo, hi);
         }
         history.sync.subscribe_source_ranges(ranges, valid);
         self.has_cpu_source_receipts = true;
+        guard.set_has_cpu_source_receipts(true);
+        guard.sync_fast_readers();
         Ok(true)
     }
 

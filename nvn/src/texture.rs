@@ -192,9 +192,57 @@ impl Preparation {
     }
 }
 
+/// Exact shader pipeline stages supported by this device, strictly excluding
+/// PFP stages (`DRAW_INDIRECT`, `INDEX_INPUT`, `CONDITIONAL_RENDERING`) so
+/// image/shader barriers never trigger unnecessary RADV `PFP_SYNC_ME` stalls.
+pub(crate) fn shader_stages(caps: &crate::GpuCaps) -> vk::PipelineStageFlags2 {
+    use vk::PipelineStageFlags2 as P;
+    let mut stages = P::VERTEX_SHADER | P::FRAGMENT_SHADER | P::COMPUTE_SHADER;
+    if caps.core.geometry_shader != 0 {
+        stages |= P::GEOMETRY_SHADER;
+    }
+    if caps.core.tessellation_shader != 0 {
+        stages |= P::TESSELLATION_CONTROL_SHADER | P::TESSELLATION_EVALUATION_SHADER;
+    }
+    if caps.mesh_shader {
+        stages |= P::MESH_SHADER_EXT;
+    }
+    if caps.task_shader {
+        stages |= P::TASK_SHADER_EXT;
+    }
+    stages
+}
+
+/// All pipeline stages that can read or write a `vk::Image` (excluding PFP
+/// buffer stages like `DRAW_INDIRECT`, `INDEX_INPUT`, `VERTEX_ATTRIBUTE_INPUT`).
+pub(crate) fn image_all_stages(caps: &crate::GpuCaps) -> vk::PipelineStageFlags2 {
+    use vk::PipelineStageFlags2 as P;
+    shader_stages(caps)
+        | P::COLOR_ATTACHMENT_OUTPUT
+        | P::EARLY_FRAGMENT_TESTS
+        | P::LATE_FRAGMENT_TESTS
+        | P::ALL_TRANSFER
+}
+
+/// All write access flags that can dirty a `vk::Image`.
+pub(crate) const IMAGE_WRITE_ACCESS: vk::AccessFlags2 = vk::AccessFlags2::from_raw(
+    vk::AccessFlags2::COLOR_ATTACHMENT_WRITE.as_raw()
+        | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE.as_raw()
+        | vk::AccessFlags2::SHADER_STORAGE_WRITE.as_raw()
+        | vk::AccessFlags2::TRANSFER_WRITE.as_raw(),
+);
+
 impl Image {
     pub(crate) fn shader_read_release(&self) -> vk::ImageMemoryBarrier2<'static> {
-        use vk::{AccessFlags2 as A, ImageLayout as L, PipelineStageFlags2 as P};
+        self.shader_read_release_exact(image_all_stages(&self.ctx.caps), IMAGE_WRITE_ACCESS)
+    }
+
+    pub(crate) fn shader_read_release_exact(
+        &self,
+        src_stages: vk::PipelineStageFlags2,
+        src_access: vk::AccessFlags2,
+    ) -> vk::ImageMemoryBarrier2<'static> {
+        use vk::{AccessFlags2 as A, ImageLayout as L};
         vk::ImageMemoryBarrier2::default()
             .image(self.handle)
             .subresource_range(
@@ -207,10 +255,65 @@ impl Image {
             .new_layout(L::GENERAL)
             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .src_stage_mask(P::ALL_COMMANDS)
-            .src_access_mask(A::MEMORY_WRITE)
-            .dst_stage_mask(P::ALL_GRAPHICS | P::COMPUTE_SHADER)
+            .src_stage_mask(src_stages)
+            .src_access_mask(src_access)
+            .dst_stage_mask(shader_stages(&self.ctx.caps))
             .dst_access_mask(A::SHADER_SAMPLED_READ | A::SHADER_STORAGE_READ)
+    }
+
+    pub(crate) fn full_range(&self) -> vk::ImageSubresourceRange {
+        vk::ImageSubresourceRange::default()
+            .aspect_mask(aspects(self.format))
+            .level_count(self.info.levels)
+            .layer_count(self.info.layers)
+    }
+
+    pub(crate) fn barrier_exact_info(
+        &self,
+        initial: bool,
+        src_stages: vk::PipelineStageFlags2,
+        src_access: vk::AccessFlags2,
+        dst_stages: vk::PipelineStageFlags2,
+        dst_access: vk::AccessFlags2,
+        range: vk::ImageSubresourceRange,
+    ) -> vk::ImageMemoryBarrier2<'static> {
+        use vk::{AccessFlags2 as A, ImageLayout as L, PipelineStageFlags2 as P};
+        vk::ImageMemoryBarrier2::default()
+            .image(self.handle)
+            .subresource_range(range)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .old_layout(if initial { L::UNDEFINED } else { L::GENERAL })
+            .new_layout(L::GENERAL)
+            .src_stage_mask(if initial { P::NONE } else { src_stages })
+            .src_access_mask(if initial { A::NONE } else { src_access })
+            .dst_stage_mask(dst_stages)
+            .dst_access_mask(dst_access)
+    }
+
+    pub(crate) fn barrier_exact(
+        &self,
+        cmd: vk::CommandBuffer,
+        initial: bool,
+        src_stages: vk::PipelineStageFlags2,
+        src_access: vk::AccessFlags2,
+        dst_stages: vk::PipelineStageFlags2,
+        dst_access: vk::AccessFlags2,
+    ) {
+        let barrier = [self.barrier_exact_info(
+            initial,
+            src_stages,
+            src_access,
+            dst_stages,
+            dst_access,
+            self.full_range(),
+        )];
+        unsafe {
+            self.ctx.vk.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&barrier),
+            )
+        }
     }
 
     pub(crate) fn barrier(
@@ -220,11 +323,7 @@ impl Image {
         dst: vk::PipelineStageFlags2,
         access: vk::AccessFlags2,
     ) {
-        let range = vk::ImageSubresourceRange::default()
-            .aspect_mask(aspects(self.format))
-            .level_count(self.info.levels)
-            .layer_count(self.info.layers);
-        self.barrier_range(cmd, initial, dst, access, range);
+        self.barrier_range(cmd, initial, dst, access, self.full_range());
     }
     pub(crate) fn barrier_range(
         &self,
@@ -250,22 +349,14 @@ impl Image {
         access: vk::AccessFlags2,
         range: vk::ImageSubresourceRange,
     ) -> vk::ImageMemoryBarrier2<'static> {
-        use vk::{AccessFlags2 as A, ImageLayout as L, PipelineStageFlags2 as P};
-        vk::ImageMemoryBarrier2::default()
-            .image(self.handle)
-            .subresource_range(range)
-            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .old_layout(if initial { L::UNDEFINED } else { L::GENERAL })
-            .new_layout(L::GENERAL)
-            .src_stage_mask(if initial { P::NONE } else { P::ALL_COMMANDS })
-            .src_access_mask(if initial {
-                A::NONE
-            } else {
-                A::MEMORY_WRITE | A::MEMORY_READ
-            })
-            .dst_stage_mask(dst)
-            .dst_access_mask(access)
+        self.barrier_exact_info(
+            initial,
+            image_all_stages(&self.ctx.caps),
+            IMAGE_WRITE_ACCESS,
+            dst,
+            access,
+            range,
+        )
     }
 }
 fn payload_size(

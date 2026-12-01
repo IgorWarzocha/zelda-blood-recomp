@@ -53,14 +53,19 @@ impl Query {
         continued
     }
 
+    pub(super) fn count(&self) -> u32 {
+        self.count
+    }
+
     pub(super) fn begin(
         &self,
         cmd: vk::CommandBuffer,
         launch: &Launch,
         samples: &mut Recording,
+        precise: bool,
     ) -> Result<(), Error> {
         if self.head() {
-            samples.begin_draw(cmd, launch.samples.as_ref())?;
+            samples.begin_draw(cmd, launch.samples.as_ref(), precise)?;
         }
         Ok(())
     }

@@ -13,7 +13,7 @@ use ash::vk;
 use native_vk::scene::{SLOTS, SceneDevice, SceneGpu, SdkCamera, SdkImage};
 use std::sync::{Arc, Mutex};
 
-pub use input::{SceneHdr, SceneOrigin, whole_2d_extent};
+pub use input::{CameraCpuLocation, SceneHdr, SceneOrigin, whole_2d_extent};
 pub use native_vk::SceneSettings;
 pub use native_vk::scene::CAMERA_BYTES;
 pub(crate) use record::SceneOp;
@@ -66,6 +66,7 @@ struct Slot {
     output: Output,
     camera_packet: Arc<Buffer>,
     last_user: Option<Submission>,
+    cpu_camera: Option<[[f32; 4]; 21]>,
 }
 
 #[derive(Clone)]
@@ -148,6 +149,7 @@ impl Scene {
                     output: Output::new(device, extent, capture_color)?,
                     camera_packet: Buffer::readback(&context, SdkCamera::BYTES as u64)?,
                     last_user: None,
+                    cpu_camera: None,
                 })
             })
             .collect::<Result<Vec<_>, Error>>()?;
@@ -172,6 +174,15 @@ impl Scene {
     }
 
     pub fn begin(&self, origin: SceneOrigin, epoch: u64) -> Result<SceneAdmission, Error> {
+        self.begin_with_cpu_camera(origin, epoch, None)
+    }
+
+    pub fn begin_with_cpu_camera(
+        &self,
+        origin: SceneOrigin,
+        epoch: u64,
+        cpu_bytes: Option<&[u8; CAMERA_BYTES as usize]>,
+    ) -> Result<SceneAdmission, Error> {
         if !origin.on_device(&self.owner.context) {
             return Err(Error::WrongDevice);
         }
@@ -203,9 +214,22 @@ impl Scene {
         let (previous, reset) = state.previous.map_or((None, true), |(prev, prior)| {
             (Some(prev), prior.checked_add(1) != Some(epoch))
         });
-        let output = current.output.clone();
-        let camera_packet = current.camera_packet.clone();
+        let parsed_cpu = cpu_bytes.map(parse_camera_ubo);
+        let prev_cpu = previous.and_then(|prev| state.slots[prev].cpu_camera);
+        let cpu_sdk_camera = parsed_cpu.as_ref().and_then(|cur| {
+            // If we have a previous frame without a forced reset, we must also
+            // have its exact CPU camera to match camera.comp's cut detection.
+            if !reset && previous.is_some() && prev_cpu.is_none() {
+                return None;
+            }
+            compute_cpu_sdk_camera(cur, prev_cpu.as_ref(), self.owner.input, reset)
+        });
+        state.slots[slot].cpu_camera = parsed_cpu;
+        let output = state.slots[slot].output.clone();
+        let camera_packet = state.slots[slot].camera_packet.clone();
         state.live = Some(epoch);
+        let mut frame_state = FrameState::default();
+        frame_state.camera = cpu_sdk_camera;
         Ok(SceneAdmission::Frame(SceneFrame(Arc::new(Frame {
             owner: Arc::clone(&self.owner),
             epoch,
@@ -215,12 +239,19 @@ impl Scene {
             origin,
             output,
             camera_packet,
-            state: Mutex::new(FrameState::default()),
+            state: Mutex::new(frame_state),
         }))))
     }
 }
 
 impl SceneFrame {
+    pub fn has_camera(&self) -> bool {
+        self.0
+            .state
+            .lock()
+            .map(|state| state.camera.is_some())
+            .unwrap_or(false)
+    }
     /// At the existing composite boundary, acquire the exact origin receipt.
     /// Never wait inside the Vulkan recorder or while holding the renderer.
     pub fn camera_pending(&self) -> Result<Option<Submission>, Error> {
@@ -382,4 +413,144 @@ impl Output {
 
 fn scene_error(error: native_vk::Error) -> Error {
     Error::Loader(format!("FSR scene: {error:?}"))
+}
+
+fn parse_camera_ubo(raw: &[u8; CAMERA_BYTES as usize]) -> [[f32; 4]; 21] {
+    let mut rows = [[0.0f32; 4]; 21];
+    for (r, row) in rows.iter_mut().enumerate() {
+        for (c, dst) in row.iter_mut().enumerate() {
+            let offset = (r * 4 + c) * 4;
+            *dst = f32::from_le_bytes(raw[offset..offset + 4].try_into().unwrap());
+        }
+    }
+    rows
+}
+
+fn finite4(v: [f32; 4]) -> bool {
+    v.iter().all(|x| x.is_finite())
+}
+
+/// Exact CPU mirror of `vk/src/gpu/game/scene/camera.comp` for the 28-byte
+/// `SdkCamera` packet. Returns `None` on invalid camera data so the GPU shader
+/// and fault bank remain authoritative for fault reporting.
+fn compute_cpu_sdk_camera(
+    current: &[[f32; 4]; 21],
+    previous: Option<&[[f32; 4]; 21]>,
+    input: [u32; 2],
+    forced_reset: bool,
+) -> Option<SdkCamera> {
+    if !current.iter().all(|v| finite4(*v)) {
+        return None;
+    }
+    let near_plane = current[14][0];
+    let far_plane = current[14][1];
+    if !(near_plane > 0.0
+        && far_plane > near_plane
+        && current[7][0] > 0.0
+        && current[8][1] > 0.0
+        && (current[10][2] + 1.0).abs() < 1e-5
+        && current[10][3].abs() < 1e-5
+        && current[9][3] < 0.0)
+    {
+        return None;
+    }
+    let span = far_plane - near_plane;
+    if !((current[9][2] + (far_plane + near_plane) / span).abs() < 1e-4
+        && (current[9][3] + 2.0 * far_plane * near_plane / span).abs() < 1e-4)
+    {
+        return None;
+    }
+    // Column-major mat4 clip matrix: now[c][r] = current[r + 3][c].
+    let mut now = [[0.0f32; 4]; 4];
+    for r in 0..4 {
+        for c in 0..4 {
+            now[c][r] = current[r + 3][c];
+        }
+    }
+    if !mat4_invertible(now) {
+        return None;
+    }
+    let cut = match previous {
+        None => true,
+        Some(prev) => {
+            let old_valid = prev.iter().all(|v| finite4(*v));
+            let dx = current[11][3] - prev[11][3];
+            let dy = current[12][3] - prev[12][3];
+            let dz = current[13][3] - prev[13][3];
+            let delta_sq = dx * dx + dy * dy + dz * dz;
+            let fwd_dot = current[2][0] * prev[2][0]
+                + current[2][1] * prev[2][1]
+                + current[2][2] * prev[2][2];
+            !old_valid
+                || delta_sq > 400.0
+                || fwd_dot < 0.5
+                || prev[7][0] <= 0.0
+                || (current[7][0] / prev[7][0] - 1.0).abs() > 0.1
+        }
+    };
+    let reset = forced_reset || cut;
+    let width = input[0] as f32;
+    let height = input[1] as f32;
+    let jitter = [-current[7][2] * width * 0.5, current[8][2] * height * 0.5];
+    let fov_y = 2.0_f32 * (1.0_f32 / current[8][1]).atan();
+    SdkCamera::new(jitter, reset, fov_y, near_plane, far_plane).ok()
+}
+
+fn mat4_invertible(m: [[f32; 4]; 4]) -> bool {
+    let c00 = m[2][2] * m[3][3] - m[3][2] * m[2][3];
+    let c02 = m[1][2] * m[3][3] - m[3][2] * m[1][3];
+    let c03 = m[1][2] * m[2][3] - m[2][2] * m[1][3];
+
+    let c04 = m[2][1] * m[3][3] - m[3][1] * m[2][3];
+    let c06 = m[1][1] * m[3][3] - m[3][1] * m[1][3];
+    let c07 = m[1][1] * m[2][3] - m[2][1] * m[1][3];
+
+    let c08 = m[2][1] * m[3][2] - m[3][1] * m[2][2];
+    let c10 = m[1][1] * m[3][2] - m[3][1] * m[1][2];
+    let c11 = m[1][1] * m[2][2] - m[2][1] * m[1][2];
+
+    let c12 = m[2][0] * m[3][3] - m[3][0] * m[2][3];
+    let c14 = m[1][0] * m[3][3] - m[3][0] * m[1][3];
+    let c15 = m[1][0] * m[2][3] - m[2][0] * m[1][3];
+
+    let c16 = m[2][0] * m[3][2] - m[3][0] * m[2][2];
+    let c18 = m[1][0] * m[3][2] - m[3][0] * m[1][2];
+    let c19 = m[1][0] * m[2][2] - m[2][0] * m[1][2];
+
+    let c20 = m[2][0] * m[3][1] - m[3][0] * m[2][1];
+    let c22 = m[1][0] * m[3][1] - m[3][0] * m[1][1];
+    let c23 = m[1][0] * m[2][1] - m[2][0] * m[1][1];
+
+    let fac0 = [c00, c00, c02, c03];
+    let fac1 = [c04, c04, c06, c07];
+    let fac2 = [c08, c08, c10, c11];
+    let fac3 = [c12, c12, c14, c15];
+    let fac4 = [c16, c16, c18, c19];
+    let fac5 = [c20, c20, c22, c23];
+
+    let vec0 = [m[1][0], m[0][0], m[0][0], m[0][0]];
+    let vec1 = [m[1][1], m[0][1], m[0][1], m[0][1]];
+    let vec2 = [m[1][2], m[0][2], m[0][2], m[0][2]];
+    let vec3 = [m[1][3], m[0][3], m[0][3], m[0][3]];
+
+    let sign_a = [1.0f32, -1.0, 1.0, -1.0];
+    let sign_b = [-1.0f32, 1.0, -1.0, 1.0];
+
+    let mut inv = [[0.0f32; 4]; 4];
+    for i in 0..4 {
+        inv[0][i] = (vec1[i] * fac0[i] - vec2[i] * fac1[i] + vec3[i] * fac2[i]) * sign_a[i];
+        inv[1][i] = (vec0[i] * fac0[i] - vec2[i] * fac3[i] + vec3[i] * fac4[i]) * sign_b[i];
+        inv[2][i] = (vec0[i] * fac1[i] - vec1[i] * fac3[i] + vec3[i] * fac5[i]) * sign_a[i];
+        inv[3][i] = (vec0[i] * fac2[i] - vec1[i] * fac4[i] + vec2[i] * fac5[i]) * sign_b[i];
+    }
+    let det = m[0][0] * inv[0][0]
+        + m[0][1] * inv[1][0]
+        + m[0][2] * inv[2][0]
+        + m[0][3] * inv[3][0];
+    if !det.is_finite() || det.abs() < 1e-10 {
+        return false;
+    }
+    let rcp = 1.0 / det;
+    inv.iter()
+        .all(|col| col.iter().all(|&v| (v * rcp).is_finite()))
 }

@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub(in crate::device) struct Cuts {
     rows: Vec<Cut>,
-    shaders: usize,
     trailing_aux: usize,
 }
 
@@ -19,7 +18,6 @@ enum Kind {
 struct Cut {
     kind: Kind,
     after: usize,
-    shaders: usize,
 }
 
 impl Cuts {
@@ -27,9 +25,7 @@ impl Cuts {
         self.rows.len()
     }
 
-    pub(super) fn begin_program(&mut self, shaders: bool) {
-        self.shaders += usize::from(shaders);
-    }
+    pub(super) fn begin_program(&mut self, _shaders: bool) {}
 
     pub(super) fn set_trailing_aux(&mut self, commands: usize) {
         self.trailing_aux = commands;
@@ -39,7 +35,6 @@ impl Cuts {
         self.rows.push(Cut {
             kind: Kind::Event(address),
             after,
-            shaders: self.shaders,
         });
     }
 
@@ -47,7 +42,6 @@ impl Cuts {
         self.rows.push(Cut {
             kind: Kind::Host(point),
             after,
-            shaders: self.shaders,
         });
     }
 
@@ -70,13 +64,10 @@ impl Cuts {
     }
 
     pub(super) fn tail_shaders(&self, shaders: bool) -> bool {
+        // Interior GPU-to-GPU event signals share the batch tail timeline
+        // receipt and do not insert per-event fault snapshots, so the single
+        // tail snapshot covers all shaders in the batch.
         shaders
-            && self
-                .rows
-                .iter()
-                .rev()
-                .find(|row| matches!(&row.kind, Kind::Event(_)))
-                .is_none_or(|last| last.shaders < self.shaders || self.shaders == 0)
     }
 
     pub(super) fn prepare<'a, 'b>(
@@ -93,50 +84,21 @@ impl Cuts {
             return Ok(result);
         }
         let mut at = 0;
-        let mut shaders = 0;
-        let mut commands = Vec::new();
         for (index, cut) in self.rows.into_iter().enumerate() {
             if cut.after <= at || cut.after > buffers.len() {
                 return Err(Error::Invalid("event signal command position"));
             }
             at = cut.after;
-            // The fault bank is cumulative. Lend the preceding immutable
-            // snapshot when no additional guest shader ran before this signal.
-            let is_event = matches!(&cut.kind, Kind::Event(_));
-            let snapshot = if is_event && cut.shaders > shaders {
-                let snapshot = device
-                    .faults
-                    .prepare(&device.preparation.0.fault, Vec::new())?;
-                commands.push(
-                    vk::CommandBufferSubmitInfo::default().command_buffer(snapshot.command()),
-                );
-                result.insertions.push(at);
-                Some(snapshot)
-            } else {
-                None
-            };
-            if is_event {
-                shaders = cut.shaders;
-            }
+            // Suppress unobserved interior VkSubmitInfo2 splits and per-event
+            // fault snapshots for GPU-to-GPU events on timeline=1; they inherit
+            // the batch's tail timeline receipt and tail fault verdict. Host
+            // observation points retain their exact interior timeline cut.
             result.points.push(Point {
                 kind: cut.kind,
-                after: at + commands.len(),
+                after: at,
                 value: device.submitted + index as u64 + 1,
-                snapshot,
+                snapshot: None,
             });
-        }
-        if !commands.is_empty() {
-            // Host points are already recorded in the original sequence.
-            // Only a newly inserted guest-event snapshot changes the chain.
-            let mut output = Vec::with_capacity(buffers.len() + commands.len());
-            let mut at = 0;
-            for (&after, command) in result.insertions.iter().zip(commands) {
-                output.extend_from_slice(&buffers[at..after]);
-                output.push(command);
-                at = after;
-            }
-            output.extend_from_slice(&buffers[at..]);
-            *buffers = Cow::Owned(output);
         }
         Ok(result)
     }
@@ -187,16 +149,24 @@ impl Prepared {
     ) {
         for point in &mut self.points {
             point.after += epoch;
+            if matches!(point.kind, Kind::Event(_)) {
+                // GPU-to-GPU event signals on timeline=1 bind to the batch's
+                // tail timeline receipt instead of splitting VkSubmitInfo2.
+                point.after = end;
+                point.value = tail;
+            }
         }
-        // If there is no later operation (only trailing host-visibility auxiliary CBs
-        // after an event signal, with no wait crossing that boundary), the final
-        // submission signal itself is the event point. Avoid a separate submit.
-        if let Some(last) = self.points.last_mut() {
+        // If a trailing host observation point sits at the end with no wait
+        // crossing that boundary, collapse it onto the final submission signal.
+        if let Some(last) = self
+            .points
+            .iter_mut()
+            .rev()
+            .find(|p| matches!(p.kind, Kind::Host(_)))
+        {
             let wait_after = last_wait_at.is_some_and(|at| at >= last.after);
             let at_end = last.after == end
-                || (!has_tail_snapshot
-                    && matches!(last.kind, Kind::Event(_))
-                    && last.after + self.trailing_aux == end);
+                || (!has_tail_snapshot && last.after + self.trailing_aux == end);
             if at_end && !wait_after {
                 last.after = end;
                 last.value = tail;

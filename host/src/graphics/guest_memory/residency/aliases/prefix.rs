@@ -8,6 +8,7 @@ pub(in crate::graphics::guest_memory) struct AliasPrefix {
     initialized: bool,
     encoding: encoding::Encoding,
     raw_writes: Vec<Range<u64>>,
+    selected_scratch: Vec<Option<Vec<usize>>>,
     word_cache: selection::WordCache,
     strided_cache: selection::StridedCache,
 }
@@ -54,6 +55,7 @@ impl Aliases {
             initialized: false,
             encoding: encoding::Encoding::new(workers),
             raw_writes: Vec::new(),
+            selected_scratch: Vec::new(),
             word_cache: selection::WordCache::default(),
             strided_cache: selection::StridedCache::default(),
         }
@@ -110,6 +112,7 @@ impl AliasPrefix {
     fn begin(&mut self, accepted: &mut Aliases) {
         if !self.initialized {
             self.state.replicas = std::mem::take(&mut accepted.replicas);
+            self.state.replicas.advance_exclusive_prefix();
             self.initialized = true;
         }
     }
@@ -199,11 +202,46 @@ impl AliasPrefix {
             launches: Vec::new(),
         };
         let mut cut = Cut::new(accepted, &mut self.state);
+        self.word_cache.clear();
         self.strided_cache.clear();
+        // Fast path: reuse worker-preselected static CPU selectors when every
+        // selector word/range is disjoint from GPU writers and unchanged.
+        let mut pre_prepared: Vec<Option<Prepared>> = Vec::with_capacity(points.len());
+        let mut any_miss = false;
+        for point in points.iter() {
+            if !point.selection {
+                pre_prepared.push(None);
+            } else if let Some(pre) =
+                cut.try_take_preselected(point, images, loan, &mut self.word_cache, true)
+            {
+                pre_prepared.push(Some(pre));
+            } else {
+                pre_prepared.push(None);
+                any_miss = true;
+            }
+        }
+        if !any_miss {
+            loan.finish_operation();
+            for (point, mut prepared) in points.iter().zip(pre_prepared) {
+                if let Some(prepared) = &mut prepared
+                    && !prepared.bindings.is_empty()
+                {
+                    chosen.launches.push(nvn::LaunchMaterials {
+                        at: point.index,
+                        bindings: std::mem::take(&mut prepared.bindings),
+                    });
+                }
+                chosen.points.push(prepared);
+            }
+            return Ok(Ok(chosen));
+        }
         // The gate has not executed the body and denies every selector
         // overlap with its possible writers. Consume the actual choices
         // directly under the original loan, no predictive selector replay.
-        let mut select = |point: &AliasPoint| {
+        let mut select = |(point, already): (&AliasPoint, &Option<Prepared>)| {
+            if already.is_some() {
+                return None;
+            }
             cut.select_blocked(
                 point,
                 loan,
@@ -214,13 +252,12 @@ impl AliasPrefix {
                 &mut self.strided_cache,
             )
         };
-        let (single, multiple) = match &**points {
-            [point] => (Some(select(point)), Vec::new()),
-            _ => (None, points.iter().map(select).collect::<Vec<_>>()),
-        };
+        let multiple: Vec<_> = points.iter().zip(&pre_prepared).map(&mut select).collect();
         loan.finish_operation();
-        for (point, slots) in points.iter().zip(single.into_iter().chain(multiple)) {
-            let mut prepared = if let Some(slots) = slots {
+        for ((point, existing), slots) in points.iter().zip(pre_prepared).zip(multiple) {
+            let mut prepared = if let Some(prepared) = existing {
+                Some(prepared)
+            } else if let Some(slots) = slots {
                 match point.link_ready(slots, device, images)? {
                     Ok(prepared) => Some(prepared),
                     Err(reason) => return Ok(Err(reason)),
@@ -296,16 +333,26 @@ impl AliasPrefix {
                 let physical = &program.access_points()[point.source_point].physical;
                 let mut selected = if let Some(chosen) = &mut prepared {
                     chosen.next().unwrap()
+                } else if let Some(pre) =
+                    cut.try_take_preselected(point, images, loan, &mut self.word_cache, false)
+                {
+                    loan.finish_operation();
+                    Some(pre)
                 } else {
-                    let slots = cut.select(
+                    let has_selection = cut.select_into(
                         point,
                         physical,
                         loan,
                         &mut self.word_cache,
                         &mut self.strided_cache,
+                        &mut self.selected_scratch,
                     );
                     loan.finish_operation();
-                    slots.map(|s| point.link(s, device, images)).transpose()?
+                    if has_selection {
+                        Some(point.link_slice(&mut self.selected_scratch, device, images)?)
+                    } else {
+                        None
+                    }
                 };
                 let producer = program.raw_producer(point.index);
                 let event_value = producer.as_ref().and_then(|producer| {

@@ -48,9 +48,28 @@ impl Batch {
         (self.owner.lease.page.pool, self.first, self.count)
     }
 
-    pub fn reset_run(&self, cmd: vk::CommandBuffer, count: u32) {
-        // Reset defines dependencies on this query incarnation, not a global wait.
+    pub fn host_reset_supported(&self) -> bool {
+        self.owner.lease.page.host_reset
+    }
+
+    pub fn host_reset_run(&self, count: u32) {
         let owner = &self.owner;
+        let _guard = owner.engine.queries.lock().unwrap();
+        unsafe {
+            owner
+                .engine
+                .ctx
+                .vk
+                .reset_query_pool(owner.lease.page.pool, self.first, count)
+        };
+    }
+
+    pub fn reset_run(&self, cmd: vk::CommandBuffer, count: u32) {
+        let owner = &self.owner;
+        if owner.lease.page.host_reset {
+            return;
+        }
+        // Fallback for devices without Vulkan 1.2 hostQueryReset.
         unsafe {
             owner
                 .engine

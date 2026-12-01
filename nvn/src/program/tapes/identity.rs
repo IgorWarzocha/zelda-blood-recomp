@@ -78,7 +78,7 @@ impl Identity {
                         indirect_group = Some(fixed);
                     }
                     if indirect_group
-                        .is_some_and(|fixed| fixed.indirect() && fixed.matches_proof(launch))
+                        .is_some_and(|fixed| fixed.matches_proof(launch))
                         && crate::execute::NativeDrawIdentity::eligible(launch)
                     {
                         out.push(at);

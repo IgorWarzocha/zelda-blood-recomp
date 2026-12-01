@@ -18,11 +18,13 @@ struct Ready {
     geometry: Weak<AliasGeometry>,
     surface: u64,
     bounds: Range<u64>,
+    pool_serial: Option<u64>,
     producer: Producer,
     damage: Damage,
     // Sorted by the original flag allocation. Re-admitting an effect must
     // reuse a surviving subscription rather than reactivate duplicate links.
     readers: Vec<Weak<AtomicU64>>,
+    exclusive_writers: Vec<Weak<AtomicU64>>,
 }
 
 struct SizeClass {
@@ -56,11 +58,18 @@ pub(super) struct Replicas {
     extents: Vec<Range<u64>>,
     extent_scratch: Vec<Range<u64>>,
     replica_buckets: [u64; 4],
+    /// Per-pool count of live admitted replicas indexed by `pool_serial as usize`.
+    pool_replica_counts: Vec<u32>,
+    /// Replicas whose physical backing had no known pool serial at admission.
+    unmapped_replica_count: u32,
+    unmapped_min_start: u64,
+    unmapped_max_end: u64,
     stale_removes: u32,
     min_start: u64,
     max_end: u64,
     admissions: u64,
     identity: u64,
+    exclusive_identity: u64,
     membership_slots: usize,
     group_admissions: usize,
 }
@@ -75,11 +84,16 @@ impl Default for Replicas {
             extents: Vec::new(),
             extent_scratch: Vec::new(),
             replica_buckets: [0; 4],
+            pool_replica_counts: Vec::new(),
+            unmapped_replica_count: 0,
+            unmapped_min_start: u64::MAX,
+            unmapped_max_end: 0,
             stale_removes: 0,
             min_start: u64::MAX,
             max_end: 0,
             admissions: 0,
             identity: 0,
+            exclusive_identity: 0,
             membership_slots: 0,
             group_admissions: 0,
         }
@@ -115,6 +129,26 @@ impl Replicas {
     pub(super) fn owns(&self, image: &Image) -> bool {
         self.entry(image)
             .is_some_and(|r| r.producer != Producer::None)
+    }
+
+    /// O(1) per-pool replica check to bypass `invalidate` for buffer-only pools.
+    #[inline]
+    pub(super) fn pool_may_have_replicas(&self, serial: u64, range: &Range<u64>) -> bool {
+        if self.classes_mask == 0 || range.is_empty() {
+            return false;
+        }
+        if self
+            .pool_replica_counts
+            .get(serial as usize)
+            .copied()
+            .unwrap_or(0)
+            != 0
+        {
+            return true;
+        }
+        self.unmapped_replica_count != 0
+            && range.start < self.unmapped_max_end
+            && range.end > self.unmapped_min_start
     }
 
     #[inline]
@@ -256,7 +290,7 @@ impl Replicas {
         producer != Producer::None
     }
 
-    pub(super) fn admit(&mut self, image: &Image) {
+    pub(super) fn admit(&mut self, image: &Image, pool_serial: Option<u64>) {
         let id = Arc::as_ptr(&image.geometry) as usize;
         if let Some(ready) = self.ready.get_mut(&id) {
             if ready.surface == image.surface.identity() {
@@ -287,15 +321,29 @@ impl Replicas {
         self.min_start = self.min_start.min(span.start);
         self.max_end = self.max_end.max(span.end);
         self.insert_extent(span.clone());
+        let serial = pool_serial.or_else(|| image.geometry.cpu.as_ref().map(|(p, _)| p.serial));
+        if let Some(s) = serial {
+            let idx = s as usize;
+            if idx >= self.pool_replica_counts.len() {
+                self.pool_replica_counts.resize(idx + 1, 0);
+            }
+            self.pool_replica_counts[idx] = self.pool_replica_counts[idx].saturating_add(1);
+        } else {
+            self.unmapped_replica_count = self.unmapped_replica_count.saturating_add(1);
+            self.unmapped_min_start = self.unmapped_min_start.min(span.start);
+            self.unmapped_max_end = self.unmapped_max_end.max(span.end);
+        }
         self.ready.insert(
             id,
             Ready {
                 geometry: Arc::downgrade(&image.geometry),
                 surface: image.surface.identity(),
                 bounds: span,
+                pool_serial: serial,
                 producer: Producer::None,
                 damage: Damage::Clean,
                 readers: Vec::new(),
+                exclusive_writers: Vec::new(),
             },
         );
         self.admissions += 1;
@@ -380,6 +428,7 @@ impl Replicas {
                             // observes its native write. Only the ledger owner changed.
                             r.producer = Producer::None;
                             drop_producer(&mut self.producers, id);
+                            r.clear_exclusive(self.exclusive_identity);
                         }
                     }
                 } else {
@@ -392,6 +441,7 @@ impl Replicas {
                                 r.producer = Producer::None;
                                 drop_producer(&mut self.producers, id);
                             }
+                            r.clear_exclusive(self.exclusive_identity);
                             if clean {
                                 r.clear_readers(self.identity);
                             }
@@ -433,10 +483,12 @@ impl Replicas {
             {
                 if to_raw {
                     ready.producer = Producer::None;
+                    ready.clear_exclusive(self.exclusive_identity);
                     self.producers.swap_remove(i);
                     continue;
                 }
                 ready.producer = Producer::Shared;
+                ready.clear_exclusive(self.exclusive_identity);
             }
             i += 1;
         }
@@ -452,8 +504,20 @@ impl Replicas {
         if removed.producer != Producer::None {
             drop_producer(&mut self.producers, id);
         }
+        if let Some(s) = removed.pool_serial {
+            if let Some(count) = self.pool_replica_counts.get_mut(s as usize) {
+                *count = count.saturating_sub(1);
+            }
+        } else {
+            self.unmapped_replica_count = self.unmapped_replica_count.saturating_sub(1);
+            if self.unmapped_replica_count == 0 {
+                self.unmapped_min_start = u64::MAX;
+                self.unmapped_max_end = 0;
+            }
+        }
         self.membership_slots -= removed.readers.capacity();
         removed.clear_readers(self.identity);
+        removed.clear_exclusive(self.exclusive_identity);
         let span = removed.bounds;
         let power = class(&span) as usize;
         let bucket = self.classes[power].as_mut().unwrap();
@@ -485,6 +549,15 @@ impl Ready {
     fn clear_readers(&self, identity: u64) {
         for reader in self.readers.iter().filter_map(Weak::upgrade) {
             let _ = reader.compare_exchange(identity, 0, Ordering::Relaxed, Ordering::Relaxed);
+        }
+    }
+
+    fn clear_exclusive(&self, identity: u64) {
+        if identity == 0 || self.exclusive_writers.is_empty() {
+            return;
+        }
+        for writer in self.exclusive_writers.iter().filter_map(Weak::upgrade) {
+            let _ = writer.compare_exchange(identity, 0, Ordering::Relaxed, Ordering::Relaxed);
         }
     }
 }

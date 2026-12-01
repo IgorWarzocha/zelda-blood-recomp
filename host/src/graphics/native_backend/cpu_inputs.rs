@@ -156,7 +156,7 @@ fn wanted_ranges(
         reads
             .iter()
             .chain(writes.iter())
-            .any(|&(address, bytes)| bytes != 0 && guard.may_overlap_fast(address, bytes))
+            .any(|&(address, bytes)| bytes != 0 && guard.overlaps_fast(address, bytes))
     });
     if !may_hit {
         return Ok(Vec::new());

@@ -18,7 +18,162 @@ pub(super) fn read_prefixes(uses: &[n::ConstantUse]) -> [usize; n::CBUF_COUNT] {
 }
 
 const SPAN_CACHE_LEN: usize = 8;
+const THREAD_SPAN_CACHE_LEN: usize = 16;
+const THREAD_GUEST_INPUTS_LEN: usize = 8;
 const MAPPED_CACHE_LEN: usize = 16;
+
+struct ThreadGuestInputsEntry {
+    span_start: u64,
+    span_end: u64,
+    range: Range,
+    native_prefix: usize,
+    fixed_ptr: usize,
+    fixed_len: usize,
+    slice_address: u64,
+    slice_size: u64,
+    uses: nvn::PhysicalInputs,
+}
+
+thread_local! {
+    static THREAD_SPANS: std::cell::RefCell<[Option<nvn::BindingSpan>; THREAD_SPAN_CACHE_LEN]> =
+        const { std::cell::RefCell::new([const { None }; THREAD_SPAN_CACHE_LEN]) };
+    static THREAD_GUEST_INPUTS: std::cell::RefCell<Vec<ThreadGuestInputsEntry>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub(super) fn remember_thread_span(span: nvn::BindingSpan) {
+    let start = span.start();
+    let end = span.end();
+    THREAD_SPANS.with(|cell| {
+        let mut spans = cell.borrow_mut();
+        if let Some(pos) = spans
+            .iter()
+            .position(|entry| entry.as_ref().is_some_and(|s| s.start() == start && s.end() == end))
+        {
+            spans[pos] = Some(span);
+            if pos > 0 {
+                spans[..=pos].rotate_right(1);
+            }
+            return;
+        }
+        if let Some(empty) = spans.iter().position(Option::is_none) {
+            spans[empty] = Some(span);
+            if empty > 0 {
+                spans[..=empty].rotate_right(1);
+            }
+            return;
+        }
+        spans.rotate_right(1);
+        spans[0] = Some(span);
+    });
+}
+
+pub(super) fn bind_thread_span(
+    device: &Device,
+    range: Range,
+) -> Option<(nvn::BindingSpan, PhysicalSlice)> {
+    let end = range.address.checked_add(range.size)?;
+    THREAD_SPANS.with(|cell| {
+        let mut spans = cell.borrow_mut();
+        for i in 0..THREAD_SPAN_CACHE_LEN {
+            let matches = spans[i]
+                .as_ref()
+                .is_some_and(|span| range.address >= span.start() && end <= span.end());
+            if !matches {
+                continue;
+            }
+            let span = spans[i].as_ref().unwrap();
+            if let Some(slice) = span.bind(device, range.address, range.size) {
+                let cloned = span.clone();
+                if i > 0 {
+                    spans[..=i].rotate_right(1);
+                }
+                return Some((cloned, slice));
+            }
+            spans[i] = None;
+        }
+        None
+    })
+}
+
+/// Materialize `PhysicalInputs` for a dynamic `Bank::Guest(Range)` bound via `BindingSpan`.
+/// Uses a small thread-local MRU so shared frame/camera/scene UBOs reuse their `Arc<Group>`
+/// with zero heap allocation across draws on the same recording worker.
+pub(super) fn dynamic_guest_inputs(
+    span: &nvn::BindingSpan,
+    slice: &PhysicalSlice,
+    range: Range,
+    native_prefix: usize,
+    fixed_reads: Option<&Arc<[std::ops::Range<u32>]>>,
+) -> Result<nvn::PhysicalInputs, BootFault> {
+    let span_start = span.start();
+    let span_end = span.end();
+    let (fixed_ptr, fixed_len) = fixed_reads.map_or((0, 0), |f| (Arc::as_ptr(f) as *const () as usize, f.len()));
+    let slice_address = slice.address();
+    let slice_size = slice.size();
+    if let Some(hit) = THREAD_GUEST_INPUTS.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if let Some(pos) = cache.iter().position(|e| {
+            e.span_start == span_start
+                && e.span_end == span_end
+                && e.range == range
+                && e.native_prefix == native_prefix
+                && e.fixed_ptr == fixed_ptr
+                && e.fixed_len == fixed_len
+                && e.slice_address == slice_address
+                && e.slice_size == slice_size
+        }) {
+            if pos != 0 {
+                cache[..=pos].rotate_right(1);
+            }
+            Some(cache[0].uses.clone())
+        } else {
+            None
+        }
+    }) {
+        return Ok(hit);
+    }
+    let sparse = native_prefix != 0 && fixed_reads.is_some_and(|ranges| !ranges.is_empty());
+    let mut uses = if sparse {
+        nvn::PhysicalInputs::from_single_slice_reads(
+            slice,
+            fixed_reads.unwrap(),
+            nvn::PhysicalReadRole::Uniform,
+        )
+        .map_err(fault)?
+    } else {
+        nvn::PhysicalInputs::default()
+    };
+    if uses.is_empty() {
+        let bytes = if native_prefix != 0 {
+            slice_size.min(native_prefix as u64)
+        } else {
+            slice_size
+        };
+        uses = nvn::PhysicalInputs::single(uniform_read(slice, 0, bytes)?);
+    }
+    THREAD_GUEST_INPUTS.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if cache.len() >= THREAD_GUEST_INPUTS_LEN {
+            cache.pop();
+        }
+        cache.insert(
+            0,
+            ThreadGuestInputsEntry {
+                span_start,
+                span_end,
+                range,
+                native_prefix,
+                fixed_ptr,
+                fixed_len,
+                slice_address,
+                slice_size,
+                uses: uses.clone(),
+            },
+        );
+    });
+    Ok(uses)
+}
 
 #[derive(Default)]
 pub(super) struct Binding {
@@ -30,6 +185,7 @@ pub(super) struct Binding {
 pub(super) struct Mapped {
     input: Bank,
     slice: Option<PhysicalSlice>,
+    span: Option<nvn::BindingSpan>,
     read_plan: Option<(bool, usize, bool)>,
     reads: nvn::PhysicalInputs,
     constant: n::ConstantBank,
@@ -42,6 +198,12 @@ pub(super) struct PrivateSpec {
     pub fixed: Option<Arc<[std::ops::Range<u32>]>>,
     pub ignored: [u32; 3],
 }
+pub(super) struct GuestSpanSpec {
+    pub slot: u8,
+    pub span: nvn::BindingSpan,
+    pub native_prefix: usize,
+    pub fixed: Option<Arc<[std::ops::Range<u32>]>>,
+}
 pub(super) struct Bound<'a> {
     pub constant: n::ConstantBank,
     pub uses: nvn::PhysicalInputs,
@@ -49,6 +211,7 @@ pub(super) struct Bound<'a> {
     pub holes: &'a [nvn::MapVacancy],
     pub indirect: Option<PhysicalSlice>,
     pub private_spec: Option<PrivateSpec>,
+    pub guest_span: Option<nvn::BindingSpan>,
 }
 impl Default for Bound<'_> {
     fn default() -> Self {
@@ -59,6 +222,7 @@ impl Default for Bound<'_> {
             holes: &[],
             indirect: None,
             private_spec: None,
+            guest_span: None,
         }
     }
 }
@@ -237,17 +401,27 @@ impl Binding {
         } else {
             let proof = MappingProof::capture(device);
             let mut holes = Vec::new();
+            let mut found_span = None;
             let slice = match bank {
                 Bank::Empty => None,
                 Bank::Guest(range) if range.address == 0 || range.size == 0 => None,
                 Bank::Guest(range) => {
-                    if let Some(slice) = self.bind_cached_span(device, *range) {
+                    if let Some((span, slice)) = bind_thread_span(device, *range) {
+                        found_span = Some(span);
+                        Some(slice)
+                    } else if let Some(slice) = self.bind_cached_span(device, *range) {
+                        found_span = slice.binding_span();
+                        if let Some(span) = &found_span {
+                            remember_thread_span(span.clone());
+                        }
                         Some(slice)
                     } else {
                         let slice = constants::binding(device, slot, *range, &mut holes)?;
                         if holes.is_empty()
                             && let Some(span) = slice.as_ref().and_then(PhysicalSlice::binding_span)
                         {
+                            found_span = Some(span.clone());
+                            remember_thread_span(span.clone());
                             self.cache_span(span);
                         }
                         slice
@@ -275,6 +449,7 @@ impl Binding {
                 Mapped {
                     input: bank.clone(),
                     slice,
+                    span: found_span,
                     read_plan: None,
                     reads: Default::default(),
                     constant,
@@ -331,6 +506,7 @@ impl Binding {
             holes: &mapped.holes,
             indirect: None,
             private_spec: None,
+            guest_span: mapped.span.clone(),
         })
     }
 }

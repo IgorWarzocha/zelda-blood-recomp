@@ -127,41 +127,69 @@ impl Product {
     }
     fn install(&self, current: &mut Self, draft: &mut Draft) -> (usize, Vec<Cell>) {
         let mut retired = Vec::new();
-        let mut previous = self.cells.iter().peekable();
         let mut lent = 0;
-        for cell in &mut current.cells {
-            let index = cell.index();
-            while previous.peek().is_some_and(|old| old.index() < index) {
-                previous.next();
+        if self.shape == current.shape {
+            let mut previous = self.cells.iter().peekable();
+            for cell in &mut current.cells {
+                let index = cell.index();
+                while previous.peek().is_some_and(|old| old.index() < index) {
+                    previous.next();
+                }
+                let Some(old) = previous.peek().filter(|old| old.index() == index) else {
+                    continue;
+                };
+                Self::lend_cell(old, cell, draft, &mut retired);
+                lent += 1;
             }
-            let Some(old) = previous.peek().filter(|old| old.index() == index) else {
+            return (lent, retired);
+        }
+        // Frustum culling shifts draw indices between frames. Match warm draw
+        // and compute cells sequentially by compatible cell kind/shape instead
+        // of dropping the tail whenever one draw enters or leaves the list.
+        let mut prev_draw = self
+            .cells
+            .iter()
+            .filter(|c| matches!(c, Cell::Draw(..)));
+        let mut prev_compute = self
+            .cells
+            .iter()
+            .filter(|c| matches!(c, Cell::Compute(..)));
+        for cell in &mut current.cells {
+            let old = match cell {
+                Cell::Draw(..) => prev_draw.next(),
+                Cell::Compute(..) => prev_compute.next(),
+            };
+            let Some(old) = old else {
                 continue;
             };
-            if self.shape.get(index) != current.shape.get(index) {
-                continue;
-            }
-            match old {
-                Cell::Draw(_, owner) => {
-                    let Part::Launch { site, .. } = &mut draft.parts[index] else {
-                        unreachable!()
-                    };
-                    if let Some(old) = site.replace(owner.clone()) {
-                        retired.push(Cell::Draw(index, old));
-                    }
-                }
-                Cell::Compute(_, owner) => {
-                    let Part::Launch { compute_site, .. } = &mut draft.parts[index] else {
-                        unreachable!()
-                    };
-                    if let Some(old) = compute_site.replace(owner.clone()) {
-                        retired.push(Cell::Compute(index, old));
-                    }
-                }
-            }
-            retired.push(std::mem::replace(cell, (**old).clone()));
+            Self::lend_cell(old, cell, draft, &mut retired);
             lent += 1;
         }
         (lent, retired)
+    }
+
+    fn lend_cell(old: &Cell, cell: &mut Cell, draft: &mut Draft, retired: &mut Vec<Cell>) {
+        let index = cell.index();
+        match old {
+            Cell::Draw(_, owner) => {
+                let Part::Launch { site, .. } = &mut draft.parts[index] else {
+                    unreachable!()
+                };
+                if let Some(old_site) = site.replace(owner.clone()) {
+                    retired.push(Cell::Draw(index, old_site));
+                }
+                retired.push(std::mem::replace(cell, Cell::Draw(index, owner.clone())));
+            }
+            Cell::Compute(_, owner) => {
+                let Part::Launch { compute_site, .. } = &mut draft.parts[index] else {
+                    unreachable!()
+                };
+                if let Some(old_site) = compute_site.replace(owner.clone()) {
+                    retired.push(Cell::Compute(index, old_site));
+                }
+                retired.push(std::mem::replace(cell, Cell::Compute(index, owner.clone())));
+            }
+        }
     }
 
     fn nominate_inputs(&self, generation: u64, receipt: std::sync::Weak<nvn::DormantReceipt>) {

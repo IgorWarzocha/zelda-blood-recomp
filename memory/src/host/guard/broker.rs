@@ -224,6 +224,7 @@ impl CpuGuard {
                 .note_source_fault(started, event.address, event.offset, event.tid);
         }
         state.pages.remove(event.address, event.address + PAGE_SIZE);
+        self.publish_bounds(&state.pages);
         Ok(())
     }
 }

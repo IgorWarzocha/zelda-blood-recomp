@@ -3,11 +3,12 @@ use super::{
     buffers,
     images::Images,
     rendering::{Command, Cut, Rendering},
+    stream::SamplePolicy,
 };
 use crate::{
     Error, commands::Op, context::Context, execute::DrawScope, hazards::Hazards, surface::Transfer,
 };
-use ash::vk;
+use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
 
 pub(super) fn record_op<'a>(
     ctx: &Context,
@@ -19,6 +20,8 @@ pub(super) fn record_op<'a>(
     published_reads: &mut u64,
     buffer_work: &mut [u64; 4],
     samples: &mut crate::samples::Recording,
+    sample_policy: SamplePolicy,
+    coalesce_queries: bool,
     gate: Option<&crate::predicate::Gate>,
     before_execute: impl FnOnce(),
 ) -> Result<(), Error> {
@@ -50,6 +53,7 @@ pub(super) fn record_op<'a>(
         _ => None,
     };
     if let Err(cut) = continuation {
+        samples.end_draw(cmd);
         rendering.end(ctx, cmd, cut);
     }
     synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
@@ -70,12 +74,24 @@ pub(super) fn record_op<'a>(
         // graphics helper and any dependency requiring an intervening command.
         let prior = rendering.prior_draw().filter(|_| continue_rendering);
         let reused = l.encode(cmd, scope, same_heap, prior, gate, || {
-            samples.begin_draw(cmd, l.samples.as_ref())
+            if coalesce_queries {
+                let (owner, precise) = match sample_policy {
+                    SamplePolicy::Skip => (None, false),
+                    SamplePolicy::Binary => (l.samples.as_ref(), false),
+                    SamplePolicy::Precise => (l.samples.as_ref(), true),
+                };
+                samples.ensure_draw(cmd, owner, precise, continue_rendering)
+            } else {
+                let precise = sample_policy != SamplePolicy::Binary;
+                samples.begin_draw(cmd, l.samples.as_ref(), precise)
+            }
         })?;
         for (sum, value) in rendering.draw_commands_removed.iter_mut().zip(reused) {
             *sum += value;
         }
-        samples.end_draw(cmd);
+        if !coalesce_queries {
+            samples.end_draw(cmd);
+        }
         if l.draw().is_some() {
             rendering.accept(l, scope, heap);
         }
@@ -105,9 +121,9 @@ pub(super) fn record_op<'a>(
         Op::TileTransfer(t) => {
             t.record(cmd);
             if t.to_image() {
-                images.write(t.image());
+                images.write_with(t.image(), P::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE);
             } else {
-                images.other_read(t.image());
+                images.read_with(t.image(), P::COMPUTE_SHADER);
             }
         }
         Op::ReadBlocks(r) => {
@@ -117,71 +133,68 @@ pub(super) fn record_op<'a>(
         }
         Op::Astc(d) => {
             d.record(cmd);
-            images.write(d.image());
+            images.write_with(d.image(), P::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE);
         }
         Op::CopyImage(c) => {
             c.record(cmd);
-            images.other_read(&c.src);
-            images.write(&c.dst);
+            images.read_with(&c.src, P::COPY);
+            images.write_with(&c.dst, P::COPY, A::TRANSFER_WRITE);
         }
         Op::Regions(r) => {
             r.record(cmd);
             if r.read {
                 images.copy_read(&r.image);
             } else {
-                images.write(&r.image);
+                images.write_with(&r.image, P::COPY, A::TRANSFER_WRITE);
             }
         }
         Op::Clear(c) => {
             let s = c.view.surface();
             let (stages, access) = c.destination(gate.is_some());
-            s.0.barrier(cmd, false, stages, access);
-            images.write(s);
+            images.acquire_write(cmd, s, stages, access);
             c.encode(cmd, gate);
         }
         Op::ClearTexture(c) => {
             c.encode(cmd);
-            images.write(&c.surface);
+            images.write_with(&c.surface, P::CLEAR, A::TRANSFER_WRITE);
         }
         Op::ColorMask(c) => {
             let s = c.view.surface();
-            s.0.barrier(
+            images.acquire_write(
                 cmd,
-                false,
-                vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                vk::AccessFlags2::COLOR_ATTACHMENT_READ | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                s,
+                P::COLOR_ATTACHMENT_OUTPUT,
+                A::COLOR_ATTACHMENT_READ | A::COLOR_ATTACHMENT_WRITE,
             );
-            images.write(s);
             c.encode(cmd, gate);
         }
         Op::StencilMask(c) => {
             let s = c.view.surface();
-            s.0.barrier(
+            images.acquire_write(
                 cmd,
-                false,
-                vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
-                    | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
-                vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ
-                    | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                s,
+                P::EARLY_FRAGMENT_TESTS | P::LATE_FRAGMENT_TESTS,
+                A::DEPTH_STENCIL_ATTACHMENT_READ | A::DEPTH_STENCIL_ATTACHMENT_WRITE,
             );
-            images.write(s);
             c.encode(cmd, gate);
         }
         Op::InitializeImage(surface) => {
-            surface.0.barrier(
+            surface.0.barrier_exact(
                 cmd,
                 true,
-                vk::PipelineStageFlags2::ALL_COMMANDS,
-                vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
+                P::NONE,
+                A::NONE,
+                crate::texture::image_all_stages(&ctx.caps),
+                A::MEMORY_READ | A::MEMORY_WRITE,
             );
-            images.initialize(surface);
+            images.initialize_undefined(surface);
         }
         Op::Image(copy) => {
             copy.record(cmd, images.copied(copy.surface.0.handle));
             if copy.transfer == Transfer::Read {
                 images.copy_read(&copy.surface);
             } else {
-                images.write(&copy.surface);
+                images.write_with(&copy.surface, P::COPY, A::TRANSFER_WRITE);
             }
         }
         Op::Copy { src, dst, .. } => {

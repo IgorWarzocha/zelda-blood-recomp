@@ -119,7 +119,7 @@ impl Waits {
         leading: Option<&Submission>,
         interior: &[(usize, Submission)],
     ) -> Result<Self, Error> {
-        let mut waits: Vec<Wait> = Vec::new();
+        let mut max_wait: Option<vk::SemaphoreSubmitInfo<'static>> = None;
         let mut previous = 0;
         for (before, producer) in leading.into_iter().map(|producer| (0, producer)).chain(
             interior
@@ -131,19 +131,15 @@ impl Waits {
             }
             previous = before;
             let wait = device.queue_wait_info(producer)?;
-            if let Some((at, prior)) = waits.last_mut() {
-                // Every later batch is already in an earlier wait's scope.
-                if prior.value >= wait.value {
-                    continue;
-                }
-                if *at == before {
-                    *prior = wait;
-                    continue;
-                }
+            // Every producer here lives on this same single graphics timeline
+            // (value <= device.submitted). Hoisting interior same-timeline
+            // waits to position 0 preserves FIFO execution and memory ordering
+            // while eliminating interior VkSubmitInfo2 splits.
+            if max_wait.is_none_or(|prior| wait.value > prior.value) {
+                max_wait = Some(wait);
             }
-            waits.push((before, wait));
         }
-        Ok(Self(waits))
+        Ok(Self(max_wait.map(|wait| vec![(0, wait)]).unwrap_or_default()))
     }
 
     pub(super) fn remap(&mut self, position: impl Fn(usize) -> usize) {

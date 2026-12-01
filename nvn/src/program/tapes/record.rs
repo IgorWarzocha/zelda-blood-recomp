@@ -30,22 +30,66 @@ pub(super) fn record(
     engine: Option<Arc<Engine>>,
     draws: super::draws::Draws,
     copy_engine: Option<Arc<crate::predicate::Engine>>,
+    prefer_secondary: bool,
 ) -> Result<Template, Error> {
-    let command = Command::new(
-        ctx,
-        draws
-            .actions
-            .as_ref()
-            .is_some_and(|actions| actions.explicit_draws() != 0),
-    )?;
+    let has_preprocess = draws
+        .actions
+        .as_ref()
+        .is_some_and(|actions| actions.explicit_draws() != 0);
+    let secondary = prefer_secondary && !has_preprocess;
+    let command = Command::new(ctx, has_preprocess, secondary)?;
     let cmd = command.buffer();
     let predicate = Storage::new(ctx, (input.gates.len() as u64 * 4).max(16))?;
     let conditional = ash::ext::conditional_rendering::Device::new(&ctx.instance, &ctx.vk);
+    let policies = super::super::stream::sample_policies(entries);
+    let group_policy = |at: usize, count: u32| -> super::super::stream::SamplePolicy {
+        if policies.is_empty() {
+            return super::super::stream::SamplePolicy::Skip;
+        }
+        let slice = &policies[at..at + count as usize];
+        if slice
+            .iter()
+            .any(|&p| p == super::super::stream::SamplePolicy::Precise)
+        {
+            super::super::stream::SamplePolicy::Precise
+        } else if slice
+            .iter()
+            .any(|&p| p == super::super::stream::SamplePolicy::Binary)
+        {
+            super::super::stream::SamplePolicy::Binary
+        } else {
+            super::super::stream::SamplePolicy::Skip
+        }
+    };
+    let trailing_owners = {
+        let mut active_counters = std::collections::HashSet::new();
+        for (at, entry) in entries.iter().enumerate() {
+            match entry.op {
+                Op::Launch(l) => {
+                    if let Some(owner) = &l.samples
+                        && (policies.is_empty()
+                            || policies[at] != super::super::stream::SamplePolicy::Skip)
+                    {
+                        active_counters.insert(owner.identity());
+                    }
+                }
+                Op::SampleReport(owner, _) | Op::SampleBoundary(owner, _) => {
+                    active_counters.remove(&owner.identity());
+                }
+                _ => {}
+            }
+        }
+        active_counters
+    };
     let owners = entries
         .iter()
         .zip(&input.kinds)
-        .filter_map(|(entry, kind)| {
-            if kind.query().is_some_and(super::queries::Query::head) {
+        .enumerate()
+        .filter_map(|(at, (entry, kind))| {
+            let query = kind.query()?;
+            if query.head()
+                && group_policy(at, query.count()) != super::super::stream::SamplePolicy::Skip
+            {
                 let Op::Launch(launch) = entry.op else {
                     unreachable!()
                 };
@@ -79,15 +123,20 @@ pub(super) fn record(
     }
     let mut precompares = input.compares.iter().peekable();
     let mut emitted = None;
+    let inheritance = vk::CommandBufferInheritanceInfo::default();
+    let begin_info = if secondary {
+        vk::CommandBufferBeginInfo::default().inheritance_info(&inheritance)
+    } else {
+        vk::CommandBufferBeginInfo::default()
+    };
     unsafe {
-        ctx.vk
-            .begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default())?;
+        ctx.vk.begin_command_buffer(cmd, &begin_info)?;
         if let Some(preprocess) = command.preprocess() {
             ctx.vk
                 .begin_command_buffer(preprocess, &vk::CommandBufferBeginInfo::default())?;
         }
     }
-    if let Some(entry) = entry {
+    if !secondary && let Some(entry) = entry {
         data::memory(
             ctx,
             cmd,
@@ -99,7 +148,7 @@ pub(super) fn record(
         buffers[0] = 1;
     }
     timestamps.begin(cmd);
-    samples.reset(cmd);
+    samples.reset_for_tape(cmd, &trailing_owners);
     for (at, (entry, kind)) in entries.iter().zip(&input.kinds).enumerate() {
         let op = entry.op;
         if let Some(batch) = precompares.next_if(|batch| batch.head == at) {
@@ -166,25 +215,36 @@ pub(super) fn record(
                 helper_wrote |= scope.scope.write || *flush;
                 dependencies.record(op);
             }
-            Kind::NativeDraw { .. } => super::native::record(
-                ctx,
-                cmd,
-                &entries[at..],
-                kind,
-                at,
-                &predicate,
-                buffer_stages,
-                &mut outputs,
-                &mut rendering,
-                &mut dependencies,
-                &mut images,
-                &mut samples,
-                &mut buffers,
-                &mut published_reads,
-                &mut helper_wrote,
-                &mut tables,
-                &mut compare_engine,
-            )?,
+            Kind::NativeDraw { query, .. } => {
+                let policy = if query.head() {
+                    group_policy(at, query.count())
+                } else {
+                    policies
+                        .get(at)
+                        .copied()
+                        .unwrap_or(super::super::stream::SamplePolicy::Skip)
+                };
+                super::native::record(
+                    ctx,
+                    cmd,
+                    &entries[at..],
+                    kind,
+                    at,
+                    &predicate,
+                    buffer_stages,
+                    &mut outputs,
+                    &mut rendering,
+                    &mut dependencies,
+                    &mut images,
+                    &mut samples,
+                    policy,
+                    &mut buffers,
+                    &mut published_reads,
+                    &mut helper_wrote,
+                    &mut tables,
+                    &mut compare_engine,
+                )?
+            }
             Kind::Draw {
                 count,
                 query,
@@ -255,7 +315,22 @@ pub(super) fn record(
                 );
                 let heap = launch.resident_heap_identity();
                 launch.begin_generated(cmd, continued, continued && rendering.same_heap(heap))?;
-                query.begin(cmd, launch, &mut samples)?;
+                let draw_policy = if query.head() {
+                    group_policy(at, query.count())
+                } else {
+                    policies
+                        .get(at)
+                        .copied()
+                        .unwrap_or(super::super::stream::SamplePolicy::Skip)
+                };
+                if draw_policy != super::super::stream::SamplePolicy::Skip {
+                    query.begin(
+                        cmd,
+                        launch,
+                        &mut samples,
+                        draw_policy == super::super::stream::SamplePolicy::Precise,
+                    )?;
+                }
                 if let Some(gate) = gate {
                     unsafe {
                         (conditional.fp().cmd_begin_conditional_rendering_ext)(
@@ -276,7 +351,9 @@ pub(super) fn record(
                         (conditional.fp().cmd_end_conditional_rendering_ext)(cmd);
                     }
                 }
-                query.end(cmd, &mut samples);
+                if draw_policy != super::super::stream::SamplePolicy::Skip {
+                    query.end(cmd, &mut samples);
+                }
                 for (offset, i) in region.enumerate() {
                     rendering.accept(
                         input.launch(entries, i),
@@ -397,8 +474,8 @@ pub(super) fn record(
                 dependencies.before(op, ctx, cmd, &mut rendering);
                 rendering.end(ctx, cmd, Cut::Command(CommandCut::ImageTransfer));
                 copy.record(cmd);
-                images.other_read(&copy.src);
-                images.write(&copy.dst);
+                images.read_with(&copy.src, P::COPY);
+                images.write_with(&copy.dst, P::COPY, A::TRANSFER_WRITE);
                 dependencies.record(op);
             }
         }
@@ -406,16 +483,15 @@ pub(super) fn record(
     outputs.flush_retained(ctx, cmd, &mut rendering, &mut buffers, Cause::Finish, None)?;
     dependencies.finish(ctx, cmd, &mut rendering);
     rendering.end(ctx, cmd, Cut::Finish);
-    let releases = images
-        .writes()
-        .map(|surface| surface.0.shader_read_release())
-        .collect::<Vec<_>>();
-    if !releases.is_empty() {
-        unsafe {
-            ctx.vk.cmd_pipeline_barrier2(
-                cmd,
-                &vk::DependencyInfo::default().image_memory_barriers(&releases),
-            );
+    if !secondary {
+        let releases = images.tail_releases();
+        if !releases.is_empty() {
+            unsafe {
+                ctx.vk.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&releases),
+                );
+            }
         }
     }
     if let Some(preprocess) = command.preprocess() {

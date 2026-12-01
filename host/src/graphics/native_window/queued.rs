@@ -116,7 +116,7 @@ impl PresentJob {
         guest.commands.record_present_copy(queue, copy.clone())?;
         guest
             .window
-            .accept_present(window, index, QueueIssue::issued(Some(copy)));
+            .accept_present(window, index, QueueIssue::issued(Some(copy)))?;
         Ok(())
     }
 }
@@ -126,6 +126,60 @@ pub(super) fn window_closed(pc: u64) -> BootFault {
         pc,
         stop: kernel::Stop::Process(0),
     }
+}
+
+/// Lock-free `nvnQueuePresentTexture` admission off `owners.gpu` when storage
+/// is fixed and no memory pool is closing. Caller holds a `metadata` read lease.
+/// Returns `Ok(true)` if admitted or deferred for credit, `Ok(false)` to fall
+/// back to `owners.gpu`.
+pub(in crate::graphics) fn try_enqueue_shared(
+    windows: &SharedWindows,
+    present_pending: &Arc<AtomicUsize>,
+    present_inbox: &crate::graphics::guest_commands::PresentInbox,
+    wake: &Arc<crate::native_threads::Wake>,
+    has_closing_pools: bool,
+    call: &mut Call<'_>,
+    progress: &Progress,
+) -> Result<bool, BootFault> {
+    if GameWindow::attached().close_requested() {
+        return Err(window_closed(call.cpu.pc));
+    }
+    if has_closing_pools {
+        return Ok(false);
+    }
+    let [queue, window, index] = call.cpu.x[..3].try_into().unwrap();
+    let pending = present_pending.clone();
+    let Some(credit) = Credit::claim(&pending, &progress.guest) else {
+        call.defer_present_credit(move || {
+            Ok((pending.load(Ordering::Acquire) < vk::MAX_PRESENTS_IN_FLIGHT).then_some(None))
+        })?;
+        return Ok(true);
+    };
+    let mut map = windows.lock()?;
+    let (owner, slot) = present_slot_in(&map, window, index)?;
+    let mut job = PresentJob::new(window, owner, slot)?;
+    if !slot.binding.present_storage_is_fixed() {
+        // Virtual storage falls back to inline presentation under owners.gpu.
+        return Ok(false);
+    }
+    if !present_inbox.has_queue(queue) {
+        return Err(fault(("invalid NVN present queue", queue)));
+    }
+    job.credit = Some(credit);
+    platform::frame_trace::event(
+        "nvn_queued_present",
+        format_args!(
+            "edge=admitted pending={} capacity={}",
+            pending.load(Ordering::Acquire),
+            vk::MAX_PRESENTS_IN_FLIGHT,
+        ),
+    );
+    let end = QueueIssue::pending();
+    present_inbox.push(queue, job, end.clone())?;
+    accept_present_in(&mut map, window, index, end);
+    drop(map);
+    wake.notify();
+    Ok(true)
 }
 
 pub(super) fn enqueue(
@@ -143,10 +197,15 @@ pub(super) fn enqueue(
             Ok((pending.load(Ordering::Acquire) < vk::MAX_PRESENTS_IN_FLIGHT).then_some(None))
         });
     };
-    let (owner, slot) = guest.window.present_slot(window, index)?;
-    let mut job = PresentJob::new(window, owner, slot)?;
-    let fixed = slot.binding.present_storage_is_fixed();
+    let (mut job, fixed) = {
+        let windows = guest.window.windows.lock()?;
+        let (owner, slot) = present_slot_in(&windows, window, index)?;
+        let job = PresentJob::new(window, owner, slot)?;
+        let fixed = slot.binding.present_storage_is_fixed();
+        (job, fixed)
+    };
     if !fixed {
+        guest.commands.drain_present_inbox()?;
         if guest.commands.defer_queue_issue(call, queue)? {
             return Ok(());
         }
@@ -180,7 +239,8 @@ pub(super) fn enqueue(
         return job.issue_inline(guest, queue, index, call.cpu.pc);
     }
     let end = QueueIssue::pending();
+    guest.commands.drain_present_inbox()?;
     guest.commands.enqueue_present(queue, job, end.clone())?;
-    guest.window.accept_present(window, index, end);
+    guest.window.accept_present(window, index, end)?;
     Ok(())
 }

@@ -1,5 +1,5 @@
 //! A physical host-point cohort shares allocation, not readiness or verdicts.
-use super::{Bank, Buffer, Context, Error, Verdict, read_verdict, record_copy};
+use super::{Bank, Buffer, Context, Error, Verdict, fence_direct_read, read_verdict, record_copy};
 use ash::vk;
 use std::{
     ptr::NonNull,
@@ -13,8 +13,9 @@ const MAX_BYTES: u64 = 256 << 10;
 /// Sibling commands write disjoint slices, never another point's snapshot.
 struct Cohort {
     bank: Arc<Bank>,
-    readback: Arc<Buffer>,
+    readback: Option<Arc<Buffer>>,
     mapped: NonNull<u32>,
+    direct: bool,
     pool: vk::CommandPool,
 }
 
@@ -25,7 +26,7 @@ unsafe impl Sync for Cohort {}
 
 impl Drop for Cohort {
     fn drop(&mut self) {
-        unsafe { self.readback.ctx.vk.destroy_command_pool(self.pool, None) };
+        unsafe { self.bank.buffer.ctx.vk.destroy_command_pool(self.pool, None) };
     }
 }
 
@@ -38,14 +39,19 @@ struct Writing {
 impl Writing {
     fn new(bank: &Arc<Bank>, count: usize, size: u64) -> Result<Self, Error> {
         let ctx = &bank.buffer.ctx;
-        let bytes = size * count as u64;
-        let readback = Buffer::readback(ctx, bytes)?;
-        let mapped = readback.map_readback()?.cast::<u32>();
-        // A missing copy must fail its ENABLED/MAGIC validation at every cut.
-        unsafe {
-            mapped
-                .as_ptr()
-                .write_bytes(0, bytes as usize / size_of::<u32>())
+        let (readback, mapped, direct) = if let Some(direct_ptr) = bank.direct_mapped() {
+            (None, direct_ptr, true)
+        } else {
+            let bytes = size * count as u64;
+            let readback = Buffer::readback(ctx, bytes)?;
+            let mapped = readback.map_readback()?.cast::<u32>();
+            // A missing copy must fail its ENABLED/MAGIC validation at every cut.
+            unsafe {
+                mapped
+                    .as_ptr()
+                    .write_bytes(0, bytes as usize / size_of::<u32>())
+            };
+            (Some(readback), mapped, false)
         };
         let pool = unsafe {
             ctx.vk.create_command_pool(
@@ -57,6 +63,7 @@ impl Writing {
             bank: bank.clone(),
             readback,
             mapped,
+            direct,
             pool,
         });
         let commands = unsafe {
@@ -101,11 +108,12 @@ impl<'a> Prefixes<'a> {
 
     pub(crate) fn recorded_storage(&self, points: usize) -> (usize, u64, usize) {
         debug_assert_eq!(self.remaining, 0);
-        (
-            points.div_ceil(self.capacity()),
-            points as u64 * self.size,
-            self.lanes,
-        )
+        let bytes = if self.bank.direct_mapped().is_some() {
+            0
+        } else {
+            points as u64 * self.size
+        };
+        (points.div_ceil(self.capacity()), bytes, self.lanes)
     }
 
     pub(crate) fn record(
@@ -126,8 +134,10 @@ impl<'a> Prefixes<'a> {
         }
         let work = self.writing.as_mut().unwrap();
         let command = work.commands.next().unwrap();
-        let offset = work.offset;
-        work.offset += self.size;
+        let offset = if work.cohort.direct { 0 } else { work.offset };
+        if !work.cohort.direct {
+            work.offset += self.size;
+        }
         self.remaining -= 1;
         let cohort = &work.cohort;
         let ctx = &self.bank.buffer.ctx;
@@ -135,14 +145,16 @@ impl<'a> Prefixes<'a> {
             ctx.vk
                 .begin_command_buffer(command, &vk::CommandBufferBeginInfo::default())?
         };
-        record_copy(
-            ctx,
-            command,
-            self.bank.buffer.handle,
-            cohort.readback.handle,
-            offset,
-            self.size,
-        );
+        if let Some(readback) = &cohort.readback {
+            record_copy(
+                ctx,
+                command,
+                self.bank.buffer.handle,
+                readback.handle,
+                offset,
+                self.size,
+            );
+        }
         finish(ctx, command);
         unsafe { ctx.vk.end_command_buffer(command)? };
         Ok(Prefix {
@@ -174,12 +186,17 @@ impl Prefix {
     pub(crate) fn verify(&self) -> Result<(), Error> {
         self.verdict
             .get_or_init(|| {
-                let mapped = unsafe {
-                    self.cohort
-                        .mapped
-                        .add(self.offset as usize / size_of::<u32>())
-                };
-                read_verdict(&self.cohort.bank, mapped, self.lanes, self.value)
+                if self.cohort.direct {
+                    fence_direct_read();
+                    read_verdict(&self.cohort.bank, self.cohort.mapped, self.lanes, self.value)
+                } else {
+                    let mapped = unsafe {
+                        self.cohort
+                            .mapped
+                            .add(self.offset as usize / size_of::<u32>())
+                    };
+                    read_verdict(&self.cohort.bank, mapped, self.lanes, self.value)
+                }
             })
             .check()
     }

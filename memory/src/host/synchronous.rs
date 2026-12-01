@@ -197,7 +197,15 @@ impl CpuGuard {
     }
 
     pub(super) fn preserve_generations(&self, addr: u64, size: u64) -> io::Result<()> {
-        self.state()?.sync.preserve(addr, size)
+        if !self.has_pending_generations() {
+            return Ok(());
+        }
+        let mut state = self.state()?;
+        let result = state.sync.preserve(addr, size);
+        if state.sync.generations.is_empty() {
+            self.set_has_pending_generations(false);
+        }
+        result
     }
 
     /// A pinned host copy will store through guest PTEs after releasing
@@ -332,6 +340,10 @@ impl CpuGuard {
             }
         }
         let generation = sync.generations.capture(mappings, all);
+        if !all.is_empty() {
+            self.set_has_pending_generations(true);
+            self.sync_fast_readers();
+        }
         Ok((generation, promoted))
     }
 

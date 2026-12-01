@@ -34,15 +34,17 @@ pub(super) fn service(slots: &[HostCallSlot]) -> RecorderService {
         // lends its live published Cpu and refreshes the Host pointer on rebind.
         let callbacks = unsafe { &mut *context.cast::<super::Callbacks>() };
         let cpu = unsafe { &mut *cpu };
-        if remaining(callbacks, Instant::now()) == 0 {
+        let at = callbacks.cached_now();
+        if remaining(callbacks, at) == 0 {
+            callbacks.clock_stride = 0;
             return RecorderReceipt::default();
         }
         if unsafe { callbacks.recorder.record(slot, cpu) }.is_err() {
             return RecorderReceipt::default();
         }
-        let at = Instant::now();
         let remaining_ns = remaining(callbacks, at);
         let result = if remaining_ns == 0 {
+            callbacks.clock_stride = 0;
             RecorderResult::Checkpoint
         } else {
             // A newly narrowed owner/timer deadline also narrows the host memo.
@@ -50,6 +52,9 @@ pub(super) fn service(slots: &[HostCallSlot]) -> RecorderService {
             callbacks.covered_until = callbacks
                 .covered_until
                 .min(at + Duration::from_nanos(remaining_ns));
+            if remaining_ns <= 24_000 {
+                callbacks.clock_stride = 0;
+            }
             RecorderResult::Completed
         };
         RecorderReceipt {

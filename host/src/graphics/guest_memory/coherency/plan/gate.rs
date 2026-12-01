@@ -227,6 +227,7 @@ impl Resources {
         if !plan.images.is_empty() {
             return Err("converted-cpu-write");
         }
+        self.aliases.sync_pools(&self.pools);
         let aliases = preparation
             .aliases
             .get_or_insert_with(|| self.aliases.prefix(preparation.workers.clone()));
@@ -403,6 +404,7 @@ impl Resources {
             .get_or_insert_with(|| self.aliases.prefix(preparation.workers.clone()));
         let _trace =
             platform::frame_trace::Span::begin("nvn_issue_aliases", format_args!("programs=1"));
+        self.aliases.sync_pools(&self.pools);
         let mut link_images =
             LinkImages::with_cache(&self.images, &self.pools, &mut preparation.link_cache);
         let (points, report_demands) = input.alias_input();

@@ -12,6 +12,74 @@ impl Default for CoverageEpoch {
     }
 }
 
+/// Disjoint physical-BDA → pool-serial index maintained by `Aliases`.
+#[derive(Clone, Default)]
+pub(super) struct PoolIndex {
+    /// Sorted, disjoint `(phys_start, phys_end, serial)`.
+    by_phys: Vec<(u64, u64, u64)>,
+    /// Direct lookup by `serial as usize` -> `Option<Range<u64>>`.
+    by_serial: Vec<Option<Range<u64>>>,
+}
+
+impl PoolIndex {
+    pub(super) fn register(&mut self, serial: u64, phys: Range<u64>) -> bool {
+        if phys.is_empty() {
+            return false;
+        }
+        let idx = serial as usize;
+        if let Some(Some(existing)) = self.by_serial.get(idx)
+            && *existing == phys
+        {
+            return false;
+        }
+        if idx >= self.by_serial.len() {
+            self.by_serial.resize(idx + 1, None);
+        }
+        self.by_serial[idx] = Some(phys.clone());
+        let pos = self.by_phys.partition_point(|&(s, _, _)| s < phys.start);
+        // Remove any stale overlapping physical intervals (e.g. from retired pools).
+        let mut drop_start = pos;
+        while drop_start > 0 && self.by_phys[drop_start - 1].1 > phys.start {
+            drop_start -= 1;
+        }
+        let mut drop_end = pos;
+        while drop_end < self.by_phys.len() && self.by_phys[drop_end].0 < phys.end {
+            drop_end += 1;
+        }
+        if drop_start < drop_end {
+            self.by_phys.drain(drop_start..drop_end);
+        }
+        self.by_phys.insert(drop_start, (phys.start, phys.end, serial));
+        true
+    }
+
+    pub(super) fn retire(&mut self, range: &Range<u64>) {
+        if self.by_phys.is_empty() || range.is_empty() {
+            return;
+        }
+        self.by_phys.retain(|&(s, e, serial)| {
+            if s < range.end && range.start < e {
+                if let Some(slot) = self.by_serial.get_mut(serial as usize) {
+                    *slot = None;
+                }
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    #[inline]
+    pub(super) fn serial_for_range(&self, start: u64, end: u64) -> Option<u64> {
+        if self.by_phys.is_empty() || start >= end {
+            return None;
+        }
+        let pos = self.by_phys.partition_point(|&(_, e, _)| e <= start);
+        let &(s, e, serial) = self.by_phys.get(pos)?;
+        (s <= start && end <= e).then_some(serial)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Planes {
     all: Intervals<OwnerPlane>,
@@ -23,6 +91,15 @@ pub(super) struct Planes {
     image_extents: Vec<Range<u64>>,
     // Conservative 256-bit 4 MiB bucket mask matching `nvn::physical::inputs::range_buckets`.
     image_buckets: [u64; 4],
+    // Per-pool live image interval count indexed by `pool_serial as usize`.
+    pool_live_images: Vec<u32>,
+    // Per-pool monotonic image mutation epoch indexed by `pool_serial as usize`.
+    pool_image_epochs: Vec<u64>,
+    // Inner approximation of contiguous `OwnerPlane::Raw` span per pool paired with
+    // the pool's image epoch when recorded.
+    pool_raw_span: Vec<Option<(u64, Range<u64>)>>,
+    // Images whose backing pool was not registered in `PoolIndex` at insertion time.
+    unmapped_image_count: u32,
     stale_removes: u32,
     image_insert_gen: u64,
 }
@@ -82,6 +159,120 @@ impl Planes {
     #[inline]
     pub fn image_insert_gen(&self) -> u64 {
         self.image_insert_gen
+    }
+
+    #[inline]
+    pub(super) fn pool_live_image_count(&self, serial: u64) -> u32 {
+        self.pool_live_images
+            .get(serial as usize)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    #[inline]
+    pub(super) fn pool_image_epoch(&self, serial: u64) -> u64 {
+        self.pool_image_epochs
+            .get(serial as usize)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    #[inline]
+    pub(super) fn pool_covers_raw(&self, serial: u64, range: &Range<u64>) -> bool {
+        let epoch = self.pool_image_epoch(serial);
+        self.pool_raw_span
+            .get(serial as usize)
+            .and_then(Option::as_ref)
+            .is_some_and(|(recorded, span)| {
+                *recorded == epoch && span.start <= range.start && range.end <= span.end
+            })
+    }
+
+    #[inline]
+    pub(super) fn has_unmapped_images(&self) -> bool {
+        self.unmapped_image_count != 0
+    }
+
+    pub(super) fn on_pool_registered(&mut self, serial: u64, phys: &Range<u64>) {
+        if self.unmapped_image_count != 0 && self.live_images.any_overlap(phys.clone()) {
+            self.note_pool_image(Some(serial), phys);
+        }
+    }
+
+    fn note_pool_image(&mut self, serial: Option<u64>, range: &Range<u64>) {
+        if let Some(s) = serial {
+            let idx = s as usize;
+            if idx >= self.pool_live_images.len() {
+                self.pool_live_images.resize(idx + 1, 0);
+                self.pool_image_epochs.resize(idx + 1, 0);
+            }
+            self.pool_live_images[idx] = self.pool_live_images[idx].saturating_add(1);
+            self.pool_image_epochs[idx] = self.pool_image_epochs[idx].wrapping_add(1);
+            if let Some(raw) = self.pool_raw_span.get_mut(idx) {
+                *raw = None;
+            }
+        } else {
+            self.unmapped_image_count = self.unmapped_image_count.saturating_add(1);
+            self.clear_pool_raw(None, range);
+        }
+    }
+
+    fn note_pool_raw(&mut self, serial: Option<u64>, range: &Range<u64>) {
+        let Some(s) = serial else {
+            return;
+        };
+        let idx = s as usize;
+        let epoch = self.pool_image_epoch(s);
+        if idx >= self.pool_raw_span.len() {
+            self.pool_raw_span.resize(idx + 1, None);
+        }
+        match &mut self.pool_raw_span[idx] {
+            Some((recorded, span))
+                if *recorded == epoch && range.start <= span.end && span.start <= range.end =>
+            {
+                span.start = span.start.min(range.start);
+                span.end = span.end.max(range.end);
+            }
+            Some((recorded, span)) if *recorded == epoch => {
+                if range.end - range.start > span.end - span.start {
+                    *span = range.clone();
+                }
+            }
+            slot => {
+                *slot = Some((epoch, range.clone()));
+            }
+        }
+    }
+
+    fn clear_pool_raw(&mut self, serial: Option<u64>, range: &Range<u64>) {
+        if let Some(s) = serial {
+            if let Some(slot) = self.pool_raw_span.get_mut(s as usize) {
+                *slot = None;
+            }
+        } else {
+            for slot in &mut self.pool_raw_span {
+                if slot
+                    .as_ref()
+                    .is_some_and(|(_, s)| s.start < range.end && range.start < s.end)
+                {
+                    *slot = None;
+                }
+            }
+        }
+    }
+
+    fn clear_all_pool_images(&mut self) {
+        self.pool_live_images.fill(0);
+        self.unmapped_image_count = 0;
+    }
+
+    fn image_pool_serial(image: &Image, pool_index: &PoolIndex) -> Option<u64> {
+        if let Some((pool, _)) = &image.geometry.cpu {
+            return Some(pool.serial);
+        }
+        let first = image.geometry.ranges.first()?;
+        let last = image.geometry.ranges.last()?;
+        pool_index.serial_for_range(first.start, last.end)
     }
 
     /// Negative nomination only: the overlay may mask an accepted hit.
@@ -170,28 +361,49 @@ impl Planes {
         }
     }
 
-    pub fn maybe_refresh_image_extents(&mut self) {
+    pub fn maybe_refresh_image_extents(&mut self, pool_index: &PoolIndex) {
         if !self.live_images.any() {
             self.image_extents.clear();
             self.image_buckets = [0; 4];
+            self.clear_all_pool_images();
             self.stale_removes = 0;
         } else if self.stale_removes >= STALE_REFRESH_THRESHOLD {
-            self.refresh_image_extents();
+            self.refresh_image_extents(pool_index);
         }
     }
 
-    pub fn refresh_image_extents(&mut self) {
+    pub(super) fn reclassify_images(&mut self, pool_index: &PoolIndex) {
+        self.stale_removes = self.stale_removes.max(1);
+        self.refresh_image_extents(pool_index);
+    }
+
+    pub fn refresh_image_extents(&mut self, pool_index: &PoolIndex) {
         if self.stale_removes == 0 {
             return;
         }
         self.image_extents.clear();
         self.image_buckets = [0; 4];
+        self.clear_all_pool_images();
         self.stale_removes = 0;
         if !self.live_images.any() {
             return;
         }
         for (range, ()) in self.live_images.ranges() {
             self.image_buckets = buckets_or(self.image_buckets, range_buckets(range.start, range.end));
+            if let Some(s) = pool_index.serial_for_range(range.start, range.end) {
+                let idx = s as usize;
+                if idx >= self.pool_live_images.len() {
+                    self.pool_live_images.resize(idx + 1, 0);
+                    self.pool_image_epochs.resize(idx + 1, 0);
+                }
+                self.pool_live_images[idx] = self.pool_live_images[idx].saturating_add(1);
+                self.pool_image_epochs[idx] = self.pool_image_epochs[idx].wrapping_add(1);
+                if let Some(raw) = self.pool_raw_span.get_mut(idx) {
+                    *raw = None;
+                }
+            } else {
+                self.unmapped_image_count = self.unmapped_image_count.saturating_add(1);
+            }
             if let Some(last) = self.image_extents.last_mut()
                 && range.start <= last.end.saturating_add(MERGE_GAP)
             {
@@ -202,27 +414,58 @@ impl Planes {
         }
     }
 
-    pub fn set(&mut self, range: Range<u64>, value: OwnerPlane) {
-        if matches!(value, OwnerPlane::Image(_)) {
-            self.live_images.set(range.clone(), ());
-            self.insert_image_extent(range.clone());
-        } else if self.may_have_image(&range) {
-            self.live_images.remove(range.clone());
-            if !self.live_images.any() {
-                self.image_extents.clear();
-                self.image_buckets = [0; 4];
-                self.stale_removes = 0;
-            } else {
-                self.stale_removes = self.stale_removes.saturating_add(1);
+    pub fn set(&mut self, range: Range<u64>, value: OwnerPlane, pool_index: &PoolIndex) {
+        match &value {
+            OwnerPlane::Image(image) => {
+                let serial = Self::image_pool_serial(image, pool_index);
+                self.live_images.set(range.clone(), ());
+                self.insert_image_extent(range.clone());
+                self.note_pool_image(serial, &range);
+            }
+            OwnerPlane::Raw => {
+                let serial = pool_index.serial_for_range(range.start, range.end);
+                if self.may_have_image(&range) {
+                    self.live_images.remove(range.clone());
+                    if !self.live_images.any() {
+                        self.image_extents.clear();
+                        self.image_buckets = [0; 4];
+                        self.clear_all_pool_images();
+                        self.stale_removes = 0;
+                    } else {
+                        self.stale_removes = self.stale_removes.saturating_add(1);
+                    }
+                }
+                self.note_pool_raw(serial, &range);
+            }
+            _ => {
+                let serial = pool_index.serial_for_range(range.start, range.end);
+                self.clear_pool_raw(serial, &range);
+                if self.may_have_image(&range) {
+                    self.live_images.remove(range.clone());
+                    if !self.live_images.any() {
+                        self.image_extents.clear();
+                        self.image_buckets = [0; 4];
+                        self.clear_all_pool_images();
+                        self.stale_removes = 0;
+                    } else {
+                        self.stale_removes = self.stale_removes.saturating_add(1);
+                    }
+                }
             }
         }
         self.all.set(range, value);
     }
 
-    pub fn set_disjoint(&mut self, ranges: &[Range<u64>], value: OwnerPlane) {
-        if matches!(value, OwnerPlane::Image(_)) {
+    pub fn set_disjoint(
+        &mut self,
+        ranges: &[Range<u64>],
+        value: OwnerPlane,
+        pool_index: &PoolIndex,
+    ) {
+        if let OwnerPlane::Image(image) = &value {
+            let serial = Self::image_pool_serial(image, pool_index);
             self.live_images.set_disjoint(ranges, ());
-            if let Some(first) = ranges.first() {
+            if let (Some(first), Some(last)) = (ranges.first(), ranges.last()) {
                 // Tiled images arrive in sorted order; merge coalesced spans.
                 let mut cur = first.clone();
                 for r in &ranges[1..] {
@@ -234,28 +477,38 @@ impl Planes {
                     }
                 }
                 self.insert_image_extent(cur);
+                self.note_pool_image(serial, &(first.start..last.end));
             }
-        } else if let (Some(first), Some(last)) = (ranges.first(), ranges.last())
-            && self.may_have_image(&(first.start..last.end))
-        {
-            self.live_images.remove_disjoint(ranges);
-            if !self.live_images.any() {
-                self.image_extents.clear();
-                self.image_buckets = [0; 4];
-                self.stale_removes = 0;
-            } else {
-                self.stale_removes = self.stale_removes.saturating_add(1);
+        } else if let (Some(first), Some(last)) = (ranges.first(), ranges.last()) {
+            let span = first.start..last.end;
+            let serial = pool_index.serial_for_range(span.start, span.end);
+            if !matches!(value, OwnerPlane::Raw) {
+                self.clear_pool_raw(serial, &span);
+            }
+            if self.may_have_image(&span) {
+                self.live_images.remove_disjoint(ranges);
+                if !self.live_images.any() {
+                    self.image_extents.clear();
+                    self.image_buckets = [0; 4];
+                    self.clear_all_pool_images();
+                    self.stale_removes = 0;
+                } else {
+                    self.stale_removes = self.stale_removes.saturating_add(1);
+                }
             }
         }
         self.all.set_disjoint(ranges, value);
     }
 
-    pub fn remove(&mut self, range: Range<u64>) {
+    pub fn remove(&mut self, range: Range<u64>, pool_index: &PoolIndex) {
+        let serial = pool_index.serial_for_range(range.start, range.end);
+        self.clear_pool_raw(serial, &range);
         if self.may_have_image(&range) {
             self.live_images.remove(range.clone());
             if !self.live_images.any() {
                 self.image_extents.clear();
                 self.image_buckets = [0; 4];
+                self.clear_all_pool_images();
                 self.stale_removes = 0;
             } else {
                 self.stale_removes = self.stale_removes.saturating_add(1);
@@ -264,7 +517,7 @@ impl Planes {
         self.all.remove(range);
     }
 
-    pub fn commit(&mut self, overlay: Self) {
+    pub fn commit(&mut self, overlay: Self, pool_index: &PoolIndex) {
         if !overlay.all.any() {
             return;
         }
@@ -272,8 +525,54 @@ impl Planes {
             // The overlay already describes the accepted state; no prior
             // coverage needs to survive.
             *self = overlay;
-            self.maybe_refresh_image_extents();
+            self.maybe_refresh_image_extents(pool_index);
             return;
+        }
+        // Merge per-pool raw spans conservatively: invalidate any accepted raw span
+        // overlapped by a non-Raw overlay range, and extend with Raw overlay spans.
+        if !self.pool_raw_span.is_empty() || !overlay.pool_raw_span.is_empty() {
+            let len = self.pool_raw_span.len().max(overlay.pool_raw_span.len());
+            if self.pool_raw_span.len() < len {
+                self.pool_raw_span.resize(len, None);
+            }
+            for (idx, slot) in self.pool_raw_span.iter_mut().enumerate() {
+                if overlay
+                    .pool_live_images
+                    .get(idx)
+                    .copied()
+                    .unwrap_or(0)
+                    != 0
+                {
+                    *slot = None;
+                    continue;
+                }
+                let epoch = self.pool_image_epochs.get(idx).copied().unwrap_or(0);
+                if let Some((recorded, existing)) = slot.as_ref()
+                    && (*recorded != epoch
+                        || overlay
+                            .all
+                            .overlaps(existing.clone())
+                            .any(|(_, plane)| !matches!(plane, OwnerPlane::Raw)))
+                {
+                    *slot = None;
+                }
+                if let Some((_, ov_raw)) = overlay.pool_raw_span.get(idx).and_then(Option::as_ref) {
+                    match slot {
+                        Some((_, span))
+                            if ov_raw.start <= span.end && span.start <= ov_raw.end =>
+                        {
+                            span.start = span.start.min(ov_raw.start);
+                            span.end = span.end.max(ov_raw.end);
+                        }
+                        Some((_, span)) => {
+                            if ov_raw.end - ov_raw.start > span.end - span.start {
+                                *span = ov_raw.clone();
+                            }
+                        }
+                        None => *slot = Some((epoch, ov_raw.clone())),
+                    }
+                }
+            }
         }
         // Any range written in `overlay.all` masks prior live image ownership;
         // `overlay.live_images` restores the exact image ranges from the overlay.
@@ -288,9 +587,23 @@ impl Planes {
         if !self.live_images.any() {
             self.image_extents.clear();
             self.image_buckets = [0; 4];
+            self.clear_all_pool_images();
             self.stale_removes = 0;
             return;
         }
+        if overlay.pool_live_images.len() > self.pool_live_images.len() {
+            self.pool_live_images.resize(overlay.pool_live_images.len(), 0);
+            self.pool_image_epochs.resize(overlay.pool_live_images.len(), 0);
+        }
+        for (idx, &count) in overlay.pool_live_images.iter().enumerate() {
+            if count != 0 {
+                self.pool_live_images[idx] = self.pool_live_images[idx].saturating_add(count);
+                self.pool_image_epochs[idx] = self.pool_image_epochs[idx].wrapping_add(1);
+            }
+        }
+        self.unmapped_image_count = self
+            .unmapped_image_count
+            .saturating_add(overlay.unmapped_image_count);
         for ext in overlay.image_extents {
             self.insert_image_extent(ext);
         }
@@ -301,7 +614,7 @@ impl Planes {
         } else {
             self.stale_removes = self.stale_removes.saturating_add(overlay.stale_removes);
         }
-        self.maybe_refresh_image_extents();
+        self.maybe_refresh_image_extents(pool_index);
     }
 
     /// Preserve the original address order while omitting non-image members.

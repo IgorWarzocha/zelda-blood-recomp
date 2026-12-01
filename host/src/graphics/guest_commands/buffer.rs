@@ -327,17 +327,40 @@ impl RecorderEvent {
         )
     }
 
-    pub(in crate::graphics) fn capture(
-        guest: &GuestDevice,
+    pub(in crate::graphics) fn capture_shared(
+        events: &events::SharedEvents,
         call: &Call<'_>,
         name: &str,
     ) -> Result<Self, BootFault> {
-        events::Action::decode(&guest.commands, call, name).map(|event| Self(Some(event)))
+        events::Action::decode_shared(events, call, name).map(|event| Self(Some(event)))
     }
 
     pub(in crate::graphics) fn empty() -> Self {
         Self(None)
     }
+}
+
+/// Record a pre-captured NVN event wait/signal using only the per-buffer
+/// recorder lock, completely off `owners.gpu`.
+pub(in crate::graphics) fn record_event(
+    recorder: &mut Recorder,
+    call: &mut Call<'_>,
+    event: RecorderEvent,
+) -> Result<(), BootFault> {
+    let address = call.cpu.x[0];
+    let Recorder { buffer, .. } = recorder;
+    let buffer = buffer
+        .as_mut()
+        .ok_or_else(|| fault(("retired NVN command buffer", address)))?;
+    let event = event.0.expect("captured recorder event");
+    if !buffer.can_charge(24) {
+        buffer.refill_command(call, 24)?;
+        return Ok(());
+    }
+    buffer.charge(24)?;
+    buffer.seal_chunk()?;
+    buffer.list()?.parts.push(Part::Point(Point::Event(event)));
+    Ok(())
 }
 
 pub(in crate::graphics) fn record_native(

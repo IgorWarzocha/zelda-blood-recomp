@@ -9,6 +9,11 @@ use cpu::Cpu;
 use std::mem::{MaybeUninit, take};
 
 const MAX_GRANT: u64 = 250_000;
+/// Stride between fresh `clock_gettime` probes on fast non-blocking host calls
+/// while comfortably inside the 250 µs grant.
+const HOST_CLOCK_STRIDE: u32 = 16;
+/// Safety margin before deadline expiry where every call samples exact `monotonic_ns()`.
+const CLOCK_SAFETY_MARGIN_NS: u64 = 24_000;
 
 #[inline]
 fn monotonic_ns() -> Option<u64> {
@@ -43,6 +48,7 @@ unsafe extern "C" fn cg_native_leaf_admit(pc: u64) -> i32 {
             (*frame).leaf_clock_failed = true;
             return 0;
         };
+        (*frame).last_clock_ns = now;
         if now >= (*frame).checkpoint_after_ns {
             return 0;
         }
@@ -54,10 +60,29 @@ unsafe fn checkpoint_clock() -> Step<(bool, u64)> {
     stop_check()?;
     let frame = current();
     (*frame).counters.requested += 1;
-    if !(*frame).leaf_clock_failed
-        && let Some(now) = monotonic_ns()
+    if (*frame).leaf_clock_failed {
+        return Err(fault(format_args!("cooperative checkpoint clock failed")));
+    }
+    let deadline = (*frame).checkpoint_after_ns;
+    let cached = (*frame).last_clock_ns;
+    let stride = (*frame).clock_stride;
+    if deadline != 0
+        && cached != 0
+        && stride != 0
+        && cached.saturating_add(CLOCK_SAFETY_MARGIN_NS) < deadline
     {
-        return Ok((now >= (*frame).checkpoint_after_ns, now));
+        (*frame).clock_stride = stride - 1;
+        return Ok((false, cached));
+    }
+    if let Some(now) = monotonic_ns() {
+        (*frame).last_clock_ns = now;
+        let due = now >= deadline;
+        (*frame).clock_stride = if !due && now.saturating_add(CLOCK_SAFETY_MARGIN_NS) < deadline {
+            HOST_CLOCK_STRIDE - 1
+        } else {
+            0
+        };
+        return Ok((due, now));
     }
     Err(fault(format_args!("cooperative checkpoint clock failed")))
 }
@@ -71,11 +96,27 @@ pub unsafe fn try_service(cpu: *mut Cpu, imm: u32) -> Step<bool> {
     if (*frame).leaf_clock_failed {
         return Ok(false);
     }
-    let Some(start) = monotonic_ns() else {
-        return Ok(false);
+    let deadline = (*frame).checkpoint_after_ns;
+    let cached = (*frame).last_clock_ns;
+    let stride = (*frame).clock_stride;
+    let start = if deadline != 0
+        && cached != 0
+        && stride != 0
+        && cached.saturating_add(CLOCK_SAFETY_MARGIN_NS) < deadline
+    {
+        (*frame).clock_stride = stride - 1;
+        cached
+    } else {
+        let Some(now) = monotonic_ns() else {
+            return Ok(false);
+        };
+        (*frame).last_clock_ns = now;
+        (*frame).clock_stride = HOST_CLOCK_STRIDE - 1;
+        now
     };
     let receipt = service((*(*frame).call).context, imm, (*cpu).x[0], (*cpu).pc);
     if receipt.remaining_ns == 0 {
+        (*frame).clock_stride = 0;
         return Ok(false);
     }
     if receipt.remaining_ns > MAX_GRANT {
@@ -84,6 +125,9 @@ pub unsafe fn try_service(cpu: *mut Cpu, imm: u32) -> Step<bool> {
     (*cpu).x[0] = receipt.value;
     (*frame).counters.svc += 1;
     (*frame).checkpoint_after_ns = start + receipt.remaining_ns;
+    if receipt.remaining_ns <= CLOCK_SAFETY_MARGIN_NS {
+        (*frame).clock_stride = 0;
+    }
     Ok(true)
 }
 
@@ -102,6 +146,7 @@ pub unsafe fn checkpoint(cpu: *mut Cpu) -> Step<bool> {
     let Some(start) = monotonic_ns() else {
         return Err(fault(format_args!("cooperative checkpoint clock failed")));
     };
+    (*frame).last_clock_ns = start;
     if start < (*frame).checkpoint_after_ns {
         return Ok(false);
     }
@@ -118,13 +163,25 @@ pub unsafe fn checkpoint(cpu: *mut Cpu) -> Step<bool> {
     }
     // Anchor before the callback: scheduling/return time cannot extend a grant.
     (*frame).checkpoint_after_ns = start + remaining;
+    (*frame).clock_stride = if remaining > CLOCK_SAFETY_MARGIN_NS {
+        HOST_CLOCK_STRIDE - 1
+    } else {
+        0
+    };
     Ok(true)
 }
 
 // Host callback calls this between its two logical operations, before a
 // possible nested guest entry. It must return normally even when stopped.
 unsafe extern "C" fn prepare_host_call(dispatch: *mut Dispatch) -> u32 {
-    (*current()).checkpoint_after_ns = (*dispatch).start_ns + (*dispatch).remaining_ns;
+    let frame = current();
+    (*frame).last_clock_ns = (*dispatch).start_ns;
+    (*frame).checkpoint_after_ns = (*dispatch).start_ns + (*dispatch).remaining_ns;
+    (*frame).clock_stride = if (*dispatch).remaining_ns > CLOCK_SAFETY_MARGIN_NS {
+        HOST_CLOCK_STRIDE - 1
+    } else {
+        0
+    };
     let stop = stop_value();
     fp::host();
     stop
@@ -187,15 +244,24 @@ unsafe fn complete_recorder(
         // Only the rendezvous remains. Redispatch would repeat the setter.
         (*frame).counters.actual += 1;
         (*frame).checkpoint_after_ns = 0;
+        (*frame).clock_stride = 0;
+        let anchor = monotonic_ns().unwrap_or(start);
+        (*frame).last_clock_ns = anchor;
         let remaining = callback(cpu, 11, 0, 0)?;
         if remaining > MAX_GRANT {
             return Err(fault(format_args!("invalid cooperative recorder grant")));
         }
-        (*frame).checkpoint_after_ns = start + remaining;
+        (*frame).checkpoint_after_ns = anchor + remaining;
+        if remaining > CLOCK_SAFETY_MARGIN_NS {
+            (*frame).clock_stride = HOST_CLOCK_STRIDE - 1;
+        }
     } else {
         (*frame).checkpoint_after_ns = (*frame)
             .checkpoint_after_ns
             .min(start + receipt.remaining_ns);
+        if receipt.remaining_ns <= CLOCK_SAFETY_MARGIN_NS {
+            (*frame).clock_stride = 0;
+        }
     }
     Ok(true)
 }

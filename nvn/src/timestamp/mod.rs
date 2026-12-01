@@ -10,11 +10,32 @@ use crate::{
     context::Context,
 };
 use ash::{ext, vk};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub(crate) use epoch::Clock;
 pub(crate) use query::Batch;
 pub(crate) use storage::POOLED_SLOTS;
+
+/// Matches `vk/src/gpu/logical/policy.rs`: Vulkan 1.2 `hostQueryReset` is
+/// enabled whenever the physical device supports it.
+pub(crate) fn host_query_reset(ctx: &Context) -> bool {
+    static CACHED: OnceLock<(vk::PhysicalDevice, bool)> = OnceLock::new();
+    let query = || {
+        let mut v12 = vk::PhysicalDeviceVulkan12Features::default();
+        let mut features2 = vk::PhysicalDeviceFeatures2::default().push_next(&mut v12);
+        unsafe {
+            ctx.instance
+                .get_physical_device_features2(ctx.physical, &mut features2);
+        }
+        v12.host_query_reset != 0
+    };
+    let &(physical, supported) = CACHED.get_or_init(|| (ctx.physical, query()));
+    if physical == ctx.physical {
+        supported
+    } else {
+        query()
+    }
+}
 
 pub(crate) struct Support {
     pub api: ext::calibrated_timestamps::Device,

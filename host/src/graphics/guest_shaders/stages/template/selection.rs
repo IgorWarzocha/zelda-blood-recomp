@@ -18,6 +18,73 @@ struct Prior {
     words: Weak<[Option<u32>]>,
 }
 
+/// Shared per-`StageTemplate` material loan cache so brand-new cold `StageSite`s
+/// (after frustum culling or new control-memory slots) avoid `recipes.select_material`.
+#[derive(Default)]
+pub(super) struct TemplateMaterials {
+    entries: RwLock<Vec<Prior>>,
+}
+
+impl TemplateMaterials {
+    pub(super) fn lend(
+        &self,
+        words: &Arc<[Option<u32>]>,
+        directories: [u64; 2],
+        null_descriptor: bool,
+        scope: &Arc<DescriptorScope>,
+    ) -> Option<materials::Selected> {
+        let entries = self.entries.read().ok()?;
+        for entry in entries.iter() {
+            let Some(product) = entry.product.upgrade() else {
+                continue;
+            };
+            let key = &product.cache_key;
+            if key.directories != directories || key.null_descriptor != null_descriptor {
+                continue;
+            }
+            if !std::ptr::eq(entry.words.as_ptr(), Arc::as_ptr(words))
+                && !Arc::ptr_eq(&key.words, words)
+                && key.words != *words
+            {
+                continue;
+            }
+            if !product.witnesses.is_empty()
+                && entry.scope.as_ptr() != Arc::as_ptr(scope)
+                && !scope.qualifies_witnesses(&product.witnesses)
+            {
+                continue;
+            }
+            return Some(materials::Selected::loan(product));
+        }
+        None
+    }
+
+    pub(super) fn remember(
+        &self,
+        selected: &materials::Selected,
+        scope: &Arc<DescriptorScope>,
+        words: &Arc<[Option<u32>]>,
+    ) {
+        let Ok(mut entries) = self.entries.write() else {
+            return;
+        };
+        let nominated = selected.nominate();
+        entries
+            .retain(|prior| prior.product.strong_count() != 0 && !prior.product.ptr_eq(&nominated));
+        if entries.len() >= 32 {
+            entries.pop();
+        }
+        entries.insert(
+            0,
+            Prior {
+                product: nominated,
+                scope: Arc::downgrade(scope),
+                words: Arc::downgrade(words),
+            },
+        );
+    }
+}
+
 impl StageSite {
     pub(super) const INLINE_BYTES: usize = size_of::<Site>() + 2 * size_of::<usize>();
 
@@ -37,13 +104,14 @@ impl StageSite {
         &self,
         input: &resident::PacketInputs<'_>,
         cache: &resident::NativeCache,
+        shared_templates: &resident::TemplateCache,
         device: &mut Preparation,
     ) -> Result<Arc<StagePacket>, BootFault> {
         self.0
             .publication
             .lock()
             .map_err(fault)?
-            .packet(input, cache, device)
+            .packet(input, cache, Some(shared_templates), device)
     }
 
     /// ReBAR publication slabs are strictly transient and never pinned by a

@@ -6,6 +6,7 @@ pub(super) struct Effect {
     all: Box<[Access]>,
     writers: Box<[usize]>,
     pub(super) ready: Arc<AtomicU64>,
+    pub(super) exclusive_ready: Arc<AtomicU64>,
 }
 
 impl Effect {
@@ -19,6 +20,7 @@ impl Effect {
                 .collect(),
             all: all.into_boxed_slice(),
             ready: Arc::default(),
+            exclusive_ready: Arc::default(),
         }
     }
 
@@ -38,8 +40,8 @@ impl Effect {
 
     pub fn bytes(&self) -> usize {
         size_of::<Self>()
-            + 4 * size_of::<usize>()
-            + size_of::<AtomicU64>()
+            + 8 * size_of::<usize>()
+            + 2 * size_of::<AtomicU64>()
             + size_of_val(self.all.as_ref())
             + size_of_val(self.writers.as_ref())
     }

@@ -59,26 +59,34 @@ impl Cut<'_> {
         if range.is_empty() {
             return;
         }
+        let pool_serial = self
+            .accepted
+            .pool_index
+            .serial_for_range(range.start, range.end);
         // This is positive authority for every byte, not absence of a writer.
         // The accepted ledger stays borrowed for the entire cut. Any pending
         // overlap keeps the ordered overlay path, including Image producers.
         let retained = if !self.state.pending.current.any_overlap(range.clone()) {
             if matches!(plane, OwnerPlane::Raw) {
-                let mru = &mut self.state.accepted_covers_raw_mru;
-                if let Some(pos) = mru
-                    .iter()
-                    .position(|&(s, e, _)| s == range.start && e == range.end)
-                {
-                    let entry = mru[pos];
-                    if pos > 0 {
-                        mru[..=pos].rotate_right(1);
-                    }
-                    entry.2
+                if pool_serial.is_some_and(|s| self.accepted.current.pool_covers_raw(s, &range)) {
+                    true
                 } else {
-                    let covered = self.accepted.current.covers(&range, &plane);
-                    mru.rotate_right(1);
-                    mru[0] = (range.start, range.end, covered);
-                    covered
+                    let mru = &mut self.state.accepted_covers_raw_mru;
+                    if let Some(pos) = mru
+                        .iter()
+                        .position(|&(s, e, _)| s == range.start && e == range.end)
+                    {
+                        let entry = mru[pos];
+                        if pos > 0 {
+                            mru[..=pos].rotate_right(1);
+                        }
+                        entry.2
+                    } else {
+                        let covered = self.accepted.current.covers(&range, &plane);
+                        mru.rotate_right(1);
+                        mru[0] = (range.start, range.end, covered);
+                        covered
+                    }
                 }
             } else {
                 self.accepted.current.covers(&range, &plane)
@@ -90,13 +98,20 @@ impl Cut<'_> {
             self.state.pending.words.invalidate(range.clone());
             self.state.record_word_invalidation(range.clone());
         }
-        self.state.replicas.invalidate(&range, None);
+        if pool_serial
+            .is_none_or(|serial| self.state.replicas.pool_may_have_replicas(serial, &range))
+        {
+            self.state.replicas.invalidate(&range, None);
+        }
         if retained {
             // Equal ownership does not establish equal content. Keep the write
             // to revoke exact CPU visibility at submission.
             self.state.pending.raw_writes.record(range);
         } else {
-            self.state.pending.current.set(range, plane);
+            self.state
+                .pending
+                .current
+                .set(range, plane, &self.accepted.pool_index);
         }
     }
 
@@ -112,19 +127,38 @@ impl Cut<'_> {
         raw_writes.clear();
         let accepted_has_images = self.accepted.current.has_any_images();
         let pending_has_images = self.state.pending.current.has_any_images();
-        if !accepted_has_images && !pending_has_images {
-            if let Raw::Program(physical) = raw
-                && physical.potential_writers().next().is_some()
+        let point_pools_image_free = match &images {
+            Images::Point(point, _) if accepted_has_images || pending_has_images => {
+                if point.raw_pools_complete
+                    && !self.accepted.current.has_unmapped_images()
+                    && !self.state.pending.current.has_unmapped_images()
+                {
+                    point.raw_pools.iter().all(|&serial| {
+                        self.accepted.current.pool_live_image_count(serial) == 0
+                            && self.state.pending.current.pool_live_image_count(serial) == 0
+                    })
+                } else {
+                    point.raw_envelope.as_ref().is_some_and(|env| {
+                        !self.accepted.current.may_have_image(env)
+                            && !self.state.pending.current.may_have_image(env)
+                    })
+                }
+            }
+            _ => false,
+        };
+        if (!accepted_has_images && !pending_has_images) || point_pools_image_free {
+            let has_writes = match &images {
+                Images::Point(point, _) => point.has_raw_writes,
+                Images::Single(_) => matches!(raw, Raw::Program(_)),
+            };
+            if has_writes
+                && let Raw::Program(program) = raw
             {
-                raw.visit(
-                    [0; 4],
-                    |_| false,
-                    |bytes, _| {
-                        if bytes.write && bytes.size != 0 {
-                            raw_writes.push(bytes.address..bytes.address + bytes.size);
-                        }
-                    },
-                );
+                for bytes in program.potential_writers() {
+                    if bytes.size != 0 {
+                        raw_writes.push(bytes.address..bytes.address + bytes.size);
+                    }
+                }
             }
         } else {
             let accepted_current = &self.accepted.current;
@@ -196,22 +230,38 @@ impl Cut<'_> {
         }
         coalesce_raw_writes(raw_writes);
         // A group_ready group is read-only and stays ready across work.seal()
-        // and represented_elsewhere(). Collect only unready groups in one pass
-        // and drive writer checks, acquisition, admission and writes from them.
-        let mut unready = Vec::new();
+        // and represented_elsewhere(). An exclusive-ready writer group already
+        // owns every byte cleanly and has recorded its write in this prefix.
+        let mut unready: smallvec::SmallVec<[rows::Group<'a>; 8]> = smallvec::SmallVec::new();
+        let mut exclusive_skipped: smallvec::SmallVec<[rows::Group<'a>; 4]> =
+            smallvec::SmallVec::new();
+        let allow_exclusive_skip = raw_writes.is_empty();
         match images {
             Images::Point(point, selected) => {
                 point.visit_groups(selected, |group| {
-                    if !self.state.replicas.group_ready(group) {
-                        unready.push(group);
+                    if self.state.replicas.group_ready(group) {
+                        return;
                     }
+                    if allow_exclusive_skip && self.state.replicas.group_exclusive_ready(group) {
+                        exclusive_skipped.push(group);
+                        return;
+                    }
+                    unready.push(group);
                 });
             }
             Images::Single(group) => {
                 if !self.state.replicas.group_ready(group) {
-                    unready.push(group);
+                    if allow_exclusive_skip && self.state.replicas.group_exclusive_ready(group) {
+                        exclusive_skipped.push(group);
+                    } else {
+                        unready.push(group);
+                    }
                 }
             }
+        }
+        // If any unready group also writes an image, check all writers together.
+        if !exclusive_skipped.is_empty() && unready.iter().any(|g| !g.read_only()) {
+            unready.extend(exclusive_skipped.drain(..));
         }
         // The raw walk only nominates bridges into local scratch. Check the
         // first writer fault before any fallible acquisition or plane updates.
@@ -333,7 +383,11 @@ impl Cut<'_> {
         if diag::active() {
             work.record_diag(&mut self.state.diag);
         }
+        if work.is_empty() && unready.is_empty() && raw_writes.is_empty() {
+            return Ok(work);
+        }
         let mut words_mutated = false;
+        let had_bridges = !work.is_empty();
         for (image, spans, to_raw) in work.groups() {
             if to_raw {
                 self.state.pending.words.invalidate_disjoint(spans);
@@ -347,14 +401,39 @@ impl Cut<'_> {
                 continue;
             }
             let mirror = OwnerPlane::Mirrored(image.surface.downgrade());
-            self.state.pending.current.set_disjoint(spans, mirror);
+            self.state
+                .pending
+                .current
+                .set_disjoint(spans, mirror, &self.accepted.pool_index);
+        }
+        // If a bridge in this operation downgraded an exclusive-ready group,
+        // re-admit and re-apply its writes on the ordinary path.
+        if had_bridges && !exclusive_skipped.is_empty() {
+            for group in exclusive_skipped {
+                if !self.state.replicas.group_exclusive_ready(group) {
+                    unready.push(group);
+                }
+            }
         }
         for &group in &unready {
             if self.state.replicas.group_ready(group) {
                 continue;
             }
             for access in group.all().filter(|a| a.read || a.write) {
-                self.state.replicas.admit(&access.image);
+                let serial = access
+                    .image
+                    .geometry
+                    .cpu
+                    .as_ref()
+                    .map(|(p, _)| p.serial)
+                    .or_else(|| {
+                        let first = access.image.geometry.ranges.first()?;
+                        let last = access.image.geometry.ranges.last()?;
+                        self.accepted
+                            .pool_index
+                            .serial_for_range(first.start, last.end)
+                    });
+                self.state.replicas.admit(&access.image, serial);
             }
             if group.read_only() {
                 self.state.replicas.admit_group(group);
@@ -394,10 +473,16 @@ impl Cut<'_> {
                 }
             } else {
                 let ranges = &access.image.geometry.ranges;
-                self.state
-                    .pending
-                    .current
-                    .set_disjoint(ranges, OwnerPlane::Image(Arc::new(access.image.clone())));
+                self.state.pending.current.set_disjoint(
+                    ranges,
+                    OwnerPlane::Image(Arc::new(access.image.clone())),
+                    &self.accepted.pool_index,
+                );
+            }
+        }
+        for &group in &unready {
+            if !group.read_only() {
+                self.state.replicas.admit_exclusive_group(group);
             }
         }
         if words_mutated {

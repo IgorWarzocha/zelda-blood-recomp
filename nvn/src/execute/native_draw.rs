@@ -1,6 +1,7 @@
-//! Ordinary indirect commands consume resident arguments without a generated
-//! command preprocess. Retention qualifies the state encoded in the command,
-//! never the changing bytes at the indirect argument address.
+//! Ordinary direct, indexed, mesh and indirect draws retain their native
+//! commands without a DGC preprocess or RADV `PFP_SYNC_ME` barrier.
+//! Retention qualifies the state encoded in the command; indirect draws read
+//! fresh argument bytes at execution.
 use super::*;
 use crate::{allocation::Buffer, draw::VertexDeclaration, rate::RateIdentity};
 use std::sync::Weak;
@@ -17,9 +18,122 @@ pub(crate) struct NativeDrawIdentity {
     vertex: Option<VertexDeclaration>,
     vertices: Box<[(u32, Operand)]>,
     index: Option<(Operand, vk::IndexType)>,
-    argument: Operand,
-    action: [u32; 3],
+    args: NativeArgs,
     rate: Option<RateIdentity>,
+}
+
+enum NativeArgs {
+    Direct {
+        vertex_count: u32,
+        instance_count: u32,
+        first_vertex: u32,
+        first_instance: u32,
+    },
+    Indexed {
+        index_count: u32,
+        instance_count: u32,
+        first_index: u32,
+        vertex_offset: i32,
+        first_instance: u32,
+    },
+    Mesh {
+        groups: [u32; 3],
+    },
+    Indirect {
+        argument: Operand,
+        action: [u32; 3],
+    },
+}
+
+impl NativeArgs {
+    fn capture(draw: &crate::Draw) -> Self {
+        match &draw.args {
+            crate::DrawArgs::Direct(a) => Self::Direct {
+                vertex_count: a.vertex_count,
+                instance_count: a.instance_count,
+                first_vertex: a.first_vertex,
+                first_instance: a.first_instance,
+            },
+            crate::DrawArgs::Indexed(a) => Self::Indexed {
+                index_count: a.index_count,
+                instance_count: a.instance_count,
+                first_index: a.first_index,
+                vertex_offset: a.vertex_offset,
+                first_instance: a.first_instance,
+            },
+            crate::DrawArgs::Mesh { groups } => Self::Mesh { groups: *groups },
+            crate::DrawArgs::Indirect {
+                source,
+                indexed,
+                count,
+                stride,
+            } => Self::Indirect {
+                argument: Operand::new(source),
+                action: [u32::from(*indexed), *count, *stride],
+            },
+            crate::DrawArgs::MeshIndirect { source } => Self::Indirect {
+                argument: Operand::new(source),
+                action: [2, 1, 12],
+            },
+        }
+    }
+
+    fn matches(&self, draw: &crate::Draw) -> bool {
+        match (self, &draw.args) {
+            (
+                Self::Direct {
+                    vertex_count,
+                    instance_count,
+                    first_vertex,
+                    first_instance,
+                },
+                crate::DrawArgs::Direct(a),
+            ) => {
+                *vertex_count == a.vertex_count
+                    && *instance_count == a.instance_count
+                    && *first_vertex == a.first_vertex
+                    && *first_instance == a.first_instance
+            }
+            (
+                Self::Indexed {
+                    index_count,
+                    instance_count,
+                    first_index,
+                    vertex_offset,
+                    first_instance,
+                },
+                crate::DrawArgs::Indexed(a),
+            ) => {
+                *index_count == a.index_count
+                    && *instance_count == a.instance_count
+                    && *first_index == a.first_index
+                    && *vertex_offset == a.vertex_offset
+                    && *first_instance == a.first_instance
+            }
+            (Self::Mesh { groups }, crate::DrawArgs::Mesh { groups: now }) => groups == now,
+            (
+                Self::Indirect { argument, action },
+                crate::DrawArgs::Indirect {
+                    source,
+                    indexed,
+                    count,
+                    stride,
+                },
+            ) => *action == [u32::from(*indexed), *count, *stride] && argument.matches(source),
+            (
+                Self::Indirect { argument, action },
+                crate::DrawArgs::MeshIndirect { source },
+            ) => *action == [2, 1, 12] && argument.matches(source),
+            _ => false,
+        }
+    }
+
+    fn live(&self) -> bool {
+        match self {
+            Self::Indirect { argument, .. } => argument.buffer.strong_count() != 0,
+            Self::Direct { .. } | Self::Indexed { .. } | Self::Mesh { .. } => true,
+        }
+    }
 }
 
 struct Operand {
@@ -66,7 +180,7 @@ impl NativeDrawIdentity {
             return None;
         }
         let draw = launch.draw()?;
-        let (argument, action) = arguments(draw)?;
+        let args = NativeArgs::capture(draw);
         Some(Self {
             graphics: launch.generated_identity().cloned(),
             descriptors: Descriptors::capture(launch.resources.bound()),
@@ -90,8 +204,7 @@ impl NativeDrawIdentity {
                 .index
                 .as_ref()
                 .map(|(slice, kind)| (Operand::new(slice), *kind)),
-            argument: Operand::new(argument),
-            action,
+            args,
             rate: draw.rate.as_ref().map(crate::RateBinding::identity),
         })
     }
@@ -147,12 +260,8 @@ impl NativeDrawIdentity {
         let Some(draw) = launch.draw() else {
             return false;
         };
-        let Some((argument, action)) = arguments(draw) else {
-            return false;
-        };
         self.roots == launch.packet.roots
-            && self.action == action
-            && self.argument.matches(argument)
+            && self.args.matches(draw)
             && self.vertices.len() == draw.vertices.len()
             && self
                 .vertices
@@ -174,7 +283,7 @@ impl NativeDrawIdentity {
                     .as_ref()
                     .is_some_and(|graphics| graphics.expired() == 0)
                     && self.descriptors.live())
-            && self.argument.buffer.strong_count() != 0
+            && self.args.live()
             && self
                 .vertices
                 .iter()
@@ -202,19 +311,6 @@ impl NativeDrawIdentity {
         std::mem::size_of::<Self>() as u64
             + std::mem::size_of_val(&*self.vertices) as u64
             + self.descriptors.bytes()
-    }
-}
-
-fn arguments(draw: &crate::Draw) -> Option<(&PhysicalSlice, [u32; 3])> {
-    match &draw.args {
-        crate::DrawArgs::Indirect {
-            source,
-            indexed,
-            count,
-            stride,
-        } => Some((source, [u32::from(*indexed), *count, *stride])),
-        crate::DrawArgs::MeshIndirect { source } => Some((source, [2, 1, 12])),
-        _ => None,
     }
 }
 

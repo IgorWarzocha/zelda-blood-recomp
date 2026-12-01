@@ -217,9 +217,89 @@ impl Verdict {
     }
 }
 
+#[inline]
+pub(super) fn fence_direct_read() {
+    std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: SSE2 is baseline on x86_64; orders WB completion load before WC BAR loads.
+    unsafe {
+        std::arch::x86_64::_mm_lfence();
+    }
+}
+
+/// Shared empty primary command buffer used only for seamless `event_points.rs`
+/// compatibility when ReBAR direct reads eliminate the fault-snapshot copy CB.
+struct NoopCommand {
+    device: native_vk::graphics::RetainedDevice,
+    pool: vk::CommandPool,
+    command: vk::CommandBuffer,
+}
+
+unsafe impl Send for NoopCommand {}
+unsafe impl Sync for NoopCommand {}
+
+impl NoopCommand {
+    fn new(ctx: &Context) -> Result<Self, Error> {
+        let pool = unsafe {
+            ctx.vk.create_command_pool(
+                &vk::CommandPoolCreateInfo::default().queue_family_index(ctx.family),
+                None,
+            )
+        }?;
+        let init = || -> Result<vk::CommandBuffer, Error> {
+            let command = unsafe {
+                ctx.vk.allocate_command_buffers(
+                    &vk::CommandBufferAllocateInfo::default()
+                        .command_pool(pool)
+                        .level(vk::CommandBufferLevel::PRIMARY)
+                        .command_buffer_count(1),
+                )
+            }?[0];
+            unsafe {
+                ctx.vk.begin_command_buffer(
+                    command,
+                    &vk::CommandBufferBeginInfo::default()
+                        .flags(vk::CommandBufferUsageFlags::SIMULTANEOUS_USE),
+                )?;
+                ctx.vk.end_command_buffer(command)?;
+            }
+            Ok(command)
+        };
+        match init() {
+            Ok(command) => Ok(Self {
+                device: ctx.renderer.clone(),
+                pool,
+                command,
+            }),
+            Err(error) => {
+                unsafe { ctx.vk.destroy_command_pool(pool, None) };
+                Err(error)
+            }
+        }
+    }
+}
+
+impl Drop for NoopCommand {
+    fn drop(&mut self) {
+        unsafe { self.device.device().destroy_command_pool(self.pool, None) };
+    }
+}
+
+enum Backing {
+    Direct {
+        bank: Arc<Bank>,
+        mapped: NonNull<u32>,
+        noop: Arc<NoopCommand>,
+    },
+    Staging(Arc<Slot>),
+}
+
+unsafe impl Send for Backing {}
+unsafe impl Sync for Backing {}
+
 pub(crate) struct Snapshot {
     pub value: u64,
-    slot: Arc<Slot>,
+    backing: Backing,
     lanes: usize,
     verdict: OnceLock<Verdict>,
     diagnostic: Option<Arc<crate::predicate::diagnostic::Readback>>,
@@ -228,7 +308,15 @@ pub(crate) struct Snapshot {
 impl Snapshot {
     fn published(&self) -> Verdict {
         *self.verdict.get_or_init(|| {
-            let verdict = read_verdict(&self.slot.bank, self.slot.mapped, self.lanes, self.value);
+            let verdict = match &self.backing {
+                Backing::Direct { bank, mapped, .. } => {
+                    fence_direct_read();
+                    read_verdict(bank, *mapped, self.lanes, self.value)
+                }
+                Backing::Staging(slot) => {
+                    read_verdict(&slot.bank, slot.mapped, self.lanes, self.value)
+                }
+            };
             if let Some(diagnostic) = &self.diagnostic {
                 diagnostic.report(self.value, matches!(verdict, Verdict::Clean));
             }
@@ -248,7 +336,7 @@ impl Snapshot {
 }
 
 pub(crate) struct Prepared {
-    slot: Arc<Slot>,
+    backing: Backing,
     lanes: usize,
     diagnostic: Option<Arc<crate::predicate::diagnostic::Readback>>,
 }
@@ -258,14 +346,27 @@ impl Prepared {
         self.diagnostic.as_ref().map(|d| d.command())
     }
 
+    /// Returns `Some(cmd)` only when the staging fallback requires an explicit
+    /// GPU copy command buffer. Direct ReBAR snapshots emit zero copy CBs.
+    pub fn copy_command(&self) -> Option<vk::CommandBuffer> {
+        match &self.backing {
+            Backing::Direct { .. } => None,
+            Backing::Staging(slot) => Some(slot.command),
+        }
+    }
+
     pub fn command(&self) -> vk::CommandBuffer {
-        self.slot.command
+        match &self.backing {
+            Backing::Direct { noop, .. } => noop.command,
+            Backing::Staging(slot) => slot.command,
+        }
     }
 }
 
 #[derive(Default)]
 pub(crate) struct Faults {
     free: Vec<Arc<Slot>>,
+    noop: Option<Arc<NoopCommand>>,
     size_class: u64,
     pending: VecDeque<Arc<Snapshot>>,
     pub last: Option<Arc<Snapshot>>,
@@ -281,6 +382,25 @@ impl Faults {
     ) -> Result<Prepared, Error> {
         let diagnostic = crate::predicate::diagnostic::Readback::new(diagnostics)?.map(Arc::new);
         let (lanes, size) = bank.snapshot_shape()?;
+        if let Some(mapped) = bank.direct_mapped() {
+            let noop = match &self.noop {
+                Some(noop) => noop.clone(),
+                None => {
+                    let noop = Arc::new(NoopCommand::new(&bank.buffer.ctx)?);
+                    self.noop = Some(noop.clone());
+                    noop
+                }
+            };
+            return Ok(Prepared {
+                backing: Backing::Direct {
+                    bank: bank.clone(),
+                    mapped,
+                    noop,
+                },
+                lanes,
+                diagnostic,
+            });
+        }
         if self.size_class != size {
             self.free.clear();
             self.size_class = size;
@@ -291,7 +411,7 @@ impl Faults {
             .map_or_else(|| Slot::new(bank, size).map(Arc::new), Ok)?;
         slot.arm();
         Ok(Prepared {
-            slot,
+            backing: Backing::Staging(slot),
             lanes,
             diagnostic,
         })
@@ -300,7 +420,7 @@ impl Faults {
     pub fn accept(&mut self, value: u64, prepared: Prepared) {
         let snapshot = Arc::new(Snapshot {
             value,
-            slot: prepared.slot,
+            backing: prepared.backing,
             lanes: prepared.lanes,
             verdict: OnceLock::new(),
             diagnostic: prepared.diagnostic,
@@ -313,8 +433,8 @@ impl Faults {
         if lost {
             // On device loss do not assume the command was never queued.
             self.failed_submit.push(prepared);
-        } else {
-            self.recycle(prepared.slot);
+        } else if let Backing::Staging(slot) = prepared.backing {
+            self.recycle(slot);
         }
     }
 
@@ -338,7 +458,9 @@ impl Faults {
                 self.failure.get_or_insert((snapshot.value, verdict));
             }
             let retired = self.pending.pop_front().unwrap();
-            self.recycle(retired.slot.clone());
+            if let Backing::Staging(slot) = &retired.backing {
+                self.recycle(slot.clone());
+            }
         }
         self.failure
             .filter(|(failed, _)| *failed <= value)

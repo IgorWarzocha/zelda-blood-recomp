@@ -2,7 +2,7 @@
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use super::{MADV_DONTNEED, PAGE_SIZE, madvise};
 
@@ -57,14 +57,179 @@ impl State {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct FastRegion {
+    pub start: u64,
+    pub end: u64,
+    pub canonical: Option<u64>,
+    pub readable: bool,
+    pub writable: bool,
+    pub native: bool,
+    pub watch: bool,
+}
+
+#[derive(Default)]
+struct FastMap {
+    /// Sorted, disjoint committed guest regions (`ST_READ` or `ST_RW`).
+    regions: Vec<FastRegion>,
+    /// Exact sorted, coalesced GPU-guarded page runs `(start, end)`.
+    guarded: Vec<(u64, u64)>,
+    /// Sorted, coalesced page runs observed by CPU write/source stamps.
+    watched: Vec<(u64, u64)>,
+}
+
+impl FastMap {
+    #[inline]
+    fn overlaps_sorted(runs: &[(u64, u64)], start: u64, end: u64) -> bool {
+        if runs.is_empty() || start >= end {
+            return false;
+        }
+        let idx = runs.partition_point(|&(_, hi)| hi <= start);
+        runs.get(idx).is_some_and(|&(lo, _)| lo < end)
+    }
+
+    #[inline]
+    fn covers_sorted(runs: &[(u64, u64)], start: u64, end: u64) -> bool {
+        if runs.is_empty() || start >= end {
+            return false;
+        }
+        let idx = runs.partition_point(|&(_, hi)| hi <= start);
+        runs.get(idx)
+            .is_some_and(|&(lo, hi)| lo <= start && end <= hi)
+    }
+
+    #[inline]
+    fn overlaps_guarded(&self, start: u64, end: u64) -> bool {
+        Self::overlaps_sorted(&self.guarded, start, end)
+    }
+
+    #[inline]
+    fn overlaps_watched(&self, start: u64, end: u64) -> bool {
+        Self::overlaps_sorted(&self.watched, start, end)
+    }
+
+    fn find_region(&self, start: u64, end: u64) -> Option<FastRegion> {
+        let idx = self.regions.partition_point(|r| r.end <= start);
+        let region = *self.regions.get(idx)?;
+        (region.start <= start && end <= region.end).then_some(region)
+    }
+
+    fn insert_watched(&mut self, start: u64, end: u64) {
+        if start >= end {
+            return;
+        }
+        let idx = self.watched.partition_point(|&(_, hi)| hi < start);
+        if let Some(slot) = self.watched.get_mut(idx)
+            && end >= slot.0
+        {
+            slot.0 = slot.0.min(start);
+            slot.1 = slot.1.max(end);
+            let mut next = idx + 1;
+            while next < self.watched.len() && self.watched[next].0 <= self.watched[idx].1 {
+                self.watched[idx].1 = self.watched[idx].1.max(self.watched[next].1);
+                next += 1;
+            }
+            if next > idx + 1 {
+                self.watched.drain(idx + 1..next);
+            }
+        } else {
+            self.watched.insert(idx, (start, end));
+        }
+    }
+
+    fn remove_region(&mut self, start: u64, end: u64) {
+        if start >= end || self.regions.is_empty() {
+            return;
+        }
+        let mut i = self.regions.partition_point(|r| r.end <= start);
+        while i < self.regions.len() && self.regions[i].start < end {
+            let r = self.regions[i];
+            if r.start < start && r.end > end {
+                let right = FastRegion {
+                    start: end,
+                    canonical: r.canonical.map(|c| c + (end - r.start)),
+                    ..r
+                };
+                self.regions[i].end = start;
+                self.regions.insert(i + 1, right);
+                break;
+            } else if r.start < start {
+                self.regions[i].end = start;
+                i += 1;
+            } else if r.end > end {
+                self.regions[i].canonical = r.canonical.map(|c| c + (end - r.start));
+                self.regions[i].start = end;
+                break;
+            } else {
+                self.regions.remove(i);
+            }
+        }
+    }
+
+    fn set_region(&mut self, region: FastRegion) {
+        if region.start >= region.end {
+            return;
+        }
+        self.remove_region(region.start, region.end);
+        let idx = self.regions.partition_point(|r| r.start < region.start);
+        self.regions.insert(idx, region);
+        // Coalesce with right neighbor if adjacent with matching attributes & contiguous canonical.
+        if idx + 1 < self.regions.len() && Self::can_merge(self.regions[idx], self.regions[idx + 1])
+        {
+            self.regions[idx].end = self.regions[idx + 1].end;
+            self.regions.remove(idx + 1);
+        }
+        // Coalesce with left neighbor.
+        if idx > 0 && Self::can_merge(self.regions[idx - 1], self.regions[idx]) {
+            self.regions[idx - 1].end = self.regions[idx].end;
+            self.regions.remove(idx);
+        }
+    }
+
+    fn can_merge(left: FastRegion, right: FastRegion) -> bool {
+        left.end == right.start
+            && left.readable == right.readable
+            && left.writable == right.writable
+            && left.native == right.native
+            && left.watch == right.watch
+            && match (left.canonical, right.canonical) {
+                (None, None) => true,
+                (Some(lc), Some(rc)) => lc + (left.end - left.start) == rc,
+                _ => false,
+            }
+    }
+}
+
+#[inline]
+fn range_64k_buckets(start: u64, end: u64) -> [u64; 4] {
+    if start >= end {
+        return [0; 4];
+    }
+    let first = start >> 16;
+    let last = (end - 1) >> 16;
+    if last - first >= 255 {
+        return [u64::MAX; 4];
+    }
+    let mut mask = [0u64; 4];
+    for b in first..=last {
+        let idx = (b & 255) as usize;
+        mask[idx >> 6] |= 1u64 << (idx & 63);
+    }
+    mask
+}
+
 struct Inner {
     fd: OwnedFd,
     sync_fd: OwnedFd,
     state: Mutex<State>,
+    fast_map: RwLock<FastMap>,
     running: AtomicBool,
+    has_pending_generations: AtomicBool,
+    has_cpu_source_receipts: AtomicBool,
     bounds_seq: AtomicU64,
     min_page: AtomicU64,
     max_page_end: AtomicU64,
+    page_buckets: [AtomicU64; 4],
 }
 
 /// Shared control for the address space's one synchronous native-fault broker.
@@ -77,16 +242,108 @@ impl CpuGuard {
             fd,
             sync_fd,
             state: Mutex::new(State::default()),
+            fast_map: RwLock::new(FastMap::default()),
             running: AtomicBool::new(false),
+            has_pending_generations: AtomicBool::new(false),
+            has_cpu_source_receipts: AtomicBool::new(false),
             bounds_seq: AtomicU64::new(0),
             min_page: AtomicU64::new(u64::MAX),
             max_page_end: AtomicU64::new(0),
+            page_buckets: [const { AtomicU64::new(0) }; 4],
         }))
     }
 
     #[inline]
-    fn publish_bounds(&self, pages: &pages::GuardedPages) {
+    pub(super) fn has_pending_generations(&self) -> bool {
+        self.0.has_pending_generations.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub(super) fn set_has_pending_generations(&self, active: bool) {
+        self.0
+            .has_pending_generations
+            .store(active, Ordering::Release);
+    }
+
+    #[inline]
+    pub(super) fn has_cpu_source_receipts(&self) -> bool {
+        self.0.has_cpu_source_receipts.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub(super) fn set_has_cpu_source_receipts(&self, active: bool) {
+        self.0
+            .has_cpu_source_receipts
+            .store(active, Ordering::Release);
+    }
+
+    /// Acquire and immediately drop `fast_map.write()` as a linearizability barrier
+    /// draining any concurrent `try_fast_read` / `try_fast_write` readers.
+    #[inline]
+    pub(super) fn sync_fast_readers(&self) {
+        drop(self.0.fast_map.write());
+    }
+
+    pub(super) fn set_fast_region(&self, region: FastRegion) {
+        let mut fast = self
+            .0
+            .fast_map
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        fast.set_region(region);
+    }
+
+    pub(super) fn remove_fast_region(&self, start: u64, end: u64) {
+        let mut fast = self
+            .0
+            .fast_map
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        fast.remove_region(start, end);
+    }
+
+    pub(super) fn clear_fast_regions(&self) {
+        let mut fast = self
+            .0
+            .fast_map
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        fast.regions.clear();
+    }
+
+    pub(super) fn mark_watched_range(&self, start: u64, end: u64) {
+        if start >= end {
+            return;
+        }
+        {
+            let fast = self
+                .0
+                .fast_map
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            if FastMap::covers_sorted(&fast.watched, start, end) {
+                return;
+            }
+        }
+        let mut fast = self
+            .0
+            .fast_map
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        fast.insert_watched(start, end);
+    }
+
+    #[inline]
+    pub(super) fn publish_bounds(&self, pages: &pages::GuardedPages) {
         let (min, max) = pages.bounds();
+        let buckets = {
+            let mut fast = self
+                .0
+                .fast_map
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            pages.copy_coalesced_runs(&mut fast.guarded)
+        };
         let seq = self.0.bounds_seq.load(Ordering::Relaxed);
         self.0
             .bounds_seq
@@ -94,6 +351,9 @@ impl CpuGuard {
         std::sync::atomic::fence(Ordering::Release);
         self.0.min_page.store(min, Ordering::Relaxed);
         self.0.max_page_end.store(max, Ordering::Relaxed);
+        for i in 0..4 {
+            self.0.page_buckets[i].store(buckets[i], Ordering::Relaxed);
+        }
         self.0
             .bounds_seq
             .store(seq.wrapping_add(2), Ordering::Release);
@@ -256,8 +516,9 @@ impl CpuGuard {
         Ok(complete)
     }
 
-    /// Lock-free conservative bounding-box check. Returns `false` only when
-    /// `[address, address + size)` is proven disjoint from all guarded pages.
+    /// Lock-free conservative bounding-box + 256-bit 64 KiB bucket filter.
+    /// Returns `false` only when `[address, address + size)` is proven disjoint
+    /// from all guarded pages.
     #[inline]
     pub fn may_overlap_fast(&self, address: u64, size: u64) -> bool {
         if size == 0 {
@@ -272,12 +533,123 @@ impl CpuGuard {
         }
         let min = self.0.min_page.load(Ordering::Relaxed);
         let max = self.0.max_page_end.load(Ordering::Relaxed);
+        let b0 = self.0.page_buckets[0].load(Ordering::Relaxed);
+        let b1 = self.0.page_buckets[1].load(Ordering::Relaxed);
+        let b2 = self.0.page_buckets[2].load(Ordering::Relaxed);
+        let b3 = self.0.page_buckets[3].load(Ordering::Relaxed);
         std::sync::atomic::fence(Ordering::Acquire);
         let seq2 = self.0.bounds_seq.load(Ordering::Relaxed);
         if seq1 != seq2 {
             return true;
         }
-        min < max && start < max && end > min
+        if !(min < max && start < max && end > min) {
+            return false;
+        }
+        let q = range_64k_buckets(start, end);
+        ((b0 & q[0]) | (b1 & q[1]) | (b2 & q[2]) | (b3 & q[3])) != 0
+    }
+
+    /// Exact overlap check without locking `AddressSpace` or `CpuGuard::state`:
+    /// tries lock-free seqlock filter first, then concurrent `fast_map.read()`.
+    #[inline]
+    pub fn overlaps_fast(&self, address: u64, size: u64) -> bool {
+        if !self.may_overlap_fast(address, size) {
+            return false;
+        }
+        let Ok((start, end)) = span(address, size) else {
+            return true;
+        };
+        let Ok(fast) = self.0.fast_map.read() else {
+            return true;
+        };
+        fast.overlaps_guarded(start, end)
+    }
+
+    /// Lock-free / concurrent-RwLock direct canonical guest read bypassing `SharedSpace`.
+    /// Returns `true` if the full read completed safely, or `false` to fall back to `AddressSpace`.
+    #[inline]
+    pub fn try_fast_read(&self, address: u64, out: &mut [u8]) -> bool {
+        if out.is_empty() {
+            return true;
+        }
+        let size = out.len() as u64;
+        let Some(end) = address.checked_add(size) else {
+            return false;
+        };
+        let Ok(fast) = self.0.fast_map.read() else {
+            return false;
+        };
+        if let Ok((page_start, page_end)) = span(address, size) {
+            if fast.overlaps_guarded(page_start, page_end) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+        let Some(region) = fast.find_region(address, end) else {
+            return false;
+        };
+        if !region.readable {
+            return false;
+        }
+        let src = if region.native {
+            let Some(canon) = region.canonical else {
+                return false;
+            };
+            canon + (address - region.start)
+        } else {
+            address
+        };
+        unsafe { super::cpu_io::atomic_read_bytes(src, out) };
+        true
+    }
+
+    /// Lock-free / concurrent-RwLock direct canonical guest write bypassing `SharedSpace`
+    /// and `record_write_pages` when unguarded and outside watched stamp ranges.
+    /// Returns `true` if the full write completed safely, or `false` to fall back to `AddressSpace`.
+    #[inline]
+    pub fn try_fast_write(&self, address: u64, data: &[u8]) -> bool {
+        if data.is_empty() {
+            return true;
+        }
+        if self.has_pending_generations() || self.has_cpu_source_receipts() {
+            return false;
+        }
+        let size = data.len() as u64;
+        let Some(end) = address.checked_add(size) else {
+            return false;
+        };
+        let Ok(fast) = self.0.fast_map.read() else {
+            return false;
+        };
+        if self.has_pending_generations() || self.has_cpu_source_receipts() {
+            return false;
+        }
+        let Ok((page_start, page_end)) = span(address, size) else {
+            return false;
+        };
+        if fast.overlaps_guarded(page_start, page_end) {
+            return false;
+        }
+        let Some(region) = fast.find_region(address, end) else {
+            return false;
+        };
+        if !region.writable {
+            return false;
+        }
+        if (region.native || region.watch) && fast.overlaps_watched(page_start, page_end) {
+            return false;
+        }
+        let dst = if region.native {
+            let Some(canon) = region.canonical else {
+                return false;
+            };
+            canon + (address - region.start)
+        } else {
+            address
+        };
+        unsafe { super::cpu_io::atomic_write_bytes(dst, data) };
+        true
     }
 
     pub fn overlaps(&self, address: u64, size: u64) -> bool {

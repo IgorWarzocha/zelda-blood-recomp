@@ -26,6 +26,10 @@ impl super::HostMap {
         // MADV_DONTNEED can discard bytes even if the following mprotect
         // fails. Invalidate observations before that first destructive call.
         self.maps[index].cpu_written_range(start, count);
+        // Drain/exclude fast readers before fallocate/madvise/mprotect.
+        if let Some(guard) = self.cpu_guard() {
+            guard.remove_fast_region(addr, addr + len);
+        }
         let ptr = addr as *mut c_void;
         let bytes = len as usize;
         if let Some(backing) = &self.maps[index].shared {
@@ -67,10 +71,16 @@ impl super::HostMap {
         self.maps[index].change_cpu_topology();
         self.harvest(index, addr, len)?;
         self.invalidate_source_receipts(addr, addr + len);
+        if state != ST_RW
+            && let Some(guard) = self.cpu_guard()
+        {
+            guard.remove_fast_region(addr, addr + len);
+        }
         if unsafe { mprotect(addr as *mut c_void, len as usize, prot) } != 0 {
             return Err(Fail { addr, size: len });
         }
         self.maps[index].state.set(start, count, state);
+        self.sync_fast_region_state(index, addr, len, state);
         // Permission/remap changes invalidate old observations, even if the
         // bytes happen to be unchanged. Account stores before re-arming so a
         // native store racing this transition cannot resurrect an old stamp.

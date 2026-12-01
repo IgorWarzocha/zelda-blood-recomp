@@ -255,11 +255,20 @@ impl Pending {
         self.items = 0;
         self.last_reset = None;
         let batches = std::mem::take(&mut self.batches);
+        let single_batch = batches.len() == 1;
         let last = batches.len() - 1;
         let mut compared = false;
         for (at, batch) in batches.into_iter().enumerate() {
             let compare = if at == last { compare.take() } else { None };
-            compared = batch.publish(ctx, cmd, self, &mut target, buffer_work, compare)?;
+            compared = batch.publish(
+                ctx,
+                cmd,
+                self,
+                &mut target,
+                buffer_work,
+                compare,
+                single_batch,
+            )?;
         }
         self.writes.clear();
         if matches!(target, Target::Ordinary(_)) {

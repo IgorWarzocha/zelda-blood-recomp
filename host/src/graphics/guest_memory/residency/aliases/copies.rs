@@ -343,6 +343,11 @@ impl DirectConflicts {
 }
 
 impl SealedCopies {
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        self.to_raw.entries.is_empty() && self.to_image.is_empty() && self.direct.is_empty()
+    }
+
     pub(super) fn record_diag(&self, diag: &mut super::diag::BridgeDiag) {
         diag.to_raw += self.to_raw.entries.len();
         diag.to_image += self.to_image.len();

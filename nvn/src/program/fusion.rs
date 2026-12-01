@@ -25,7 +25,10 @@ impl Fragment {
     }
 
     fn op_count(&self) -> usize {
-        self.source.ops.len()
+        self.source
+            .ops
+            .len()
+            .saturating_sub(self.gate.skipped_count())
             + self.gate.prelude_count()
             + self
                 .bridges
@@ -74,7 +77,12 @@ impl FragmentSpec {
         match self {
             Self::Ready(f) => f.op_count(),
             Self::Deferred(d) => {
-                d.program.0.source.ops.len()
+                d.program
+                    .0
+                    .source
+                    .ops
+                    .len()
+                    .saturating_sub(d.program.0.gate.skipped_count())
                     + d.program.0.gate.prelude_count()
                     + d.transfers
                         .iter()
@@ -296,10 +304,12 @@ impl OrderedBatch {
         key: Option<CacheKey>,
     ) -> Result<bool, Error> {
         let capacity = CommandCapacity::current();
+        let max_fragments = capacity.group_fragments.max(128);
+        let max_operations = capacity.group_operations.max(2048);
         let count = spec.op_count();
-        let standalone = !spec.source().can_group() || count > capacity.group_operations;
-        let fragments_full = self.pending.len() == capacity.group_fragments;
-        let operations_full = self.pending_ops + count > capacity.group_operations;
+        let standalone = !spec.source().can_group() || count > max_operations;
+        let fragments_full = self.pending.len() == max_fragments;
+        let operations_full = self.pending_ops + count > max_operations;
         if standalone || fragments_full || operations_full {
             self.flush(device, false)?;
         }

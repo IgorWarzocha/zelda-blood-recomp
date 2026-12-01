@@ -87,6 +87,7 @@ struct Mapping {
     addr: u64,
     len: u64,
     watch: bool,
+    has_watched_pages: bool,
     state: page_states::PageStates,
     dirty: Vec<u64>,
     native: bool,
@@ -114,6 +115,9 @@ pub struct HostMap {
 
 impl Drop for HostMap {
     fn drop(&mut self) {
+        if let Some(watcher) = &self.native_watch {
+            watcher.guard().clear_fast_regions();
+        }
         for mapping in &self.maps {
             if mapping.native {
                 self.native_watch
@@ -175,6 +179,10 @@ impl HostMap {
                     eprintln!(
                         "memory: native CPU write watch uses Linux async userfaultfd + PAGEMAP_SCAN"
                     );
+                    let guard = watcher.guard();
+                    for existing in &self.maps {
+                        Self::sync_mapping_fast_regions(&guard, existing);
+                    }
                     self.native_watch = Some(watcher);
                 }
                 Err(error) => eprintln!(
@@ -219,6 +227,7 @@ impl HostMap {
                 addr,
                 len,
                 watch,
+                has_watched_pages: false,
                 state: page_states::PageStates::new(pages, ST_RESERVED),
                 dirty: vec![0; dirty_words],
                 native,
@@ -237,6 +246,58 @@ impl HostMap {
 
     pub fn cpu_guard(&self) -> Option<CpuGuard> {
         self.native_watch.as_ref().map(|watcher| watcher.guard())
+    }
+
+    fn sync_mapping_fast_regions(guard: &CpuGuard, mapping: &Mapping) {
+        mapping.state.visit_runs(|first, end, state| {
+            let start_addr = mapping.addr + (first as u64) * PAGE_SIZE;
+            let end_addr = mapping.addr + (end as u64) * PAGE_SIZE;
+            if state == ST_READ || state == ST_RW {
+                guard.set_fast_region(guard::FastRegion {
+                    start: start_addr,
+                    end: end_addr,
+                    canonical: mapping
+                        .shared
+                        .as_ref()
+                        .map(|s| s.address(start_addr - mapping.addr)),
+                    readable: true,
+                    writable: state == ST_RW,
+                    native: mapping.native,
+                    watch: mapping.watch,
+                });
+            }
+        });
+    }
+
+    pub(super) fn sync_fast_region_state(&self, index: usize, addr: u64, len: u64, state: u8) {
+        let Some(guard) = self.cpu_guard() else {
+            return;
+        };
+        let end = addr + len;
+        if state == ST_READ || state == ST_RW {
+            let mapping = &self.maps[index];
+            guard.set_fast_region(guard::FastRegion {
+                start: addr,
+                end,
+                canonical: mapping
+                    .shared
+                    .as_ref()
+                    .map(|s| s.address(addr - mapping.addr)),
+                readable: true,
+                writable: state == ST_RW,
+                native: mapping.native,
+                watch: mapping.watch,
+            });
+        } else {
+            guard.remove_fast_region(addr, end);
+        }
+    }
+
+    pub(super) fn mark_watched_pages(&mut self, index: usize, lo: u64, hi: u64) {
+        self.maps[index].has_watched_pages = true;
+        if let Some(guard) = self.cpu_guard() {
+            guard.mark_watched_range(lo, hi);
+        }
     }
 
     pub(crate) fn guarded(&self, addr: u64, len: u64) -> bool {

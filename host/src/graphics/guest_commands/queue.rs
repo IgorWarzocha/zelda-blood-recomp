@@ -70,8 +70,62 @@ mod stream;
 pub(super) use reservation::{IssueSpan, Published, ReadyRun, Reservation};
 pub(in crate::graphics) use stream::{Accepted, Cancellation};
 
+#[derive(Clone, Default)]
+pub(in crate::graphics) struct PresentInbox {
+    entries: Arc<Mutex<Vec<(u64, super::super::native_window::PresentJob, Issue)>>>,
+    live_queues: Arc<std::sync::RwLock<platform::fast_hash::FastHashSet<u64>>>,
+}
+
+impl PresentInbox {
+    pub(in crate::graphics) fn has_queue(&self, address: u64) -> bool {
+        self.live_queues
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&address)
+    }
+
+    pub(in crate::graphics) fn push(
+        &self,
+        address: u64,
+        job: super::super::native_window::PresentJob,
+        end: Issue,
+    ) -> Result<(), BootFault> {
+        self.entries
+            .lock()
+            .map_err(|_| fault("NVN present inbox poisoned"))?
+            .push((address, job, end));
+        Ok(())
+    }
+
+    fn register_queue(&self, address: u64) {
+        self.live_queues
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(address);
+    }
+
+    fn unregister_queue(&self, address: u64) {
+        self.live_queues
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&address);
+    }
+
+    fn take(&self) -> Result<Vec<(u64, super::super::native_window::PresentJob, Issue)>, BootFault> {
+        let mut entries = self
+            .entries
+            .lock()
+            .map_err(|_| fault("NVN present inbox poisoned"))?;
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(std::mem::take(&mut *entries))
+    }
+}
+
 pub(super) struct Queue {
     samples: Option<nvn::Samples>,
+    pub(super) address: u64,
     pub(super) tail: Option<nvn::Submission>,
     pub(super) identity: u32,
     device: DeviceRef,
@@ -80,7 +134,6 @@ pub(super) struct Queue {
     context: Arc<Mutex<Context>>,
     pub(super) engine: u8,
     pub(super) work: VecDeque<Work>,
-    pub(super) ready: schedule::Ready,
     pub(super) event_wait: schedule::DelayedWait,
 }
 
@@ -109,12 +162,24 @@ impl State {
             .get(&sync)
             .ok_or_else(|| fault(("invalid NVN sync", sync)))
     }
+    pub(in crate::graphics) fn drain_present_inbox(&mut self) -> Result<(), BootFault> {
+        let entries = self.present_inbox.take()?;
+        for (address, job, end) in entries {
+            self.enqueue_present(address, job, end)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::graphics) fn wake_handle(&self) -> Arc<crate::native_threads::Wake> {
+        self.wake.clone()
+    }
+
     pub(crate) fn queue_tail(&self, queue: u64) -> Result<Option<nvn::Submission>, BootFault> {
-        let queue = self.queue(queue)?;
-        if !queue.work.is_empty() || !queue.ready.is_empty() {
+        let q = self.queue(queue)?;
+        if !q.work.is_empty() || self.batch.has_queue(queue) {
             return Err(fault("NVN queue has an unissued logical suffix"));
         }
-        Ok(queue.tail.clone())
+        Ok(q.tail.clone())
     }
 
     pub(crate) fn record_present_copy(
@@ -122,14 +187,16 @@ impl State {
         queue: u64,
         copy: nvn::Submission,
     ) -> Result<(), BootFault> {
-        let queue = self
+        self.drain_present_inbox()?;
+        let has_batch = self.batch.has_queue(queue);
+        let q = self
             .queues
             .get_mut(&queue)
             .ok_or_else(|| fault("invalid NVN present queue"))?;
-        if !queue.work.is_empty() || !queue.ready.is_empty() {
+        if !q.work.is_empty() || has_batch {
             return Err(fault("NVN present before unissued commands"));
         }
-        queue.tail = Some(copy);
+        q.tail = Some(copy);
         Ok(())
     }
 
@@ -229,10 +296,12 @@ pub(super) fn invoke(
             call.write(x[0], &object)?;
             state.next_queue_identity = identity;
             state.queue_identities.insert(identity, x[0]);
+            state.present_inbox.register_queue(x[0]);
             state.queues.insert(
                 x[0],
                 Queue {
                     samples,
+                    address: x[0],
                     device: owner,
                     identity,
                     tail: None,
@@ -241,13 +310,13 @@ pub(super) fn invoke(
                     context: Arc::default(),
                     engine: 0,
                     work: VecDeque::new(),
-                    ready: schedule::Ready::default(),
                     event_wait: schedule::DelayedWait::default(),
                 },
             );
             call.cpu.x[0] = 1;
         }
         "nvnQueueFinalize" | "nvnQueueFinish" => {
+            state.drain_present_inbox()?;
             if let Some(work) = state.queue(x[0])?.work.back() {
                 if name.ends_with("Finalize") {
                     work.end().defer_issue(call)?;
@@ -256,7 +325,7 @@ pub(super) fn invoke(
                 }
                 return Ok(true);
             }
-            if !state.queue(x[0])?.ready.is_empty() {
+            if state.batch.has_queue(x[0]) {
                 let (space, progress) = active::with_rest(|rest| {
                     (rest.space.clone(), rest.workers.graphics_progress().clone())
                 });
@@ -274,12 +343,14 @@ pub(super) fn invoke(
                     .queues
                     .remove(&x[0])
                     .expect("finalizing validated queue");
+                state.present_inbox.unregister_queue(x[0]);
                 state.queue_identities.remove(&retired.identity);
                 state.event_demands.clear(retired.identity);
             }
         }
         "nvnQueueFlush" => {
-            if !state.queue(x[0])?.ready.is_empty() {
+            state.drain_present_inbox()?;
+            if state.batch.has_queue(x[0]) {
                 let (space, progress) = active::with_rest(|rest| {
                     (rest.space.clone(), rest.workers.graphics_progress().clone())
                 });
@@ -291,15 +362,22 @@ pub(super) fn invoke(
         }
         "nvnQueueFenceSync" => {
             fence_parameters(x[2], x[3])?;
+            state.drain_present_inbox()?;
+            let has_batch = state.batch.has_queue(x[0]);
             let queue = state.queue(x[0])?;
-            let issue = queue
-                .work
-                .back()
-                .map(|work| work.end().clone())
-                .unwrap_or_else(|| Issue::issued(queue.tail.clone()));
+            let issue = if let Some(work) = queue.work.back() {
+                work.end().clone()
+            } else if has_batch {
+                let pending = Issue::pending();
+                state.batch.push_observed_end(x[0], pending.clone());
+                pending
+            } else {
+                Issue::issued(queue.tail.clone())
+            };
             state.sync(x[1])?.fence(issue)?;
         }
         "nvnQueueWaitSync" => {
+            state.drain_present_inbox()?;
             let issue = state.sync(x[1])?.issue()?;
             let queue = state
                 .queues

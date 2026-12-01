@@ -34,6 +34,11 @@ pub(super) struct PendingGenerations {
 }
 
 impl PendingGenerations {
+    pub(super) fn is_empty(&mut self) -> bool {
+        self.reap();
+        self.entries.is_empty()
+    }
+
     /// Capture and index the already-protected normalized page union together.
     /// Weak ownership cannot extend captured-byte or guest-mapping lifetimes.
     pub(super) fn capture(

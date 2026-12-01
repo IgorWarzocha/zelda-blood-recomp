@@ -1,8 +1,10 @@
 //! Fixed-address sticky lanes, with source identities retained by snapshots.
 use super::{BYTES, ENABLED, MAGIC};
 use crate::{Error, allocation::Buffer, context::Context};
+use ash::vk;
 use std::{
     collections::HashMap,
+    ptr::NonNull,
     sync::{Arc, Mutex},
 };
 
@@ -10,9 +12,18 @@ const LIVE_CAPACITY: usize = 2048;
 
 pub(crate) struct Bank {
     pub buffer: Arc<Buffer>,
+    /// Non-null when `buffer` is backed by coherent ReBAR (DEVICE_LOCAL |
+    /// HOST_VISIBLE | HOST_COHERENT) so retirement/host-points read sticky
+    /// fault lanes directly without inline GPU copy + double-barrier CBs.
+    direct_mapped: Option<NonNull<u32>>,
     selected: Vec<[u8; 32]>,
     all: Option<Mutex<Live>>,
 }
+
+// `direct_mapped` points to the persistently mapped coherent memory owned by
+// `self.buffer` and is only read after GPU completion + Acquire/lfence.
+unsafe impl Send for Bank {}
+unsafe impl Sync for Bank {}
 
 #[derive(Default)]
 struct Live {
@@ -49,11 +60,32 @@ impl Bank {
         let words = [ENABLED, 0, 0, 0, 0, 0, 0, MAGIC];
         let bytes: [u8; BYTES as usize] =
             std::array::from_fn(|i| words[i / 4].to_le_bytes()[i % 4]);
+        let buffer = Buffer::upload(ctx, &bytes.repeat(count))?;
+        let flags = crate::Pool(buffer.clone()).memory_properties();
+        let rebar_flags = vk::MemoryPropertyFlags::DEVICE_LOCAL
+            | vk::MemoryPropertyFlags::HOST_VISIBLE
+            | vk::MemoryPropertyFlags::HOST_COHERENT;
+        let direct_mapped = if flags.contains(rebar_flags) {
+            buffer.memory.mapped().ok().map(NonNull::cast::<u32>)
+        } else {
+            None
+        };
+        if direct_mapped.is_none() {
+            eprintln!(
+                "nvn.fault_bank: ReBAR unavailable (flags={flags:?}); falling back to staging fault snapshots",
+            );
+        }
         Ok(Arc::new(Self {
-            buffer: Buffer::upload(ctx, &bytes.repeat(count))?,
+            buffer,
+            direct_mapped,
             selected: keys,
             all,
         }))
+    }
+
+    #[inline]
+    pub fn direct_mapped(&self) -> Option<NonNull<u32>> {
+        self.direct_mapped
     }
 
     /// Called only while building a real shader packet's root, never during
