@@ -19,7 +19,9 @@ pub(super) fn read_prefixes(uses: &[n::ConstantUse]) -> [usize; n::CBUF_COUNT] {
 
 const SPAN_CACHE_LEN: usize = 8;
 const THREAD_SPAN_CACHE_LEN: usize = 16;
-const THREAD_GUEST_INPUTS_LEN: usize = 8;
+const THREAD_GUEST_INPUTS_SETS: usize = 16;
+const THREAD_GUEST_INPUTS_WAYS: usize = 2;
+const THREAD_GUEST_INPUTS_LEN: usize = THREAD_GUEST_INPUTS_SETS * THREAD_GUEST_INPUTS_WAYS;
 const MAPPED_CACHE_LEN: usize = 16;
 
 struct ThreadGuestInputsEntry {
@@ -37,8 +39,8 @@ struct ThreadGuestInputsEntry {
 thread_local! {
     static THREAD_SPANS: std::cell::RefCell<[Option<nvn::BindingSpan>; THREAD_SPAN_CACHE_LEN]> =
         const { std::cell::RefCell::new([const { None }; THREAD_SPAN_CACHE_LEN]) };
-    static THREAD_GUEST_INPUTS: std::cell::RefCell<Vec<ThreadGuestInputsEntry>> =
-        const { std::cell::RefCell::new(Vec::new()) };
+    static THREAD_GUEST_INPUTS: std::cell::RefCell<[Option<ThreadGuestInputsEntry>; THREAD_GUEST_INPUTS_LEN]> =
+        const { std::cell::RefCell::new([const { None }; THREAD_GUEST_INPUTS_LEN]) };
 }
 
 pub(super) fn remember_thread_span(span: nvn::BindingSpan) {
@@ -97,8 +99,8 @@ pub(super) fn bind_thread_span(
 }
 
 /// Materialize `PhysicalInputs` for a dynamic `Bank::Guest(Range)` bound via `BindingSpan`.
-/// Uses a small thread-local MRU so shared frame/camera/scene UBOs reuse their `Arc<Group>`
-/// with zero heap allocation across draws on the same recording worker.
+/// Uses a 16-set x 2-way thread-local table (32 slots, zero heap allocation) so shared
+/// frame/camera/scene UBOs reuse their `Arc<Group>` in O(1) across draws on the same worker.
 pub(super) fn dynamic_guest_inputs(
     span: &nvn::BindingSpan,
     slice: &PhysicalSlice,
@@ -108,28 +110,38 @@ pub(super) fn dynamic_guest_inputs(
 ) -> Result<nvn::PhysicalInputs, BootFault> {
     let span_start = span.start();
     let span_end = span.end();
-    let (fixed_ptr, fixed_len) = fixed_reads.map_or((0, 0), |f| (Arc::as_ptr(f) as *const () as usize, f.len()));
+    let (fixed_ptr, fixed_len) =
+        fixed_reads.map_or((0, 0), |f| (Arc::as_ptr(f) as *const () as usize, f.len()));
     let slice_address = slice.address();
     let slice_size = slice.size();
+    let base = ((((range.address >> 8) ^ (range.address >> 14)) as usize)
+        & (THREAD_GUEST_INPUTS_SETS - 1))
+        * THREAD_GUEST_INPUTS_WAYS;
+    let matches = |e: &ThreadGuestInputsEntry| {
+        e.span_start == span_start
+            && e.span_end == span_end
+            && e.range == range
+            && e.native_prefix == native_prefix
+            && e.fixed_ptr == fixed_ptr
+            && e.fixed_len == fixed_len
+            && e.slice_address == slice_address
+            && e.slice_size == slice_size
+    };
     if let Some(hit) = THREAD_GUEST_INPUTS.with(|cell| {
         let mut cache = cell.borrow_mut();
-        if let Some(pos) = cache.iter().position(|e| {
-            e.span_start == span_start
-                && e.span_end == span_end
-                && e.range == range
-                && e.native_prefix == native_prefix
-                && e.fixed_ptr == fixed_ptr
-                && e.fixed_len == fixed_len
-                && e.slice_address == slice_address
-                && e.slice_size == slice_size
-        }) {
-            if pos != 0 {
-                cache[..=pos].rotate_right(1);
-            }
-            Some(cache[0].uses.clone())
-        } else {
-            None
+        if let Some(e) = &cache[base]
+            && matches(e)
+        {
+            return Some(e.uses.clone());
         }
+        if let Some(e) = &cache[base + 1]
+            && matches(e)
+        {
+            let hit = e.uses.clone();
+            cache.swap(base, base + 1);
+            return Some(hit);
+        }
+        None
     }) {
         return Ok(hit);
     }
@@ -152,26 +164,23 @@ pub(super) fn dynamic_guest_inputs(
         };
         uses = nvn::PhysicalInputs::single(uniform_read(slice, 0, bytes)?);
     }
-    THREAD_GUEST_INPUTS.with(|cell| {
+    let displaced = THREAD_GUEST_INPUTS.with(|cell| {
         let mut cache = cell.borrow_mut();
-        if cache.len() >= THREAD_GUEST_INPUTS_LEN {
-            cache.pop();
-        }
-        cache.insert(
-            0,
-            ThreadGuestInputsEntry {
-                span_start,
-                span_end,
-                range,
-                native_prefix,
-                fixed_ptr,
-                fixed_len,
-                slice_address,
-                slice_size,
-                uses: uses.clone(),
-            },
-        );
+        let entry = ThreadGuestInputsEntry {
+            span_start,
+            span_end,
+            range,
+            native_prefix,
+            fixed_ptr,
+            fixed_len,
+            slice_address,
+            slice_size,
+            uses: uses.clone(),
+        };
+        let old_mru = cache[base].replace(entry);
+        std::mem::replace(&mut cache[base + 1], old_mru)
     });
+    drop(displaced);
     Ok(uses)
 }
 

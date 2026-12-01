@@ -1,5 +1,5 @@
 //! One material owns its typed native descriptors and immutable lookup directory.
-use super::super::descriptors::{Descriptors, Directories};
+use super::super::descriptors::Descriptors;
 use super::*;
 use std::sync::{Mutex, OnceLock, atomic::Ordering};
 mod complete_sampled {
@@ -255,10 +255,10 @@ impl Material {
     pub(super) fn lookup(
         &self,
         runtime: bool,
-        directories: &Mutex<Directories>,
+        directories: &cache::DirectoriesLock,
         device: &mut Device,
-        uses: &mut Vec<PhysicalUse>,
-        checks: &mut Vec<nvn::NullCheck>,
+        uses: &mut smallvec::SmallVec<[PhysicalUse; 8]>,
+        checks: &mut smallvec::SmallVec<[nvn::NullCheck; 4]>,
     ) -> Result<(u64, u32), BootFault> {
         let cell = &self.directory[usize::from(runtime)];
         let build = cell
@@ -287,15 +287,30 @@ impl Material {
                 first += group.elements.len();
             }
             let lookup = if guards.is_empty() {
-                let mut directories = directories.lock().map_err(fault)?;
-                let split = if segmented {
-                    directories.upload_segmented(&map, device)?
+                let (resident, rows) = if segmented {
+                    let read_hit = directories
+                        .read()
+                        .map_err(fault)?
+                        .try_upload_segmented(&map, device);
+                    match read_hit {
+                        Some(Some((header, rows))) => (Some(header), rows),
+                        Some(None) => {
+                            let mut directories = directories.write().map_err(fault)?;
+                            (directories.upload(map, device)?, Vec::new())
+                        }
+                        None => {
+                            let mut directories = directories.write().map_err(fault)?;
+                            if let Some((header, rows)) =
+                                directories.upload_segmented(&map, device)?
+                            {
+                                (Some(header), rows)
+                            } else {
+                                (directories.upload(map, device)?, Vec::new())
+                            }
+                        }
+                    }
                 } else {
-                    None
-                };
-                let (resident, rows) = if let Some((header, rows)) = split {
-                    (Some(header), rows)
-                } else {
+                    let mut directories = directories.write().map_err(fault)?;
                     (directories.upload(map, device)?, Vec::new())
                 };
                 Lookup {

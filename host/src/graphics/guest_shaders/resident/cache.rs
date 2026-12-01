@@ -20,8 +20,40 @@ pub(in crate::graphics::guest_shaders) struct StableCache {
 }
 
 #[derive(Default)]
+pub(in crate::graphics::guest_shaders) struct DirectoriesLock(
+    RwLock<super::super::descriptors::Directories>,
+);
+
+impl DirectoriesLock {
+    /// Read-only access for diagnostics (`stages.rs`) without taking a write lock.
+    pub fn lock(
+        &self,
+    ) -> std::sync::LockResult<
+        std::sync::RwLockReadGuard<'_, super::super::descriptors::Directories>,
+    > {
+        self.0.read()
+    }
+
+    pub fn read(
+        &self,
+    ) -> std::sync::LockResult<
+        std::sync::RwLockReadGuard<'_, super::super::descriptors::Directories>,
+    > {
+        self.0.read()
+    }
+
+    pub fn write(
+        &self,
+    ) -> std::sync::LockResult<
+        std::sync::RwLockWriteGuard<'_, super::super::descriptors::Directories>,
+    > {
+        self.0.write()
+    }
+}
+
+#[derive(Default)]
 pub(in crate::graphics::guest_shaders) struct NativeCache {
-    pub directories: Mutex<super::super::descriptors::Directories>,
+    pub directories: DirectoriesLock,
     pub native_rows: NativeRows,
     /// Resolved declared-window products shared by every stage site.
     pub(super) windows: super::publication::SharedWindows,

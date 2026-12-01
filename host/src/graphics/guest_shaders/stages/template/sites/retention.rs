@@ -9,9 +9,9 @@ use std::{
 };
 
 const BASE_BYTES: u64 = 32 << 20;
-const MAX_BYTES: u64 = 128 << 20;
+const MAX_BYTES: u64 = 512 << 20;
 // Leave the same emergency space as source/artifact and texture history.
-// Stage metadata gets at most 1/32 of the remaining host/cgroup headroom.
+// Stage metadata gets at most 1/16 of the remaining host/cgroup headroom.
 const HOST_RESERVE: u64 = 4 << 30;
 const HOT_PERCENT: u64 = 97;
 
@@ -151,7 +151,7 @@ impl AlternateSites {
         // cache lock while reading the kernel's actual host/cgroup headroom.
         let headroom = platform::memory::memory_headroom().map(|p| p.available_bytes);
         let supported =
-            (headroom.unwrap_or(0).saturating_sub(HOST_RESERVE) / 32).clamp(BASE_BYTES, MAX_BYTES);
+            (headroom.unwrap_or(0).saturating_sub(HOST_RESERVE) / 16).clamp(BASE_BYTES, MAX_BYTES);
         let mut store = self.store.lock().unwrap();
         store.available_bytes = headroom;
         if supported > store.cache.capacity() {
