@@ -6,9 +6,8 @@ description: "Use for runtime performance investigation, implementation, review 
 Attack the actual bottleneck holding displayed FPS down, not local micro-metrics. Prefer deleting layers and replacing bad data structures over adding caches around them.
 
 ## 1. Measure frame anatomy first
-- Extract steady-state untraced FPS in 10s buckets from `game.err` (`present.counter`, `t >= 105s` for Forest Talk) so tracing overhead never hides real progress.
-- Extract traced FPS and wall-clock spans from `frame-causal.tsv`: check `nvn_submit_realize`, `nvn_queue_owner`, `nvn_issue_aliases`, `nvn_host_park`, `nvn_native_page_admit` and `nvn_parallel_preparation_job`.
-- Attribute CPU in `cpu-profile-private/samples.txt` by thread role (`nvn-prepare`, `nvn-queue-progr`, `nvn-record-*`, `guest`, `audio`, `page-fault`). Summed worker CPU is not serial latency; check which single thread sits on the critical path or parks waiting for another.
+- Run `python3 tools/analyze_run.py <run_dir> --cpu --decode-unknown` (or `--compare <baseline> <candidate>`) to extract steady-state untraced FPS (`present.counter`), GPU `drm-engine-gfx` ms/f + GTT/VRAM from `window-*.json`, traced `frame-causal.tsv` spans (`nvn_queue_owner`, `nvn_issue(submit)`, `nvn_issue_aliases`, `nvn_host_park`, `nvn_gpu_park`, `nvn_sdk` stalls), and per-role `cpu-profile-private/samples.txt` leaf + inclusive hotspots (with stripped `[unknown]` DSO offsets decoded via `objdump -t`).
+- Attribute CPU by thread role (`nvn-prepare`, `nvn-queue-progr`, `nvn-record-*`, `guest`, `audio`, `page-fault`). Summed worker CPU is not serial latency; check which single thread sits on the critical path or parks waiting for another.
 
 ## 2. Decode stripped `[unknown]` and multiplier buckets
 - Never skip `[unknown]` buckets in `libc.so.6`, `libdrm_amdgpu`, `libvulkan_radeon`, or `[vdso]`. Map raw offsets with `objdump -d` / `nm -D` and trace callers from `samples.txt`.
