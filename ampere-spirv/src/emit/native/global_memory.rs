@@ -119,6 +119,18 @@ impl Gen {
         };
         // Cross-span or unaligned vectors retain exact per-component admission,
         // faults and partial results; never widen the admitted allocation.
+        if words > 1
+            && self.native_outlined_global_vector_slow(address, data, words, store, cta_scope, site)
+        {
+            if let Some(done) = vector_done {
+                self.module.branch(done);
+                self.module.label_id(done);
+            }
+            if fence {
+                self.native_fence(scope);
+            }
+            return Ok(());
+        }
         for component in 0..words {
             let bump = self.native_u64(u64::from(component * bytes));
             let guest = self.native_add(address, bump);
@@ -266,10 +278,13 @@ impl Gen {
 
     fn global_memory_access(&self, alignment: u32, scoped: bool) -> MemoryAccess {
         // Physical storage always requires Aligned. A non-private unscoped
-        // access participates in explicit Vulkan memory-model barriers.
+        // access participates in explicit Vulkan memory-model barriers when
+        // this shader can write global memory; read-only compute shaders omit
+        // NonPrivatePointer to retain L0/L1 caching.
         let mut access = MemoryAccess::new();
         access.set_aligned(Some(LiteralInteger(alignment)));
-        access.set_non_private_pointer(scoped || self.vulkan_memory_model);
+        let has_writes = self.native.as_ref().is_some_and(|n| n.global_writes);
+        access.set_non_private_pointer(scoped || (self.vulkan_memory_model && has_writes));
         access
     }
 }

@@ -18,20 +18,23 @@ impl Gen {
         site: u32,
         bytes: u32,
     ) -> Option<u32> {
-        if self.native.as_ref().unwrap().fault_capture.is_some() {
+        let native = self.native.as_ref().unwrap();
+        if native.fault_capture.is_some() {
             return None;
         }
         // Dynamic/invalid bank selection keeps its original executed path.
         let literal = self
             .uint_literal(bank)
             .filter(|&bank| bank < CBUF_COUNT as u32)?;
-        let readonly = self.native.as_ref().unwrap().readonly_constant_banks & (1 << literal) != 0;
+        let readonly = native.readonly_constant_banks & (1 << literal) != 0;
+        let user_zero_bound = native.user_cbuf_end > 3 && (3..native.user_cbuf_end).contains(&literal);
         let index = match bytes {
             1 => 0,
             2 => 1,
             4 => 2,
             _ => return None,
-        } + 3 * usize::from(readonly);
+        } + 3 * usize::from(readonly)
+            + 6 * usize::from(user_zero_bound);
         let load = if let Some(load) = self.native.as_ref().unwrap().constant_loads[index] {
             load
         } else {
@@ -73,7 +76,8 @@ impl Gen {
         for (index, load) in loads.into_iter().enumerate() {
             let Some(load) = load else { continue };
             let bytes = 1 << (index % 3);
-            let readonly = index >= 3;
+            let readonly = (index / 3) % 2 == 1;
+            let user_zero_bound = index >= 6;
             self.module.function_control(
                 load.function,
                 self.uint_ty,
@@ -109,25 +113,41 @@ impl Gen {
             } else {
                 word
             };
-            let read_done = self.module.id();
-            self.module.branch(read_done);
-            self.module.label_id(read_done);
             self.module.branch(done);
             self.module.label_id(failed);
-            let zero_bound = self.native_cbuf_zero_bound(bank, size, &bounds);
-            let report = self.module.id();
-            let failed_done = self.module.id();
-            self.module.selection_merge(failed_done);
-            self.module.branch_cond(zero_bound, failed_done, report);
-            self.module.label_id(report);
-            let guest = self.native_pair(byte, bank);
-            let access = self.uconst(ACCESS_READ | ACCESS_CONSTANT);
-            self.native_fault_report(fault, guest, width, access, site);
-            self.module.branch(failed_done);
-            self.module.label_id(failed_done);
+            let failed_pred = if user_zero_bound {
+                let present = spv_binary!(self.module, OpINotEqual, self.bool_ty, size, self.zero);
+                let zero_bound = if bounds.aligned == self.true_id {
+                    present
+                } else {
+                    spv_binary!(
+                        self.module,
+                        OpLogicalAnd,
+                        self.bool_ty,
+                        present,
+                        bounds.aligned
+                    )
+                };
+                let report = self.module.id();
+                let failed_done = self.module.id();
+                self.module.selection_merge(failed_done);
+                self.module.branch_cond(zero_bound, failed_done, report);
+                self.module.label_id(report);
+                let guest = self.native_pair(byte, bank);
+                let access = self.uconst(ACCESS_READ | ACCESS_CONSTANT);
+                self.native_fault_report(fault, guest, width, access, site);
+                self.module.branch(failed_done);
+                self.module.label_id(failed_done);
+                failed_done
+            } else {
+                let guest = self.native_pair(byte, bank);
+                let access = self.uconst(ACCESS_READ | ACCESS_CONSTANT);
+                self.native_fault_report(fault, guest, width, access, site);
+                failed
+            };
             self.module.branch(done);
             self.module.label_id(done);
-            let result = spv_result!(self.module, OpPhi, self.uint_ty, pair_id_ref_id_ref: [(IdRef::from(word), IdRef::from(read_done)), (IdRef::from(self.zero), IdRef::from(failed_done))].into_iter().collect());
+            let result = spv_result!(self.module, OpPhi, self.uint_ty, pair_id_ref_id_ref: [(IdRef::from(word), IdRef::from(read)), (IdRef::from(self.zero), IdRef::from(failed_pred))].into_iter().collect());
             self.module.emit(OpReturnValue {
                 value: IdRef::from(result),
             });

@@ -21,6 +21,7 @@ impl Gen {
             return Err(self.native_mode(word));
         }
         let use_ = crate::analysis::image_use(word, self.native.as_ref().unwrap().site).unwrap();
+        let non_uniform = !self.native_image_handle_uniform(use_);
         let handle = self.native_image_handle(use_);
         let mask = self.uconst(0xfffff);
         let texture = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, handle, mask);
@@ -159,6 +160,7 @@ impl Gen {
                     image.image,
                     element,
                     image.binding.count,
+                    non_uniform,
                 );
                 let sampler_element = if sampler.numeric == SamplerNumeric::Mixed {
                     let two = self.uconst(2);
@@ -174,10 +176,11 @@ impl Gen {
                     sampler.ty,
                     sampler_element,
                     sampler.physical_count,
+                    non_uniform,
                 );
                 let sampled_type = self.module.type_sampled_image(image.image);
                 let sampled = spv_result!(self.module, OpSampledImage, sampled_type, image: IdRef::from(image_id), sampler: IdRef::from(sampler_id));
-                if image.binding.count != 1 || sampler.physical_count != 1 {
+                if non_uniform && (image.binding.count != 1 || sampler.physical_count != 1) {
                     self.module.decorate(sampled, Decoration::NonUniform);
                 }
                 match word.opcode() {

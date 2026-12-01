@@ -109,22 +109,41 @@ impl Gen {
         };
         let at = self.native_add(physical, offset);
         let word = self.native_cbuf_scalar_read(bank, at, bytes);
-        // A mixed-policy dynamic bank may have emitted its own read merge.
-        let read_end = self.module.id();
-        self.module.branch(read_end);
-        self.module.label_id(read_end);
+        // A mixed-policy dynamic bank emits its own inner selection merge.
+        let read_end = if self.native_cbuf_readonly(bank).is_none() {
+            let id = self.module.id();
+            self.module.branch(id);
+            self.module.label_id(id);
+            id
+        } else {
+            load
+        };
         self.module.branch(merged);
         self.module.label_id(fault);
         let zero_bound = self.native_cbuf_zero_bound(bank, size, &bounds);
-        let report = self.module.id();
-        let failed = self.module.id();
-        self.module.selection_merge(failed);
-        self.module.branch_cond(zero_bound, failed, report);
-        self.module.label_id(report);
-        let address = self.native_pair(byte, bank);
-        self.native_fault(address, bytes, ACCESS_READ | ACCESS_CONSTANT, site);
-        self.module.branch(failed);
-        self.module.label_id(failed);
+        let failed = if zero_bound == self.false_id {
+            let address = self.native_pair(byte, bank);
+            self.native_fault(address, bytes, ACCESS_READ | ACCESS_CONSTANT, site);
+            if self.native.as_ref().unwrap().fault_capture.is_some() {
+                let id = self.module.id();
+                self.module.branch(id);
+                self.module.label_id(id);
+                id
+            } else {
+                fault
+            }
+        } else {
+            let report = self.module.id();
+            let failed = self.module.id();
+            self.module.selection_merge(failed);
+            self.module.branch_cond(zero_bound, failed, report);
+            self.module.label_id(report);
+            let address = self.native_pair(byte, bank);
+            self.native_fault(address, bytes, ACCESS_READ | ACCESS_CONSTANT, site);
+            self.module.branch(failed);
+            self.module.label_id(failed);
+            failed
+        };
         self.module.branch(merged);
         self.module.label_id(merged);
         let word = spv_result!(self.module, OpPhi, self.uint_ty, pair_id_ref_id_ref: [(IdRef::from(word), IdRef::from(read_end)), (IdRef::from(self.zero), IdRef::from(failed))].into_iter().collect());
@@ -170,10 +189,21 @@ impl Gen {
             };
             return Bounds { valid, aligned };
         }
-        let end = self.uint_offset(byte, bytes);
-        let no_wrap = spv_binary!(self.module, OpUGreaterThanEqual, self.bool_ty, end, byte);
-        let in_bounds = spv_binary!(self.module, OpULessThanEqual, self.bool_ty, end, size);
-        let extent = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, no_wrap, in_bounds);
+        if bytes == 1 {
+            // Single-byte loads are always aligned and cannot wrap when byte < size.
+            let valid = spv_binary!(self.module, OpULessThan, self.bool_ty, byte, size);
+            return Bounds {
+                valid,
+                aligned: self.true_id,
+            };
+        }
+        // Compute (size >= bytes) and (size - bytes) from the draw-uniform size
+        // so loops over dynamic offsets hoist both and compare byte <= limit.
+        let width = self.uconst(bytes);
+        let size_ok = spv_binary!(self.module, OpUGreaterThanEqual, self.bool_ty, size, width);
+        let limit = spv_binary!(self.module, OpISub, self.uint_ty, size, width);
+        let offset_ok = spv_binary!(self.module, OpULessThanEqual, self.bool_ty, byte, limit);
+        let extent = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, size_ok, offset_ok);
         let mask = self.uconst(bytes - 1);
         let low = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, byte, mask);
         let aligned = spv_binary!(self.module, OpIEqual, self.bool_ty, low, self.zero);

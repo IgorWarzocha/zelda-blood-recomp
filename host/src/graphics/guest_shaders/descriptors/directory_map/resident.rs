@@ -36,6 +36,8 @@ impl Rows {
     pub fn lend(
         &mut self,
         rows: &Arc<PackedRows>,
+        base: u32,
+        len: u32,
         device: &nvn::Preparation,
     ) -> Result<(nvn::PhysicalSlice, u64), BootFault> {
         const BUDGET: usize = 128 * 1024 * 1024;
@@ -87,7 +89,7 @@ impl Rows {
         {
             self.order.remove(at);
         }
-        let bytes = rows.resident_bytes();
+        let bytes = rows.direct_table_bytes(base, len);
         let slice = device.retained_constant(&bytes).map_err(fault)?;
         let uploaded = bytes.len() as u64;
         self.builds += 1;

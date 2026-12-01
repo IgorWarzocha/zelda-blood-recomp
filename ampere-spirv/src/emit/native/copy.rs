@@ -112,6 +112,11 @@ impl Gen {
     }
 
     fn native_copy_store(&mut self, address: u32, component: u32, value: u32) {
+        let offset = self.uconst(component);
+        self.native_copy_store_index(address, offset, value);
+    }
+
+    fn native_copy_store_index(&mut self, address: u32, offset: u32, value: u32) {
         let n = self.native.as_ref().unwrap();
         let (shared, pointer) = (n.shared, n.shared_pointer);
         let shift = self.uconst(2);
@@ -122,7 +127,6 @@ impl Gen {
             address,
             shift
         );
-        let offset = self.uconst(component);
         let index = spv_binary!(self.module, OpIAdd, self.uint_ty, index, offset);
         let pointer = self.module.access_chain(pointer, shared, &[index]);
         self.coherent_store(pointer, value, StorageClass::Workgroup);
@@ -130,41 +134,72 @@ impl Gen {
 
     fn native_copy_scalar(&mut self, guest: u32, address: u32, site: u32) {
         // Cross-span, permission and alignment misses retain each original
-        // component's fault and zero-filled partial shared-memory result.
-        let result = self.native.as_ref().unwrap().cb_result;
-        for component in 0..4u32 {
-            self.module.store(result, self.zero);
-            let offset = self.native_u64(u64::from(component * 4));
-            let at = self.native_add(guest, offset);
-            let physical = self.native_resolve(at, 4, ACCESS_READ, site);
-            let zero = self.native_u64(0);
-            let resident = spv_binary!(self.module, OpINotEqual, self.bool_ty, physical, zero);
-            let mask = self.native_u64(3);
-            let ty = self.native.as_ref().unwrap().uint64;
-            let alignment = spv_binary!(self.module, OpBitwiseAnd, ty, physical, mask);
-            let aligned = spv_binary!(self.module, OpIEqual, self.bool_ty, alignment, zero);
-            let valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, resident, aligned);
-            let bad = spv_unary!(self.module, OpLogicalNot, self.bool_ty, aligned);
-            let bad = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, resident, bad);
-            let fault = self.module.id();
-            let checked = self.module.id();
-            self.module.selection_merge(checked);
-            self.module.branch_cond(bad, fault, checked);
-            self.module.label_id(fault);
-            self.native_fault(at, 4, ACCESS_READ, site);
-            self.module.branch(checked);
-            self.module.label_id(checked);
-            let read = self.module.id();
-            let read_done = self.module.id();
-            self.module.selection_merge(read_done);
-            self.module.branch_cond(valid, read, read_done);
-            self.module.label_id(read);
-            let value = self.native_read32(physical);
-            self.module.store(result, value);
-            self.module.branch(read_done);
-            self.module.label_id(read_done);
-            let value = self.module.load(self.uint_ty, result);
-            self.native_copy_store(address, component, value);
-        }
+        // component's fault and zero-filled partial shared-memory result in
+        // one compact DontUnroll loop instead of 4x unrolled walks + faults.
+        let ty = self.native.as_ref().unwrap().uint64;
+        let cursor = self.native.as_ref().unwrap().lo;
+        self.module.store(cursor, self.zero);
+        let four = self.uconst(4);
+        let shift2 = self.native_u64(2);
+        let head = self.module.id();
+        let body = self.module.id();
+        let next = self.module.id();
+        let done = self.module.id();
+        self.module.branch(head);
+        self.module.label_id(head);
+        let component = self.module.load(self.uint_ty, cursor);
+        let more = spv_binary!(self.module, OpULessThan, self.bool_ty, component, four);
+        let mut loop_control = rspirv2::core::operands::LoopControl::default();
+        loop_control.set_dont_unroll(true);
+        self.module.emit(rspirv2::core::inst::OpLoopMerge {
+            merge_block: IdRef::from(done),
+            continue_target: IdRef::from(next),
+            loop_control,
+        });
+        self.module.branch_cond(more, body, done);
+        self.module.label_id(body);
+        let wide = self.native_widen(component);
+        let offset = spv_shift!(self.module, OpShiftLeftLogical, ty, wide, shift2);
+        let at = self.native_add(guest, offset);
+        let physical = self.native_find_span(at, 4, ACCESS_READ, site, false);
+        let valid = self.native_copy_aligned(physical);
+        let read = self.module.id();
+        let fault = self.module.id();
+        let checked = self.module.id();
+        self.module.selection_merge(checked);
+        self.module.branch_cond(valid, read, fault);
+        self.module.label_id(fault);
+        self.native_fault(at, 4, ACCESS_READ, site);
+        let fault_done = if self.native.as_ref().unwrap().fault_capture.is_some() {
+            let id = self.module.id();
+            self.module.branch(id);
+            self.module.label_id(id);
+            id
+        } else {
+            fault
+        };
+        self.module.branch(checked);
+        self.module.label_id(read);
+        let loaded = self.native_read32(physical);
+        self.module.branch(checked);
+        self.module.label_id(checked);
+        let value = spv_result!(
+            self.module,
+            OpPhi,
+            self.uint_ty,
+            pair_id_ref_id_ref: [
+                (IdRef::from(loaded), IdRef::from(read)),
+                (IdRef::from(self.zero), IdRef::from(fault_done)),
+            ]
+            .into_iter()
+            .collect()
+        );
+        self.native_copy_store_index(address, component, value);
+        self.module.branch(next);
+        self.module.label_id(next);
+        let next_comp = spv_binary!(self.module, OpIAdd, self.uint_ty, component, self.one);
+        self.module.store(cursor, next_comp);
+        self.module.branch(head);
+        self.module.label_id(done);
     }
 }

@@ -176,6 +176,7 @@ fn module_inner(
     }
     code.module.function_end();
     code.native_page_table_emit();
+    code.native_image_flat_fallback_emit();
     code.native_constant_loads_emit();
     code.native_global_accesses_emit();
     code.native_matrix_loads_emit();

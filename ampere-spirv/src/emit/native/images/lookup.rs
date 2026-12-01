@@ -15,6 +15,7 @@ pub(super) struct Header {
     pub(super) index: u32,
     pub(super) groups: u32,
     pub(super) count: Count,
+    pub(super) sampler: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -50,6 +51,7 @@ pub(super) fn ranges(spec: &Specialization) -> Result<BTreeMap<u32, Range>, Erro
     if directory {
         let groups = u32::try_from(counts.len()).map_err(|_| Error::ImageBinding { binding: 0 })?;
         for (index, (binding, count)) in counts.into_iter().enumerate() {
+            let is_sampler = spec.samplers.iter().any(|sampler| sampler.binding == binding);
             let runtime_image = spec.images.iter().any(|image| {
                 image.binding == binding && image.runtime_array(spec.runtime_sampled_images)
             });
@@ -77,6 +79,7 @@ pub(super) fn ranges(spec: &Specialization) -> Result<BTreeMap<u32, Range>, Erro
                         index: index as u32,
                         groups,
                         count,
+                        sampler: is_sampler,
                     }),
                 },
             );
@@ -127,7 +130,15 @@ impl Gen {
         policy: bool,
     ) -> u32 {
         if let Some(header) = range.header {
-            return self.native_runtime_image_element(range.binding, header, handle, policy);
+            let (element, retained_policy) =
+                self.native_runtime_image_lookup(range.binding, header, handle, policy);
+            if let Some(retained_policy) = retained_policy {
+                self.module.store(
+                    self.native.as_ref().unwrap().image_policy_result,
+                    retained_policy,
+                );
+            }
+            return element;
         }
         let result = self.native.as_ref().unwrap().cb_result;
         let absent = self.uconst(u32::MAX);

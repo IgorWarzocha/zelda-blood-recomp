@@ -139,7 +139,10 @@ impl SamplerRows {
                 rows: packed.clone(),
                 binding,
             },
-            None => Block::Inline(encode()),
+            None => Block::Inline {
+                bytes: encode(),
+                sampler: true,
+            },
         }
     }
 }

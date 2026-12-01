@@ -26,27 +26,37 @@ impl ImageMapGroup {
     }
 }
 
-/// Resident directory ABI: one prefix record followed by one pointer/count
-/// record per binding. The root count covers these headers only. Original row
-/// storage retains handle, reserved, ordinal and sampler-policy words.
-/// A valid legacy header has first >= groups > 0, so the zero second prefix
-/// word makes the layouts disjoint even for an arbitrary binding number.
+/// Resident direct-indexed directory ABI (v2): one prefix record followed by
+/// one 16-byte direct-table header per binding, in ascending binding order.
+/// The root count covers these header records only (`groups + 1`).
+///
+/// Each group header carries `[base_handle, table_len, addr_lo, addr_hi]`:
+/// - `table_len == 0` marks an empty group (e.g. an unpopulated canonical slot);
+///   no table allocation is needed and every lookup returns absent (`u32::MAX`).
+/// - Otherwise, for `offset = handle.wrapping_sub(base_handle)`:
+///   if `offset < table_len`, the shader reads directly from `address`:
+///   - Image group: 4-byte entry `element: u32` (`u32::MAX` = absent).
+///   - Sampler group: 8-byte entry `[element: u32, sampler_policy: u32]`
+///     (`u32::MAX` = absent).
+///
+/// A valid legacy flat header has `first >= groups > 0`, so the zero second
+/// prefix word makes segmented and flat layouts disjoint for any binding.
 #[derive(Clone, Copy, Debug)]
 pub struct ImageMapSlice {
-    pub binding: u32,
-    pub count: u32,
+    pub base_handle: u32,
+    pub table_len: u32,
     pub address: u64,
 }
 impl ImageMapSlice {
     pub const MAGIC: u32 = 0x524f_5753;
-    pub const VERSION: u32 = 1;
+    pub const VERSION: u32 = 2;
     pub fn prefix(groups: u32) -> [u32; 4] {
         [Self::MAGIC, 0, Self::VERSION, groups]
     }
     pub fn words(self) -> [u32; 4] {
         [
-            self.binding,
-            self.count,
+            self.base_handle,
+            self.table_len,
             self.address as u32,
             (self.address >> 32) as u32,
         ]

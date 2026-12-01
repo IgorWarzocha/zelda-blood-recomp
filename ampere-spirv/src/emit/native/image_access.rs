@@ -10,6 +10,7 @@ impl Gen {
     pub(super) fn native_image_operation(&mut self, word: Word) -> Result<(), Error> {
         let site = self.native.as_ref().unwrap().site;
         let use_ = crate::analysis::image_use(word, site).unwrap();
+        let non_uniform = !self.native_image_handle_uniform(use_);
         let handle = self.native_image_handle(use_);
         let key = if use_.kind == ImageKind::Sampled {
             let mask = self.uconst(0xfffff);
@@ -37,13 +38,6 @@ impl Gen {
             self.module.selection_merge(merge);
             self.module.branch_cond(valid, body, merge);
             self.module.label_id(body);
-            let descriptor = self.native_descriptor(
-                image.variable,
-                image.pointer,
-                image.image,
-                element,
-                image.binding.count,
-            );
             match word.opcode() {
                 0x593 | 0x59f => {
                     let element = if image.binding.count == 1 {
@@ -51,17 +45,35 @@ impl Gen {
                     } else {
                         element
                     };
+                    let atomic_non_uniform = non_uniform
+                        && image.binding.count != 1
+                        && self.uint_literal(element).is_none();
+                    if atomic_non_uniform {
+                        self.module.decorate(element, Decoration::NonUniform);
+                    }
                     let pointer =
                         self.module
                             .access_chain(image.pointer, image.variable, &[element]);
-                    if image.binding.count != 1 {
+                    if atomic_non_uniform {
                         self.module.decorate(pointer, Decoration::NonUniform);
                     }
                     self.native_surface_atomic(word, &image, pointer)?;
                 }
-                0xb6f | 0x370 => self.native_image_query(word, &image, descriptor)?,
-                0xb97 | 0xb9b => self.native_surface(word, &image, descriptor)?,
-                _ => self.native_fetch(word, &image, descriptor)?,
+                _ => {
+                    let descriptor = self.native_descriptor(
+                        image.variable,
+                        image.pointer,
+                        image.image,
+                        element,
+                        image.binding.count,
+                        non_uniform,
+                    );
+                    match word.opcode() {
+                        0xb6f | 0x370 => self.native_image_query(word, &image, descriptor)?,
+                        0xb97 | 0xb9b => self.native_surface(word, &image, descriptor)?,
+                        _ => self.native_fetch(word, &image, descriptor)?,
+                    }
+                }
             }
             self.module.branch(merge);
             self.module.label_id(merge);

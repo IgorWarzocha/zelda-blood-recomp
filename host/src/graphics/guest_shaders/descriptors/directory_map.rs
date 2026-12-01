@@ -5,21 +5,21 @@ mod resident;
 
 pub(super) enum Block {
     Wide { rows: Arc<PackedRows>, binding: u32 },
-    Inline(Vec<u8>),
+    Inline { bytes: Vec<u8>, sampler: bool },
 }
 
 impl Block {
     fn len(&self) -> usize {
         match self {
             Self::Wide { rows, .. } => rows.len(),
-            Self::Inline(bytes) => bytes.len(),
+            Self::Inline { bytes, .. } => bytes.len(),
         }
     }
 
     fn append(&self, out: &mut Vec<u8>) {
         match self {
             Self::Wide { rows, binding } => out.extend_from_slice(&rows.bytes(*binding)),
-            Self::Inline(bytes) => out.extend_from_slice(bytes),
+            Self::Inline { bytes, .. } => out.extend_from_slice(bytes),
         }
     }
 }
@@ -37,7 +37,16 @@ impl PartialEq for Block {
                     binding: y,
                 },
             ) => x == y && Arc::ptr_eq(a, b),
-            (Self::Inline(a), Self::Inline(b)) => a == b,
+            (
+                Self::Inline {
+                    bytes: a,
+                    sampler: sa,
+                },
+                Self::Inline {
+                    bytes: b,
+                    sampler: sb,
+                },
+            ) => sa == sb && a == b,
             _ => false,
         }
     }
@@ -234,22 +243,39 @@ impl Directories {
         map: &DirectoryMap,
         device: &nvn::Preparation,
     ) -> Result<Option<(nvn::PhysicalSlice, Vec<nvn::PhysicalSlice>)>, BootFault> {
+        const WIDE_DIRECT_MAX_ENTRIES: u64 = 1 << 20;
+        const INLINE_DIRECT_MAX_ENTRIES: u64 = 65_536;
+        const INLINE_BUDGET: usize = 4 * 1024 * 1024;
+        const HEADER_BUDGET: usize = 8 * 1024 * 1024;
+
         if map.groups.is_empty() || map.blocks.len() != map.groups.len() {
             return Ok(None);
         }
-        // Unsupported shapes keep the original flat consumer before any new
-        // row upload. Only exact immutable rows can receive a resident header.
-        if map
-            .groups
-            .iter()
-            .zip(&map.blocks)
-            .any(|(&(binding, count), block)| {
-                count == 0
-                    || block.len() != count as usize * 16
-                    || matches!(block, Block::Wide { binding: old, .. } if *old != binding)
-            })
-        {
-            return Ok(None);
+        // Validate every group shape and direct-table span before uploading any
+        // GPU slice. Unsupported or ultra-sparse spans keep the flat fallback.
+        let mut ranges = Vec::with_capacity(map.groups.len());
+        for (&(binding, count), block) in map.groups.iter().zip(&map.blocks) {
+            if count == 0 || block.len() != count as usize * 16 {
+                return Ok(None);
+            }
+            let range = match block {
+                Block::Wide { rows, binding: old } => {
+                    if *old != binding {
+                        return Ok(None);
+                    }
+                    let Some(range) = rows.direct_table_range(WIDE_DIRECT_MAX_ENTRIES) else {
+                        return Ok(None);
+                    };
+                    range
+                }
+                Block::Inline { bytes, .. } => {
+                    let Some(range) = inline_direct_range(bytes, INLINE_DIRECT_MAX_ENTRIES) else {
+                        return Ok(None);
+                    };
+                    range
+                }
+            };
+            ranges.push(range);
         }
         let mut words = Vec::with_capacity((map.groups.len() + 1) * 16);
         words.extend(
@@ -257,24 +283,38 @@ impl Directories {
                 .into_iter()
                 .flat_map(u32::to_le_bytes),
         );
-        const INLINE_BUDGET: usize = 4 * 1024 * 1024;
-        const HEADER_BUDGET: usize = 8 * 1024 * 1024;
         let mut slices = Vec::with_capacity(map.groups.len());
-        for (&(binding, count), block) in map.groups.iter().zip(&map.blocks) {
+        for (&(base_handle, table_len), block) in ranges.iter().zip(&map.blocks) {
+            if table_len == 0 {
+                words.extend(
+                    n::ImageMapSlice {
+                        base_handle: 0,
+                        table_len: 0,
+                        address: 0,
+                    }
+                    .words()
+                    .into_iter()
+                    .flat_map(u32::to_le_bytes),
+                );
+                continue;
+            }
             let (slice, uploaded) = match block {
-                Block::Wide { rows, .. } => self.rows.lend(rows, device)?,
-                Block::Inline(bytes) => {
+                Block::Wide { rows, .. } => {
+                    self.rows.lend(rows, base_handle, table_len, device)?
+                }
+                Block::Inline { bytes, sampler } => {
+                    let direct = inline_direct_bytes(bytes, *sampler, base_handle, table_len);
                     let (slice, hit) =
                         self.inline_blocks
-                            .get_or_upload(bytes, device, INLINE_BUDGET)?;
-                    (slice, if hit { 0 } else { bytes.len() as u64 })
+                            .get_or_upload(&direct, device, INLINE_BUDGET)?;
+                    (slice, if hit { 0 } else { direct.len() as u64 })
                 }
             };
             self.uploaded_bytes += uploaded;
             words.extend(
                 n::ImageMapSlice {
-                    binding,
-                    count,
+                    base_handle,
+                    table_len,
                     address: slice.address(),
                 }
                 .words()
@@ -310,5 +350,52 @@ impl Directories {
 
     pub fn totals(&self) -> (u64, u64) {
         (self.reused, self.uploaded_bytes)
+    }
+}
+
+fn inline_direct_range(bytes: &[u8], max_entries: u64) -> Option<(u32, u32)> {
+    if bytes.is_empty() || !bytes.len().is_multiple_of(16) {
+        return None;
+    }
+    let mut chunks = bytes.chunks_exact(16);
+    let first_chunk = chunks.next()?;
+    let min = u32::from_le_bytes(first_chunk[0..4].try_into().unwrap());
+    if chunks.len() == 0 && min == u32::MAX {
+        return Some((0, 0));
+    }
+    let mut prev = min;
+    for chunk in chunks {
+        let key = u32::from_le_bytes(chunk[0..4].try_into().unwrap());
+        if key <= prev || key == u32::MAX {
+            return None;
+        }
+        prev = key;
+    }
+    if min == u32::MAX {
+        return None;
+    }
+    let span = u64::from(prev) - u64::from(min) + 1;
+    (span <= max_entries).then_some((min, span as u32))
+}
+
+fn inline_direct_bytes(bytes: &[u8], sampler: bool, base: u32, len: u32) -> Vec<u8> {
+    let len = len as usize;
+    if sampler {
+        let mut out = vec![0xffu8; len * 8];
+        for chunk in bytes.chunks_exact(16) {
+            let key = u32::from_le_bytes(chunk[0..4].try_into().unwrap());
+            let at = (key - base) as usize * 8;
+            out[at..at + 4].copy_from_slice(&chunk[8..12]);
+            out[at + 4..at + 8].copy_from_slice(&chunk[12..16]);
+        }
+        out
+    } else {
+        let mut out = vec![0xffu8; len * 4];
+        for chunk in bytes.chunks_exact(16) {
+            let key = u32::from_le_bytes(chunk[0..4].try_into().unwrap());
+            let at = (key - base) as usize * 4;
+            out[at..at + 4].copy_from_slice(&chunk[8..12]);
+        }
+        out
     }
 }

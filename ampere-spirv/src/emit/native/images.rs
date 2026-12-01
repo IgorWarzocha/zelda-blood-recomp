@@ -6,6 +6,7 @@ mod cache;
 mod lookup;
 mod runtime;
 pub(super) use cache::Cache;
+pub(super) use runtime::FlatFallback;
 
 #[derive(Clone)]
 pub(in crate::emit::native) struct Declaration {
@@ -205,6 +206,23 @@ impl Gen {
         }
     }
 
+    pub(super) fn native_image_handle_uniform(&self, usage: ImageUse) -> bool {
+        match usage.handle {
+            // Compile-time constant bank/byte operands read one fixed address
+            // shared by every active lane in the wave (or literal 0 if OOB).
+            ImageHandle::Constant { .. } => true,
+            // Uniform registers are 32-lane warp-uniform on Ampere, which
+            // matches subgroup uniformity when running native wave32.
+            ImageHandle::Register { index, uniform } => {
+                if uniform {
+                    index >= 63 || self.native.as_ref().is_some_and(|n| n.warp32)
+                } else {
+                    index == 255
+                }
+            }
+        }
+    }
+
     pub(super) fn native_descriptor(
         &mut self,
         variable: u32,
@@ -212,19 +230,21 @@ impl Gen {
         ty: u32,
         element: u32,
         count: u32,
+        non_uniform: bool,
     ) -> u32 {
         // The caller has already checked element < count. A singleton can
         // therefore use a literal index without a non-uniform descriptor path.
         let element = if count == 1 { self.zero } else { element };
-        if count != 1 {
+        let non_uniform = non_uniform && count != 1 && self.uint_literal(element).is_none();
+        if non_uniform {
             self.module.decorate(element, Decoration::NonUniform);
         }
         let pointer = self.module.access_chain(pointer, variable, &[element]);
-        if count != 1 {
+        if non_uniform {
             self.module.decorate(pointer, Decoration::NonUniform);
         }
         let descriptor = self.module.load(ty, pointer);
-        if count != 1 {
+        if non_uniform {
             self.module.decorate(descriptor, Decoration::NonUniform);
         }
         descriptor

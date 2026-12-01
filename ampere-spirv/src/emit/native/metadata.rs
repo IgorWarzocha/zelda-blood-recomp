@@ -61,6 +61,9 @@ impl Gen {
             .module
             .type_pointer(StorageClass::PhysicalStorageBuffer, ty);
         let pointer = self.module.access_chain(pointer, base, &[self.zero]);
-        self.native_global_load(ty, pointer, alignment, None)
+        // Immutable private input bytes never participate in shader-side
+        // Vulkan memory-model synchronization; omit NonPrivatePointer so
+        // compute shaders can cache readonly constant loads in L0/L1.
+        self.module.load_aligned(ty, pointer, alignment)
     }
 }

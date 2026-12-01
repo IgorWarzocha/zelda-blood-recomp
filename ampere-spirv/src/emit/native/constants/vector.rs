@@ -55,11 +55,17 @@ impl Gen {
         let size_ok = spv_binary!(self.module, OpUGreaterThanEqual, self.bool_ty, size, width);
         let limit = spv_binary!(self.module, OpISub, self.uint_ty, size, width);
         let offset_ok = spv_binary!(self.module, OpULessThanEqual, self.bool_ty, byte, limit);
-        let valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, size_ok, offset_ok);
-        let mask = self.uconst(3);
-        let low = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, byte, mask);
-        let aligned = spv_binary!(self.module, OpIEqual, self.bool_ty, low, self.zero);
-        let mut valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, valid, aligned);
+        let mut valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, size_ok, offset_ok);
+        if let Some(offset) = self.uint_literal(byte) {
+            if offset % 4 != 0 {
+                valid = self.false_id;
+            }
+        } else {
+            let mask = self.uconst(3);
+            let low = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, byte, mask);
+            let aligned = spv_binary!(self.module, OpIEqual, self.bool_ty, low, self.zero);
+            valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, valid, aligned);
+        }
         if flat {
             // Flat addressing extracts the bank separately for every word.
             // A vector must not cross that 16-bit byte-field boundary.

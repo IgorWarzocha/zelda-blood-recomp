@@ -106,20 +106,53 @@ impl PackedRows {
             }
     }
 
-    /// The resident layout qualifies binding once in its group header. Its
-    /// original scalar rows are shared across bindings and physical image views.
-    pub(in crate::graphics::guest_shaders::descriptors) fn resident_bytes(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(self.len());
-        for (i, &guest_handle) in self.keys.iter().enumerate() {
-            let entry = n::ImageMapEntry {
-                guest_handle,
-                binding: 0,
-                element: i as u32,
-                sampler_policy: self.policies.as_ref().map_or(0, |p| p[i]),
-            };
-            bytes.extend(entry.words().into_iter().flat_map(u32::to_le_bytes));
+    /// Compute `(base_handle, table_len)` for O(1) direct-indexed GPU lookup.
+    /// Returns `Some((0, 0))` for empty / sentinel-only (`[u32::MAX]`) groups,
+    /// and `None` if keys are unsorted, mix `u32::MAX`, or exceed `max_entries`.
+    pub(in crate::graphics::guest_shaders::descriptors) fn direct_table_range(
+        &self,
+        max_entries: u64,
+    ) -> Option<(u32, u32)> {
+        if self.keys.is_empty() || self.keys.as_ref() == [u32::MAX] {
+            return Some((0, 0));
         }
-        bytes
+        let min = self.keys[0];
+        let max = *self.keys.last()?;
+        if max == u32::MAX || self.keys.windows(2).any(|w| w[0] >= w[1]) {
+            return None;
+        }
+        let span = u64::from(max) - u64::from(min) + 1;
+        if span > max_entries {
+            return None;
+        }
+        Some((min, span as u32))
+    }
+
+    /// Direct-indexed lookup table bytes shared across bindings and views:
+    /// 4-byte `element` entries for images, 8-byte `[element, policy]` for samplers.
+    /// Absent slots are `u32::MAX` (`0xff` bytes).
+    pub(in crate::graphics::guest_shaders::descriptors) fn direct_table_bytes(
+        &self,
+        base: u32,
+        len: u32,
+    ) -> Vec<u8> {
+        let len = len as usize;
+        if let Some(policies) = &self.policies {
+            let mut bytes = vec![0xffu8; len * 8];
+            for (i, (&guest_handle, &policy)) in self.keys.iter().zip(policies.iter()).enumerate() {
+                let at = (guest_handle - base) as usize * 8;
+                bytes[at..at + 4].copy_from_slice(&(i as u32).to_le_bytes());
+                bytes[at + 4..at + 8].copy_from_slice(&policy.to_le_bytes());
+            }
+            bytes
+        } else {
+            let mut bytes = vec![0xffu8; len * 4];
+            for (i, &guest_handle) in self.keys.iter().enumerate() {
+                let at = (guest_handle - base) as usize * 4;
+                bytes[at..at + 4].copy_from_slice(&(i as u32).to_le_bytes());
+            }
+            bytes
+        }
     }
 
     pub(in crate::graphics::guest_shaders::descriptors) fn bytes(&self, binding: u32) -> Arc<[u8]> {

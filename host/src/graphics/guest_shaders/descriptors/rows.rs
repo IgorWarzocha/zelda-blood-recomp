@@ -193,7 +193,10 @@ impl<V: Clone> Rows<V> {
             Self::Direct(entries) => {
                 let mut bytes = Vec::with_capacity(entries.len() * 16);
                 encode(entries.keys().copied(), binding, &mut bytes);
-                Block::Inline(bytes)
+                Block::Inline {
+                    bytes,
+                    sampler: false,
+                }
             }
             Self::Catalogue(rows) => rows.packed(binding),
         }
