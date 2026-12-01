@@ -10,14 +10,12 @@ impl Gen {
         }
         let a = crate::decode::source(word, 0, true).map_err(|_| self.native_mode(word))?;
         let b = crate::decode::source(word, 1, true).map_err(|_| self.native_mode(word))?;
-        let mut a = self.operand(a, true)?;
-        let mut b = self.operand(b, true)?;
-        if word.bits(80, 1) != 0 {
-            a = self.native_flush_float(a);
-            b = self.native_flush_float(b);
+        let mut a = self.foperand(a)?;
+        let mut b = self.foperand(b)?;
+        if word.bits(80, 1) != 0 && !self.uses_declared_flush() {
+            a = self.flush_f32(a);
+            b = self.flush_f32(b);
         }
-        let a = self.bitcast(self.float_ty, a);
-        let b = self.bitcast(self.float_ty, b);
         // NMin/NMax select the number when exactly one source is NaN.
         let min = self.module.ext(self.float_ty, self.glsl, 79, &[a, b]);
         let max = self.module.ext(self.float_ty, self.glsl, 80, &[a, b]);

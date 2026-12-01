@@ -37,6 +37,8 @@ pub(crate) struct Module {
     fma_features: FmaFeatures,
     reflection: Reflection,
     fma_declared: bool,
+    preserve_contraction: Option<bool>,
+    no_contraction_candidates: Vec<u32>,
 }
 
 impl Module {
@@ -113,6 +115,22 @@ impl Module {
         function: u32,
         interface: &[u32],
     ) {
+        // Keep NoContraction on geometry-producing stages for invariant
+        // clip-position math; drop it on Fragment/Compute/Task to unlock FMA
+        // fusion and algebraic optimization in NIR/ACO.
+        let preserve = !matches!(
+            execution_model,
+            ExecutionModel::Fragment | ExecutionModel::GLCompute | ExecutionModel::TaskEXT
+        );
+        self.preserve_contraction = Some(preserve);
+        if preserve {
+            let candidates = std::mem::take(&mut self.no_contraction_candidates);
+            for id in candidates {
+                self.decorate(id, Decoration::NoContraction);
+            }
+        } else {
+            self.no_contraction_candidates.clear();
+        }
         self.entry.push_inst(OpEntryPoint {
             execution_model,
             entry_point: IdRef::from(function),
@@ -311,12 +329,15 @@ impl Module {
             OP_MATRIX_TIMES_MATRIX.opcode,
             OP_OUTER_PRODUCT.opcode,
             OP_DOT.opcode,
-            OP_FMA_KHR.opcode,
         ]
         .contains(&I::META.opcode)
         {
-            // Guest float arithmetic exposes each rounding boundary.
-            self.decorate(id.to_optional().unwrap().0, Decoration::NoContraction);
+            let result = id.to_optional().unwrap().0;
+            match self.preserve_contraction {
+                Some(true) => self.decorate(result, Decoration::NoContraction),
+                Some(false) => {}
+                None => self.no_contraction_candidates.push(result),
+            }
         }
         id
     }

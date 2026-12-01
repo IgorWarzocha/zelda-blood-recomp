@@ -3,6 +3,41 @@ use super::*;
 
 impl Gen {
     pub(super) fn operand(&mut self, operand: Operand, floating: bool) -> Result<u32, Error> {
+        if floating {
+            match operand.val {
+                Val::Imm(mut bits) => {
+                    if operand.abs {
+                        bits &= 0x7fff_ffff;
+                    }
+                    if operand.neg {
+                        bits ^= 0x8000_0000;
+                    }
+                    return Ok(self.uconst(bits));
+                }
+                Val::Reg(255) => {
+                    return Ok(if operand.neg {
+                        self.uconst(0x8000_0000)
+                    } else {
+                        self.zero
+                    });
+                }
+                Val::Ur(reg) if reg >= 63 => {
+                    return Ok(if operand.neg {
+                        self.uconst(0x8000_0000)
+                    } else {
+                        self.zero
+                    });
+                }
+                _ => {}
+            }
+        } else if operand.neg {
+            match operand.val {
+                Val::Imm(bits) => return Ok(self.uconst(0u32.wrapping_sub(bits))),
+                Val::Reg(255) => return Ok(self.zero),
+                Val::Ur(reg) if reg >= 63 => return Ok(self.zero),
+                _ => {}
+            }
+        }
         let mut raw = match operand.val {
             Val::Reg(reg) => self.reg(reg),
             Val::Ur(reg) => {
@@ -16,18 +51,53 @@ impl Gen {
             Val::CBuf { bank, byte } => self.cbuf_word(bank, byte / 4)?,
         };
         if floating {
-            let mut value = self.bitcast(self.float_ty, raw);
-            if operand.abs {
-                value = self.module.ext(self.float_ty, self.glsl, 4, &[value]);
+            if operand.abs || operand.neg {
+                let mut value = self.bitcast(self.float_ty, raw);
+                if operand.abs {
+                    value = self.module.ext(self.float_ty, self.glsl, 4, &[value]);
+                }
+                if operand.neg {
+                    value = self.module.fneg(self.float_ty, value);
+                }
+                raw = self.bitcast(self.uint_ty, value);
             }
-            if operand.neg {
-                value = self.module.fneg(self.float_ty, value);
-            }
-            raw = self.bitcast(self.uint_ty, value);
         } else if operand.neg {
             raw = spv_binary!(self.module, OpISub, self.uint_ty, self.zero, raw);
         }
         Ok(raw)
+    }
+
+    /// Resolve a guest operand directly into an F32 SPIR-V value without a
+    /// `uint -> float -> uint -> float` bitcast round-trip.
+    pub(super) fn foperand(&mut self, operand: Operand) -> Result<u32, Error> {
+        let raw = match operand.val {
+            Val::Imm(mut bits) => {
+                if operand.abs {
+                    bits &= 0x7fff_ffff;
+                }
+                if operand.neg {
+                    bits ^= 0x8000_0000;
+                }
+                return Ok(self.fconst(bits));
+            }
+            Val::Reg(255) => {
+                return Ok(self.fconst(if operand.neg { 0x8000_0000 } else { 0 }));
+            }
+            Val::Ur(reg) if reg >= 63 => {
+                return Ok(self.fconst(if operand.neg { 0x8000_0000 } else { 0 }));
+            }
+            Val::Reg(reg) => self.reg(reg),
+            Val::Ur(reg) => self.load(self.fn_uint, self.urs[reg as usize]),
+            Val::CBuf { bank, byte } => self.cbuf_word(bank, byte / 4)?,
+        };
+        let mut value = self.bitcast(self.float_ty, raw);
+        if operand.abs {
+            value = self.module.ext(self.float_ty, self.glsl, 4, &[value]);
+        }
+        if operand.neg {
+            value = self.module.fneg(self.float_ty, value);
+        }
+        Ok(value)
     }
 
     pub(super) fn write(&mut self, dest: Dest, value: u32, guard: Guard) {
@@ -97,8 +167,7 @@ impl Gen {
     }
 
     pub(super) fn fconst(&mut self, bits: u32) -> u32 {
-        let raw = self.uconst(bits);
-        spv_unary!(self.module, OpBitcast, self.float_ty, raw)
+        self.module.constant(self.float_ty, bits)
     }
 
     pub(super) fn guard(&mut self, guard: Guard) -> u32 {

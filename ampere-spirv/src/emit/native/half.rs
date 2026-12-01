@@ -336,9 +336,10 @@ impl Gen {
 
     fn native_half_flush(&mut self, value: u32, scalar_f32: bool) -> u32 {
         if scalar_f32 {
-            let bits = self.bitcast(self.uint_ty, value);
-            let flushed = self.native_flush_float(bits);
-            return self.bitcast(self.float_ty, flushed);
+            if self.uses_declared_flush() {
+                return value;
+            }
+            return self.flush_f32(value);
         }
         // A denormal binary16 is below the smallest normal binary16, 2^-14.
         let limit = self.fconst(0x3880_0000);

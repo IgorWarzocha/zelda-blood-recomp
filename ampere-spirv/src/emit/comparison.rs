@@ -12,13 +12,13 @@ impl Gen {
         input: Guard,
         flush: bool,
     ) -> Result<u32, Error> {
-        let mut left = self.operand(a, true)?;
-        let mut right = self.operand(b, true)?;
-        if flush {
-            left = self.native_flush_float(left);
-            right = self.native_flush_float(right);
+        let mut left = self.foperand(a)?;
+        let mut right = self.foperand(b)?;
+        if flush && !self.uses_declared_flush() {
+            left = self.flush_f32(left);
+            right = self.flush_f32(right);
         }
-        let comparison = self.float_comparison(cmp, left, right);
+        let comparison = self.float_comparison_values(u32::from(cmp), left, right);
         let predicate = self.guard(input);
         let condition = match combine {
             0..=2 => self.combine_float_predicate(u32::from(combine), comparison, predicate),
@@ -28,18 +28,6 @@ impl Gen {
         // when consumed by the guest's following FMUL/FFMA colour arithmetic.
         let one = self.uconst(0x3f80_0000);
         Ok(self.module.select(self.uint_ty, condition, one, self.zero))
-    }
-
-    pub(super) fn float_comparison(&mut self, code: u8, left: u32, right: u32) -> u32 {
-        if code == 0 {
-            return self.false_id;
-        }
-        if code == 15 {
-            return self.true_id;
-        }
-        let left = self.bitcast(self.float_ty, left);
-        let right = self.bitcast(self.float_ty, right);
-        self.float_comparison_values(u32::from(code), left, right)
     }
 
     pub(super) fn combine_float_predicate(&mut self, combine: u32, left: u32, right: u32) -> u32 {

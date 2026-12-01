@@ -210,6 +210,32 @@ impl Gen {
     pub(super) fn float_operand_bits(&mut self, operand: Operand) -> Result<u32, Error> {
         // Apply source modifiers to bits, without a host operation that could
         // flush a denormal before the guest instruction's own FTZ decision.
+        match operand.val {
+            Val::Imm(mut bits) => {
+                if operand.abs {
+                    bits &= 0x7fff_ffff;
+                }
+                if operand.neg {
+                    bits ^= 0x8000_0000;
+                }
+                return Ok(self.uconst(bits));
+            }
+            Val::Reg(255) => {
+                return Ok(if operand.neg {
+                    self.uconst(0x8000_0000)
+                } else {
+                    self.zero
+                });
+            }
+            Val::Ur(reg) if reg >= 63 => {
+                return Ok(if operand.neg {
+                    self.uconst(0x8000_0000)
+                } else {
+                    self.zero
+                });
+            }
+            _ => {}
+        }
         let mut bits = self.operand(
             Operand {
                 abs: false,

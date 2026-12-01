@@ -50,16 +50,17 @@ impl Gen {
             | Alu::FFmaDnz { .. }
             | Alu::FMin
             | Alu::FMax => {
-                let left_bits = self.operand(a, true)?;
-                let right_bits = self.operand(b, true)?;
-                let third_bits = self.operand(c, true)?;
-                let mut left = self.bitcast(self.float_ty, left_bits);
-                let mut right = self.bitcast(self.float_ty, right_bits);
-                let mut third = self.bitcast(self.float_ty, third_bits);
+                let mut left = self.foperand(a)?;
+                let mut right = self.foperand(b)?;
+                let mut third = if matches!(op, Alu::FFma | Alu::FFmaDnz { .. }) {
+                    self.foperand(c)?
+                } else {
+                    0
+                };
                 let explicit_flush = matches!(
                     op,
                     Alu::FMulDnz { flush: true } | Alu::FFmaDnz { flush: true }
-                ) && !self.dnz_uses_declared_flush();
+                ) && !self.uses_declared_flush();
                 if explicit_flush {
                     left = self.flush_f32(left);
                     right = self.flush_f32(right);
@@ -205,8 +206,7 @@ impl Gen {
                 flush,
             } => self.float_set(cmp, a, b, combine, input, flush)?,
             Alu::Frnd { mode } => {
-                let bits = self.operand(a, true)?;
-                let value = self.bitcast(self.float_ty, bits);
+                let value = self.foperand(a)?;
                 let op = match mode {
                     0 => 2,
                     1 => 8,
@@ -284,21 +284,16 @@ impl Gen {
 
     /// Integer classification also works when host float comparisons flush inputs.
     /// Keep the sign of zero and leave normal numbers, infinities and NaNs intact.
-    fn flush_f32(&mut self, value: u32) -> u32 {
+    pub(in crate::emit) fn flush_f32(&mut self, value: u32) -> u32 {
+        if let Some(bits) = self.module.word_literal(self.float_ty, value) {
+            return if bits & 0x7f80_0000 == 0 {
+                self.fconst(bits & 0x8000_0000)
+            } else {
+                value
+            };
+        }
         let bits = self.bitcast(self.uint_ty, value);
-        let magnitude_mask = self.uconst(0x7fff_ffff);
-        let magnitude = spv_binary!(
-            self.module,
-            OpBitwiseAnd,
-            self.uint_ty,
-            bits,
-            magnitude_mask
-        );
-        let smallest = self.uconst(0x0080_0000);
-        let below = spv_binary!(self.module, OpULessThan, self.bool_ty, magnitude, smallest);
-        let sign_mask = self.uconst(0x8000_0000);
-        let sign = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, bits, sign_mask);
-        let flushed = self.module.select(self.uint_ty, below, sign, bits);
+        let flushed = self.native_flush_float(bits);
         self.bitcast(self.float_ty, flushed)
     }
 
@@ -317,13 +312,13 @@ impl Gen {
             if code == 15 {
                 return Ok(self.true_id);
             }
-            let mut left = self.operand(a, true)?;
-            let mut right = self.operand(b, true)?;
-            if flush {
-                left = self.native_flush_float(left);
-                right = self.native_flush_float(right);
+            let mut left = self.foperand(a)?;
+            let mut right = self.foperand(b)?;
+            if flush && !self.uses_declared_flush() {
+                left = self.flush_f32(left);
+                right = self.flush_f32(right);
             }
-            return Ok(self.float_comparison(code, left, right));
+            return Ok(self.float_comparison_values(u32::from(code), left, right));
         }
         if matches!(cmp, Cmp::False) {
             return Ok(self.false_id);
@@ -331,30 +326,10 @@ impl Gen {
         if matches!(cmp, Cmp::True) {
             return Ok(self.true_id);
         }
-        let left = self.operand(a, floating)?;
-        let right = self.operand(b, floating)?;
-        let left = if !floating && signed {
-            self.bitcast(self.int_ty, left)
-        } else {
-            left
-        };
-        let right = if !floating && signed {
-            self.bitcast(self.int_ty, right)
-        } else {
-            right
-        };
-        let left = if floating {
-            self.bitcast(self.float_ty, left)
-        } else {
-            left
-        };
-        let right = if floating {
-            self.bitcast(self.float_ty, right)
-        } else {
-            right
-        };
-        Ok(if floating {
-            match cmp {
+        if floating {
+            let left = self.foperand(a)?;
+            let right = self.foperand(b)?;
+            return Ok(match cmp {
                 Cmp::Lt => spv_binary!(self.module, OpFOrdLessThan, self.bool_ty, left, right),
                 Cmp::Eq => spv_binary!(self.module, OpFOrdEqual, self.bool_ty, left, right),
                 Cmp::Le => spv_binary!(self.module, OpFOrdLessThanEqual, self.bool_ty, left, right),
@@ -368,8 +343,21 @@ impl Gen {
                     right
                 ),
                 _ => spv_binary!(self.module, OpFOrdEqual, self.bool_ty, left, right),
-            }
-        } else if signed {
+            });
+        }
+        let left = self.operand(a, false)?;
+        let right = self.operand(b, false)?;
+        let left = if signed {
+            self.bitcast(self.int_ty, left)
+        } else {
+            left
+        };
+        let right = if signed {
+            self.bitcast(self.int_ty, right)
+        } else {
+            right
+        };
+        Ok(if signed {
             match cmp {
                 Cmp::Lt => spv_binary!(self.module, OpSLessThan, self.bool_ty, left, right),
                 Cmp::Eq => spv_binary!(self.module, OpIEqual, self.bool_ty, left, right),
@@ -445,8 +433,7 @@ impl Gen {
     }
 
     pub(super) fn mufu(&mut self, op: u8, a: Operand) -> Result<u32, Error> {
-        let raw = self.operand(a, true)?;
-        let mut value = self.bitcast(self.float_ty, raw);
+        let mut value = self.foperand(a)?;
         if op <= 1 {
             let tau = self.fconst(0x40c9_0fdb);
             value = self.module.fmul(self.float_ty, value, tau);

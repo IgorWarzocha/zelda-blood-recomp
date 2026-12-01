@@ -330,8 +330,17 @@ impl Gen {
         let zero = if wide { self.native_u64(0) } else { self.zero };
         let one = if wide { self.native_u64(1) } else { self.one };
         let replacement = if floating {
-            let old = self.native_flush_float(old);
-            let value = self.native_flush_float(value);
+            let flush = !self.uses_declared_flush();
+            let old = if flush {
+                self.native_flush_float(old)
+            } else {
+                old
+            };
+            let value = if flush {
+                self.native_flush_float(value)
+            } else {
+                value
+            };
             let old = self.bitcast(self.float_ty, old);
             let value = self.bitcast(self.float_ty, value);
             let value = match operation {
@@ -341,7 +350,11 @@ impl Gen {
                 _ => return Err(Error::Code),
             };
             let value = self.bitcast(self.uint_ty, value);
-            self.native_flush_float(value)
+            if flush {
+                self.native_flush_float(value)
+            } else {
+                value
+            }
         } else if operation == 3 {
             let limit = spv_binary!(self.module, OpUGreaterThanEqual, self.bool_ty, old, value);
             let plus = spv_binary!(self.module, OpIAdd, ty, old, one);
