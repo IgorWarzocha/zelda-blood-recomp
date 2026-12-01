@@ -68,28 +68,40 @@ pub fn static_constant_policy(analysis: &Analysis) -> (u32, bool) {
             _ => None,
         }
     };
-    let mut domain = analysis.qualified_constant_bytes.is_some_and(|bytes| {
-        matches!(storage(1), Some((true, offset, len))
+    let domain = if let Some(bytes) = analysis.qualified_constant_bytes {
+        let mut domain = matches!(storage(1), Some((true, offset, len))
             if offset == info.constants_offset as usize
                 && len == info.constants_bytes as usize
                 && offset.is_multiple_of(4)
-                && len >= bytes as usize)
-    });
+                && len >= bytes as usize);
+        for used in &analysis.native_constants {
+            let slot = usize::from(used.bank);
+            let covers = match storage(slot) {
+                Some((true, offset, len)) => {
+                    offset.is_multiple_of(4) && len >= used.minimum_bytes as usize
+                }
+                Some((false, _, len)) if len != 0 => len >= used.minimum_bytes as usize,
+                _ => false,
+            };
+            domain &= used.minimum_bytes == 0 || covers;
+        }
+        domain
+    } else if info.stage != Stage::Compute {
+        // Non-compute structured/dispatch shaders: host guarantees 4-byte-aligned
+        // static ABI storage for every present driver/source bank (C0, C1, C2, C17).
+        // Compute keeps `false` so compute request encoding remains unchanged.
+        analysis.native_constants.iter().any(|used| {
+            let slot = usize::from(used.bank);
+            matches!(storage(slot), Some((true, offset, len)) if offset.is_multiple_of(4) && len != 0)
+                || matches!(storage(slot), Some((false, _, len)) if len != 0)
+        })
+    } else {
+        false
+    };
     // On Ampere/NVN, all 18 constant banks are read-only for the invocation's
     // lifetime (host orders producer writes via PhysicalReadRole::Uniform
     // before dispatch; indirect C0 patches clear bit 0 in `banks.rs`).
     let readonly = (1u32 << CBUF_COUNT) - 1;
-    for used in &analysis.native_constants {
-        let slot = usize::from(used.bank);
-        let covers = match storage(slot) {
-            Some((true, offset, len)) => {
-                offset.is_multiple_of(4) && len >= used.minimum_bytes as usize
-            }
-            Some((false, _, len)) if len != 0 => len >= used.minimum_bytes as usize,
-            _ => false,
-        };
-        domain &= used.minimum_bytes == 0 || covers;
-    }
     (readonly, domain)
 }
 

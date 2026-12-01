@@ -41,6 +41,22 @@ pub(super) struct FragmentOutput {
     pub scalar: Scalar,
 }
 
+#[derive(Clone)]
+pub(super) struct MatrixTileIds {
+    pub bbase: Vec<u32>,
+    pub bi_cols: Vec<[u32; 2]>,
+    pub cbase: u32,
+    pub ci_slots: [u32; 4],
+}
+
+#[derive(Clone)]
+pub(super) struct MatrixLayoutIds {
+    pub abase: Vec<u32>,
+    pub ai_rows: Vec<[u32; 2]>,
+    pub stride: u32,
+    pub tiles: Vec<MatrixTileIds>,
+}
+
 pub(super) struct State {
     pub push: u32,
     pub uint64: u32,
@@ -50,6 +66,7 @@ pub(super) struct State {
     pub push64: u32,
     pub root: u32,
     root_snapshot: root_snapshot::Snapshot,
+    cbuf_missing: [Option<u32>; CBUF_COUNT],
     constant_banks: u32,
     packed_half: bool,
     packed_half_used: bool,
@@ -65,7 +82,7 @@ pub(super) struct State {
     pub image_policy_result: u32,
     user_cbuf_end: u32,
     constant_loads: [Option<constants::Load>; 12],
-    global_accesses: global_access::Accessors,
+    global_access: bool,
     global_writes: bool,
     readonly_constant_banks: u32,
     pub(super) qualified_constant_domain: bool,
@@ -94,6 +111,7 @@ pub(super) struct State {
     pub palette: Vec<u32>,
     mesh: Option<mesh::State>,
     matrix: Option<matrix::State>,
+    matrix_layouts: Vec<MatrixLayoutIds>,
     pub(super) vertex_stage: Option<vertex_stages::State>,
     images: Vec<images::Declaration>,
     samplers: Vec<images::Sampler>,
@@ -207,6 +225,7 @@ impl State {
             push64,
             root: 0,
             root_snapshot: root_snapshot::Snapshot::default(),
+            cbuf_missing: [None; CBUF_COUNT],
             constant_banks: analysis
                 .native_constants
                 .iter()
@@ -232,7 +251,7 @@ impl State {
                 _ => 3,
             },
             constant_loads: [None; 12],
-            global_accesses: global_access::Accessors::default(),
+            global_access: analysis.global_access != 0,
             global_writes: analysis.global_access & ACCESS_WRITE != 0,
             readonly_constant_banks: spec.readonly_constant_banks,
             qualified_constant_domain: spec.qualified_constant_domain,
@@ -264,6 +283,7 @@ impl State {
             image_flat_fallback: None,
             mesh,
             matrix,
+            matrix_layouts: Vec::new(),
             vertex_stage,
             palette,
             fault_capture: spec
@@ -371,12 +391,14 @@ impl Gen {
     }
     pub(super) fn native_open(&mut self) {
         let Some(native) = &self.native else { return };
-        let (push, pointer, ty, stage, constant_banks) = (
+        let (push, pointer, ty, stage, constant_banks, user_cbuf_end, fault_capture) = (
             native.push,
             native.push64,
             native.uint64,
             native.stage,
             native.constant_banks,
+            native.user_cbuf_end,
+            native.fault_capture.is_some(),
         );
         let stage = self.uconst(stage as u32);
         let pointer = self
@@ -385,6 +407,19 @@ impl Gen {
         let root = self.module.load(ty, pointer);
         self.native.as_mut().unwrap().root = root;
         self.native_root_snapshot_open(constant_banks);
+        let mut cbuf_missing = [None; CBUF_COUNT];
+        if !fault_capture {
+            for bank in 3..user_cbuf_end {
+                if constant_banks & (1 << bank) == 0 {
+                    continue;
+                }
+                let bank_id = self.uconst(bank);
+                let (_, size) = self.native_cbuf_descriptor(bank_id);
+                let missing = spv_binary!(self.module, OpIEqual, self.bool_ty, size, self.zero);
+                cbuf_missing[bank as usize] = Some(missing);
+            }
+        }
+        self.native.as_mut().unwrap().cbuf_missing = cbuf_missing;
         self.native_image_cache_open();
         self.native_matrix_open();
     }
@@ -399,6 +434,9 @@ impl Gen {
     }
 
     pub(super) fn native_pair(&mut self, low: u32, high: u32) -> u32 {
+        if let (Some(lo), Some(hi)) = (self.uint_literal(low), self.uint_literal(high)) {
+            return self.native_u64(u64::from(lo) | (u64::from(hi) << 32));
+        }
         let low = self.native_widen(low);
         let high = self.native_widen(high);
         let shift = self.native_u64(32);

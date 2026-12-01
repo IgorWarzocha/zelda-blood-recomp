@@ -1,13 +1,14 @@
-//! Static banks share guarded loads without duplicating their cold failure CFG.
+//! Static banks share guarded loads without passing Function latch pointers.
 use super::*;
 use rspirv2::core::inst::OpReturnValue;
-use rspirv2::core::operands::{FunctionControl, StorageClass};
+use rspirv2::core::operands::FunctionControl;
 use rspirv2::operand::IdRef;
 
 #[derive(Clone, Copy)]
 pub(in crate::emit::native) struct Load {
     function: u32,
     signature: u32,
+    result_ty: u32,
 }
 
 impl Gen {
@@ -18,9 +19,8 @@ impl Gen {
         site: u32,
         bytes: u32,
     ) -> Option<u32> {
-        let latch = self.native_fault_latch()?;
         let native = self.native.as_ref().unwrap();
-        if native.fault_capture.is_some() {
+        if native.fault_capture.is_some() || self.native_fault_latch().is_none() {
             return None;
         }
         // Dynamic/invalid bank selection keeps its original executed path.
@@ -40,48 +40,35 @@ impl Gen {
             load
         } else {
             let ty = self.native.as_ref().unwrap().uint64;
-            let fn_u64 = self.module.type_pointer(StorageClass::Function, ty);
+            let result_ty = self.module.type_struct(&[self.uint_ty, self.bool_ty]);
             let load = Load {
                 function: self.module.id(),
-                signature: self.module.type_function_params(
-                    self.uint_ty,
-                    &[
-                        ty,
-                        self.uint_ty,
-                        self.uint_ty,
-                        self.uint_ty,
-                        self.uint_ty,
-                        self.fn_bool,
-                        fn_u64,
-                        self.fn_uint,
-                        self.fn_uint,
-                        self.fn_uint,
-                    ],
-                ),
+                signature: self
+                    .module
+                    .type_function_params(result_ty, &[ty, self.uint_ty, self.uint_ty]),
+                result_ty,
             };
             self.native.as_mut().unwrap().constant_loads[index] = Some(load);
             load
         };
-        // These are the entry's immutable descriptor snapshots. The helper
-        // neither reloads metadata nor caches the mutable guest constant bytes.
+        // Return `(word, faulted)` by value instead of passing Function-class
+        // latch pointers so `spirv-opt`/NIR `mem2reg` promotes all latch vars.
         let (physical, size) = self.native_cbuf_descriptor(bank);
-        let site = self.uconst(site);
-        Some(self.module.call(
-            self.uint_ty,
-            load.function,
-            &[
-                physical,
-                size,
-                byte,
-                bank,
-                site,
-                latch.hit,
-                latch.guest,
-                latch.site,
-                latch.access,
-                latch.bytes,
-            ],
-        ))
+        let packed = self
+            .module
+            .call(load.result_ty, load.function, &[physical, size, byte]);
+        let word = self.module.extract(self.uint_ty, packed, 0);
+        let faulted = self.module.extract(self.bool_ty, packed, 1);
+        let report = self.module.id();
+        let done = self.module.id();
+        self.module.selection_merge(done);
+        self.module.branch_cond(faulted, report, done);
+        self.module.label_id(report);
+        let address = self.native_pair(byte, bank);
+        self.native_fault(address, bytes, ACCESS_READ | ACCESS_CONSTANT, site);
+        self.module.branch(done);
+        self.module.label_id(done);
+        Some(word)
     }
 
     pub(in crate::emit) fn native_constant_loads_emit(&mut self) {
@@ -89,7 +76,6 @@ impl Gen {
             return;
         };
         let (loads, ty) = (n.constant_loads, n.uint64);
-        let fn_u64 = self.module.type_pointer(StorageClass::Function, ty);
         for (index, load) in loads.into_iter().enumerate() {
             let Some(load) = load else { continue };
             let bytes = 1 << (index % 3);
@@ -97,24 +83,14 @@ impl Gen {
             let user_zero_bound = index >= 6;
             self.module.function_control(
                 load.function,
-                self.uint_ty,
+                load.result_ty,
                 load.signature,
                 FunctionControl::DontInline,
             );
             let physical = self.module.parameter(ty);
             let size = self.module.parameter(self.uint_ty);
             let byte = self.module.parameter(self.uint_ty);
-            let bank = self.module.parameter(self.uint_ty);
-            let site = self.module.parameter(self.uint_ty);
-            let latch = faults::Latch {
-                hit: self.module.parameter(self.fn_bool),
-                guest: self.module.parameter(fn_u64),
-                site: self.module.parameter(self.fn_uint),
-                access: self.module.parameter(self.fn_uint),
-                bytes: self.module.parameter(self.fn_uint),
-            };
             self.module.label();
-            let width = self.uconst(bytes);
             let bounds = self.native_cbuf_bounds(size, byte, bytes);
             let read = self.module.id();
             let failed = self.module.id();
@@ -138,9 +114,7 @@ impl Gen {
             };
             self.module.branch(done);
             self.module.label_id(failed);
-            let guest = self.native_pair(byte, bank);
-            let access = self.uconst(ACCESS_READ | ACCESS_CONSTANT);
-            if user_zero_bound {
+            let faulted = if user_zero_bound {
                 let present = spv_binary!(self.module, OpINotEqual, self.bool_ty, size, self.zero);
                 let zero_bound = if bounds.aligned == self.true_id {
                     present
@@ -153,16 +127,17 @@ impl Gen {
                         bounds.aligned
                     )
                 };
-                let report = spv_unary!(self.module, OpLogicalNot, self.bool_ty, zero_bound);
-                self.native_fault_latch_cond_into(latch, report, guest, width, access, site);
+                spv_unary!(self.module, OpLogicalNot, self.bool_ty, zero_bound)
             } else {
-                self.native_fault_latch_into(latch, guest, width, access, site);
-            }
+                self.true_id
+            };
             self.module.branch(done);
             self.module.label_id(done);
             let result = spv_result!(self.module, OpPhi, self.uint_ty, pair_id_ref_id_ref: [(IdRef::from(word), IdRef::from(read)), (IdRef::from(self.zero), IdRef::from(failed))].into_iter().collect());
+            let did_fault = spv_result!(self.module, OpPhi, self.bool_ty, pair_id_ref_id_ref: [(IdRef::from(self.false_id), IdRef::from(read)), (IdRef::from(faulted), IdRef::from(failed))].into_iter().collect());
+            let packed = self.module.construct(load.result_ty, &[result, did_fault]);
             self.module.emit(OpReturnValue {
-                value: IdRef::from(result),
+                value: IdRef::from(packed),
             });
             self.module.function_end();
         }

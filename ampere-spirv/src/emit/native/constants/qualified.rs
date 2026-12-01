@@ -62,8 +62,55 @@ impl Gen {
         self.native.as_mut().unwrap().constant_domain = Some(proof.domain);
     }
 
+    /// Enter the host-qualified static ABI extent domain for structured and
+    /// dispatch flows (`C0`, aligned `C1`, `C2`, non-Geometry `C17`). User
+    /// banks (`C3..C16`) remain zero-extent and keep their per-load bounds.
+    pub(in crate::emit) fn native_static_constant_domain_enter(
+        &mut self,
+        guest: &Guest,
+        constants: &[ConstantUse],
+    ) {
+        if !self
+            .native
+            .as_ref()
+            .is_some_and(|n| n.qualified_constant_domain)
+        {
+            return;
+        }
+        let mut extents = [0u32; CBUF_COUNT];
+        for usage in constants {
+            let bank = usize::from(usage.bank);
+            let bytes = match bank {
+                0 => {
+                    if guest.stage == Stage::Compute {
+                        0x800
+                    } else {
+                        0x1000
+                    }
+                }
+                1 if guest.info.constants_bytes != 0 && guest.info.constants_offset % 4 == 0 => {
+                    guest.info.constants_bytes
+                }
+                2 if guest.stage != Stage::Compute => 0x568,
+                17 if guest.stage != Stage::Geometry => 256,
+                _ => 0,
+            };
+            if let Some(slot) = extents.get_mut(bank) {
+                *slot = (*slot).max(bytes);
+            }
+        }
+        if extents.iter().any(|&bytes| bytes != 0) {
+            self.native.as_mut().unwrap().constant_domain = Some(Domain {
+                extents,
+                source_loads: Vec::new(),
+            });
+        }
+    }
+
     pub(in crate::emit) fn native_constant_domain_leave(&mut self) {
-        self.native.as_mut().unwrap().constant_domain = None;
+        if let Some(native) = self.native.as_mut() {
+            native.constant_domain = None;
+        }
     }
 
     pub(super) fn native_qualified_cbuf(

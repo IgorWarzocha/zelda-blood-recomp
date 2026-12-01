@@ -120,36 +120,55 @@ impl Gen {
         };
         self.module.branch(merged);
         self.module.label_id(fault);
-        let zero_bound = self.native_cbuf_zero_bound(bank, size, &bounds);
-        let failed = if zero_bound == self.false_id {
-            let address = self.native_pair(byte, bank);
-            self.native_fault(address, bytes, ACCESS_READ | ACCESS_CONSTANT, site);
-            if self.native.as_ref().unwrap().fault_capture.is_some() {
-                let id = self.module.id();
-                self.module.branch(id);
-                self.module.label_id(id);
-                id
-            } else {
-                fault
-            }
-        } else if self.native.as_ref().unwrap().fault_capture.is_none() {
-            // Production path: branchless conditional latch eliminates the
-            // nested fault diamond while preserving OOB-returns-zero semantics.
-            let report = spv_unary!(self.module, OpLogicalNot, self.bool_ty, zero_bound);
+        let hoisted_missing = self
+            .native
+            .as_ref()
+            .filter(|n| n.fault_capture.is_none())
+            .filter(|_| bounds.aligned == self.true_id)
+            .and_then(|n| {
+                let literal = self.uint_literal(bank)?;
+                (n.user_cbuf_end > 3 && (3..n.user_cbuf_end).contains(&literal))
+                    .then(|| n.cbuf_missing[literal as usize])
+                    .flatten()
+            });
+        let failed = if let Some(report) = hoisted_missing {
+            // Production aligned user-bank fast path: `size == 0` was hoisted
+            // once at entry into a draw-uniform SSA bool.
             let address = self.native_pair(byte, bank);
             self.native_fault_cond(report, address, bytes, ACCESS_READ | ACCESS_CONSTANT, site);
             fault
         } else {
-            let report = self.module.id();
-            let failed = self.module.id();
-            self.module.selection_merge(failed);
-            self.module.branch_cond(zero_bound, failed, report);
-            self.module.label_id(report);
-            let address = self.native_pair(byte, bank);
-            self.native_fault(address, bytes, ACCESS_READ | ACCESS_CONSTANT, site);
-            self.module.branch(failed);
-            self.module.label_id(failed);
-            failed
+            let zero_bound = self.native_cbuf_zero_bound(bank, size, &bounds);
+            if zero_bound == self.false_id {
+                let address = self.native_pair(byte, bank);
+                self.native_fault(address, bytes, ACCESS_READ | ACCESS_CONSTANT, site);
+                if self.native.as_ref().unwrap().fault_capture.is_some() {
+                    let id = self.module.id();
+                    self.module.branch(id);
+                    self.module.label_id(id);
+                    id
+                } else {
+                    fault
+                }
+            } else if self.native.as_ref().unwrap().fault_capture.is_none() {
+                // Production path: branchless conditional latch eliminates the
+                // nested fault diamond while preserving OOB-returns-zero semantics.
+                let report = spv_unary!(self.module, OpLogicalNot, self.bool_ty, zero_bound);
+                let address = self.native_pair(byte, bank);
+                self.native_fault_cond(report, address, bytes, ACCESS_READ | ACCESS_CONSTANT, site);
+                fault
+            } else {
+                let report = self.module.id();
+                let failed = self.module.id();
+                self.module.selection_merge(failed);
+                self.module.branch_cond(zero_bound, failed, report);
+                self.module.label_id(report);
+                let address = self.native_pair(byte, bank);
+                self.native_fault(address, bytes, ACCESS_READ | ACCESS_CONSTANT, site);
+                self.module.branch(failed);
+                self.module.label_id(failed);
+                failed
+            }
         };
         self.module.branch(merged);
         self.module.label_id(merged);

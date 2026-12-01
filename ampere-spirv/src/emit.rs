@@ -156,12 +156,14 @@ fn module_inner(
     };
     code.open_function(function, guest);
     if let Some((nodes, falls)) = forward {
+        code.native_static_constant_domain_enter(guest, &analysis.constants);
         code.forward_flow(guest, insts, dispatch, nodes)?;
         if *falls {
             let address = code.native_u64(insts.len() as u64 * 16);
             code.native_fault(address, 16, crate::interface::ACCESS_EXECUTE, u32::MAX);
             code.module.ret();
         }
+        code.native_constant_domain_leave();
     } else if let Some(qualified) = &prepared.flow.2 {
         code.qualified_source_flow(
             guest,
@@ -172,13 +174,14 @@ fn module_inner(
             &analysis.native_constants,
         )?;
     } else {
+        code.native_static_constant_domain_enter(guest, &analysis.constants);
         code.dispatch_flow(guest, insts, dispatch, &prepared.flow.1)?;
+        code.native_constant_domain_leave();
     }
     code.module.function_end();
     code.native_page_table_emit();
     code.native_image_flat_fallback_emit();
     code.native_constant_loads_emit();
-    code.native_global_accesses_emit();
     code.native_matrix_loads_emit();
     code.native_fault_report_emit();
     code.native_fault_capture_emit();

@@ -14,31 +14,50 @@ impl Gen {
         }
     }
 
-    /// Scope-aware barrier memory semantics: omit `UniformMemory (0x40)` when
-    /// the shader never writes global memory and omit `ImageMemory (0x800)`
-    /// when the shader never writes storage images, preventing Mesa's
-    /// `nir_lower_memory_model` from stamping `SCOPE_DEV` onto cached loads.
-    fn barrier_memory_semantics(&mut self, workgroup_only: bool) -> u32 {
-        let mut mask = 0x100 | 0x8; // WorkgroupMemory | AcquireRelease
-        if !workgroup_only {
+    /// Scope-aware barrier memory classes: omit `WorkgroupMemory (0x100)`
+    /// outside workgroup stages, omit `UniformMemory (0x40)` when the shader
+    /// has no relevant global memory accesses, and omit `ImageMemory (0x800)`
+    /// when the shader has no relevant storage image accesses.
+    fn barrier_memory_mask(&self, workgroup_only: bool) -> Option<u32> {
+        let has_workgroup = matches!(
+            self.stage,
+            Stage::Compute | Stage::Task | Stage::Mesh | Stage::TessControl
+        );
+        let mut mask = if has_workgroup { 0x100 } else { 0 }; // WorkgroupMemory
+        if let Some(native) = self.native.as_ref() {
+            let need_uniform = if workgroup_only {
+                native.global_writes
+            } else {
+                native.global_access
+            };
+            if need_uniform {
+                mask |= 0x40; // UniformMemory
+            }
+            let need_image = if workgroup_only {
+                native.images.iter().any(|i| {
+                    i.binding.kind == ImageKind::Storage && i.binding.access & ACCESS_WRITE != 0
+                })
+            } else {
+                native
+                    .images
+                    .iter()
+                    .any(|i| i.binding.kind == ImageKind::Storage)
+            };
+            if need_image {
+                mask |= 0x800; // ImageMemory
+            }
+        } else if !workgroup_only {
             mask |= 0x40 | 0x800;
-        } else if let Some(native) = self.native.as_ref() {
-            if native.global_writes {
-                mask |= 0x40;
-            }
-            if native
-                .images
-                .iter()
-                .any(|i| i.binding.kind == ImageKind::Storage && i.binding.access & ACCESS_WRITE != 0)
-            {
-                mask |= 0x800;
-            }
         }
-        self.memory_semantics(mask)
+        (mask != 0).then_some(mask)
     }
 
     pub(super) fn native_barrier(&mut self, word: Word) -> Result<(), Error> {
         let op = word.opcode();
+        if op == 0x9ab {
+            // ERRBAR is an Ampere trap/exception barrier and orders no memory.
+            return Ok(());
+        }
         if matches!(op, 0x91a | 0x9af) {
             if word.word(0) != 0x7000 | op
                 || word.word(2) != 0
@@ -47,9 +66,8 @@ impl Gen {
             {
                 return Err(self.native_mode(word));
             }
-            // Copies are actual shader loads/stores, complete in instruction
-            // order. Group commit/wait preserves visibility, not a fake event.
-            self.native_fence(2);
+            // LDGDEPBAR / DEPBAR track async LDGSTS groups, which are already
+            // lowered synchronously via ordinary loads/stores in instruction order.
             return Ok(());
         }
         if op == 0xb1d {
@@ -57,26 +75,27 @@ impl Gen {
                 return Err(self.native_mode(word));
             }
             let workgroup = self.uconst(2);
-            let semantics = self.barrier_memory_semantics(true);
+            let semantics = match self.barrier_memory_mask(true) {
+                Some(mask) => self.memory_semantics(mask | 0x8), // AcquireRelease
+                None => self.zero,
+            };
             self.module.emit(OpControlBarrier {
                 execution: IdScope::from(workgroup),
                 memory: IdScope::from(workgroup),
                 semantics: IdMemorySemantics::from(semantics),
             });
-        } else {
-            let scope = if op == 0x992 {
-                let scope = word.bits(76, 3);
-                if word.word(1) != 0
-                    || word.word(2) != scope << 12
-                    || !matches!(scope, 0 | 2 | 3 | 5)
-                {
-                    return Err(self.native_mode(word));
-                }
-                if scope == 0 { 2 } else { 1 }
-            } else {
-                1
-            };
+        } else if op == 0x992 {
+            let scope = word.bits(76, 3);
+            if word.word(1) != 0
+                || word.word(2) != scope << 12
+                || !matches!(scope, 0 | 2 | 3 | 5)
+            {
+                return Err(self.native_mode(word));
+            }
+            let scope = if scope == 0 { 2 } else { 1 };
             self.native_fence(scope);
+        } else {
+            return Err(self.native_mode(word));
         }
         Ok(())
     }
@@ -96,17 +115,25 @@ impl Gen {
     pub(super) fn native_fence(&mut self, scope: u32) {
         // Vertex/fragment invocations have no Vulkan workgroup. Widen a
         // native CTA fence to device scope rather than emit an illegal scope.
-        let effective = if scope == 2
-            && !matches!(
-                self.stage,
-                Stage::Compute | Stage::Task | Stage::Mesh | Stage::TessControl
-            ) {
+        let has_workgroup = matches!(
+            self.stage,
+            Stage::Compute | Stage::Task | Stage::Mesh | Stage::TessControl
+        );
+        let mut effective = if scope == 2 && !has_workgroup {
             1
         } else {
             scope
         };
+        let Some(mask) = self.barrier_memory_mask(effective == 2) else {
+            return;
+        };
+        // Workgroup memory cannot be observed across workgroups; keep workgroup
+        // scope when no global or storage-image classes require device scope.
+        if mask == 0x100 {
+            effective = 2;
+        }
         let scope_id = self.uconst(effective);
-        let semantics = self.barrier_memory_semantics(effective == 2);
+        let semantics = self.memory_semantics(mask | 0x8); // AcquireRelease
         self.module.emit(OpMemoryBarrier {
             memory: IdScope::from(scope_id),
             semantics: IdMemorySemantics::from(semantics),
