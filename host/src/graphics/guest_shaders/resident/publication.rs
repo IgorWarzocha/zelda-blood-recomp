@@ -209,7 +209,7 @@ mod windows;
 use proof::MappingProof;
 pub(super) use windows::SharedWindows;
 
-const CACHED_PACKET_LRU: usize = 2;
+const CACHED_PACKET_LRU: usize = 4;
 const SHARED_TEMPLATE_LIMIT: usize = 512;
 const TEMPLATE_BUCKET_LIMIT: usize = 8;
 
@@ -488,6 +488,9 @@ struct CachedPacket {
     subgroup32: bool,
     base_state: n::RootState,
     static_uses: nvn::PhysicalInputs,
+    /// When true, `Material::cached_lookup_inputs` supplies the guard-free lookup
+    /// slices during `materialize` so dead `CachedPacket`s never pin VRAM pages.
+    borrow_material_lookup: bool,
     private_banks: smallvec::SmallVec<[banks::PrivateSpec; 2]>,
     guest_spans: smallvec::SmallVec<[banks::GuestSpanSpec; 4]>,
     emit_immutable_root: bool,
@@ -573,6 +576,14 @@ impl CachedPacket {
         let mut transient_slices: smallvec::SmallVec<[PhysicalSlice; 4]> = smallvec::SmallVec::new();
         let mut dynamic_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 12]> =
             smallvec::SmallVec::new();
+        if self.borrow_material_lookup {
+            let lookup_uses = input
+                .material
+                .cached_lookup_inputs(self.runtime_directory)?;
+            if !lookup_uses.is_empty() {
+                dynamic_uses.push(lookup_uses.clone());
+            }
+        }
         for spec in &self.guest_spans {
             let slot = spec.slot as usize;
             let Bank::Guest(range) = input.operands.banks.banks[slot] else {
@@ -1002,11 +1013,16 @@ impl Publication {
             .transpose()
             .map_err(fault)?;
         let address = root.address();
+        let borrow_material_lookup = can_cache
+            && input
+                .material
+                .cached_lookup_inputs(input.runtime_directory)
+                .is_some();
         let (static_uses, uses) = if can_cache {
-            // Join ONLY invariant physical uses (Source/GuestExact banks and lookup) ONCE.
-            // Transient ReBAR slices, dynamic GuestSpan banks, and declared buffer-owner
-            // windows stay out of `static_uses` so `CachedPacket` is shared across per-draw
-            // UBO/SSBO addresses and never pins a slab across frames.
+            // Join ONLY invariant physical uses (Source/GuestExact banks, and lookup only
+            // when not guard-free on Material). Transient ReBAR slices, dynamic GuestSpan
+            // banks, guard-free Material lookups, and declared windows stay out of
+            // `static_uses` so dead `CachedPacket`s never pin ReBAR/upload_arena pages.
             let lookup_uses = std::mem::take(&mut groups[n::CBUF_COUNT + 1]);
             let mut static_slots = active_slots & !dynamic_mask;
             let static_groups = std::iter::from_fn(|| {
@@ -1016,9 +1032,15 @@ impl Publication {
                 let slot = static_slots.trailing_zeros() as usize;
                 static_slots &= static_slots - 1;
                 Some(std::mem::take(&mut groups[slot]))
-            })
-            .chain(std::iter::once(lookup_uses));
-            let static_uses = nvn::PhysicalInputs::join(static_groups);
+            });
+            let static_uses = if borrow_material_lookup {
+                if !lookup_uses.is_empty() {
+                    dynamic_uses.push(lookup_uses);
+                }
+                nvn::PhysicalInputs::join(static_groups)
+            } else {
+                nvn::PhysicalInputs::join(static_groups.chain(std::iter::once(lookup_uses)))
+            };
             let mut dyn_guest_slots = active_slots & dynamic_mask;
             while dyn_guest_slots != 0 {
                 let slot = dyn_guest_slots.trailing_zeros() as usize;
@@ -1118,6 +1140,7 @@ impl Publication {
                 subgroup32,
                 base_state: state,
                 static_uses,
+                borrow_material_lookup,
                 private_banks,
                 guest_spans,
                 emit_immutable_root,

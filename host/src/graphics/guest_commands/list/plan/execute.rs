@@ -1,12 +1,20 @@
 //! Run immutable projected steps and suspend only at an exact ordered cut.
 use super::*;
 use crate::graphics::guest_commands::predicate::Condition;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use window::Window;
 
-const PARALLEL_MIN_DRAWS: usize = 24;
+const PARALLEL_MIN_DRAWS: usize = 20;
 const CHUNK_TARGET_DRAWS: usize = 32;
 const CHUNK_MAX_DRAWS: usize = 64;
+
+struct ActiveChunkGuard(Arc<AtomicUsize>);
+
+impl Drop for ActiveChunkGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
 
 struct Chunk {
     range: std::ops::Range<usize>,
@@ -341,10 +349,16 @@ impl ExecutionPlan {
                 chunks.len(),
             ),
         );
-        // Reserve half of the shared RecordingPool workers for required
-        // retained_recording and ordered_encoding jobs so speculative draw
-        // chunks never stall nvn-queue-progr into micro-submits.
-        let max_in_flight = (runtime.recording_pool.worker_count() / 2).clamp(2, 6);
+        // Decouple active chunk workers from the ordered publication ring so a
+        // single slow head chunk never stalls other workers (ordered_encoding
+        // preempts chunks via WorkQueue::required priority).
+        let max_active = runtime
+            .recording_pool
+            .worker_count()
+            .saturating_sub(2)
+            .clamp(2, 10);
+        let max_buffered = chunks.len().min(max_active * 4).max(max_active);
+        let active_chunks = Arc::new(AtomicUsize::new(0));
         let incoming = Arc::new(incoming.clone());
         let values = Arc::new(runtime.values.clone());
         let caches = runtime.caches().clone();
@@ -355,12 +369,13 @@ impl ExecutionPlan {
         let scene_enabled = runtime.scene_enabled;
         let mut chunk_queue = ChunkQueue {
             cancelled: Arc::new(AtomicBool::new(false)),
-            in_flight: VecDeque::with_capacity(max_in_flight),
+            in_flight: VecDeque::with_capacity(max_buffered),
         };
         let mut next = 0usize;
 
         let dispatch = |chunk: &Chunk,
                         cancelled: &Arc<AtomicBool>,
+                        active_chunks: &Arc<AtomicUsize>,
                         runtime: &Realization<'_>|
          -> nvn::PreparedMetadata<ChunkOutput> {
             let plan = self.clone();
@@ -374,9 +389,12 @@ impl ExecutionPlan {
             let pool = recording_pool.clone();
             let samples = samples.clone();
             let cancelled = cancelled.clone();
+            active_chunks.fetch_add(1, Ordering::AcqRel);
+            let active_guard = ActiveChunkGuard(active_chunks.clone());
             runtime
                 .recording_pool
                 .prepare_owned("command_chunk", chunk.draws, move || {
+                    let _active_guard = active_guard;
                     let mut chunk_window = Window::new(retain);
                     chunk_window.native.engine = initial_engine;
                     let mut owner = Realize {
@@ -420,47 +438,72 @@ impl ExecutionPlan {
                 })
         };
 
-        while next < chunks.len() && chunk_queue.in_flight.len() < max_in_flight {
-            if runtime.frozen() {
-                yield_owner().await;
-            }
-            chunk_queue
-                .in_flight
-                .push_back(dispatch(&chunks[next], &chunk_queue.cancelled, runtime));
-            next += 1;
-        }
-
-        while !chunk_queue.in_flight.is_empty() {
-            if runtime.frozen() {
-                yield_owner().await;
-            }
-            if !chunk_queue.in_flight.front().unwrap().ready() {
-                let head = chunk_queue.in_flight.front_mut().unwrap();
-                std::future::poll_fn(|cx| head.poll_ready(runtime.recording_pool, cx)).await;
-            }
-            let head = chunk_queue.in_flight.pop_front().unwrap();
-            let mut chunk = head.finish().map_err(fault)?;
-            runtime.device.include_counters(chunk.counters);
-            runtime.resources.include_captures(chunk.captures);
-            window.merge_chunk_stats(
-                chunk.admitted,
-                chunk.compute,
-                chunk.recorded,
-                chunk.operation_seals,
-            );
-            window.publish_chunk(&mut chunk.native, output)?;
-            if let Err(error) = chunk.result {
-                return Err(error);
-            }
-            if next < chunks.len() {
+        while !chunk_queue.in_flight.is_empty() || next < chunks.len() {
+            while next < chunks.len()
+                && chunk_queue.in_flight.len() < max_buffered
+                && active_chunks.load(Ordering::Acquire) < max_active
+            {
                 if runtime.frozen() {
                     yield_owner().await;
                 }
-                chunk_queue
-                    .in_flight
-                    .push_back(dispatch(&chunks[next], &chunk_queue.cancelled, runtime));
+                chunk_queue.in_flight.push_back(dispatch(
+                    &chunks[next],
+                    &chunk_queue.cancelled,
+                    &active_chunks,
+                    runtime,
+                ));
                 next += 1;
             }
+            if chunk_queue.in_flight.front().unwrap().ready() {
+                if runtime.frozen() {
+                    yield_owner().await;
+                }
+                let head = chunk_queue.in_flight.pop_front().unwrap();
+                let mut chunk = head.finish().map_err(fault)?;
+                runtime.device.include_counters(chunk.counters);
+                runtime.resources.include_captures(chunk.captures);
+                window.merge_chunk_stats(
+                    chunk.admitted,
+                    chunk.compute,
+                    chunk.recorded,
+                    chunk.operation_seals,
+                );
+                window.publish_chunk(&mut chunk.native, output)?;
+                if let Err(error) = chunk.result {
+                    return Err(error);
+                }
+                continue;
+            }
+            if runtime.frozen() {
+                yield_owner().await;
+            }
+            let can_dispatch_more =
+                next < chunks.len() && chunk_queue.in_flight.len() < max_buffered;
+            std::future::poll_fn(|cx| {
+                if chunk_queue
+                    .in_flight
+                    .front_mut()
+                    .unwrap()
+                    .poll_ready(runtime.recording_pool, cx)
+                    .is_ready()
+                {
+                    return std::task::Poll::Ready(());
+                }
+                if can_dispatch_more {
+                    if active_chunks.load(Ordering::Acquire) < max_active {
+                        return std::task::Poll::Ready(());
+                    }
+                    for job in chunk_queue.in_flight.iter().skip(1) {
+                        if job.poll_ready_passive(cx).is_ready()
+                            && active_chunks.load(Ordering::Acquire) < max_active
+                        {
+                            return std::task::Poll::Ready(());
+                        }
+                    }
+                }
+                std::task::Poll::Pending
+            })
+            .await;
         }
         Ok(())
     }

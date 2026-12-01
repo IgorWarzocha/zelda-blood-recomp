@@ -34,14 +34,14 @@ impl Budget {
 
     fn refresh(&self) {
         let spare = self.owner.runtime_speculation_headroom();
-        let jobs = if spare == Some(0) {
-            self.lanes
-        } else {
-            MAX_WORK_JOBS
-        };
-        // Reserve most of the measured spare for original required work.
-        // Unknown headroom retains a finite policy limit, not a claimed grant.
-        let uploads = spare.map_or(MAX_UPLOAD_BYTES, |n| (n / 4).min(MAX_UPLOAD_BYTES));
+        // CPU worker admission is RAM-bounded, not VRAM-bounded; never collapse
+        // speculative CPU job credits to `self.lanes` on advisory VRAM pressure.
+        let jobs = MAX_WORK_JOBS;
+        // Reserve most of the measured spare for original required work while
+        // keeping a small floor so background shader data init stays async.
+        let uploads = spare.map_or(MAX_UPLOAD_BYTES, |n| {
+            (n / 4).clamp(16 << 20, MAX_UPLOAD_BYTES)
+        });
         let old_jobs = self.job_limit.swap(jobs, Ordering::AcqRel);
         let old_uploads = self.upload_limit.swap(uploads, Ordering::AcqRel);
         if old_jobs != jobs || old_uploads != uploads {

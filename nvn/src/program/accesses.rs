@@ -137,6 +137,45 @@ impl PhysicalAccesses {
         Some((envelope, summary.buckets, summary.writes))
     }
 
+    /// Visit the pre-recorded `GuestOrigin::pool_serial` values for every
+    /// guest-origin buffer access in a `Launch`, avoiding `pool_phys` binary
+    /// searches in `AliasPoints::finalize`. Returns `false` if any guest access
+    /// lacks a recorded pool serial.
+    pub fn visit_launch_pool_serials(&self, mut accept: impl FnMut(u64) -> bool) -> bool {
+        let Owner::Launch(launch) = &self.0 else {
+            return false;
+        };
+        for group in launch.input_groups() {
+            if !group.has_guest_access() {
+                continue;
+            }
+            let Some(pools) = group.guest_pools() else {
+                return false;
+            };
+            for &serial in pools {
+                if !accept(serial) {
+                    return false;
+                }
+            }
+        }
+        for operand in launch.buffer_operands() {
+            if operand.span.len != 0
+                && let Some(origin) = operand.span.buffer.guest_origin.get()
+            {
+                let start = operand.span.buffer.address + operand.span.offset;
+                if origin.contains(start, operand.span.len) {
+                    let Some(serial) = origin.pool_serial() else {
+                        return false;
+                    };
+                    if !accept(serial) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
     /// Visit the coarse group envelopes (or per-buffer `guest_spans` if a group
     /// spans multiple pools) and buffer operands of a `Launch`, stopping early
     /// as soon as `accept` returns `false`.

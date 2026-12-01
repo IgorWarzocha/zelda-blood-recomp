@@ -99,10 +99,14 @@ mod direct_coherent {
         }
 
         fn prune_completed(&mut self) {
+            let poll_gpu = self.in_flight.len() >= 8;
             let mut incomplete: Vec<nvn::Submission> = Vec::new();
             self.in_flight.retain(|b| {
                 if b.receipt.is_known_complete() {
                     return false;
+                }
+                if !poll_gpu {
+                    return true;
                 }
                 if incomplete.iter().any(|t| t.same_timeline(&b.receipt)) {
                     return true;

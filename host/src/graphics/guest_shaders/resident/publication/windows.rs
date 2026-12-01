@@ -57,7 +57,7 @@ pub(super) struct Resolved {
 
 const SMALL_DEDUP_CAP: usize = 32;
 const MAX_CACHED_ROWS: usize = 64;
-const THREAD_SINGLE_SETS: usize = 64;
+const THREAD_SINGLE_SETS: usize = 256;
 const THREAD_SINGLE_WAYS: usize = 2;
 const THREAD_SINGLE_LEN: usize = THREAD_SINGLE_SETS * THREAD_SINGLE_WAYS;
 const THREAD_SPARSE_CAP: usize = 8;

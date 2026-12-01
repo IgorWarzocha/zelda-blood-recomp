@@ -62,6 +62,9 @@ enum Inputs {
     #[default]
     Empty,
     One(Arc<Group>),
+    Two([Arc<Group>; 2], usize),
+    Three([Arc<Group>; 3], usize),
+    Four([Arc<Group>; 4], usize),
     Joined(Arc<Owner>),
 }
 
@@ -76,9 +79,36 @@ pub(crate) struct Group {
     guest_span: Option<(Range<u64>, bool)>,
     guest_envelope: Option<Range<u64>>,
     guest_buckets: [u64; 4],
+    guest_pools: [u64; 4],
+    guest_pools_len: u8,
+    guest_pools_complete: bool,
     clean_image_gen: AtomicU64,
     has_guest_access: bool,
     pure_private: bool,
+}
+
+fn collect_guest_pools(rows: &[PhysicalUse]) -> ([u64; 4], u8, bool) {
+    let mut pools = [0u64; 4];
+    let mut len = 0usize;
+    for row in rows {
+        if !plan::effect(row) || row.range.size() == 0 {
+            continue;
+        }
+        let Some(origin) = row.range.span.buffer.guest_origin.get() else {
+            continue;
+        };
+        let Some(serial) = origin.pool_serial() else {
+            return (pools, len as u8, false);
+        };
+        if !pools[..len].contains(&serial) {
+            if len == pools.len() {
+                return (pools, len as u8, false);
+            }
+            pools[len] = serial;
+            len += 1;
+        }
+    }
+    (pools, len as u8, true)
 }
 
 /// 256-bit conservative address-bucket mask (16 MiB per bit, covering 4 GiB without wraparound).
@@ -296,6 +326,12 @@ impl Group {
     }
 
     #[inline]
+    pub(crate) fn guest_pools(&self) -> Option<&[u64]> {
+        self.guest_pools_complete
+            .then_some(&self.guest_pools[..usize::from(self.guest_pools_len)])
+    }
+
+    #[inline]
     pub(crate) fn has_guest_writes(&self) -> bool {
         if let Some(plan) = self.plan.as_deref() {
             plan.guest_writes
@@ -507,6 +543,9 @@ impl From<Vec<PhysicalUse>> for PhysicalInputs {
                 guest_span: None,
                 guest_envelope: None,
                 guest_buckets: [0; 4],
+                guest_pools: [0; 4],
+                guest_pools_len: 0,
+                guest_pools_complete: true,
                 clean_image_gen: AtomicU64::new(0),
                 has_guest_access: false,
                 pure_private: true,
@@ -526,12 +565,20 @@ impl From<Vec<PhysicalUse>> for PhysicalInputs {
                     .any(|row| plan::effect(row) && row.range.span.buffer.guest_origin.get().is_some()),
             ),
         };
+        let (guest_pools, guest_pools_len, guest_pools_complete) = if has_guest_access {
+            collect_guest_pools(&rows)
+        } else {
+            ([0; 4], 0, true)
+        };
         Self::from_groups(Inputs::One(Arc::new(Group {
             rows,
             plan,
             guest_span: None,
             guest_envelope,
             guest_buckets,
+            guest_pools,
+            guest_pools_len,
+            guest_pools_complete,
             clean_image_gen: AtomicU64::new(0),
             has_guest_access,
             pure_private: false,
@@ -618,12 +665,30 @@ impl PhysicalInputs {
             .as_ref()
             .map_or([0; 4], |(span, _)| range_buckets(span.start, span.end));
         let has_guest_access = guest_span.is_some();
+        let (guest_pools, guest_pools_len, guest_pools_complete) = if has_guest_access {
+            match row
+                .range
+                .span
+                .buffer
+                .guest_origin
+                .get()
+                .and_then(|origin| origin.pool_serial())
+            {
+                Some(serial) => ([serial, 0, 0, 0], 1, true),
+                None => ([0; 4], 0, false),
+            }
+        } else {
+            ([0; 4], 0, true)
+        };
         Self::from_groups(Inputs::One(Arc::new(Group {
             rows: Box::new([row]),
             plan: None,
             guest_span,
             guest_envelope,
             guest_buckets,
+            guest_pools,
+            guest_pools_len,
+            guest_pools_complete,
             clean_image_gen: AtomicU64::new(0),
             has_guest_access,
             pure_private,
@@ -679,6 +744,9 @@ impl PhysicalInputs {
                 guest_span: None,
                 guest_envelope: None,
                 guest_buckets: [0; 4],
+                guest_pools: [0; 4],
+                guest_pools_len: 0,
+                guest_pools_complete: true,
                 clean_image_gen: AtomicU64::new(0),
                 has_guest_access: false,
                 pure_private: true,
@@ -698,19 +766,70 @@ impl PhysicalInputs {
                     .any(|row| plan::effect(row) && row.range.span.buffer.guest_origin.get().is_some()),
             ),
         };
+        let (guest_pools, guest_pools_len, guest_pools_complete) = if has_guest_access {
+            match slice
+                .span
+                .buffer
+                .guest_origin
+                .get()
+                .and_then(|origin| origin.pool_serial())
+            {
+                Some(serial) => ([serial, 0, 0, 0], 1, true),
+                None => ([0; 4], 0, false),
+            }
+        } else {
+            ([0; 4], 0, true)
+        };
         Ok(Self::from_groups(Inputs::One(Arc::new(Group {
             rows,
             plan,
             guest_span: None,
             guest_envelope,
             guest_buckets,
+            guest_pools,
+            guest_pools_len,
+            guest_pools_complete,
             clean_image_gen: AtomicU64::new(0),
             has_guest_access,
             pure_private: false,
         }))))
     }
 
-    /// Append `tail` to `base` in one exact-capacity allocation.
+    #[inline]
+    fn from_group_vec(groups: Vec<Arc<Group>>, total_len: usize) -> Self {
+        let mut iter = groups.into_iter();
+        match iter.len() {
+            0 => Self::default(),
+            1 => Self::from_groups(Inputs::One(iter.next().unwrap())),
+            2 => Self::from_groups(Inputs::Two(
+                [iter.next().unwrap(), iter.next().unwrap()],
+                total_len,
+            )),
+            3 => Self::from_groups(Inputs::Three(
+                [
+                    iter.next().unwrap(),
+                    iter.next().unwrap(),
+                    iter.next().unwrap(),
+                ],
+                total_len,
+            )),
+            4 => Self::from_groups(Inputs::Four(
+                [
+                    iter.next().unwrap(),
+                    iter.next().unwrap(),
+                    iter.next().unwrap(),
+                    iter.next().unwrap(),
+                ],
+                total_len,
+            )),
+            _ => Self::from_groups(Inputs::Joined(Arc::new(Owner {
+                groups: iter.collect::<Vec<_>>().into_boxed_slice(),
+                len: total_len,
+            }))),
+        }
+    }
+
+    /// Append `tail` to `base` without heap allocation for <= 4 groups.
     pub fn append(base: &Self, tail: Self) -> Self {
         if tail.is_empty() {
             return base.clone();
@@ -721,13 +840,48 @@ impl PhysicalInputs {
         debug_assert!(base.private_slabs[0].is_none() && tail.private_slabs[0].is_none());
         let base_groups = base.groups();
         let tail_groups = tail.groups();
-        let mut groups = Vec::with_capacity(base_groups.len() + tail_groups.len());
+        let total_groups = base_groups.len() + tail_groups.len();
+        let total_len = base.len() + tail.len();
+        if total_groups <= 4 {
+            let mut small: [Option<Arc<Group>>; 4] = Default::default();
+            let mut idx = 0usize;
+            for g in base_groups {
+                small[idx] = Some(g.clone());
+                idx += 1;
+            }
+            for g in tail_groups {
+                small[idx] = Some(g.clone());
+                idx += 1;
+            }
+            return match idx {
+                2 => Self::from_groups(Inputs::Two(
+                    [small[0].take().unwrap(), small[1].take().unwrap()],
+                    total_len,
+                )),
+                3 => Self::from_groups(Inputs::Three(
+                    [
+                        small[0].take().unwrap(),
+                        small[1].take().unwrap(),
+                        small[2].take().unwrap(),
+                    ],
+                    total_len,
+                )),
+                4 => Self::from_groups(Inputs::Four(
+                    [
+                        small[0].take().unwrap(),
+                        small[1].take().unwrap(),
+                        small[2].take().unwrap(),
+                        small[3].take().unwrap(),
+                    ],
+                    total_len,
+                )),
+                _ => unreachable!(),
+            };
+        }
+        let mut groups = Vec::with_capacity(total_groups);
         groups.extend(base_groups.iter().cloned());
         groups.extend(tail_groups.iter().cloned());
-        Self::from_groups(Inputs::Joined(Arc::new(Owner {
-            groups: groups.into_boxed_slice(),
-            len: base.len() + tail.len(),
-        })))
+        Self::from_group_vec(groups, total_len)
     }
 
     /// Retain each original group in operand order. No row, mapping, upload
@@ -758,6 +912,44 @@ impl PhysicalInputs {
         if inline_len == 1 {
             return inline[0].take().unwrap();
         }
+        if total_groups <= 4 {
+            let mut small: [Option<Arc<Group>>; 4] = Default::default();
+            let mut idx = 0usize;
+            for item in &mut inline[..inline_len] {
+                if let Some(input) = item.take() {
+                    for g in input.groups() {
+                        small[idx] = Some(g.clone());
+                        idx += 1;
+                    }
+                }
+            }
+            return match idx {
+                0 => Self::default(),
+                1 => Self::from_groups(Inputs::One(small[0].take().unwrap())),
+                2 => Self::from_groups(Inputs::Two(
+                    [small[0].take().unwrap(), small[1].take().unwrap()],
+                    total_len,
+                )),
+                3 => Self::from_groups(Inputs::Three(
+                    [
+                        small[0].take().unwrap(),
+                        small[1].take().unwrap(),
+                        small[2].take().unwrap(),
+                    ],
+                    total_len,
+                )),
+                4 => Self::from_groups(Inputs::Four(
+                    [
+                        small[0].take().unwrap(),
+                        small[1].take().unwrap(),
+                        small[2].take().unwrap(),
+                        small[3].take().unwrap(),
+                    ],
+                    total_len,
+                )),
+                _ => unreachable!(),
+            };
+        }
         let mut groups = Vec::with_capacity(total_groups);
         for item in &mut inline[..inline_len] {
             if let Some(input) = item.take() {
@@ -767,16 +959,14 @@ impl PhysicalInputs {
         for input in overflow {
             groups.extend(input.groups().iter().cloned());
         }
-        Self::from_groups(Inputs::Joined(Arc::new(Owner {
-            groups: groups.into_boxed_slice(),
-            len: total_len,
-        })))
+        Self::from_group_vec(groups, total_len)
     }
 
     pub fn len(&self) -> usize {
         match &self.groups {
             Inputs::Empty => 0,
             Inputs::One(group) => group.rows.len(),
+            Inputs::Two(_, len) | Inputs::Three(_, len) | Inputs::Four(_, len) => *len,
             Inputs::Joined(owner) => owner.len,
         }
     }
@@ -797,6 +987,9 @@ impl PhysicalInputs {
         match &self.groups {
             Inputs::Empty => &[],
             Inputs::One(group) => std::slice::from_ref(group),
+            Inputs::Two(groups, _) => groups,
+            Inputs::Three(groups, _) => groups,
+            Inputs::Four(groups, _) => groups,
             Inputs::Joined(owner) => &owner.groups,
         }
     }

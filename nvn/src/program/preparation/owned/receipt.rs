@@ -120,6 +120,14 @@ impl<T> PreparedMetadata<T> {
             return Poll::Ready(());
         }
         self.require(pool);
+        self.poll_ready_passive(cx)
+    }
+
+    /// Register for wakeup on completion without promoting speculative priority.
+    pub fn poll_ready_passive(&self, cx: &Context<'_>) -> Poll<()> {
+        if self.ready() {
+            return Poll::Ready(());
+        }
         let mut state = self.slot.state.lock().unwrap();
         if let ResultState::Waiting(waiter) = &mut *state {
             if waiter.as_ref().is_none_or(|w| !w.will_wake(cx.waker())) {

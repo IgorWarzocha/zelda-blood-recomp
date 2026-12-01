@@ -220,10 +220,10 @@ mod pump {
                 break;
             }
             if !batch.is_empty()
-                && (batch.programs.len() >= 96
-                    || (batch.programs.len() >= 48 && batch.gpu_idle(None)?))
+                && (batch.programs.len() >= 64
+                    || (batch.programs.len() >= 8 && batch.gpu_idle(None)?))
             {
-                let cause = if batch.programs.len() >= 96 {
+                let cause = if batch.programs.len() >= 64 {
                     "prefix-watermark"
                 } else {
                     "gpu-idle-kick"
@@ -765,7 +765,12 @@ impl Cursor {
                                     );
                                     // A pending body does not hold an earlier
                                     // ready prefix or create a host observer.
-                                    flush(queue, gpu, native, "predicate-metadata")?;
+                                    if !native.is_empty()
+                                        && (native.programs.len() >= 48
+                                            || native.gpu_idle(queue.tail.as_ref())?)
+                                    {
+                                        flush(queue, gpu, native, "predicate-metadata")?;
+                                    }
                                     return Ok(Advance::Blocked(Block::Issue(
                                         "predicate-metadata",
                                         program,

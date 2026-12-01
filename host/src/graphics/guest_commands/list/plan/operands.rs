@@ -79,9 +79,25 @@ impl<'a> LaunchOperands<'a> {
 
 /// A nested occurrence lends original sparse state owners, not merged values.
 pub(in crate::graphics::guest_commands) struct LocalOwners {
-    layers: Box<[Context]>,
+    layer: Context,
+    parent: Option<Arc<LocalOwners>>,
     strides: texture_copy::Strides,
     stage_writes: u8,
+}
+
+pub(in crate::graphics::guest_commands) struct LayersIter<'a> {
+    next: Option<&'a LocalOwners>,
+}
+
+impl<'a> Iterator for LayersIter<'a> {
+    type Item = &'a Context;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let cur = self.next?;
+        self.next = cur.parent.as_deref();
+        Some(&cur.layer)
+    }
 }
 
 impl LocalOwners {
@@ -90,13 +106,9 @@ impl LocalOwners {
         strides.merge(prefix.strides);
         let stage_writes =
             base.map_or(0, |base| base.stage_writes) | prefix.registers.patch.stage_writes_mask();
-        let mut layers = Vec::with_capacity(1 + base.map_or(0, |b| b.layers.len()));
-        layers.push(prefix.clone());
-        if let Some(base) = base {
-            layers.extend(base.layers.iter().cloned());
-        }
         Self {
-            layers: layers.into_boxed_slice(),
+            layer: prefix.clone(),
+            parent: base.cloned(),
             strides,
             stage_writes,
         }
@@ -108,8 +120,8 @@ impl LocalOwners {
     }
 
     #[inline]
-    pub(in crate::graphics::guest_commands) fn layers(&self) -> std::slice::Iter<'_, Context> {
-        self.layers.iter()
+    pub(in crate::graphics::guest_commands) fn layers(&self) -> LayersIter<'_> {
+        LayersIter { next: Some(self) }
     }
 
     fn strides(&self) -> texture_copy::Strides {
@@ -117,7 +129,11 @@ impl LocalOwners {
     }
 
     pub(super) fn full_patch(&self) -> Context {
-        let mut iter = self.layers.iter().rev();
+        let mut stack: smallvec::SmallVec<[&Context; 4]> = smallvec::SmallVec::new();
+        for layer in self.layers() {
+            stack.push(layer);
+        }
+        let mut iter = stack.into_iter().rev();
         let mut merged = iter.next().cloned().unwrap_or_default();
         for layer in iter {
             merged = merged.apply(layer);

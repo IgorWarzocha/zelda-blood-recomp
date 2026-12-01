@@ -139,11 +139,20 @@ impl AliasPoints {
                         if let Some(env) = envelope {
                             min_addr = env.start;
                             max_addr = env.end;
-                            if let Some(serial) =
+                            if point.physical.visit_launch_pool_serials(|serial| {
+                                if !raw_pools.contains(&serial) {
+                                    raw_pools.push(serial);
+                                }
+                                true
+                            }) {
+                                // Fast path: pool serials came straight from GuestOrigin.
+                            } else if let Some(serial) =
                                 lookup_pool(pool_phys, &mut last_pool, env.start, env.end)
                             {
+                                raw_pools.clear();
                                 raw_pools.push(serial);
                             } else {
+                                raw_pools.clear();
                                 raw_pools_complete =
                                     point.physical.visit_launch_pool_spans(|start, end| {
                                         if let Some(serial) =

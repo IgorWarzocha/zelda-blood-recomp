@@ -47,8 +47,7 @@ fn nominate_inner(
                     && let Some(fragment) = sources[1]
                     && let Some(owner) = owner.as_deref_mut()
                     && fragment.analysis_result_ready()
-                    && (!owner.shaders.has_fragment_product(fragment)
-                        || !site.knows_fragment(fragment))
+                    && !owner.shaders.has_fragment_product(fragment)
                 {
                     let launch = draw_sources.fragment_launch();
                     let key = (Arc::as_ptr(local), launch);

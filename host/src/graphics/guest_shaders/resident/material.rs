@@ -84,12 +84,24 @@ pub(super) struct Native {
 struct Lookup {
     resident: Option<PhysicalSlice>,
     rows: Vec<PhysicalSlice>,
+    /// Pre-built immutable physical uses for guard-free lookups so `CachedPacket`
+    /// never clones `Material::lookup` slices into long-lived `TemplateCache` entries.
+    cached_uses: Option<nvn::PhysicalInputs>,
     template: Vec<u8>,
     guards: Vec<(u64, u64)>,
     segmented_null: bool,
 }
 
 impl Material {
+    /// Borrow pre-built immutable lookup physical uses when this material has a
+    /// guard-free resident directory, avoiding `TemplateCache` pinning of arena pages.
+    pub(super) fn cached_lookup_inputs(&self, runtime: bool) -> Option<&nvn::PhysicalInputs> {
+        self.directory[usize::from(runtime)]
+            .get()?
+            .cached_uses
+            .as_ref()
+    }
+
     /// Refresh after lazy realization, not on every unchanged recipe hit.
     pub(in crate::graphics::guest_shaders) fn metadata_revision(&self) -> usize {
         self.metadata_revision.load(Ordering::Acquire)
@@ -333,9 +345,29 @@ impl Material {
                     let mut directories = directories.write().map_err(fault)?;
                     (directories.upload(map, device)?, Vec::new())
                 };
+                let cached_uses = if let Some(ref slice) = resident {
+                    let mut uses = Vec::with_capacity(rows.len() + 1);
+                    uses.extend(rows.iter().cloned().map(|range| PhysicalUse {
+                        range,
+                        write: false,
+                        read_role: nvn::PhysicalReadRole::Private,
+                    }));
+                    uses.push(PhysicalUse {
+                        range: slice.clone(),
+                        write: false,
+                        read_role: nvn::PhysicalReadRole::Private,
+                    });
+                    Some(match uses.len() {
+                        1 => nvn::PhysicalInputs::single(uses.pop().unwrap()),
+                        _ => uses.into(),
+                    })
+                } else {
+                    Some(nvn::PhysicalInputs::default())
+                };
                 Lookup {
                     resident,
                     rows,
+                    cached_uses,
                     template: Vec::new(),
                     guards,
                     segmented_null: false,
@@ -353,6 +385,7 @@ impl Material {
                     Lookup {
                         resident: None,
                         rows,
+                        cached_uses: None,
                         template,
                         guards: seg_guards,
                         segmented_null: true,
@@ -366,6 +399,7 @@ impl Material {
                     Lookup {
                         resident: None,
                         rows: Vec::new(),
+                        cached_uses: None,
                         template: map.bytes(),
                         guards,
                         segmented_null: false,
@@ -382,6 +416,7 @@ impl Material {
                 Lookup {
                     resident: None,
                     rows: Vec::new(),
+                    cached_uses: None,
                     template: map.bytes(),
                     guards,
                     segmented_null: false,

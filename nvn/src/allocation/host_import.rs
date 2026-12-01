@@ -23,9 +23,13 @@ use std::{
 pub const SLAB_SIZE: u64 = 64 << 20;
 /// Pools at or above this size get their own exact DMA-BUF BO unless already covered.
 pub const LARGE_POOL_THRESHOLD: u64 = SLAB_SIZE;
+/// Minimum new DMA-BUF BO size worth adding to RADV's `ws->global_bo_list`.
+/// Tiny isolated pools (< 1 MiB) that do not fall inside an existing slab use
+/// VMA `VM_ALWAYS_VALID` allocations instead of bloating every `vkQueueSubmit2`.
+pub const MIN_HOST_IMPORT_BYTES: u64 = 256 << 10;
 /// Hard ceiling on live imported DMA-BUF BOs to bound AMDGPU resident BO count and
-/// RADV `ws->global_bo_list` submission validation overhead without forcing shadow pools.
-pub const MAX_HOST_IMPORT_BOS: usize = 512;
+/// RADV `ws->global_bo_list` submission validation overhead (~12-24 large pools cover >97%).
+pub const MAX_HOST_IMPORT_BOS: usize = 192;
 
 fn disabled_by_env() -> bool {
     static DISABLED: OnceLock<bool> = OnceLock::new();
@@ -143,6 +147,9 @@ fn acquire_or_import(
         } else {
             (slab_ptr.as_ptr() as u64, slab_file_offset, slab_size)
         };
+    if size < MIN_HOST_IMPORT_BYTES && import_size < MIN_HOST_IMPORT_BYTES {
+        return Ok(None);
+    }
     if guard.len() >= MAX_HOST_IMPORT_BOS {
         if !CAP_WARNED.swap(true, Ordering::Relaxed) {
             eprintln!(

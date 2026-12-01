@@ -303,9 +303,7 @@ impl AliasPrefix {
         }
         self.begin(accepted);
         let mut cut = Cut::new(accepted, &mut self.state);
-        let mut program_raw_clean = if summary.has_raw_writes {
-            false
-        } else {
+        let mut program_raw_clean = {
             let accepted_current = &cut.accepted.current;
             let pending_current = &cut.state.pending.current;
             if (!accepted_current.has_any_images() && !pending_current.has_any_images())

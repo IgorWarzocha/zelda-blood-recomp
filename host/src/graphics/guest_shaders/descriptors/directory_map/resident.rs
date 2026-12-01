@@ -40,7 +40,7 @@ impl Rows {
         len: u32,
         device: &nvn::Preparation,
     ) -> Result<(nvn::PhysicalSlice, u64), BootFault> {
-        const BUDGET: usize = 128 * 1024 * 1024;
+        const BUDGET: usize = 64 * 1024 * 1024;
         const MIN_CHARGE: usize = 16 * 1024;
         let hash = rows.hash;
         let mut stale_id = None;

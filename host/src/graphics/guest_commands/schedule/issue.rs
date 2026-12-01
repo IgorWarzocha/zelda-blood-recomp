@@ -100,7 +100,7 @@ impl Ready {
         self.ends.iter().any(|end| end.trace_key() == key)
     }
 
-    pub(super) fn gpu_idle(
+    pub(in crate::graphics::guest_commands) fn gpu_idle(
         &self,
         tail: Option<&nvn::Submission>,
     ) -> Result<bool, BootFault> {
@@ -115,7 +115,7 @@ impl Ready {
         &self,
         tail: Option<&nvn::Submission>,
     ) -> Result<bool, BootFault> {
-        const WATERMARK: Duration = Duration::from_millis(1);
+        const WATERMARK: Duration = Duration::from_micros(250);
         let Some(opened) = self.opened_at else {
             return Ok(false);
         };
@@ -312,7 +312,7 @@ pub(super) fn ready_prefix(
             }
             Ok(None) => {
                 if !batch.is_empty()
-                    && (batch.programs.len() >= 16 || batch.gpu_idle(queue.tail.as_ref())?)
+                    && (batch.programs.len() >= 48 || batch.gpu_idle(queue.tail.as_ref())?)
                 {
                     flush(queue, gpu, batch, "recording-pending")?;
                 }

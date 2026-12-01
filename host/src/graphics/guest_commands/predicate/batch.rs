@@ -104,7 +104,12 @@ impl BatchCursor {
                     match body.prepared(Some(&|pso| gpu.demand.pipeline(pso))) {
                         Ok(Some(ready)) => ready,
                         Ok(None) => {
-                            flush(queue, gpu, native, "recording-pending")?;
+                            if !native.is_empty()
+                                && (native.programs.len() >= 48
+                                    || native.gpu_idle(queue.tail.as_ref())?)
+                            {
+                                flush(queue, gpu, native, "recording-pending")?;
+                            }
                             return Ok(BatchStep::Return(Advance::Blocked(Block::Issue(
                                 "retained-recording",
                                 body.lifetime_key().0,
@@ -130,14 +135,22 @@ impl BatchCursor {
             BatchGate::Metadata(wait) => {
                 let program = wait.identity();
                 predicate.wait_for_metadata(wait);
-                flush(queue, gpu, native, "predicate-metadata")?;
+                if !native.is_empty()
+                    && (native.programs.len() >= 48 || native.gpu_idle(queue.tail.as_ref())?)
+                {
+                    flush(queue, gpu, native, "predicate-metadata")?;
+                }
                 Ok(BatchStep::Return(Advance::Blocked(Block::Issue(
                     "predicate-metadata",
                     program,
                 ))))
             }
             BatchGate::WaitPreparation(body) => {
-                flush(queue, gpu, native, "recording-pending")?;
+                if !native.is_empty()
+                    && (native.programs.len() >= 48 || native.gpu_idle(queue.tail.as_ref())?)
+                {
+                    flush(queue, gpu, native, "recording-pending")?;
+                }
                 match body.prepared(Some(&|pso| gpu.demand.pipeline(pso))) {
                     Ok(Some(_)) => Ok(BatchStep::Retry),
                     Ok(None) => Ok(BatchStep::Return(Advance::Blocked(Block::Issue(

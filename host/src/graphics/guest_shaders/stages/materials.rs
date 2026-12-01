@@ -105,7 +105,6 @@ impl Key {
 struct Entry {
     material: DescriptorCached<Selected>,
     charge: Charge,
-    referenced: std::sync::atomic::AtomicBool,
     position: u64,
 }
 
@@ -122,6 +121,17 @@ pub(super) struct Product {
     pub material: Arc<resident::Material>,
     pub witnesses: Arc<[DescriptorWitness]>,
     charged_revision: std::sync::atomic::AtomicUsize,
+    referenced: std::sync::atomic::AtomicBool,
+}
+
+impl Product {
+    #[inline]
+    pub(super) fn touch(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if !self.referenced.load(Relaxed) {
+            self.referenced.store(true, Relaxed);
+        }
+    }
 }
 
 impl std::ops::Deref for Selected {
@@ -266,9 +276,7 @@ impl Selections {
             if let Some(entry) = shard.entries.get(&key)
                 && let Some(hit) = entry.material.clone_for_metadata(scope)
             {
-                if !entry.referenced.load(Relaxed) {
-                    entry.referenced.store(true, Relaxed);
-                }
+                hit.touch();
                 shard.hits.fetch_add(1, Relaxed);
                 if !hit.witnesses.is_empty() {
                     if hit.exact {
@@ -308,7 +316,7 @@ impl Selections {
             if let Some(entry) = shard.entries.get_mut(&key)
                 && let Some(hit) = entry.material.clone_in_scope(scope)
             {
-                entry.referenced.store(true, Relaxed);
+                hit.touch();
                 shard.hits.fetch_add(1, Relaxed);
                 if !hit.witnesses.is_empty() {
                     if hit.exact {
@@ -336,6 +344,7 @@ impl Selections {
                     material,
                     witnesses: witnesses.into(),
                     charged_revision: Default::default(),
+                    referenced: std::sync::atomic::AtomicBool::new(true),
                 }),
                 exact,
                 _retirement: None,
@@ -357,7 +366,6 @@ impl Selections {
             let entry = Entry {
                 material: cached,
                 charge,
-                referenced: std::sync::atomic::AtomicBool::new(true),
                 position: position.unwrap_or_else(|| shard.place(key.clone())),
             };
             shard.retained.retain(&entry.charge);
@@ -530,8 +538,13 @@ impl Shard {
                 .get_mut(&key)
                 .expect("retained selection index");
             let keep = entry
-                .referenced
-                .swap(false, std::sync::atomic::Ordering::Relaxed)
+                .material
+                .inspect_retained(|selected| {
+                    selected
+                        .referenced
+                        .swap(false, std::sync::atomic::Ordering::Relaxed)
+                })
+                .unwrap_or(false)
                 && entry.material.with_scope(scope, |_| ()).is_some();
             // A second chance can admit this exact scope too. Include any
             // resulting subscription capacity before the next budget check.

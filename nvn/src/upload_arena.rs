@@ -139,13 +139,14 @@ impl Pages {
     const RETAINED_BYTES: u64 = 256 << 20;
 
     fn take(&mut self, bytes: u64, exact: Option<u64>) -> Option<Page> {
+        let max_size = exact.map(|size| size.saturating_mul(2));
         let index = self
             .retired
             .iter()
             .enumerate()
             .filter(|(_, b)| {
                 b.size >= bytes
-                    && exact.is_none_or(|size| b.size == size)
+                    && max_size.is_none_or(|limit| b.size <= limit)
                     && Arc::strong_count(b) == 1
             })
             .min_by_key(|(_, b)| b.size)
@@ -168,7 +169,14 @@ impl Pages {
             return;
         }
         while self.retired_bytes + previous.buffer.size > idle_limit {
-            let oldest = self.retired.pop_front().unwrap();
+            // Prefer dropping an externally-pinned busy page (unusable for recycling)
+            // over an idle reusable page (`strong_count == 1`).
+            let victim = self
+                .retired
+                .iter()
+                .position(|b| Arc::strong_count(b) > 1)
+                .unwrap_or(0);
+            let oldest = self.retired.remove(victim).unwrap();
             self.retired_bytes -= oldest.size;
             self.retired_evictions += 1;
         }
@@ -318,6 +326,7 @@ impl Uploads {
     pub fn shader_data() -> Self {
         Self {
             shader_data: true,
+            idle_limit: 64 << 20,
             ..Self::default()
         }
     }

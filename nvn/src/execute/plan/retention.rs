@@ -37,9 +37,9 @@ const SHARDS: usize = 8;
 const ALL_SHARDS: u8 = ((1u16 << SHARDS) - 1) as u8;
 const _: () = assert!(SHARDS <= u8::BITS as usize);
 const HOST_BASE: usize = 256 << 20;
-const HOST_FLOOR: u64 = 32 << 20;
+const HOST_FLOOR: u64 = 64 << 20;
 const HOST_CEILING: u64 = 512 << 20;
-const HOST_RESERVE: u64 = 4 << 30;
+const HOST_RESERVE: u64 = 2 << 30;
 const HOST_TRIM_PER_CUT: usize = 64;
 const HEAP_LIMIT: u64 = (256 << 20) / SHARDS as u64;
 // Legacy descriptor sets still own targets. Native heap recipes never enter
@@ -211,7 +211,7 @@ impl Cache {
     pub(crate) fn refresh_host_budget(&self, sample: Option<platform::memory::MemoryPressure>) {
         let headroom = sample.map(|sample| sample.available_bytes);
         let limit = headroom.map_or(HOST_BASE, |free| {
-            (free.saturating_sub(HOST_RESERVE) / 8).clamp(HOST_FLOOR, HOST_CEILING) as usize
+            (free.saturating_sub(HOST_RESERVE) / 4).clamp(HOST_FLOOR, HOST_CEILING) as usize
         });
         let previous = self.host_limit.swap(limit, Relaxed);
         if previous > limit {

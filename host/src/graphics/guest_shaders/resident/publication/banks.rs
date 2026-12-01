@@ -18,8 +18,8 @@ pub(super) fn read_prefixes(uses: &[n::ConstantUse]) -> [usize; n::CBUF_COUNT] {
 }
 
 const SPAN_CACHE_LEN: usize = 8;
-const THREAD_SPAN_CACHE_LEN: usize = 16;
-const THREAD_GUEST_INPUTS_SETS: usize = 16;
+const THREAD_SPAN_CACHE_LEN: usize = 64;
+const THREAD_GUEST_INPUTS_SETS: usize = 128;
 const THREAD_GUEST_INPUTS_WAYS: usize = 2;
 const THREAD_GUEST_INPUTS_LEN: usize = THREAD_GUEST_INPUTS_SETS * THREAD_GUEST_INPUTS_WAYS;
 const MAPPED_CACHE_LEN: usize = 16;

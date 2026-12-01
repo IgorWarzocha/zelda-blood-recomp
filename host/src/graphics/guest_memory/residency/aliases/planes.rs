@@ -100,9 +100,9 @@ pub(super) struct Planes {
     pool_live_images: Vec<u32>,
     // Per-pool monotonic image mutation epoch indexed by `pool_serial as usize`.
     pool_image_epochs: Vec<u64>,
-    // Inner approximation of contiguous `OwnerPlane::Raw` span per pool paired with
-    // the pool's image epoch when recorded.
-    pool_raw_span: Vec<Option<(u64, Range<u64>)>>,
+    // Inner approximation of up to 4 disjoint `OwnerPlane::Raw` spans per pool paired
+    // with the pool's image epoch when recorded.
+    pool_raw_span: Vec<Option<(u64, smallvec::SmallVec<[Range<u64>; 4]>)>>,
     // Images whose backing pool was not registered in `PoolIndex` at insertion time.
     unmapped_image_count: u32,
     stale_removes: u32,
@@ -217,8 +217,11 @@ impl Planes {
         self.pool_raw_span
             .get(serial as usize)
             .and_then(Option::as_ref)
-            .is_some_and(|(recorded, span)| {
-                *recorded == epoch && span.start <= range.start && range.end <= span.end
+            .is_some_and(|(recorded, spans)| {
+                *recorded == epoch
+                    && spans
+                        .iter()
+                        .any(|span| span.start <= range.start && range.end <= span.end)
             })
     }
 
@@ -251,6 +254,23 @@ impl Planes {
         }
     }
 
+    fn push_raw_span(spans: &mut smallvec::SmallVec<[Range<u64>; 4]>, range: &Range<u64>) {
+        for span in spans.iter_mut() {
+            if range.start <= span.end && span.start <= range.end {
+                span.start = span.start.min(range.start);
+                span.end = span.end.max(range.end);
+                return;
+            }
+        }
+        if spans.len() < 4 {
+            spans.push(range.clone());
+        } else if let Some(smallest) = spans.iter_mut().min_by_key(|s| s.end - s.start)
+            && range.end - range.start > smallest.end - smallest.start
+        {
+            *smallest = range.clone();
+        }
+    }
+
     fn note_pool_raw(&mut self, serial: Option<u64>, range: &Range<u64>) {
         let Some(s) = serial else {
             return;
@@ -261,19 +281,13 @@ impl Planes {
             self.pool_raw_span.resize(idx + 1, None);
         }
         match &mut self.pool_raw_span[idx] {
-            Some((recorded, span))
-                if *recorded == epoch && range.start <= span.end && span.start <= range.end =>
-            {
-                span.start = span.start.min(range.start);
-                span.end = span.end.max(range.end);
-            }
-            Some((recorded, span)) if *recorded == epoch => {
-                if range.end - range.start > span.end - span.start {
-                    *span = range.clone();
-                }
+            Some((recorded, spans)) if *recorded == epoch => {
+                Self::push_raw_span(spans, range);
             }
             slot => {
-                *slot = Some((epoch, range.clone()));
+                let mut spans = smallvec::SmallVec::new();
+                spans.push(range.clone());
+                *slot = Some((epoch, spans));
             }
         }
     }
@@ -285,11 +299,11 @@ impl Planes {
             }
         } else {
             for slot in &mut self.pool_raw_span {
-                if slot
-                    .as_ref()
-                    .is_some_and(|(_, s)| s.start < range.end && range.start < s.end)
-                {
-                    *slot = None;
+                if let Some((_, spans)) = slot.as_mut() {
+                    spans.retain(|s| !(s.start < range.end && range.start < s.end));
+                    if spans.is_empty() {
+                        *slot = None;
+                    }
                 }
             }
         }
@@ -611,29 +625,27 @@ impl Planes {
                     continue;
                 }
                 let epoch = self.pool_image_epochs.get(idx).copied().unwrap_or(0);
-                if let Some((recorded, existing)) = slot.as_ref()
-                    && (*recorded != epoch
-                        || overlay
-                            .all
-                            .overlaps(existing.clone())
-                            .any(|(_, plane)| !matches!(plane, OwnerPlane::Raw)))
-                {
-                    *slot = None;
+                if let Some((recorded, spans)) = slot.as_mut() {
+                    if *recorded != epoch {
+                        *slot = None;
+                    } else {
+                        spans.retain(|existing| {
+                            !overlay
+                                .all
+                                .overlaps(existing.clone())
+                                .any(|(_, plane)| !matches!(plane, OwnerPlane::Raw))
+                        });
+                        if spans.is_empty() {
+                            *slot = None;
+                        }
+                    }
                 }
-                if let Some((_, ov_raw)) = overlay.pool_raw_span.get(idx).and_then(Option::as_ref) {
-                    match slot {
-                        Some((_, span))
-                            if ov_raw.start <= span.end && span.start <= ov_raw.end =>
-                        {
-                            span.start = span.start.min(ov_raw.start);
-                            span.end = span.end.max(ov_raw.end);
-                        }
-                        Some((_, span)) => {
-                            if ov_raw.end - ov_raw.start > span.end - span.start {
-                                *span = ov_raw.clone();
-                            }
-                        }
-                        None => *slot = Some((epoch, ov_raw.clone())),
+                if let Some((_, ov_spans)) =
+                    overlay.pool_raw_span.get(idx).and_then(Option::as_ref)
+                {
+                    let (_, dst) = slot.get_or_insert_with(|| (epoch, smallvec::SmallVec::new()));
+                    for ov_raw in ov_spans {
+                        Self::push_raw_span(dst, ov_raw);
                     }
                 }
             }

@@ -166,7 +166,103 @@ pub(super) fn advance(
                 }
             }
             if !native.programs.is_empty() {
-                if !native.prepare(gpu)? {
+                let untouched = native.preparation.is_empty()
+                    && !native.prefix.may_touch_event(
+                        gpu.resources,
+                        word,
+                        queue.tail.as_ref().map(nvn::Submission::value),
+                        &native.programs,
+                    );
+                if untouched {
+                    // No program in this DeviceBatch touches `word`: observe
+                    // without opening AliasPrefix (avoiding forced batch-prepared
+                    // micro-submits when parking on an unrelated event).
+                    match gpu.resources.observe_event(gpu.space, word, true)? {
+                        EventValue::Cpu(current) if matches_wait(current, *value, *wrap) => {
+                            trace_cpu_event(queue, word, *value, *wrap, Some(true));
+                            queue.event_wait.clear();
+                            return Ok(None);
+                        }
+                        EventValue::Device(current, producer)
+                            if matches_wait(current, *value, *wrap) =>
+                        {
+                            if !native.prepare(gpu)? {
+                                flush(queue, gpu, native, "guarded-image-import")?;
+                            } else {
+                                device_wait(
+                                    queue, word, *value, *wrap, current, &producer, true, true,
+                                    false,
+                                );
+                                queue.event_wait.clear();
+                                native.preparation.wait_before_suffix(producer);
+                                return Ok(None);
+                            }
+                        }
+                        EventValue::Device(current, producer) => {
+                            gpu.event_demands
+                                .record_device_signal(word.physical_address());
+                            blocked(
+                                queue,
+                                gpu,
+                                word,
+                                *value,
+                                *wrap,
+                                Some(current),
+                                "device-proof",
+                                Some((producer.value(), producer.is_known_complete())),
+                            );
+                            gpu.event_demands
+                                .blocked(queue.identity, word, *value, *wrap);
+                            return Ok(Some(Block::DeviceEvent(word.address())));
+                        }
+                        EventValue::Pending(producer) => {
+                            gpu.event_demands
+                                .record_device_signal(word.physical_address());
+                            blocked(
+                                queue,
+                                gpu,
+                                word,
+                                *value,
+                                *wrap,
+                                None,
+                                "unknown-add",
+                                Some((producer.value(), false)),
+                            );
+                            gpu.event_demands
+                                .blocked(queue.identity, word, *value, *wrap);
+                            return Ok(Some(Block::Physical(producer, "event-value")));
+                        }
+                        EventValue::Cpu(current) => {
+                            trace_cpu_event(queue, word, *value, *wrap, Some(false));
+                            blocked(
+                                queue,
+                                gpu,
+                                word,
+                                *value,
+                                *wrap,
+                                Some(current),
+                                "canonical",
+                                None,
+                            );
+                            gpu.event_demands
+                                .blocked(queue.identity, word, *value, *wrap);
+                            return Ok(Some(
+                                if gpu.event_demands.is_device_signaled(word.physical_address()) {
+                                    Block::DeviceEvent(word.address())
+                                } else {
+                                    Block::GuestWord(word.address())
+                                },
+                            ));
+                        }
+                        EventValue::Publish => {
+                            trace_cpu_event(queue, word, *value, *wrap, None);
+                            blocked(queue, gpu, word, *value, *wrap, None, "publication", None);
+                            gpu.event_demands
+                                .blocked(queue.identity, word, *value, *wrap);
+                            return Ok(Some(Block::Publish(word.address())));
+                        }
+                    }
+                } else if !native.prepare(gpu)? {
                     flush(queue, gpu, native, "guarded-image-import")?;
                 } else if native.preparation.changes_event(word.physical_address()) {
                     if let Some(current) = native

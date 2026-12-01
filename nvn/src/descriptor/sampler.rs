@@ -6,7 +6,7 @@ use platform::fast_hash::FastHashMap;
 use std::{
     collections::VecDeque,
     sync::{
-        Arc, OnceLock,
+        Arc, OnceLock, Weak,
         atomic::{AtomicBool, Ordering::Relaxed},
     },
 };
@@ -27,12 +27,15 @@ pub(super) struct SampleState {
     _native: RetainedSampler,
 }
 
-const CACHE_ENTRIES: usize = 256;
+const CACHE_ENTRIES: usize = 2048;
 type Key = ([u32; 15], SamplerOptions);
 
 #[derive(Default)]
 pub(crate) struct Cache {
     live: FastHashMap<Key, Sampler>,
+    /// Weak index of evicted-but-still-referenced samplers so identical specs
+    /// (especially custom border colors, capped at 4096 on RADV) always deduplicate.
+    weak: FastHashMap<Key, Weak<SampleState>>,
     order: VecDeque<Key>,
     floor_reported: AtomicBool,
 }
@@ -170,6 +173,11 @@ impl Preparation {
                 cache.report_floor(guest, &info, sampler.0.heap.is_some());
                 return Ok(sampler);
             }
+            if let Some(state) = cache.weak.get(&key).and_then(Weak::upgrade) {
+                let sampler = Sampler(state);
+                cache.report_floor(guest, &info, sampler.0.heap.is_some());
+                return Ok(sampler);
+            }
         }
         let native = ctx
             .renderer
@@ -189,21 +197,31 @@ impl Preparation {
             .samplers
             .write()
             .map_err(|_| Error::Invalid("sampler cache poisoned"))?;
-        if let Some(existing) = cache.live.get(&key) {
-            let existing = existing.clone();
+        if let Some(existing) = cache
+            .live
+            .get(&key)
+            .cloned()
+            .or_else(|| cache.weak.get(&key).and_then(Weak::upgrade).map(Sampler))
+        {
             cache.report_floor(guest, &info, existing.0.heap.is_some());
             drop(cache);
             drop(sampler);
             return Ok(existing);
         }
         cache.report_floor(guest, &info, sampler.0.heap.is_some());
+        cache.weak.remove(&key);
         cache.live.insert(key, sampler.clone());
         cache.order.push_back(key);
         let mut retired = None;
         if cache.live.len() > CACHE_ENTRIES
             && let Some(evict) = cache.order.pop_front()
+            && let Some(old) = cache.live.remove(&evict)
         {
-            retired = cache.live.remove(&evict);
+            cache.weak.insert(evict, Arc::downgrade(&old.0));
+            if cache.weak.len() > CACHE_ENTRIES * 2 {
+                cache.weak.retain(|_, w| w.strong_count() != 0);
+            }
+            retired = Some(old);
         }
         drop(cache);
         drop(retired);

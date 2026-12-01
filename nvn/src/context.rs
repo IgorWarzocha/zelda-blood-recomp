@@ -14,7 +14,11 @@ mod tape_reclaim {
         /// backing across the device before retrying the actual allocator.
         pub(crate) fn reclaim_idle_capacity(&self, role: &'static str, images: bool) -> bool {
             let (arena_pages, arena_bytes) = self.upload_arenas.reclaim_idle();
-            let (pub_slabs, pub_bytes) = self.publication_pools.reclaim_idle();
+            // On advisory upload-growth checks keep a warm floor of 16 ready 1 MiB
+            // publication slabs so slab reuse does not collapse to 0%. On hard OOM
+            // (`images == true`) reclaim everything idle.
+            let keep_ready_slabs = if images { 0 } else { 16 };
+            let (pub_slabs, pub_bytes) = self.publication_pools.reclaim_idle(keep_ready_slabs);
             let pages = arena_pages + pub_slabs;
             let bytes = arena_bytes + pub_bytes;
             let renderer = self.renderer.reclaim_idle_storage(images);

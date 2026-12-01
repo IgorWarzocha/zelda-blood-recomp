@@ -20,9 +20,39 @@ struct Prior {
 
 /// Shared per-`StageTemplate` material loan cache so brand-new cold `StageSite`s
 /// (after frustum culling or new control-memory slots) avoid `recipes.select_material`.
+/// Hash-indexed by `(directories, null_descriptor, words)` for O(1) lookup with one upgrade.
+const TEMPLATE_MATERIALS_LIMIT: usize = 128;
+
+#[derive(Default)]
+struct TemplateMaterialTable {
+    buckets: platform::fast_hash::FastHashMap<u64, smallvec::SmallVec<[Prior; 2]>>,
+    order: std::collections::VecDeque<u64>,
+    count: usize,
+}
+
+#[inline]
+fn material_loan_key(words: &[Option<u32>], directories: [u64; 2], null_descriptor: bool) -> u64 {
+    use std::hash::Hasher;
+    let mut h = platform::fast_hash::FastHasher::default();
+    h.write_u64(directories[0]);
+    h.write_u64(directories[1]);
+    h.write_u8(u8::from(null_descriptor));
+    h.write_usize(words.len());
+    for word in words {
+        match word {
+            Some(v) => {
+                h.write_u8(1);
+                h.write_u32(*v);
+            }
+            None => h.write_u8(0),
+        }
+    }
+    h.finish()
+}
+
 #[derive(Default)]
 pub(super) struct TemplateMaterials {
-    entries: RwLock<Vec<Prior>>,
+    entries: RwLock<TemplateMaterialTable>,
 }
 
 impl TemplateMaterials {
@@ -33,8 +63,10 @@ impl TemplateMaterials {
         null_descriptor: bool,
         scope: &Arc<DescriptorScope>,
     ) -> Option<materials::Selected> {
-        let entries = self.entries.read().ok()?;
-        for entry in entries.iter() {
+        let key_hash = material_loan_key(words, directories, null_descriptor);
+        let table = self.entries.read().ok()?;
+        let bucket = table.buckets.get(&key_hash)?;
+        for entry in bucket.iter() {
             let Some(product) = entry.product.upgrade() else {
                 continue;
             };
@@ -54,6 +86,7 @@ impl TemplateMaterials {
             {
                 continue;
             }
+            product.touch();
             return Some(materials::Selected::loan(product));
         }
         None
@@ -65,23 +98,50 @@ impl TemplateMaterials {
         scope: &Arc<DescriptorScope>,
         words: &Arc<[Option<u32>]>,
     ) {
-        let Ok(mut entries) = self.entries.write() else {
+        let key_hash = material_loan_key(
+            &selected.cache_key.words,
+            selected.cache_key.directories,
+            selected.cache_key.null_descriptor,
+        );
+        let Ok(mut guard) = self.entries.write() else {
             return;
         };
+        let table = &mut *guard;
         let nominated = selected.nominate();
-        entries
-            .retain(|prior| prior.product.strong_count() != 0 && !prior.product.ptr_eq(&nominated));
-        if entries.len() >= 32 {
-            entries.pop();
+        let prior = Prior {
+            product: nominated.clone(),
+            scope: Arc::downgrade(scope),
+            words: Arc::downgrade(words),
+        };
+        if let Some(bucket) = table.buckets.get_mut(&key_hash) {
+            let before = bucket.len();
+            bucket.retain(|p| p.product.strong_count() != 0 && !p.product.ptr_eq(&nominated));
+            table.count -= before - bucket.len();
+            if bucket.len() >= 8 {
+                bucket.pop();
+                table.count -= 1;
+            }
+            bucket.insert(0, prior);
+            table.count += 1;
+        } else {
+            let mut bucket = smallvec::SmallVec::new();
+            bucket.push(prior);
+            table.buckets.insert(key_hash, bucket);
+            table.order.push_back(key_hash);
+            table.count += 1;
         }
-        entries.insert(
-            0,
-            Prior {
-                product: nominated,
-                scope: Arc::downgrade(scope),
-                words: Arc::downgrade(words),
-            },
-        );
+        while table.count > TEMPLATE_MATERIALS_LIMIT && table.order.len() > 1 {
+            let Some(old_key) = table.order.pop_front() else {
+                break;
+            };
+            if old_key == key_hash {
+                table.order.push_back(old_key);
+                continue;
+            }
+            if let Some(bucket) = table.buckets.remove(&old_key) {
+                table.count -= bucket.len();
+            }
+        }
     }
 }
 
@@ -186,6 +246,7 @@ impl StageSite {
             if index != 0 {
                 entries.swap(0, index);
             }
+            product.touch();
             return Some(materials::Selected::loan(product));
         }
         None

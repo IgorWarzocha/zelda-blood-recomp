@@ -12,15 +12,33 @@ mod fragment_lead {
 
     impl State {
         pub(in crate::graphics) fn has_fragment_product(&self, source: &n::Source) -> bool {
+            let identity = source.identity();
+            thread_local! {
+                static KNOWN_COMPILED: std::cell::RefCell<platform::fast_hash::FastHashSet<[u8; 32]>> =
+                    std::cell::RefCell::new(platform::fast_hash::FastHashSet::default());
+            }
+            if KNOWN_COMPILED.with(|cell| cell.borrow().contains(&identity)) {
+                return true;
+            }
             let compilation = self.compilation.lock().unwrap();
-            compilation
+            let has = compilation
                 .products
-                .get(&source.identity())
+                .get(&identity)
                 .is_some_and(|products| {
                     products
                         .iter()
                         .any(|product| product.artifact.strong_count() != 0)
-                })
+                });
+            drop(compilation);
+            if has {
+                KNOWN_COMPILED.with(|cell| {
+                    let mut set = cell.borrow_mut();
+                    if set.len() < 4096 {
+                        set.insert(identity);
+                    }
+                });
+            }
+            has
         }
 
         pub(in crate::graphics) fn preview_fragment(

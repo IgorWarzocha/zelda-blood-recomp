@@ -157,7 +157,22 @@ impl Cut<'_> {
     ) -> Result<SealedCopies, BootFault> {
         let mut work = Copies::default();
         raw_writes.clear();
-        if !*program_raw_clean {
+        if *program_raw_clean {
+            let has_writes = match &images {
+                Images::Point(point, _) => point.has_raw_writes,
+                Images::Single(_) => matches!(raw, Raw::Program(_)),
+            };
+            if has_writes
+                && let Raw::Program(program) = raw
+            {
+                for bytes in program.potential_writers() {
+                    if bytes.size != 0 {
+                        raw_writes.push(bytes.address..bytes.address + bytes.size);
+                    }
+                }
+                coalesce_raw_writes(raw_writes);
+            }
+        } else {
             let accepted_has_images = self.accepted.current.has_any_images();
             let pending_has_images = self.state.pending.current.has_any_images();
             let point_pools_image_free = match &images {

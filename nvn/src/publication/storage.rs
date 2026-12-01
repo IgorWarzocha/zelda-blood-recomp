@@ -40,7 +40,7 @@ impl Registry {
         stores.push(Arc::downgrade(store));
     }
 
-    pub(crate) fn reclaim_idle(&self) -> (usize, u64) {
+    pub(crate) fn reclaim_idle(&self, keep_ready: usize) -> (usize, u64) {
         let stores = {
             let mut index = self.0.lock().unwrap_or_else(|p| p.into_inner());
             index.retain(|entry| entry.strong_count() != 0);
@@ -49,7 +49,7 @@ impl Registry {
         let mut slabs = 0;
         let mut bytes = 0;
         for store in stores {
-            let (s, b) = store.reclaim_idle();
+            let (s, b) = store.reclaim_idle(keep_ready);
             slabs += s;
             bytes += b;
         }
@@ -211,11 +211,10 @@ impl Store {
         Ok((buffer, ptr))
     }
 
-    fn reclaim_idle(&self) -> (usize, u64) {
+    fn reclaim_idle(&self, keep_ready: usize) -> (usize, u64) {
         let mut dropped = Vec::new();
         {
             let mut pool = self.pool.lock().unwrap();
-            dropped.append(&mut pool.ready);
             let mut remaining = pool.in_flight.len();
             while remaining != 0 {
                 remaining -= 1;
@@ -224,9 +223,18 @@ impl Store {
                 };
                 if Arc::strong_count(&buffer) == 1 {
                     std::sync::atomic::fence(Acquire);
-                    dropped.push(buffer);
+                    if pool.ready.len() < keep_ready {
+                        pool.ready.push(buffer);
+                    } else {
+                        dropped.push(buffer);
+                    }
                 } else {
                     pool.in_flight.push_back(buffer);
+                }
+            }
+            while pool.ready.len() > keep_ready {
+                if let Some(buffer) = pool.ready.pop() {
+                    dropped.push(buffer);
                 }
             }
         }

@@ -67,6 +67,15 @@ mod writers {
         pub(super) fn raw_overlap(&self, word: CpuWord) -> bool {
             self.raw.any_overlap(word.physical..word.physical + 8)
         }
+
+        pub(super) fn event_overlap(&self, physical: u64, backing_serial: u64) -> bool {
+            let Some(end) = physical.checked_add(4) else {
+                return true;
+            };
+            !self.unknown.is_empty()
+                || self.raw.any_overlap(physical..end)
+                || self.images.contains_key(&backing_serial)
+        }
     }
 }
 pub(in crate::graphics) enum Operand {
@@ -207,7 +216,7 @@ impl PredicatePrefix {
             self.resumed += 1;
             self.recent.remove(at).unwrap()
         } else {
-            if self.recent.len() == 4 {
+            if self.recent.len() == 32 {
                 self.recent.pop_front();
             }
             Probe {
@@ -219,6 +228,34 @@ impl PredicatePrefix {
         let result = self.classify_probe(resources, space, programs, &mut probe);
         self.recent.push_back(probe);
         result
+    }
+
+    /// Conservative fast check: returns `false` only when no program in
+    /// `programs` writes raw bytes or aliases an image on `word`'s backing pool,
+    /// and no accepted image overlaps `word`'s physical address. Lets `WaitEvent`
+    /// observe an unrelated event without opening `AliasPrefix` / forcing a
+    /// `batch-prepared` submit.
+    pub(in crate::graphics) fn may_touch_event(
+        &mut self,
+        resources: &Resources,
+        word: &EventWord,
+        tail: Option<u64>,
+        programs: &[nvn::Program],
+    ) -> bool {
+        let physical = word.physical_address();
+        let Some(end) = physical.checked_add(4) else {
+            return true;
+        };
+        if resources.aliases.may_have_image(&(physical..end)) {
+            return true;
+        }
+        if self.tail != tail {
+            self.recent.clear();
+            self.writers = writers::Writers::default();
+            self.tail = tail;
+        }
+        self.program_visits += self.writers.extend(resources, programs) as u64;
+        self.writers.event_overlap(physical, word.backing_serial())
     }
 
     fn classify_probe(
@@ -240,6 +277,12 @@ impl PredicatePrefix {
         }
         let raw = words.map(|word| self.writers.raw_overlap(word));
         self.independent += u64::from(raw == [false; 2]);
+        if raw == [false; 2]
+            && let [Some(a), Some(b)] = probe.sampled
+        {
+            self.joined += 1;
+            return Some(Ordered::Cpu([a, b]));
+        }
         let mem = space.lock().ok()?;
         let mut preview = None;
         let mut operand = |index: usize| {

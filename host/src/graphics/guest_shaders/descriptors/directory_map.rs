@@ -10,15 +10,34 @@ use std::{
 mod resident;
 
 const WIDE_DIRECT_MAX_ENTRIES: u64 = 1 << 20;
-const INLINE_DIRECT_MAX_ENTRIES: u64 = 1 << 20;
-const INLINE_BUDGET: usize = 96 * 1024 * 1024;
+const INLINE_BUDGET: usize = 32 * 1024 * 1024;
 const HEADER_BUDGET: usize = 8 * 1024 * 1024;
-const WIDE_READ_BUDGET: usize = 128 * 1024 * 1024;
+const WIDE_READ_BUDGET: usize = 64 * 1024 * 1024;
 const WIDE_READ_MIN_CHARGE: usize = 16 * 1024;
 
 pub(super) enum Block {
     Wide { rows: Arc<PackedRows>, binding: u32 },
     Inline { bytes: Vec<u8>, sampler: bool },
+}
+
+enum InlinePlan {
+    Empty,
+    Singleton {
+        handle: u32,
+        element: u32,
+        policy: u32,
+    },
+    Direct {
+        base: u32,
+        len: u32,
+        compact_key: Vec<u8>,
+        key_hash: u64,
+    },
+    Compact {
+        count: u32,
+        payload: Vec<u8>,
+        key_hash: u64,
+    },
 }
 
 enum PreparedBlock {
@@ -29,7 +48,7 @@ enum PreparedBlock {
     Inline {
         bytes: Vec<u8>,
         sampler: bool,
-        direct_range: Option<(u32, u32)>,
+        plan: Option<InlinePlan>,
         key_hash: u64,
     },
 }
@@ -39,12 +58,12 @@ impl PreparedBlock {
         match block {
             Block::Wide { rows, binding } => Self::Wide { rows, binding },
             Block::Inline { bytes, sampler } => {
-                let direct_range = inline_direct_range(&bytes, INLINE_DIRECT_MAX_ENTRIES);
+                let plan = build_inline_plan(&bytes, sampler);
                 let key_hash = SliceCache::hash_key(u8::from(sampler), &bytes);
                 Self::Inline {
                     bytes,
                     sampler,
-                    direct_range,
+                    plan,
                     key_hash,
                 }
             }
@@ -473,8 +492,8 @@ impl Directories {
                         return Some(None);
                     }
                 }
-                PreparedBlock::Inline { direct_range, .. } => {
-                    if direct_range.is_none() {
+                PreparedBlock::Inline { plan, .. } => {
+                    if plan.is_none() {
                         return Some(None);
                     }
                 }
@@ -511,14 +530,8 @@ impl Directories {
                     );
                     slices.push(slice);
                 }
-                PreparedBlock::Inline {
-                    bytes,
-                    sampler,
-                    direct_range,
-                    key_hash,
-                } => {
-                    let (base_handle, table_len) = direct_range.unwrap();
-                    if table_len == 0 {
+                PreparedBlock::Inline { sampler, plan, .. } => match plan.as_ref().unwrap() {
+                    InlinePlan::Empty => {
                         push_words(
                             &mut words,
                             n::ImageMapSlice {
@@ -528,25 +541,68 @@ impl Directories {
                             }
                             .words(),
                         );
-                        continue;
                     }
-                    let slice = self.inline_blocks.get_read(
-                        *key_hash,
-                        u8::from(*sampler),
-                        bytes,
-                        device,
-                    )?;
-                    push_words(
-                        &mut words,
-                        n::ImageMapSlice {
-                            base_handle,
-                            table_len,
-                            address: slice.address(),
-                        }
-                        .words(),
-                    );
-                    slices.push(slice);
-                }
+                    &InlinePlan::Singleton {
+                        handle,
+                        element,
+                        policy,
+                    } => {
+                        push_words(
+                            &mut words,
+                            n::ImageMapSlice {
+                                base_handle: handle,
+                                table_len: n::ImageMapSlice::MODE_SINGLETON,
+                                address: u64::from(element) | (u64::from(policy) << 32),
+                            }
+                            .words(),
+                        );
+                    }
+                    InlinePlan::Direct {
+                        base,
+                        len,
+                        compact_key,
+                        key_hash,
+                    } => {
+                        let slice = self.inline_blocks.get_read(
+                            *key_hash,
+                            u8::from(*sampler),
+                            compact_key,
+                            device,
+                        )?;
+                        push_words(
+                            &mut words,
+                            n::ImageMapSlice {
+                                base_handle: *base,
+                                table_len: *len,
+                                address: slice.address(),
+                            }
+                            .words(),
+                        );
+                        slices.push(slice);
+                    }
+                    InlinePlan::Compact {
+                        count,
+                        payload,
+                        key_hash,
+                    } => {
+                        let slice = self.inline_blocks.get_read(
+                            *key_hash,
+                            2 + u8::from(*sampler),
+                            payload,
+                            device,
+                        )?;
+                        push_words(
+                            &mut words,
+                            n::ImageMapSlice {
+                                base_handle: 0,
+                                table_len: n::ImageMapSlice::MODE_COMPACT | *count,
+                                address: slice.address(),
+                            }
+                            .words(),
+                        );
+                        slices.push(slice);
+                    }
+                },
             }
         }
         let header_hash = SliceCache::hash_key(0, &words);
@@ -563,99 +619,167 @@ impl Directories {
         if map.groups.is_empty() || map.blocks.len() != map.groups.len() {
             return Ok(None);
         }
-        // Validate every group shape and direct-table span before uploading any
-        // GPU slice. Unsupported or ultra-sparse spans keep the flat fallback.
-        let mut ranges: smallvec::SmallVec<[(u32, u32); 8]> =
+        // Validate every group shape before uploading any GPU slice.
+        let mut wide_ranges: smallvec::SmallVec<[Option<(u32, u32)>; 8]> =
             smallvec::SmallVec::with_capacity(map.groups.len());
         for (&(binding, count), block) in map.groups.iter().zip(&map.blocks) {
             if count == 0 || block.len() != count as usize * 16 {
                 return Ok(None);
             }
-            let range = match block {
+            match block {
                 PreparedBlock::Wide { rows, binding: old } => {
                     if *old != binding {
                         return Ok(None);
                     }
-                    if let Some((range, _)) = self.wide_rows.get_read(rows, device) {
+                    let range = if let Some((range, _)) = self.wide_rows.get_read(rows, device) {
                         range
                     } else {
                         let Some(range) = rows.direct_table_range(WIDE_DIRECT_MAX_ENTRIES) else {
                             return Ok(None);
                         };
                         range
-                    }
-                }
-                PreparedBlock::Inline { direct_range, .. } => {
-                    let Some(range) = *direct_range else {
-                        return Ok(None);
                     };
-                    range
+                    wide_ranges.push(Some(range));
                 }
-            };
-            ranges.push(range);
+                PreparedBlock::Inline { plan, .. } => {
+                    if plan.is_none() {
+                        return Ok(None);
+                    }
+                    wide_ranges.push(None);
+                }
+            }
         }
         let mut words: smallvec::SmallVec<[u8; 256]> =
             smallvec::SmallVec::with_capacity((map.groups.len() + 1) * 16);
         push_words(&mut words, n::ImageMapSlice::prefix(map.groups.len() as u32));
         let mut slices: smallvec::SmallVec<[nvn::PhysicalSlice; 8]> =
             smallvec::SmallVec::with_capacity(map.groups.len());
-        for (&(base_handle, table_len), block) in ranges.iter().zip(&map.blocks) {
-            if table_len == 0 {
-                push_words(
-                    &mut words,
-                    n::ImageMapSlice {
-                        base_handle: 0,
-                        table_len: 0,
-                        address: 0,
-                    }
-                    .words(),
-                );
-                continue;
-            }
-            let (slice, uploaded) = match block {
+        for (wide_range, block) in wide_ranges.iter().zip(&map.blocks) {
+            match block {
                 PreparedBlock::Wide { rows, .. } => {
+                    let (base_handle, table_len) = wide_range.unwrap();
+                    if table_len == 0 {
+                        push_words(
+                            &mut words,
+                            n::ImageMapSlice {
+                                base_handle: 0,
+                                table_len: 0,
+                                address: 0,
+                            }
+                            .words(),
+                        );
+                        continue;
+                    }
                     let (slice, uploaded) =
                         self.rows.lend(rows, base_handle, table_len, device)?;
                     self.wide_rows
                         .remember(rows, (base_handle, table_len), &slice);
-                    (slice, uploaded)
+                    self.uploaded_bytes += uploaded;
+                    push_words(
+                        &mut words,
+                        n::ImageMapSlice {
+                            base_handle,
+                            table_len,
+                            address: slice.address(),
+                        }
+                        .words(),
+                    );
+                    slices.push(slice);
                 }
                 PreparedBlock::Inline {
                     bytes,
                     sampler,
-                    key_hash,
+                    plan,
                     ..
-                } => {
-                    let uploaded_len = table_len as u64 * if *sampler { 8 } else { 4 };
-                    let (slice, hit) = self.inline_blocks.get_or_upload_keyed_hashed(
-                        *key_hash,
-                        u8::from(*sampler),
-                        bytes,
-                        device,
-                        INLINE_BUDGET,
-                        || {
-                            std::borrow::Cow::Owned(inline_direct_bytes(
-                                bytes,
-                                *sampler,
-                                base_handle,
-                                table_len,
-                            ))
-                        },
-                    )?;
-                    (slice, if hit { 0 } else { uploaded_len })
-                }
-            };
-            self.uploaded_bytes += uploaded;
-            push_words(
-                &mut words,
-                n::ImageMapSlice {
-                    base_handle,
-                    table_len,
-                    address: slice.address(),
-                }
-                .words(),
-            );
-            slices.push(slice);
+                } => match plan.as_ref().unwrap() {
+                    InlinePlan::Empty => {
+                        push_words(
+                            &mut words,
+                            n::ImageMapSlice {
+                                base_handle: 0,
+                                table_len: 0,
+                                address: 0,
+                            }
+                            .words(),
+                        );
+                    }
+                    &InlinePlan::Singleton {
+                        handle,
+                        element,
+                        policy,
+                    } => {
+                        push_words(
+                            &mut words,
+                            n::ImageMapSlice {
+                                base_handle: handle,
+                                table_len: n::ImageMapSlice::MODE_SINGLETON,
+                                address: u64::from(element) | (u64::from(policy) << 32),
+                            }
+                            .words(),
+                        );
+                    }
+                    InlinePlan::Direct {
+                        base,
+                        len,
+                        compact_key,
+                        key_hash,
+                    } => {
+                        let uploaded_len = u64::from(*len) * if *sampler { 8 } else { 4 };
+                        let (slice, hit) = self.inline_blocks.get_or_upload_keyed_hashed(
+                            *key_hash,
+                            u8::from(*sampler),
+                            compact_key,
+                            device,
+                            INLINE_BUDGET,
+                            || {
+                                std::borrow::Cow::Owned(inline_direct_bytes(
+                                    bytes, *sampler, *base, *len,
+                                ))
+                            },
+                        )?;
+                        if !hit {
+                            self.uploaded_bytes += uploaded_len;
+                        }
+                        push_words(
+                            &mut words,
+                            n::ImageMapSlice {
+                                base_handle: *base,
+                                table_len: *len,
+                                address: slice.address(),
+                            }
+                            .words(),
+                        );
+                        slices.push(slice);
+                    }
+                    InlinePlan::Compact {
+                        count,
+                        payload,
+                        key_hash,
+                    } => {
+                        let (slice, hit) = self.inline_blocks.get_or_upload_keyed_hashed(
+                            *key_hash,
+                            2 + u8::from(*sampler),
+                            payload,
+                            device,
+                            INLINE_BUDGET,
+                            || std::borrow::Cow::Borrowed(payload.as_slice()),
+                        )?;
+                        if !hit {
+                            self.uploaded_bytes += payload.len() as u64;
+                        }
+                        push_words(
+                            &mut words,
+                            n::ImageMapSlice {
+                                base_handle: 0,
+                                table_len: n::ImageMapSlice::MODE_COMPACT | *count,
+                                address: slice.address(),
+                            }
+                            .words(),
+                        );
+                        slices.push(slice);
+                    }
+                },
+            }
         }
         let header_hash = SliceCache::hash_key(0, &words);
         let (header, hit) = self
@@ -680,48 +804,46 @@ impl Directories {
         if map.groups.is_empty() || map.blocks.len() != map.groups.len() {
             return Ok(None);
         }
-        let mut ranges: smallvec::SmallVec<[(u32, u32); 8]> =
+        let mut wide_ranges: smallvec::SmallVec<[Option<(u32, u32)>; 8]> =
             smallvec::SmallVec::with_capacity(map.groups.len());
         for (idx, (&(binding, count), block)) in map.groups.iter().zip(&map.blocks).enumerate() {
             if null_groups.contains(&idx) {
-                ranges.push((0, 1));
+                wide_ranges.push(Some((0, 1)));
                 continue;
             }
             if count == 0 || block.len() != count as usize * 16 {
                 return Ok(None);
             }
-            let range = match block {
+            match block {
                 PreparedBlock::Wide { rows, binding: old } => {
                     if *old != binding {
                         return Ok(None);
                     }
-                    if let Some((range, _)) = self.wide_rows.get_read(rows, device) {
+                    let range = if let Some((range, _)) = self.wide_rows.get_read(rows, device) {
                         range
                     } else {
                         let Some(range) = rows.direct_table_range(WIDE_DIRECT_MAX_ENTRIES) else {
                             return Ok(None);
                         };
                         range
-                    }
-                }
-                PreparedBlock::Inline { direct_range, .. } => {
-                    let Some(range) = *direct_range else {
-                        return Ok(None);
                     };
-                    range
+                    wide_ranges.push(Some(range));
                 }
-            };
-            ranges.push(range);
+                PreparedBlock::Inline { plan, .. } => {
+                    if plan.is_none() {
+                        return Ok(None);
+                    }
+                    wide_ranges.push(None);
+                }
+            }
         }
         let mut words: smallvec::SmallVec<[u8; 256]> =
             smallvec::SmallVec::with_capacity((map.groups.len() + 1) * 16);
         push_words(&mut words, n::ImageMapSlice::prefix(map.groups.len() as u32));
         let mut slices: smallvec::SmallVec<[nvn::PhysicalSlice; 8]> =
             smallvec::SmallVec::with_capacity(map.groups.len());
-        for (idx, (&(base_handle, table_len), block)) in
-            ranges.iter().zip(&map.blocks).enumerate()
-        {
-            if null_groups.contains(&idx) || table_len == 0 {
+        for (idx, (wide_range, block)) in wide_ranges.iter().zip(&map.blocks).enumerate() {
+            if null_groups.contains(&idx) {
                 push_words(
                     &mut words,
                     n::ImageMapSlice {
@@ -733,50 +855,131 @@ impl Directories {
                 );
                 continue;
             }
-            let (slice, uploaded) = match block {
+            match block {
                 PreparedBlock::Wide { rows, .. } => {
+                    let (base_handle, table_len) = wide_range.unwrap();
+                    if table_len == 0 {
+                        push_words(
+                            &mut words,
+                            n::ImageMapSlice {
+                                base_handle: 0,
+                                table_len: 0,
+                                address: 0,
+                            }
+                            .words(),
+                        );
+                        continue;
+                    }
                     let (slice, uploaded) =
                         self.rows.lend(rows, base_handle, table_len, device)?;
                     self.wide_rows
                         .remember(rows, (base_handle, table_len), &slice);
-                    (slice, uploaded)
+                    self.uploaded_bytes += uploaded;
+                    push_words(
+                        &mut words,
+                        n::ImageMapSlice {
+                            base_handle,
+                            table_len,
+                            address: slice.address(),
+                        }
+                        .words(),
+                    );
+                    slices.push(slice);
                 }
                 PreparedBlock::Inline {
                     bytes,
                     sampler,
-                    key_hash,
+                    plan,
                     ..
-                } => {
-                    let uploaded_len = table_len as u64 * if *sampler { 8 } else { 4 };
-                    let (slice, hit) = self.inline_blocks.get_or_upload_keyed_hashed(
-                        *key_hash,
-                        u8::from(*sampler),
-                        bytes,
-                        device,
-                        INLINE_BUDGET,
-                        || {
-                            std::borrow::Cow::Owned(inline_direct_bytes(
-                                bytes,
-                                *sampler,
-                                base_handle,
-                                table_len,
-                            ))
-                        },
-                    )?;
-                    (slice, if hit { 0 } else { uploaded_len })
-                }
-            };
-            self.uploaded_bytes += uploaded;
-            push_words(
-                &mut words,
-                n::ImageMapSlice {
-                    base_handle,
-                    table_len,
-                    address: slice.address(),
-                }
-                .words(),
-            );
-            slices.push(slice);
+                } => match plan.as_ref().unwrap() {
+                    InlinePlan::Empty => {
+                        push_words(
+                            &mut words,
+                            n::ImageMapSlice {
+                                base_handle: 0,
+                                table_len: 0,
+                                address: 0,
+                            }
+                            .words(),
+                        );
+                    }
+                    &InlinePlan::Singleton {
+                        handle,
+                        element,
+                        policy,
+                    } => {
+                        push_words(
+                            &mut words,
+                            n::ImageMapSlice {
+                                base_handle: handle,
+                                table_len: n::ImageMapSlice::MODE_SINGLETON,
+                                address: u64::from(element) | (u64::from(policy) << 32),
+                            }
+                            .words(),
+                        );
+                    }
+                    InlinePlan::Direct {
+                        base,
+                        len,
+                        compact_key,
+                        key_hash,
+                    } => {
+                        let uploaded_len = u64::from(*len) * if *sampler { 8 } else { 4 };
+                        let (slice, hit) = self.inline_blocks.get_or_upload_keyed_hashed(
+                            *key_hash,
+                            u8::from(*sampler),
+                            compact_key,
+                            device,
+                            INLINE_BUDGET,
+                            || {
+                                std::borrow::Cow::Owned(inline_direct_bytes(
+                                    bytes, *sampler, *base, *len,
+                                ))
+                            },
+                        )?;
+                        if !hit {
+                            self.uploaded_bytes += uploaded_len;
+                        }
+                        push_words(
+                            &mut words,
+                            n::ImageMapSlice {
+                                base_handle: *base,
+                                table_len: *len,
+                                address: slice.address(),
+                            }
+                            .words(),
+                        );
+                        slices.push(slice);
+                    }
+                    InlinePlan::Compact {
+                        count,
+                        payload,
+                        key_hash,
+                    } => {
+                        let (slice, hit) = self.inline_blocks.get_or_upload_keyed_hashed(
+                            *key_hash,
+                            2 + u8::from(*sampler),
+                            payload,
+                            device,
+                            INLINE_BUDGET,
+                            || std::borrow::Cow::Borrowed(payload.as_slice()),
+                        )?;
+                        if !hit {
+                            self.uploaded_bytes += payload.len() as u64;
+                        }
+                        push_words(
+                            &mut words,
+                            n::ImageMapSlice {
+                                base_handle: 0,
+                                table_len: n::ImageMapSlice::MODE_COMPACT | *count,
+                                address: slice.address(),
+                            }
+                            .words(),
+                        );
+                        slices.push(slice);
+                    }
+                },
+            }
         }
         Ok(Some((words.into_vec(), slices.into_vec())))
     }
@@ -800,29 +1003,60 @@ impl Directories {
     }
 }
 
-fn inline_direct_range(bytes: &[u8], max_entries: u64) -> Option<(u32, u32)> {
+fn build_inline_plan(bytes: &[u8], sampler: bool) -> Option<InlinePlan> {
     if bytes.is_empty() || !bytes.len().is_multiple_of(16) {
         return None;
     }
-    let mut chunks = bytes.chunks_exact(16);
-    let first_chunk = chunks.next()?;
+    let count = bytes.len() / 16;
+    let first_chunk = &bytes[0..16];
     let min = u32::from_le_bytes(first_chunk[0..4].try_into().unwrap());
-    if chunks.len() == 0 && min == u32::MAX {
-        return Some((0, 0));
+    if count == 1 {
+        if min == u32::MAX {
+            return Some(InlinePlan::Empty);
+        }
+        let element = u32::from_le_bytes(first_chunk[8..12].try_into().unwrap());
+        let policy = u32::from_le_bytes(first_chunk[12..16].try_into().unwrap());
+        return Some(InlinePlan::Singleton {
+            handle: min,
+            element,
+            policy,
+        });
     }
-    let mut prev = min;
-    for chunk in chunks {
+    if min == u32::MAX || count as u32 > n::ImageMapSlice::LEN_MASK {
+        return None;
+    }
+    let mut prev = 0u32;
+    let mut compact = Vec::with_capacity(count * if sampler { 8 } else { 4 });
+    for (idx, chunk) in bytes.chunks_exact(16).enumerate() {
         let key = u32::from_le_bytes(chunk[0..4].try_into().unwrap());
-        if key <= prev || key == u32::MAX {
+        let elem = u32::from_le_bytes(chunk[8..12].try_into().unwrap());
+        if key == u32::MAX || (idx > 0 && key <= prev) || elem != idx as u32 {
             return None;
         }
         prev = key;
-    }
-    if min == u32::MAX {
-        return None;
+        compact.extend_from_slice(&chunk[0..4]);
+        if sampler {
+            compact.extend_from_slice(&chunk[12..16]);
+        }
     }
     let span = u64::from(prev) - u64::from(min) + 1;
-    (span <= max_entries).then_some((min, span as u32))
+    let dense_limit = (count as u64).saturating_mul(4).max(64);
+    if span <= dense_limit {
+        let key_hash = SliceCache::hash_key(u8::from(sampler), &compact);
+        Some(InlinePlan::Direct {
+            base: min,
+            len: span as u32,
+            compact_key: compact,
+            key_hash,
+        })
+    } else {
+        let key_hash = SliceCache::hash_key(2 + u8::from(sampler), &compact);
+        Some(InlinePlan::Compact {
+            count: count as u32,
+            payload: compact,
+            key_hash,
+        })
+    }
 }
 
 fn inline_direct_bytes(bytes: &[u8], sampler: bool, base: u32, len: u32) -> Vec<u8> {

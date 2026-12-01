@@ -37,6 +37,9 @@ impl Requirements {
     }
 
     pub fn bind(&mut self, inputs: &[DescriptorWitness]) -> Result<(), BootFault> {
+        if self.streaming {
+            return Ok(());
+        }
         for input in inputs {
             let key = input.key();
             use std::collections::btree_map::Entry;
@@ -92,8 +95,10 @@ impl Requirements {
         if let Some(modes) = child.modes {
             self.modes(modes)?;
         }
-        for proof in child.pools.values() {
-            self.bind(std::slice::from_ref(proof))?;
+        if !self.streaming {
+            for proof in child.pools.values() {
+                self.bind(std::slice::from_ref(proof))?;
+            }
         }
         Ok(())
     }
