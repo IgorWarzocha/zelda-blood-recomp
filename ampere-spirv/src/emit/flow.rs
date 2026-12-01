@@ -406,6 +406,7 @@ impl Gen {
                     if matches!(node, Node::Exit { .. }) {
                         self.native_return();
                     } else {
+                        self.native_fault_flush();
                         self.module.kill();
                     }
                     if let Some(merge) = merge {

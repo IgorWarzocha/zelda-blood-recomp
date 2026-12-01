@@ -89,6 +89,7 @@ impl Gen {
             }
             Term::Kill { guard, fall } => {
                 if guard.is_always() {
+                    self.native_fault_flush();
                     self.module.kill();
                 } else {
                     let cond = self.guard(guard);
@@ -97,6 +98,7 @@ impl Gen {
                     self.module.selection_merge(merge);
                     self.module.branch_cond(cond, killed, merge);
                     self.module.label_id(killed);
+                    self.native_fault_flush();
                     self.module.kill();
                     self.module.label_id(merge);
                     self.goto(fall, cont, exit);
