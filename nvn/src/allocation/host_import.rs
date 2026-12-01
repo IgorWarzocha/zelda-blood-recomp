@@ -26,11 +26,6 @@ pub const LARGE_POOL_THRESHOLD: u64 = SLAB_SIZE;
 /// Hard ceiling on live imported DMA-BUF BOs to bound AMDGPU resident BO count and
 /// RADV `ws->global_bo_list` submission validation overhead without forcing shadow pools.
 pub const MAX_HOST_IMPORT_BOS: usize = 512;
-/// Reserve the upper half of `MAX_HOST_IMPORT_BOS` (`guard.len() >= SMALL_BO_CAP`)
-/// for slabs/pools `>= MIN_RESERVED_SLAB_BYTES` so tiny uncoalesced islands never
-/// starve large pools onto shadowed fallback.
-pub const SMALL_BO_CAP: usize = MAX_HOST_IMPORT_BOS / 2;
-const MIN_RESERVED_SLAB_BYTES: u64 = 1 << 20;
 
 fn disabled_by_env() -> bool {
     static DISABLED: OnceLock<bool> = OnceLock::new();
@@ -40,7 +35,6 @@ fn disabled_by_env() -> bool {
 static LIVE_BOS: AtomicUsize = AtomicUsize::new(0);
 static PEAK_BOS: AtomicUsize = AtomicUsize::new(0);
 static CAP_WARNED: AtomicBool = AtomicBool::new(false);
-static SMALL_CAP_WARNED: AtomicBool = AtomicBool::new(false);
 static DECLINE_WARNED: AtomicBool = AtomicBool::new(false);
 static REGISTRY: OnceLock<Mutex<Vec<Weak<HostImportSlab>>>> = OnceLock::new();
 
@@ -185,15 +179,6 @@ fn acquire_or_import(
     }
     import_size = import_end.saturating_sub(import_start);
     if import_size == 0 || pool_start < import_start || pool_end > import_end {
-        return Ok(None);
-    }
-    if import_size < MIN_RESERVED_SLAB_BYTES && guard.len() >= SMALL_BO_CAP {
-        if !SMALL_CAP_WARNED.swap(true, Ordering::Relaxed) {
-            eprintln!(
-                "nvn.host_import: small dma-buf BO cap ({SMALL_BO_CAP}/{MAX_HOST_IMPORT_BOS}) reached; reserving upper half for >= {} MiB slabs/pools",
-                MIN_RESERVED_SLAB_BYTES >> 20,
-            );
-        }
         return Ok(None);
     }
     let import_ptr = NonNull::new(import_start as *mut u8)

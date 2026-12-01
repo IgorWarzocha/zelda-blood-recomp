@@ -362,40 +362,8 @@ impl HostMap {
             return None;
         }
         let shared = self.maps[index].shared.as_ref()?.clone();
-        // Coalesce adjacent `HostMap` entries backed by the same `Shared` (`memfd`)
-        // with contiguous guest addresses/file offsets so slabs span across split maps.
-        let mut lo_idx = index;
-        while lo_idx > 0 {
-            let prev = &self.maps[lo_idx - 1];
-            let cur = &self.maps[lo_idx];
-            if prev.addr + prev.len == cur.addr
-                && prev
-                    .shared
-                    .as_ref()
-                    .is_some_and(|s| Arc::ptr_eq(s, &shared))
-            {
-                lo_idx -= 1;
-            } else {
-                break;
-            }
-        }
-        let mut hi_idx = index;
-        while hi_idx + 1 < self.maps.len() {
-            let cur = &self.maps[hi_idx];
-            let next = &self.maps[hi_idx + 1];
-            if cur.addr + cur.len == next.addr
-                && next
-                    .shared
-                    .as_ref()
-                    .is_some_and(|s| Arc::ptr_eq(s, &shared))
-            {
-                hi_idx += 1;
-            } else {
-                break;
-            }
-        }
-        let run_addr = self.maps[lo_idx].addr;
-        let run_end = self.maps[hi_idx].addr + self.maps[hi_idx].len;
+        let map_addr = self.maps[index].addr;
+        let map_end = map_addr + self.maps[index].len;
         let (slab_addr, slab_end) = if slab_size != 0
             && slab_size.is_power_of_two()
             && slab_size >= alignment
@@ -405,31 +373,44 @@ impl HostMap {
             let win_hi = end.checked_next_multiple_of(slab_size);
             let (bound_lo, bound_hi) = if win_hi == win_lo.checked_add(slab_size) {
                 (
-                    win_lo.max(run_addr),
-                    win_lo.saturating_add(slab_size).min(run_end),
+                    win_lo.max(map_addr),
+                    win_lo.saturating_add(slab_size).min(map_end),
                 )
             } else {
                 // Pool straddles a `slab_size` alignment boundary: center a sliding
                 // `slab_size` arena around `[addr, end)` instead of emitting a tiny BO.
                 let pad = (slab_size - len) / 2;
-                let lo = addr.saturating_sub(pad).max(run_addr) & !(alignment - 1);
-                let hi = lo.saturating_add(slab_size).min(run_end).max(end);
+                let lo = addr.saturating_sub(pad).max(map_addr) & !(alignment - 1);
+                let hi = lo.saturating_add(slab_size).min(map_end).max(end);
                 (lo.min(addr), hi)
             };
-            // Expand strictly across contiguous committed ST_RW pages across the
-            // coalesced `Shared` run (never pinning uncommitted sparse memfd holes).
-            let mut s_lo = expand_down_rw(&self.maps, lo_idx, hi_idx, addr, bound_lo);
-            let mut s_hi = expand_up_rw(&self.maps, lo_idx, hi_idx, end, bound_hi);
-            // If an aligned slab boundary stopped expansion early while contiguous
-            // committed ST_RW pages continue across it, spill up to `slab_size`.
-            if s_hi - s_lo < slab_size && s_hi == bound_hi && s_hi < run_end {
-                let spill_hi = s_lo.saturating_add(slab_size).min(run_end);
-                s_hi = expand_up_rw(&self.maps, lo_idx, hi_idx, s_hi, spill_hi);
+            let state = &self.maps[index].state;
+            let mut lo_page = first;
+            let min_page = ((bound_lo - map_addr) / PAGE_SIZE) as usize;
+            // Expand downward strictly across contiguous committed ST_RW pages
+            // (never pinning uncommitted sparse memfd holes into GTT).
+            for &stride in &[2048usize, 256, 32, 1] {
+                while lo_page >= min_page + stride {
+                    if state.allow(lo_page - stride, stride, true) {
+                        lo_page -= stride;
+                    } else {
+                        break;
+                    }
+                }
             }
-            if s_hi - s_lo < slab_size && s_lo == bound_lo && s_lo > run_addr {
-                let spill_lo = s_hi.saturating_sub(slab_size).max(run_addr);
-                s_lo = expand_down_rw(&self.maps, lo_idx, hi_idx, s_lo, spill_lo);
+            let mut hi_page = first + count;
+            let max_page = ((bound_hi - map_addr) / PAGE_SIZE) as usize;
+            for &stride in &[2048usize, 256, 32, 1] {
+                while hi_page + stride <= max_page {
+                    if state.allow(hi_page, stride, true) {
+                        hi_page += stride;
+                    } else {
+                        break;
+                    }
+                }
             }
+            let mut s_lo = map_addr + (lo_page as u64) * PAGE_SIZE;
+            let mut s_hi = map_addr + (hi_page as u64) * PAGE_SIZE;
             if alignment > PAGE_SIZE {
                 s_lo = s_lo.checked_next_multiple_of(alignment)?.min(addr);
                 s_hi = (s_hi & !(alignment - 1)).max(end);
@@ -438,8 +419,8 @@ impl HostMap {
         } else {
             (addr, end)
         };
-        let file_offset = addr - run_addr;
-        let slab_file_offset = slab_addr - run_addr;
+        let file_offset = addr - map_addr;
+        let slab_file_offset = slab_addr - map_addr;
         let slab_len = slab_end - slab_addr;
         if file_offset & (alignment - 1) != 0
             || slab_file_offset & (alignment - 1) != 0
@@ -469,72 +450,4 @@ impl HostMap {
             pool_pin,
         })
     }
-}
-
-fn expand_down_rw(
-    maps: &[super::Mapping],
-    lo_idx: usize,
-    hi_idx: usize,
-    mut cur_addr: u64,
-    limit: u64,
-) -> u64 {
-    let mut map_idx = hi_idx;
-    while map_idx > lo_idx && maps[map_idx].addr >= cur_addr {
-        map_idx -= 1;
-    }
-    while cur_addr > limit {
-        let m = &maps[map_idx];
-        let mut lo_page = ((cur_addr - m.addr) / PAGE_SIZE) as usize;
-        let target_addr = limit.max(m.addr);
-        let min_page = ((target_addr - m.addr) / PAGE_SIZE) as usize;
-        for &stride in &[2048usize, 256, 32, 1] {
-            while lo_page >= min_page + stride {
-                if m.state.allow(lo_page - stride, stride, true) {
-                    lo_page -= stride;
-                } else {
-                    break;
-                }
-            }
-        }
-        cur_addr = m.addr + (lo_page as u64) * PAGE_SIZE;
-        if lo_page > min_page || map_idx == lo_idx {
-            break;
-        }
-        map_idx -= 1;
-    }
-    cur_addr
-}
-
-fn expand_up_rw(
-    maps: &[super::Mapping],
-    lo_idx: usize,
-    hi_idx: usize,
-    mut cur_addr: u64,
-    limit: u64,
-) -> u64 {
-    let mut map_idx = lo_idx;
-    while map_idx < hi_idx && maps[map_idx].addr + maps[map_idx].len <= cur_addr {
-        map_idx += 1;
-    }
-    while cur_addr < limit {
-        let m = &maps[map_idx];
-        let mut hi_page = ((cur_addr - m.addr) / PAGE_SIZE) as usize;
-        let target_addr = limit.min(m.addr + m.len);
-        let max_page = ((target_addr - m.addr) / PAGE_SIZE) as usize;
-        for &stride in &[2048usize, 256, 32, 1] {
-            while hi_page + stride <= max_page {
-                if m.state.allow(hi_page, stride, true) {
-                    hi_page += stride;
-                } else {
-                    break;
-                }
-            }
-        }
-        cur_addr = m.addr + (hi_page as u64) * PAGE_SIZE;
-        if hi_page < max_page || map_idx == hi_idx {
-            break;
-        }
-        map_idx += 1;
-    }
-    cur_addr
 }
