@@ -23,7 +23,11 @@ impl Replicas {
             && group.effect.exclusive_ready.load(Ordering::Relaxed) == self.exclusive_identity
     }
 
-    pub(in crate::graphics::guest_memory::residency::aliases) fn advance_exclusive_prefix(&mut self) {
+    /// Exclusive identity persists across submits and bumps only when a
+    /// subscribed `Ready` leaves `Producer::Exclusive`, is damaged, or is removed.
+    pub(in crate::graphics::guest_memory::residency::aliases) fn advance_exclusive_prefix(&mut self) {}
+
+    pub(super) fn bump_exclusive_identity(&mut self) {
         self.exclusive_identity = NEXT_OWNER
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .expect("alias replica exclusive identity exhausted");
@@ -37,13 +41,12 @@ impl Replicas {
             return false;
         }
         if self.exclusive_identity == 0 {
-            self.advance_exclusive_prefix();
+            self.bump_exclusive_identity();
         }
-        let identity = Arc::as_ptr(&group.effect.exclusive_ready) as usize;
         // Verify all accesses are clean and all writers are currently Exclusive before subscribing.
         for access in group.all() {
             let image = &access.image;
-            let Some(current) = self
+            let Some(_) = self
                 .ready
                 .get(&(Arc::as_ptr(&image.geometry) as usize))
                 .filter(|r| {
@@ -54,53 +57,20 @@ impl Replicas {
             else {
                 return false;
             };
-            let _ = current;
         }
+        let excl_id = self.exclusive_identity;
         for access in group.all() {
             let image = &access.image;
             let current = self
                 .ready
-                .get_mut(&(Arc::as_ptr(&image.geometry) as usize))
+                .get(&(Arc::as_ptr(&image.geometry) as usize))
                 .unwrap();
-            let at = match current
-                .exclusive_writers
-                .binary_search_by_key(&identity, |w| w.as_ptr() as usize)
-            {
-                Ok(_) => continue,
-                Err(at) => at,
-            };
-            if current.exclusive_writers.len() == current.exclusive_writers.capacity()
-                && !current.exclusive_writers.is_empty()
-            {
-                let excl_id = self.exclusive_identity;
-                current.exclusive_writers.retain(|w| {
-                    w.upgrade()
-                        .is_some_and(|flag| flag.load(Ordering::Relaxed) == excl_id)
-                });
-                let at = match current
-                    .exclusive_writers
-                    .binary_search_by_key(&identity, |w| w.as_ptr() as usize)
-                {
-                    Ok(_) => continue,
-                    Err(at) => at,
-                };
-                if current.exclusive_writers.len() < 64 {
-                    current
-                        .exclusive_writers
-                        .insert(at, Arc::downgrade(&group.effect.exclusive_ready));
-                } else {
-                    return false;
-                }
-            } else {
-                current
-                    .exclusive_writers
-                    .insert(at, Arc::downgrade(&group.effect.exclusive_ready));
-            }
+            current.exclusive_gen.store(excl_id, Ordering::Relaxed);
         }
         group
             .effect
             .exclusive_ready
-            .store(self.exclusive_identity, Ordering::Relaxed);
+            .store(excl_id, Ordering::Relaxed);
         true
     }
 

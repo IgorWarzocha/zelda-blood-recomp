@@ -31,6 +31,24 @@ impl PredicateMetadata {
 }
 
 impl Program {
+    /// Fast whole-program check before per-gate operand binding. Returns
+    /// `false` when the source has zero raw writers.
+    pub fn has_predicate_operand_writers(&self) -> bool {
+        let source = &self.0.source;
+        if let Some(meta) = source.sealed_metadata() {
+            return !meta.publication.raw_writers.is_empty();
+        }
+        source.predicate_pieces.writes_raw(0, u64::MAX)
+            || source.ops.iter().any(|op| {
+                let Op::Launch(launch) = op else { return false };
+                launch
+                    .physical_accesses()
+                    .potential_writers()
+                    .next()
+                    .is_some()
+            })
+    }
+
     /// Classify the condition before qualifying any source it may suppress.
     /// An unsealed window keeps its original, unmerged byte operands.
     pub fn writes_predicate_operand(&self, start: u64, end: u64) -> bool {
@@ -160,6 +178,46 @@ impl PredicateSource {
         &self.0.0.source.metadata().cpu
     }
 
+    /// Validate operation-local material positions and source bindings without
+    /// running `Launch::bind_materials` synchronously. The caller retains
+    /// `choices` and forwards them to `OrderedBatch::append_observed_owned` so
+    /// `RecordingPool` workers resolve the bindings off the queue thread.
+    pub fn select_deferred(
+        self,
+        choices: &[LaunchMaterials],
+    ) -> Result<crate::PredicateDraw, &'static str> {
+        let body = &self.0.0;
+        let positions = &body.source.metadata().late_launches;
+        if positions.len() != choices.len() {
+            return Err("draw-selected-positions");
+        }
+        for (&position, choice) in positions.iter().zip(choices) {
+            if position != choice.at {
+                return Err("draw-selected-positions");
+            }
+            let Op::Launch(launch) = &body.source.ops[choice.at] else {
+                return Err("draw-selected-operation");
+            };
+            let mut bindings = choice.bindings.iter();
+            for material in launch.materials().iter().flatten() {
+                if material.ordered_count() != 0
+                    && !bindings
+                        .next()
+                        .is_some_and(|b| b.matches_source(material))
+                {
+                    return Err("draw-selected-binding");
+                }
+            }
+            if bindings.next().is_some() {
+                return Err("draw-selected-binding");
+            }
+        }
+        Ok(crate::PredicateDraw {
+            original: self.0,
+            launches: Vec::new(),
+        })
+    }
+
     pub fn select(
         self,
         choices: Vec<LaunchMaterials>,
@@ -206,7 +264,7 @@ fn shape_ranges(
     if !body._bridges.is_empty() || !body._launches.is_empty() || !body.tail.is_empty() {
         return Err("draw-linked");
     }
-    if body.owns_predicate_selection() {
+    if body.is_gated() {
         return Err("draw-nested-gate");
     }
     ranges_shape(&body.source, ranges)?;
@@ -243,7 +301,7 @@ fn shape(program: &Program, device: &Device) -> Result<(), &'static str> {
     if !body._bridges.is_empty() || !body._launches.is_empty() || !body.tail.is_empty() {
         return Err("draw-linked");
     }
-    if body.owns_predicate_selection() {
+    if body.is_gated() {
         return Err("draw-nested-gate");
     }
     // Operation shape belongs to the sealed source, including permanent

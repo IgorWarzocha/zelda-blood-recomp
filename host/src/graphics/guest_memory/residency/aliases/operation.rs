@@ -123,112 +123,136 @@ impl Cut<'_> {
         predicate: bool,
         writers: Option<&replicas::WriterProof>,
     ) -> Result<SealedCopies, BootFault> {
+        let mut program_raw_clean = false;
+        self.operation_with(
+            raw,
+            raw_writes,
+            images,
+            predicate,
+            writers,
+            None,
+            &mut program_raw_clean,
+        )
+    }
+
+    pub(super) fn operation_with<'a>(
+        &mut self,
+        raw: Raw<'_>,
+        raw_writes: &mut Vec<Range<u64>>,
+        images: Images<'a>,
+        predicate: bool,
+        writers: Option<&replicas::WriterProof>,
+        mut written_geometries: Option<&mut smallvec::SmallVec<[usize; 8]>>,
+        program_raw_clean: &mut bool,
+    ) -> Result<SealedCopies, BootFault> {
         let mut work = Copies::default();
         raw_writes.clear();
-        let accepted_has_images = self.accepted.current.has_any_images();
-        let pending_has_images = self.state.pending.current.has_any_images();
-        let point_pools_image_free = match &images {
-            Images::Point(point, _) if accepted_has_images || pending_has_images => {
-                if point.raw_pools_complete
-                    && !self.accepted.current.has_unmapped_images()
-                    && !self.state.pending.current.has_unmapped_images()
-                {
-                    point.raw_pools.iter().all(|&serial| {
-                        self.accepted.current.pool_live_image_count(serial) == 0
-                            && self.state.pending.current.pool_live_image_count(serial) == 0
-                    })
-                } else {
-                    point.raw_envelope.as_ref().is_some_and(|env| {
-                        !self.accepted.current.may_have_image(env)
-                            && !self.state.pending.current.may_have_image(env)
-                    })
-                }
-            }
-            _ => false,
-        };
-        if (!accepted_has_images && !pending_has_images) || point_pools_image_free {
-            let has_writes = match &images {
-                Images::Point(point, _) => point.has_raw_writes,
-                Images::Single(_) => matches!(raw, Raw::Program(_)),
-            };
-            if has_writes
-                && let Raw::Program(program) = raw
-            {
-                for bytes in program.potential_writers() {
-                    if bytes.size != 0 {
-                        raw_writes.push(bytes.address..bytes.address + bytes.size);
+        if !*program_raw_clean {
+            let accepted_has_images = self.accepted.current.has_any_images();
+            let pending_has_images = self.state.pending.current.has_any_images();
+            let point_pools_image_free = match &images {
+                Images::Point(point, _) if accepted_has_images || pending_has_images => {
+                    if point.raw_pools_complete
+                        && !self.accepted.current.has_unmapped_images()
+                        && !self.state.pending.current.has_unmapped_images()
+                    {
+                        point.raw_pools.iter().all(|&serial| {
+                            self.accepted.current.pool_live_image_count(serial) == 0
+                                && self.state.pending.current.pool_live_image_count(serial) == 0
+                        })
+                    } else {
+                        point.raw_envelope.as_ref().is_some_and(|env| {
+                            !self.accepted.current.may_have_image(env)
+                                && !self.state.pending.current.may_have_image(env)
+                        })
                     }
                 }
-            }
-        } else {
-            let accepted_current = &self.accepted.current;
-            let state = &mut self.state;
-            let pending_current = &state.pending.current;
-            let live_buckets = planes::buckets_or(
-                accepted_current.image_buckets(),
-                pending_current.image_buckets(),
-            );
-            let pending_gen = pending_current.image_insert_gen();
-            if state.pending_gap_gen != pending_gen {
-                state.pending_gap_mru = [(0, 0); 8];
-                state.pending_gap_gen = pending_gen;
-            }
-            let pending_gap_mru = &mut state.pending_gap_mru;
-            let accepted_gap_mru = &mut state.accepted_gap_mru;
-            raw.visit(
-                live_buckets,
-                |bounds| {
-                    if pending_has_images {
-                        if let Some(pos) = pending_gap_mru
+                _ => false,
+            };
+            if (!accepted_has_images && !pending_has_images) || point_pools_image_free {
+                let has_writes = match &images {
+                    Images::Point(point, _) => point.has_raw_writes,
+                    Images::Single(_) => matches!(raw, Raw::Program(_)),
+                };
+                if has_writes
+                    && let Raw::Program(program) = raw
+                {
+                    for bytes in program.potential_writers() {
+                        if bytes.size != 0 {
+                            raw_writes.push(bytes.address..bytes.address + bytes.size);
+                        }
+                    }
+                }
+            } else {
+                let accepted_current = &self.accepted.current;
+                let state = &mut self.state;
+                let pending_current = &state.pending.current;
+                let live_buckets = planes::buckets_or(
+                    accepted_current.image_buckets(),
+                    pending_current.image_buckets(),
+                );
+                let pending_gen = pending_current.image_insert_gen();
+                if state.pending_gap_gen != pending_gen {
+                    state.pending_gap_mru = [(0, 0); 8];
+                    state.pending_gap_gen = pending_gen;
+                }
+                let pending_gap_mru = &mut state.pending_gap_mru;
+                let accepted_gap_mru = &mut state.accepted_gap_mru;
+                raw.visit(
+                    live_buckets,
+                    |bounds| {
+                        if pending_has_images {
+                            if let Some(pos) = pending_gap_mru
+                                .iter()
+                                .position(|&(lo, hi)| lo < hi && lo <= bounds.start && bounds.end <= hi)
+                            {
+                                if pos > 0 {
+                                    pending_gap_mru.swap(0, pos);
+                                }
+                            } else if let Some(gap) = pending_current.image_free_gap(&bounds) {
+                                pending_gap_mru.rotate_right(1);
+                                pending_gap_mru[0] = (gap.start, gap.end);
+                            } else {
+                                return true;
+                            }
+                        }
+                        if !accepted_has_images {
+                            return false;
+                        }
+                        if let Some(pos) = accepted_gap_mru
                             .iter()
                             .position(|&(lo, hi)| lo < hi && lo <= bounds.start && bounds.end <= hi)
                         {
                             if pos > 0 {
-                                pending_gap_mru.swap(0, pos);
+                                accepted_gap_mru.swap(0, pos);
                             }
-                        } else if let Some(gap) = pending_current.image_free_gap(&bounds) {
-                            pending_gap_mru.rotate_right(1);
-                            pending_gap_mru[0] = (gap.start, gap.end);
-                        } else {
-                            return true;
+                            return false;
                         }
-                    }
-                    if !accepted_has_images {
-                        return false;
-                    }
-                    if let Some(pos) = accepted_gap_mru
-                        .iter()
-                        .position(|&(lo, hi)| lo < hi && lo <= bounds.start && bounds.end <= hi)
-                    {
-                        if pos > 0 {
-                            accepted_gap_mru.swap(0, pos);
+                        if let Some(gap) = accepted_current.image_free_gap(&bounds) {
+                            accepted_gap_mru.rotate_right(1);
+                            accepted_gap_mru[0] = (gap.start, gap.end);
+                            return false;
                         }
-                        return false;
-                    }
-                    if let Some(gap) = accepted_current.image_free_gap(&bounds) {
-                        accepted_gap_mru.rotate_right(1);
-                        accepted_gap_mru[0] = (gap.start, gap.end);
-                        return false;
-                    }
-                    true
-                },
-                |bytes, bridge| {
-                    let span = bytes.address..bytes.address + bytes.size;
-                    if bytes.write && bytes.size != 0 {
-                        raw_writes.push(span.clone());
-                    }
-                    // The condition may skip even a full overwrite. Acquire the old
-                    // image-backed bytes before the action publishes raw authority.
-                    // Native linking keeps this representation bridge outside the gate.
-                    if bridge && (bytes.read || (bytes.write && (!bytes.overwrite || predicate))) {
-                        accepted_current.visit_images(pending_current, span, |part, image| {
-                            work.raw(image, part);
-                        });
-                    }
-                },
-            );
+                        true
+                    },
+                    |bytes, bridge| {
+                        let span = bytes.address..bytes.address + bytes.size;
+                        if bytes.write && bytes.size != 0 {
+                            raw_writes.push(span.clone());
+                        }
+                        // The condition may skip even a full overwrite. Acquire the old
+                        // image-backed bytes before the action publishes raw authority.
+                        // Native linking keeps this representation bridge outside the gate.
+                        if bridge && (bytes.read || (bytes.write && (!bytes.overwrite || predicate))) {
+                            accepted_current.visit_images(pending_current, span, |part, image| {
+                                work.raw(image, part);
+                            });
+                        }
+                    },
+                );
+            }
+            coalesce_raw_writes(raw_writes);
         }
-        coalesce_raw_writes(raw_writes);
         // A group_ready group is read-only and stays ready across work.seal()
         // and represented_elsewhere(). An exclusive-ready writer group already
         // owns every byte cleanly and has recorded its write in this prefix.
@@ -384,6 +408,25 @@ impl Cut<'_> {
             work.record_diag(&mut self.state.diag);
         }
         if work.is_empty() && unready.is_empty() && raw_writes.is_empty() {
+            for group in exclusive_skipped {
+                for access in group.writes() {
+                    let geom_id = Arc::as_ptr(&access.image.geometry) as usize;
+                    let should_record = match written_geometries.as_deref_mut() {
+                        Some(written) if written.contains(&geom_id) => false,
+                        Some(written) => {
+                            written.push(geom_id);
+                            true
+                        }
+                        None => true,
+                    };
+                    if should_record {
+                        self.state
+                            .pending
+                            .image_writes
+                            .record(&access.image.geometry);
+                    }
+                }
+            }
             return Ok(work);
         }
         let mut words_mutated = false;
@@ -407,11 +450,30 @@ impl Cut<'_> {
                 .set_disjoint(spans, mirror, &self.accepted.pool_index);
         }
         // If a bridge in this operation downgraded an exclusive-ready group,
-        // re-admit and re-apply its writes on the ordinary path.
-        if had_bridges && !exclusive_skipped.is_empty() {
+        // re-admit and re-apply its writes on the ordinary path; otherwise
+        // record its geometry write once per batch so host_visible is revoked.
+        if !exclusive_skipped.is_empty() {
             for group in exclusive_skipped {
-                if !self.state.replicas.group_exclusive_ready(group) {
+                if had_bridges && !self.state.replicas.group_exclusive_ready(group) {
                     unready.push(group);
+                } else {
+                    for access in group.writes() {
+                        let geom_id = Arc::as_ptr(&access.image.geometry) as usize;
+                        let should_record = match written_geometries.as_deref_mut() {
+                            Some(written) if written.contains(&geom_id) => false,
+                            Some(written) => {
+                                written.push(geom_id);
+                                true
+                            }
+                            None => true,
+                        };
+                        if should_record {
+                            self.state
+                                .pending
+                                .image_writes
+                                .record(&access.image.geometry);
+                        }
+                    }
                 }
             }
         }
@@ -464,14 +526,27 @@ impl Cut<'_> {
                 // after another image took a read copy. begin_write revoked
                 // any such copies at their actual intersection.
                 let geom_id = Arc::as_ptr(&access.image.geometry) as usize;
-                if !seen_geometries.contains(&geom_id) {
+                let should_record = if let Some(written) = written_geometries.as_deref_mut() {
+                    if written.contains(&geom_id) {
+                        false
+                    } else {
+                        written.push(geom_id);
+                        true
+                    }
+                } else if seen_geometries.contains(&geom_id) {
+                    false
+                } else {
                     seen_geometries.push(geom_id);
+                    true
+                };
+                if should_record {
                     self.state
                         .pending
                         .image_writes
                         .record(&access.image.geometry);
                 }
             } else {
+                *program_raw_clean = false;
                 let ranges = &access.image.geometry.ranges;
                 self.state.pending.current.set_disjoint(
                     ranges,

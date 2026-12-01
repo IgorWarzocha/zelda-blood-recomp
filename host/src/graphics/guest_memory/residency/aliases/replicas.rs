@@ -24,7 +24,9 @@ struct Ready {
     // Sorted by the original flag allocation. Re-admitting an effect must
     // reuse a surviving subscription rather than reactivate duplicate links.
     readers: Vec<Weak<AtomicU64>>,
-    exclusive_writers: Vec<Weak<AtomicU64>>,
+    // Matches `Replicas::exclusive_identity` when an exclusive writer group
+    // depends on this entry remaining clean (and Exclusive for writers).
+    exclusive_gen: AtomicU64,
 }
 
 struct SizeClass {
@@ -343,7 +345,7 @@ impl Replicas {
                 producer: Producer::None,
                 damage: Damage::Clean,
                 readers: Vec::new(),
-                exclusive_writers: Vec::new(),
+                exclusive_gen: AtomicU64::new(0),
             },
         );
         self.admissions += 1;
@@ -378,6 +380,8 @@ impl Replicas {
             return;
         }
         let mut stale = Vec::new();
+        let excl_id = self.exclusive_identity;
+        let mut bump_exclusive = false;
         let writing = writer.map(|image| {
             (
                 image.surface.identity(),
@@ -428,7 +432,9 @@ impl Replicas {
                             // observes its native write. Only the ledger owner changed.
                             r.producer = Producer::None;
                             drop_producer(&mut self.producers, id);
-                            r.clear_exclusive(self.exclusive_identity);
+                            if excl_id != 0 && r.exclusive_gen.load(Ordering::Relaxed) == excl_id {
+                                bump_exclusive = true;
+                            }
                         }
                     }
                 } else {
@@ -441,7 +447,9 @@ impl Replicas {
                                 r.producer = Producer::None;
                                 drop_producer(&mut self.producers, id);
                             }
-                            r.clear_exclusive(self.exclusive_identity);
+                            if excl_id != 0 && r.exclusive_gen.load(Ordering::Relaxed) == excl_id {
+                                bump_exclusive = true;
+                            }
                             if clean {
                                 r.clear_readers(self.identity);
                             }
@@ -452,6 +460,9 @@ impl Replicas {
         }
         for id in stale {
             self.remove_inner(id);
+        }
+        if bump_exclusive && self.exclusive_identity == excl_id {
+            self.bump_exclusive_identity();
         }
         self.maybe_refresh_extents();
     }
@@ -469,6 +480,8 @@ impl Replicas {
         if envelope.end <= self.min_start || envelope.start >= self.max_end {
             return;
         }
+        let excl_id = self.exclusive_identity;
+        let mut bump_exclusive = false;
         let mut i = 0;
         while i < self.producers.len() {
             let id = self.producers[i].0;
@@ -481,16 +494,20 @@ impl Replicas {
                 || to_raw && ready.producer == Producer::Shared)
                 && touches(ready, ranges)
             {
+                if excl_id != 0 && ready.exclusive_gen.load(Ordering::Relaxed) == excl_id {
+                    bump_exclusive = true;
+                }
                 if to_raw {
                     ready.producer = Producer::None;
-                    ready.clear_exclusive(self.exclusive_identity);
                     self.producers.swap_remove(i);
                     continue;
                 }
                 ready.producer = Producer::Shared;
-                ready.clear_exclusive(self.exclusive_identity);
             }
             i += 1;
+        }
+        if bump_exclusive {
+            self.bump_exclusive_identity();
         }
     }
 
@@ -517,7 +534,11 @@ impl Replicas {
         }
         self.membership_slots -= removed.readers.capacity();
         removed.clear_readers(self.identity);
-        removed.clear_exclusive(self.exclusive_identity);
+        if self.exclusive_identity != 0
+            && removed.exclusive_gen.load(Ordering::Relaxed) == self.exclusive_identity
+        {
+            self.bump_exclusive_identity();
+        }
         let span = removed.bounds;
         let power = class(&span) as usize;
         let bucket = self.classes[power].as_mut().unwrap();
@@ -549,15 +570,6 @@ impl Ready {
     fn clear_readers(&self, identity: u64) {
         for reader in self.readers.iter().filter_map(Weak::upgrade) {
             let _ = reader.compare_exchange(identity, 0, Ordering::Relaxed, Ordering::Relaxed);
-        }
-    }
-
-    fn clear_exclusive(&self, identity: u64) {
-        if identity == 0 || self.exclusive_writers.is_empty() {
-            return;
-        }
-        for writer in self.exclusive_writers.iter().filter_map(Weak::upgrade) {
-            let _ = writer.compare_exchange(identity, 0, Ordering::Relaxed, Ordering::Relaxed);
         }
     }
 }

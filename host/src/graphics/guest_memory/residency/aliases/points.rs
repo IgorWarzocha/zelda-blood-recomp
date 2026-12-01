@@ -4,11 +4,33 @@ use super::*;
 use selection::Bound;
 use std::{ops::Deref, sync::OnceLock};
 
+#[derive(Clone)]
+pub(super) struct ProgramRawSummary {
+    pub raw_buckets: [u64; 4],
+    pub raw_pools: smallvec::SmallVec<[u64; 8]>,
+    pub raw_pools_complete: bool,
+    pub has_raw_writes: bool,
+    pub raw_envelope: Option<Range<u64>>,
+}
+
+impl Default for ProgramRawSummary {
+    fn default() -> Self {
+        Self {
+            raw_buckets: [0; 4],
+            raw_pools: smallvec::SmallVec::new(),
+            raw_pools_complete: true,
+            has_raw_writes: false,
+            raw_envelope: None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(in crate::graphics::guest_memory) struct AliasPoints {
     points: Vec<AliasPoint>,
     writers: OnceLock<ImageWriters>,
     selectors: bool,
+    raw_summary: ProgramRawSummary,
 }
 
 impl Deref for AliasPoints {
@@ -19,6 +41,10 @@ impl Deref for AliasPoints {
 }
 
 impl AliasPoints {
+    pub(super) fn raw_summary(&self) -> &ProgramRawSummary {
+        &self.raw_summary
+    }
+
     pub(in crate::graphics::guest_memory) fn has_word_selectors(&self) -> bool {
         self.selectors
     }
@@ -80,6 +106,12 @@ impl AliasPoints {
         let mut selectors = false;
         let mut meta_iter = metadata.points.into_iter().peekable();
         let mut last_pool: (u64, u64, u64) = (0, 0, 0);
+        let mut program_raw_buckets = [0u64; 4];
+        let mut program_raw_pools: smallvec::SmallVec<[u64; 8]> = smallvec::SmallVec::new();
+        let mut program_raw_pools_complete = true;
+        let mut program_has_raw_writes = false;
+        let mut program_min_addr = u64::MAX;
+        let mut program_max_addr = 0u64;
         for (source_point, point) in program.access_points().iter().enumerate() {
             let (point_images, materials, writers_complete) =
                 if meta_iter.peek().is_some_and(|m| m.source_point == source_point) {
@@ -109,6 +141,10 @@ impl AliasPoints {
                         let end = start.saturating_add(access.size);
                         min_addr = min_addr.min(start);
                         max_addr = max_addr.max(end);
+                        program_raw_buckets = planes::buckets_or(
+                            program_raw_buckets,
+                            planes::range_buckets(start, end),
+                        );
                         if access.write {
                             has_raw_writes = true;
                         }
@@ -131,6 +167,20 @@ impl AliasPoints {
                             } else {
                                 raw_pools_complete = false;
                             }
+                        }
+                    }
+                }
+                if min_addr < max_addr {
+                    program_min_addr = program_min_addr.min(min_addr);
+                    program_max_addr = program_max_addr.max(max_addr);
+                }
+                program_has_raw_writes |= has_raw_writes;
+                if !raw_pools_complete {
+                    program_raw_pools_complete = false;
+                } else if program_raw_pools_complete {
+                    for &serial in &raw_pools {
+                        if !program_raw_pools.contains(&serial) {
+                            program_raw_pools.push(serial);
                         }
                     }
                 }
@@ -176,6 +226,14 @@ impl AliasPoints {
             points: rows,
             writers: OnceLock::new(),
             selectors,
+            raw_summary: ProgramRawSummary {
+                raw_buckets: program_raw_buckets,
+                raw_pools: program_raw_pools,
+                raw_pools_complete: program_raw_pools_complete,
+                has_raw_writes: program_has_raw_writes,
+                raw_envelope: (program_min_addr < program_max_addr)
+                    .then_some(program_min_addr..program_max_addr),
+            },
         };
         if preselect && selectors {
             for point in &alias_points.points {

@@ -102,6 +102,10 @@ pub(super) struct Planes {
     unmapped_image_count: u32,
     stale_removes: u32,
     image_insert_gen: u64,
+    // Conservative bounding envelope and 4 MiB bucket mask of all entries in `all`,
+    // allowing `Planes::commit` to skip `live_images.remove_overlaps` when disjoint.
+    all_bounds: Option<Range<u64>>,
+    all_buckets: [u64; 4],
 }
 
 #[inline]
@@ -414,7 +418,23 @@ impl Planes {
         }
     }
 
+    #[inline]
+    fn note_all(&mut self, range: &Range<u64>) {
+        if range.is_empty() {
+            return;
+        }
+        match &mut self.all_bounds {
+            Some(bounds) => {
+                bounds.start = bounds.start.min(range.start);
+                bounds.end = bounds.end.max(range.end);
+            }
+            None => self.all_bounds = Some(range.clone()),
+        }
+        self.all_buckets = buckets_or(self.all_buckets, range_buckets(range.start, range.end));
+    }
+
     pub fn set(&mut self, range: Range<u64>, value: OwnerPlane, pool_index: &PoolIndex) {
+        self.note_all(&range);
         match &value {
             OwnerPlane::Image(image) => {
                 let serial = Self::image_pool_serial(image, pool_index);
@@ -497,6 +517,9 @@ impl Planes {
                 }
             }
         }
+        if let (Some(first), Some(last)) = (ranges.first(), ranges.last()) {
+            self.note_all(&(first.start..last.end));
+        }
         self.all.set_disjoint(ranges, value);
     }
 
@@ -515,6 +538,10 @@ impl Planes {
             }
         }
         self.all.remove(range);
+        if !self.all.any() {
+            self.all_bounds = None;
+            self.all_buckets = [0; 4];
+        }
     }
 
     pub fn commit(&mut self, overlay: Self, pool_index: &PoolIndex) {
@@ -577,12 +604,27 @@ impl Planes {
         // Any range written in `overlay.all` masks prior live image ownership;
         // `overlay.live_images` restores the exact image ranges from the overlay.
         let had_live_images = self.live_images.any();
-        if had_live_images {
+        let may_overlap_live_images = had_live_images
+            && overlay.all_bounds.as_ref().is_some_and(|bounds| {
+                buckets_intersect(self.image_buckets, overlay.all_buckets)
+                    && self.may_have_image(bounds)
+            });
+        if may_overlap_live_images {
             self.live_images.remove_overlaps(&overlay.all);
         }
         if overlay.live_images.any() {
             self.live_images.merge_overlay(overlay.live_images, |_| true);
         }
+        if let Some(bounds) = overlay.all_bounds {
+            match &mut self.all_bounds {
+                Some(cur) => {
+                    cur.start = cur.start.min(bounds.start);
+                    cur.end = cur.end.max(bounds.end);
+                }
+                None => self.all_bounds = Some(bounds),
+            }
+        }
+        self.all_buckets = buckets_or(self.all_buckets, overlay.all_buckets);
         self.all.merge_overlay(overlay.all, |_| true);
         if !self.live_images.any() {
             self.image_extents.clear();
@@ -607,7 +649,7 @@ impl Planes {
         for ext in overlay.image_extents {
             self.insert_image_extent(ext);
         }
-        if had_live_images {
+        if may_overlap_live_images {
             self.stale_removes = self
                 .stale_removes
                 .saturating_add(overlay.stale_removes.max(1));

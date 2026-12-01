@@ -621,8 +621,12 @@ impl Encoding {
 }
 
 impl Compiled {
-    fn owns_predicate_selection(&self) -> bool {
+    fn is_gated(&self) -> bool {
         self.gate_original.is_some() || self.gate.is_some()
+    }
+
+    fn owns_predicate_selection(&self) -> bool {
+        !self._launches.is_empty() && self.is_gated()
     }
 
     pub fn uploads_ready(&self) -> Result<bool, Error> {

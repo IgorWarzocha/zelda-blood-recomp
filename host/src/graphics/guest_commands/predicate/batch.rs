@@ -193,6 +193,7 @@ fn admit_batch(
         IntraDevice([nvn::PredicateOperand; 2]),
         Device(DeviceWords, [nvn::PredicateOperand; 2]),
     }
+    let body_has_writers = body.has_predicate_operand_writers();
     let mut choices = Vec::with_capacity(gates.len());
     for (idx, (range, test)) in gates.iter().enumerate() {
         if let Some(Some(run)) = cpu_decisions.get(idx) {
@@ -207,30 +208,34 @@ fn admit_batch(
             prefix_programs,
         ) {
             Some(OrderedPredicate::Cpu([a, b])) => {
-                let first_span = gpu.device.binding(test.address, 8).ok();
-                let second_span = test
-                    .address
-                    .checked_add(16)
-                    .and_then(|va| gpu.device.binding(va, 8).ok());
-                let intra = first_span
-                    .as_ref()
-                    .is_some_and(|s| body.writes_predicate_operand(s.address(), s.address() + 8))
-                    || second_span.as_ref().is_some_and(|s| {
-                        body.writes_predicate_operand(s.address(), s.address() + 8)
-                    });
-                if intra {
-                    let Some((s0, s1)) = first_span.zip(second_span) else {
-                        return Ok(BatchGate::NeedCpu {
-                            index: idx,
-                            test: *test,
-                        });
-                    };
-                    Choice::IntraDevice([
-                        nvn::PredicateOperand::Device(s0),
-                        nvn::PredicateOperand::Device(s1),
-                    ])
-                } else {
+                if !body_has_writers {
                     Choice::Cpu(test.compare(a, b))
+                } else {
+                    let first_span = gpu.device.binding(test.address, 8).ok();
+                    let second_span = test
+                        .address
+                        .checked_add(16)
+                        .and_then(|va| gpu.device.binding(va, 8).ok());
+                    let intra = first_span
+                        .as_ref()
+                        .is_some_and(|s| body.writes_predicate_operand(s.address(), s.address() + 8))
+                        || second_span.as_ref().is_some_and(|s| {
+                            body.writes_predicate_operand(s.address(), s.address() + 8)
+                        });
+                    if intra {
+                        let Some((s0, s1)) = first_span.zip(second_span) else {
+                            return Ok(BatchGate::NeedCpu {
+                                index: idx,
+                                test: *test,
+                            });
+                        };
+                        Choice::IntraDevice([
+                            nvn::PredicateOperand::Device(s0),
+                            nvn::PredicateOperand::Device(s1),
+                        ])
+                    } else {
+                        Choice::Cpu(test.compare(a, b))
+                    }
                 }
             }
             Some(OrderedPredicate::Device(words)) => {
@@ -274,13 +279,14 @@ fn admit_batch(
         return Ok(BatchGate::RunUnconditional(body.clone()));
     }
     let operands_written_by_body = |operands: &[nvn::PredicateOperand; 2]| {
-        operands.iter().any(|op| {
-            matches!(
-                op,
-                nvn::PredicateOperand::Device(slice)
-                    if body.writes_predicate_operand(slice.address(), slice.address() + 8)
-            )
-        })
+        body_has_writers
+            && operands.iter().any(|op| {
+                matches!(
+                    op,
+                    nvn::PredicateOperand::Device(slice)
+                        if body.writes_predicate_operand(slice.address(), slice.address() + 8)
+                )
+            })
     };
     let device_ranges: Vec<_> = choices
         .iter()

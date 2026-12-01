@@ -267,8 +267,8 @@ impl Resources {
                 &mut link_images,
                 &mut capture_loan,
             );
-        let mut chosen = chosen.map_err(|_| "selected-material")??;
-        let draw = source.select(chosen.take_launches())?;
+        let chosen = chosen.map_err(|_| "selected-material")??;
+        let draw = source.select_deferred(chosen.launches())?;
         Ok(GateCandidate {
             draw,
             inputs: GateInputs {
@@ -407,12 +407,12 @@ impl Resources {
         self.aliases.sync_pools(&self.pools);
         let mut link_images =
             LinkImages::with_cache(&self.images, &self.pools, &mut preparation.link_cache);
-        let (points, report_demands) = input.alias_input();
-        aliases.append(
+        let (_, report_demands) = input.alias_input();
+        aliases.append_plan(
             &mut self.aliases,
             device,
             program,
-            points,
+            input.aliases(),
             &mut link_images,
             &mut loan,
             chosen,
