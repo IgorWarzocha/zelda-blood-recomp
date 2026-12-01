@@ -311,7 +311,7 @@ use super::{
 pub(crate) use buffer::Decline as RecorderDecline;
 pub(in crate::graphics) use buffer::{
     RecorderEvent, RecorderOwner, RecorderResources, ScalarOperation, cached_recorder,
-    initialize_native, record_native, retain_recorder,
+    record_native, retain_recorder,
 };
 use list::List;
 pub(super) async fn yield_realizer() {
@@ -322,6 +322,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 pub(crate) use worker::Worker;
 
+#[derive(Clone, Default)]
+pub(in crate::graphics) struct ListMap(
+    pub(super) Arc<std::sync::RwLock<platform::fast_hash::FastHashMap<u64, Arc<List>>>>,
+);
+
 #[derive(Default)]
 pub(crate) struct Recorders {
     buffers: BTreeMap<u64, Arc<RecorderOwner>>,
@@ -330,7 +335,7 @@ pub(crate) struct Recorders {
     recording: buffer::Counts,
     sealed_handles: u64,
     retired_handles: u64,
-    lists: BTreeMap<u64, Arc<List>>,
+    pub(in crate::graphics) lists: ListMap,
     control_owners: BTreeMap<u64, BTreeSet<u64>>,
     procedures: list::procedures::Registry,
     next_handle: u64,
@@ -392,6 +397,7 @@ pub(crate) fn invoke(
 pub(super) use state_objects::invoke as invoke_state_object;
 
 pub(super) use buffer::record_local;
+pub(in crate::graphics) use buffer::{initialize_native_shared, offload_drop};
 
 pub(in crate::graphics) struct RetiredHandle {
     _list: Arc<List>,
@@ -427,7 +433,7 @@ impl Recorders {
                 self.sealed_handles,
                 self.retired_handles,
                 self.buffers.len(),
-                self.lists.len(),
+                self.lists.0.read().unwrap().len(),
                 self.procedures,
             ),
         );
@@ -439,6 +445,9 @@ impl Recorders {
     ) -> Result<RetiredHandle, BootFault> {
         let list = self
             .lists
+            .0
+            .write()
+            .unwrap()
             .remove(&id)
             .ok_or_else(|| fault(("invalid NVN command handle", id)))?;
         if let Some(control) = list.control {
@@ -468,25 +477,41 @@ pub(in crate::graphics) fn validate_handles(
     state: &Recorders,
     call: &Call<'_>,
 ) -> Result<(), BootFault> {
-    handles(state, call).map(|_| ())
+    handles_from_map(&state.lists, call).map(|_| ())
 }
 
-fn handles(state: &Recorders, call: &Call<'_>) -> Result<Vec<Arc<List>>, BootFault> {
+pub(super) fn handles_from_map(lists: &ListMap, call: &Call<'_>) -> Result<Vec<Arc<List>>, BootFault> {
     let n = count(call.cpu.x[1], 65536)?;
     if n == 0 {
         return Ok(Vec::new());
     }
-    call.read(call.cpu.x[2], n * 8)?
-        .chunks_exact(8)
-        .map(|bytes| {
-            let handle = u64::from_le_bytes(bytes.try_into().unwrap());
-            state
-                .lists
-                .get(&handle)
-                .cloned()
-                .ok_or_else(|| fault(("invalid NVN command handle", handle)))
-        })
-        .collect()
+    let mut stack = [0u64; 8];
+    let heap;
+    let ids: &[u64] = if n <= stack.len() {
+        let mut raw = [0u8; 64];
+        call.read_into(call.cpu.x[2], &mut raw[..n * 8])?;
+        for (slot, chunk) in stack[..n].iter_mut().zip(raw[..n * 8].chunks_exact(8)) {
+            *slot = u64::from_le_bytes(chunk.try_into().unwrap());
+        }
+        &stack[..n]
+    } else {
+        let raw = call.read(call.cpu.x[2], n * 8)?;
+        heap = raw
+            .chunks_exact(8)
+            .map(|bytes| u64::from_le_bytes(bytes.try_into().unwrap()))
+            .collect::<Vec<_>>();
+        &heap
+    };
+    let map = lists.0.read().unwrap();
+    let mut out = Vec::with_capacity(n);
+    for &handle in ids {
+        let list = map
+            .get(&handle)
+            .cloned()
+            .ok_or_else(|| fault(("invalid NVN command handle", handle)))?;
+        out.push(list);
+    }
+    Ok(out)
 }
 
 fn add(address: u64, offset: u64) -> Result<u64, BootFault> {

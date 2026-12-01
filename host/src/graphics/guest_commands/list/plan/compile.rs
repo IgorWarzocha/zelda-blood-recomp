@@ -96,10 +96,20 @@ impl Compiler {
                     ..
                 } => {
                     self.steps.push(Step::Samples {
-                        destination: destination.clone(),
+                        destination: *destination,
                     });
                     self.other_launches += 1;
                     self.sample_operations += 1;
+                }
+                Part::Launch {
+                    operation: Launch::Timestamp { address, top },
+                    ..
+                } => {
+                    self.steps.push(Step::Timestamp {
+                        address: *address,
+                        top: *top,
+                    });
+                    self.other_launches += 1;
                 }
                 Part::Launch { prefix, .. } => {
                     let local = self.local(base, prefix);

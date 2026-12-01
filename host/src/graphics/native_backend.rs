@@ -260,6 +260,11 @@ pub(crate) struct Owners {
     gpu: Mutex<GuestDevice>,
     buffers: guest_memory::BufferObjects,
     recorders: Arc<Mutex<guest_commands::Recorders>>,
+    lists: guest_commands::ListMap,
+    device_abi: devices::SharedDevices,
+    sealing: nvn::Sealing,
+    programs: guest_shaders::SharedPrograms,
+    descriptor_objects: guest_memory::DescriptorObjects,
     // The preparation worker owns the metadata read lease from accepted
     // reservation through realization. Visibility and queue progress stay free.
     submissions: std::sync::OnceLock<submission::Inbox>,
@@ -271,9 +276,15 @@ pub(crate) struct Owners {
 impl Owners {
     pub(super) fn open(cache: &std::path::Path) -> Result<SharedDevice, BootFault> {
         let gpu = GuestDevice::open(cache)?;
+        let lists = gpu.commands.recorders.lock().unwrap().lists.clone();
         Ok(Arc::new(Self {
             buffers: gpu.resources.buffer_objects(),
             recorders: gpu.commands.recorders.clone(),
+            lists,
+            device_abi: gpu.device_abi.shared(),
+            sealing: gpu.device.sealing(),
+            programs: gpu.shaders.shared_programs(),
+            descriptor_objects: gpu.resources.descriptor_objects(),
             gpu: Mutex::new(gpu),
             submissions: std::sync::OnceLock::new(),
             metadata: Arc::default(),
@@ -321,6 +332,7 @@ impl GuestDevice {
     }
 
     fn dispatch(&mut self, owner: Owner, name: &str, call: &mut Call<'_>) -> Result<(), BootFault> {
+        self.resources.drain_pending_alias_retires();
         let handled = match owner {
             Owner::DeviceObject => self.device_abi.invoke(name, call)?,
             Owner::Command => guest_commands::invoke(self, call, name)?,
@@ -372,6 +384,10 @@ impl Call<'_> {
 
     pub(crate) fn read(&self, address: u64, size: usize) -> Result<Vec<u8>, BootFault> {
         read(address, size)
+    }
+
+    pub(crate) fn read_into(&self, address: u64, dst: &mut [u8]) -> Result<(), BootFault> {
+        with_memory(|space| space.read(memory::GuestAddr::new(address), dst))
     }
 
     pub(crate) fn read_array<const N: usize>(&self, address: u64) -> Result<[u8; N], BootFault> {
@@ -521,22 +537,12 @@ fn invoke_checked(meta: &'static ProcMeta, cpu: &mut cpu::Cpu) -> Result<(), Boo
     let device = active::with_rest(|rest| rest.native_graphics.clone());
     if meta.special == SpecialProc::QueueSubmitCommands {
         let address = cpu.x[0];
-        let selected = with_owner_marked(
-            cpu,
-            &device.recorders,
-            "NVN recorder registry",
-            |book, cpu, waited| {
-                book.note_registry(waited);
-                let selected = guest_commands::Prepared::select(
-                    book,
-                    &Call {
-                        cpu,
-                        deferred: None,
-                        can_retry: false,
-                    },
-                )?;
-                book.trace();
-                Ok(selected)
+        let selected = guest_commands::Prepared::select(
+            &device.lists,
+            &Call {
+                cpu,
+                deferred: None,
+                can_retry: false,
             },
         )?;
         // Resolving a GPU-guarded operand may require the device worker.
@@ -547,6 +553,32 @@ fn invoke_checked(meta: &'static ProcMeta, cpu: &mut cpu::Cpu) -> Result<(), Boo
             can_retry: false,
         })?;
         return submission::accept(cpu, &device, prepared, address);
+    }
+    if matches!(
+        name,
+        "nvnMemoryPoolFlushMappedRange"
+            | "nvnMemoryPoolInvalidateMappedRange"
+            | "nvnBufferFlushMappedRange"
+            | "nvnBufferInvalidateMappedRange"
+    ) {
+        let handled = crate::native_threads::with_host_owners(cpu, |cpu| {
+            let _metadata = match device.metadata.try_read()? {
+                Some(read) => read,
+                None => {
+                    let workers = active::with_rest(|rest| rest.workers.clone());
+                    workers.wait_host_once(cpu, || device.metadata.read())?
+                }
+            };
+            let mut call = Call {
+                cpu,
+                deferred: None,
+                can_retry: false,
+            };
+            device.buffers.try_mapped_range(&mut call, name)
+        })?;
+        if handled {
+            return Ok(());
+        }
     }
     let mut retry = false;
     loop {

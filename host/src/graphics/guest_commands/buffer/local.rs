@@ -37,6 +37,7 @@ impl Buffer {
 pub(in crate::graphics) fn record_local(
     recorder: &mut Recorder,
     book: &std::sync::Mutex<Recorders>,
+    lists: &crate::graphics::guest_commands::ListMap,
     expected: &Arc<RecorderOwner>,
     call: &mut Call<'_>,
     name: &str,
@@ -48,7 +49,7 @@ pub(in crate::graphics) fn record_local(
     if lifecycle::local(recorder, book, expected, call, name)? {
         return Ok(());
     }
-    if calls::local(recorder, book, call, name)? {
+    if calls::local(recorder, book, lists, call, name)? {
         return Ok(());
     }
     let x = call.cpu.x;
@@ -79,6 +80,25 @@ pub(in crate::graphics) fn record_local(
                 recorder.counts.note_launch(kind);
             }
             return Ok(());
+        }
+        "nvnCommandBufferResetCounter" | "nvnCommandBufferReportCounter" => {
+            if let Some(counter) = Counter::decode(call, name)? {
+                let bytes = counter.command_bytes();
+                if !buffer.can_charge(bytes) {
+                    return buffer.refill_command(call, bytes);
+                }
+                buffer.charge(bytes)?;
+                match counter {
+                    Counter::ResetTimestamp => {}
+                    Counter::Samples(address) => {
+                        buffer.launch(Launch::Samples(address))?;
+                    }
+                    Counter::Timestamp { address, top } => {
+                        buffer.launch(Launch::Timestamp { address, top })?;
+                    }
+                }
+            }
+            None
         }
         "nvnCommandBufferBindTexturesDeferred"
         | "nvnCommandBufferBindImagesDeferred"

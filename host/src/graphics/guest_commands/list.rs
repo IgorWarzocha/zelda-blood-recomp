@@ -250,7 +250,8 @@ pub(super) enum Part {
 }
 
 pub(super) enum Launch {
-    Samples(Option<nvn::PhysicalSlice>),
+    Samples(Option<u64>),
+    Timestamp { address: u64, top: bool },
     Clear(Clear),
     Draw(Draw),
     Dispatch(Dispatch),

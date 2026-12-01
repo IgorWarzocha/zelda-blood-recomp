@@ -96,7 +96,7 @@ fn install(state: &mut State, call: &Call<'_>, address: u64, data: &[u8]) -> Res
         // sealed launch select which unseen source work can start early.
         state.shader_lead.source(source);
     }
-    state.programs.insert(address, Arc::new(program));
+    state.programs.write().unwrap().insert(address, Arc::new(program));
     Ok(())
 }
 
@@ -120,7 +120,7 @@ pub(super) fn invoke(
         }
         "nvnProgramFinalize" => {
             call.write(address, &[0; SIZE])?;
-            state.programs.remove(&address);
+            state.programs.write().unwrap().remove(&address);
         }
         "nvnProgramSetShaders" | "nvnProgramSetShadersExt" => {
             let Some(count) = count().filter(|n| *n == 0 || x[2] != 0) else {

@@ -380,8 +380,25 @@ impl Registered {
 
 pub(super) use book::Book;
 
+pub(in crate::graphics) type DescriptorObjects =
+    Arc<std::sync::RwLock<platform::fast_hash::FastHashMap<u64, DescriptorPool>>>;
+
+pub(in crate::graphics) fn lookup_descriptor_pool(
+    objects: &DescriptorObjects,
+    address: u64,
+    sampler: bool,
+) -> Result<DescriptorPool, BootFault> {
+    objects
+        .read()
+        .unwrap()
+        .get(&address)
+        .filter(|p| p.0.sampler == sampler && p.0.pool.is_live())
+        .cloned()
+        .ok_or_else(|| fault(("unknown NVN descriptor pool", address, sampler)))
+}
+
 pub(super) struct Descriptors {
-    objects: BTreeMap<u64, DescriptorPool>,
+    pub(super) objects: DescriptorObjects,
     book: Arc<Book>,
     physical: BTreeMap<u64, book::Backing>,
     retiring: retirement::Index,
@@ -393,7 +410,7 @@ impl Default for Descriptors {
     fn default() -> Self {
         let virtual_slots = book::Backing::default();
         Self {
-            objects: BTreeMap::new(),
+            objects: Default::default(),
             book: Arc::new(Book::new(virtual_slots.stamp())),
             physical: BTreeMap::new(),
             retiring: Default::default(),
@@ -597,12 +614,7 @@ impl Resources {
         address: u64,
         sampler: bool,
     ) -> Result<DescriptorPool, BootFault> {
-        self.descriptors
-            .objects
-            .get(&address)
-            .filter(|p| p.0.sampler == sampler && p.0.pool.is_live())
-            .cloned()
-            .ok_or_else(|| fault(("unknown NVN descriptor pool", address, sampler)))
+        lookup_descriptor_pool(&self.descriptors.objects, address, sampler)
     }
 
     fn descriptor_slot(&self, pool: &DescriptorPool, index: u32) -> Result<Slot, BootFault> {
@@ -653,7 +665,7 @@ impl Resources {
                 put32(&mut object, 16, count);
                 let identity = add(self.descriptors.next_pool, 1)?;
                 call.write(x[0], &object)?;
-                self.descriptors.objects.insert(
+                self.descriptors.objects.write().unwrap().insert(
                     x[0],
                     DescriptorPool(Arc::new(Directory {
                         pool,
@@ -668,7 +680,7 @@ impl Resources {
             }
             "Finalize" => {
                 call.write(x[0], &[0; 24])?;
-                self.descriptors.objects.remove(&x[0]);
+                self.descriptors.objects.write().unwrap().remove(&x[0]);
             }
             "RegisterTexture" | "RegisterImage" | "RegisterSampler" | "RegisterSamplerBuilder" => {
                 let pool = self.descriptor_pool(x[0], sampler)?;

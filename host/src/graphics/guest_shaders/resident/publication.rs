@@ -184,7 +184,7 @@ mod windows;
 use proof::MappingProof;
 pub(super) use windows::SharedWindows;
 
-const CACHED_PACKET_LRU: usize = 16;
+const CACHED_PACKET_LRU: usize = 32;
 
 #[derive(Default)]
 pub(in crate::graphics::guest_shaders) struct Publication {
@@ -194,7 +194,7 @@ pub(in crate::graphics::guest_shaders) struct Publication {
     root: nvn::DataPublication,
     qualifier: qualifier::Qualifier,
     facts: Option<Facts>,
-    cached: Vec<CachedPacket>,
+    cached: Vec<Box<CachedPacket>>,
 }
 #[derive(Clone, Copy)]
 enum CachedBank {
@@ -696,13 +696,13 @@ impl Publication {
         if let Some(static_uses) = static_uses {
             let partial_descriptors = device.caps().partial_descriptors;
             let proof = packet_proof.unwrap();
-            self.cached.retain(CachedPacket::is_live);
+            self.cached.retain(|entry| entry.is_live());
             if self.cached.len() >= CACHED_PACKET_LRU {
                 self.cached.pop();
             }
             self.cached.insert(
                 0,
-                CachedPacket {
+                Box::new(CachedPacket {
                     source: Arc::downgrade(input.source),
                     active_slots,
                     banks: cached_banks,
@@ -729,7 +729,7 @@ impl Publication {
                     static_uses,
                     private_banks,
                     emit_immutable_root,
-                },
+                }),
             );
         }
         let packet = Arc::new(StagePacket {

@@ -255,10 +255,27 @@ impl IssueInputs {
                     .set(write.range.clone(), Backing(write.pool.clone()));
             }
         }
-        for write in input.plan.image_raw_writes.iter() {
-            self.writers
-                .raw
-                .set(write.range.clone(), Backing(write.pool.clone()));
+        let img_writes = input.plan.image_raw_writes.as_ref();
+        let mut idx = 0;
+        let mut batch: smallvec::SmallVec<[Range<u64>; 32]> = smallvec::SmallVec::new();
+        while idx < img_writes.len() {
+            let pool = &img_writes[idx].pool;
+            batch.clear();
+            let mut prev_end = img_writes[idx].range.start;
+            while idx < img_writes.len()
+                && Arc::ptr_eq(&img_writes[idx].pool, pool)
+                && img_writes[idx].range.start >= prev_end
+            {
+                let r = img_writes[idx].range.clone();
+                prev_end = r.end;
+                batch.push(r);
+                idx += 1;
+            }
+            if batch.len() > 1 {
+                self.writers.raw.set_disjoint(&batch, Backing(pool.clone()));
+            } else if let Some(r) = batch.pop() {
+                self.writers.raw.set(r, Backing(pool.clone()));
+            }
         }
         for (&page, images) in &input.plan.images {
             let row = self.admitted.images.entry(page).or_default();

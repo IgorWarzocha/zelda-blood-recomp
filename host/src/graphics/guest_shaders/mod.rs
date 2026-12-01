@@ -111,9 +111,24 @@ pub(super) use startup::{device_stage, stage_layout};
 pub(super) use startup_graphics::{GraphicsStartupProduct, GraphicsStartupWorker};
 pub(super) use startup_work::startup_workers;
 
+pub(in crate::graphics) type SharedPrograms =
+    Arc<RwLock<platform::fast_hash::FastHashMap<u64, Arc<Program>>>>;
+
+pub(in crate::graphics) fn lookup_program(
+    programs: &SharedPrograms,
+    address: u64,
+) -> Result<Arc<Program>, BootFault> {
+    programs
+        .read()
+        .unwrap()
+        .get(&address)
+        .cloned()
+        .ok_or_else(|| fault(format!("uninstalled NVN program {address:#x}")))
+}
+
 #[derive(Default)]
 pub(crate) struct State {
-    programs: HashMap<u64, Arc<Program>>,
+    programs: SharedPrograms,
     compilation: Mutex<Compilation>,
     artifact_touch_epoch: AtomicU64,
     recipes: stages::Cache,
@@ -225,11 +240,12 @@ impl State {
         self.shader_lead.clone()
     }
 
+    pub(in crate::graphics) fn shared_programs(&self) -> SharedPrograms {
+        self.programs.clone()
+    }
+
     pub(super) fn program(&self, address: u64) -> Result<Arc<Program>, BootFault> {
-        self.programs
-            .get(&address)
-            .cloned()
-            .ok_or_else(|| fault(format!("uninstalled NVN program {address:#x}")))
+        lookup_program(&self.programs, address)
     }
 
     pub(super) fn pair_mesh(

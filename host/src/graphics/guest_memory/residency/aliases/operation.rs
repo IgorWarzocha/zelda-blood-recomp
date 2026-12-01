@@ -14,11 +14,12 @@ pub(super) enum Images<'a> {
 impl Raw<'_> {
     fn visit(
         &self,
+        live_buckets: [u64; 4],
         may_bridge: impl FnMut(Range<u64>) -> bool,
         mut visit: impl FnMut(nvn::PhysicalAccess, bool),
     ) {
         match self {
-            Self::Program(access) => access.visit_alias_rows(may_bridge, visit),
+            Self::Program(access) => access.visit_alias_rows(live_buckets, may_bridge, visit),
             Self::Texels(slices) => {
                 for slice in *slices {
                     visit(
@@ -116,6 +117,7 @@ impl Cut<'_> {
                 && physical.potential_writers().next().is_some()
             {
                 raw.visit(
+                    [0; 4],
                     |_| false,
                     |bytes, _| {
                         if bytes.write && bytes.size != 0 {
@@ -128,6 +130,10 @@ impl Cut<'_> {
             let accepted_current = &self.accepted.current;
             let state = &mut self.state;
             let pending_current = &state.pending.current;
+            let live_buckets = planes::buckets_or(
+                accepted_current.image_buckets(),
+                pending_current.image_buckets(),
+            );
             let pending_gen = pending_current.image_insert_gen();
             if state.pending_gap_gen != pending_gen {
                 state.pending_gap_mru = [(0, 0); 8];
@@ -136,6 +142,7 @@ impl Cut<'_> {
             let pending_gap_mru = &mut state.pending_gap_mru;
             let accepted_gap_mru = &mut state.accepted_gap_mru;
             raw.visit(
+                live_buckets,
                 |bounds| {
                     if pending_has_images {
                         if let Some(pos) = pending_gap_mru
@@ -143,7 +150,7 @@ impl Cut<'_> {
                             .position(|&(lo, hi)| lo < hi && lo <= bounds.start && bounds.end <= hi)
                         {
                             if pos > 0 {
-                                pending_gap_mru[..=pos].rotate_right(1);
+                                pending_gap_mru.swap(0, pos);
                             }
                         } else if let Some(gap) = pending_current.image_free_gap(&bounds) {
                             pending_gap_mru.rotate_right(1);
@@ -160,7 +167,7 @@ impl Cut<'_> {
                         .position(|&(lo, hi)| lo < hi && lo <= bounds.start && bounds.end <= hi)
                     {
                         if pos > 0 {
-                            accepted_gap_mru[..=pos].rotate_right(1);
+                            accepted_gap_mru.swap(0, pos);
                         }
                         return false;
                     }

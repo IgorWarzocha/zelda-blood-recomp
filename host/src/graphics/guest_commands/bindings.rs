@@ -194,6 +194,34 @@ pub(in crate::graphics) enum RetainedBinding {
 }
 
 impl RetainedBinding {
+    pub(super) fn capture_shared(
+        programs: &guest_shaders::SharedPrograms,
+        descriptors: &crate::graphics::guest_memory::DescriptorObjects,
+        x: &[u64],
+        name: &str,
+    ) -> Result<Self, BootFault> {
+        Ok(match name {
+            "nvnCommandBufferSetTexturePool" => Self::TexturePool(
+                crate::graphics::guest_memory::lookup_descriptor_pool(descriptors, x[1], false)?,
+            ),
+            "nvnCommandBufferSetSamplerPool" => Self::SamplerPool(
+                crate::graphics::guest_memory::lookup_descriptor_pool(descriptors, x[1], true)?,
+            ),
+            "nvnCommandBufferBindProgram" => {
+                if x[2] & !255 != 0 {
+                    return Err(fault(("invalid NVN program stage mask", x[2])));
+                }
+                Self::Program {
+                    mask: x[2],
+                    program: (x[1] != 0)
+                        .then(|| guest_shaders::lookup_program(programs, x[1]))
+                        .transpose()?,
+                }
+            }
+            _ => unreachable!("resource binding operation"),
+        })
+    }
+
     pub(super) fn capture(
         shaders: &guest_shaders::State,
         resources: &Resources,

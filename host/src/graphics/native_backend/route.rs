@@ -127,7 +127,9 @@ pub(crate) const fn owner(name: &str) -> Owner {
         | b"nvnCommandBufferSetComputeOverlapMode"
         | b"nvnCommandBufferSetComputeWorkloadPriority"
         | b"nvnCommandBufferSetConservativeRasterEnable"
-        | b"nvnCommandBufferSetConservativeRasterDilate" => return Owner::Recorder,
+        | b"nvnCommandBufferSetConservativeRasterDilate"
+        | b"nvnCommandBufferResetCounter"
+        | b"nvnCommandBufferReportCounter" => return Owner::Recorder,
         b"nvnCommandBufferBindShadingRateImage" | b"nvnCommandBufferSetRenderTargets" => {
             return Owner::NativeRecorder;
         }

@@ -5,6 +5,31 @@ use super::{
 use crate::{fault::BootFault, graphics::guest_commands::Recorders};
 use std::sync::{Arc, Mutex};
 
+pub(in crate::graphics) fn initialize_shared(
+    owner: crate::graphics::native_backend::DeviceRef,
+    sealing: nvn::Sealing,
+    state: &mut Recorders,
+    call: &mut Call<'_>,
+    waited: bool,
+) -> Result<(), BootFault> {
+    state.note_registry(waited);
+    let x = call.cpu.x;
+    let address = x[0];
+    if state.buffers.contains_key(&address) {
+        return Err(fault(("NVN command buffer already initialized", address)));
+    }
+    let mut bytes = [0; 0xa0];
+    bytes[..4].copy_from_slice(b"CMDB");
+    bytes[0x20..0x28].copy_from_slice(&u64::MAX.to_le_bytes());
+    bytes[0x40..0x48].copy_from_slice(&x[1].to_le_bytes());
+    call.write(address, &bytes)?;
+    state
+        .buffers
+        .insert(address, Arc::new(RecorderOwner::new(owner, sealing)));
+    call.cpu.x[0] = 1;
+    Ok(())
+}
+
 pub(in crate::graphics) fn initialize(
     guest: &mut GuestDevice,
     state: &mut Recorders,
@@ -80,7 +105,7 @@ pub(super) fn local(
                     let mut retired = Vec::new();
                     for key in keys {
                         for handle in state.control_owners.remove(&key).unwrap() {
-                            if let Some(list) = state.lists.remove(&handle) {
+                            if let Some(list) = state.lists.0.write().unwrap().remove(&handle) {
                                 state.retired_handles += 1;
                                 let prior = state.procedures.retire(handle, &list);
                                 retired.push((list, prior));
@@ -161,7 +186,7 @@ pub(super) fn finish(
             state.control_owners.entry(owner).or_default().insert(id);
         }
         buffer.control_used = used;
-        state.lists.insert(
+        state.lists.0.write().unwrap().insert(
             id,
             Arc::new(buffer.open.take().unwrap().finish(
                 id,
@@ -187,8 +212,8 @@ pub(super) fn finish(
 }
 
 /// Bounded asynchronous drop channel so heavy retired command-list `Product`
-/// teardowns stay off `guest-cpu` without unbounded memory growth.
-fn offload_drop<T: Send + 'static>(value: T) {
+/// and descriptor-cache teardowns stay off `guest-cpu` without unbounded memory growth.
+pub(in crate::graphics) fn offload_drop<T: Send + 'static>(value: T) {
     use std::sync::{OnceLock, mpsc};
     static DROP_TX: OnceLock<mpsc::SyncSender<Box<dyn Send>>> = OnceLock::new();
     let tx = DROP_TX.get_or_init(|| {

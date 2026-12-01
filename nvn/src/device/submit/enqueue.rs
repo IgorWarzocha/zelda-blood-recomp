@@ -156,13 +156,14 @@ impl Device {
             }
         }
         let epoch_before_first_wait = own_wait.is_none() && deferred.is_none();
+        let last_wait_at = merged
+            .last()
+            .map(|(at, _)| *at + usize::from(epoch.is_some() && (*at != 0 || epoch_before_first_wait)));
         points.finish_positions(
             usize::from(epoch.is_some()),
             buffers.len(),
-            merged.last().is_some_and(|(at, _)| {
-                *at + usize::from(epoch.is_some() && (*at != 0 || epoch_before_first_wait))
-                    == buffers.len()
-            }),
+            snapshot.is_some(),
+            last_wait_at,
             value,
         );
         let point_signals = points.signals(&self.timeline, value);

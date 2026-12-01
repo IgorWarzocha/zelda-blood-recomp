@@ -5,7 +5,7 @@ use crate::{
     map::{Mapping, Owners},
 };
 use std::sync::{Arc, Weak};
-mod inputs;
+pub(crate) mod inputs;
 pub(crate) use inputs::Effects as InputEffects;
 pub(crate) use inputs::Group as InputGroup;
 pub use inputs::{PhysicalInputs, ShaderInputs};

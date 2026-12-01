@@ -336,6 +336,7 @@ impl Entries {
                 && !compressed
                 && let Some((backing, base)) = &shape.cpu
             {
+                raw.reserve(shape.ranges.len());
                 for r in &shape.ranges {
                     let lo = base + (r.start - shape.backing.address());
                     raw.push(super::coherency::CpuSpan {

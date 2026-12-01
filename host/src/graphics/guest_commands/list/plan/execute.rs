@@ -222,7 +222,15 @@ impl ExecutionPlan {
                             window.advance(runtime, output, true).await?;
                             return Err(fault("NVN samples passed needs precise occlusion queries"));
                         };
-                        window.samples(samples, destination.clone());
+                        let resolved = destination
+                            .map(|at| runtime.device.binding(at, 16))
+                            .transpose()
+                            .map_err(fault)?;
+                        window.samples(samples, resolved);
+                    }
+                    Step::Timestamp { address, top } => {
+                        let target = runtime.device.binding(*address, 16).map_err(fault)?;
+                        window.timestamp(target, *top);
                     }
                     Step::Barrier {
                         barrier,
@@ -480,6 +488,7 @@ fn is_parallel_step(
             matches!(scene_boundary(operands.source(5), true), Ok(false))
         }
         Step::Samples { .. }
+        | Step::Timestamp { .. }
         | Step::Barrier { .. }
         | Step::Native(_)
         | Step::Launch { .. } => true,
@@ -556,6 +565,7 @@ fn slice_chunks(
                 open_condition = None;
             }
             Step::Dispatch { .. }
+            | Step::Timestamp { .. }
             | Step::Barrier { .. }
             | Step::Native(_)
             | Step::Launch { .. } => {

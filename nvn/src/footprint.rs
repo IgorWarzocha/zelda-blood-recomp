@@ -33,6 +33,8 @@ impl Footprint {
     /// A piece describes reads before its own complete overwrites. Apply the
     /// surviving predecessor's overwrites before adding its exact inputs.
     pub(crate) fn append_piece(&mut self, piece: &Self) {
+        self.input.reserve(piece.input.len());
+        self.writes.reserve(piece.writes.len());
         for &(start, end) in &piece.input {
             self.overwritten.gaps(start, end, |a, b| {
                 push_range(&mut self.input, &mut self.input_compact, a, b);
@@ -61,6 +63,7 @@ impl Footprint {
     }
 
     pub(crate) fn use_group(&mut self, accesses: &[BufferAccess]) {
+        self.input.reserve(accesses.len());
         for access in accesses {
             self.use_operand(
                 access.address,

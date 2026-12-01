@@ -104,6 +104,41 @@ use super::{
     native_backend::{Call, GuestDevice},
 };
 
+#[derive(Clone, Default)]
+pub(in crate::graphics) struct PendingAliasRetires(
+    std::sync::Arc<(
+        std::sync::atomic::AtomicBool,
+        std::sync::Mutex<Vec<std::ops::Range<u64>>>,
+    )>,
+);
+
+impl PendingAliasRetires {
+    pub(super) fn push(&self, range: std::ops::Range<u64>) {
+        if range.is_empty() {
+            return;
+        }
+        let mut guard = self.0.1.lock().unwrap_or_else(|e| e.into_inner());
+        guard.push(range);
+        self.0.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(super) fn drain(&self, aliases: &mut residency::Aliases) {
+        if !self.0.0.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
+        let ranges = {
+            let mut guard = self.0.1.lock().unwrap_or_else(|e| e.into_inner());
+            self.0.0.store(false, std::sync::atomic::Ordering::Release);
+            std::mem::take(&mut *guard)
+        };
+        for range in ranges {
+            if aliases.may_have_image(&range) || aliases.replicas_overlap(None, &range) {
+                aliases.retire(range);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Resources {
     pools: pool::Pools,
@@ -113,6 +148,18 @@ pub(super) struct Resources {
     descriptors: descriptor::Descriptors,
     images: residency::Registry,
     aliases: residency::Aliases,
+    pending_alias_retires: PendingAliasRetires,
+}
+
+impl Resources {
+    #[inline]
+    pub(in crate::graphics) fn drain_pending_alias_retires(&mut self) {
+        self.pending_alias_retires.drain(&mut self.aliases);
+    }
+
+    pub(in crate::graphics) fn descriptor_objects(&self) -> descriptor::DescriptorObjects {
+        self.descriptors.objects.clone()
+    }
 }
 
 /// Submission-time choices plus the original mutable CPU authority owner.
@@ -141,9 +188,9 @@ pub(in crate::graphics) use coherency::{
     NativeRawPublication, PagePublication, PlanProjection, PreparedIssue, Sample,
 };
 pub(super) use descriptor::{
-    Cached as DescriptorCached, DescriptorIdentity, DescriptorPool, DescriptorStamp,
-    DescriptorTexture, DescriptorWitness, Scope as DescriptorScope, TexturePage, TexturePageKey,
-    TexturePageSource,
+    Cached as DescriptorCached, DescriptorIdentity, DescriptorObjects, DescriptorPool,
+    DescriptorStamp, DescriptorTexture, DescriptorWitness, Scope as DescriptorScope, TexturePage,
+    TexturePageKey, TexturePageSource, lookup_descriptor_pool,
 };
 pub(super) use pool::EventWord;
 pub(in crate::graphics) use pool::{BufferDirectory, BufferObjects};

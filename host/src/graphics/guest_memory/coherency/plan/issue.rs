@@ -140,7 +140,6 @@ impl Resources {
             prefix.seal(device)?
         };
         let leading_seeds = std::mem::take(&mut preparation.leading_seeds);
-        preparation.chunk_touched.clear();
         let leading_seed = (!leading_seeds.is_empty())
             .then(|| seed::Seed::record_ranges(device, &leading_seeds))
             .transpose()?;

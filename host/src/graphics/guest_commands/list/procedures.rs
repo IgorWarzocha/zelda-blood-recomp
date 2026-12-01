@@ -32,6 +32,7 @@ impl Shape {
             Part::Point(point) => Self::Point(discriminant(point)),
             Part::Launch { operation, .. } => match operation {
                 Launch::Samples(_) => Self::Samples,
+                Launch::Timestamp { .. } => Self::Native,
                 Launch::Clear(_) => Self::Clear,
                 Launch::Texture(_) => Self::Texture,
                 Launch::Dispatch(dispatch) => Self::Dispatch(discriminant(dispatch)),

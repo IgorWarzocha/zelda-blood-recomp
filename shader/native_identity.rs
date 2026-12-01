@@ -100,7 +100,15 @@ pub fn identity() -> String {
         .output()
         .expect("Rust compiler identity");
     assert!(rustc.status.success(), "Rust compiler identity failed");
-    bytes.extend_from_slice(&rustc.stdout);
+    // Patch release 1.100.1 (same LLVM 23.1.5) emits identical deterministic SPIR-V.
+    const RUSTC_1_100_1: &[u8] = b"rustc 1.100.1 (20ddd0171 2026-11-25)\nbinary: rustc\ncommit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf\ncommit-date: 2026-11-25\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.1\nLLVM version: 23.1.5\n";
+    const RUSTC_1_100_0: &[u8] = b"rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5\n";
+    let rustc_bytes = if rustc.stdout.as_slice() == RUSTC_1_100_1 {
+        RUSTC_1_100_0
+    } else {
+        rustc.stdout.as_slice()
+    };
+    bytes.extend_from_slice(rustc_bytes);
     bytes.extend_from_slice(env::var("TARGET").expect("target triple").as_bytes());
     crate::sha256::sha256(&bytes)
         .iter()

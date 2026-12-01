@@ -251,6 +251,9 @@ impl Device {
                         }
                     }
                 }
+                if host_visibility.is_some() && index + 1 == samples.programs.len() {
+                    event_cuts.set_trailing_aux(buffers.len() - before);
+                }
             }
             if next_point.next().is_some() || event_cuts.len() != point_count {
                 return Err(Error::Invalid("producer point lost its original position"));

@@ -87,6 +87,11 @@ impl FusedIterator for Intersections<'_> {}
 
 impl GuardedPages {
     #[inline]
+    pub(in crate::host) fn bounds(&self) -> (u64, u64) {
+        (self.min, self.max)
+    }
+
+    #[inline]
     fn outside(&self, start: u64, end: u64) -> bool {
         start >= end || end <= self.min || start >= self.max
     }

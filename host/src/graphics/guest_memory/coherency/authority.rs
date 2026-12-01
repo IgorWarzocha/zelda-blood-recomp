@@ -240,6 +240,34 @@ impl PendingHoles<'_> {
 }
 
 impl Authority {
+    pub(in crate::graphics::guest_memory) fn direct_coherent_flush_gaps(
+        &self,
+        start: u64,
+        end: u64,
+    ) -> Result<Vec<Range<u64>>, BootFault> {
+        let mut state = self.lock()?;
+        let mut gaps: Vec<_> = state.raw.gaps(start..end);
+        let first_page = start & !(PAGE_SIZE - 1);
+        if state.images.range(first_page..end).next().is_some() {
+            let mut converted = residency::Intervals::default();
+            for (_, images) in state.images.range(first_page..end) {
+                for image in images {
+                    for part in &*image.parts {
+                        converted.set(part.cpu.clone(), ());
+                    }
+                }
+            }
+            gaps = gaps
+                .into_iter()
+                .flat_map(|gap| converted.gaps(gap))
+                .collect();
+        }
+        for gap in &gaps {
+            state.direct_writes.remove(gap.clone());
+        }
+        Ok(gaps)
+    }
+
     pub(super) fn lock(&self) -> Result<MutexGuard<'_, State>, BootFault> {
         super::super::read_owner::lock(&self.0, "cpu_authority")
     }

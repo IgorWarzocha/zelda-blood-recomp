@@ -29,6 +29,7 @@ pub(crate) struct Boot {
 #[derive(Clone)]
 pub(crate) struct Rest {
     pub space: SharedSpace,
+    pub cpu_guard: Option<memory::CpuGuard>,
     pub kernel: Arc<Mutex<Kernel>>,
     pub thread: ThreadId,
     pub modules: Vec<ModuleInit>,

@@ -1,7 +1,7 @@
 use super::{
     BootFault, Call, DeviceRef, GuestDevice, Point, add,
     counter::Counter,
-    events, fault, handles,
+    events, fault, handles_from_map,
     list::{Context, Draft, Launch, Part},
     texture_copy,
     transfer::Transfer,
@@ -9,26 +9,25 @@ use super::{
 use std::sync::Arc;
 mod calls {
     //! List assembly and logical sealing stay on the original recorder and handle book.
-    use super::{Call, Part, Recorder, add, fault, handles, lifecycle};
-    use crate::{fault::BootFault, graphics::guest_commands::Recorders};
+    use super::{Call, Part, Recorder, add, fault, handles_from_map, lifecycle};
+    use crate::{
+        fault::BootFault,
+        graphics::guest_commands::{ListMap, Recorders},
+    };
     use std::sync::Mutex;
 
     pub(super) fn local(
         recorder: &mut Recorder,
         book: &Mutex<Recorders>,
+        lists: &ListMap,
         call: &mut Call<'_>,
         name: &str,
     ) -> Result<bool, BootFault> {
         let called = match name {
             "nvnCommandBufferCallCommands" | "nvnCommandBufferCopyCommands" => {
                 // Preserve child-handle errors before an invalid or tombstoned
-                // target, and retain exact immutable lists across registry release.
-                Some(
-                    call.with_owner(book, "NVN recorder registry", |state, call, waited| {
-                        state.note_registry(waited);
-                        handles(state, call)
-                    })?,
-                )
+                // target, and retain exact immutable lists via shared RwLock.
+                Some(handles_from_map(lists, call)?)
             }
             "nvnCommandBufferEndRecording" => None,
             _ => return Ok(false),
@@ -193,6 +192,8 @@ mod settings {
     }
 }
 pub(in crate::graphics) use lifecycle::initialize as initialize_native;
+pub(in crate::graphics) use lifecycle::initialize_shared as initialize_native_shared;
+pub(in crate::graphics) use lifecycle::offload_drop;
 pub(in crate::graphics) use local::record_local;
 pub(super) use owner::Counts;
 pub(crate) use owner::Recorder;
@@ -396,14 +397,14 @@ pub(in crate::graphics) fn record_native(
                 buffer.launch(Launch::Texture(Box::new(copy)))?;
             } else if let Some(counter) = Counter::decode(call, name)? {
                 charge!(counter.command_bytes());
-                if let Counter::Samples(address) = counter {
-                    let dst = address
-                        .map(|at| device.binding(at, 16))
-                        .transpose()
-                        .map_err(fault)?;
-                    buffer.launch(Launch::Samples(dst))?;
-                } else {
-                    counter.record(device, &mut buffer.recording)?;
+                match counter {
+                    Counter::ResetTimestamp => {}
+                    Counter::Samples(address) => {
+                        buffer.launch(Launch::Samples(address))?;
+                    }
+                    Counter::Timestamp { address, top } => {
+                        buffer.launch(Launch::Timestamp { address, top })?;
+                    }
                 }
             } else if let Some(transfer) = Transfer::decode(call, name)? {
                 charge!(32);

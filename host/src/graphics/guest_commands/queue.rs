@@ -450,10 +450,10 @@ pub(in crate::graphics) enum Admission<C, W> {
 
 impl Prepared {
     pub(in crate::graphics) fn select(
-        book: &super::Recorders,
+        lists: &super::ListMap,
         call: &Call<'_>,
     ) -> Result<SelectedLists, BootFault> {
-        super::handles(book, call).map(SelectedLists)
+        super::handles_from_map(lists, call).map(SelectedLists)
     }
 
     pub(in crate::graphics) fn admit<C, W>(

@@ -102,10 +102,15 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
         workers.failure.clone(),
         workers.graphics_progress().clone(),
     )?;
+    let cpu_guard = space
+        .lock()
+        .ok()
+        .and_then(|memory| memory.cpu_guard());
     let mut boot = Boot {
         registry: Arc::new(registry),
         rest: Rest {
             space,
+            cpu_guard,
             kernel: Arc::new(Mutex::new(kernel)),
             thread: main,
             modules: plan.modules,

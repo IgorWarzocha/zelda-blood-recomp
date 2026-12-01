@@ -1,12 +1,9 @@
 //! Retained device identity. Native recordings consume mode values; replacing
 //! a device at the same guest address cannot revive its old identity.
 use super::{BootFault, Call, fault};
-use std::{
-    collections::BTreeMap,
-    sync::{
-        Arc,
-        atomic::{AtomicU8, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, Ordering},
 };
 
 const UPPER_LEFT: u8 = 1;
@@ -74,20 +71,36 @@ impl DeviceRef {
     }
 }
 
+pub(super) type SharedDevices =
+    Arc<std::sync::RwLock<platform::fast_hash::FastHashMap<u64, DeviceRef>>>;
+
+pub(in crate::graphics) fn lookup_shared(
+    live: &SharedDevices,
+    address: u64,
+) -> Result<DeviceRef, BootFault> {
+    live.read()
+        .unwrap()
+        .get(&address)
+        .cloned()
+        .ok_or_else(|| fault(format_args!("uninitialized NVN device at {address:#x}")))
+}
+
 #[derive(Default)]
 pub(crate) struct Devices {
-    live: BTreeMap<u64, DeviceRef>,
+    live: SharedDevices,
 }
 
 impl Devices {
-    pub(crate) fn reference(&self, address: u64) -> Result<DeviceRef, BootFault> {
-        self.get(address).cloned()
+    pub(super) fn shared(&self) -> SharedDevices {
+        self.live.clone()
     }
 
-    fn get(&self, address: u64) -> Result<&DeviceRef, BootFault> {
-        self.live
-            .get(&address)
-            .ok_or_else(|| fault(format_args!("uninitialized NVN device at {address:#x}")))
+    pub(crate) fn reference(&self, address: u64) -> Result<DeviceRef, BootFault> {
+        lookup_shared(&self.live, address)
+    }
+
+    fn get(&self, address: u64) -> Result<DeviceRef, BootFault> {
+        lookup_shared(&self.live, address)
     }
 
     fn create(
@@ -96,18 +109,20 @@ impl Devices {
         flags: u32,
         write_object: impl FnOnce() -> Result<(), BootFault>,
     ) -> Result<(), BootFault> {
-        use std::collections::btree_map::Entry;
-        let Entry::Vacant(entry) = self.live.entry(address) else {
+        if self.live.read().unwrap().contains_key(&address) {
             return Err(fault(format_args!(
                 "NVN device already initialized at {address:#x}"
             )));
-        };
+        }
         write_object()?;
-        entry.insert(DeviceRef(Arc::new(Identity {
+        self.live.write().unwrap().insert(
             address,
-            flags,
-            mode: AtomicU8::new(0),
-        })));
+            DeviceRef(Arc::new(Identity {
+                address,
+                flags,
+                mode: AtomicU8::new(0),
+            })),
+        );
         Ok(())
     }
 
@@ -116,14 +131,15 @@ impl Devices {
         address: u64,
         clear_object: impl FnOnce() -> Result<(), BootFault>,
     ) -> Result<(), BootFault> {
-        use std::collections::btree_map::Entry;
-        let Entry::Occupied(entry) = self.live.entry(address) else {
+        if !self.live.read().unwrap().contains_key(&address) {
             return Err(fault(format_args!(
                 "uninitialized NVN device at {address:#x}"
             )));
-        };
+        }
         clear_object()?;
-        entry.remove().0.mode.store(FINALIZED, Ordering::Release);
+        if let Some(removed) = self.live.write().unwrap().remove(&address) {
+            removed.0.mode.store(FINALIZED, Ordering::Release);
+        }
         Ok(())
     }
 

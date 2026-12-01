@@ -55,6 +55,7 @@ pub(super) struct Replicas {
     classes_mask: u64,
     extents: Vec<Range<u64>>,
     extent_scratch: Vec<Range<u64>>,
+    replica_buckets: [u64; 4],
     stale_removes: u32,
     min_start: u64,
     max_end: u64,
@@ -73,6 +74,7 @@ impl Default for Replicas {
             classes_mask: 0,
             extents: Vec::new(),
             extent_scratch: Vec::new(),
+            replica_buckets: [0; 4],
             stale_removes: 0,
             min_start: u64::MAX,
             max_end: 0,
@@ -121,6 +123,10 @@ impl Replicas {
             || self.classes_mask == 0
             || range.end <= self.min_start
             || range.start >= self.max_end
+            || !planes::buckets_intersect(
+                self.replica_buckets,
+                planes::range_buckets(range.start, range.end),
+            )
         {
             return false;
         }
@@ -134,6 +140,10 @@ impl Replicas {
         if range.is_empty() {
             return;
         }
+        self.replica_buckets = planes::buckets_or(
+            self.replica_buckets,
+            planes::range_buckets(range.start, range.end),
+        );
         const MERGE_GAP: u64 = 4096;
         let idx = self
             .extents
@@ -160,6 +170,7 @@ impl Replicas {
 
     fn refresh_extents(&mut self) {
         self.extents.clear();
+        self.replica_buckets = [0; 4];
         self.stale_removes = 0;
         self.extent_scratch.clear();
         self.extent_scratch
@@ -167,6 +178,10 @@ impl Replicas {
         self.extent_scratch.sort_unstable_by_key(|r| r.start);
         const MERGE_GAP: u64 = 4096;
         for range in self.extent_scratch.drain(..) {
+            self.replica_buckets = planes::buckets_or(
+                self.replica_buckets,
+                planes::range_buckets(range.start, range.end),
+            );
             if let Some(last) = self.extents.last_mut()
                 && range.start <= last.end.saturating_add(MERGE_GAP)
             {
@@ -455,6 +470,7 @@ impl Replicas {
                 self.min_start = u64::MAX;
                 self.max_end = 0;
                 self.extents.clear();
+                self.replica_buckets = [0; 4];
                 self.stale_removes = 0;
                 return;
             }

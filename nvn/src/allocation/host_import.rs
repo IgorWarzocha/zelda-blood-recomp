@@ -17,14 +17,23 @@ use std::{
     },
 };
 
-/// Aligned slab size for coalescing small CPU-accessible pools into shared DMA-BUF BOs.
-pub const SLAB_SIZE: u64 = 16 << 20;
+/// Aligned slab size for coalescing CPU-accessible pools into shared DMA-BUF BOs.
+pub const SLAB_SIZE: u64 = 64 << 20;
 /// Pools at or above this size get their own exact DMA-BUF BO unless already covered.
-pub const LARGE_POOL_THRESHOLD: u64 = 4 << 20;
-/// Hard ceiling on live imported DMA-BUF BOs to bound AMDGPU resident BO count.
-pub const MAX_HOST_IMPORT_BOS: usize = 256;
-/// Soft ceiling for creating new small (< 1 MiB) DMA-BUF BOs so large pools/slabs stay reserved.
-pub const SMALL_BO_CAP: usize = 192;
+pub const LARGE_POOL_THRESHOLD: u64 = SLAB_SIZE;
+/// Hard ceiling on live imported DMA-BUF BOs to bound AMDGPU resident BO count and
+/// RADV `ws->global_bo_list` submission validation overhead.
+pub const MAX_HOST_IMPORT_BOS: usize = 64;
+/// Minimum BO size eligible for standalone import after the small-BO reserve is full.
+const MIN_STANDALONE_BO_BYTES: u64 = 1 << 20;
+/// Reserve for early isolated (< 1 MiB) DMA-BUF BOs before restricting new BOs to
+/// coalesced/large >= 1 MiB regions.
+pub const SMALL_BO_CAP: usize = 24;
+
+fn disabled_by_env() -> bool {
+    static DISABLED: OnceLock<bool> = OnceLock::new();
+    *DISABLED.get_or_init(|| std::env::var_os("ZELDA_DISABLE_HOST_IMPORT").is_some())
+}
 
 static LIVE_BOS: AtomicUsize = AtomicUsize::new(0);
 static PEAK_BOS: AtomicUsize = AtomicUsize::new(0);
@@ -96,6 +105,9 @@ fn acquire_or_import(
     discard_epoch: u64,
     slab_owner: Arc<dyn Any + Send + Sync>,
 ) -> Result<Option<(Arc<HostImportSlab>, u64)>, Error> {
+    if disabled_by_env() {
+        return Ok(None);
+    }
     let device_id = Arc::as_ptr(ctx) as usize;
     let pool_start = canonical_ptr.as_ptr() as u64;
     let pool_end = pool_start
@@ -137,10 +149,11 @@ fn acquire_or_import(
         }
         return Ok(None);
     }
-    if import_size < (1 << 20) && guard.len() >= SMALL_BO_CAP {
+    if import_size < MIN_STANDALONE_BO_BYTES && guard.len() >= SMALL_BO_CAP {
         if !SMALL_CAP_WARNED.swap(true, Ordering::Relaxed) {
             eprintln!(
-                "nvn.host_import: small dma-buf BO cap ({SMALL_BO_CAP}/{MAX_HOST_IMPORT_BOS}) reached; reserving remaining BO slots for >= 1 MiB pools"
+                "nvn.host_import: small dma-buf BO cap ({SMALL_BO_CAP}/{MAX_HOST_IMPORT_BOS}) reached; reserving remaining BO slots for >= {} MiB pools/slabs",
+                MIN_STANDALONE_BO_BYTES >> 20,
             );
         }
         return Ok(None);

@@ -133,6 +133,7 @@ fn drive(
                     "nvn_queue_owner",
                     format_args!("queue={address}"),
                 );
+                guest.resources.drain_pending_alias_retires();
                 pump_one(&mut guest, space, progress, *address)?
             };
             trace_advance(*address, &advance);

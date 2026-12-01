@@ -29,6 +29,7 @@ enum Entry {
     Conditional(Conditional),
     Dispatch(compute::CapturedDispatch),
     Samples(nvn::Samples, Option<nvn::PhysicalSlice>),
+    Timestamp(nvn::PhysicalSlice, bool),
     Barrier(nvn::Barrier, bool),
 }
 
@@ -46,7 +47,7 @@ impl Entry {
             Self::Draw(draw) => Some(draw.packets()),
             Self::Conditional(body) => body.packets(),
             Self::Dispatch(body) => Some(&mut body.packets),
-            Self::Samples(..) | Self::Barrier(..) => None,
+            Self::Samples(..) | Self::Timestamp(..) | Self::Barrier(..) => None,
         }
     }
 
@@ -147,6 +148,10 @@ impl Window {
     ) {
         self.native.requirements.contextual();
         self.push(Entry::Samples(samples, destination));
+    }
+
+    pub(super) fn timestamp(&mut self, target: nvn::PhysicalSlice, top: bool) {
+        self.push(Entry::Timestamp(target, top));
     }
 
     pub(super) fn barrier(&mut self, barrier: nvn::Barrier, standalone: bool) {
@@ -518,16 +523,30 @@ impl Window {
                 let Some(samples) = owner.samples else {
                     return Err(fault("NVN samples passed needs precise occlusion queries"));
                 };
+                let resolved = destination
+                    .map(|at| owner.device.binding(at, 16))
+                    .transpose()
+                    .map_err(fault)?;
                 self.native.requirements.contextual();
                 let recording = self
                     .pending
                     .get_or_insert_with(|| owner.device.begin_recording());
                 owner
                     .device
-                    .record(recording, |r| match destination {
+                    .record(recording, |r| match &resolved {
                         Some(destination) => samples.report(r, destination),
                         None => samples.reset(r),
                     })
+                    .map_err(fault)
+            }
+            Step::Timestamp { address, top } => {
+                let target = owner.device.binding(*address, 16).map_err(fault)?;
+                let recording = self
+                    .pending
+                    .get_or_insert_with(|| owner.device.begin_recording());
+                owner
+                    .device
+                    .record(recording, |r| r.report_timestamp(&target, *top))
                     .map_err(fault)
             }
             Step::Barrier {
@@ -1080,6 +1099,15 @@ impl Window {
                         Some(destination) => samples.report(r, destination),
                         None => samples.reset(r),
                     })
+                    .map_err(fault)?;
+            }
+            Entry::Timestamp(target, top) => {
+                let recording = self
+                    .pending
+                    .get_or_insert_with(|| owner.device.begin_recording());
+                owner
+                    .device
+                    .record(recording, |r| r.report_timestamp(&target, top))
                     .map_err(fault)?;
             }
             Entry::Barrier(barrier, standalone) => {

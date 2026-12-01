@@ -54,45 +54,6 @@ mod resident {
 }
 pub(in crate::graphics) use resident::ResidentCompare;
 
-/// Coalesced set of physical byte ranges touched in the current chunk.
-#[derive(Default)]
-pub(super) struct TouchedRanges {
-    intervals: residency::Intervals<()>,
-    recent: [(u64, u64); 8],
-}
-
-impl TouchedRanges {
-    pub(super) fn clear(&mut self) {
-        self.intervals.clear();
-        self.recent = [(0, 0); 8];
-    }
-
-    #[inline]
-    pub(super) fn any_overlap(&self, range: &Range<u64>) -> bool {
-        self.intervals.any_overlap(range.clone())
-    }
-
-    #[inline]
-    pub(super) fn insert(&mut self, range: Range<u64>) {
-        if range.is_empty() {
-            return;
-        }
-        if let Some(pos) = self
-            .recent
-            .iter()
-            .position(|&(s, e)| s < e && s <= range.start && range.end <= e)
-        {
-            if pos > 0 {
-                self.recent[..=pos].rotate_right(1);
-            }
-            return;
-        }
-        self.recent.rotate_right(1);
-        self.recent[0] = (range.start, range.end);
-        self.intervals.set(range, ());
-    }
-}
-
 /// Owned by one Ready interval under the SDK owner. Its logical count does not
 /// include physical seed copies, so predicate cursors keep original indices.
 #[derive(Default)]
@@ -102,7 +63,6 @@ pub(in crate::graphics) struct IssuePreparation {
     pub(super) workers: Option<Arc<nvn::RecordingPool>>,
     pub(super) observation: memory::CpuWriteObservation,
     pub(super) leading_seeds: Vec<(nvn::PhysicalSlice, nvn::PhysicalSlice)>,
-    pub(super) chunk_touched: TouchedRanges,
     pub(super) link_cache: LinkImagesCache,
     pub(super) prepared: usize,
 }
@@ -351,9 +311,6 @@ impl Resources {
             self.append_issue_input(device, loan, preparation, &comparison, input)?;
         }
         let extra = inputs.extra.map(|(seed, program)| {
-            for s in &seed.physical {
-                preparation.chunk_touched.insert(s.range.clone());
-            }
             preparation.aliases.as_mut().unwrap().push_seed(
                 &mut self.aliases,
                 program,
@@ -389,10 +346,10 @@ impl Resources {
         mut input: OperationInput,
     ) -> Result<SeedAdmitted, BootFault> {
         if input.has_seed() {
-            let can_hoist = preparation.aliases.as_ref().is_none_or(|a| !a.has_waits())
+            let can_hoist = preparation.prepared == 0
+                && preparation.aliases.as_ref().is_none_or(|a| !a.has_waits())
                 && input.seeds().iter().all(|s| {
-                    !preparation.chunk_touched.any_overlap(&s.range)
-                        && !self.aliases.may_have_image(&s.range)
+                    !self.aliases.may_have_image(&s.range)
                         && preparation
                             .aliases
                             .as_ref()
@@ -404,9 +361,6 @@ impl Resources {
             let aliases = preparation
                 .aliases
                 .get_or_insert_with(|| self.aliases.prefix(preparation.workers.clone()));
-            for s in input.seeds() {
-                preparation.chunk_touched.insert(s.range.clone());
-            }
             if can_hoist {
                 if let Some(ranges) = input.take_seed_ranges() {
                     preparation.leading_seeds.extend(ranges);
@@ -449,19 +403,6 @@ impl Resources {
             .get_or_insert_with(|| self.aliases.prefix(preparation.workers.clone()));
         let _trace =
             platform::frame_trace::Span::begin("nvn_issue_aliases", format_args!("programs=1"));
-        for (pool, range) in &input.plan.buffers.reads {
-            if let Some(phys) = pool.cpu_physical_range(range) {
-                preparation.chunk_touched.insert(phys);
-            }
-        }
-        for write in input.plan.buffers.writes.iter() {
-            if let Some(phys) = write.pool.cpu_physical_range(&write.range) {
-                preparation.chunk_touched.insert(phys);
-            }
-        }
-        for range in program.predicate_read_ranges() {
-            preparation.chunk_touched.insert(range);
-        }
         let mut link_images =
             LinkImages::with_cache(&self.images, &self.pools, &mut preparation.link_cache);
         let (points, report_demands) = input.alias_input();

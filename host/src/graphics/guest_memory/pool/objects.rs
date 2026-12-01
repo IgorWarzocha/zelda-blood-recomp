@@ -48,9 +48,93 @@ impl Entries {
 pub(in crate::graphics) struct BufferObjects {
     pools: Entries,
     buffers: buffers::Shared,
+    authority: super::super::coherency::Authority,
+    pending_alias_retires: super::super::PendingAliasRetires,
 }
 
 impl BufferObjects {
+    pub(in crate::graphics) fn pool_range(
+        &self,
+        object: u64,
+        offset: u64,
+        size: u64,
+    ) -> Result<u64, BootFault> {
+        let p = self.pools.require(object)?;
+        if p.flags & GPU_NO_ACCESS != 0 {
+            return Err(fault(("NVN pool is not GPU accessible", object)));
+        }
+        p.range(offset, size)
+    }
+
+    pub(in crate::graphics) fn pool_remaining(
+        &self,
+        object: u64,
+        offset: u64,
+        size: u64,
+    ) -> Result<u64, BootFault> {
+        let p = self.pools.require(object)?;
+        fit(offset, size, p.size)?;
+        Ok(p.size - offset)
+    }
+
+    /// Fast path for `nvn{MemoryPool,Buffer}{Flush,Invalidate}MappedRange` without
+    /// acquiring `owners.gpu`. Returns `Ok(false)` only when fallback to `owners.gpu`
+    /// is required (non-direct-coherent flush or unguarded host invalidate).
+    pub(in crate::graphics) fn try_mapped_range(
+        &self,
+        call: &mut Call<'_>,
+        name: &str,
+    ) -> Result<bool, BootFault> {
+        let x = call.cpu.x;
+        let obj = x[0];
+        let buffer = name.starts_with("nvnBuffer");
+        let (pool, offset, size) = if buffer {
+            let (object, pool_serial, offset, size) = self.buffers.lookup(Some(call.cpu), obj)?;
+            let live = self.pools.require(object)?;
+            if live.serial != pool_serial {
+                return Err(fault(("NVN buffer backing has been replaced", obj)));
+            }
+            (live, offset, size)
+        } else {
+            let p = self.pools.require(obj)?;
+            let size = p.size;
+            (p, 0, size)
+        };
+        fit(x[1], x[2], size)?;
+        if pool.cpu().is_none() || pool.native.is_none() || x[2] == 0 {
+            return Ok(true);
+        }
+        let start = pool.range(offset + x[1], x[2])?;
+        if name.contains("Invalidate") {
+            let lazy = crate::active::with_rest(|rest| rest.cpu_guard.is_some());
+            if !lazy {
+                return Ok(false);
+            }
+            platform::frame_trace::event(
+                "nvn_mapped_invalidate",
+                format_args!("address={start} bytes={} lazy=true", x[2]),
+            );
+            return Ok(true);
+        }
+        if !pool.is_direct_coherent() {
+            return Ok(false);
+        }
+        let _flush = platform::frame_trace::Span::begin(
+            "nvn_mapped_flush",
+            format_args!("bytes={}", x[2]),
+        );
+        let end = add(start, x[2])?;
+        let gaps = self.authority.direct_coherent_flush_gaps(start, end)?;
+        let base = pool.cpu_slice(start, x[2])?.address();
+        for gap in gaps {
+            let phys_start = base + (gap.start - start);
+            let phys_range = phys_start..phys_start + (gap.end - gap.start);
+            super::super::raw_words::clear_direct_shadows(&phys_range);
+            self.pending_alias_retires.push(phys_range);
+        }
+        Ok(true)
+    }
+
     pub(in crate::graphics) fn invoke(
         &self,
         call: &mut Call<'_>,
@@ -120,6 +204,8 @@ impl Resources {
         BufferObjects {
             pools: self.pools.entries.clone(),
             buffers: self.pools.buffers.clone(),
+            authority: self.coherence.authority.clone(),
+            pending_alias_retires: self.pending_alias_retires.clone(),
         }
     }
 }

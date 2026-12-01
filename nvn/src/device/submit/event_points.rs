@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 pub(in crate::device) struct Cuts {
     rows: Vec<Cut>,
     shaders: usize,
+    trailing_aux: usize,
 }
 
 enum Kind {
@@ -28,6 +29,10 @@ impl Cuts {
 
     pub(super) fn begin_program(&mut self, shaders: bool) {
         self.shaders += usize::from(shaders);
+    }
+
+    pub(super) fn set_trailing_aux(&mut self, commands: usize) {
+        self.trailing_aux = commands;
     }
 
     pub(super) fn record_event(&mut self, address: u64, after: usize) {
@@ -79,7 +84,11 @@ impl Cuts {
         device: &mut Device,
         buffers: &mut Cow<'a, [vk::CommandBufferSubmitInfo<'b>]>,
     ) -> Result<Prepared, Error> {
-        let mut result = Prepared::default();
+        let mut result = Prepared {
+            points: Vec::new(),
+            insertions: Vec::new(),
+            trailing_aux: self.trailing_aux,
+        };
         if self.rows.is_empty() {
             return Ok(result);
         }
@@ -137,6 +146,7 @@ impl Cuts {
 pub(super) struct Prepared {
     points: Vec<Point>,
     insertions: Vec<usize>,
+    trailing_aux: usize,
 }
 
 struct Point {
@@ -171,20 +181,26 @@ impl Prepared {
         &mut self,
         epoch: usize,
         end: usize,
-        terminal_wait: bool,
+        has_tail_snapshot: bool,
+        last_wait_at: Option<usize>,
         tail: u64,
     ) {
         for point in &mut self.points {
             point.after += epoch;
         }
-        // If there is no later operation, the final signal itself is exactly
-        // the event point. Do not emit an empty second submit just for a tail.
-        if let Some(last) = self
-            .points
-            .last_mut()
-            .filter(|p| p.after == end && !terminal_wait)
-        {
-            last.value = tail;
+        // If there is no later operation (only trailing host-visibility auxiliary CBs
+        // after an event signal, with no wait crossing that boundary), the final
+        // submission signal itself is the event point. Avoid a separate submit.
+        if let Some(last) = self.points.last_mut() {
+            let wait_after = last_wait_at.is_some_and(|at| at >= last.after);
+            let at_end = last.after == end
+                || (!has_tail_snapshot
+                    && matches!(last.kind, Kind::Event(_))
+                    && last.after + self.trailing_aux == end);
+            if at_end && !wait_after {
+                last.after = end;
+                last.value = tail;
+            }
         }
     }
 

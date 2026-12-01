@@ -35,7 +35,11 @@ enum Step {
         local: Arc<LocalOwners>,
     },
     Samples {
-        destination: Option<nvn::PhysicalSlice>,
+        destination: Option<u64>,
+    },
+    Timestamp {
+        address: u64,
+        top: bool,
     },
     Barrier {
         barrier: nvn::Barrier,

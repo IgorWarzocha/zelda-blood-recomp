@@ -21,18 +21,26 @@ mod native {
         can_retry: bool,
     ) -> Result<Option<Deferred>, BootFault> {
         if meta.special == SpecialProc::CommandBufferInitialize {
-            return with_native_owner(
+            let device_ref =
+                super::super::devices::lookup_shared(&owners.device_abi, cpu.x[1])?;
+            let sealing = owners.sealing.clone();
+            return with_owner_marked(
                 cpu,
-                &owners.gpu,
                 &owners.recorders,
                 "NVN recorder registry",
-                |gpu, book, cpu, waited| {
+                |book, cpu, waited| {
                     let mut call = Call {
                         cpu,
                         deferred: None,
                         can_retry,
                     };
-                    guest_commands::initialize_native(gpu, book, &mut call, waited)?;
+                    guest_commands::initialize_native_shared(
+                        device_ref,
+                        sealing,
+                        book,
+                        &mut call,
+                        waited,
+                    )?;
                     Ok(call.deferred)
                 },
             );
@@ -102,14 +110,15 @@ pub(super) fn invoke(
     }
     let (recorder, hit) = select(cpu, owners, meta.special, can_retry)?;
     if meta.recorder_resources {
-        // Resource lookup is immutable and short. Keep both its original owners
-        // and any failure, then release GuestDevice before waiting for this
-        // recorder. Resource errors still follow its tombstone/open checks.
-        let inputs = with_owner_marked(cpu, &owners.gpu, "native NVN device", |gpu, cpu, _| {
-            Ok(guest_commands::RecorderResources::capture(
-                gpu, &cpu.x, meta.name,
-            ))
-        })?;
+        // Resource lookup uses shared RwLock mirrors independently of owners.gpu.
+        // Resource errors still follow the recorder's tombstone/open checks.
+        let inputs = guest_commands::RecorderResources::capture_shared(
+            &owners.buffers,
+            &owners.programs,
+            &owners.descriptor_objects,
+            &cpu.x,
+            meta.name,
+        );
         return with_owner_marked(
             cpu,
             recorder.state(),
@@ -155,6 +164,7 @@ pub(super) fn invoke(
                 guest_commands::record_local(
                     state,
                     &owners.recorders,
+                    &owners.lists,
                     &recorder,
                     &mut call,
                     meta.name,

@@ -69,8 +69,47 @@ pub(crate) struct Group {
     plan: Option<Box<Plan>>,
     guest_span: Option<(Range<u64>, bool)>,
     guest_envelope: Option<Range<u64>>,
+    guest_buckets: [u64; 4],
     has_guest_access: bool,
     pure_private: bool,
+}
+
+/// 256-bit conservative address-bucket mask (4 MiB per bit, wrapping every 1 GiB).
+#[inline]
+pub(crate) fn range_buckets(start: u64, end: u64) -> [u64; 4] {
+    if start >= end {
+        return [0; 4];
+    }
+    const SHIFT: u32 = 22;
+    let first = start >> SHIFT;
+    let last = (end - 1) >> SHIFT;
+    if last - first >= 255 {
+        return [u64::MAX; 4];
+    }
+    let mut mask = [0u64; 4];
+    for b in first..=last {
+        let idx = (b & 255) as usize;
+        mask[idx >> 6] |= 1u64 << (idx & 63);
+    }
+    mask
+}
+
+#[inline]
+pub(crate) fn buckets_or(a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
+    [a[0] | b[0], a[1] | b[1], a[2] | b[2], a[3] | b[3]]
+}
+
+#[inline]
+pub(crate) fn buckets_intersect(a: [u64; 4], b: [u64; 4]) -> bool {
+    ((a[0] & b[0]) | (a[1] & b[1]) | (a[2] & b[2]) | (a[3] & b[3])) != 0
+}
+
+fn spans_buckets(spans: &[Range<u64>]) -> [u64; 4] {
+    let mut mask = [0u64; 4];
+    for span in spans {
+        mask = buckets_or(mask, range_buckets(span.start, span.end));
+    }
+    mask
 }
 
 #[inline]
@@ -231,6 +270,11 @@ impl Group {
     }
 
     #[inline]
+    pub(crate) fn guest_buckets(&self) -> [u64; 4] {
+        self.guest_buckets
+    }
+
+    #[inline]
     pub(crate) fn has_guest_writes(&self) -> bool {
         if let Some(plan) = self.plan.as_deref() {
             plan.guest_writes
@@ -245,6 +289,7 @@ impl Group {
     /// bytes are covered or that a guest pool is still registered.
     pub(crate) fn visit_alias_rows(
         &self,
+        live_buckets: [u64; 4],
         may_bridge: &mut impl FnMut(Range<u64>) -> bool,
         mut visit: impl FnMut(&crate::allocation::Span, bool, bool),
     ) {
@@ -254,6 +299,16 @@ impl Group {
         if let Some(plan) = self.plan.as_deref() {
             let spans = plan.guest_spans.as_ref();
             if spans.is_empty() {
+                return;
+            }
+            if !buckets_intersect(self.guest_buckets, live_buckets) {
+                if plan.guest_writes {
+                    for effect in &plan.effects {
+                        if effect.guest_span != u32::MAX && effect.write {
+                            visit(&effect.span, true, false);
+                        }
+                    }
+                }
                 return;
             }
             if spans.len() == 1 {
@@ -285,7 +340,9 @@ impl Group {
             let mut overflow = Vec::new();
             if spans.len() <= 64 {
                 for (i, span) in spans.iter().enumerate() {
-                    if may_bridge(span.clone()) {
+                    if buckets_intersect(range_buckets(span.start, span.end), live_buckets)
+                        && may_bridge(span.clone())
+                    {
                         mask |= 1u64 << i;
                         any_bridge = true;
                     }
@@ -293,7 +350,9 @@ impl Group {
             } else {
                 overflow.resize(spans.len(), false);
                 for (i, span) in spans.iter().enumerate() {
-                    if may_bridge(span.clone()) {
+                    if buckets_intersect(range_buckets(span.start, span.end), live_buckets)
+                        && may_bridge(span.clone())
+                    {
                         overflow[i] = true;
                         any_bridge = true;
                     }
@@ -318,7 +377,8 @@ impl Group {
             }
         } else if let [row] = self.rows.as_ref() {
             if let Some((span, write)) = &self.guest_span {
-                let bridge = may_bridge(span.clone());
+                let bridge = buckets_intersect(self.guest_buckets, live_buckets)
+                    && may_bridge(span.clone());
                 if bridge || *write {
                     visit(&row.range.span, *write, bridge);
                 }
@@ -362,18 +422,21 @@ impl From<Vec<PhysicalUse>> for PhysicalInputs {
                 plan: None,
                 guest_span: None,
                 guest_envelope: None,
+                guest_buckets: [0; 4],
                 has_guest_access: false,
                 pure_private: true,
             })));
         }
         let plan = Plan::new(&rows).map(Box::new);
-        let (guest_envelope, has_guest_access) = match &plan {
+        let (guest_envelope, guest_buckets, has_guest_access) = match &plan {
             Some(plan) => (
                 spans_envelope(&plan.guest_spans),
+                spans_buckets(&plan.guest_spans),
                 !plan.guest_spans.is_empty(),
             ),
             None => (
                 None,
+                [u64::MAX; 4],
                 rows.iter()
                     .any(|row| plan::effect(row) && row.range.span.buffer.guest_origin.get().is_some()),
             ),
@@ -383,6 +446,7 @@ impl From<Vec<PhysicalUse>> for PhysicalInputs {
             plan,
             guest_span: None,
             guest_envelope,
+            guest_buckets,
             has_guest_access,
             pure_private: false,
         })))
@@ -464,12 +528,16 @@ impl PhysicalInputs {
             None
         };
         let guest_envelope = guest_span.as_ref().map(|(span, _)| span.clone());
+        let guest_buckets = guest_span
+            .as_ref()
+            .map_or([0; 4], |(span, _)| range_buckets(span.start, span.end));
         let has_guest_access = guest_span.is_some();
         Self::from_groups(Inputs::One(Arc::new(Group {
             rows: Box::new([row]),
             plan: None,
             guest_span,
             guest_envelope,
+            guest_buckets,
             has_guest_access,
             pure_private,
         })))
@@ -523,18 +591,21 @@ impl PhysicalInputs {
                 plan: None,
                 guest_span: None,
                 guest_envelope: None,
+                guest_buckets: [0; 4],
                 has_guest_access: false,
                 pure_private: true,
             }))));
         }
         let plan = Plan::from_single_slice_reads(slice, &rows).map(Box::new);
-        let (guest_envelope, has_guest_access) = match &plan {
+        let (guest_envelope, guest_buckets, has_guest_access) = match &plan {
             Some(plan) => (
                 spans_envelope(&plan.guest_spans),
+                spans_buckets(&plan.guest_spans),
                 !plan.guest_spans.is_empty(),
             ),
             None => (
                 None,
+                [u64::MAX; 4],
                 rows.iter()
                     .any(|row| plan::effect(row) && row.range.span.buffer.guest_origin.get().is_some()),
             ),
@@ -544,6 +615,7 @@ impl PhysicalInputs {
             plan,
             guest_span: None,
             guest_envelope,
+            guest_buckets,
             has_guest_access,
             pure_private: false,
         }))))

@@ -122,6 +122,7 @@ impl PhysicalAccesses {
 
     pub fn visit_alias_rows(
         &self,
+        live_buckets: [u64; 4],
         mut may_bridge: impl FnMut(Range<u64>) -> bool,
         mut visit: impl FnMut(PhysicalAccess, bool),
     ) {
@@ -130,8 +131,11 @@ impl PhysicalAccesses {
             if !summary.any_access {
                 return;
             }
-            if summary.known_complete && !summary.writes && summary.has_envelope {
-                if !may_bridge(summary.min_addr..summary.max_addr) {
+            if summary.known_complete && !summary.writes {
+                if !crate::physical::inputs::buckets_intersect(summary.buckets, live_buckets) {
+                    return;
+                }
+                if summary.has_envelope && !may_bridge(summary.min_addr..summary.max_addr) {
                     return;
                 }
             }
@@ -144,13 +148,17 @@ impl PhysicalAccesses {
                 }
             };
             for group in launch.input_groups() {
-                group.visit_alias_rows(&mut may_bridge, &mut live);
+                group.visit_alias_rows(live_buckets, &mut may_bridge, &mut live);
             }
             for operand in launch.buffer_operands() {
                 if let Some(origin) = operand.span.buffer.guest_origin.get() {
                     let value = launch_access(&operand.span, operand.scope.write);
                     if origin.contains(value.address, value.size) {
-                        let bridge = may_bridge(value.address..value.address + value.size);
+                        let end = value.address + value.size;
+                        let bridge = crate::physical::inputs::buckets_intersect(
+                            crate::physical::inputs::range_buckets(value.address, end),
+                            live_buckets,
+                        ) && may_bridge(value.address..end);
                         if bridge || value.write {
                             visit(value, bridge);
                         }

@@ -21,8 +21,39 @@ pub(super) struct Planes {
     // Sorted, coalesced conservative superset of `Image` intervals in `all`
     // for L1-resident negative filtering across raw-buffer alias probes.
     image_extents: Vec<Range<u64>>,
+    // Conservative 256-bit 4 MiB bucket mask matching `nvn::physical::inputs::range_buckets`.
+    image_buckets: [u64; 4],
     stale_removes: u32,
     image_insert_gen: u64,
+}
+
+#[inline]
+pub(super) fn range_buckets(start: u64, end: u64) -> [u64; 4] {
+    if start >= end {
+        return [0; 4];
+    }
+    const SHIFT: u32 = 22;
+    let first = start >> SHIFT;
+    let last = (end - 1) >> SHIFT;
+    if last - first >= 255 {
+        return [u64::MAX; 4];
+    }
+    let mut mask = [0u64; 4];
+    for b in first..=last {
+        let idx = (b & 255) as usize;
+        mask[idx >> 6] |= 1u64 << (idx & 63);
+    }
+    mask
+}
+
+#[inline]
+pub(super) fn buckets_or(a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
+    [a[0] | b[0], a[1] | b[1], a[2] | b[2], a[3] | b[3]]
+}
+
+#[inline]
+pub(super) fn buckets_intersect(a: [u64; 4], b: [u64; 4]) -> bool {
+    ((a[0] & b[0]) | (a[1] & b[1]) | (a[2] & b[2]) | (a[3] & b[3])) != 0
 }
 
 // Only immutable ledger queries are exposed. All mutations below maintain
@@ -41,6 +72,11 @@ impl Planes {
     #[inline]
     pub fn has_any_images(&self) -> bool {
         !self.image_extents.is_empty()
+    }
+
+    #[inline]
+    pub fn image_buckets(&self) -> [u64; 4] {
+        self.image_buckets
     }
 
     #[inline]
@@ -107,6 +143,7 @@ impl Planes {
         if range.is_empty() {
             return;
         }
+        self.image_buckets = buckets_or(self.image_buckets, range_buckets(range.start, range.end));
         self.image_insert_gen = self.image_insert_gen.wrapping_add(1);
         let idx = self
             .image_extents
@@ -136,6 +173,7 @@ impl Planes {
     pub fn maybe_refresh_image_extents(&mut self) {
         if !self.live_images.any() {
             self.image_extents.clear();
+            self.image_buckets = [0; 4];
             self.stale_removes = 0;
         } else if self.stale_removes >= STALE_REFRESH_THRESHOLD {
             self.refresh_image_extents();
@@ -147,11 +185,13 @@ impl Planes {
             return;
         }
         self.image_extents.clear();
+        self.image_buckets = [0; 4];
         self.stale_removes = 0;
         if !self.live_images.any() {
             return;
         }
         for (range, ()) in self.live_images.ranges() {
+            self.image_buckets = buckets_or(self.image_buckets, range_buckets(range.start, range.end));
             if let Some(last) = self.image_extents.last_mut()
                 && range.start <= last.end.saturating_add(MERGE_GAP)
             {
@@ -170,6 +210,7 @@ impl Planes {
             self.live_images.remove(range.clone());
             if !self.live_images.any() {
                 self.image_extents.clear();
+                self.image_buckets = [0; 4];
                 self.stale_removes = 0;
             } else {
                 self.stale_removes = self.stale_removes.saturating_add(1);
@@ -200,6 +241,7 @@ impl Planes {
             self.live_images.remove_disjoint(ranges);
             if !self.live_images.any() {
                 self.image_extents.clear();
+                self.image_buckets = [0; 4];
                 self.stale_removes = 0;
             } else {
                 self.stale_removes = self.stale_removes.saturating_add(1);
@@ -213,6 +255,7 @@ impl Planes {
             self.live_images.remove(range.clone());
             if !self.live_images.any() {
                 self.image_extents.clear();
+                self.image_buckets = [0; 4];
                 self.stale_removes = 0;
             } else {
                 self.stale_removes = self.stale_removes.saturating_add(1);
@@ -244,6 +287,7 @@ impl Planes {
         self.all.merge_overlay(overlay.all, |_| true);
         if !self.live_images.any() {
             self.image_extents.clear();
+            self.image_buckets = [0; 4];
             self.stale_removes = 0;
             return;
         }

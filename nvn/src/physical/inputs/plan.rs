@@ -151,17 +151,18 @@ impl Plan {
 
     pub(super) fn new(rows: &[PhysicalUse]) -> Option<Self> {
         let context = rows.first()?.range.span.buffer.ctx.clone();
-        let mut mappings: Vec<Arc<Mapping>> = Vec::new();
-        let mut uploads: Vec<Arc<crate::program::shader_data::Receipt>> = Vec::new();
+        let mut mappings: Vec<Arc<Mapping>> = Vec::with_capacity(rows.len().min(8));
+        let mut uploads: Vec<Arc<crate::program::shader_data::Receipt>> =
+            Vec::with_capacity(rows.len().min(8));
         let mut seen_maps: Option<FastHashSet<usize>> = None;
         let mut seen_uploads: Option<FastHashSet<usize>> = None;
         let mut last_mapping: *const Mapping = std::ptr::null();
         let mut last_upload: *const crate::program::shader_data::Receipt = std::ptr::null();
-        let mut logical_reads: Vec<(u64, u64)> = Vec::new();
+        let mut logical_reads: Vec<(u64, u64)> = Vec::with_capacity(rows.len());
         let mut logical_writes: Vec<(u64, u64)> = Vec::new();
         let mut reads_compact = 0usize;
         let mut writes_compact = 0usize;
-        let mut effects = Vec::new();
+        let mut effects = Vec::with_capacity(rows.len());
         let mut guest_writes = false;
         let mut scope = Effects::default();
         for input in rows {

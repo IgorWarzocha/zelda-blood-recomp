@@ -149,6 +149,18 @@ fn wanted_ranges(
     if reads.is_empty() && writes.is_empty() {
         return Ok(Vec::new());
     }
+    let may_hit = active::with_rest(|rest| {
+        let Some(guard) = rest.cpu_guard.as_ref() else {
+            return false;
+        };
+        reads
+            .iter()
+            .chain(writes.iter())
+            .any(|&(address, bytes)| bytes != 0 && guard.may_overlap_fast(address, bytes))
+    });
+    if !may_hit {
+        return Ok(Vec::new());
+    }
     active::with_space(|memory| Ok(wanted_ranges_in(memory, reads, writes)))
         .map_err(|detail| BootFault::Memory { detail })
 }

@@ -205,26 +205,34 @@ impl Index {
         let Some(entries) = self.0.lock().unwrap().take() else {
             return;
         };
+        let count = entries.len();
+        let mut retired: Vec<Box<dyn Send>> = Vec::new();
         for slot in entries.values() {
             if let Some(slot) = slot.upgrade() {
-                match scope {
+                let item = match scope {
                     Some(key) => slot.close_scope(key),
                     None => slot.revoke(),
+                };
+                if let Some(item) = item {
+                    retired.push(item);
                 }
             }
         }
-        if scope.is_none() && !entries.is_empty() {
+        if !retired.is_empty() {
+            crate::graphics::guest_commands::offload_drop(retired);
+        }
+        if scope.is_none() && count != 0 {
             platform::frame_trace::event(
                 "nvn_descriptor_cache_revoke",
-                format_args!("products={}", entries.len()),
+                format_args!("products={count}"),
             );
         }
     }
 }
 
 trait Revoke: Send + Sync {
-    fn revoke(&self);
-    fn close_scope(&self, key: usize);
+    fn revoke(&self) -> Option<Box<dyn Send>>;
+    fn close_scope(&self, key: usize) -> Option<Box<dyn Send>>;
 }
 
 struct Subscription {
@@ -284,8 +292,8 @@ impl<T> Slot<T> {
     }
 }
 
-impl<T: Send> Revoke for Slot<T> {
-    fn revoke(&self) {
+impl<T: Send + 'static> Revoke for Slot<T> {
+    fn revoke(&self) -> Option<Box<dyn Send>> {
         let retired = {
             let mut state = self.state.lock().unwrap();
             self.qualified_scope.store(0, Ordering::Release);
@@ -298,10 +306,10 @@ impl<T: Send> Revoke for Slot<T> {
                 None
             }
         };
-        drop(retired);
+        retired.map(|item| Box::new(item) as Box<dyn Send>)
     }
 
-    fn close_scope(&self, key: usize) {
+    fn close_scope(&self, key: usize) -> Option<Box<dyn Send>> {
         let (retired, subscription) = {
             let mut state = self.state.lock().unwrap();
             let subscription = state
@@ -319,7 +327,7 @@ impl<T: Send> Revoke for Slot<T> {
             (retired, subscription)
         };
         drop(subscription);
-        drop(retired);
+        retired.map(|item| Box::new(item) as Box<dyn Send>)
     }
 }
 

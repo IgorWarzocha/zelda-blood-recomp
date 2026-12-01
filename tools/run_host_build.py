@@ -12,7 +12,7 @@ import tomllib
 from run_memory import cgroup_directory, table
 
 
-REQUIRED_RUST = "1.100.0"
+REQUIRED_RUST = "1.100.1"
 
 
 def configured_rustc(env):

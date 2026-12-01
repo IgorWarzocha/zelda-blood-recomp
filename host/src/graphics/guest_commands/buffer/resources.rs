@@ -25,6 +25,35 @@ impl Resources {
         )
     }
 
+    /// Lock-free capture using shared `RwLock` mirrors without locking `owners.gpu`.
+    pub(in crate::graphics) fn capture_shared(
+        buffers: &crate::graphics::guest_memory::BufferObjects,
+        programs: &crate::graphics::guest_shaders::SharedPrograms,
+        descriptors: &crate::graphics::guest_memory::DescriptorObjects,
+        x: &[u64],
+        name: &str,
+    ) -> Self {
+        match name {
+            "nvnCommandBufferAddCommandMemory" => Self::CommandMemory {
+                size: x[3],
+                capacity: command_capacity_shared(buffers, x),
+            },
+            "nvnCommandBufferSetShaderScratchMemory" => Self::Scratch(if x[1] != 0 {
+                buffers.pool_range(x[1], x[2], x[3]).map(|_| ())
+            } else if x[2] != 0 || x[3] != 0 {
+                Err(fault("NVN shader scratch range has no memory pool"))
+            } else {
+                Ok(())
+            }),
+            _ => Self::Binding(RetainedBinding::capture_shared(
+                programs,
+                descriptors,
+                x,
+                name,
+            )),
+        }
+    }
+
     /// No byte read, analysis nomination, recorder mutation or guest callback.
     pub(in crate::graphics) fn capture(guest: &GuestDevice, x: &[u64], name: &str) -> Self {
         match name {
@@ -80,6 +109,20 @@ impl Resources {
         }
         Ok(())
     }
+}
+
+fn command_capacity_shared(
+    buffers: &crate::graphics::guest_memory::BufferObjects,
+    x: &[u64],
+) -> Result<Option<u64>, BootFault> {
+    if x[1] == 0 {
+        return Ok(None);
+    }
+    if !x[2].is_multiple_of(4) {
+        return Err(fault(("unaligned NVN command memory offset", x[2])));
+    }
+    let checked = if x[3] == COMMAND_MIN { 1 } else { x[3] };
+    Ok(Some(buffers.pool_remaining(x[1], x[2], checked)?.min(x[3])))
 }
 
 fn command_capacity(guest: &GuestDevice, x: &[u64]) -> Result<Option<u64>, BootFault> {

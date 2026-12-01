@@ -1,7 +1,7 @@
 //! Native instructions wait in the kernel until their canonical page is ready.
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use super::{MADV_DONTNEED, PAGE_SIZE, madvise};
@@ -62,6 +62,9 @@ struct Inner {
     sync_fd: OwnedFd,
     state: Mutex<State>,
     running: AtomicBool,
+    bounds_seq: AtomicU64,
+    min_page: AtomicU64,
+    max_page_end: AtomicU64,
 }
 
 /// Shared control for the address space's one synchronous native-fault broker.
@@ -75,7 +78,25 @@ impl CpuGuard {
             sync_fd,
             state: Mutex::new(State::default()),
             running: AtomicBool::new(false),
+            bounds_seq: AtomicU64::new(0),
+            min_page: AtomicU64::new(u64::MAX),
+            max_page_end: AtomicU64::new(0),
         }))
+    }
+
+    #[inline]
+    fn publish_bounds(&self, pages: &pages::GuardedPages) {
+        let (min, max) = pages.bounds();
+        let seq = self.0.bounds_seq.load(Ordering::Relaxed);
+        self.0
+            .bounds_seq
+            .store(seq.wrapping_add(1), Ordering::Release);
+        std::sync::atomic::fence(Ordering::Release);
+        self.0.min_page.store(min, Ordering::Relaxed);
+        self.0.max_page_end.store(max, Ordering::Relaxed);
+        self.0
+            .bounds_seq
+            .store(seq.wrapping_add(2), Ordering::Release);
     }
 
     pub(super) fn state(&self) -> io::Result<std::sync::MutexGuard<'_, State>> {
@@ -136,6 +157,7 @@ impl CpuGuard {
             let end = state.views.remove(index).end;
             state.sync.invalidate_source_receipts(start, end);
             state.pages.remove(start, end);
+            self.publish_bounds(&state.pages);
         }
     }
 
@@ -172,6 +194,7 @@ impl CpuGuard {
             .sync
             .invalidate_source_receipts_for(start, end, "gpu-guard");
         state.pages.assign(start, end, generation);
+        self.publish_bounds(&state.pages);
         let mut index = 0;
         while index < newly_revoked.len() {
             let first = newly_revoked[index];
@@ -215,6 +238,7 @@ impl CpuGuard {
                     at += mapped;
                 }
             }
+            self.publish_bounds(&state.pages);
             return Ok(true);
         }
         let mut complete = true;
@@ -228,11 +252,36 @@ impl CpuGuard {
                 None => {}
             }
         }
+        self.publish_bounds(&state.pages);
         Ok(complete)
     }
 
-    pub fn overlaps(&self, address: u64, size: u64) -> bool {
+    /// Lock-free conservative bounding-box check. Returns `false` only when
+    /// `[address, address + size)` is proven disjoint from all guarded pages.
+    #[inline]
+    pub fn may_overlap_fast(&self, address: u64, size: u64) -> bool {
         if size == 0 {
+            return false;
+        }
+        let Ok((start, end)) = span(address, size) else {
+            return true;
+        };
+        let seq1 = self.0.bounds_seq.load(Ordering::Acquire);
+        if seq1 & 1 != 0 {
+            return true;
+        }
+        let min = self.0.min_page.load(Ordering::Relaxed);
+        let max = self.0.max_page_end.load(Ordering::Relaxed);
+        std::sync::atomic::fence(Ordering::Acquire);
+        let seq2 = self.0.bounds_seq.load(Ordering::Relaxed);
+        if seq1 != seq2 {
+            return true;
+        }
+        min < max && start < max && end > min
+    }
+
+    pub fn overlaps(&self, address: u64, size: u64) -> bool {
+        if !self.may_overlap_fast(address, size) {
             return false;
         }
         let Ok((start, end)) = span(address, size) else {

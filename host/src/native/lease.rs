@@ -19,7 +19,7 @@ pub(super) fn service() -> LeaseService {
         let start = Instant::now();
         let service = active::with_rest(|rest| {
             let lease = rest.dispatch_lease.as_ref()?;
-            let now = callbacks.workers.now();
+            let now = callbacks.workers.now_at(start);
             if !callbacks.workers.integer_service_ready(now) {
                 return None;
             }

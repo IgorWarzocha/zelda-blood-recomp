@@ -97,6 +97,7 @@ impl Action {
 pub(crate) struct GuestSummary {
     pub(crate) min_addr: u64,
     pub(crate) max_addr: u64,
+    pub(crate) buckets: [u64; 4],
     pub(crate) has_envelope: bool,
     pub(crate) known_complete: bool,
     pub(crate) writes: bool,
@@ -110,6 +111,7 @@ fn summarize_guest(
     let mut summary = GuestSummary {
         min_addr: u64::MAX,
         max_addr: 0,
+        buckets: [0; 4],
         has_envelope: false,
         known_complete: true,
         writes: false,
@@ -123,6 +125,7 @@ fn summarize_guest(
         if group.has_guest_writes() {
             summary.writes = true;
         }
+        summary.buckets = crate::physical::inputs::buckets_or(summary.buckets, group.guest_buckets());
         if let Some(env) = group.guest_envelope() {
             if !env.is_empty() {
                 summary.min_addr = summary.min_addr.min(env.start);
@@ -142,8 +145,13 @@ fn summarize_guest(
                     summary.writes = true;
                 }
                 if operand.span.len != 0 {
+                    let end = start + operand.span.len;
                     summary.min_addr = summary.min_addr.min(start);
-                    summary.max_addr = summary.max_addr.max(start + operand.span.len);
+                    summary.max_addr = summary.max_addr.max(end);
+                    summary.buckets = crate::physical::inputs::buckets_or(
+                        summary.buckets,
+                        crate::physical::inputs::range_buckets(start, end),
+                    );
                     summary.has_envelope = true;
                 }
             }
