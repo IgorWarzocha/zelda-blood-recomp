@@ -283,6 +283,105 @@ mod transfer {
             }))
         }
 
+        pub(super) fn decode_deferred(
+            call: &Call<'_>,
+            name: &str,
+        ) -> Result<Option<Self>, BootFault> {
+            let x = call.cpu.x;
+            Ok(Some(match name {
+                "nvnCommandBufferClearBuffer" => {
+                    if x[1] % 4 != 0 || x[2] % 4 != 0 {
+                        return Err(fault(nvn::Error::Invalid("unaligned clear")));
+                    }
+                    Self::Fill {
+                        destination: x[1],
+                        size: x[2],
+                        word: x[3] as u32,
+                    }
+                }
+                "nvnCommandBufferReportValue" => {
+                    if x[2] % 4 != 0 {
+                        return Err(fault(nvn::Error::Invalid("unaligned clear")));
+                    }
+                    Self::Fill {
+                        destination: x[2],
+                        size: 4,
+                        word: x[1] as u32,
+                    }
+                }
+                "nvnCommandBufferUpdateUniformBuffer" => {
+                    if x[4] > (16 << 20) || add(x[3], x[4])? > x[2] {
+                        return Err(fault("invalid uniform buffer update range"));
+                    }
+                    Self::Upload {
+                        destination: add(x[1], x[3])?,
+                        bytes: if x[4] == 0 {
+                            Vec::new()
+                        } else {
+                            call.read(x[5], x[4] as usize)?
+                        },
+                    }
+                }
+                _ => return Ok(None),
+            }))
+        }
+
+        pub(super) fn encode_prepared(
+            &self,
+            device: &crate::graphics::native_backend::Preparation,
+            recording: &mut nvn::Recording,
+        ) -> Result<(), BootFault> {
+            match self {
+                &Self::Fill {
+                    destination,
+                    size,
+                    word,
+                } => {
+                    if size == 0 {
+                        return Ok(());
+                    }
+                    let mut missing = Vec::new();
+                    let coverage = device
+                        .binding_coverage(destination, size, &mut missing)
+                        .map_err(fault)?;
+                    if !missing.is_empty() {
+                        return Err(fault(nvn::Error::Address(destination)));
+                    }
+                    device
+                        .record(recording, |recorder| {
+                            for (_, slice) in coverage.slices() {
+                                recorder.clear_physical(slice, word)?;
+                            }
+                            Ok(())
+                        })
+                        .map_err(fault)
+                }
+                Self::Upload { destination, bytes } => {
+                    if bytes.is_empty() {
+                        return Ok(());
+                    }
+                    let mut missing = Vec::new();
+                    let coverage = device
+                        .binding_coverage(*destination, bytes.len() as u64, &mut missing)
+                        .map_err(fault)?;
+                    if !missing.is_empty() {
+                        return Err(fault(nvn::Error::Address(*destination)));
+                    }
+                    device
+                        .record(recording, |recorder| {
+                            for (guest, slice) in coverage.slices() {
+                                let off = (*guest - *destination) as usize;
+                                let len = slice.size() as usize;
+                                recorder.upload_physical(slice, &bytes[off..off + len])?;
+                            }
+                            Ok(())
+                        })
+                        .map_err(fault)
+                }
+                Self::Copy { .. } => unreachable!("buffer copy uses live native map"),
+            }
+        }
+
         pub(super) fn encode(&self, recorder: &mut nvn::Recorder<'_>) -> Result<(), nvn::Error> {
             match self {
                 &Self::Copy {

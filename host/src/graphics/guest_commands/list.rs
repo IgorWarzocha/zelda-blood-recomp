@@ -159,6 +159,7 @@ use super::{
     render,
     requirements::Requirements,
     texture_copy,
+    transfer::Transfer,
 };
 use crate::graphics::{
     guest_memory::{DescriptorCached, ReadResources},
@@ -256,6 +257,7 @@ pub(super) enum Launch {
     Draw(Draw),
     Dispatch(Dispatch),
     Texture(Box<texture_copy::Transfer>),
+    Transfer(Vec<Transfer>),
 }
 
 pub(super) struct List {

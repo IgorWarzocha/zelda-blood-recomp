@@ -123,6 +123,26 @@ pub(in crate::graphics) use event::EventWord;
 pub(in crate::graphics) use objects::BufferObjects;
 pub(super) use read::{GeometryPools, ReadPools};
 
+/// Shared read-only view of the live SDK memory-pool table, independent of `owners.gpu`.
+#[derive(Clone, Default)]
+pub(in crate::graphics) struct PoolObjects(objects::Entries);
+
+impl PoolObjects {
+    pub(super) fn range(
+        &self,
+        object: u64,
+        offset: u64,
+        size: u64,
+    ) -> Result<(Arc<Pool>, u64), BootFault> {
+        let p = self.0.require(object)?;
+        if p.flags & GPU_NO_ACCESS != 0 {
+            return Err(fault(("NVN pool is not GPU accessible", object)));
+        }
+        let storage = p.range(offset, size)?;
+        Ok((p, storage))
+    }
+}
+
 use super::*;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -667,6 +687,10 @@ impl Pools {
 }
 
 impl Resources {
+    pub(in crate::graphics) fn pool_objects(&self) -> PoolObjects {
+        PoolObjects(self.pools.entries.clone())
+    }
+
     pub(in crate::graphics) fn pool_range(
         &self,
         object: u64,

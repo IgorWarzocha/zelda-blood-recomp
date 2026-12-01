@@ -377,9 +377,51 @@ impl RecorderOwner {
                 | b"nvnCommandBufferCopyTextureToTexture"
         )
     }
+
+    pub(in crate::graphics) const fn owns_transfer(name: &str) -> bool {
+        matches!(
+            name.as_bytes(),
+            b"nvnCommandBufferUpdateUniformBuffer"
+                | b"nvnCommandBufferClearBuffer"
+                | b"nvnCommandBufferReportValue"
+        )
+    }
 }
 
 impl Recorder {
+    /// Record deferred buffer upload/fill transfers using only the per-buffer
+    /// recorder lock, completely off `owners.gpu`. Consecutive transfers
+    /// coalesce into one `Launch::Transfer` part in exact guest order.
+    pub(in crate::graphics) fn record_transfer(
+        &mut self,
+        call: &mut Call<'_>,
+        name: &str,
+    ) -> Result<(), BootFault> {
+        let address = call.cpu.x[0];
+        let buffer = self
+            .buffer
+            .as_mut()
+            .ok_or_else(|| fault(("retired NVN command buffer", address)))?;
+        let Some(transfer) = Transfer::decode_deferred(call, name)? else {
+            return Err(fault(("unsupported NVN transfer recorder operation", name)));
+        };
+        if !buffer.can_charge(32) {
+            buffer.refill_command(call, 32)?;
+            return Ok(());
+        }
+        buffer.charge(32)?;
+        if buffer.recording.is_none()
+            && let Some(Part::Launch {
+                operation: Launch::Transfer(transfers),
+                ..
+            }) = buffer.list()?.parts.last_mut()
+        {
+            transfers.push(transfer);
+            return Ok(());
+        }
+        buffer.launch(Launch::Transfer(vec![transfer]))
+    }
+
     /// Record texture-binding and texture-transfer commands using only the
     /// per-buffer recorder lock and the shared `TextureObjects` RwLock, off `owners.gpu`.
     pub(in crate::graphics) fn record_texture(

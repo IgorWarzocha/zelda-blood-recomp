@@ -161,8 +161,8 @@ impl Resources {
         self.descriptors.objects.clone()
     }
 
-    pub(in crate::graphics) fn texture_objects(&self) -> texture::TextureObjects {
-        self.textures.objects.clone()
+    pub(in crate::graphics) fn descriptors(&self) -> descriptor::Descriptors {
+        self.descriptors.clone()
     }
 }
 
@@ -176,7 +176,7 @@ pub(in crate::graphics) struct ReadOwners {
 
 impl Resources {
     pub(in crate::graphics) fn read_owners(&self) -> Result<ReadOwners, BootFault> {
-        let descriptors = self.descriptors.reader();
+        let descriptors = self.descriptors.reader()?;
         let scope = descriptors.scope(&self.pools.descriptor_map.stamp())?;
         Ok(ReadOwners {
             pools: self.pools.reader(),
@@ -196,8 +196,9 @@ pub(super) use descriptor::{
     DescriptorStamp, DescriptorTexture, DescriptorWitness, Scope as DescriptorScope, TexturePage,
     TexturePageKey, TexturePageSource, lookup_descriptor_pool,
 };
+pub(in crate::graphics) use descriptor::Descriptors;
 pub(super) use pool::EventWord;
-pub(in crate::graphics) use pool::{BufferDirectory, BufferObjects};
+pub(in crate::graphics) use pool::{BufferDirectory, BufferObjects, PoolObjects};
 pub(in crate::graphics) use raw_words::has_in_flight_direct_cpu_write;
 pub(super) use residency::SceneImageKey;
 pub(in crate::graphics) use texture::{TextureObjects, UnpackagedTexture};

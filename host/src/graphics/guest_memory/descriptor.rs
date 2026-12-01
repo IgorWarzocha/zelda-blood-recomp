@@ -46,8 +46,11 @@ mod retirement {
         }
     }
 
-    impl Descriptors {
-        pub fn retire(&mut self, serial: u64) -> Result<(), BootFault> {
+    impl DescriptorsInner {
+        pub(super) fn retire(
+            &mut self,
+            serial: u64,
+        ) -> Result<Vec<Arc<RegisteredSlot>>, BootFault> {
             self.physical.remove(&serial);
             let next = add(self.virtual_slots.all.number(), 1)?;
             let registered = self.retiring.slots;
@@ -56,12 +59,14 @@ mod retirement {
             let mut touched: BTreeMap<u64, (u16, u64)> = BTreeMap::new();
             let mut retired_classes = 0u16;
             let mut retired_buckets = 0u64;
+            let mut dropped = Vec::with_capacity(removed.len());
             for &slot in &removed {
                 let entry = self
                     .book
                     .slots
                     .get(&slot)
                     .expect("live descriptor membership");
+                dropped.push(entry.clone());
                 entry.generation.revoke_shared();
                 let class_mask = texture_class::for_registered(&entry.value);
                 let bucket = book::slot_bucket(slot.1);
@@ -110,7 +115,7 @@ mod retirement {
             eprintln!(
                 "nvn.pool_retire_index kind=descriptors pool={serial} candidates={candidates} registered={registered} external={external}"
             );
-            Ok(())
+            Ok(dropped)
         }
     }
 }
@@ -397,35 +402,27 @@ pub(in crate::graphics) fn lookup_descriptor_pool(
         .ok_or_else(|| fault(("unknown NVN descriptor pool", address, sampler)))
 }
 
-pub(super) struct Descriptors {
-    pub(super) objects: DescriptorObjects,
+struct DescriptorsInner {
     book: Arc<Book>,
     physical: BTreeMap<u64, book::Backing>,
     retiring: retirement::Index,
     virtual_slots: book::Backing,
-    next_pool: u64,
 }
 
-impl Default for Descriptors {
+impl Default for DescriptorsInner {
     fn default() -> Self {
         let virtual_slots = book::Backing::default();
         Self {
-            objects: Default::default(),
             book: Arc::new(Book::new(virtual_slots.stamp())),
             physical: BTreeMap::new(),
             retiring: Default::default(),
             virtual_slots,
-            next_pool: 0,
         }
     }
 }
 
-impl Descriptors {
-    pub(super) fn reader(&self) -> Arc<Book> {
-        self.book.clone()
-    }
-
-    pub fn install_backing(&mut self, serial: u64) {
+impl DescriptorsInner {
+    fn install_backing(&mut self, serial: u64) {
         let backing = book::Backing::default();
         Arc::make_mut(&mut self.book)
             .physical
@@ -433,19 +430,22 @@ impl Descriptors {
         self.physical.insert(serial, backing);
     }
 
-    fn register(&mut self, slot: Slot, value: Registered) -> Result<(), BootFault> {
+    fn register(
+        &mut self,
+        slot: Slot,
+        value: Registered,
+    ) -> Result<Option<Arc<RegisteredSlot>>, BootFault> {
         if self
             .book
             .slots
             .get(&slot)
             .is_some_and(|current| current.value.same_binding(&value))
         {
-            return Ok(());
+            return Ok(None);
         }
-        let old_mask = self
-            .book
-            .slots
-            .get(&slot)
+        let replaced = self.book.slots.get(&slot).cloned();
+        let old_mask = replaced
+            .as_ref()
             .map_or(0, |entry| texture_class::for_registered(&entry.value));
         let new_mask = texture_class::for_registered(&value);
         let class_mask = old_mask | new_mask;
@@ -456,7 +456,7 @@ impl Descriptors {
             .unwrap()
             .advance(next, class_mask, bucket);
         self.virtual_slots.advance(next, class_mask, bucket);
-        if let Some(entry) = self.book.slots.get(&slot) {
+        if let Some(entry) = replaced.as_ref() {
             entry.generation.revoke_shared();
             self.retiring.remove(slot, &entry.value);
         }
@@ -479,7 +479,179 @@ impl Descriptors {
                 views: Default::default(),
             }),
         );
+        Ok(replaced)
+    }
+}
+
+/// Independent descriptor registry protected by its own Mutex, strictly ordered
+/// beneath `metadata` and `owners.gpu` (`metadata -> owners.gpu -> descriptors`).
+/// Never acquires any outer lock, so descriptor registration never blocks on `owners.gpu`.
+#[derive(Clone)]
+pub(in crate::graphics) struct Descriptors {
+    pub(super) objects: DescriptorObjects,
+    inner: Arc<std::sync::Mutex<DescriptorsInner>>,
+    next_pool: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl Default for Descriptors {
+    fn default() -> Self {
+        Self {
+            objects: Default::default(),
+            inner: Arc::new(std::sync::Mutex::new(DescriptorsInner::default())),
+            next_pool: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        }
+    }
+}
+
+impl Descriptors {
+    fn poisoned() -> BootFault {
+        BootFault::Poisoned {
+            what: "NVN descriptors",
+        }
+    }
+
+    fn with_inner<T>(
+        &self,
+        cpu: Option<&mut cpu::Cpu>,
+        body: impl FnOnce(&mut DescriptorsInner) -> Result<T, BootFault>,
+    ) -> Result<T, BootFault> {
+        match self.inner.try_lock() {
+            Ok(mut guard) => return body(&mut guard),
+            Err(std::sync::TryLockError::Poisoned(_)) => return Err(Self::poisoned()),
+            Err(std::sync::TryLockError::WouldBlock) => {}
+        }
+        if let Some(cpu) = cpu {
+            let workers = crate::active::with_rest(|rest| rest.workers.clone());
+            workers.wait_host_once(cpu, || {
+                let mut guard = self.inner.lock().map_err(|_| Self::poisoned())?;
+                body(&mut guard)
+            })
+        } else {
+            let mut guard = self.inner.lock().map_err(|_| Self::poisoned())?;
+            body(&mut guard)
+        }
+    }
+
+    pub(super) fn reader(&self) -> Result<Arc<Book>, BootFault> {
+        self.with_inner(None, |inner| Ok(inner.book.clone()))
+    }
+
+    pub fn install_backing(&mut self, serial: u64) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.install_backing(serial);
+    }
+
+    pub fn retire(&mut self, serial: u64) -> Result<(), BootFault> {
+        let dropped = self.with_inner(None, |inner| inner.retire(serial))?;
+        drop(dropped);
         Ok(())
+    }
+
+    fn register(
+        &self,
+        cpu: Option<&mut cpu::Cpu>,
+        slot: Slot,
+        value: Registered,
+    ) -> Result<(), BootFault> {
+        let replaced = self.with_inner(cpu, |inner| inner.register(slot, value))?;
+        drop(replaced);
+        Ok(())
+    }
+
+    fn next_pool_identity(&self) -> Result<u64, BootFault> {
+        let prev = self
+            .next_pool
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        add(prev, 1)
+    }
+
+    /// Fast path for `nvnTexturePool*` and `nvnSamplerPool*` without acquiring `owners.gpu`.
+    /// Caller holds a short `metadata` read lease for stateful operations.
+    /// Returns `Ok(false)` only when a virtual-pool registration needs `pools.pages` on `owners.gpu`.
+    pub(in crate::graphics) fn try_invoke(
+        &self,
+        pools: &pool::PoolObjects,
+        textures: &TextureObjects,
+        call: &mut Call<'_>,
+        name: &str,
+    ) -> Result<bool, BootFault> {
+        let (sampler, op) = if let Some(op) = name.strip_prefix("nvnSamplerPool") {
+            (true, op)
+        } else if let Some(op) = name.strip_prefix("nvnTexturePool") {
+            (false, op)
+        } else {
+            return Err(unsupported(name, "descriptor operation"));
+        };
+        let x = call.cpu.x;
+        match op {
+            "Initialize" => {
+                let limit = if sampler { 1 << 12 } else { 1 << 20 };
+                let count = x[3] as u32;
+                if count == 0 || count > limit || x[2] % 32 != 0 {
+                    call.cpu.x[0] = 0;
+                    return Ok(true);
+                }
+                let (pool, address) = pools.range(x[1], x[2], u64::from(count) * 32)?;
+                if address % 32 != 0 {
+                    call.cpu.x[0] = 0;
+                    return Ok(true);
+                }
+                let mut object = [0; 24];
+                put64(&mut object, 0, x[1]);
+                put64(&mut object, 8, x[2]);
+                put32(&mut object, 16, count);
+                let identity = self.next_pool_identity()?;
+                call.write(x[0], &object)?;
+                let replaced = self.objects.write().unwrap().insert(
+                    x[0],
+                    DescriptorPool(Arc::new(Directory {
+                        pool,
+                        identity,
+                        offset: x[2],
+                        count,
+                        sampler,
+                    })),
+                );
+                drop(replaced);
+                call.cpu.x[0] = 1;
+            }
+            "Finalize" => {
+                call.write(x[0], &[0; 24])?;
+                let removed = self.objects.write().unwrap().remove(&x[0]);
+                drop(removed);
+            }
+            "RegisterTexture" | "RegisterImage" | "RegisterSampler" | "RegisterSamplerBuilder" => {
+                let pool = lookup_descriptor_pool(&self.objects, x[0], sampler)?;
+                let d = &pool.0;
+                if !d.pool.is_live() {
+                    return Err(fault(("retired NVN descriptor backing", d.identity)));
+                }
+                let index = x[1] as u32;
+                if index >= d.count {
+                    return Err(fault(("NVN descriptor index outside pool", index, d.count)));
+                }
+                if d.pool.is_virtual() {
+                    return Ok(false);
+                }
+                let slot = (d.pool.serial, d.offset + 32 * u64::from(index));
+                let entry = if sampler {
+                    Registered::Sampler(super::super::guest_shaders::sampler_parameters(
+                        call,
+                        x[2],
+                        op.ends_with("Builder"),
+                    )?)
+                } else {
+                    Registered::Texture(textures.texture(x[2], x[3])?)
+                };
+                self.register(Some(call.cpu), slot, entry)?;
+            }
+            "GetMemoryPool" => call.cpu.x[0] = u64_at(&call.read(add(x[0], 0)?, 8)?, 0),
+            "GetMemoryOffset" => call.cpu.x[0] = u64_at(&call.read(add(x[0], 8)?, 8)?, 0),
+            "GetSize" => call.cpu.x[0] = u32_at(&call.read(add(x[0], 16)?, 4)?, 0).into(),
+            "SetDebugLabel" => {}
+            _ => return Err(unsupported(name, "descriptor operation")),
+        }
+        Ok(true)
     }
 }
 
@@ -663,9 +835,9 @@ impl Resources {
                 put64(&mut object, 0, x[1]);
                 put64(&mut object, 8, x[2]);
                 put32(&mut object, 16, count);
-                let identity = add(self.descriptors.next_pool, 1)?;
+                let identity = self.descriptors.next_pool_identity()?;
                 call.write(x[0], &object)?;
-                self.descriptors.objects.write().unwrap().insert(
+                let replaced = self.descriptors.objects.write().unwrap().insert(
                     x[0],
                     DescriptorPool(Arc::new(Directory {
                         pool,
@@ -675,12 +847,13 @@ impl Resources {
                         sampler,
                     })),
                 );
-                self.descriptors.next_pool = identity;
+                drop(replaced);
                 call.cpu.x[0] = 1;
             }
             "Finalize" => {
                 call.write(x[0], &[0; 24])?;
-                self.descriptors.objects.write().unwrap().remove(&x[0]);
+                let removed = self.descriptors.objects.write().unwrap().remove(&x[0]);
+                drop(removed);
             }
             "RegisterTexture" | "RegisterImage" | "RegisterSampler" | "RegisterSamplerBuilder" => {
                 let pool = self.descriptor_pool(x[0], sampler)?;
@@ -694,7 +867,7 @@ impl Resources {
                 } else {
                     Registered::Texture(self.texture(x[2], x[3])?)
                 };
-                self.descriptors.register(slot, entry)?;
+                self.descriptors.register(None, slot, entry)?;
             }
             "GetMemoryPool" => call.cpu.x[0] = u64_at(&call.read(add(x[0], 0)?, 8)?, 0),
             "GetMemoryOffset" => call.cpu.x[0] = u64_at(&call.read(add(x[0], 8)?, 8)?, 0),

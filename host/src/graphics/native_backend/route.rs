@@ -12,6 +12,8 @@ pub(crate) enum Owner {
     Resource,
     ResourceAbi,
     BufferObject,
+    TextureObject,
+    DescriptorPool,
     Shader,
     Sampler,
     Window,
@@ -40,6 +42,7 @@ pub(crate) struct ProcMeta {
     pub recorder_resources: bool,
     pub recorder_event: bool,
     pub recorder_texture: bool,
+    pub recorder_transfer: bool,
     pub scalar: Option<guest_commands::ScalarOperation>,
 }
 
@@ -71,6 +74,7 @@ pub(crate) const fn proc_meta(name: &'static str) -> ProcMeta {
         recorder_resources: guest_commands::RecorderResources::owns(name),
         recorder_event: guest_commands::RecorderEvent::owns(name),
         recorder_texture: guest_commands::RecorderOwner::owns_texture(name),
+        recorder_transfer: guest_commands::RecorderOwner::owns_transfer(name),
         scalar: guest_commands::ScalarOperation::named(name),
     }
 }
@@ -88,6 +92,9 @@ pub(crate) const fn owner(name: &str) -> Owner {
         | b"nvnBufferGetMemoryOffset"
         | b"nvnBufferGetDebugID"
         | b"nvnBufferSetDebugLabel" => return Owner::BufferObject,
+        b"nvnTextureFinalize" | b"nvnTextureSetDebugLabel" | b"nvnTextureCompare" => {
+            return Owner::TextureObject;
+        }
         b"nvnMemoryPoolGetSize" | b"nvnMemoryPoolGetBufferAddress" | b"nvnMemoryPoolGetFlags" => {
             return Owner::ResourceAbi;
         }
@@ -180,10 +187,13 @@ pub(crate) const fn owner(name: &str) -> Owner {
         || prefix(name, b"nvnTextureBuilder")
     {
         Owner::ResourceAbi
+    } else if prefix(name, b"nvnTexturePool") || prefix(name, b"nvnSamplerPool") {
+        Owner::DescriptorPool
+    } else if prefix(name, b"nvnTextureGet") {
+        Owner::TextureObject
     } else if prefix(name, b"nvnMemoryPool")
         || prefix(name, b"nvnBuffer")
         || prefix(name, b"nvnTexture")
-        || prefix(name, b"nvnSamplerPool")
     {
         Owner::Resource
     } else if prefix(name, b"nvnProgram") {

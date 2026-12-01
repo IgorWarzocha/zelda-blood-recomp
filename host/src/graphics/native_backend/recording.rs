@@ -96,6 +96,27 @@ mod native {
                 },
             );
         }
+        // Deferred buffer upload/fill recording captures bytes under only the
+        // per-buffer recorder lock, completely off owners.gpu.
+        if meta.recorder_transfer {
+            super::cpu_inputs::prepare_recorder(cpu, meta.recorder_input)?;
+            let (recorder, hit) = select(cpu, owners, meta.special, can_retry)?;
+            return with_owner_marked(
+                cpu,
+                recorder.state(),
+                "NVN command buffer",
+                |state, cpu, waited| {
+                    state.note_local(waited, hit);
+                    let mut call = Call {
+                        cpu,
+                        deferred: None,
+                        can_retry,
+                    };
+                    state.record_transfer(&mut call, meta.name)?;
+                    Ok(call.deferred)
+                },
+            );
+        }
         let event = guest_commands::RecorderEvent::empty();
         let (recorder, hit) = select(cpu, owners, meta.special, can_retry)?;
         with_native_owner(

@@ -112,6 +112,97 @@ mod buffers {
         })
     }
 }
+mod textures {
+    //! Texture queries and finalization touch only the shared `TextureObjects`
+    //! RwLock and guest memory, completely off `owners.gpu`.
+    use super::{Call, Deferred, Owners};
+    use crate::fault::BootFault;
+
+    pub(super) fn invoke(
+        cpu: &mut cpu::Cpu,
+        owners: &Owners,
+        name: &str,
+        can_retry: bool,
+    ) -> Result<Option<Deferred>, BootFault> {
+        if name == "nvnTextureSetDebugLabel" {
+            return Ok(None);
+        }
+        let mut call = Call {
+            cpu,
+            deferred: None,
+            can_retry,
+        };
+        owners.textures.invoke(&mut call, name)?;
+        Ok(call.deferred)
+    }
+}
+mod descriptors {
+    //! Descriptor pool wrappers and registrations use the independent `Descriptors`
+    //! Mutex + `TextureObjects`/`PoolObjects` mirrors off `owners.gpu`.
+    //! Virtual-pool registrations fall back to `owners.gpu` after dropping the read lease.
+    use super::{Call, Deferred, Owner, Owners, admit_gpu};
+    use crate::{active, fault::BootFault};
+
+    pub(super) fn invoke(
+        cpu: &mut cpu::Cpu,
+        owners: &Owners,
+        name: &str,
+        can_retry: bool,
+    ) -> Result<Option<Deferred>, BootFault> {
+        if matches!(
+            name,
+            "nvnTexturePoolSetDebugLabel" | "nvnSamplerPoolSetDebugLabel"
+        ) {
+            return Ok(None);
+        }
+        if matches!(
+            name,
+            "nvnTexturePoolGetMemoryPool"
+                | "nvnTexturePoolGetMemoryOffset"
+                | "nvnTexturePoolGetSize"
+                | "nvnSamplerPoolGetMemoryPool"
+                | "nvnSamplerPoolGetMemoryOffset"
+                | "nvnSamplerPoolGetSize"
+        ) {
+            let mut call = Call {
+                cpu,
+                deferred: None,
+                can_retry,
+            };
+            let handled =
+                owners
+                    .descriptors
+                    .try_invoke(&owners.pools, &owners.textures, &mut call, name)?;
+            debug_assert!(handled);
+            return Ok(call.deferred);
+        }
+        let fast = crate::native_threads::with_host_owners(cpu, |cpu| {
+            let _metadata = match owners.metadata.try_read()? {
+                Some(read) => read,
+                None => {
+                    let workers = active::with_rest(|rest| rest.workers.clone());
+                    workers.wait_host_once(cpu, || owners.metadata.read())?
+                }
+            };
+            let mut call = Call {
+                cpu,
+                deferred: None,
+                can_retry,
+            };
+            let handled =
+                owners
+                    .descriptors
+                    .try_invoke(&owners.pools, &owners.textures, &mut call, name)?;
+            Ok(handled.then_some(call.deferred))
+        })?;
+        match fast {
+            Some(deferred) => Ok(deferred),
+            None => admit_gpu(cpu, owners, can_retry, |gpu, call| {
+                gpu.dispatch(Owner::Resource, name, call)
+            }),
+        }
+    }
+}
 mod cpu_inputs;
 pub(crate) use cpu_inputs::{
     admit_cpu_ranges, admit_cpu_write_ranges, admit_host_cpu_ranges, admit_svc_cpu_ranges,
@@ -329,14 +420,24 @@ mod texture_initialization {
             );
         };
         // Consume the exact builder whose missing package was established above.
-        // Pool selection, liveness, layout validation and object publication remain
-        // under GuestDevice, while older commands retain their original bindings.
-        admit_gpu(
-            cpu,
-            device,
-            can_retry,
-            |gpu, call| builder.initialize(&mut gpu.resources, &mut gpu.device, call),
-        )
+        // Unpackaged initialization reads only PoolObjects and publishes to
+        // TextureObjects under a short metadata read lease, off owners.gpu.
+        crate::native_threads::with_host_owners(cpu, |cpu| {
+            let _metadata = match device.metadata.try_read()? {
+                Some(read) => read,
+                None => {
+                    let workers = active::with_rest(|rest| rest.workers.clone());
+                    workers.wait_host_once(cpu, || device.metadata.read())?
+                }
+            };
+            let mut call = Call {
+                cpu,
+                deferred: None,
+                can_retry,
+            };
+            builder.initialize_shared(&device.pools, &device.textures, &mut call)?;
+            Ok(call.deferred)
+        })
     }
 }
 pub(super) use operand::try_lock_publication;
@@ -364,8 +465,10 @@ pub(crate) type SharedDevice = Arc<Owners>;
 pub(crate) struct Owners {
     gpu: Mutex<GuestDevice>,
     gpu_fairness: GpuFairness,
+    pools: guest_memory::PoolObjects,
     buffers: guest_memory::BufferObjects,
     textures: guest_memory::TextureObjects,
+    descriptors: guest_memory::Descriptors,
     recorders: Arc<Mutex<guest_commands::Recorders>>,
     lists: guest_commands::ListMap,
     events: guest_commands::SharedEvents,
@@ -391,8 +494,10 @@ impl Owners {
         let gpu = GuestDevice::open(cache)?;
         let lists = gpu.commands.recorders.lock().unwrap().lists.clone();
         Ok(Arc::new(Self {
+            pools: gpu.resources.pool_objects(),
             buffers: gpu.resources.buffer_objects(),
             textures: gpu.resources.texture_objects(),
+            descriptors: gpu.resources.descriptors(),
             recorders: gpu.commands.recorders.clone(),
             lists,
             events: gpu.commands.shared_events.clone(),
@@ -478,6 +583,8 @@ impl GuestDevice {
             | Owner::StateObject
             | Owner::ResourceAbi
             | Owner::BufferObject
+            | Owner::TextureObject
+            | Owner::DescriptorPool
             | Owner::Recorder
             | Owner::NativeRecorder => {
                 unreachable!("independently owned NVN callback cannot use generic dispatch")
@@ -784,6 +891,10 @@ fn invoke_checked(meta: &'static ProcMeta, cpu: &mut cpu::Cpu) -> Result<(), Boo
             recording::invoke_native(cpu, &device, meta, !retry)?
         } else if matches!(owner, Owner::BufferObject) {
             buffers::invoke(cpu, &device, name, !retry)?
+        } else if matches!(owner, Owner::TextureObject) {
+            textures::invoke(cpu, &device, name, !retry)?
+        } else if matches!(owner, Owner::DescriptorPool) {
+            descriptors::invoke(cpu, &device, name, !retry)?
         } else if meta.special == SpecialProc::TextureInitialize {
             texture_initialization::invoke(cpu, &device, !retry)?
         } else if meta.mutation_required {

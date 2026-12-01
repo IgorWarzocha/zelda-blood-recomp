@@ -7,7 +7,10 @@ pub(super) mod view;
 
 use super::{pool::Pool, residency, *};
 use nvn::guest_layout::{self as layout, Layout, TexDesc};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
 pub(in crate::graphics) use image::{PreparedTextureView, TextureUsage};
 pub(in crate::graphics) use initialise::UnpackagedTexture;
@@ -16,11 +19,11 @@ pub(super) use region::native_raw_layout;
 use view::View;
 
 #[derive(Clone, Default)]
-pub(in crate::graphics) struct TextureObjects(
+struct TextureMap(
     Arc<std::sync::RwLock<platform::fast_hash::FastHashMap<u64, Arc<Texture>>>>,
 );
 
-impl TextureObjects {
+impl TextureMap {
     fn get(&self, object: u64) -> Result<Arc<Texture>, BootFault> {
         let objects = self
             .0
@@ -56,11 +59,7 @@ impl TextureObjects {
         Ok(())
     }
 
-    pub(in crate::graphics) fn texture(
-        &self,
-        object: u64,
-        view_address: u64,
-    ) -> Result<TextureBinding, BootFault> {
+    fn texture(&self, object: u64, view_address: u64) -> Result<TextureBinding, BootFault> {
         let owner = self.get(object)?;
         if !owner.pool.is_live() {
             return Err(fault(("NVN texture backing has been replaced", object)));
@@ -81,13 +80,116 @@ impl TextureObjects {
             view,
         })
     }
+
+    fn query(&self, call: &mut Call<'_>, op: &str) -> Result<(), BootFault> {
+        let x = call.cpu.x;
+        let texture = self.get(x[0])?;
+        let desc = &texture.desc;
+        call.cpu.x[0] = match op {
+            "GetTarget" => desc.target.into(),
+            "GetFormat" => desc.format.into(),
+            "GetFlags" => desc.flags.into(),
+            "GetSamples" => desc.samples.into(),
+            "GetWidth" => desc.width.into(),
+            "GetHeight" => desc.height.into(),
+            "GetDepth" => desc.depth.into(),
+            "GetLevels" => desc.levels.into(),
+            "GetStride" => desc.stride.into(),
+            "GetDepthStencilMode" => texture.depth_stencil.into(),
+            "GetStorageSize" => texture.layout.size,
+            "GetStorageClass" => u64::from(desc.target != 10),
+            "GetRawStorageClass" => 1,
+            "GetZCullStorageSize" => 0,
+            "GetDebugID" => texture.serial,
+            "GetTextureAddress" => texture.storage,
+            "GetMemoryPool" => u64_at(&call.read(add(x[0], 104)?, 8)?, 0),
+            "GetMemoryOffset" => texture.storage - texture.pool.address,
+            "GetViewOffset" => view::read(call, x[1])?.offset(desc, &texture.layout)?,
+            "GetSwizzle" => {
+                view::put_swizzle(call, &x[1..5], texture.swizzle)?;
+                return Ok(());
+            }
+            "Compare" => {
+                let other = self.get(x[1])?;
+                u64::from(
+                    texture.pool.serial == other.pool.serial
+                        && texture.storage == other.storage
+                        && texture.desc == other.desc
+                        && texture.swizzle == other.swizzle,
+                )
+            }
+            _ => return Err(unsupported(&format!("nvnTexture{op}"), "texture operation")),
+        };
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub(in crate::graphics) struct TextureObjects {
+    objects: TextureMap,
+    shared: Arc<std::sync::Mutex<sharing::Cache>>,
+    serial: Arc<AtomicU64>,
+    registry: residency::Registry,
+}
+
+impl TextureObjects {
+    fn new(
+        objects: TextureMap,
+        shared: Arc<std::sync::Mutex<sharing::Cache>>,
+        serial: Arc<AtomicU64>,
+        registry: residency::Registry,
+    ) -> Self {
+        Self {
+            objects,
+            shared,
+            serial,
+            registry,
+        }
+    }
+
+    fn next_serial(&self) -> Result<u64, BootFault> {
+        next_texture_serial(&self.serial)
+    }
+
+    pub(in crate::graphics) fn texture(
+        &self,
+        object: u64,
+        view_address: u64,
+    ) -> Result<TextureBinding, BootFault> {
+        self.objects.texture(object, view_address)
+    }
+
+    pub(in crate::graphics) fn invoke(
+        &self,
+        call: &mut Call<'_>,
+        name: &str,
+    ) -> Result<(), BootFault> {
+        let Some(op) = name.strip_prefix("nvnTexture") else {
+            return Err(unsupported(name, "texture operation"));
+        };
+        match op {
+            "Finalize" => {
+                let obj = call.cpu.x[0];
+                call.write(obj, &[0; 4])?;
+                self.objects.remove(obj)?;
+            }
+            "SetDebugLabel" => {}
+            _ => self.objects.query(call, op)?,
+        }
+        Ok(())
+    }
+}
+
+fn next_texture_serial(counter: &AtomicU64) -> Result<u64, BootFault> {
+    let prev = counter.fetch_add(1, Ordering::Relaxed);
+    add(prev, 1)
 }
 
 #[derive(Default)]
 pub(super) struct Textures {
     shared: Arc<std::sync::Mutex<sharing::Cache>>,
-    pub(super) objects: TextureObjects,
-    serial: u64,
+    objects: TextureMap,
+    serial: Arc<AtomicU64>,
 }
 
 struct Texture {
@@ -129,6 +231,15 @@ impl TextureBinding {
 }
 
 impl Resources {
+    pub(in crate::graphics) fn texture_objects(&self) -> TextureObjects {
+        TextureObjects::new(
+            self.textures.objects.clone(),
+            self.textures.shared.clone(),
+            self.textures.serial.clone(),
+            self.images.clone(),
+        )
+    }
+
     pub(in crate::graphics) fn report_sampled_history(&self) {
         if !platform::frame_trace::event_enabled("nvn_sampled_history_usage") {
             return;
@@ -182,44 +293,6 @@ impl Resources {
     }
 
     fn texture_query(&self, call: &mut Call<'_>, op: &str) -> Result<(), BootFault> {
-        let x = call.cpu.x;
-        let texture = self.textures.objects.get(x[0])?;
-        let desc = &texture.desc;
-        call.cpu.x[0] = match op {
-            "GetTarget" => desc.target.into(),
-            "GetFormat" => desc.format.into(),
-            "GetFlags" => desc.flags.into(),
-            "GetSamples" => desc.samples.into(),
-            "GetWidth" => desc.width.into(),
-            "GetHeight" => desc.height.into(),
-            "GetDepth" => desc.depth.into(),
-            "GetLevels" => desc.levels.into(),
-            "GetStride" => desc.stride.into(),
-            "GetDepthStencilMode" => texture.depth_stencil.into(),
-            "GetStorageSize" => texture.layout.size,
-            "GetStorageClass" => u64::from(desc.target != 10),
-            "GetRawStorageClass" => 1,
-            "GetZCullStorageSize" => 0,
-            "GetDebugID" => texture.serial,
-            "GetTextureAddress" => texture.storage,
-            "GetMemoryPool" => u64_at(&call.read(add(x[0], 104)?, 8)?, 0),
-            "GetMemoryOffset" => texture.storage - texture.pool.address,
-            "GetViewOffset" => view::read(call, x[1])?.offset(desc, &texture.layout)?,
-            "GetSwizzle" => {
-                view::put_swizzle(call, &x[1..5], texture.swizzle)?;
-                return Ok(());
-            }
-            "Compare" => {
-                let other = self.textures.objects.get(x[1])?;
-                u64::from(
-                    texture.pool.serial == other.pool.serial
-                        && texture.storage == other.storage
-                        && texture.desc == other.desc
-                        && texture.swizzle == other.swizzle,
-                )
-            }
-            _ => return Err(unsupported(&format!("nvnTexture{op}"), "texture operation")),
-        };
-        Ok(())
+        self.textures.objects.query(call, op)
     }
 }

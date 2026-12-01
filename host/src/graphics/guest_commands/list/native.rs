@@ -21,7 +21,13 @@ impl Native {
                 copy.encode(owner.device, recording, operands.strides())?;
                 "texture"
             }
-            _ => unreachable!("compiled clear or texture launch"),
+            Launch::Transfer(transfers) => {
+                for transfer in transfers {
+                    transfer.encode_prepared(owner.device, recording)?;
+                }
+                "transfer"
+            }
+            _ => unreachable!("compiled clear, texture, or transfer launch"),
         };
         platform::frame_trace::event("nvn_projected_launch", format_args!("kind={kind}"));
         Ok(())
