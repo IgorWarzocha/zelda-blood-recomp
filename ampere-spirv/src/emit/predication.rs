@@ -116,7 +116,12 @@ impl Gen {
             }
             count += 1;
         }
-        if count < 2 {
+        if count < 2
+            || (!guard.uniform
+                && count == 2
+                && control::branchless_pair_eligible(&instructions[index])
+                && control::branchless_pair_eligible(&instructions[index + 1]))
+        {
             return self.guest_instruction(guest, instructions, index, available);
         }
         let condition = self.guard(guard);

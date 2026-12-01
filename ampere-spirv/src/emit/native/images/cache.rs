@@ -26,11 +26,15 @@ pub(super) struct DirectGroup {
     pub(super) len: u32,
     pub(super) address: u32,
     pub(super) sampler: bool,
+    pub(super) flat_first: u32,
+    pub(super) flat_end: u32,
 }
 
 #[derive(Clone)]
 pub(super) struct DirectDirectory {
     pub(super) is_direct: u32,
+    pub(super) directory: u32,
+    pub(super) may_flat: bool,
     pub(super) groups: BTreeMap<u32, DirectGroup>,
 }
 
@@ -39,7 +43,107 @@ pub(in crate::emit::native) struct Cache {
     planned: Vec<(lookup::Range, bool)>,
     entries: BTreeMap<u32, Entry>,
     runtime_headers: Vec<(u32, lookup::Header)>,
+    may_flat: bool,
     pub(super) direct: Option<DirectDirectory>,
+}
+
+fn may_receive_flat_directory(
+    guest: &Guest,
+    images: &[Declaration],
+    samplers: &[Sampler],
+) -> bool {
+    let has_null_eligible_constant_sampled = |image: &Declaration| {
+        let b = &image.binding;
+        b.kind == ImageKind::Sampled
+            && b.shape != ImageShape::Buffer
+            && !b.multisampled
+            && b.format == 0
+            && b.component == Scalar::Float
+            && !b.depth
+            && b.access == ACCESS_READ
+            && b.texel_swizzle == [2, 3, 4, 5]
+            && b.instructions.iter().any(|&site| {
+                guest
+                    .words
+                    .get(site as usize)
+                    .and_then(|&word| crate::analysis::image_use(word, site))
+                    .is_some_and(|usage| {
+                        matches!(usage.handle, ImageHandle::Constant { .. })
+                            && matches!(usage.dimension, 0 | 1 | 2 | 3 | 4 | 5 | 7)
+                    })
+            })
+    };
+    if !images.iter().any(has_null_eligible_constant_sampled) {
+        return false;
+    }
+    // Canonical sampled layouts never carry a `group.null == true` binding:
+    // every non-3D `depth == false` class is paired with a unique `depth == true`
+    // binding covering a superset of its instructions, which cannot occur when
+    // any binding was split out for an unregistered `NullSlot` handle 0.
+    let canonical_sampler = samplers.len() == 1
+        && samplers[0].binding.binding % IMAGE_BINDING_STRIDE == 255
+        && samplers[0]
+            .binding
+            .address_modes
+            .iter()
+            .flatten()
+            .all(|&m| matches!(m, 1 | 3 | 5 | 6 | 7));
+    if canonical_sampler
+        && images.iter().all(|img| {
+            let b = &img.binding;
+            b.kind == ImageKind::Sampled
+                && b.shape != ImageShape::Buffer
+                && !b.multisampled
+                && b.format == 0
+                && b.component == Scalar::Float
+                && b.access == ACCESS_READ
+                && b.texel_swizzle == [2, 3, 4, 5]
+        })
+        && guest.words.iter().enumerate().all(|(i, &word)| {
+            crate::analysis::image_use(word, i as u32).is_none_or(|usage| {
+                usage.kind == ImageKind::Sampled
+                    && usage.access == ACCESS_READ
+                    && matches!(
+                        usage.opcode,
+                        0xb60
+                            | 0xf60
+                            | 0x361
+                            | 0xb63
+                            | 0xf63
+                            | 0xb69
+                            | 0xf69
+                            | 0x36a
+                            | 0xb6c
+                            | 0xf6c
+                    )
+            })
+        })
+    {
+        let mut seen = BTreeSet::new();
+        let unique = images.iter().all(|img| {
+            let b = &img.binding;
+            seen.insert((b.shape as u8, b.arrayed, b.depth))
+        });
+        let non_3d_paired = images.iter().filter(|img| !img.binding.depth).all(|img| {
+            if img.binding.shape == ImageShape::D3 {
+                return !has_null_eligible_constant_sampled(img);
+            }
+            images.iter().any(|other| {
+                other.binding.depth
+                    && other.binding.shape == img.binding.shape
+                    && other.binding.arrayed == img.binding.arrayed
+                    && img
+                        .binding
+                        .instructions
+                        .iter()
+                        .all(|site| other.binding.instructions.contains(site))
+            })
+        });
+        if unique && non_3d_paired {
+            return false;
+        }
+    }
+    true
 }
 
 impl Cache {
@@ -89,6 +193,8 @@ impl Cache {
             .filter(|&(uses, _, _)| uses > 1)
             .collect();
         groups.sort_by_key(|&(uses, range, _)| (std::cmp::Reverse(uses), range.binding));
+        let may_flat = !runtime_headers.is_empty()
+            && may_receive_flat_directory(guest, images, samplers);
         Self {
             planned: groups
                 .into_iter()
@@ -97,6 +203,7 @@ impl Cache {
                 .collect(),
             entries: BTreeMap::new(),
             runtime_headers,
+            may_flat,
             direct: None,
         }
     }
@@ -125,15 +232,12 @@ impl Cache {
 impl Gen {
     pub(in crate::emit) fn native_image_cache_open(&mut self) {
         self.native.as_mut().unwrap().image_cache.direct = None;
-        let runtime_headers = self
-            .native
-            .as_ref()
-            .unwrap()
-            .image_cache
-            .runtime_headers
-            .clone();
+        let (runtime_headers, may_flat) = {
+            let cache = &self.native.as_ref().unwrap().image_cache;
+            (cache.runtime_headers.clone(), cache.may_flat)
+        };
         if !runtime_headers.is_empty() {
-            self.native_direct_directory_open(&runtime_headers);
+            self.native_direct_directory_open(&runtime_headers, may_flat);
         }
         let planned = self.native.as_ref().unwrap().image_cache.planned.clone();
         for (range, runtime_policy) in planned {
@@ -160,7 +264,11 @@ impl Gen {
         }
     }
 
-    fn native_direct_directory_open(&mut self, runtime_headers: &[(u32, lookup::Header)]) {
+    fn native_direct_directory_open(
+        &mut self,
+        runtime_headers: &[(u32, lookup::Header)],
+        may_flat: bool,
+    ) {
         let directory = self.native_root64(ROOT_IMAGES_WORD);
         let total = self.native_root32(2);
         let groups_count = runtime_headers[0].1.groups;
@@ -247,19 +355,149 @@ impl Gen {
         self.module.branch(done_load);
 
         self.module.label_id(skip_load);
-        self.module.branch(done_load);
+        let (skip_exit, flat_bounds) = if may_flat {
+            // Hoist all flat-directory header validation once to shader entry so
+            // per-TEX lookups never re-read headers or check group shapes.
+            let enough = spv_binary!(
+                self.module,
+                OpUGreaterThanEqual,
+                self.bool_ty,
+                total,
+                expected_groups
+            );
+            let valid_dir = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, present, enough);
+            let check_flat = self.module.id();
+            let no_flat_dir = self.module.id();
+            let flat_checked = self.module.id();
+            self.module.selection_merge(flat_checked);
+            self.module.branch_cond(valid_dir, check_flat, no_flat_dir);
+
+            self.module.label_id(check_flat);
+            let ftag = self.native_metadata32(directory);
+            let fmarker = at_word(self, directory, 4);
+            let fmagic = spv_binary!(self.module, OpIEqual, self.bool_ty, ftag, magic);
+            let fzero = spv_binary!(self.module, OpIEqual, self.bool_ty, fmarker, self.zero);
+            let fseg = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, fmagic, fzero);
+            let is_flat = spv_unary!(self.module, OpLogicalNot, self.bool_ty, fseg);
+            self.module.branch(flat_checked);
+
+            self.module.label_id(no_flat_dir);
+            self.module.branch(flat_checked);
+
+            self.module.label_id(flat_checked);
+            let is_flat = spv_result!(
+                self.module,
+                OpPhi,
+                self.bool_ty,
+                pair_id_ref_id_ref: [
+                    (IdRef::from(is_flat), IdRef::from(check_flat)),
+                    (IdRef::from(self.false_id), IdRef::from(no_flat_dir)),
+                ]
+                .into_iter()
+                .collect()
+            );
+
+            let read_flat = self.module.id();
+            let no_flat = self.module.id();
+            let skip_done = self.module.id();
+            self.module.selection_merge(skip_done);
+            self.module.branch_cond(is_flat, read_flat, no_flat);
+
+            self.module.label_id(read_flat);
+            let mut flat_loaded = Vec::with_capacity(runtime_headers.len());
+            for &(binding, header) in runtime_headers {
+                let group_off = self.native_u64(u64::from(header.index) * 16);
+                let group_addr = self.native_add(directory, group_off);
+                let actual_binding = self.native_metadata32(group_addr);
+                let first = at_word(self, group_addr, 4);
+                let end = at_word(self, group_addr, 8);
+                let actual_total = at_word(self, group_addr, 12);
+                let expected_binding = self.uconst(binding);
+                let same_binding =
+                    spv_binary!(self.module, OpIEqual, self.bool_ty, actual_binding, expected_binding);
+                let same_total =
+                    spv_binary!(self.module, OpIEqual, self.bool_ty, actual_total, total);
+                let after_headers = spv_binary!(
+                    self.module,
+                    OpUGreaterThanEqual,
+                    self.bool_ty,
+                    first,
+                    expected_groups
+                );
+                let nonempty = spv_binary!(self.module, OpULessThan, self.bool_ty, first, end);
+                let within = spv_binary!(self.module, OpULessThanEqual, self.bool_ty, end, total);
+                let count = spv_binary!(self.module, OpISub, self.uint_ty, end, first);
+                let count_valid = match header.count {
+                    lookup::Count::Exact(expected) => {
+                        let expected = self.uconst(expected);
+                        spv_binary!(self.module, OpIEqual, self.bool_ty, count, expected)
+                    }
+                    lookup::Count::Runtime { maximum } => {
+                        let maximum = self.uconst(maximum);
+                        let lo = spv_binary!(self.module, OpUGreaterThan, self.bool_ty, count, self.zero);
+                        let hi =
+                            spv_binary!(self.module, OpULessThanEqual, self.bool_ty, count, maximum);
+                        spv_binary!(self.module, OpLogicalAnd, self.bool_ty, lo, hi)
+                    }
+                };
+                let mut shape = same_binding;
+                for check in [same_total, after_headers, nonempty, within, count_valid] {
+                    shape = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, shape, check);
+                }
+                let valid_first = self.module.select(self.uint_ty, shape, first, self.zero);
+                let valid_end = self.module.select(self.uint_ty, shape, end, self.zero);
+                flat_loaded.push((valid_first, valid_end));
+            }
+            self.module.branch(skip_done);
+
+            self.module.label_id(no_flat);
+            self.module.branch(skip_done);
+
+            self.module.label_id(skip_done);
+            let mut merged = Vec::with_capacity(flat_loaded.len());
+            for (first, end) in flat_loaded {
+                let first = spv_result!(
+                    self.module,
+                    OpPhi,
+                    self.uint_ty,
+                    pair_id_ref_id_ref: [
+                        (IdRef::from(first), IdRef::from(read_flat)),
+                        (IdRef::from(self.zero), IdRef::from(no_flat)),
+                    ]
+                    .into_iter()
+                    .collect()
+                );
+                let end = spv_result!(
+                    self.module,
+                    OpPhi,
+                    self.uint_ty,
+                    pair_id_ref_id_ref: [
+                        (IdRef::from(end), IdRef::from(read_flat)),
+                        (IdRef::from(self.zero), IdRef::from(no_flat)),
+                    ]
+                    .into_iter()
+                    .collect()
+                );
+                merged.push((first, end));
+            }
+            self.module.branch(done_load);
+            (skip_done, Some(merged))
+        } else {
+            self.module.branch(done_load);
+            (skip_load, None)
+        };
 
         self.module.label_id(done_load);
         let uint64 = self.native.as_ref().unwrap().uint64;
         let mut groups = BTreeMap::new();
-        for (binding, sampler, base, len, address) in loaded {
+        for (i, (binding, sampler, base, len, address)) in loaded.into_iter().enumerate() {
             let base = spv_result!(
                 self.module,
                 OpPhi,
                 self.uint_ty,
                 pair_id_ref_id_ref: [
                     (IdRef::from(base), IdRef::from(load_headers)),
-                    (IdRef::from(self.zero), IdRef::from(skip_load)),
+                    (IdRef::from(self.zero), IdRef::from(skip_exit)),
                 ]
                 .into_iter()
                 .collect()
@@ -270,7 +508,7 @@ impl Gen {
                 self.uint_ty,
                 pair_id_ref_id_ref: [
                     (IdRef::from(len), IdRef::from(load_headers)),
-                    (IdRef::from(self.zero), IdRef::from(skip_load)),
+                    (IdRef::from(self.zero), IdRef::from(skip_exit)),
                 ]
                 .into_iter()
                 .collect()
@@ -281,11 +519,39 @@ impl Gen {
                 uint64,
                 pair_id_ref_id_ref: [
                     (IdRef::from(address), IdRef::from(load_headers)),
-                    (IdRef::from(zero64), IdRef::from(skip_load)),
+                    (IdRef::from(zero64), IdRef::from(skip_exit)),
                 ]
                 .into_iter()
                 .collect()
             );
+            let (flat_first, flat_end) = if let Some(bounds) = &flat_bounds {
+                let (ff, fe) = bounds[i];
+                let flat_first = spv_result!(
+                    self.module,
+                    OpPhi,
+                    self.uint_ty,
+                    pair_id_ref_id_ref: [
+                        (IdRef::from(self.zero), IdRef::from(load_headers)),
+                        (IdRef::from(ff), IdRef::from(skip_exit)),
+                    ]
+                    .into_iter()
+                    .collect()
+                );
+                let flat_end = spv_result!(
+                    self.module,
+                    OpPhi,
+                    self.uint_ty,
+                    pair_id_ref_id_ref: [
+                        (IdRef::from(self.zero), IdRef::from(load_headers)),
+                        (IdRef::from(fe), IdRef::from(skip_exit)),
+                    ]
+                    .into_iter()
+                    .collect()
+                );
+                (flat_first, flat_end)
+            } else {
+                (self.zero, self.zero)
+            };
             groups.insert(
                 binding,
                 DirectGroup {
@@ -293,11 +559,17 @@ impl Gen {
                     len,
                     address,
                     sampler,
+                    flat_first,
+                    flat_end,
                 },
             );
         }
-        self.native.as_mut().unwrap().image_cache.direct =
-            Some(DirectDirectory { is_direct, groups });
+        self.native.as_mut().unwrap().image_cache.direct = Some(DirectDirectory {
+            is_direct,
+            directory,
+            may_flat,
+            groups,
+        });
     }
 
     fn native_image_singleton_open(&mut self, range: lookup::Range, runtime_policy: bool) {

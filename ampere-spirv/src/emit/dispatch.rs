@@ -13,19 +13,30 @@ struct Region<'a> {
     island: Option<&'a flow::Island>,
 }
 
+const MAX_DISPATCH_SUFFIX: usize = 12;
+
 fn straight(instruction: &Inst) -> bool {
+    // Keep heavy memory/constant/local/attribute loads out of `dispatch_suffix`
+    // so `full` + `partial` never duplicates page-table walks or bounds checks.
     predication::straight(instruction)
         && !matches!(
             instruction,
-            Inst::Mem { store: true, .. } | Inst::Atom { .. } | Inst::AttrStore { .. }
+            Inst::Mem { .. }
+                | Inst::Atom { .. }
+                | Inst::AttrLoad { .. }
+                | Inst::AttrStore { .. }
+                | Inst::Ldc { .. }
+                | Inst::CBufLoad { .. }
+                | Inst::Local { .. }
         )
         && !matches!(
             instruction,
             Inst::Native { word, .. }
                 if matches!(
                     word.opcode(),
-                    0x386 | 0x986 | 0x98e | 0x9a8 | 0x3a8 | 0x3a9
-                        | 0xf8c | 0x38c | 0x38d | 0x388 | 0x984 | 0x988
+                    0x381 | 0x981 | 0x386 | 0x986 | 0x98e | 0x9a8 | 0x3a8 | 0x3a9
+                        | 0xf8c | 0x38c | 0x38d | 0x387 | 0x983 | 0x987 | 0x388 | 0x984 | 0x988
+                        | 0xb82 | 0xab9 | 0xabb
                 )
         )
 }
@@ -245,6 +256,7 @@ impl Gen {
                 && let Some(previous) = regions.last_mut()
                 && previous.straight
                 && previous.body_end == step.index
+                && previous.body_end - previous.index < MAX_DISPATCH_SUFFIX
             {
                 previous.entry_end = step.index + 1;
                 previous.body_end = step.body_end;

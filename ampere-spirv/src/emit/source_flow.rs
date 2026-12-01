@@ -34,21 +34,14 @@ impl SourceFlow {
     ) -> Self {
         let mut structured = flow::plan(&guest.words, instructions, calls, &BTreeMap::new(), false);
         let mut islands = if structured.is_none() && (calls.is_some() || targets.is_some()) {
-            flow::reconvergence_islands(
-                &guest.words,
-                instructions,
-                targets,
-                guest.stage == Stage::Compute,
-                false,
-            )
+            flow::reconvergence_islands(&guest.words, instructions, targets, true, false)
         } else {
             BTreeMap::new()
         };
-        if guest.stage == Stage::Compute && structured.is_none() {
+        if structured.is_none() {
             structured = flow::plan(&guest.words, instructions, calls, &islands, true);
         }
         if structured.is_none()
-            && guest.stage == Stage::Compute
             && let Some(calls) = calls
         {
             let procedures = flow::Procedures::new(calls);
@@ -66,10 +59,7 @@ impl SourceFlow {
                 islands = local;
             }
         }
-        if structured.is_none()
-            && guest.stage == Stage::Compute
-            && (calls.is_some() || targets.is_some())
-        {
+        if structured.is_none() && (calls.is_some() || targets.is_some()) {
             // Keep a proved native region plan ahead of local PC loops. A
             // private token interval must not replace already structured work.
             islands.extend(flow::reconvergence_islands(
@@ -86,9 +76,7 @@ impl SourceFlow {
             // another region still needs dispatch. Forward scopes require the
             // complete native plan and have no fallback-dispatch emitter.
             islands.retain(|_, island| !matches!(island.body, IslandBody::Forward));
-            if guest.stage == Stage::Compute
-                && let Some(calls) = calls
-            {
+            if let Some(calls) = calls {
                 islands.extend(flow::break_join_islands(
                     &guest.words,
                     instructions,
@@ -97,7 +85,15 @@ impl SourceFlow {
                 ));
             }
         }
-        let qualified = if structured.is_none() && guest.stage == Stage::Fragment {
+        let qualified = if structured.is_none()
+            && matches!(
+                guest.stage,
+                Stage::Vertex
+                    | Stage::TessControl
+                    | Stage::TessEval
+                    | Stage::Geometry
+                    | Stage::Fragment
+            ) {
             targets
                 .and_then(ConstantTargets::qualified)
                 .and_then(|targets| {
