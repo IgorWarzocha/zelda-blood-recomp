@@ -55,8 +55,14 @@ impl Gen {
             self.write(Dest::Reg(destination as u8), value, Guard::always());
             return Ok(());
         }
+        let static_bank = word.bits(54, 5);
+        let user_zero_bound = mode == 0
+            && self
+                .native
+                .as_ref()
+                .is_some_and(|n| n.fault_capture.is_none() && n.user_cbuf_end > 3 && (3..n.user_cbuf_end).contains(&static_bank));
         let vector_done = if components > 1 {
-            let (bank, byte) = self.native_cbuf_coordinates(address, word.bits(54, 5), mode == 2);
+            let (bank, byte) = self.native_cbuf_coordinates(address, static_bank, mode == 2);
             let vector = self.native_cbuf_vector_begin(bank, byte, components, mode == 2);
             self.native_constant_write(destination, uniform, vector.values);
             let Some((slow, done)) = vector.fallback else {
@@ -64,6 +70,16 @@ impl Gen {
             };
             self.module.branch(done);
             self.module.label_id(slow);
+            if user_zero_bound && components == 2 {
+                // Fast vector failed (`!(size >= 8 && byte <= size - 8 && aligned)`):
+                // on a user bank, word 1 is always out-of-bounds (returns 0 with no
+                // separate fault beyond word 0's misalignment or empty-bank fault).
+                let word0 = self.native_cbuf_typed(bank, byte, site, 4);
+                self.native_constant_write(destination, uniform, vec![word0, self.zero]);
+                self.module.branch(done);
+                self.module.label_id(done);
+                return Ok(());
+            }
             Some(done)
         } else {
             None

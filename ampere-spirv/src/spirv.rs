@@ -39,6 +39,7 @@ pub(crate) struct Module {
     fma_declared: bool,
     preserve_contraction: Option<bool>,
     no_contraction_candidates: Vec<u32>,
+    current_block: u32,
 }
 
 impl Module {
@@ -204,9 +205,15 @@ impl Module {
     }
 
     pub(crate) fn label_id(&mut self, id: u32) {
+        self.current_block = id;
         self.emit(OpLabel {
             id_result: IdResult(id),
         });
+    }
+
+    #[inline]
+    pub(crate) fn current_block(&self) -> u32 {
+        self.current_block
     }
 
     pub(crate) fn load(&mut self, ty: u32, pointer: u32) -> u32 {

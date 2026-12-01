@@ -170,14 +170,7 @@ impl Gen {
         self.module.branch_cond(valid, read, fault);
         self.module.label_id(fault);
         self.native_fault(at, 4, ACCESS_READ, site);
-        let fault_done = if self.native.as_ref().unwrap().fault_capture.is_some() {
-            let id = self.module.id();
-            self.module.branch(id);
-            self.module.label_id(id);
-            id
-        } else {
-            fault
-        };
+        let fault_done = self.module.current_block();
         self.module.branch(checked);
         self.module.label_id(read);
         let loaded = self.native_read32(physical);

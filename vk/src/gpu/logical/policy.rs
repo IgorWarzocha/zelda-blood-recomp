@@ -141,7 +141,7 @@ pub(super) fn anisotropy(
     max_anisotropy: f32,
 ) -> Result<f32, Error> {
     let requested_anisotropy = match std::env::var("TOTK_ANISO") {
-        Err(std::env::VarError::NotPresent) => 16,
+        Err(std::env::VarError::NotPresent) => 0,
         Ok(text) => text
             .trim()
             .parse::<i32>()

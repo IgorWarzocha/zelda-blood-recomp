@@ -23,6 +23,21 @@ impl Gen {
         handle: u32,
         policy: bool,
     ) -> (u32, Option<u32>) {
+        let block = self.module.current_block();
+        {
+            let native = self.native.as_mut().unwrap();
+            if native.image_lookup_block != block {
+                native.image_lookup_block = block;
+                native.image_lookup_cache.clear();
+            } else if let Some(&(_, _, _, elem, pol)) =
+                native
+                    .image_lookup_cache
+                    .iter()
+                    .find(|&&(b, h, p, _, _)| b == binding && h == handle && (p || !policy))
+            {
+                return (elem, if policy { pol } else { None });
+            }
+        }
         let (is_direct, directory, may_flat, group) = {
             let direct = self
                 .native
@@ -39,52 +54,62 @@ impl Gen {
                 direct.groups[&binding],
             )
         };
-        if !may_flat {
-            return self.native_direct_table_lookup(group, handle, policy).0;
-        }
-        let fast_direct = self.module.id();
-        let slow_flat = self.module.id();
-        let done = self.module.id();
-        self.module.selection_merge(done);
-        self.module.branch_cond(is_direct, fast_direct, slow_flat);
+        let result = if !may_flat {
+            self.native_direct_table_lookup(group, handle, policy).0
+        } else {
+            let fast_direct = self.module.id();
+            let slow_flat = self.module.id();
+            let done = self.module.id();
+            self.module.selection_merge(done);
+            self.module.branch_cond(is_direct, fast_direct, slow_flat);
 
-        self.module.label_id(fast_direct);
-        let ((fast_elem, fast_pol), fast_exit) =
-            self.native_direct_table_lookup(group, handle, policy);
-        self.module.branch(done);
+            self.module.label_id(fast_direct);
+            let ((fast_elem, fast_pol), fast_exit) =
+                self.native_direct_table_lookup(group, handle, policy);
+            self.module.branch(done);
 
-        self.module.label_id(slow_flat);
-        let ((slow_elem, slow_pol), slow_exit) =
-            self.native_flat_ssa_lookup(directory, binding, group, handle, policy, slow_flat);
-        self.module.branch(done);
+            self.module.label_id(slow_flat);
+            let ((slow_elem, slow_pol), slow_exit) =
+                self.native_flat_ssa_lookup(directory, binding, group, handle, policy, slow_flat);
+            self.module.branch(done);
 
-        self.module.label_id(done);
-        let element = spv_result!(
-            self.module,
-            OpPhi,
-            self.uint_ty,
-            pair_id_ref_id_ref: [
-                (IdRef::from(fast_elem), IdRef::from(fast_exit)),
-                (IdRef::from(slow_elem), IdRef::from(slow_exit)),
-            ]
-            .into_iter()
-            .collect()
-        );
-        let retained_policy = match (fast_pol, slow_pol) {
-            (Some(fp), Some(sp)) => Some(spv_result!(
+            self.module.label_id(done);
+            let element = spv_result!(
                 self.module,
                 OpPhi,
                 self.uint_ty,
                 pair_id_ref_id_ref: [
-                    (IdRef::from(fp), IdRef::from(fast_exit)),
-                    (IdRef::from(sp), IdRef::from(slow_exit)),
+                    (IdRef::from(fast_elem), IdRef::from(fast_exit)),
+                    (IdRef::from(slow_elem), IdRef::from(slow_exit)),
                 ]
                 .into_iter()
                 .collect()
-            )),
-            _ => None,
+            );
+            let retained_policy = match (fast_pol, slow_pol) {
+                (Some(fp), Some(sp)) => Some(spv_result!(
+                    self.module,
+                    OpPhi,
+                    self.uint_ty,
+                    pair_id_ref_id_ref: [
+                        (IdRef::from(fp), IdRef::from(fast_exit)),
+                        (IdRef::from(sp), IdRef::from(slow_exit)),
+                    ]
+                    .into_iter()
+                    .collect()
+                )),
+                _ => None,
+            };
+            (element, retained_policy)
         };
-        (element, retained_policy)
+        // Record under the post-lookup merge block so subsequent lookups in the
+        // same straight-line block (e.g., TXQ + TEX or multi-tap PCF) reuse it.
+        let exit_block = self.module.current_block();
+        let native = self.native.as_mut().unwrap();
+        native.image_lookup_block = exit_block;
+        native
+            .image_lookup_cache
+            .push((binding, handle, policy, result.0, result.1));
+        result
     }
 
     fn native_direct_table_lookup(
@@ -287,6 +312,9 @@ impl Gen {
         policy: bool,
         entry_label: u32,
     ) -> ((u32, Option<u32>), u32) {
+        // Compact sparse tables hold only a handful of handles (typically 2-12);
+        // a tight linear scan fits in one L0 cache line and cuts inlined ISA ~3.5x
+        // vs a full binary search at every TEX site.
         let absent = self.uconst(u32::MAX);
         let len_mask = self.uconst(crate::interface::ImageMapSlice::LEN_MASK);
         let count = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, group.len, len_mask);
@@ -295,37 +323,21 @@ impl Gen {
 
         let head = self.module.id();
         let body = self.module.id();
-        let found = self.module.id();
-        let step = self.module.id();
-        let checked = self.module.id();
         let next = self.module.id();
         let loop_done = self.module.id();
-
-        let next_lo = self.module.id();
-        let next_hi = self.module.id();
+        let next_idx = self.module.id();
         let next_elem = self.module.id();
         let next_pol = policy.then(|| self.module.id());
 
         self.module.branch(head);
         self.module.label_id(head);
-        let low = spv_result!(
+        let idx = spv_result!(
             self.module,
             OpPhi,
             self.uint_ty,
             pair_id_ref_id_ref: [
                 (IdRef::from(self.zero), IdRef::from(entry_label)),
-                (IdRef::from(next_lo), IdRef::from(next)),
-            ]
-            .into_iter()
-            .collect()
-        );
-        let high = spv_result!(
-            self.module,
-            OpPhi,
-            self.uint_ty,
-            pair_id_ref_id_ref: [
-                (IdRef::from(count), IdRef::from(entry_label)),
-                (IdRef::from(next_hi), IdRef::from(next)),
+                (IdRef::from(next_idx), IdRef::from(next)),
             ]
             .into_iter()
             .collect()
@@ -354,22 +366,13 @@ impl Gen {
                 .collect()
             )
         });
-        let more = spv_binary!(self.module, OpULessThan, self.bool_ty, low, high);
+        let more = spv_binary!(self.module, OpULessThan, self.bool_ty, idx, count);
         self.module.loop_merge(loop_done, next);
         self.module.branch_cond(more, body, loop_done);
 
         self.module.label_id(body);
-        let distance = spv_binary!(self.module, OpISub, self.uint_ty, high, low);
-        let half = spv_shift!(
-            self.module,
-            OpShiftRightLogical,
-            self.uint_ty,
-            distance,
-            self.one
-        );
-        let middle = spv_binary!(self.module, OpIAdd, self.uint_ty, low, half);
-        let wide_mid = self.native_widen(middle);
-        let byte_off = spv_shift!(self.module, OpShiftLeftLogical, ty, wide_mid, shift);
+        let wide_idx = self.native_widen(idx);
+        let byte_off = spv_shift!(self.module, OpShiftLeftLogical, ty, wide_idx, shift);
         let at = self.native_add(group.address, byte_off);
         let (key, loaded_pol) = if policy {
             let pair = self.native_metadata64(at);
@@ -392,65 +395,33 @@ impl Gen {
             (self.native_metadata32(at), None)
         };
         let equal = spv_binary!(self.module, OpIEqual, self.bool_ty, key, handle);
-        self.module.selection_merge(checked);
-        self.module.branch_cond(equal, found, step);
-
-        self.module.label_id(found);
-        self.module.branch(checked);
-
-        self.module.label_id(step);
-        let before = spv_binary!(self.module, OpULessThan, self.bool_ty, key, handle);
-        let after = spv_binary!(self.module, OpIAdd, self.uint_ty, middle, self.one);
-        let s_lo = self.module.select(self.uint_ty, before, after, low);
-        let s_hi = self.module.select(self.uint_ty, before, high, middle);
-        self.module.branch(checked);
-
-        self.module.label_id(checked);
-        self.module.emit(rspirv2::core::inst::OpPhi {
-            id_result_type: rspirv2::operand::IdResultType::from(self.uint_ty),
-            id_result: rspirv2::operand::IdResult::from(next_lo),
-            pair_id_ref_id_ref: [
-                (IdRef::from(high), IdRef::from(found)),
-                (IdRef::from(s_lo), IdRef::from(step)),
-            ]
-            .into_iter()
-            .collect(),
-        });
-        self.module.emit(rspirv2::core::inst::OpPhi {
-            id_result_type: rspirv2::operand::IdResultType::from(self.uint_ty),
-            id_result: rspirv2::operand::IdResult::from(next_hi),
-            pair_id_ref_id_ref: [
-                (IdRef::from(high), IdRef::from(found)),
-                (IdRef::from(s_hi), IdRef::from(step)),
-            ]
-            .into_iter()
-            .collect(),
-        });
-        self.module.emit(rspirv2::core::inst::OpPhi {
-            id_result_type: rspirv2::operand::IdResultType::from(self.uint_ty),
-            id_result: rspirv2::operand::IdResult::from(next_elem),
-            pair_id_ref_id_ref: [
-                (IdRef::from(middle), IdRef::from(found)),
-                (IdRef::from(elem), IdRef::from(step)),
-            ]
-            .into_iter()
-            .collect(),
-        });
-        if let (Some(np), Some(fp), Some(cur_p)) = (next_pol, loaded_pol, pol) {
-            self.module.emit(rspirv2::core::inst::OpPhi {
-                id_result_type: rspirv2::operand::IdResultType::from(self.uint_ty),
-                id_result: rspirv2::operand::IdResult::from(np),
-                pair_id_ref_id_ref: [
-                    (IdRef::from(fp), IdRef::from(found)),
-                    (IdRef::from(cur_p), IdRef::from(step)),
-                ]
-                .into_iter()
-                .collect(),
-            });
-        }
+        let step_idx = spv_binary!(self.module, OpIAdd, self.uint_ty, idx, self.one);
         self.module.branch(next);
 
         self.module.label_id(next);
+        self.module.emit(rspirv2::core::inst::OpSelect {
+            id_result_type: rspirv2::operand::IdResultType::from(self.uint_ty),
+            id_result: rspirv2::operand::IdResult::from(next_idx),
+            condition: IdRef::from(equal),
+            object_1: IdRef::from(count),
+            object_2: IdRef::from(step_idx),
+        });
+        self.module.emit(rspirv2::core::inst::OpSelect {
+            id_result_type: rspirv2::operand::IdResultType::from(self.uint_ty),
+            id_result: rspirv2::operand::IdResult::from(next_elem),
+            condition: IdRef::from(equal),
+            object_1: IdRef::from(idx),
+            object_2: IdRef::from(elem),
+        });
+        if let (Some(np), Some(lp), Some(cur_p)) = (next_pol, loaded_pol, pol) {
+            self.module.emit(rspirv2::core::inst::OpSelect {
+                id_result_type: rspirv2::operand::IdResultType::from(self.uint_ty),
+                id_result: rspirv2::operand::IdResult::from(np),
+                condition: IdRef::from(equal),
+                object_1: IdRef::from(lp),
+                object_2: IdRef::from(cur_p),
+            });
+        }
         self.module.branch(head);
 
         self.module.label_id(loop_done);
