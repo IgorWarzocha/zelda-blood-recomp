@@ -16,6 +16,19 @@ def child_slice(kind, token):
     return f"zelda_cpu-{kind}{token}.slice"
 
 
+def verify_uncapped(directory):
+    try:
+        quota = (directory / "cpu.max").read_text().split()[0]
+    except FileNotFoundError:
+        # An active child has no local CPU quota when its parent hasn't
+        # enabled the CPU controller for children (common after a reboot).
+        if directory.is_dir() and "cpu" not in (directory.parent / "cgroup.subtree_control").read_text().split():
+            return
+        raise
+    if quota != "max":
+        raise RuntimeError(f"{directory} still has CPU quota {quota}")
+
+
 def configure_parent(percent=75):
     # Call from an owned child scope: systemd must have instantiated its parent.
     # The stable parent is shared; callers clean up only their UUID children.
@@ -30,11 +43,11 @@ def configure_parent(percent=75):
     group = subprocess.check_output(["systemctl", "--user", "show", "--value", "-p", "ControlGroup", COMMON], text=True).strip()
     if not group.startswith("/") or ".." in group.split("/"):
         raise RuntimeError("shared CPU envelope has no active cgroup")
-    limit, period = (Path("/sys/fs/cgroup") / group.lstrip("/") / "cpu.max").read_text().split()
+    directory = Path("/sys/fs/cgroup") / group.lstrip("/")
     if uncapped:
-        if limit != "max":
-            raise RuntimeError(f"shared CPU envelope could not be uncapped: {limit} {period}")
-    elif (limit == "max" or int(period) != PERIOD_USEC
-            or int(limit) * 100 > quota * int(period)):
-        raise RuntimeError("shared aggregate CPU ceiling was not applied")
+        verify_uncapped(directory)
+    else:
+        limit, period = (directory / "cpu.max").read_text().split()
+        if limit == "max" or int(period) != PERIOD_USEC or int(limit) * 100 > quota * int(period):
+            raise RuntimeError("shared aggregate CPU ceiling was not applied")
     return COMMON

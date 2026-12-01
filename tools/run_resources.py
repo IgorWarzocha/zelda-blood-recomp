@@ -75,11 +75,10 @@ def enter(percent, entrypoint=None):
             f"MemorySwapMax={budget['memory_swap_max_bytes']}")
     group = control("show", name, "--property=ControlGroup", "--value")
     directory = Path("/sys/fs/cgroup") / group.lstrip("/")
-    quota, period = (directory / "cpu.max").read_text().split()
     if uncapped:
-        if quota != "max":
-            raise RuntimeError(f"run-owned CPU quota could not be uncapped: {quota} {period}")
+        cpu_envelope.verify_uncapped(directory)
     else:
+        quota, period = (directory / "cpu.max").read_text().split()
         # systemd lengthens tiny quotas to keep the kernel's minimum 1ms budget.
         period_clamped = percent * budget["available_cpus"] * cpu_envelope.PERIOD_USEC < 100_000
         if (quota == "max" or (not period_clamped and int(period) != cpu_envelope.PERIOD_USEC)
