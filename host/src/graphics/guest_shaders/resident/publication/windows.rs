@@ -52,11 +52,485 @@ struct Admission {
 pub(super) struct Resolved {
     input: Arc<[roots::Window]>,
     pub uses: nvn::PhysicalInputs,
-    pub holes: Vec<nvn::MapVacancy>,
+    pub holes: Arc<[nvn::MapVacancy]>,
 }
 
 const SMALL_DEDUP_CAP: usize = 32;
 const MAX_CACHED_ROWS: usize = 64;
+const THREAD_SINGLE_SETS: usize = 64;
+const THREAD_SINGLE_WAYS: usize = 2;
+const THREAD_SINGLE_LEN: usize = THREAD_SINGLE_SETS * THREAD_SINGLE_WAYS;
+const THREAD_SPARSE_CAP: usize = 8;
+
+fn finalize_holes(mut holes: Vec<nvn::MapVacancy>) -> Arc<[nvn::MapVacancy]> {
+    if holes.is_empty() {
+        super::empty_holes()
+    } else {
+        holes.sort_unstable_by_key(nvn::MapVacancy::identity);
+        holes.dedup_by_key(|hole| hole.identity());
+        holes.into()
+    }
+}
+
+struct SingleWindowEntry {
+    range: Range,
+    write: bool,
+    cut: (u64, u64),
+    checked_revision: u64,
+    uses: nvn::PhysicalInputs,
+}
+
+struct SparseWindowEntry {
+    key: u64,
+    resolved: Arc<Resolved>,
+    proof: MappingProof,
+}
+
+struct ThreadWindows {
+    swept_revision: u64,
+    rows: Rows,
+    single: [Option<SingleWindowEntry>; THREAD_SINGLE_LEN],
+    sparse: smallvec::SmallVec<[SparseWindowEntry; THREAD_SPARSE_CAP]>,
+}
+
+impl Default for ThreadWindows {
+    fn default() -> Self {
+        Self {
+            swept_revision: 0,
+            rows: Rows::default(),
+            single: [const { None }; THREAD_SINGLE_LEN],
+            sparse: smallvec::SmallVec::new(),
+        }
+    }
+}
+
+thread_local! {
+    static THREAD_WINDOWS: std::cell::RefCell<ThreadWindows> =
+        std::cell::RefCell::new(ThreadWindows::default());
+}
+
+#[inline]
+fn single_window_set(range: Range, write: bool) -> usize {
+    let mut h = range.address.wrapping_mul(0x517c_c1b7_2722_0a95);
+    h ^= range.size.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    h ^= u64::from(write);
+    (((h ^ (h >> 32)) >> 8) as usize) & (THREAD_SINGLE_SETS - 1)
+}
+
+#[inline]
+fn is_disjoint(input: &[roots::Window]) -> bool {
+    input.windows(2).all(|pair| {
+        let first = pair[0].range;
+        first
+            .address
+            .checked_add(first.size)
+            .is_some_and(|end| end <= pair[1].range.address)
+    })
+}
+
+impl ThreadWindows {
+    fn sweep(
+        &mut self,
+        device: &Device,
+        revision: u64,
+        dropped_uses: &mut smallvec::SmallVec<[nvn::PhysicalInputs; 8]>,
+        dropped_resolved: &mut smallvec::SmallVec<[Arc<Resolved>; 4]>,
+    ) {
+        for slot in &mut self.single {
+            if let Some(entry) = slot {
+                if entry.uses.iter().all(|u| u.range.mappings_current()) {
+                    entry.checked_revision = revision;
+                } else if let Some(evicted) = slot.take() {
+                    dropped_uses.push(evicted.uses);
+                }
+            }
+        }
+        let mut i = 0;
+        while i < self.sparse.len() {
+            let keep = self.sparse[i]
+                .resolved
+                .uses
+                .iter()
+                .all(|u| u.range.mappings_current())
+                && self.sparse[i]
+                    .resolved
+                    .holes
+                    .iter()
+                    .all(nvn::MapVacancy::current);
+            if keep {
+                i += 1;
+            } else {
+                dropped_resolved.push(self.sparse.remove(i).resolved);
+            }
+        }
+        self.rows.sweep_revoked(device);
+        self.swept_revision = revision;
+    }
+
+    fn insert_single(
+        &mut self,
+        base: usize,
+        entry: SingleWindowEntry,
+        dropped_uses: &mut smallvec::SmallVec<[nvn::PhysicalInputs; 8]>,
+    ) {
+        let old_mru = self.single[base].replace(entry);
+        if let Some(evicted) = std::mem::replace(&mut self.single[base + 1], old_mru) {
+            dropped_uses.push(evicted.uses);
+        }
+    }
+
+    fn lookup_sparse_ptr(
+        &mut self,
+        input: &Arc<[roots::Window]>,
+        device: &Device,
+        dropped_resolved: &mut smallvec::SmallVec<[Arc<Resolved>; 4]>,
+    ) -> Option<Arc<Resolved>> {
+        let mut i = 0;
+        while i < self.sparse.len() {
+            if Arc::ptr_eq(&self.sparse[i].resolved.input, input) {
+                let entry = &self.sparse[i];
+                if !entry.proof.admitted_by(device) {
+                    i += 1;
+                    continue;
+                }
+                if entry
+                    .resolved
+                    .uses
+                    .iter()
+                    .next()
+                    .is_none_or(|u| device.owns_physical(&u.range))
+                    && entry.proof.current(
+                        device,
+                        entry.resolved.uses.iter(),
+                        &[],
+                        &entry.resolved.holes,
+                    )
+                {
+                    let hit = entry.resolved.clone();
+                    if i != 0 {
+                        self.sparse[..=i].rotate_right(1);
+                    }
+                    return Some(hit);
+                }
+                dropped_resolved.push(self.sparse.remove(i).resolved);
+                continue;
+            }
+            i += 1;
+        }
+        None
+    }
+
+    fn remember_sparse(
+        &mut self,
+        key: u64,
+        resolved: Arc<Resolved>,
+        proof: MappingProof,
+        dropped_resolved: &mut smallvec::SmallVec<[Arc<Resolved>; 4]>,
+    ) {
+        if let Some(pos) = self.sparse.iter().position(|e| {
+            e.key == key
+                && (Arc::ptr_eq(&e.resolved.input, &resolved.input)
+                    || e.resolved.input.as_ref() == resolved.input.as_ref())
+        }) {
+            let old = self.sparse.remove(pos);
+            dropped_resolved.push(old.resolved);
+        }
+        if self.sparse.len() >= THREAD_SPARSE_CAP
+            && let Some(old) = self.sparse.pop()
+        {
+            dropped_resolved.push(old.resolved);
+        }
+        self.sparse.insert(0, SparseWindowEntry { key, resolved, proof });
+    }
+
+    fn resolve_sparse(
+        &mut self,
+        input: &Arc<[roots::Window]>,
+        shared: Option<&SharedWindows>,
+        device: &Device,
+        mut prefetched: Option<(Range, mappings::WindowMapping)>,
+        work: &mut Work<'_>,
+        dropped_resolved: &mut smallvec::SmallVec<[Arc<Resolved>; 4]>,
+    ) -> Result<Arc<Resolved>, BootFault> {
+        let key = SharedWindows::key(input);
+        let mut i = 0;
+        while i < self.sparse.len() {
+            if self.sparse[i].key == key
+                && (Arc::ptr_eq(&self.sparse[i].resolved.input, input)
+                    || self.sparse[i].resolved.input.as_ref() == input.as_ref())
+            {
+                let entry = &self.sparse[i];
+                if !entry.proof.admitted_by(device) {
+                    i += 1;
+                    continue;
+                }
+                if entry
+                    .resolved
+                    .uses
+                    .iter()
+                    .next()
+                    .is_none_or(|u| device.owns_physical(&u.range))
+                    && entry.proof.current(
+                        device,
+                        entry.resolved.uses.iter(),
+                        &[],
+                        &entry.resolved.holes,
+                    )
+                {
+                    work.product_lends += 1;
+                    let hit = entry.resolved.clone();
+                    if i != 0 {
+                        self.sparse[..=i].rotate_right(1);
+                    }
+                    return Ok(hit);
+                }
+                dropped_resolved.push(self.sparse.remove(i).resolved);
+                continue;
+            }
+            i += 1;
+        }
+        if let Some(shared) = shared
+            && let Some((current, proof)) = shared.lend(key, input, device)
+        {
+            work.product_lends += 1;
+            self.remember_sparse(key, current.clone(), proof, dropped_resolved);
+            return Ok(current);
+        }
+        let proof = MappingProof::capture(device);
+        let mut ranges: Option<FastMap<Range, mappings::WindowMapping>> = None;
+        let mut uses = Vec::<PhysicalUse>::with_capacity(input.len());
+        let mut holes = Vec::new();
+        let mut dedup = RangeDedup::new(is_disjoint(input), input.len());
+        for window in input.iter() {
+            let piece_uses = &mut work.piece_uses;
+            let write = window.access & n::ACCESS_WRITE != 0;
+            if let Some(slice) = self.rows.bind(device, window.range) {
+                work.row_loans += 1;
+                dedup.record(window.range, slice, write, &mut uses, piece_uses);
+                continue;
+            }
+            let map = ranges.get_or_insert_with(FastMap::default);
+            use std::collections::hash_map::Entry;
+            let mapped = match map.entry(window.range) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let resolved = if let Some((r, m)) = prefetched.take() {
+                        if r == window.range {
+                            m
+                        } else {
+                            prefetched = Some((r, m));
+                            work.coverage_queries += 1;
+                            mappings::WindowMapping::resolve(device, window.range)?
+                        }
+                    } else {
+                        work.coverage_queries += 1;
+                        mappings::WindowMapping::resolve(device, window.range)?
+                    };
+                    let mapped = match resolved.into_span(device) {
+                        Ok((row, slice)) => {
+                            self.rows.admit(row);
+                            work.row_admissions += 1;
+                            dedup.record(window.range, slice, write, &mut uses, piece_uses);
+                            continue;
+                        }
+                        Err(mapped) => mapped,
+                    };
+                    holes.extend_from_slice(&mapped.holes);
+                    entry.insert(mapped)
+                }
+            };
+            for span in mapped
+                .binding_spans()
+                .iter()
+                .filter(|span| span.current(device))
+            {
+                self.rows.admit(span.clone());
+                work.row_admissions += 1;
+            }
+            for (range, slice) in mapped.pieces() {
+                dedup.record(range, slice.clone(), write, &mut uses, piece_uses);
+            }
+        }
+        self.rows.trim(device);
+        let current = Arc::new(Resolved {
+            input: input.clone(),
+            uses: uses.into(),
+            holes: finalize_holes(holes),
+        });
+        work.product_builds += 1;
+        if let Some(shared) = shared {
+            shared.publish(key, &current, proof.clone(), device);
+        }
+        self.remember_sparse(key, current.clone(), proof, dropped_resolved);
+        Ok(current)
+    }
+}
+
+/// Resolve declared buffer-owner windows dynamically on the calling worker
+/// thread without locking `StageSite::publication` or `SharedWindows` for
+/// dense pool-backed windows, and without building a multi-row `Plan` per draw.
+pub(super) fn resolve_dynamic(
+    input: &Arc<[roots::Window]>,
+    shared: Option<&SharedWindows>,
+    device: &Device,
+    out_uses: &mut smallvec::SmallVec<[nvn::PhysicalInputs; 12]>,
+) -> Result<Arc<[nvn::MapVacancy]>, BootFault> {
+    if input.is_empty() {
+        return Ok(super::empty_holes());
+    }
+    let mut work = Work::new(device);
+    let mut unique: smallvec::SmallVec<[(Range, bool); 16]> = smallvec::SmallVec::new();
+    if input.len() == 1 {
+        let w = input[0];
+        unique.push((w.range, w.access & n::ACCESS_WRITE != 0));
+    } else if is_disjoint(input) {
+        for w in input.iter() {
+            unique.push((w.range, w.access & n::ACCESS_WRITE != 0));
+        }
+    } else {
+        for w in input.iter() {
+            let write = w.access & n::ACCESS_WRITE != 0;
+            if let Some(existing) = unique.iter_mut().find(|(r, _)| *r == w.range) {
+                existing.1 |= write;
+            } else {
+                unique.push((w.range, write));
+            }
+        }
+    }
+    let revision = device.mapping_revision();
+    let cut = device.mapping_cut();
+    let mut dropped_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 8]> = smallvec::SmallVec::new();
+    let mut dropped_resolved: smallvec::SmallVec<[Arc<Resolved>; 4]> = smallvec::SmallVec::new();
+    let result = THREAD_WINDOWS.with(|cell| {
+        let mut tl = cell.borrow_mut();
+        if tl.swept_revision != revision {
+            tl.sweep(device, revision, &mut dropped_uses, &mut dropped_resolved);
+        }
+        tl.rows.begin();
+        if !tl.sparse.is_empty()
+            && let Some(resolved) = tl.lookup_sparse_ptr(input, device, &mut dropped_resolved)
+        {
+            work.product_lends += 1;
+            out_uses.push(resolved.uses.clone());
+            return Ok(resolved.holes.clone());
+        }
+        let base_out_len = out_uses.len();
+        for &(range, write) in &unique {
+            let set_base = single_window_set(range, write) * THREAD_SINGLE_WAYS;
+            let mut hit = None;
+            for way in 0..THREAD_SINGLE_WAYS {
+                let idx = set_base + way;
+                let mut stale = false;
+                if let Some(e) = &mut tl.single[idx]
+                    && e.range == range
+                    && e.write == write
+                    && e.cut.0 <= cut.0
+                    && e.cut.1 <= cut.1
+                    && e.uses
+                        .iter()
+                        .next()
+                        .is_some_and(|u| device.owns_physical(&u.range))
+                {
+                    if e.checked_revision == revision
+                        || e.uses.iter().all(|u| u.range.mappings_current())
+                    {
+                        e.checked_revision = revision;
+                        hit = Some((way, e.uses.clone()));
+                        break;
+                    }
+                    stale = true;
+                }
+                if stale && let Some(evicted) = tl.single[idx].take() {
+                    dropped_uses.push(evicted.uses);
+                }
+            }
+            if let Some((way, uses)) = hit {
+                if way != 0 {
+                    tl.single.swap(set_base, set_base + way);
+                }
+                work.exact_lends += 1;
+                out_uses.push(uses);
+                continue;
+            }
+            let slice = if let Some(slice) = tl.rows.bind(device, range) {
+                work.row_loans += 1;
+                slice
+            } else if let Some((span, slice)) = super::banks::bind_thread_span(device, range) {
+                tl.rows.admit(span);
+                tl.rows.trim(device);
+                work.row_loans += 1;
+                work.row_admissions += 1;
+                slice
+            } else {
+                work.coverage_queries += 1;
+                let mapped = mappings::WindowMapping::resolve(device, range)?;
+                match mapped.into_span(device) {
+                    Ok((row, slice)) => {
+                        tl.rows.admit(row);
+                        tl.rows.trim(device);
+                        work.row_admissions += 1;
+                        slice
+                    }
+                    Err(mapped) => {
+                        out_uses.truncate(base_out_len);
+                        let resolved = tl.resolve_sparse(
+                            input,
+                            shared,
+                            device,
+                            Some((range, mapped)),
+                            &mut work,
+                            &mut dropped_resolved,
+                        )?;
+                        out_uses.push(resolved.uses.clone());
+                        return Ok(resolved.holes.clone());
+                    }
+                }
+            };
+            work.piece_uses += 1;
+            let uses = nvn::PhysicalInputs::single(PhysicalUse {
+                range: slice,
+                write,
+                read_role: nvn::PhysicalReadRole::Storage,
+            });
+            tl.insert_single(
+                set_base,
+                SingleWindowEntry {
+                    range,
+                    write,
+                    cut,
+                    checked_revision: revision,
+                    uses: uses.clone(),
+                },
+                &mut dropped_uses,
+            );
+            out_uses.push(uses);
+        }
+        Ok(super::empty_holes())
+    });
+    drop(dropped_uses);
+    drop(dropped_resolved);
+    result
+}
+
+pub(super) fn bind_thread_window_span(
+    device: &Device,
+    range: Range,
+) -> Option<(nvn::BindingSpan, PhysicalSlice)> {
+    THREAD_WINDOWS.with(|cell| {
+        let mut tl = cell.borrow_mut();
+        tl.rows.begin();
+        tl.rows.bind_with_span(device, range)
+    })
+}
+
+fn remember_thread_window_span(span: nvn::BindingSpan, device: &Device) {
+    THREAD_WINDOWS.with(|cell| {
+        let mut tl = cell.borrow_mut();
+        tl.rows.begin();
+        tl.rows.admit(span);
+        tl.rows.trim(device);
+    });
+}
 
 enum RangeDedup {
     Disjoint,
@@ -151,7 +625,7 @@ impl Windows {
                 Arc::new(Resolved {
                     input: Arc::default(),
                     uses: nvn::PhysicalInputs::default(),
-                    holes: Vec::new(),
+                    holes: super::empty_holes(),
                 })
             })
             .clone()
@@ -187,16 +661,10 @@ impl Windows {
         }
         let proof = MappingProof::capture(device);
         let mut prior = std::mem::take(&mut self.ranges);
-        let mut ranges = FastMap::<Range, Admission>::default();
+        let mut ranges: Option<FastMap<Range, Admission>> = None;
         let mut rows = std::mem::take(&mut self.rows);
         rows.begin();
-        let disjoint = input.windows(2).all(|pair| {
-            let first = pair[0].range;
-            first
-                .address
-                .checked_add(first.size)
-                .is_some_and(|end| end <= pair[1].range.address)
-        });
+        let disjoint = is_disjoint(input);
         let mut uses = Vec::<PhysicalUse>::with_capacity(input.len());
         let mut holes = Vec::new();
         let mut dedup = RangeDedup::new(disjoint, input.len());
@@ -208,8 +676,9 @@ impl Windows {
                 dedup.record(window.range, slice, write, &mut uses, piece_uses);
                 continue;
             }
+            let ranges_map = ranges.get_or_insert_with(FastMap::default);
             use std::collections::hash_map::Entry;
-            let mapping = match ranges.entry(window.range) {
+            let mapping = match ranges_map.entry(window.range) {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => {
                     let admission = if let Some(old) = prior.remove(&window.range)
@@ -227,6 +696,7 @@ impl Windows {
                     };
                     let mapped = match admission.mapped.into_span(device) {
                         Ok((row, slice)) => {
+                            remember_thread_window_span(row.clone(), device);
                             rows.admit(row);
                             work.row_admissions += 1;
                             dedup.record(window.range, slice, write, &mut uses, piece_uses);
@@ -247,6 +717,7 @@ impl Windows {
                 .iter()
                 .filter(|span| span.current(device))
             {
+                remember_thread_window_span(span.clone(), device);
                 rows.admit(span.clone());
                 work.row_admissions += 1;
             }
@@ -258,13 +729,13 @@ impl Windows {
         let current = Arc::new(Resolved {
             input: input.clone(),
             uses: uses.into(),
-            holes,
+            holes: finalize_holes(holes),
         });
         work.product_builds = 1;
         shared.publish(key, &current, proof, device);
         self.current = Some(current.clone());
         self.rows = rows.finish(device);
-        self.ranges = ranges;
+        self.ranges = ranges.unwrap_or_default();
         Ok(current)
     }
 }
@@ -327,69 +798,107 @@ impl SharedWindows {
         input: &Arc<[roots::Window]>,
         device: &Device,
     ) -> Option<(Arc<Resolved>, MappingProof)> {
-        let mut guard = self.shard(key);
-        let shard = &mut *guard;
-        shard.tick += 1;
-        let tick = shard.tick;
-        let std::collections::hash_map::Entry::Occupied(mut slot) = shard.entries.entry(key) else {
-            return None;
+        let mut evicted = None;
+        let result = {
+            let mut guard = self.shard(key);
+            let shard = &mut *guard;
+            shard.tick += 1;
+            let tick = shard.tick;
+            let product = shard.entries.get_mut(&key)?;
+            let resolved = &product.resolved;
+            if !(Arc::ptr_eq(&resolved.input, input) || resolved.input.as_ref() == input.as_ref()) {
+                return None;
+            }
+            // A consumer admitted before this product's cut cannot use it, but
+            // that says nothing about the product. Keep it for later consumers.
+            if !product.proof.admitted_by(device) {
+                return None;
+            }
+            if resolved
+                .uses
+                .iter()
+                .next()
+                .is_none_or(|usage| device.owns_physical(&usage.range))
+                && product
+                    .proof
+                    .current(device, resolved.uses.iter(), &[], &resolved.holes)
+            {
+                product.last_used = tick;
+                Some((resolved.clone(), product.proof.clone()))
+            } else {
+                evicted = shard.entries.remove(&key);
+                None
+            }
         };
-        let product = slot.get_mut();
-        let resolved = &product.resolved;
-        if !(Arc::ptr_eq(&resolved.input, input) || resolved.input.as_ref() == input.as_ref()) {
-            return None;
-        }
-        // A consumer admitted before this product's cut cannot use it, but
-        // that says nothing about the product. Keep it for later consumers.
-        if !product.proof.admitted_by(device) {
-            return None;
-        }
-        if resolved
-            .uses
-            .iter()
-            .next()
-            .is_none_or(|usage| device.owns_physical(&usage.range))
-            && product
-                .proof
-                .current(device, resolved.uses.iter(), &[], &resolved.holes)
-        {
-            product.last_used = tick;
-            return Some((resolved.clone(), product.proof.clone()));
-        }
-        slot.remove();
-        None
+        drop(evicted);
+        result
     }
 
     fn publish(&self, key: u64, resolved: &Arc<Resolved>, proof: MappingProof, device: &Device) {
-        let mut guard = self.shard(key);
-        let shard = &mut *guard;
-        shard.tick += 1;
-        let revision = device.mapping_revision();
-        if shard.swept != revision {
-            shard.entries.retain(|_, product| {
-                product
-                    .resolved
-                    .uses
-                    .iter()
-                    .all(|usage| usage.range.mappings_current())
-                    && product.resolved.holes.iter().all(nvn::MapVacancy::current)
-            });
-            shard.swept = revision;
+        let mut dropped: smallvec::SmallVec<[SharedProduct; 8]> = smallvec::SmallVec::new();
+        {
+            let mut guard = self.shard(key);
+            let shard = &mut *guard;
+            shard.tick += 1;
+            let revision = device.mapping_revision();
+            if shard.swept != revision {
+                let mut dead_keys: smallvec::SmallVec<[u64; 16]> = smallvec::SmallVec::new();
+                for (&k, product) in &shard.entries {
+                    let live = product
+                        .resolved
+                        .uses
+                        .iter()
+                        .all(|usage| usage.range.mappings_current())
+                        && product.resolved.holes.iter().all(nvn::MapVacancy::current);
+                    if !live {
+                        dead_keys.push(k);
+                    }
+                }
+                for k in dead_keys {
+                    if let Some(old) = shard.entries.remove(&k) {
+                        dropped.push(old);
+                    }
+                }
+                shard.swept = revision;
+            }
+            if shard.entries.len() >= SHARED_SHARD_ENTRIES && !shard.entries.contains_key(&key) {
+                let mut ticks = [0u64; SHARED_SHARD_ENTRIES];
+                let mut n = 0usize;
+                for p in shard.entries.values() {
+                    if n < ticks.len() {
+                        ticks[n] = p.last_used;
+                        n += 1;
+                    }
+                }
+                if n > 0 {
+                    let nth = (SHARED_SHARD_ENTRIES / 4).min(n - 1);
+                    let (_, threshold, _) = ticks[..n].select_nth_unstable(nth);
+                    let threshold = *threshold;
+                    let mut evict_keys: smallvec::SmallVec<[u64; 64]> = smallvec::SmallVec::new();
+                    for (&k, product) in &shard.entries {
+                        if product.last_used <= threshold {
+                            evict_keys.push(k);
+                        }
+                    }
+                    for k in evict_keys {
+                        if let Some(old) = shard.entries.remove(&k) {
+                            dropped.push(old);
+                        }
+                    }
+                }
+            }
+            if let Some(old) = shard.entries.insert(
+                key,
+                SharedProduct {
+                    resolved: resolved.clone(),
+                    proof,
+                    last_used: shard.tick,
+                },
+            ) {
+                dropped.push(old);
+            }
         }
-        if shard.entries.len() >= SHARED_SHARD_ENTRIES && !shard.entries.contains_key(&key) {
-            let mut ticks: Vec<u64> = shard.entries.values().map(|p| p.last_used).collect();
-            let (_, threshold, _) = ticks.select_nth_unstable(SHARED_SHARD_ENTRIES / 4);
-            let threshold = *threshold;
-            shard.entries.retain(|_, product| product.last_used > threshold);
-        }
-        shard.entries.insert(
-            key,
-            SharedProduct {
-                resolved: resolved.clone(),
-                proof,
-                last_used: shard.tick,
-            },
-        );
+        drop(dropped);
     }
 }
 
@@ -436,6 +945,33 @@ impl Rows {
         }
     }
 
+    fn bind_with_span(
+        &mut self,
+        device: &Device,
+        range: Range,
+    ) -> Option<(nvn::BindingSpan, PhysicalSlice)> {
+        let requested_end = range.address.checked_add(range.size)?;
+        if range.size == 0 {
+            return None;
+        }
+        loop {
+            let end = self
+                .entries
+                .partition_point(|row| row.binding.start() <= range.address);
+            let index = self.entries.get(end.checked_sub(1)?)?.furthest;
+            let row = &mut self.entries[index];
+            if row.binding.end() < requested_end {
+                return None;
+            }
+            if let Some(slice) = row.binding.bind(device, range.address, range.size) {
+                row.last_used = self.tick;
+                return Some((row.binding.clone(), slice));
+            }
+            self.entries.remove(index);
+            self.repair(index);
+        }
+    }
+
     fn admit(&mut self, binding: nvn::BindingSpan) {
         let start = binding.start();
         let row = Row {
@@ -475,7 +1011,15 @@ impl Rows {
         }
     }
 
-    fn finish(mut self, device: &Device) -> Self {
+    fn sweep_revoked(&mut self, device: &Device) {
+        let before = self.entries.len();
+        self.entries.retain(|row| row.binding.current(device));
+        if self.entries.len() != before {
+            self.repair(0);
+        }
+    }
+
+    fn trim(&mut self, device: &Device) {
         if self.entries.len() > MAX_CACHED_ROWS {
             self.entries.retain(|row| row.binding.current(device));
             while self.entries.len() > MAX_CACHED_ROWS {
@@ -490,6 +1034,10 @@ impl Rows {
             }
             self.repair(0);
         }
+    }
+
+    fn finish(mut self, device: &Device) -> Self {
+        self.trim(device);
         self
     }
 }

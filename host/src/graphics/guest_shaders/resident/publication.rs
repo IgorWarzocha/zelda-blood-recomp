@@ -210,7 +210,7 @@ use proof::MappingProof;
 pub(super) use windows::SharedWindows;
 
 const CACHED_PACKET_LRU: usize = 8;
-const SHARED_TEMPLATE_LIMIT: usize = 256;
+const SHARED_TEMPLATE_LIMIT: usize = 1024;
 const TEMPLATE_BUCKET_LIMIT: usize = 8;
 
 fn empty_null_checks() -> Arc<[nvn::NullCheck]> {
@@ -223,17 +223,44 @@ fn empty_holes() -> Arc<[nvn::MapVacancy]> {
     EMPTY.get_or_init(|| Arc::from([])).clone()
 }
 
-#[inline]
-fn hash_windows(windows: &[roots::Window]) -> u64 {
-    use std::hash::Hasher;
-    let mut h = platform::fast_hash::FastHasher::default();
-    h.write_usize(windows.len());
-    for w in windows {
-        h.write_u64(w.range.address);
-        h.write_u64(w.range.size);
-        h.write_u32(w.access);
+fn merge_holes(
+    static_holes: &Arc<[nvn::MapVacancy]>,
+    window_holes: Arc<[nvn::MapVacancy]>,
+) -> Arc<[nvn::MapVacancy]> {
+    if window_holes.is_empty() {
+        return static_holes.clone();
     }
-    h.finish()
+    if static_holes.is_empty() {
+        return window_holes;
+    }
+    let mut merged = Vec::with_capacity(static_holes.len() + window_holes.len());
+    merged.extend(static_holes.iter().cloned());
+    merged.extend(window_holes.iter().cloned());
+    merged.sort_unstable_by_key(nvn::MapVacancy::identity);
+    merged.dedup_by_key(|hole| hole.identity());
+    merged.into()
+}
+
+#[inline]
+fn combine_uses(
+    static_uses: &nvn::PhysicalInputs,
+    dynamic_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 12]>,
+    transient_slices: &[PhysicalSlice],
+) -> nvn::PhysicalInputs {
+    if dynamic_uses.is_empty() {
+        nvn::PhysicalInputs::with_private_slices(static_uses, transient_slices)
+    } else if dynamic_uses.len() == 1 && static_uses.is_empty() {
+        nvn::PhysicalInputs::with_private_slices(&dynamic_uses[0], transient_slices)
+    } else {
+        let combined = if static_uses.is_empty() {
+            nvn::PhysicalInputs::join(dynamic_uses)
+        } else {
+            nvn::PhysicalInputs::join(
+                std::iter::once(static_uses.clone()).chain(dynamic_uses),
+            )
+        };
+        nvn::PhysicalInputs::with_private_slices(&combined, transient_slices)
+    }
 }
 
 #[inline]
@@ -242,7 +269,6 @@ fn template_key(
     material_ptr: usize,
     artifact_ptr: usize,
     active_slots: u32,
-    windows_hash: u64,
     runtime_directory: bool,
 ) -> u64 {
     use std::hash::Hasher;
@@ -251,7 +277,6 @@ fn template_key(
     h.write_usize(material_ptr);
     h.write_usize(artifact_ptr);
     h.write_u32(active_slots);
-    h.write_u64(windows_hash);
     h.write_u8(u8::from(runtime_directory));
     h.finish()
 }
@@ -268,11 +293,11 @@ struct TemplateTable {
     count: usize,
 }
 
-/// Shared per-`StageTemplate` packet-template cache decoupled from `StageSite`
-/// and control-memory slot matching. Hash-indexed by `(source, material, artifact,
-/// active_slots, windows_hash, runtime_directory)` so draws with different per-object
-/// UBO offsets in the same pool hit in O(1) across all parallel `nvn-record-*` workers
-/// without `StageSite::publication` locks.
+/// Shared per-`StageTemplate` packet-template cache decoupled from `StageSite`,
+/// control-memory slot matching, and per-draw buffer/window addresses.
+/// Hash-indexed by `(source, material, artifact, active_slots, runtime_directory)`
+/// so draws with different per-object UBO/SSBO addresses hit in O(1) across all
+/// parallel `nvn-record-*` workers without `StageSite::publication` locks.
 #[derive(Default)]
 pub(in crate::graphics::guest_shaders) struct TemplateCache {
     entries: std::sync::RwLock<TemplateTable>,
@@ -282,18 +307,17 @@ impl TemplateCache {
     pub(in crate::graphics::guest_shaders) fn try_materialize(
         &self,
         input: &PacketInputs<'_>,
+        cache: Option<&NativeCache>,
         device: &Device,
     ) -> Option<Arc<StagePacket>> {
         let active_slots = input
             .bank_plan
             .map_or((1 << n::CBUF_COUNT) - 1, |plan| plan.slots);
-        let windows_hash = hash_windows(&input.operands.windows);
         let key = template_key(
             Arc::as_ptr(input.source) as usize,
             Arc::as_ptr(input.material) as usize,
             Arc::as_ptr(input.artifact) as usize,
             active_slots,
-            windows_hash,
             input.runtime_directory,
         );
         let matched = {
@@ -301,7 +325,7 @@ impl TemplateCache {
             let bucket = table.buckets.get(&key)?;
             let mut found = None;
             for entry in bucket.iter() {
-                if entry.matches_inputs(input, active_slots, windows_hash, device)
+                if entry.matches_inputs(input, active_slots, device)
                     && entry.mappings_current(device)
                 {
                     found = Some(entry.clone());
@@ -310,11 +334,12 @@ impl TemplateCache {
             }
             found?
         };
-        matched.materialize(input, device, None)
+        matched.materialize(input, cache.map(|c| &c.windows), device, None)
     }
 
     fn remember(&self, entry: Arc<CachedPacket>) {
         let key = entry.template_key;
+        let prefer_front = entry.has_exact_guest_bank();
         let mut dropped: smallvec::SmallVec<[Arc<CachedPacket>; 8]> = smallvec::SmallVec::new();
         {
             let Ok(mut guard) = self.entries.write() else {
@@ -330,17 +355,12 @@ impl TemplateCache {
                         && old.source.as_ptr() == entry.source.as_ptr()
                         && old.material.as_ptr() == entry.material.as_ptr()
                         && Arc::ptr_eq(&old.artifact, &entry.artifact)
-                        && old.layout.same_owner(&entry.layout)
                         && old.active_slots == entry.active_slots
                         && old.runtime_directory == entry.runtime_directory
+                        && old.partial_descriptors == entry.partial_descriptors
+                        && old.emit_immutable_root == entry.emit_immutable_root
                         && old.driver_patch == entry.driver_patch
-                        && old.patch_first_group == entry.patch_first_group
-                        && old.graphics_request == entry.graphics_request
-                        && old.rate_selector == entry.rate_selector
-                        && old.windows_hash == entry.windows_hash
-                        && old.same_bank_shape(&entry)
-                        && (Arc::ptr_eq(&old.windows, &entry.windows)
-                            || old.windows.as_ref() == entry.windows.as_ref());
+                        && old.same_bank_shape(&entry);
                     if dead || duplicate {
                         dropped.push(bucket.swap_remove(i));
                         table.count -= 1;
@@ -352,7 +372,11 @@ impl TemplateCache {
                     dropped.push(bucket.remove(0));
                     table.count -= 1;
                 }
-                bucket.push(entry);
+                if prefer_front {
+                    bucket.insert(0, entry);
+                } else {
+                    bucket.push(entry);
+                }
                 table.count += 1;
             } else {
                 let mut bucket = smallvec::SmallVec::new();
@@ -398,10 +422,11 @@ enum CachedBank {
     Empty,
     EmptyBytes,
     Source { offset: usize, len: usize },
-    /// Exact guest range (fallback when no contiguous pool BindingSpan exists).
+    /// Exact guest range (fallback when a UBO has holes or no contiguous BindingSpan).
     GuestExact(Range),
-    /// Pool-span match: matches ANY non-empty `Bank::Guest(Range)` inside `[start, end)`.
-    GuestSpan { start: u64, end: u64 },
+    /// Dynamic pool-span match: matches ANY non-empty `Bank::Guest(Range)`,
+    /// resolved dynamically via `spec.span` or thread-local `BindingSpan` caches.
+    GuestSpan,
 }
 impl CachedBank {
     #[inline]
@@ -417,15 +442,7 @@ impl CachedBank {
                 offset == *o && len == *l
             }
             (Self::GuestExact(range), Bank::Guest(other)) => range == *other,
-            (Self::GuestSpan { start, end }, Bank::Guest(other)) => {
-                other.address != 0
-                    && other.size != 0
-                    && other.address >= start
-                    && other
-                        .address
-                        .checked_add(other.size)
-                        .is_some_and(|hi| hi <= end)
-            }
+            (Self::GuestSpan, Bank::Guest(other)) => other.address != 0 && other.size != 0,
             _ => false,
         }
     }
@@ -437,41 +454,33 @@ impl CachedBank {
             | (Self::Private, Self::Private)
             | (Self::IgnoredBytes, Self::IgnoredBytes)
             | (Self::Empty, Self::Empty)
-            | (Self::EmptyBytes, Self::EmptyBytes) => true,
+            | (Self::EmptyBytes, Self::EmptyBytes)
+            | (Self::GuestSpan, Self::GuestSpan) => true,
             (Self::Source { offset: a, len: b }, Self::Source { offset: c, len: d }) => {
                 a == c && b == d
             }
             (Self::GuestExact(a), Self::GuestExact(b)) => a == b,
-            (Self::GuestSpan { start: a, end: b }, Self::GuestSpan { start: c, end: d }) => {
-                a == c && b == d
-            }
             _ => false,
         }
     }
 }
 
 /// Slab-free cached packet template: retains ZERO ReBAR slab `Arc<Buffer>`
-/// references across frames, materializing fresh transient slices on hit.
+/// references across frames and ZERO per-draw window bindings, materializing
+/// transient slices, dynamic guest UBO spans, and declared windows on hit.
 struct CachedPacket {
     template_key: u64,
-    windows_hash: u64,
     source: std::sync::Weak<n::Source>,
     active_slots: u32,
     banks: [CachedBank; n::CBUF_COUNT],
-    windows: Arc<[roots::Window]>,
     material: std::sync::Weak<Material>,
     driver_patch: Option<(u64, u64)>,
-    patch_first_group: bool,
     runtime_directory: bool,
     partial_descriptors: bool,
     proof: MappingProof,
-    witnesses: Arc<[DescriptorWitness]>,
     null_checks: Arc<[nvn::NullCheck]>,
     holes: Arc<[nvn::MapVacancy]>,
     artifact: Arc<n::Artifact>,
-    graphics_request: Option<[u8; 32]>,
-    rate_selector: nvn::graphics::rate_palette::Selector,
-    layout: nvn::DescriptorLayout,
     material_native: Option<DescriptorMaterial>,
     selector: Option<Arc<qualification::Selector>>,
     qualifier: Option<Arc<dyn nvn::TextureQualifier>>,
@@ -486,6 +495,18 @@ struct CachedPacket {
 impl CachedPacket {
     fn is_live(&self) -> bool {
         self.source.strong_count() != 0 && self.material.strong_count() != 0
+    }
+
+    fn has_exact_guest_bank(&self) -> bool {
+        let mut mask = self.active_slots;
+        while mask != 0 {
+            let slot = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            if matches!(self.banks[slot], CachedBank::GuestExact(_)) {
+                return true;
+            }
+        }
+        false
     }
 
     fn same_bank_shape(&self, other: &Self) -> bool {
@@ -504,22 +525,20 @@ impl CachedPacket {
         &self,
         input: &PacketInputs<'_>,
         active_slots: u32,
-        windows_hash: u64,
         device: &Device,
     ) -> bool {
-        if self.windows_hash != windows_hash
-            || self.active_slots != active_slots
+        if self.active_slots != active_slots
+            || input.patch_first_group
             || self.source.as_ptr() != Arc::as_ptr(input.source)
             || self.material.as_ptr() != Arc::as_ptr(input.material)
             || !Arc::ptr_eq(&self.artifact, input.artifact)
-            || !self.layout.same_owner(input.layout)
-            || !Arc::ptr_eq(&self.witnesses, input.witnesses)
             || self.driver_patch != input.driver_patch
-            || self.patch_first_group != input.patch_first_group
             || self.runtime_directory != input.runtime_directory
             || self.partial_descriptors != device.caps().partial_descriptors
-            || self.graphics_request != input.graphics_request
-            || self.rate_selector != input.rate_selector
+            || self.emit_immutable_root
+                != (device.generated_commands_enabled() && input.graphics_request.is_some())
+            || self.base_state.memory_address != device.page_table_bda()
+            || self.base_state.memory_count != device.page_table_l1_entries()
         {
             return false;
         }
@@ -531,8 +550,7 @@ impl CachedPacket {
                 return false;
             }
         }
-        Arc::ptr_eq(&self.windows, &input.operands.windows)
-            || self.windows.as_ref() == input.operands.windows.as_ref()
+        true
     }
 
     fn mappings_current(&self, device: &Device) -> bool {
@@ -544,6 +562,7 @@ impl CachedPacket {
     fn materialize(
         &self,
         input: &PacketInputs<'_>,
+        shared_windows: Option<&SharedWindows>,
         device: &Device,
         qualifier_cache: Option<&mut qualifier::Qualifier>,
     ) -> Option<Arc<StagePacket>> {
@@ -552,17 +571,41 @@ impl CachedPacket {
         state.alpha_reference = input.words.alpha_reference;
         state.first_mesh_group = input.words.first_mesh_group;
         let mut transient_slices: smallvec::SmallVec<[PhysicalSlice; 4]> = smallvec::SmallVec::new();
-        let mut dynamic_guest_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 4]> =
+        let mut dynamic_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 12]> =
             smallvec::SmallVec::new();
         for spec in &self.guest_spans {
             let slot = spec.slot as usize;
             let Bank::Guest(range) = input.operands.banks.banks[slot] else {
                 return None;
             };
-            let slice = spec.span.bind(device, range.address, range.size)?;
+            let (bound_span, slice) = if let Some(slice) =
+                spec.span.bind(device, range.address, range.size)
+            {
+                (None, slice)
+            } else if let Some((span, slice)) = banks::bind_thread_span(device, range) {
+                (Some(span), slice)
+            } else if let Some((span, slice)) = windows::bind_thread_window_span(device, range) {
+                banks::remember_thread_span(span.clone());
+                (Some(span), slice)
+            } else {
+                let mut holes = Vec::new();
+                let coverage = device
+                    .binding_coverage(range.address, range.size, &mut holes)
+                    .ok()?;
+                if !holes.is_empty() {
+                    return None;
+                }
+                let nvn::BindingCoverage::Dense((_, slice)) = coverage else {
+                    return None;
+                };
+                let span = slice.binding_span()?;
+                banks::remember_thread_span(span.clone());
+                (Some(span), slice)
+            };
+            let span_ref = bound_span.as_ref().unwrap_or(&spec.span);
             state.constants[slot] = constant(slice.address(), slice.size()).ok()?;
             let bank_uses = banks::dynamic_guest_inputs(
-                &spec.span,
+                span_ref,
                 &slice,
                 range,
                 spec.native_prefix,
@@ -570,9 +613,16 @@ impl CachedPacket {
             )
             .ok()?;
             if !bank_uses.is_empty() {
-                dynamic_guest_uses.push(bank_uses);
+                dynamic_uses.push(bank_uses);
             }
         }
+        let window_holes = windows::resolve_dynamic(
+            &input.operands.windows,
+            shared_windows,
+            device,
+            &mut dynamic_uses,
+        )
+        .ok()?;
         let (address, immutable_root) = SCRATCH_PUB.with(|cell| {
             let mut pub_scratch = cell.borrow_mut();
             for spec in &self.private_banks {
@@ -628,26 +678,20 @@ impl CachedPacket {
         } else {
             self.qualifier.clone()
         };
-        let uses = if dynamic_guest_uses.is_empty() {
-            nvn::PhysicalInputs::with_private_slices(&self.static_uses, &transient_slices)
-        } else {
-            let combined = nvn::PhysicalInputs::join(
-                std::iter::once(self.static_uses.clone()).chain(dynamic_guest_uses),
-            );
-            nvn::PhysicalInputs::with_private_slices(&combined, &transient_slices)
-        };
+        let uses = combine_uses(&self.static_uses, dynamic_uses, &transient_slices);
+        let holes = merge_holes(&self.holes, window_holes);
         Some(Arc::new(StagePacket {
-            witnesses: self.witnesses.clone(),
+            witnesses: input.witnesses.clone(),
             diagnostic_source: None,
             null_checks: self.null_checks.clone(),
-            holes: self.holes.clone(),
+            holes,
             artifact: self.artifact.clone(),
-            graphics_request: self.graphics_request,
-            rate_selector: self.rate_selector,
+            graphics_request: input.graphics_request,
+            rate_selector: input.rate_selector,
             root: address,
             immutable_root,
             uses,
-            layout: self.layout.clone(),
+            layout: input.layout.clone(),
             material: self.material_native.clone(),
             qualifier: bound_qualifier,
             indirect_driver: None,
@@ -684,10 +728,18 @@ impl Publication {
         input: &PacketInputs<'_>,
         device: &Device,
     ) -> Option<Arc<StagePacket>> {
+        self.try_cached_with(input, None, device)
+    }
+
+    fn try_cached_with(
+        &mut self,
+        input: &PacketInputs<'_>,
+        shared_windows: Option<&SharedWindows>,
+        device: &Device,
+    ) -> Option<Arc<StagePacket>> {
         let active_slots = input
             .bank_plan
             .map_or((1 << n::CBUF_COUNT) - 1, |plan| plan.slots);
-        let windows_hash = hash_windows(&input.operands.windows);
         let Self {
             cached, qualifier, ..
         } = self;
@@ -698,7 +750,7 @@ impl Publication {
                 drop(dead);
                 return None;
             }
-            if cached[idx].matches_inputs(input, active_slots, windows_hash, device) {
+            if cached[idx].matches_inputs(input, active_slots, device) {
                 if cached[idx].mappings_current(device) {
                     break idx;
                 }
@@ -714,7 +766,7 @@ impl Publication {
         if hit != 0 {
             cached[..=hit].rotate_right(1);
         }
-        let packet = cached[0].materialize(input, device, Some(qualifier));
+        let packet = cached[0].materialize(input, shared_windows, device, Some(qualifier));
         drop(dead);
         packet
     }
@@ -726,7 +778,7 @@ impl Publication {
         shared_templates: Option<&TemplateCache>,
         device: &mut Device,
     ) -> Result<Arc<StagePacket>, BootFault> {
-        if let Some(packet) = self.try_cached(input, device) {
+        if let Some(packet) = self.try_cached_with(input, Some(&cache.windows), device) {
             return Ok(packet);
         }
         // `StageInvocation::packet` already checked `values.template.packets.try_materialize`
@@ -790,7 +842,7 @@ impl Publication {
         let packet_proof = can_cache.then(|| MappingProof::capture(device));
         let mut groups: [nvn::PhysicalInputs; n::CBUF_COUNT + 3] = Default::default();
         let mut bank_uses = 0;
-        let mut holes: smallvec::SmallVec<[nvn::MapVacancy; 4]> = smallvec::SmallVec::new();
+        let mut bank_holes: smallvec::SmallVec<[nvn::MapVacancy; 4]> = smallvec::SmallVec::new();
         let mut constants = [n::ConstantBank::default(); n::CBUF_COUNT];
         let mut scene_driver_use = None;
         let mut indirect_driver = None;
@@ -854,15 +906,13 @@ impl Publication {
                     Bank::Guest(range) => {
                         if let Some(span) = bank.guest_span {
                             dynamic_mask |= 1 << slot;
-                            let start = span.start();
-                            let end = span.end();
                             guest_spans.push(banks::GuestSpanSpec {
                                 slot: slot as u8,
                                 span,
                                 native_prefix: facts.prefixes[slot],
                                 fixed: fixed_reads.cloned(),
                             });
-                            CachedBank::GuestSpan { start, end }
+                            CachedBank::GuestSpan
                         } else {
                             CachedBank::GuestExact(*range)
                         }
@@ -890,17 +940,29 @@ impl Publication {
                 bank_uses += bank.uses.len();
                 groups[slot] = bank.uses;
             }
-            holes.extend(bank.holes.iter().cloned());
+            bank_holes.extend(bank.holes.iter().cloned());
             indirect_driver = indirect_driver.or(bank.indirect);
         }
-        let windows = self
-            .windows
-            .bind(&input.operands.windows, &cache.windows, device)?;
-        let window_start = bank_uses;
-        holes.extend(windows.holes.iter().cloned());
-        let scene_windows = window_start..window_start + windows.uses.len();
+        let mut dynamic_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 12]> =
+            smallvec::SmallVec::new();
+        let (scene_windows, window_holes) = if can_cache {
+            let window_holes = windows::resolve_dynamic(
+                &input.operands.windows,
+                Some(&cache.windows),
+                device,
+                &mut dynamic_uses,
+            )?;
+            (0..0, window_holes)
+        } else {
+            let windows = self
+                .windows
+                .bind(&input.operands.windows, &cache.windows, device)?;
+            let window_start = bank_uses;
+            let scene_windows = window_start..window_start + windows.uses.len();
+            groups[n::CBUF_COUNT] = windows.uses.clone();
+            (scene_windows, windows.holes.clone())
+        };
         let (image, lookup_uses, null_checks) = self.lookup.bind(input, cache, device)?;
-        groups[n::CBUF_COUNT] = windows.uses.clone();
         groups[n::CBUF_COUNT + 1] = lookup_uses.clone();
         let null_checks = null_checks.clone();
         let memory = (device.page_table_bda(), device.page_table_l1_entries());
@@ -941,11 +1003,10 @@ impl Publication {
             .map_err(fault)?;
         let address = root.address();
         let (static_uses, uses) = if can_cache {
-            // Join ONLY invariant physical uses (Source/GuestExact banks, declared
-            // buffer owners, and lookup) ONCE. Transient ReBAR slices and dynamic
-            // GuestSpan banks stay out of `static_uses` so `CachedPacket` is shared
-            // across per-draw UBO offsets and never pins a slab across frames.
-            let windows_uses = std::mem::take(&mut groups[n::CBUF_COUNT]);
+            // Join ONLY invariant physical uses (Source/GuestExact banks and lookup) ONCE.
+            // Transient ReBAR slices, dynamic GuestSpan banks, and declared buffer-owner
+            // windows stay out of `static_uses` so `CachedPacket` is shared across per-draw
+            // UBO/SSBO addresses and never pins a slab across frames.
             let lookup_uses = std::mem::take(&mut groups[n::CBUF_COUNT + 1]);
             let mut static_slots = active_slots & !dynamic_mask;
             let static_groups = std::iter::from_fn(|| {
@@ -956,28 +1017,19 @@ impl Publication {
                 static_slots &= static_slots - 1;
                 Some(std::mem::take(&mut groups[slot]))
             })
-            .chain([windows_uses, lookup_uses]);
+            .chain(std::iter::once(lookup_uses));
             let static_uses = nvn::PhysicalInputs::join(static_groups);
             let mut dyn_guest_slots = active_slots & dynamic_mask;
-            let mut dyn_groups: smallvec::SmallVec<[nvn::PhysicalInputs; 4]> =
-                smallvec::SmallVec::new();
             while dyn_guest_slots != 0 {
                 let slot = dyn_guest_slots.trailing_zeros() as usize;
                 dyn_guest_slots &= dyn_guest_slots - 1;
                 let g = std::mem::take(&mut groups[slot]);
                 if !g.is_empty() {
-                    dyn_groups.push(g);
+                    dynamic_uses.push(g);
                 }
             }
             transient_slices.push(root);
-            let uses = if dyn_groups.is_empty() {
-                nvn::PhysicalInputs::with_private_slices(&static_uses, &transient_slices)
-            } else {
-                let combined = nvn::PhysicalInputs::join(
-                    std::iter::once(static_uses.clone()).chain(dyn_groups),
-                );
-                nvn::PhysicalInputs::with_private_slices(&combined, &transient_slices)
-            };
+            let uses = combine_uses(&static_uses, dynamic_uses, &transient_slices);
             (Some(static_uses), uses)
         } else {
             groups[n::CBUF_COUNT + 2] = nvn::PhysicalInputs::single(PhysicalUse {
@@ -1011,13 +1063,14 @@ impl Publication {
             .as_ref()
             .and_then(|scene| scene.pack_overwrites(native.material.as_ref()?))
             .or_else(|| native.material.clone());
-        let holes: Arc<[nvn::MapVacancy]> = if holes.is_empty() {
+        let static_holes: Arc<[nvn::MapVacancy]> = if bank_holes.is_empty() {
             empty_holes()
         } else {
-            holes.sort_unstable_by_key(nvn::MapVacancy::identity);
-            holes.dedup_by_key(|hole| hole.identity());
-            holes.into_vec().into()
+            bank_holes.sort_unstable_by_key(nvn::MapVacancy::identity);
+            bank_holes.dedup_by_key(|hole| hole.identity());
+            bank_holes.into_vec().into()
         };
+        let holes = merge_holes(&static_holes, window_holes);
         let subgroup32 = crate::graphics::guest_shaders::startup::ShaderCaps::from(device.caps())
             .pins_subgroup32(facts.stage, input.artifact.local_size);
         let qualifier_recheck = can_cache
@@ -1038,35 +1091,26 @@ impl Publication {
         if let Some(static_uses) = static_uses {
             let partial_descriptors = device.caps().partial_descriptors;
             let proof = packet_proof.unwrap();
-            let windows_hash = hash_windows(&input.operands.windows);
             let key = template_key(
                 Arc::as_ptr(input.source) as usize,
                 Arc::as_ptr(input.material) as usize,
                 Arc::as_ptr(input.artifact) as usize,
                 active_slots,
-                windows_hash,
                 input.runtime_directory,
             );
             let entry = Arc::new(CachedPacket {
                 template_key: key,
-                windows_hash,
                 source: Arc::downgrade(input.source),
                 active_slots,
                 banks: cached_banks,
-                windows: input.operands.windows.clone(),
                 material: Arc::downgrade(input.material),
                 driver_patch: input.driver_patch,
-                patch_first_group: input.patch_first_group,
                 runtime_directory: input.runtime_directory,
                 partial_descriptors,
                 proof,
-                witnesses: input.witnesses.clone(),
                 null_checks: null_checks.clone(),
-                holes: holes.clone(),
+                holes: static_holes,
                 artifact: input.artifact.clone(),
-                graphics_request: input.graphics_request,
-                rate_selector: input.rate_selector,
-                layout: input.layout.clone(),
                 material_native: material.clone(),
                 selector: native.selector.clone(),
                 qualifier: qualifier.clone(),

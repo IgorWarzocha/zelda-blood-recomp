@@ -123,7 +123,7 @@ impl StageInvocation {
         let packet = values
             .template
             .packets
-            .try_materialize(&inputs, device)
+            .try_materialize(&inputs, None, device)
             .or_else(|| values.site.try_cached_packet(&inputs, device))?;
         values
             .template
@@ -187,7 +187,11 @@ impl StageInvocation {
             witnesses: &values.material.selected.witnesses,
             bank_plan: Some(values.template.program.banks.packet_plan()),
         };
-        let packet = if let Some(packet) = values.template.packets.try_materialize(&inputs, device) {
+        let packet = if let Some(packet) = values
+            .template
+            .packets
+            .try_materialize(&inputs, Some(cache), device)
+        {
             packet
         } else {
             values
