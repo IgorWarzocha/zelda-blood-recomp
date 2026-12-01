@@ -211,7 +211,10 @@ impl State {
             template.materials.remember(&selected, scope, &words);
             selected
         };
-        let constant_policy = program.banks.policy.project(input.launch, device.caps());
+        let (readonly, domain) = program.banks.policy.project(input.launch, device.caps());
+        let domain = domain
+            && resident::user_banks_qualified(&banks, &program.user_cbuf_extents, device);
+        let constant_policy = (readonly, domain);
         let executable = template.executable(
             &selected.material,
             &self.compilation,

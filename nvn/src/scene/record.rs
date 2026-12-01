@@ -136,7 +136,7 @@ impl SceneOp {
         let mut state = self.frame.state.lock().unwrap_or_else(|e| e.into_inner());
         match self.phase {
             Phase::Capture => state.accepted_capture = Some(receipt.clone()),
-            Phase::Resolve => state.accepted_resolve = Some(value),
+            Phase::Resolve => state.accepted_resolve = Some(receipt.clone()),
         }
     }
 

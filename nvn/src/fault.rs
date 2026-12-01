@@ -207,7 +207,29 @@ impl Verdict {
             Self::Fault {
                 words,
                 source: None,
-            } => Err(Error::ShaderFault(words)),
+            } => {
+                let guest = u64::from(words[2]) | (u64::from(words[3]) << 32);
+                let access = words[5];
+                let image_hint = if access & 8 != 0 {
+                    format!(
+                        " tex=0x{:x}({}) sampler=0x{:x}({})",
+                        words[2] & 0xfffff,
+                        words[2] & 0xfffff,
+                        words[2] >> 20,
+                        words[2] >> 20
+                    )
+                } else {
+                    String::new()
+                };
+                eprintln!(
+                    "nvn: shader fault count={} guest=0x{guest:x}{image_hint} site={} (inst={}) access=0x{access:x} bytes={}",
+                    words[1],
+                    words[4],
+                    words[4] / 16,
+                    words[6]
+                );
+                Err(Error::ShaderFault(words))
+            }
             Self::Fault {
                 words,
                 source: Some(source),

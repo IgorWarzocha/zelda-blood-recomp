@@ -1,5 +1,6 @@
 //! Packed-half arithmetic and float/half conversion.
 use super::*;
+use crate::decode::ConversionRound;
 use rspirv2::operand::IdRef;
 
 impl Gen {
@@ -25,29 +26,41 @@ impl Gen {
         })
     }
 
-    pub(super) fn f2ip(&mut self, a: Operand, b: Operand) -> Result<u32, Error> {
-        let a = self.operand(a, false)?;
-        let b = self.operand(b, false)?;
-        let scale = self.fconst(0x437f_0000);
-        let left = self.bitcast(self.float_ty, a);
-        let right = self.bitcast(self.float_ty, b);
-        let left = self.module.fmul(self.float_ty, left, scale);
-        let right = self.module.fmul(self.float_ty, right, scale);
-        let left =
-            spv_result!(self.module, OpConvertFToU, self.uint_ty, float_value: IdRef::from(left));
-        let right =
-            spv_result!(self.module, OpConvertFToU, self.uint_ty, float_value: IdRef::from(right));
-        let mask = self.uconst(0xff);
-        let left = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, left, mask);
-        let right = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, right, mask);
+    pub(super) fn f2ip(
+        &mut self,
+        a: Operand,
+        b: Operand,
+        rounding: ConversionRound,
+    ) -> Result<u32, Error> {
+        // Inputs are already in integer range (caller scales to [0, 255] if desired).
+        // `a` (bits 32..39) packs into low byte 0..7; `b` (bits 24..31) into high byte 8..15.
+        let low_f = self.foperand(a)?;
+        let high_f = self.foperand(b)?;
+        let round_op = match rounding {
+            ConversionRound::NearestEven => 2,
+            ConversionRound::Floor => 8,
+            ConversionRound::Ceil => 9,
+            ConversionRound::Trunc => 3,
+        };
+        let zero = self.fconst(0);
+        let max_u8 = self.fconst(0x437f_0000);
+        let to_u8 = |this: &mut Self, value: u32| -> u32 {
+            // NMax/NMin are NaN-safe: NaN -> 0.0, <0 -> 0.0, >255/+Inf -> 255.0.
+            let rounded = this.module.ext(this.float_ty, this.glsl, round_op, &[value]);
+            let clamped = this.module.ext(this.float_ty, this.glsl, 80, &[rounded, zero]);
+            let clamped = this.module.ext(this.float_ty, this.glsl, 79, &[clamped, max_u8]);
+            spv_result!(this.module, OpConvertFToU, this.uint_ty, float_value: IdRef::from(clamped))
+        };
+        let low = to_u8(self, low_f);
+        let high = to_u8(self, high_f);
         let eight = self.uconst(8);
-        let right = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, right, eight);
+        let high = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, high, eight);
         Ok(spv_binary!(
             self.module,
             OpBitwiseOr,
             self.uint_ty,
-            left,
-            right
+            low,
+            high
         ))
     }
 

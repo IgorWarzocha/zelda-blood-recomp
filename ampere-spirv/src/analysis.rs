@@ -93,13 +93,22 @@ pub(crate) fn analyze_program(
                     } else {
                         4 << (width - 4)
                     };
-                    banks.add(
-                        word.bits(54, 5),
-                        word.bits(38, 16),
-                        bytes,
-                        word.opcode() != 0xab9,
-                        bytes == 4,
-                    );
+                    let (byte, indexed) = if word.opcode() == 0xab9 {
+                        (word.bits(38, 16), false)
+                    } else {
+                        let base_zero = if word.opcode() == 0xb82 {
+                            word.bits(24, 8) == 255
+                        } else {
+                            word.bits(24, 6) == 63
+                        };
+                        let signed = word.bits(38, 16) as i16 as i32;
+                        if base_zero && signed >= 0 {
+                            (signed as u32, false)
+                        } else {
+                            (signed.max(0) as u32, true)
+                        }
+                    };
+                    banks.add(word.bits(54, 5), byte, bytes, indexed, bytes == 4);
                 }
                 0x630 | 0x631 | 0x634 | 0xa31 | 0xa32 | 0xa10 | 0xa12 | 0xa09 | 0xa19 => {
                     banks.add(word.bits(54, 5), word.bits(38, 16), 4, false, true)

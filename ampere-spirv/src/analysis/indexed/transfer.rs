@@ -285,6 +285,11 @@ pub(super) fn step(
             dest,
             uniform: true,
             ..
+        }
+        | Inst::Prmt {
+            dest,
+            uniform: true,
+            ..
         } => {
             uniform.reset(usize::from(*dest));
         }

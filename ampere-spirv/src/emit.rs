@@ -156,7 +156,7 @@ fn module_inner(
     };
     code.open_function(function, guest);
     if let Some((nodes, falls)) = forward {
-        code.native_static_constant_domain_enter(guest, &analysis.constants);
+        code.native_static_constant_domain_enter(guest, &analysis.native_constants);
         code.forward_flow(guest, insts, dispatch, nodes)?;
         if *falls {
             let address = code.native_u64(insts.len() as u64 * 16);
@@ -174,7 +174,7 @@ fn module_inner(
             &analysis.native_constants,
         )?;
     } else {
-        code.native_static_constant_domain_enter(guest, &analysis.constants);
+        code.native_static_constant_domain_enter(guest, &analysis.native_constants);
         code.dispatch_flow(guest, insts, dispatch, &prepared.flow.1)?;
         code.native_constant_domain_leave();
     }

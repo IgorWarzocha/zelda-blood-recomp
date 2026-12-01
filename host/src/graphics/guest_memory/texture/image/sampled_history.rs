@@ -12,7 +12,7 @@ use std::{
 
 // Charge for the worst case (every page copied), not only pages written so far.
 // Forest reaches a 1.6 GiB source cohort with more than 8 GiB below memory.high.
-const HISTORY_LIMIT: u64 = 2 << 30;
+const HISTORY_LIMIT: u64 = 1 << 30;
 const BASE_HISTORY: u64 = 128 << 20;
 // Keep headroom for the host and distinct packed upload bank. In first use an
 // original generation and its new mapped upload may briefly coexist.

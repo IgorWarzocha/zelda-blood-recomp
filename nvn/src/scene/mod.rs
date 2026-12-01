@@ -97,7 +97,7 @@ struct FrameState {
     claimed_capture: bool,
     accepted_capture: Option<Submission>,
     camera: Option<SdkCamera>,
-    accepted_resolve: Option<u64>,
+    accepted_resolve: Option<Submission>,
 }
 
 pub enum SceneAdmission {
@@ -329,7 +329,8 @@ impl SceneFrame {
             || state.accepted_capture.is_none()
             || state
                 .accepted_resolve
-                .is_none_or(|value| value > last_consumer.value())
+                .as_ref()
+                .is_none_or(|resolve| resolve.value() > last_consumer.value())
         {
             return Err(Error::Invalid(
                 "scene branch has no original accepted reconstruction",
@@ -342,6 +343,39 @@ impl SceneFrame {
         }
         history.slots[frame.slot].last_user = Some(last_consumer);
         history.previous = Some((frame.slot, frame.epoch));
+        history.next = (frame.slot + 1) % SLOTS;
+        history.live = None;
+        Ok(())
+    }
+
+    /// Safely abandon an uncompleted optional FSR companion epoch without
+    /// breaking physical slot retirement. Resets temporal history so the next
+    /// frame starts clean.
+    pub fn abandon(&self) -> Result<(), Error> {
+        let frame = &self.0;
+        let mut history = frame
+            .owner
+            .history
+            .lock()
+            .map_err(|_| Error::Invalid("FSR history poisoned"))?;
+        let state = frame
+            .state
+            .lock()
+            .map_err(|_| Error::Invalid("FSR frame poisoned"))?;
+        if history.live != Some(frame.epoch) {
+            return Ok(());
+        }
+        if let Some(last) = state
+            .accepted_resolve
+            .as_ref()
+            .or(state.accepted_capture.as_ref())
+        {
+            if let Some(previous) = frame.previous {
+                history.slots[previous].last_user = Some(last.clone());
+            }
+            history.slots[frame.slot].last_user = Some(last.clone());
+        }
+        history.previous = None;
         history.next = (frame.slot + 1) % SLOTS;
         history.live = None;
         Ok(())

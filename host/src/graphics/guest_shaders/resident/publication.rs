@@ -4,59 +4,48 @@ use super::*;
 use nvn::abi as vk;
 mod banks;
 mod lookup {
-    //! Native lookup ownership follows the currently selected original material.
+    //! Native lookup ownership belongs solely to `Material` (guard-free) or the
+    //! current packet (guarded). Never retain `PhysicalSlice`s inside `StageSite`.
     use super::*;
 
     #[derive(Default)]
-    pub(super) struct Lookup {
-        owner: std::sync::Weak<Material>,
-        runtime: bool,
-        image: (u64, u32),
-        uses: nvn::PhysicalInputs,
-        checks: Arc<[nvn::NullCheck]>,
-        proof: MappingProof,
-    }
+    pub(super) struct Lookup;
+
     impl Lookup {
-        pub fn mappings_current(&mut self, device: &Device) -> bool {
-            self.proof
-                .current(device, self.uses.iter(), &self.checks, &[])
-        }
+        pub fn clear_if_dead(&mut self) {}
+
         pub fn bind(
             &mut self,
             input: &PacketInputs<'_>,
             cache: &NativeCache,
             device: &mut Device,
-        ) -> Result<((u64, u32), &nvn::PhysicalInputs, &Arc<[nvn::NullCheck]>), BootFault> {
-            if self.owner.as_ptr() != Arc::as_ptr(input.material)
-                || self.runtime != input.runtime_directory
-                || !self.mappings_current(device)
+        ) -> Result<((u64, u32), nvn::PhysicalInputs, Arc<[nvn::NullCheck]>), BootFault> {
+            if let Some((image, uses)) = input
+                .material
+                .cached_lookup_entry(input.runtime_directory)
             {
-                let proof = MappingProof::capture(device);
-                let mut uses: smallvec::SmallVec<[PhysicalUse; 8]> = smallvec::SmallVec::new();
-                let mut checks: smallvec::SmallVec<[nvn::NullCheck; 4]> = smallvec::SmallVec::new();
-                let image = input.material.lookup(
-                    input.runtime_directory,
-                    &cache.directories,
-                    device,
-                    &mut uses,
-                    &mut checks,
-                )?;
-                self.image = image;
-                self.uses = match uses.len() {
-                    0 => nvn::PhysicalInputs::default(),
-                    1 => nvn::PhysicalInputs::single(uses.pop().unwrap()),
-                    _ => uses.into_vec().into(),
-                };
-                self.proof = proof;
-                self.checks = if checks.is_empty() {
-                    empty_null_checks()
-                } else {
-                    checks.into_vec().into()
-                };
-                self.owner = Arc::downgrade(input.material);
-                self.runtime = input.runtime_directory;
+                return Ok((image, uses.clone(), empty_null_checks()));
             }
-            Ok((self.image, &self.uses, &self.checks))
+            let mut uses: smallvec::SmallVec<[PhysicalUse; 8]> = smallvec::SmallVec::new();
+            let mut checks: smallvec::SmallVec<[nvn::NullCheck; 4]> = smallvec::SmallVec::new();
+            let image = input.material.lookup(
+                input.runtime_directory,
+                &cache.directories,
+                device,
+                &mut uses,
+                &mut checks,
+            )?;
+            let uses = match uses.len() {
+                0 => nvn::PhysicalInputs::default(),
+                1 => nvn::PhysicalInputs::single(uses.pop().unwrap()),
+                _ => uses.into_vec().into(),
+            };
+            let checks = if checks.is_empty() {
+                empty_null_checks()
+            } else {
+                checks.into_vec().into()
+            };
+            Ok((image, uses, checks))
         }
     }
 }
@@ -206,12 +195,13 @@ mod qualifier {
     }
 }
 mod windows;
+pub(in crate::graphics::guest_shaders) use banks::user_banks_qualified;
 use proof::MappingProof;
 pub(super) use windows::SharedWindows;
 
-const CACHED_PACKET_LRU: usize = 4;
-const SHARED_TEMPLATE_LIMIT: usize = 512;
-const TEMPLATE_BUCKET_LIMIT: usize = 8;
+const CACHED_PACKET_LRU: usize = 2;
+const SHARED_TEMPLATE_LIMIT: usize = 64;
+const TEMPLATE_BUCKET_LIMIT: usize = 4;
 
 fn empty_null_checks() -> Arc<[nvn::NullCheck]> {
     static EMPTY: std::sync::OnceLock<Arc<[nvn::NullCheck]>> = std::sync::OnceLock::new();
@@ -481,7 +471,7 @@ struct CachedPacket {
     null_checks: Arc<[nvn::NullCheck]>,
     holes: Arc<[nvn::MapVacancy]>,
     artifact: Arc<n::Artifact>,
-    material_native: Option<DescriptorMaterial>,
+    defer_material: bool,
     selector: Option<Arc<qualification::Selector>>,
     qualifier: Option<Arc<dyn nvn::TextureQualifier>>,
     qualifier_recheck: bool,
@@ -616,6 +606,7 @@ impl CachedPacket {
             let span_ref = bound_span.as_ref().unwrap_or(&spec.span);
             state.constants[slot] = constant(slice.address(), slice.size()).ok()?;
             let bank_uses = banks::dynamic_guest_inputs(
+                device.mapping_revision(),
                 span_ref,
                 &slice,
                 range,
@@ -691,6 +682,10 @@ impl CachedPacket {
         };
         let uses = combine_uses(&self.static_uses, dynamic_uses, &transient_slices);
         let holes = merge_holes(&self.holes, window_holes);
+        let material_native = input
+            .material
+            .cached_native_material(self.defer_material)
+            .cloned();
         Some(Arc::new(StagePacket {
             witnesses: input.witnesses.clone(),
             diagnostic_source: None,
@@ -703,7 +698,7 @@ impl CachedPacket {
             immutable_root,
             uses,
             layout: input.layout.clone(),
-            material: self.material_native.clone(),
+            material: material_native,
             qualifier: bound_qualifier,
             indirect_driver: None,
             driver_copy_words: 0,
@@ -752,8 +747,12 @@ impl Publication {
             .bank_plan
             .map_or((1 << n::CBUF_COUNT) - 1, |plan| plan.slots);
         let Self {
-            cached, qualifier, ..
+            cached,
+            qualifier,
+            lookup,
+            ..
         } = self;
+        lookup.clear_if_dead();
         let mut dead: smallvec::SmallVec<[Arc<CachedPacket>; 4]> = smallvec::SmallVec::new();
         let mut idx = 0;
         let hit = loop {
@@ -974,8 +973,7 @@ impl Publication {
             (scene_windows, windows.holes.clone())
         };
         let (image, lookup_uses, null_checks) = self.lookup.bind(input, cache, device)?;
-        groups[n::CBUF_COUNT + 1] = lookup_uses.clone();
-        let null_checks = null_checks.clone();
+        groups[n::CBUF_COUNT + 1] = lookup_uses;
         let memory = (device.page_table_bda(), device.page_table_l1_entries());
         let state = roots::state(constants, memory, image, facts.fault, input.words);
         let root_words = state.words();
@@ -1018,11 +1016,14 @@ impl Publication {
                 .material
                 .cached_lookup_inputs(input.runtime_directory)
                 .is_some();
-        let (static_uses, uses) = if can_cache {
-            // Join ONLY invariant physical uses (Source/GuestExact banks, and lookup only
-            // when not guard-free on Material). Transient ReBAR slices, dynamic GuestSpan
-            // banks, guard-free Material lookups, and declared windows stay out of
-            // `static_uses` so dead `CachedPacket`s never pin ReBAR/upload_arena pages.
+        // Guarded NullSlot materials allocate fresh per-call `retained_private_data`
+        // + `retained_constant` lookup slices. Never retain them in `CachedPacket::static_uses`
+        // or `StageTemplate::packets`, which would pin upload_arena ReBAR pages indefinitely.
+        let cache_packet = can_cache && borrow_material_lookup;
+        let (static_uses, uses) = if cache_packet {
+            // Join ONLY invariant physical uses (Source/GuestExact banks). Transient ReBAR
+            // slices, dynamic GuestSpan banks, guard-free Material lookups, and declared
+            // windows stay out of `static_uses` so dead `CachedPacket`s never pin VRAM pages.
             let lookup_uses = std::mem::take(&mut groups[n::CBUF_COUNT + 1]);
             let mut static_slots = active_slots & !dynamic_mask;
             let static_groups = std::iter::from_fn(|| {
@@ -1033,14 +1034,10 @@ impl Publication {
                 static_slots &= static_slots - 1;
                 Some(std::mem::take(&mut groups[slot]))
             });
-            let static_uses = if borrow_material_lookup {
-                if !lookup_uses.is_empty() {
-                    dynamic_uses.push(lookup_uses);
-                }
-                nvn::PhysicalInputs::join(static_groups)
-            } else {
-                nvn::PhysicalInputs::join(static_groups.chain(std::iter::once(lookup_uses)))
-            };
+            if !lookup_uses.is_empty() {
+                dynamic_uses.push(lookup_uses);
+            }
+            let static_uses = nvn::PhysicalInputs::join(static_groups);
             let mut dyn_guest_slots = active_slots & dynamic_mask;
             while dyn_guest_slots != 0 {
                 let slot = dyn_guest_slots.trailing_zeros() as usize;
@@ -1059,7 +1056,11 @@ impl Publication {
                 write: false,
                 read_role: nvn::PhysicalReadRole::Private,
             });
-            (None, nvn::PhysicalInputs::join(groups))
+            let mut combined = nvn::PhysicalInputs::join(groups);
+            if !dynamic_uses.is_empty() || !transient_slices.is_empty() {
+                combined = combine_uses(&combined, dynamic_uses, &transient_slices);
+            }
+            (None, combined)
         };
         let defer = input.runtime_directory
             && device.caps().partial_descriptors
@@ -1133,7 +1134,7 @@ impl Publication {
                 null_checks: null_checks.clone(),
                 holes: static_holes,
                 artifact: input.artifact.clone(),
-                material_native: material.clone(),
+                defer_material: defer,
                 selector: native.selector.clone(),
                 qualifier: qualifier.clone(),
                 qualifier_recheck,

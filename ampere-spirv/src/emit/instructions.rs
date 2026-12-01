@@ -108,7 +108,7 @@ impl Gen {
                     let combined = match combine {
                         0 => spv_binary!(self.module, OpLogicalAnd, self.bool_ty, value, input),
                         1 => spv_binary!(self.module, OpLogicalOr, self.bool_ty, value, input),
-                        _ => spv_binary!(self.module, OpLogicalEqual, self.bool_ty, value, input),
+                        _ => spv_binary!(self.module, OpLogicalNotEqual, self.bool_ty, value, input),
                     };
                     let pointer = if uniform {
                         self.upreds[target as usize]
@@ -262,8 +262,9 @@ impl Gen {
                 a,
                 c,
                 selector,
+                uniform,
                 guard,
-            } => self.prmt(dest, a, c, selector, guard)?,
+            } => self.prmt(dest, a, c, selector, uniform, guard)?,
             Inst::TexSize { dest, index, guard } => self.tex_size(dest, index, guard)?,
             Inst::Gather {
                 dest,

@@ -704,12 +704,17 @@ impl UsedRegisters {
                 self.reg(u32::from(b));
             }
             Inst::Prmt {
-                dest, a, c, guard, ..
+                dest,
+                a,
+                c,
+                uniform,
+                guard,
+                ..
             } => {
                 self.guard(guard);
-                self.reg(u32::from(dest));
-                self.reg(u32::from(a));
-                self.reg(u32::from(c));
+                self.reg_or_ur(u32::from(dest), uniform);
+                self.reg_or_ur(u32::from(a), uniform);
+                self.reg_or_ur(u32::from(c), uniform);
             }
             Inst::TexSize { dest, guard, .. } => {
                 self.guard(guard);
@@ -1115,8 +1120,8 @@ impl UsedRegisters {
                         self.reg_span(b, 4);
                     }
                     0xb6c | 0xf6c => {
-                        self.reg_span(a, 2);
-                        self.reg_span(b, 2);
+                        self.reg_span(a, 3);
+                        self.reg_span(b, 4);
                     }
                     0xb63 | 0xf63 | 0x36a => {
                         self.reg_span(a, 3);

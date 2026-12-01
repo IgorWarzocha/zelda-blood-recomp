@@ -13,10 +13,10 @@ use std::{
 const ADMISSION_HISTORY: usize = 2048;
 
 const MIB: u64 = 1 << 20;
-const BASE: u64 = 320 * MIB;
+const BASE: u64 = 192 * MIB;
 const STEP: u64 = 64 * MIB;
 const GROWTH_SAMPLES: u8 = 2;
-const HOST_RESERVE: u64 = 2 << 30;
+const HOST_RESERVE: u64 = 4 << 30;
 
 // A prior physical replay is an admission priority, never a validity proof.
 // Preserve a probationary window for changed and first-seen fixed states.

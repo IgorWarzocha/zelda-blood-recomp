@@ -195,16 +195,18 @@ impl State {
             return Ok(None);
         };
         if !matches!(branch.phase, Phase::Composite) {
-            return Err(fault("FSR composite repeated in one HDR epoch"));
+            return Ok(None);
         }
-        let companion = composite::plan(
+        let Some(companion) = composite::plan(
             &mut self.composites[branch.frame.slot()],
             device,
             &branch.frame,
             draw,
             shaders,
             effects,
-        )?;
+        )? else {
+            return Ok(None);
+        };
         Ok(Some(Composite {
             frame: branch.frame.clone(),
             draw: companion.draw,
@@ -234,6 +236,16 @@ impl State {
         Ok(())
     }
 
+    fn abandon_branch(&mut self, reason: &'static str) -> Result<(), BootFault> {
+        if let Some(branch) = self.branch.take() {
+            let slot = branch.frame.slot();
+            branch.frame.abandon().map_err(fault)?;
+            self.lineages[slot].reset();
+            eprintln!("nvn.scene: abandoned optional FSR epoch ({reason}); presenting original frame");
+        }
+        Ok(())
+    }
+
     /// The compute planner consumes the retained composite and advances only
     /// at an actual qualified recorded branch operation.
     pub(crate) fn compute(
@@ -248,10 +260,12 @@ impl State {
             return Ok(None);
         };
         let Phase::Compute(next) = &branch.phase else {
-            return Err(fault("FSR compute does not follow its original composite"));
+            self.abandon_branch("FSR compute did not follow a qualified composite")?;
+            return Ok(None);
         };
         if *next != stage {
-            return Err(fault(("unexpected FSR compute stage", *next, stage)));
+            self.abandon_branch("FSR compute stage out of sequence")?;
+            return Ok(None);
         }
         self.lineages[branch.frame.slot()]
             .prepare(device, &branch.frame, stage, packet, dispatch, image_key)
@@ -320,13 +334,13 @@ impl State {
 
     /// Ensure an active scene epoch has its final writer before WSI can
     /// accept the actual downstream guest image. Movies have no scene.
-    pub(crate) fn before_present(&self) -> Result<(), BootFault> {
+    pub(crate) fn before_present(&mut self) -> Result<(), BootFault> {
         if self
             .branch
             .as_ref()
             .is_some_and(|branch| !matches!(branch.phase, Phase::Accepted { .. }))
         {
-            return Err(fault("present crossed an unconsumed FSR scene epoch"));
+            self.abandon_branch("present crossed an unconsumed FSR scene epoch")?;
         }
         self.epoch
             .checked_add(1)

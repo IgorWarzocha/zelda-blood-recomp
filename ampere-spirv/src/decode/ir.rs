@@ -176,7 +176,9 @@ pub(crate) enum Alu {
     PackF16 {
         merge: bool,
     },
-    F2ip,
+    F2ip {
+        rounding: ConversionRound,
+    },
     Redux,
 }
 
@@ -323,6 +325,7 @@ pub(crate) enum Inst {
         a: u8,
         c: u8,
         selector: u32,
+        uniform: bool,
         guard: Guard,
     },
     TexSize {

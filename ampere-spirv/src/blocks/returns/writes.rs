@@ -28,13 +28,14 @@ pub(in crate::blocks) fn preserves(inst: &Inst, register: u8) -> bool {
         Inst::Gather { dest, .. } => outside(dest, 4),
         Inst::Ipa { dest, .. }
         | Inst::Swz { dest, .. }
-        | Inst::Prmt { dest, .. }
         | Inst::TexSize { dest, .. }
         | Inst::Shuffle { dest, .. }
         | Inst::QueryLod { dest, .. }
         | Inst::Atom { dest, .. }
         | Inst::Transpose { dest, .. } => dest != register,
-        Inst::P2r { dest, uniform, .. } => uniform || dest != register,
+        Inst::P2r { dest, uniform, .. } | Inst::Prmt { dest, uniform, .. } => {
+            uniform || dest != register
+        }
         Inst::Native { word, .. } => native(word, register),
         Inst::Nop
         | Inst::SetPred { .. }

@@ -64,9 +64,9 @@ pub(crate) struct HeapPlan {
     null_array: OnceLock<native_vk::graphics::GraphicsHeapBindingArray>,
 }
 
-const STRONG_RING_LIMIT: usize = 4096;
+const STRONG_RING_LIMIT: usize = 512;
 const STRONG_RING_WORDS: usize = STRONG_RING_LIMIT / 64;
-const STRONG_RING_MAX_PRIVATE_BYTES: u64 = 512 * 1024;
+const STRONG_RING_MAX_PRIVATE_BYTES: u64 = 64 * 1024;
 
 struct CacheEntry {
     bound: Weak<Bound>,

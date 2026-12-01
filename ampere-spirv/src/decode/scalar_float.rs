@@ -236,9 +236,16 @@ pub(super) fn pack_f16(word: Word, guard: Guard, mode: Error) -> Result<Inst, Er
 }
 
 pub(super) fn f2ip(word: Word, guard: Guard) -> Result<Inst, Error> {
+    let rounding = match word.bits(78, 2) {
+        0 => ConversionRound::NearestEven,
+        1 => ConversionRound::Floor,
+        2 => ConversionRound::Ceil,
+        _ => ConversionRound::Trunc,
+    };
     Ok(Inst::Alu {
         dest: Dest::Reg(word.bits(16, 8) as u8),
-        op: Alu::F2ip,
+        op: Alu::F2ip { rounding },
+        // NVIDIA F2IP packs bits(32, 8) into byte 0 (low) and bits(24, 8) into byte 1 (high).
         a: reg_or_ur(word, 32, false),
         b: reg_or_ur(word, 24, false),
         c: zero_op(),

@@ -6,7 +6,7 @@ use rspirv2::core::operands::StorageClass;
 use rspirv2::operand::{IdMemorySemantics, IdRef, IdScope};
 
 impl Gen {
-    pub(super) fn native_uniform(&mut self, register: u32) -> u32 {
+    pub(in crate::emit) fn native_uniform(&mut self, register: u32) -> u32 {
         if register == 63 {
             self.zero
         } else {

@@ -227,7 +227,7 @@ fn branchless_plan(inst: &Inst) -> Option<Branchless> {
         } if pure_operand(a) && pure_operand(b) => Some(Branchless::Direct),
         Inst::ZeroRegs { dest, count, .. } if dest == 255 || count <= 4 => Some(Branchless::Direct),
         Inst::Plop { .. }
-        | Inst::Prmt { .. }
+        | Inst::Prmt { uniform: false, .. }
         | Inst::Swz { .. }
         | Inst::R2p { .. }
         | Inst::P2r { uniform: false, .. } => Some(Branchless::Direct),
@@ -287,7 +287,7 @@ fn native_branchless_plan(word: crate::instruction::Word) -> Option<Branchless> 
             } else {
                 Some(Branchless::Masked {
                     regs: [rd, 255],
-                    preds: [7, 7],
+                    preds: [word.bits(81, 3) as u8, 7],
                 })
             }
         }

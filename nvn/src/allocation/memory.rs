@@ -74,9 +74,10 @@ impl Memory {
 
     pub(crate) fn from_gpu(
         ctx: &Context,
-        gpu: native_vk::GpuAllocation,
-        _site: &'static std::panic::Location<'static>,
+        mut gpu: native_vk::GpuAllocation,
+        site: &'static std::panic::Location<'static>,
     ) -> Self {
+        gpu.retag_audit(site);
         Self {
             bytes: gpu.size,
             host_cached: gpu.flags.contains(vk::MemoryPropertyFlags::HOST_CACHED),

@@ -18,6 +18,7 @@ pub(super) struct Program {
     handles: Box<[Handle]>,
     pub descriptors: [bool; 2],
     pub scene_origin_reader: bool,
+    pub user_cbuf_extents: smallvec::SmallVec<[(u8, u32); 6]>,
     handle_banks: u32,
     handle_words: Option<Box<[(u8, u32)]>>,
 }
@@ -79,6 +80,17 @@ impl Program {
         ];
         let scene_origin_reader = analysis.program.stage == n::Stage::Fragment
             && source.original_identity().map_err(fault)? == scene::ORIGIN_SOURCE;
+        let user_cbuf_end: u8 = match (analysis.program.driver.kind, analysis.program.stage) {
+            (n::DriverKind::Graphics { .. }, n::Stage::Geometry) => 18,
+            (n::DriverKind::Graphics { .. }, _) => 17,
+            _ => 3,
+        };
+        let mut user_cbuf_extents = smallvec::SmallVec::new();
+        for used in &analysis.native_constants {
+            if used.bank >= 3 && used.bank < user_cbuf_end && used.minimum_bytes != 0 {
+                user_cbuf_extents.push((used.bank, used.minimum_bytes));
+            }
+        }
         Ok(Self {
             charge: None,
             analysis,
@@ -89,6 +101,7 @@ impl Program {
             handles,
             descriptors,
             scene_origin_reader,
+            user_cbuf_extents,
             handle_banks,
             handle_words,
         })

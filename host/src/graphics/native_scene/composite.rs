@@ -97,7 +97,7 @@ pub(super) fn plan(
     draw: &Draw,
     shader: &ShaderPacket,
     effects: Effects,
-) -> Result<Composite, BootFault> {
+) -> Result<Option<Composite>, BootFault> {
     let input = frame.input_extent();
     let output = frame.output_extent();
     let extent = |[width, height]: [u32; 2]| vk::Extent2D { width, height };
@@ -106,18 +106,14 @@ pub(super) fn plan(
         extent: extent(size),
     };
     let [Some(original)] = &*draw.colors else {
-        return Err(fault(
-            "FSR original tone/composite does not have one color target",
-        ));
+        return Ok(None);
     };
     if effects.depth_or_stencil
         || effects.color_reads_destination
         || effects.shader_writes
         || shader.uses.iter().any(|item| item.write)
     {
-        return Err(fault(
-            "FSR companion would drop original destination, depth or shader effects",
-        ));
+        return Ok(None);
     }
     let vp = draw.viewport;
     let flipped = vp.height < 0.0;
@@ -132,16 +128,12 @@ pub(super) fn plan(
             vp.y != 0.0 || vp.height != h
         }
     {
-        return Err(fault(
-            "FSR original composite does not cover its complete scene domain",
-        ));
+        return Ok(None);
     }
     if original.info().format != vk::Format::B10G11R11_UFLOAT_PACK32
         || original.surface().identity() == frame.hdr_identity()
     {
-        return Err(fault(
-            "FSR tone/composite target is not distinct linear HDR",
-        ));
+        return Ok(None);
     }
     let hdr = frame.hdr_identity();
     let materials = if let Some(known) = &cache.descriptors
@@ -159,7 +151,9 @@ pub(super) fn plan(
     {
         known.promoted.clone()
     } else {
-        let promoted = replace_descriptors(&shader.materials, frame)?;
+        let Some(promoted) = replace_descriptors(&shader.materials, frame)? else {
+            return Ok(None);
+        };
         cache.descriptors = Some(Descriptors {
             hdr,
             original: shader.materials.clone(),
@@ -200,18 +194,18 @@ pub(super) fn plan(
     shaders.materials = materials;
     shaders.qualifiers = Default::default();
     let private_target = targets.colors[0].as_ref().unwrap().surface().clone();
-    Ok(Composite {
+    Ok(Some(Composite {
         draw: promoted,
         shaders,
         original_target: original.surface().clone(),
         private_target,
-    })
+    }))
 }
 
 fn replace_descriptors(
     original: &[Option<DescriptorMaterial>; 8],
     frame: &SceneFrame,
-) -> Result<[Option<DescriptorMaterial>; 8], BootFault> {
+) -> Result<Option<[Option<DescriptorMaterial>; 8]>, BootFault> {
     let mut replaced = false;
     let mut materials = original.clone();
     for stage in materials.iter_mut().flatten() {
@@ -221,11 +215,9 @@ fn replace_descriptors(
         }
     }
     if !replaced {
-        return Err(fault(
-            "FSR original composite does not sample the captured HDR allocation",
-        ));
+        return Ok(None);
     }
-    Ok(materials)
+    Ok(Some(materials))
 }
 
 fn replace_stage(

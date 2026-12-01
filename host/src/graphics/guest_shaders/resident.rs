@@ -183,6 +183,7 @@ pub(super) use qualification::{Program as QualificationProgram, WrittenSsbos};
 mod publication;
 pub(super) use material::Material;
 pub(super) use publication::{Publication, TemplateCache};
+pub(in crate::graphics::guest_shaders) use publication::user_banks_qualified;
 
 mod cache;
 pub(super) use cache::{NativeCache, NativeRows, StableCache};

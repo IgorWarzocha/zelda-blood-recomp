@@ -6,11 +6,89 @@
 
 use ash::vk;
 use std::any::Any;
+use std::collections::HashMap;
+use std::panic::Location;
 use std::ptr::NonNull;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 use vk_mem::{Alloc, AllocationCreateFlags, AllocationCreateInfo, MemoryUsage};
 
 use crate::error::Error;
+
+mod audit {
+    use super::*;
+
+    #[derive(Default)]
+    struct Entry {
+        live_count: u64,
+        live_bytes: u64,
+        total_allocs: u64,
+        total_bytes: u64,
+    }
+
+    struct State {
+        entries: HashMap<(&'static str, u32, u32), Entry>,
+        last_report: Instant,
+    }
+
+    pub(super) fn enabled() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| std::env::var_os("ZELDA_GPU_MEMORY_AUDIT").is_some_and(|v| v == "1"))
+    }
+
+    fn state() -> &'static Mutex<State> {
+        static STATE: OnceLock<Mutex<State>> = OnceLock::new();
+        STATE.get_or_init(|| {
+            Mutex::new(State {
+                entries: HashMap::new(),
+                last_report: Instant::now(),
+            })
+        })
+    }
+
+    pub(super) fn record_alloc(loc: &'static Location<'static>, memory_type: u32, size: u64) {
+        let mut s = state().lock().unwrap_or_else(|p| p.into_inner());
+        let e = s.entries.entry((loc.file(), loc.line(), memory_type)).or_default();
+        e.live_count += 1;
+        e.live_bytes += size;
+        e.total_allocs += 1;
+        e.total_bytes += size;
+        if s.last_report.elapsed() >= Duration::from_secs(5) {
+            s.last_report = Instant::now();
+            let mut rows: Vec<_> = s
+                .entries
+                .iter()
+                .filter(|(_, v)| v.live_bytes > 0)
+                .map(|(&(f, l, mt), v)| (v.live_bytes, v.live_count, v.total_allocs, mt, f, l))
+                .collect();
+            rows.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+            let total_live: u64 = rows.iter().map(|r| r.0).sum();
+            eprintln!(
+                "vk.gpu_memory_audit total_vma_live={:.1}MiB top_sites:",
+                total_live as f64 / 1048576.0
+            );
+            for (live_b, live_c, tot_a, mt, f, l) in rows.into_iter().take(12) {
+                eprintln!(
+                    "  live={:.1}MiB ({} live, {} total) mt={} {}:{}",
+                    live_b as f64 / 1048576.0,
+                    live_c,
+                    tot_a,
+                    mt,
+                    f,
+                    l
+                );
+            }
+        }
+    }
+
+    pub(super) fn record_free(loc: &'static Location<'static>, memory_type: u32, size: u64) {
+        let mut s = state().lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(e) = s.entries.get_mut(&(loc.file(), loc.line(), memory_type)) {
+            e.live_count = e.live_count.saturating_sub(1);
+            e.live_bytes = e.live_bytes.saturating_sub(size);
+        }
+    }
+}
 
 /// Direct `vkAllocateMemory` import of a guest `memfd` slice exported via `/dev/udmabuf`
 /// and imported with `VK_EXT_external_memory_dma_buf`.
@@ -67,9 +145,16 @@ pub struct GpuAllocation {
     pub memory_type: u32,
     pub flags: vk::MemoryPropertyFlags,
     pub mapped: Option<usize>,
+    audit_site: Option<&'static Location<'static>>,
 }
 
 impl GpuAllocation {
+    pub fn retag_audit(&mut self, site: &'static Location<'static>) {
+        if let Some(old) = self.audit_site.replace(site) {
+            audit::record_free(old, self.memory_type, self.size);
+            audit::record_alloc(site, self.memory_type, self.size);
+        }
+    }
     pub unsafe fn bind_buffer(&self, buffer: vk::Buffer) -> Result<(), vk::Result> {
         unsafe {
             self.inner
@@ -89,6 +174,9 @@ impl GpuAllocation {
 
 impl Drop for GpuAllocation {
     fn drop(&mut self) {
+        if let Some(site) = self.audit_site {
+            audit::record_free(site, self.memory_type, self.size);
+        }
         unsafe { self.inner.allocator.free_memory(&mut self.allocation) };
     }
 }
@@ -192,9 +280,20 @@ impl DeviceAllocator {
         }
     }
 
-    fn finish(&self, inner: Arc<Inner>, allocation: vk_mem::Allocation) -> GpuAllocation {
+    fn finish(
+        &self,
+        inner: Arc<Inner>,
+        allocation: vk_mem::Allocation,
+        site: &'static Location<'static>,
+    ) -> GpuAllocation {
         let base = inner.allocator.get_allocation_info(&allocation);
         let flags = self.props.memory_types[base.memory_type as usize].property_flags;
+        let audit_site = if audit::enabled() {
+            audit::record_alloc(site, base.memory_type, base.size);
+            Some(site)
+        } else {
+            None
+        };
         GpuAllocation {
             inner,
             allocation,
@@ -205,6 +304,7 @@ impl DeviceAllocator {
             flags,
             mapped: std::ptr::NonNull::new(base.mapped_data as *mut u8)
                 .map(|pointer| pointer.as_ptr() as usize),
+            audit_site,
         }
     }
 
@@ -216,15 +316,17 @@ impl DeviceAllocator {
 
     /// # Safety
     /// `buffer` must be live and belong to this allocator's logical device.
+    #[track_caller]
     pub unsafe fn allocate_buffer(
         &self,
         buffer: vk::Buffer,
         request: Request,
     ) -> Result<GpuAllocation, vk::Result> {
+        let site = Location::caller();
         let create = self.place(request);
         let inner = self.inner()?;
         let allocation = unsafe { inner.allocator.allocate_memory_for_buffer(buffer, &create) }?;
-        Ok(self.finish(inner, allocation))
+        Ok(self.finish(inner, allocation, site))
     }
 
     /// Create and bind using the original buffer's requirements, an optional
@@ -234,12 +336,14 @@ impl DeviceAllocator {
     /// `info` and its pNext chain must be valid for this logical device.
     /// `min_alignment` must be a nonzero power of two. The caller owns
     /// destruction of the returned buffer before dropping its allocation.
+    #[track_caller]
     pub unsafe fn create_aligned_buffer(
         &self,
         info: &vk::BufferCreateInfo<'_>,
         request: Request,
         min_alignment: u64,
     ) -> Result<(vk::Buffer, GpuAllocation), vk::Result> {
+        let site = Location::caller();
         let create = self.place(request);
         let inner = self.inner()?;
         let (buffer, allocation) = unsafe {
@@ -247,20 +351,22 @@ impl DeviceAllocator {
                 .allocator
                 .create_buffer_with_alignment(info, &create, min_alignment)
         }?;
-        Ok((buffer, self.finish(inner, allocation)))
+        Ok((buffer, self.finish(inner, allocation, site)))
     }
 
     /// # Safety
     /// `image` must be live and belong to this allocator's logical device.
+    #[track_caller]
     pub unsafe fn allocate_image(
         &self,
         image: vk::Image,
         request: Request,
     ) -> Result<GpuAllocation, vk::Result> {
+        let site = Location::caller();
         let create = self.place(request);
         let inner = self.inner()?;
         let allocation = unsafe { inner.allocator.allocate_memory_for_image(image, &create) }?;
-        Ok(self.finish(inner, allocation))
+        Ok(self.finish(inner, allocation, site))
     }
 
     pub(in crate::gpu) fn bind_local_image(

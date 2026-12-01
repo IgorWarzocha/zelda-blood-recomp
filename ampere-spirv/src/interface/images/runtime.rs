@@ -26,26 +26,21 @@ impl ImageMapGroup {
     }
 }
 
-/// Resident direct-indexed/compact directory ABI (v3): one prefix record
+/// Resident direct-indexed/compact directory ABI (v4): one prefix record
 /// followed by one 16-byte group header per binding, in ascending binding order.
 /// The root count covers these header records only (`groups + 1`).
 ///
 /// Each group header carries `[base_handle, table_len, addr_lo, addr_hi]`.
-/// The top two bits of `table_len` (`MODE_MASK`) select the lookup mode:
-/// - `MODE_DIRECT (0x0000_0000)`:
-///   - `table_len == 0` marks an empty group (returns absent `u32::MAX`).
-///   - Otherwise, for `offset = handle.wrapping_sub(base_handle)`:
-///     if `offset < table_len`, reads `address + offset * (4 or 8)`:
-///     - Image group: 4-byte `element: u32` (`u32::MAX` = absent).
-///     - Sampler group: 8-byte `[element: u32, sampler_policy: u32]`.
-/// - `MODE_SINGLETON (0x4000_0000)`:
-///   - Zero memory loads and zero table allocation: if `handle == base_handle`,
-///     returns `element = addr_lo`, `sampler_policy = addr_hi`; else `u32::MAX`.
-/// - `MODE_COMPACT (0x8000_0000)`:
-///   - Sorted compact array of `count = table_len & LEN_MASK` entries at
-///     `address` (element index is the array position `0..count`):
-///     - Image group: 4-byte `guest_handle: u32`.
-///     - Sampler group: 8-byte `[guest_handle: u32, sampler_policy: u32]`.
+/// - Sampler groups (12-bit guest handle `0..=4095`) always use `MODE_DIRECT`
+///   (`table_len == 0` for empty, otherwise `offset = handle.wrapping_sub(base_handle)`
+///   and `address + offset * 8` holding `[element: u32, sampler_policy: u32]`).
+/// - Image groups use the top bit of `table_len` (`MODE_COMPACT`) to select:
+///   - `MODE_DIRECT (0x0000_0000)`:
+///     - `table_len == 0` marks an empty group (returns absent `u32::MAX`).
+///     - Otherwise `address + offset * 4` holds `element: u32` (`u32::MAX` = absent).
+///   - `MODE_COMPACT (0x8000_0000)`:
+///     - Sorted compact array of `count = table_len & LEN_MASK` 4-byte
+///       `guest_handle: u32` entries at `address` (element index is `0..count`).
 ///
 /// A valid legacy flat header has `first >= groups > 0`, so the zero second
 /// prefix word makes segmented and flat layouts disjoint for any binding.
@@ -57,11 +52,10 @@ pub struct ImageMapSlice {
 }
 impl ImageMapSlice {
     pub const MAGIC: u32 = 0x524f_5753;
-    pub const VERSION: u32 = 3;
-    pub const MODE_MASK: u32 = 0xc000_0000;
-    pub const LEN_MASK: u32 = 0x3fff_ffff;
+    pub const VERSION: u32 = 4;
+    pub const MODE_MASK: u32 = 0x8000_0000;
+    pub const LEN_MASK: u32 = 0x7fff_ffff;
     pub const MODE_DIRECT: u32 = 0x0000_0000;
-    pub const MODE_SINGLETON: u32 = 0x4000_0000;
     pub const MODE_COMPACT: u32 = 0x8000_0000;
     pub fn prefix(groups: u32) -> [u32; 4] {
         [Self::MAGIC, 0, Self::VERSION, groups]

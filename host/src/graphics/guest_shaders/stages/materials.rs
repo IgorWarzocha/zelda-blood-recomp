@@ -212,14 +212,14 @@ type FastMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FastHash>>;
 
 const SHARDS: usize = 16;
 // Byte bounds affect optional ownership only, never required realization.
-const MAX_ENTRIES: usize = 65536;
+// Keep the retained material working set bounded so evicted materials release
+// their `HeapPlan` snapshots and upload-arena pages during exploration.
+const MAX_ENTRIES: usize = 4096;
 const SHARD_MAX_ENTRIES: usize = MAX_ENTRIES / SHARDS;
 const SHARD_METADATA_BYTES: usize = retention::METADATA_BYTES / SHARDS;
-// Upload-arena backing buffers are shared across all shards (slices from every
-// shard pack into the same 64 KiB..1 MiB pages). Dividing STORAGE_BYTES by
-// SHARDS overcounts shared buffers 16x and triggers continuous Shard::trim
-// evictions of live exact-slot materials.
-const SHARD_STORAGE_BYTES: u64 = retention::STORAGE_BYTES;
+// Upload-arena backing buffers are shared across shards; keep per-shard storage
+// tight so stale directory slices release back to upload_arena promptly.
+const SHARD_STORAGE_BYTES: u64 = retention::STORAGE_BYTES / 2;
 
 fn shard_index(key: &Key) -> usize {
     use std::hash::{Hash, Hasher};
@@ -526,6 +526,24 @@ impl Shard {
 
     fn trim(&mut self, scope: &DescriptorScope, dropped: &mut Vec<DescriptorCached<Selected>>) {
         self.release_retired();
+        // Immediately drop entries whose descriptor witnesses were already
+        // revoked by pool updates so stale 124 KiB directory slices and
+        // HeapPlan snapshots release back to VRAM without waiting for a cap.
+        let mut stale = Vec::new();
+        for (&pos, key) in &self.order {
+            if let Some(entry) = self.entries.get_mut(key)
+                && entry.material.with_scope(scope, |_| ()).is_none()
+            {
+                stale.push((pos, key.clone()));
+            }
+        }
+        for (pos, key) in stale {
+            self.order.remove(&pos);
+            if let Some(entry) = self.entries.remove(&key) {
+                self.retained.release(&entry.charge);
+                dropped.push(entry.material);
+            }
+        }
         while self.over_budget() {
             let Some((_, key)) = self.order.pop_first() else {
                 // Empty indexes must not preserve a former peak allocation.

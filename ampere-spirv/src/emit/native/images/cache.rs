@@ -63,14 +63,15 @@ fn may_receive_flat_directory(
             && b.access == ACCESS_READ
             && b.texel_swizzle == [2, 3, 4, 5]
             && b.instructions.iter().any(|&site| {
-                guest
-                    .words
-                    .get(site as usize)
-                    .and_then(|&word| crate::analysis::image_use(word, site))
-                    .is_some_and(|usage| {
-                        matches!(usage.handle, ImageHandle::Constant { .. })
-                            && matches!(usage.dimension, 0 | 1 | 2 | 3 | 4 | 5 | 7)
-                    })
+                site.is_multiple_of(16)
+                    && guest
+                        .words
+                        .get((site / 16) as usize)
+                        .and_then(|&word| crate::analysis::image_use(word, site))
+                        .is_some_and(|usage| {
+                            matches!(usage.handle, ImageHandle::Constant { .. })
+                                && matches!(usage.dimension, 0 | 1 | 2 | 3 | 4 | 5 | 7)
+                        })
             })
     };
     if !images.iter().any(has_null_eligible_constant_sampled) {
@@ -100,7 +101,7 @@ fn may_receive_flat_directory(
                 && b.texel_swizzle == [2, 3, 4, 5]
         })
         && guest.words.iter().enumerate().all(|(i, &word)| {
-            crate::analysis::image_use(word, i as u32).is_none_or(|usage| {
+            crate::analysis::image_use(word, (i as u32) * 16).is_none_or(|usage| {
                 usage.kind == ImageKind::Sampled
                     && usage.access == ACCESS_READ
                     && matches!(
@@ -193,8 +194,12 @@ impl Cache {
             .filter(|&(uses, _, _)| uses > 1)
             .collect();
         groups.sort_by_key(|&(uses, range, _)| (std::cmp::Reverse(uses), range.binding));
-        let may_flat = !runtime_headers.is_empty()
-            && may_receive_flat_directory(guest, images, samplers);
+        // Runtime-directory shaders always receive ImageMapSlice v4 segmented
+        // headers (including segmented `NullSlot` single-entry tables), never a
+        // legacy flat directory. Omitting the dead per-TEX flat binary-search
+        // loop cuts ~120 loops and >50% SPIR-V size from large fragment shaders.
+        let may_flat = false;
+        let _ = may_receive_flat_directory as fn(&Guest, &[Declaration], &[Sampler]) -> bool;
         Self {
             planned: groups
                 .into_iter()

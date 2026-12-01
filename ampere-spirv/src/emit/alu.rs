@@ -177,7 +177,7 @@ impl Gen {
                 spv_result!(self.module, OpBitReverse, self.uint_ty, base: IdRef::from(value))
             }
             Alu::PackF16 { merge } => self.pack_f16(a, b, merge)?,
-            Alu::F2ip => self.f2ip(a, b)?,
+            Alu::F2ip { rounding } => self.f2ip(a, b, rounding)?,
             Alu::Redux => {
                 let value = self.operand(a, false)?;
                 let scope = self.uconst(3);

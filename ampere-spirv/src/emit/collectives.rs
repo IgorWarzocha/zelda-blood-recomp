@@ -32,10 +32,19 @@ impl Gen {
         a: u8,
         c: u8,
         selector: u32,
+        uniform: bool,
         guard: Guard,
     ) -> Result<(), Error> {
-        let a = self.reg(a);
-        let c = self.reg(c);
+        let a = if uniform {
+            self.native_uniform(u32::from(a))
+        } else {
+            self.reg(a)
+        };
+        let c = if uniform {
+            self.native_uniform(u32::from(c))
+        } else {
+            self.reg(c)
+        };
         let mut acc = self.zero;
         for lane in 0..4 {
             let select = (selector >> (lane * 4)) & 0xf;
@@ -70,7 +79,15 @@ impl Gen {
             let placed = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, byte, place);
             acc = spv_binary!(self.module, OpBitwiseOr, self.uint_ty, acc, placed);
         }
-        self.write(Dest::Reg(dest), acc, guard);
+        self.write(
+            if uniform {
+                Dest::Ur(dest)
+            } else {
+                Dest::Reg(dest)
+            },
+            acc,
+            guard,
+        );
         Ok(())
     }
 

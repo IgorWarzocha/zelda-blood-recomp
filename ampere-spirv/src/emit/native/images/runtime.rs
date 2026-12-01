@@ -118,96 +118,31 @@ impl Gen {
         handle: u32,
         policy: bool,
     ) -> ((u32, Option<u32>), u32) {
-        let absent = self.uconst(u32::MAX);
+        // Sampler groups (12-bit handle 0..=4095) always use direct O(1) tables;
+        // skipping mode dispatch & compact loops cuts ~50 insts per TEX site.
+        if group.sampler {
+            return self.native_direct_indexed_lookup(group, handle, policy);
+        }
         let mode_mask = self.uconst(crate::interface::ImageMapSlice::MODE_MASK);
         let mode = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, group.len, mode_mask);
         let is_direct_mode = spv_binary!(self.module, OpIEqual, self.bool_ty, mode, self.zero);
 
         let direct_blk = self.module.id();
-        let non_direct_blk = self.module.id();
+        let compact_blk = self.module.id();
         let lookup_done = self.module.id();
         self.module.selection_merge(lookup_done);
         self.module
-            .branch_cond(is_direct_mode, direct_blk, non_direct_blk);
+            .branch_cond(is_direct_mode, direct_blk, compact_blk);
 
         // MODE_DIRECT (0x0000_0000): O(1) direct table load (also handles empty table_len == 0).
         self.module.label_id(direct_blk);
         let ((d_elem, d_pol), d_exit) = self.native_direct_indexed_lookup(group, handle, policy);
         self.module.branch(lookup_done);
 
-        // MODE_SINGLETON (0x4000_0000) or MODE_COMPACT (0x8000_0000).
-        self.module.label_id(non_direct_blk);
-        let singleton_tag = self.uconst(crate::interface::ImageMapSlice::MODE_SINGLETON);
-        let is_singleton = spv_binary!(self.module, OpIEqual, self.bool_ty, mode, singleton_tag);
-        let singleton_blk = self.module.id();
-        let compact_blk = self.module.id();
-        let non_direct_done = self.module.id();
-        self.module.selection_merge(non_direct_done);
-        self.module
-            .branch_cond(is_singleton, singleton_blk, compact_blk);
-
-        // MODE_SINGLETON: zero memory loads, inline register compare against group.base.
-        self.module.label_id(singleton_blk);
-        let ty = self.native.as_ref().unwrap().uint64;
-        let matched = spv_binary!(self.module, OpIEqual, self.bool_ty, handle, group.base);
-        let addr_lo = spv_result!(
-            self.module,
-            OpUConvert,
-            self.uint_ty,
-            unsigned_value: IdRef::from(group.address)
-        );
-        let s_elem = self.module.select(self.uint_ty, matched, addr_lo, absent);
-        let s_pol = policy.then(|| {
-            let shift32 = self.native_u64(32);
-            let hi = spv_shift!(
-                self.module,
-                OpShiftRightLogical,
-                ty,
-                group.address,
-                shift32
-            );
-            let addr_hi = spv_result!(
-                self.module,
-                OpUConvert,
-                self.uint_ty,
-                unsigned_value: IdRef::from(hi)
-            );
-            self.module.select(self.uint_ty, matched, addr_hi, absent)
-        });
-        self.module.branch(non_direct_done);
-
-        // MODE_COMPACT: pure-SSA binary search over `count = group.len & LEN_MASK` compact entries.
+        // MODE_COMPACT (0x8000_0000): linear scan over `count = group.len & LEN_MASK` handles.
         self.module.label_id(compact_blk);
         let ((c_elem, c_pol), c_exit) =
             self.native_compact_binary_lookup(group, handle, policy, compact_blk);
-        self.module.branch(non_direct_done);
-
-        self.module.label_id(non_direct_done);
-        let nd_elem = spv_result!(
-            self.module,
-            OpPhi,
-            self.uint_ty,
-            pair_id_ref_id_ref: [
-                (IdRef::from(s_elem), IdRef::from(singleton_blk)),
-                (IdRef::from(c_elem), IdRef::from(c_exit)),
-            ]
-            .into_iter()
-            .collect()
-        );
-        let nd_pol = match (s_pol, c_pol) {
-            (Some(sp), Some(cp)) => Some(spv_result!(
-                self.module,
-                OpPhi,
-                self.uint_ty,
-                pair_id_ref_id_ref: [
-                    (IdRef::from(sp), IdRef::from(singleton_blk)),
-                    (IdRef::from(cp), IdRef::from(c_exit)),
-                ]
-                .into_iter()
-                .collect()
-            )),
-            _ => None,
-        };
         self.module.branch(lookup_done);
 
         self.module.label_id(lookup_done);
@@ -217,19 +152,19 @@ impl Gen {
             self.uint_ty,
             pair_id_ref_id_ref: [
                 (IdRef::from(d_elem), IdRef::from(d_exit)),
-                (IdRef::from(nd_elem), IdRef::from(non_direct_done)),
+                (IdRef::from(c_elem), IdRef::from(c_exit)),
             ]
             .into_iter()
             .collect()
         );
-        let pol = match (d_pol, nd_pol) {
-            (Some(dp), Some(np)) => Some(spv_result!(
+        let pol = match (d_pol, c_pol) {
+            (Some(dp), Some(cp)) => Some(spv_result!(
                 self.module,
                 OpPhi,
                 self.uint_ty,
                 pair_id_ref_id_ref: [
                     (IdRef::from(dp), IdRef::from(d_exit)),
-                    (IdRef::from(np), IdRef::from(non_direct_done)),
+                    (IdRef::from(cp), IdRef::from(c_exit)),
                 ]
                 .into_iter()
                 .collect()

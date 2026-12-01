@@ -21,9 +21,9 @@ use std::{
 
 // System memory, not BAR/VRAM. Captures replace existing RAM snapshots;
 // catalogue retention, producer jobs and idle pages share this ceiling.
-const BASE_BYTES: u64 = 1 << 30;
-const MAX_BYTES: u64 = 2 << 30;
-const SYSTEM_RESERVE: u64 = 2 << 30;
+const BASE_BYTES: u64 = 512 << 20;
+const MAX_BYTES: u64 = 1 << 30;
+const SYSTEM_RESERVE: u64 = 4 << 30;
 const PAGES: usize = 768;
 const IDLE_BYTES: u64 = 32 << 20;
 const MAX_LINEAR: u64 = 128 << 20;

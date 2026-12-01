@@ -170,6 +170,9 @@ impl Pending {
         if stages.is_empty() {
             return;
         }
+        // Attachment writes invalidate attachment/texture domains (0x01, 0x06, 0x10)
+        // even for readonly draws that later sample the rendered attachment.
+        self.storage_dirty_bits |= 0x01 | 0x06 | 0x10;
         for i in ATTACHMENT_DOMAIN_INDICES {
             self.dirty[i].add(stages, access);
         }
@@ -346,14 +349,15 @@ impl Pending {
                 }
                 let scope_shaders = launch.buffer_scope().scope.stages & ALL_SHADERS;
                 if launch.shader_storage_writes() {
-                    let mut write_shaders = scope_shaders | img_shader_write;
-                    if write_shaders.is_empty() {
-                        write_shaders = if is_draw {
-                            GRAPHICS_SHADERS
-                        } else {
-                            P::COMPUTE_SHADER
-                        };
-                    }
+                    // `buffer_scope` only lists declared UBO/SSBO stages, not
+                    // bindless page-table `STG`/`ATOM` writers. Keep all active
+                    // graphics stages for draws so Fragment/Mesh/Task stores are
+                    // never dropped from `src_stage_mask`.
+                    let write_shaders = if is_draw {
+                        GRAPHICS_SHADERS
+                    } else {
+                        P::COMPUTE_SHADER
+                    };
                     self.storage_dirty_bits = ALL_ORDER_BITS;
                     self.dirty_all(write_shaders, A::SHADER_STORAGE_WRITE);
                     self.dirty_attachment_domains(att_stages, att_access);
@@ -373,27 +377,31 @@ impl Pending {
                     self.dirty_attachment_domains(att_stages, att_access);
                 }
             }
-            // Tracked buffer transfers, image-only helpers, private query/predicate
-            // ops, and host readbacks carry exact `Hazards`/`Images` edges without
-            // writing untracked shader storage.
+            // Buffer transfers and query/timestamp writes can be read via
+            // bindless 64-bit page-table `LDG` without `Hazards` edges; keep
+            // transfer-write ordering dirty for guest `0x08`/`0x10`/`0x20` barriers.
             Op::Copy { .. }
             | Op::Fill { .. }
             | Op::CopyRegions(_)
-            | Op::Clear(_)
+            | Op::Timestamp(_)
+            | Op::SampleReport(..) => {
+                self.storage_dirty_bits = ALL_ORDER_BITS;
+                self.dirty_all(P::ALL_TRANSFER, A::TRANSFER_WRITE);
+            }
+            // Image-only helpers, private predicate ops, and host readbacks carry
+            // exact `Hazards`/`Images` edges without writing untracked shader storage.
+            Op::Clear(_)
             | Op::ColorMask(_)
             | Op::StencilMask(_)
             | Op::CopyImage(_)
             | Op::ClearTexture(_)
             | Op::InitializeImage(_)
             | Op::Compare(_)
-            | Op::Timestamp(_)
-            | Op::SampleReport(..)
             | Op::SampleBoundary(..)
-            | Op::SampleReduce(_)
             | Op::Barrier(_)
             | Op::HostRead(_)
             | Op::HostRaw(_) => {}
-            Op::EventSignal(_) | Op::TileTransfer(_) => {
+            Op::EventSignal(_) | Op::TileTransfer(_) | Op::SampleReduce(_) => {
                 self.storage_dirty_bits = ALL_ORDER_BITS;
                 self.dirty_all(P::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE);
             }

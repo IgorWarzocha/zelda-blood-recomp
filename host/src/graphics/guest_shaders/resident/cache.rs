@@ -118,7 +118,9 @@ impl NativeCache {
                     .code()
                     .get(offset..offset + len)
                     .ok_or_else(|| fault("source constant-bank span"))?;
-                device.constant(data).map_err(fault)
+                // Cached across frames in `NativeCache::constants` and `CachedPacket::static_uses`:
+                // must use compact retained pages, never 1 MiB transient upload pages.
+                device.retained_constant(data).map_err(fault)
             },
         )
     }

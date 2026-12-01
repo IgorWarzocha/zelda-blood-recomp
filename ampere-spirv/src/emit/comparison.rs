@@ -34,7 +34,7 @@ impl Gen {
         match combine {
             0 => spv_binary!(self.module, OpLogicalAnd, self.bool_ty, left, right),
             1 => spv_binary!(self.module, OpLogicalOr, self.bool_ty, left, right),
-            _ => spv_binary!(self.module, OpLogicalEqual, self.bool_ty, left, right),
+            _ => spv_binary!(self.module, OpLogicalNotEqual, self.bool_ty, left, right),
         }
     }
 

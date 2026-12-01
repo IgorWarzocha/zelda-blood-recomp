@@ -39,6 +39,7 @@ struct ThreadGuestInputsEntry {
 thread_local! {
     static THREAD_SPANS: std::cell::RefCell<[Option<nvn::BindingSpan>; THREAD_SPAN_CACHE_LEN]> =
         const { std::cell::RefCell::new([const { None }; THREAD_SPAN_CACHE_LEN]) };
+    static THREAD_GUEST_INPUTS_REV: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static THREAD_GUEST_INPUTS: std::cell::RefCell<[Option<ThreadGuestInputsEntry>; THREAD_GUEST_INPUTS_LEN]> =
         const { std::cell::RefCell::new([const { None }; THREAD_GUEST_INPUTS_LEN]) };
 }
@@ -68,6 +69,58 @@ pub(super) fn remember_thread_span(span: nvn::BindingSpan) {
         spans.rotate_right(1);
         spans[0] = Some(span);
     });
+}
+
+/// Verify that every statically accessed user constant bank (`C3..user_cbuf_end`)
+/// is backed by a dense, 4-byte-aligned mapping covering at least `min_bytes`.
+/// Hits the thread-local span cache on steady draws and pre-warms it on misses.
+pub(in crate::graphics::guest_shaders) fn user_banks_qualified(
+    banks: &Banks,
+    extents: &[(u8, u32)],
+    device: &mut Device,
+) -> bool {
+    for &(slot, min_bytes) in extents {
+        let min = u64::from(min_bytes);
+        match &banks.banks[usize::from(slot)] {
+            Bank::Guest(range) => {
+                if range.size < min || !range.address.is_multiple_of(4) {
+                    return false;
+                }
+                if let Some((_, slice)) = bind_thread_span(device, *range) {
+                    if slice.size() < min || !slice.address().is_multiple_of(4) {
+                        return false;
+                    }
+                } else {
+                    let mut holes = Vec::new();
+                    match device.binding_coverage(range.address, range.size, &mut holes) {
+                        Ok(nvn::BindingCoverage::Dense((guest, slice)))
+                            if holes.is_empty()
+                                && guest == range.address
+                                && slice.size() >= min
+                                && slice.address().is_multiple_of(4) =>
+                        {
+                            if let Some(span) = slice.binding_span() {
+                                remember_thread_span(span);
+                            }
+                        }
+                        _ => return false,
+                    }
+                }
+            }
+            Bank::Bytes(payload) => {
+                if payload.len() < min_bytes as usize {
+                    return false;
+                }
+            }
+            Bank::Source { len, .. } => {
+                if *len < min_bytes as usize {
+                    return false;
+                }
+            }
+            Bank::Empty => return false,
+        }
+    }
+    true
 }
 
 pub(super) fn bind_thread_span(
@@ -102,6 +155,7 @@ pub(super) fn bind_thread_span(
 /// Uses a 16-set x 2-way thread-local table (32 slots, zero heap allocation) so shared
 /// frame/camera/scene UBOs reuse their `Arc<Group>` in O(1) across draws on the same worker.
 pub(super) fn dynamic_guest_inputs(
+    mapping_revision: u64,
     span: &nvn::BindingSpan,
     slice: &PhysicalSlice,
     range: Range,
@@ -127,6 +181,24 @@ pub(super) fn dynamic_guest_inputs(
             && e.slice_address == slice_address
             && e.slice_size == slice_size
     };
+    let cleared = THREAD_GUEST_INPUTS_REV.with(|rev| {
+        if rev.get() != mapping_revision {
+            rev.set(mapping_revision);
+            THREAD_GUEST_INPUTS.with(|cell| {
+                let mut cache = cell.borrow_mut();
+                let mut old = Vec::new();
+                for slot in cache.iter_mut() {
+                    if let Some(entry) = slot.take() {
+                        old.push(entry);
+                    }
+                }
+                old
+            })
+        } else {
+            Vec::new()
+        }
+    });
+    drop(cleared);
     if let Some(hit) = THREAD_GUEST_INPUTS.with(|cell| {
         let mut cache = cell.borrow_mut();
         if let Some(e) = &cache[base]

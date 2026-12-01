@@ -79,12 +79,16 @@ impl Gen {
             let layer = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, packed, mask);
             values.push(spv_result!(self.module, OpConvertUToF, self.float_ty, unsigned_value: IdRef::from(layer)));
         }
+        // SM50+/Ampere TXD packs 2D gradients interleaved by coordinate axis:
+        // (b, b+1, b+2, b+3) = (dU/dx, dU/dy, dV/dx, dV/dy).
+        // SPIR-V OpImageSampleExplicitLod Grad expects dPdx = (dU/dx, dV/dx)
+        // and dPdy = (dU/dy, dV/dy).
         let x = [
             self.native_float_register(b),
-            self.native_float_register(b + 1),
+            self.native_float_register(b + 2),
         ];
         let y = [
-            self.native_float_register(b + 2),
+            self.native_float_register(b + 1),
             self.native_float_register(b + 3),
         ];
         let dx = self.native_float_coordinate(&x);

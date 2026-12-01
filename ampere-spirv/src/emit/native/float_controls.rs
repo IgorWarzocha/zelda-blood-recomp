@@ -26,7 +26,7 @@ pub(super) fn module_flush_safe(_guest: &Guest, insts: &[Inst]) -> bool {
             | Alu::Mufu { .. }
             | Alu::Frnd { .. }
             | Alu::PackF16 { .. }
-            | Alu::F2ip
+            | Alu::F2ip { .. }
             | Alu::IAdd
             | Alu::IMulAdd
             | Alu::Shl

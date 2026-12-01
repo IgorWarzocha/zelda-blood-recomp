@@ -12,7 +12,7 @@ const BASE_BYTES: u64 = 64 << 20;
 const MAX_BYTES: u64 = 256 << 20;
 // Leave the same emergency space as source/artifact and texture history.
 // Stage metadata gets at most 1/8 of the remaining host/cgroup headroom.
-const HOST_RESERVE: u64 = 2 << 30;
+const HOST_RESERVE: u64 = 4 << 30;
 const HOT_PERCENT: u64 = 97;
 
 struct Weight;

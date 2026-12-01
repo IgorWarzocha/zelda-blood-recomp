@@ -51,17 +51,22 @@ pub enum ScenePostprocessStage {
 
 impl Source {
     /// Match the complete SHA-256 derived from immutable original control/code
-    /// bytes and their declared lengths, never FNV, an artifact or a stored tag.
-    /// Unknown originals have no contract. Runtime state is not cached here.
+    /// bytes and their declared lengths, or the exact reviewed Composite
+    /// fragment prologue contract (covering all 3D-LUT / grading permutations).
+    /// Runtime composite planning still validates the live HDR target, domain,
+    /// and replaced HDR descriptor before admitting any companion draw.
     pub fn scene_postprocess_stage(&self) -> Result<Option<ScenePostprocessStage>, Error> {
         *self.scene_stage.get_or_init(|| {
             let info = self.info()?;
             use ScenePostprocessStage::*;
+            if info.stage == Stage::Fragment && info.local_size == [1, 1, 1] {
+                if is_composite_prologue(self.code()) {
+                    return Ok(Some(Composite));
+                }
+                return Ok(None);
+            }
             let (stage, guest_stage, local) =
                 match crate::identity::hex_encode(&self.identity()).as_str() {
-                    "395c4a2ced671cceab3c59eca2b46373d6dcd5e7a3db03eddfdea99f85ba89f9" => {
-                        (Composite, Stage::Fragment, [1, 1, 1])
-                    }
                     "fd01a0c0c38870fd6d6f323e29f42651fcfbe72ba58a517a97f20093cc4e6c81" => {
                         (TileClassify, Stage::Compute, [192, 1, 1])
                     }
@@ -82,4 +87,37 @@ impl Source {
             Ok(Some(stage))
         })
     }
+}
+
+/// Reviewed 8-instruction Composite prologue at body +0x00..+0x70 (code +0x80..+0x100):
+/// 3x IPA (attrs 0x1f/0x20/0x21), MUFU.RCP, 2x FMUL, then implicit-LOD 2D TEX
+/// sampling C2+0x28 and C2+0x20. Covers all 700+ grading / 3D-LUT permutations.
+fn is_composite_prologue(code: &[u8]) -> bool {
+    if code.len() < 0x100 || code.len() > 0x1800 {
+        return false;
+    }
+    let word = |i: usize| -> (u64, u64) {
+        let at = 0x80 + i * 16;
+        let lo = u64::from_le_bytes(code[at..at + 8].try_into().unwrap());
+        let hi = u64::from_le_bytes(code[at + 8..at + 16].try_into().unwrap());
+        (lo, hi)
+    };
+    let expected_ops = [0x326u64, 0x326, 0x326, 0x308, 0x220, 0x220, 0xb60, 0xb60];
+    for (i, &want_op) in expected_ops.iter().enumerate() {
+        let (lo, hi) = word(i);
+        if (lo & 0xfff) != want_op {
+            return false;
+        }
+        if i < 3 && (hi & 0xff) != (0x1f + i as u64) {
+            return false;
+        }
+    }
+    let check_tex2d = |i: usize, want_off: u64| -> bool {
+        let (lo, hi) = word(i);
+        let dim = (lo >> 61) & 0x7;
+        let lod = (hi >> 23) & 0x7;
+        let off = (lo >> 38) & 0xffff;
+        dim == 1 && lod == 0 && off == want_off
+    };
+    check_tex2d(6, 0x28) && check_tex2d(7, 0x20)
 }

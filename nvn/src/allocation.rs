@@ -50,10 +50,12 @@ mod placement {
                 Ok((handle, memory)) => {
                     let flags = ctx.heaps.memory_types[index as usize].property_flags;
                     let mapped = cpu_visible && flags.contains(coherent);
-                    eprintln!(
-                        "nvn.raw_pool placement=device-local bytes={} memory_type={index} cpu_mapping={mapped} budget={budget:?}",
-                        requirements.size,
-                    );
+                    if requirements.size >= 4 << 20 {
+                        eprintln!(
+                            "nvn.raw_pool placement=device-local bytes={} memory_type={index} cpu_mapping={mapped} budget={budget:?}",
+                            requirements.size,
+                        );
+                    }
                     return Ok((handle, memory, mapped));
                 }
                 Err(Error::Vulkan(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)) if system.is_some() => {
@@ -135,7 +137,6 @@ enum Placement {
     PageTable,
     Mapped(vk::MemoryPropertyFlags),
     RawArena(bool),
-    CpuVisibleLocal,
     AstcBlocks { require_system: bool },
     PackedCapture,
     Predicate,
@@ -162,12 +163,12 @@ impl Buffer {
         size: u64,
         cpu_visible: bool,
     ) -> Result<Arc<Self>, Error> {
-        // Large raw pools compete with native images for the device budget.
-        // Allocation size selects budget admission, not forced PCIe residency.
-        let placement = if size >= 16 << 20 {
+        // Raw pools compete with native images for the device budget.
+        // Route all CPU-visible pools (and >= 16 MiB device pools) through
+        // budget-checked `RawArena` so small pools never bypass VRAM headroom
+        // once `host_import` reaches its BO cap.
+        let placement = if cpu_visible || size >= 16 << 20 {
             Placement::RawArena(cpu_visible)
-        } else if cpu_visible {
-            Placement::CpuVisibleLocal
         } else {
             Placement::Device
         };
@@ -265,10 +266,7 @@ impl Buffer {
         }
         let aligned_4k = matches!(
             placement,
-            Placement::Device
-                | Placement::PageTable
-                | Placement::RawArena(_)
-                | Placement::CpuVisibleLocal
+            Placement::Device | Placement::PageTable | Placement::RawArena(_)
         );
         let site = std::panic::Location::caller();
         let allocated: Result<Option<(vk::Buffer, Memory, bool, Option<usize>)>, Error> =
@@ -288,29 +286,6 @@ impl Buffer {
                         let (handle, memory) =
                             create_aligned_buffer_type(ctx, &info, index, false, 4096, site)?;
                         (handle, memory, true, false)
-                    }
-                    Placement::CpuVisibleLocal => {
-                        let local = memory_type(
-                            ctx,
-                            r,
-                            vk::MemoryPropertyFlags::DEVICE_LOCAL | coherent,
-                        );
-                        static REPORT: std::sync::Once = std::sync::Once::new();
-                        REPORT.call_once(|| eprintln!("nvn: CPU-accessible local pool mapping type={local:?} (None requires staged publication)"));
-                        if let Some(index) = local {
-                            let (handle, memory) =
-                                create_aligned_buffer_type(ctx, &info, index, false, 4096, site)?;
-                            (handle, memory, false, true)
-                        } else {
-                            let (handle, memory) = create_aligned_buffer(
-                                ctx,
-                                &info,
-                                vk::MemoryPropertyFlags::DEVICE_LOCAL,
-                                4096,
-                                site,
-                            )?;
-                            (handle, memory, false, false)
-                        }
                     }
                     Placement::RawArena(cpu_visible) => {
                         let (handle, memory, mappable) =

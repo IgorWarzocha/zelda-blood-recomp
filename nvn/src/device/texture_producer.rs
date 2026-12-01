@@ -296,16 +296,14 @@ impl Lane {
                         used.saturating_add(bytes) < limit.saturating_sub(limit / 5)
                     })
             };
-            let local = fits(extra_local);
-            if !local {
-                // The fallback would already archive these exact blocks in
-                // system memory. Keep producing them on the private queue
-                // rather than making graphics run the decode at first use.
-                archive = plan.encoded != 0
-                    && family != ctx.family
-                    && fits(expansion)
-                    && host.is_some_and(|bytes| bytes > (2 << 30) + plan.encoded);
-            }
+            // Keep permanent compressed ASTC block archives out of DEVICE_LOCAL VRAM
+            // whenever the async texture queue can store them in system memory with
+            // comfortable host headroom; the decoded RGBA8 image still lives in VRAM.
+            archive = plan.encoded != 0
+                && family != ctx.family
+                && fits(expansion)
+                && host.is_some_and(|bytes| bytes > (4 << 30) + plan.encoded);
+            let local = !archive && fits(extra_local);
             if !local && !archive {
                 let reason = if plan.encoded != 0 {
                     "encoded-local-budget"

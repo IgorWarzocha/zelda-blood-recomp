@@ -102,6 +102,23 @@ impl Material {
             .as_ref()
     }
 
+    /// Borrow the cached native `DescriptorMaterial` without letting dead
+    /// `CachedPacket` entries retain strong `ResidentHeap` array references.
+    pub(super) fn cached_native_material(&self, defer: bool) -> Option<&DescriptorMaterial> {
+        self.native[usize::from(defer)].get()?.material.as_ref()
+    }
+
+    /// Borrow the guard-free lookup `(address, header_count)` when already built.
+    pub(super) fn cached_lookup_entry(&self, runtime: bool) -> Option<((u64, u32), &nvn::PhysicalInputs)> {
+        let lookup = self.directory[usize::from(runtime)].get()?;
+        let uses = lookup.cached_uses.as_ref()?;
+        let entry = match &lookup.resident {
+            Some(slice) => (slice.address(), (slice.size() / 16) as u32),
+            None => (0, 0),
+        };
+        Some((entry, uses))
+    }
+
     /// Refresh after lazy realization, not on every unchanged recipe hit.
     pub(in crate::graphics::guest_shaders) fn metadata_revision(&self) -> usize {
         self.metadata_revision.load(Ordering::Acquire)
@@ -319,12 +336,11 @@ impl Material {
                     match read_hit {
                         Some(Some((header, rows))) => (Some(header), rows),
                         Some(None) => {
-                            eprintln!(
-                                "nvn.dir_flat_fallback runtime={runtime} guards=0 reason=try_none groups={}",
-                                self.descriptors.images.len()
-                            );
-                            let mut directories = directories.write().map_err(fault)?;
-                            (directories.upload(map, device)?, Vec::new())
+                            return Err(fault((
+                                "runtime segmented directory upload unsupported",
+                                "try_none",
+                                self.descriptors.images.len(),
+                            )));
                         }
                         None => {
                             let mut directories = directories.write().map_err(fault)?;
@@ -333,11 +349,11 @@ impl Material {
                             {
                                 (Some(header), rows)
                             } else {
-                                eprintln!(
-                                    "nvn.dir_flat_fallback runtime={runtime} guards=0 reason=upload_none groups={}",
-                                    self.descriptors.images.len()
-                                );
-                                (directories.upload(map, device)?, Vec::new())
+                                return Err(fault((
+                                    "runtime segmented directory upload unsupported",
+                                    "upload_none",
+                                    self.descriptors.images.len(),
+                                )));
                             }
                         }
                     }

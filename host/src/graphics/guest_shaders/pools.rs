@@ -281,6 +281,13 @@ impl<'a> Pools<'a> {
         checked_image(&texture, request)
     }
 
+    pub fn has_registered_texture(&self, id: u32) -> Result<bool, BootFault> {
+        let Some(pool) = self.textures.filter(|p| id < p.count()) else {
+            return Ok(false);
+        };
+        Ok(self.resources.texture_descriptor(pool, id, false)?.is_some())
+    }
+
     pub fn null_sample(
         &self,
         usage: n::ImageUse,

@@ -41,7 +41,6 @@ pub(crate) fn half_source(word: Word, which: u32) -> Result<HalfSource, ()> {
 pub(super) fn alias(opcode: u32) -> u32 {
     match opcode {
         0x4a4 => 0x424,
-        0x896 => 0x816,
         0x8a5 => 0x825,
         other => other,
     }

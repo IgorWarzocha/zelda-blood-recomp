@@ -22,16 +22,13 @@ pub(super) enum Block {
 
 enum InlinePlan {
     Empty,
-    Singleton {
-        handle: u32,
-        element: u32,
-        policy: u32,
-    },
     Direct {
         base: u32,
         len: u32,
-        compact_key: Vec<u8>,
+        tag: u8,
+        cache_key: Vec<u8>,
         key_hash: u64,
+        direct_payload: Option<Vec<u8>>,
     },
     Compact {
         count: u32,
@@ -530,7 +527,7 @@ impl Directories {
                     );
                     slices.push(slice);
                 }
-                PreparedBlock::Inline { sampler, plan, .. } => match plan.as_ref().unwrap() {
+                PreparedBlock::Inline { plan, .. } => match plan.as_ref().unwrap() {
                     InlinePlan::Empty => {
                         push_words(
                             &mut words,
@@ -542,33 +539,17 @@ impl Directories {
                             .words(),
                         );
                     }
-                    &InlinePlan::Singleton {
-                        handle,
-                        element,
-                        policy,
-                    } => {
-                        push_words(
-                            &mut words,
-                            n::ImageMapSlice {
-                                base_handle: handle,
-                                table_len: n::ImageMapSlice::MODE_SINGLETON,
-                                address: u64::from(element) | (u64::from(policy) << 32),
-                            }
-                            .words(),
-                        );
-                    }
                     InlinePlan::Direct {
                         base,
                         len,
-                        compact_key,
+                        tag,
+                        cache_key,
                         key_hash,
+                        ..
                     } => {
-                        let slice = self.inline_blocks.get_read(
-                            *key_hash,
-                            u8::from(*sampler),
-                            compact_key,
-                            device,
-                        )?;
+                        let slice =
+                            self.inline_blocks
+                                .get_read(*key_hash, *tag, cache_key, device)?;
                         push_words(
                             &mut words,
                             n::ImageMapSlice {
@@ -587,7 +568,7 @@ impl Directories {
                     } => {
                         let slice = self.inline_blocks.get_read(
                             *key_hash,
-                            2 + u8::from(*sampler),
+                            2,
                             payload,
                             device,
                         )?;
@@ -703,38 +684,26 @@ impl Directories {
                             .words(),
                         );
                     }
-                    &InlinePlan::Singleton {
-                        handle,
-                        element,
-                        policy,
-                    } => {
-                        push_words(
-                            &mut words,
-                            n::ImageMapSlice {
-                                base_handle: handle,
-                                table_len: n::ImageMapSlice::MODE_SINGLETON,
-                                address: u64::from(element) | (u64::from(policy) << 32),
-                            }
-                            .words(),
-                        );
-                    }
                     InlinePlan::Direct {
                         base,
                         len,
-                        compact_key,
+                        tag,
+                        cache_key,
                         key_hash,
+                        direct_payload,
                     } => {
                         let uploaded_len = u64::from(*len) * if *sampler { 8 } else { 4 };
                         let (slice, hit) = self.inline_blocks.get_or_upload_keyed_hashed(
                             *key_hash,
-                            u8::from(*sampler),
-                            compact_key,
+                            *tag,
+                            cache_key,
                             device,
                             INLINE_BUDGET,
-                            || {
-                                std::borrow::Cow::Owned(inline_direct_bytes(
+                            || match direct_payload {
+                                Some(payload) => std::borrow::Cow::Borrowed(payload.as_slice()),
+                                None => std::borrow::Cow::Owned(inline_direct_bytes(
                                     bytes, *sampler, *base, *len,
-                                ))
+                                )),
                             },
                         )?;
                         if !hit {
@@ -758,7 +727,7 @@ impl Directories {
                     } => {
                         let (slice, hit) = self.inline_blocks.get_or_upload_keyed_hashed(
                             *key_hash,
-                            2 + u8::from(*sampler),
+                            2,
                             payload,
                             device,
                             INLINE_BUDGET,
@@ -903,38 +872,26 @@ impl Directories {
                             .words(),
                         );
                     }
-                    &InlinePlan::Singleton {
-                        handle,
-                        element,
-                        policy,
-                    } => {
-                        push_words(
-                            &mut words,
-                            n::ImageMapSlice {
-                                base_handle: handle,
-                                table_len: n::ImageMapSlice::MODE_SINGLETON,
-                                address: u64::from(element) | (u64::from(policy) << 32),
-                            }
-                            .words(),
-                        );
-                    }
                     InlinePlan::Direct {
                         base,
                         len,
-                        compact_key,
+                        tag,
+                        cache_key,
                         key_hash,
+                        direct_payload,
                     } => {
                         let uploaded_len = u64::from(*len) * if *sampler { 8 } else { 4 };
                         let (slice, hit) = self.inline_blocks.get_or_upload_keyed_hashed(
                             *key_hash,
-                            u8::from(*sampler),
-                            compact_key,
+                            *tag,
+                            cache_key,
                             device,
                             INLINE_BUDGET,
-                            || {
-                                std::borrow::Cow::Owned(inline_direct_bytes(
+                            || match direct_payload {
+                                Some(payload) => std::borrow::Cow::Borrowed(payload.as_slice()),
+                                None => std::borrow::Cow::Owned(inline_direct_bytes(
                                     bytes, *sampler, *base, *len,
-                                ))
+                                )),
                             },
                         )?;
                         if !hit {
@@ -958,7 +915,7 @@ impl Directories {
                     } => {
                         let (slice, hit) = self.inline_blocks.get_or_upload_keyed_hashed(
                             *key_hash,
-                            2 + u8::from(*sampler),
+                            2,
                             payload,
                             device,
                             INLINE_BUDGET,
@@ -1014,25 +971,38 @@ fn build_inline_plan(bytes: &[u8], sampler: bool) -> Option<InlinePlan> {
         if min == u32::MAX {
             return Some(InlinePlan::Empty);
         }
-        let element = u32::from_le_bytes(first_chunk[8..12].try_into().unwrap());
-        let policy = u32::from_le_bytes(first_chunk[12..16].try_into().unwrap());
-        return Some(InlinePlan::Singleton {
-            handle: min,
-            element,
-            policy,
+        // Singletons share one tiny direct table (4 bytes `[elem]` for images,
+        // 8 bytes `[elem, policy]` for samplers) across all handles, eliminating
+        // `MODE_SINGLETON` branches in every shader TEX site at ~200 B total VRAM.
+        let mut payload = Vec::with_capacity(if sampler { 8 } else { 4 });
+        payload.extend_from_slice(&first_chunk[8..12]);
+        if sampler {
+            payload.extend_from_slice(&first_chunk[12..16]);
+        }
+        let tag = 4 + u8::from(sampler);
+        let key_hash = SliceCache::hash_key(tag, &payload);
+        return Some(InlinePlan::Direct {
+            base: min,
+            len: 1,
+            tag,
+            cache_key: payload.clone(),
+            key_hash,
+            direct_payload: Some(payload),
         });
     }
     if min == u32::MAX || count as u32 > n::ImageMapSlice::LEN_MASK {
         return None;
     }
     let mut prev = 0u32;
+    let mut dense_elems = true;
     let mut compact = Vec::with_capacity(count * if sampler { 8 } else { 4 });
     for (idx, chunk) in bytes.chunks_exact(16).enumerate() {
         let key = u32::from_le_bytes(chunk[0..4].try_into().unwrap());
         let elem = u32::from_le_bytes(chunk[8..12].try_into().unwrap());
-        if key == u32::MAX || (idx > 0 && key <= prev) || elem != idx as u32 {
+        if key == u32::MAX || (idx > 0 && key <= prev) {
             return None;
         }
+        dense_elems &= elem == idx as u32;
         prev = key;
         compact.extend_from_slice(&chunk[0..4]);
         if sampler {
@@ -1040,22 +1010,45 @@ fn build_inline_plan(bytes: &[u8], sampler: bool) -> Option<InlinePlan> {
         }
     }
     let span = u64::from(prev) - u64::from(min) + 1;
-    let dense_limit = (count as u64).saturating_mul(4).max(64);
-    if span <= dense_limit {
-        let key_hash = SliceCache::hash_key(u8::from(sampler), &compact);
+    // Samplers use 12-bit handles (<= 4096) and always use MODE_DIRECT so shaders
+    // emit a single 6-instruction O(1) lookup with zero compact loop overhead.
+    let dense_limit = if sampler {
+        WIDE_DIRECT_MAX_ENTRIES
+    } else {
+        (count as u64).saturating_mul(4).max(64)
+    };
+    if span <= dense_limit || (!dense_elems && span <= WIDE_DIRECT_MAX_ENTRIES) {
+        let (tag, cache_key) = if dense_elems {
+            (u8::from(sampler), compact)
+        } else {
+            let mut full = Vec::with_capacity(count * if sampler { 12 } else { 8 });
+            for chunk in bytes.chunks_exact(16) {
+                full.extend_from_slice(&chunk[0..4]);
+                full.extend_from_slice(&chunk[8..12]);
+                if sampler {
+                    full.extend_from_slice(&chunk[12..16]);
+                }
+            }
+            (6 + u8::from(sampler), full)
+        };
+        let key_hash = SliceCache::hash_key(tag, &cache_key);
         Some(InlinePlan::Direct {
             base: min,
             len: span as u32,
-            compact_key: compact,
+            tag,
+            cache_key,
             key_hash,
+            direct_payload: None,
         })
-    } else {
-        let key_hash = SliceCache::hash_key(2 + u8::from(sampler), &compact);
+    } else if dense_elems && !sampler {
+        let key_hash = SliceCache::hash_key(2, &compact);
         Some(InlinePlan::Compact {
             count: count as u32,
             payload: compact,
             key_hash,
         })
+    } else {
+        None
     }
 }
 

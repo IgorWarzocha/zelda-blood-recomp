@@ -85,15 +85,22 @@ pub(super) fn swz(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> 
     })
 }
 
-pub(super) fn prmt(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
+pub(super) fn prmt(
+    word: Word,
+    uniform: bool,
+    guard: Guard,
+    mode: Error,
+) -> Result<Inst, Error> {
     if word.word(1) > 0xffff {
         return Err(mode);
     }
+    let width = if uniform { 6 } else { 8 };
     Ok(Inst::Prmt {
-        dest: word.bits(16, 8) as u8,
-        a: word.bits(24, 8) as u8,
-        c: word.bits(64, 8) as u8,
+        dest: word.bits(16, width) as u8,
+        a: word.bits(24, width) as u8,
+        c: word.bits(64, width) as u8,
         selector: word.word(1),
+        uniform,
         guard,
     })
 }

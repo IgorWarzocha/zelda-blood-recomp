@@ -8,12 +8,22 @@ impl Gen {
         word: Word,
     ) -> Result<(), Error> {
         let uniform = word.opcode() != 0xb82;
-        let indexed = word.opcode() != 0xab9;
         let kind = word.bits(73, 3);
         let mode = if uniform { 0 } else { word.bits(78, 2) };
         if kind > 5 || !matches!(mode, 0 | 2) || (uniform && matches!(kind, 1 | 3)) {
             return Err(self.native_mode(word));
         }
+        let signed_imm = word.bits(38, 16) as i16 as i32;
+        let base_zero = mode == 0
+            && signed_imm >= 0
+            && if word.opcode() == 0xb82 {
+                word.bits(24, 8) == 255
+            } else if word.opcode() == 0xabb {
+                word.bits(24, 6) == 63
+            } else {
+                false
+            };
+        let indexed = word.opcode() != 0xab9 && !base_zero;
         let destination = word.bits(16, 8);
         let components = if kind == 5 { 2 } else { 1 };
         let bytes = if kind < 2 {
@@ -35,10 +45,10 @@ impl Gen {
         } else {
             self.reg(word.bits(24, 8) as u8)
         };
-        let offset = if indexed {
-            word.bits(38, 16) as i16 as i32 as u32
-        } else {
+        let offset = if word.opcode() == 0xab9 {
             word.bits(38, 16)
+        } else {
+            signed_imm as u32
         };
         let address = if indexed {
             self.uint_offset(base, offset)
@@ -89,7 +99,7 @@ impl Gen {
             let byte = if indexed {
                 self.uint_offset(address, component * 4)
             } else {
-                self.uconst(word.bits(38, 16) + component * 4)
+                self.uconst(offset.wrapping_add(component * 4))
             };
             let (bank, byte) = self.native_cbuf_coordinates(byte, word.bits(54, 5), mode == 2);
             let value = self.native_cbuf_typed(bank, byte, site, bytes);

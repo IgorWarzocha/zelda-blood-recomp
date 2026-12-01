@@ -377,10 +377,11 @@ impl State {
             }
             Inst::AttrLoad { dest, count, .. } => self.clear(dest.into(), count.into(), false),
             Inst::Vote { dest, .. } => self.write(dest, None),
-            Inst::P2r { dest, uniform, .. } => self.clear(dest.into(), 1, uniform),
+            Inst::P2r { dest, uniform, .. } | Inst::Prmt { dest, uniform, .. } => {
+                self.clear(dest.into(), 1, uniform)
+            }
             Inst::Ipa { dest, .. }
             | Inst::Swz { dest, .. }
-            | Inst::Prmt { dest, .. }
             | Inst::Shuffle { dest, .. }
             | Inst::Transpose { dest, .. } => self.clear(dest.into(), 1, false),
             Inst::Atom { dest, .. } => self.clear(dest.into(), 2, false),

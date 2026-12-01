@@ -387,7 +387,6 @@ impl Draft {
         let mut has_launch = false;
         let mut straight_line = true;
         let mut fixed = HashSet::new();
-        let mut programmable = HashSet::new();
         for part in &self.parts {
             syncs.append(part);
             match part {
@@ -405,24 +404,30 @@ impl Draft {
                 };
                 (prior.is_none() || engine.is_none() || prior == engine).then_some(prior.or(engine))
             });
-            let Some(inputs) = &mut inputs else { continue };
+            let Some(ref mut list_inputs) = inputs else { continue };
             match part {
                 Part::Launch {
                     operation, prefix, ..
                 } => match operation {
                     Launch::Clear(_) if fixed.insert(Arc::as_ptr(&prefix.graphics)) => {
-                        inputs.note_clear(&prefix.graphics);
+                        list_inputs.note_clear(&prefix.graphics);
                     }
-                    Launch::Dispatch(_) if programmable.insert(Arc::as_ptr(&prefix.registers)) => {
-                        inputs.note_compute(&prefix.registers);
+                    Launch::Dispatch(_) => {
+                        // Compute dispatches publish transient 1 MiB ReBAR `DataPublication`
+                        // slices; retaining them in `List::variants` pins ReBAR VRAM pages.
+                        inputs = None;
                     }
                     Launch::Texture(copy) if copy.needs_strides() => {
-                        inputs.note_strides(prefix.strides);
+                        list_inputs.note_strides(prefix.strides);
                     }
                     _ => {}
                 },
                 Part::Call { list, prefix } => {
-                    inputs.include(list.inputs.as_ref().expect("draw-free child"), prefix);
+                    if let Some(child_inputs) = list.inputs.as_ref() {
+                        list_inputs.include(child_inputs, prefix);
+                    } else {
+                        inputs = None;
+                    }
                 }
                 _ => {}
             }

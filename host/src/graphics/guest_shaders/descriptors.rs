@@ -257,6 +257,27 @@ impl Descriptors<CheckedView> {
                     {
                         sampler_ids.push(0);
                         null_sampler = true;
+                    } else if null_supported
+                        && let Some(word) = word
+                        && word != 0
+                        && usage.kind == n::ImageKind::Sampled
+                        && usage.access == n::ACCESS_READ
+                        && directory.has_registered_texture(id)?
+                        && let Some(fallback_class) = sampled_fallback_class(usage)
+                        && result.add(
+                            stage,
+                            usage,
+                            id,
+                            fallback_class,
+                            &CheckedView::NullSlot(0),
+                            false,
+                            directory.is_compile_only(),
+                        )?
+                        && consumes_sampler(usage)
+                    {
+                        let sid = word >> 20;
+                        sampler_ids.push(sid);
+                        ordinary_sampler_zero |= sid == 0;
                     }
                     continue;
                 };
@@ -269,6 +290,32 @@ impl Descriptors<CheckedView> {
                     false,
                     directory.is_compile_only(),
                 )? {
+                    // Registered TIC whose image shape/view type does not match
+                    // this sampled instruction (e.g. engine 4x4 2D placeholder
+                    // `tex 258` bound into a `TEX.3D`/`CUBE`/`1D` slot). Bind a
+                    // robustness2 NullSampledImage of the expected shape under
+                    // the real guest TIC id so slot witnesses track re-binding
+                    // and sampling returns (0,0,0,1) instead of hard-faulting.
+                    if null_supported
+                        && let Some(word) = word
+                        && usage.kind == n::ImageKind::Sampled
+                        && usage.access == n::ACCESS_READ
+                        && let Some(fallback_class) = sampled_fallback_class(usage)
+                        && result.add(
+                            stage,
+                            usage,
+                            id,
+                            fallback_class,
+                            &CheckedView::NullSlot(0),
+                            false,
+                            directory.is_compile_only(),
+                        )?
+                        && consumes_sampler(usage)
+                    {
+                        let sid = word >> 20;
+                        sampler_ids.push(sid);
+                        ordinary_sampler_zero |= sid == 0;
+                    }
                     continue;
                 }
                 if class.shape != n::ImageShape::Buffer && consumes_sampler(usage) {
@@ -559,4 +606,30 @@ impl<V: Clone> Descriptors<V> {
         }
         Ok((headers, DirectoryMap::new(blocks, groups)))
     }
+}
+
+fn sampled_fallback_class(usage: n::ImageUse) -> Option<ImageClass> {
+    use n::ImageShape::*;
+    let (shape, arrayed) = match usage.dimension_hint()? {
+        0 => (D1, false),
+        1 => (D2, false),
+        2 => (D3, false),
+        3 => (Cube, false),
+        4 => (D1, true),
+        5 => (D2, true),
+        7 => (Cube, true),
+        _ => return None,
+    };
+    if usage.comparison && shape == D3 {
+        return None;
+    }
+    Some(ImageClass {
+        shape,
+        component: n::Scalar::Float,
+        arrayed,
+        multisampled: false,
+        depth: usage.comparison,
+        format: 0,
+        texel_swizzle: [2, 3, 4, 5],
+    })
 }

@@ -315,28 +315,44 @@ impl Compilation {
             }
         }
         if specialization.runtime_image_directory()
-            && let Some((hit, artifact_use, selector)) = products.iter_mut().find_map(|p| {
-                if !p.specialization.same_executable(specialization) {
-                    return None;
-                }
-                let artifact = p.artifact.upgrade()?;
-                let link = p
-                    .link
-                    .get_or_insert_with(|| StageLink::new(identity, &artifact, &p.specialization));
-                Some((artifact, p.artifact_use, link.rate_selector))
-            })
+            && let Some((hit, artifact_use, selector, existing_link)) =
+                products.iter_mut().find_map(|p| {
+                    if !p.specialization.same_executable(specialization) {
+                        return None;
+                    }
+                    let artifact = p.artifact.upgrade()?;
+                    let link = p
+                        .link
+                        .get_or_insert_with(|| StageLink::new(identity, &artifact, &p.specialization))
+                        .clone();
+                    Some((artifact, p.artifact_use, link.rate_selector, link))
+                })
         {
-            // A new live material still needs its exact offline pipeline link;
-            // only the proven executable, not its descriptor layout, is shared.
-            self.compiler
-                .remember_live_request(source, specialization)
-                .map_err(fault)?;
             if let Some(receipt) = artifact_use {
                 self.compiler.touch_artifact(receipt, &hit);
             }
-            // The original executable already owns the output proof. A new
-            // material schema needs its own layout, not another SPIR-V walk.
+            let target_layout = stage_layout(hit.stage, specialization);
+            if existing_link.layout == target_layout {
+                return Ok(Some((hit, existing_link, artifact_use)));
+            }
+            if let Some(reused) = products.iter().find_map(|p| {
+                let link = p.link.as_ref()?;
+                (link.layout == target_layout).then(|| link.clone())
+            }) {
+                return Ok(Some((hit, reused, artifact_use)));
+            }
+            // Runtime-directory shaders share the exact executable across varying
+            // directory sizes/address modes; avoid writing unbounded duplicate
+            // `.request` files or growing `products` without bound.
+            if products.len() < 4 {
+                self.compiler
+                    .remember_live_request(source, specialization)
+                    .map_err(fault)?;
+            }
             let link = StageLink::with_selector(identity, hit.stage, specialization, selector);
+            if products.len() >= 16 {
+                products.remove(1);
+            }
             products.push(Product {
                 specialization: specialization.clone(),
                 artifact: Arc::downgrade(&hit),

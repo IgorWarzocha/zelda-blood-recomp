@@ -87,8 +87,9 @@ impl Lifetime {
             Self::Retained => {
                 // Similar sizes share a compact page so one surviving entry
                 // never pins a 1 MiB slab of unrelated evicted directories.
-                // Large retained tables (>= 256 KiB) get exact-size buffers so
-                // their VRAM releases immediately on eviction.
+                // Large retained tables (>= 64 KiB) get exact-size buffers so
+                // their VRAM releases immediately on eviction without packing
+                // two unrelated 128 KiB tables into a shared 256 KiB slab.
                 let slot = bytes
                     .max(align)
                     .checked_next_power_of_two()
@@ -96,8 +97,10 @@ impl Lifetime {
                 let bucket = slot.ilog2().saturating_sub(8).min(12) as usize;
                 let page = if slot <= 1024 {
                     64 * 1024
+                } else if slot >= 64 * 1024 {
+                    bytes
                 } else {
-                    slot.saturating_mul(16).min(256 * 1024)
+                    slot.saturating_mul(4).min(128 * 1024)
                 };
                 (1 + bucket, bytes.max(page))
             }
@@ -136,7 +139,7 @@ struct Pages {
 impl Pages {
     // This bounds only the allocator's extra ownership. Retained native
     // programs keep their physical storage independently until completion.
-    const RETAINED_BYTES: u64 = 256 << 20;
+    const RETAINED_BYTES: u64 = 64 << 20;
 
     fn take(&mut self, bytes: u64, exact: Option<u64>) -> Option<Page> {
         let max_size = exact.map(|size| size.saturating_mul(2));
@@ -179,6 +182,24 @@ impl Pages {
             let oldest = self.retired.remove(victim).unwrap();
             self.retired_bytes -= oldest.size;
             self.retired_evictions += 1;
+            static AUDIT: OnceLock<bool> = OnceLock::new();
+            if *AUDIT.get_or_init(|| {
+                std::env::var_os("ZELDA_GPU_MEMORY_AUDIT").is_some_and(|v| v == "1")
+            }) {
+                let refs = Arc::strong_count(&oldest);
+                if refs > 1 {
+                    static PINNED_EVICTIONS: std::sync::atomic::AtomicU64 =
+                        std::sync::atomic::AtomicU64::new(0);
+                    let n =
+                        PINNED_EVICTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    if n.is_power_of_two() {
+                        eprintln!(
+                            "nvn.upload_arena pinned_eviction count={n} bytes={} refs={refs} current_bucket={current} retired_evictions={}",
+                            oldest.size, self.retired_evictions
+                        );
+                    }
+                }
+            }
         }
         self.retired_bytes += previous.buffer.size;
         self.retired.push_back(previous.buffer);
