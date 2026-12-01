@@ -4,9 +4,9 @@ use crate::graphics::guest_commands::predicate::Condition;
 use std::sync::atomic::{AtomicBool, Ordering};
 use window::Window;
 
-const PARALLEL_MIN_DRAWS: usize = 32;
-const CHUNK_TARGET_DRAWS: usize = 64;
-const CHUNK_MAX_DRAWS: usize = 128;
+const PARALLEL_MIN_DRAWS: usize = 16;
+const CHUNK_TARGET_DRAWS: usize = 24;
+const CHUNK_MAX_DRAWS: usize = 48;
 
 struct Chunk {
     range: std::ops::Range<usize>,
@@ -341,9 +341,7 @@ impl ExecutionPlan {
                 chunks.len(),
             ),
         );
-        let max_in_flight = std::thread::available_parallelism()
-            .map_or(4, usize::from)
-            .clamp(2, 8);
+        let max_in_flight = (runtime.recording_pool.worker_count() * 2).clamp(2, 16);
         let incoming = Arc::new(incoming.clone());
         let values = Arc::new(runtime.values.clone());
         let caches = runtime.caches().clone();
@@ -503,7 +501,7 @@ fn is_parallel_step(
     }
 }
 
-/// Partition a parallelizable run into coarse ~64-draw chunks without ever
+/// Partition a parallelizable run into ~24-draw chunks without ever
 /// splitting between a `Samples(None)` reset and its paired `Samples(Some)`
 /// report or splitting mid-conditional draw group.
 fn slice_chunks(

@@ -305,7 +305,10 @@ impl OrderedBatch {
     ) -> Result<bool, Error> {
         let capacity = CommandCapacity::current();
         let (max_fragments, max_operations) = if self.pool.is_some() {
-            (capacity.group_fragments.min(8), capacity.group_operations)
+            (
+                capacity.group_fragments.max(24),
+                capacity.group_operations.max(768),
+            )
         } else {
             (
                 capacity.group_fragments.max(128),

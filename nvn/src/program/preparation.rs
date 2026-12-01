@@ -147,7 +147,13 @@ impl RecordingPool {
         preparation: &Preparation,
         notify: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, Error> {
-        let count = thread::available_parallelism().map_or(1, usize::from);
+        let cpus = thread::available_parallelism().map_or(1, usize::from);
+        let default_count = (cpus / 2).clamp(4, 8);
+        let count = std::env::var("ZELDA_NVN_RECORD_WORKERS")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(default_count);
         eprintln!("nvn: retained recording workers={count}");
         let queue = Arc::<WorkQueue>::default();
         let notify: Notify = Arc::new(notify);
@@ -182,6 +188,10 @@ impl RecordingPool {
             );
         }
         Ok(pool)
+    }
+
+    pub fn worker_count(&self) -> usize {
+        self.workers.len().max(1)
     }
 
     pub(crate) fn data(
