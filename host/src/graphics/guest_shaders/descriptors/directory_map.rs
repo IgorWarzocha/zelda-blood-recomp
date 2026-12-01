@@ -98,6 +98,7 @@ impl DirectoryMap {
 
 struct CachedSlice {
     id: u64,
+    tag: u8,
     bytes: Box<[u8]>,
     slice: nvn::PhysicalSlice,
     charge: usize,
@@ -113,9 +114,10 @@ struct SliceCache {
 }
 
 impl SliceCache {
-    fn hash_bytes(bytes: &[u8]) -> u64 {
+    fn hash_key(tag: u8, bytes: &[u8]) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = platform::fast_hash::FastHasher::default();
+        tag.hash(&mut h);
         bytes.hash(&mut h);
         h.finish()
     }
@@ -126,11 +128,24 @@ impl SliceCache {
         device: &nvn::Preparation,
         budget: usize,
     ) -> Result<(nvn::PhysicalSlice, bool), BootFault> {
+        self.get_or_upload_keyed(0, bytes, device, budget, || std::borrow::Cow::Borrowed(bytes))
+    }
+
+    fn get_or_upload_keyed<'a>(
+        &mut self,
+        tag: u8,
+        key_bytes: &[u8],
+        device: &nvn::Preparation,
+        budget: usize,
+        build_payload: impl FnOnce() -> std::borrow::Cow<'a, [u8]>,
+    ) -> Result<(nvn::PhysicalSlice, bool), BootFault> {
         const MIN_CHARGE: usize = 256;
-        let hash = Self::hash_bytes(bytes);
+        let hash = Self::hash_key(tag, key_bytes);
         let mut stale_id = None;
         if let Some(bucket) = self.entries.get_mut(&hash)
-            && let Some(pos) = bucket.iter().position(|e| e.bytes.as_ref() == bytes)
+            && let Some(pos) = bucket
+                .iter()
+                .position(|e| e.tag == tag && e.bytes.as_ref() == key_bytes)
         {
             if device.owns_physical(&bucket[pos].slice) {
                 bucket[pos].referenced = true;
@@ -151,8 +166,9 @@ impl SliceCache {
         {
             self.order.remove(at);
         }
-        let slice = device.retained_constant(bytes).map_err(fault)?;
-        let charge = bytes.len().max(MIN_CHARGE);
+        let payload = build_payload();
+        let slice = device.retained_constant(payload.as_ref()).map_err(fault)?;
+        let charge = payload.len().max(key_bytes.len()).max(MIN_CHARGE);
         if charge <= budget {
             while self.retained > budget - charge {
                 let (old_hash, old_id) = self.order.pop_front().unwrap();
@@ -178,7 +194,8 @@ impl SliceCache {
             self.order.push_back((hash, id));
             self.entries.entry(hash).or_default().push(CachedSlice {
                 id,
-                bytes: bytes.into(),
+                tag,
+                bytes: key_bytes.into(),
                 slice: slice.clone(),
                 charge,
                 referenced: true,
@@ -303,11 +320,22 @@ impl Directories {
                     self.rows.lend(rows, base_handle, table_len, device)?
                 }
                 Block::Inline { bytes, sampler } => {
-                    let direct = inline_direct_bytes(bytes, *sampler, base_handle, table_len);
-                    let (slice, hit) =
-                        self.inline_blocks
-                            .get_or_upload(&direct, device, INLINE_BUDGET)?;
-                    (slice, if hit { 0 } else { direct.len() as u64 })
+                    let uploaded_len = table_len as u64 * if *sampler { 8 } else { 4 };
+                    let (slice, hit) = self.inline_blocks.get_or_upload_keyed(
+                        u8::from(*sampler),
+                        bytes,
+                        device,
+                        INLINE_BUDGET,
+                        || {
+                            std::borrow::Cow::Owned(inline_direct_bytes(
+                                bytes,
+                                *sampler,
+                                base_handle,
+                                table_len,
+                            ))
+                        },
+                    )?;
+                    (slice, if hit { 0 } else { uploaded_len })
                 }
             };
             self.uploaded_bytes += uploaded;
