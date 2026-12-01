@@ -279,6 +279,7 @@ impl AliasPrefix {
         Ok(Ok(chosen))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::graphics::guest_memory) fn append_plan(
         &mut self,
         accepted: &mut Aliases,
@@ -290,56 +291,8 @@ impl AliasPrefix {
         chosen: Option<Choices>,
         report_demands: Vec<nvn::PhysicalSlice>,
     ) -> Result<(), BootFault> {
-        self.append_inner(
-            accepted,
-            device,
-            program,
-            points,
-            Some(points.raw_summary()),
-            images,
-            loan,
-            chosen,
-            report_demands,
-        )
-    }
-
-    pub(in crate::graphics::guest_memory) fn append(
-        &mut self,
-        accepted: &mut Aliases,
-        device: &mut nvn::Device,
-        program: &nvn::Program,
-        points: &[AliasPoint],
-        images: &mut LinkImages<'_>,
-        loan: &mut WordLoan<'_>,
-        chosen: Option<Choices>,
-        report_demands: Vec<nvn::PhysicalSlice>,
-    ) -> Result<(), BootFault> {
-        self.append_inner(
-            accepted,
-            device,
-            program,
-            points,
-            None,
-            images,
-            loan,
-            chosen,
-            report_demands,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn append_inner(
-        &mut self,
-        accepted: &mut Aliases,
-        device: &mut nvn::Device,
-        program: &nvn::Program,
-        points: &[AliasPoint],
-        raw_summary: Option<&points::ProgramRawSummary>,
-        images: &mut LinkImages<'_>,
-        loan: &mut WordLoan<'_>,
-        chosen: Option<Choices>,
-        report_demands: Vec<nvn::PhysicalSlice>,
-    ) -> Result<(), BootFault> {
+        let summary = points.raw_summary();
+        let points: &[AliasPoint] = points;
         if chosen
             .as_ref()
             .is_some_and(|c| c.source != program.lifetime_key().0 || c.points.len() != points.len())
@@ -350,38 +303,39 @@ impl AliasPrefix {
         }
         self.begin(accepted);
         let mut cut = Cut::new(accepted, &mut self.state);
-        let mut program_raw_clean = raw_summary.is_some_and(|summary| {
-            if summary.has_raw_writes {
-                return false;
-            }
+        let mut program_raw_clean = if summary.has_raw_writes {
+            false
+        } else {
             let accepted_current = &cut.accepted.current;
             let pending_current = &cut.state.pending.current;
             if (!accepted_current.has_any_images() && !pending_current.has_any_images())
                 || summary.raw_envelope.is_none()
             {
-                return true;
+                true
+            } else {
+                let live_buckets = planes::buckets_or(
+                    accepted_current.image_buckets(),
+                    pending_current.image_buckets(),
+                );
+                if !planes::buckets_intersect(summary.raw_buckets, live_buckets) {
+                    true
+                } else if summary.raw_pools_complete
+                    && !accepted_current.has_unmapped_images()
+                    && !pending_current.has_unmapped_images()
+                    && summary.raw_pools.iter().all(|&serial| {
+                        accepted_current.pool_live_image_count(serial) == 0
+                            && pending_current.pool_live_image_count(serial) == 0
+                    })
+                {
+                    true
+                } else {
+                    summary.raw_envelope.as_ref().is_some_and(|env| {
+                        !accepted_current.may_have_image(env)
+                            && !pending_current.may_have_image(env)
+                    })
+                }
             }
-            let live_buckets = planes::buckets_or(
-                accepted_current.image_buckets(),
-                pending_current.image_buckets(),
-            );
-            if !planes::buckets_intersect(summary.raw_buckets, live_buckets) {
-                return true;
-            }
-            if summary.raw_pools_complete
-                && !accepted_current.has_unmapped_images()
-                && !pending_current.has_unmapped_images()
-                && summary.raw_pools.iter().all(|&serial| {
-                    accepted_current.pool_live_image_count(serial) == 0
-                        && pending_current.pool_live_image_count(serial) == 0
-                })
-            {
-                return true;
-            }
-            summary.raw_envelope.as_ref().is_some_and(|env| {
-                !accepted_current.may_have_image(env) && !pending_current.may_have_image(env)
-            })
-        });
+        };
         let result: Result<Step, BootFault> = (|| {
             let (mut prepared, mut launches) = match chosen {
                 Some(chosen) => (Some(chosen.points.into_iter()), chosen.launches),

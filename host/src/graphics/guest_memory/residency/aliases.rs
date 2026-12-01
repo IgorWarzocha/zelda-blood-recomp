@@ -613,7 +613,7 @@ impl Resources {
         let batch = self.aliases.prepare(
             device,
             &programs,
-            std::iter::once(&*plan.points),
+            std::iter::once(&plan.points),
             LinkImages::new(&self.images, &self.pools),
             &[],
             WordLoan::new(self.space.as_ref(), None),
@@ -812,7 +812,7 @@ impl Aliases {
         &mut self,
         device: &mut nvn::Device,
         programs: &[nvn::Program],
-        points: impl Iterator<Item = &'p [AliasPoint]> + Clone,
+        points: impl Iterator<Item = &'p AliasPoints> + Clone,
         mut images: LinkImages<'_>,
         seeds: &[SeedRange],
         mut loan: WordLoan<'_>,
@@ -824,7 +824,7 @@ impl Aliases {
         let mut prefix = self.prefix(None);
         prefix.seed(self, seeds);
         for (program, points) in programs.iter().zip(points) {
-            prefix.append(
+            prefix.append_plan(
                 self,
                 device,
                 program,

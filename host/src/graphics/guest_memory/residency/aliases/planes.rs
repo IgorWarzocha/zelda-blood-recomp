@@ -80,7 +80,12 @@ impl PoolIndex {
     }
 }
 
-#[derive(Default)]
+#[inline]
+fn next_image_gen() -> u64 {
+    static NEXT_IMAGE_GEN: AtomicU64 = AtomicU64::new(1);
+    NEXT_IMAGE_GEN.fetch_add(1, Ordering::Relaxed)
+}
+
 pub(super) struct Planes {
     all: Intervals<OwnerPlane>,
     // Exact set of bytes whose current owner in `all` is `OwnerPlane::Image(_)`.
@@ -89,7 +94,7 @@ pub(super) struct Planes {
     // Sorted, coalesced conservative superset of `Image` intervals in `all`
     // for L1-resident negative filtering across raw-buffer alias probes.
     image_extents: Vec<Range<u64>>,
-    // Conservative 256-bit 4 MiB bucket mask matching `nvn::physical::inputs::range_buckets`.
+    // Conservative 256-bit 16 MiB bucket mask matching `nvn::physical::inputs::range_buckets`.
     image_buckets: [u64; 4],
     // Per-pool live image interval count indexed by `pool_serial as usize`.
     pool_live_images: Vec<u32>,
@@ -102,10 +107,29 @@ pub(super) struct Planes {
     unmapped_image_count: u32,
     stale_removes: u32,
     image_insert_gen: u64,
-    // Conservative bounding envelope and 4 MiB bucket mask of all entries in `all`,
+    // Conservative bounding envelope and 16 MiB bucket mask of all entries in `all`,
     // allowing `Planes::commit` to skip `live_images.remove_overlaps` when disjoint.
     all_bounds: Option<Range<u64>>,
     all_buckets: [u64; 4],
+}
+
+impl Default for Planes {
+    fn default() -> Self {
+        Self {
+            all: Intervals::default(),
+            live_images: Intervals::default(),
+            image_extents: Vec::new(),
+            image_buckets: [0; 4],
+            pool_live_images: Vec::new(),
+            pool_image_epochs: Vec::new(),
+            pool_raw_span: Vec::new(),
+            unmapped_image_count: 0,
+            stale_removes: 0,
+            image_insert_gen: next_image_gen(),
+            all_bounds: None,
+            all_buckets: [0; 4],
+        }
+    }
 }
 
 #[inline]
@@ -113,9 +137,15 @@ pub(super) fn range_buckets(start: u64, end: u64) -> [u64; 4] {
     if start >= end {
         return [0; 4];
     }
-    const SHIFT: u32 = 22;
+    const SHIFT: u32 = 24;
     let first = start >> SHIFT;
     let last = (end - 1) >> SHIFT;
+    if first == last {
+        let idx = (first & 255) as usize;
+        let mut mask = [0u64; 4];
+        mask[idx >> 6] = 1u64 << (idx & 63);
+        return mask;
+    }
     if last - first >= 255 {
         return [u64::MAX; 4];
     }
@@ -338,14 +368,18 @@ impl Planes {
         if range.is_empty() {
             return;
         }
-        self.image_buckets = buckets_or(self.image_buckets, range_buckets(range.start, range.end));
-        self.image_insert_gen = self.image_insert_gen.wrapping_add(1);
         let idx = self
             .image_extents
             .partition_point(|ext| ext.end.saturating_add(MERGE_GAP) < range.start);
         if let Some(slot) = self.image_extents.get_mut(idx)
             && range.end.saturating_add(MERGE_GAP) >= slot.start
         {
+            if slot.start <= range.start && range.end <= slot.end {
+                return;
+            }
+            self.image_buckets =
+                buckets_or(self.image_buckets, range_buckets(range.start, range.end));
+            self.image_insert_gen = next_image_gen();
             slot.start = slot.start.min(range.start);
             slot.end = slot.end.max(range.end);
             let mut end = idx + 1;
@@ -361,6 +395,9 @@ impl Planes {
                 self.image_extents.drain(idx + 1..end);
             }
         } else {
+            self.image_buckets =
+                buckets_or(self.image_buckets, range_buckets(range.start, range.end));
+            self.image_insert_gen = next_image_gen();
             self.image_extents.insert(idx, range);
         }
     }

@@ -14,12 +14,22 @@ pub(super) enum Images<'a> {
 impl Raw<'_> {
     fn visit(
         &self,
-        live_buckets: [u64; 4],
-        may_bridge: impl FnMut(Range<u64>) -> bool,
+        accepted_gen: u64,
+        accepted_buckets: [u64; 4],
+        pending_buckets: [u64; 4],
+        accepted_may_bridge: impl FnMut(Range<u64>) -> bool,
+        pending_may_bridge: impl FnMut(Range<u64>) -> bool,
         mut visit: impl FnMut(nvn::PhysicalAccess, bool),
     ) {
         match self {
-            Self::Program(access) => access.visit_alias_rows(live_buckets, may_bridge, visit),
+            Self::Program(access) => access.visit_alias_rows(
+                accepted_gen,
+                accepted_buckets,
+                pending_buckets,
+                accepted_may_bridge,
+                pending_may_bridge,
+                visit,
+            ),
             Self::Texels(slices) => {
                 for slice in *slices {
                     visit(
@@ -152,20 +162,18 @@ impl Cut<'_> {
             let pending_has_images = self.state.pending.current.has_any_images();
             let point_pools_image_free = match &images {
                 Images::Point(point, _) if accepted_has_images || pending_has_images => {
-                    if point.raw_pools_complete
+                    let pools_clean = point.raw_pools_complete
                         && !self.accepted.current.has_unmapped_images()
                         && !self.state.pending.current.has_unmapped_images()
-                    {
-                        point.raw_pools.iter().all(|&serial| {
+                        && point.raw_pools.iter().all(|&serial| {
                             self.accepted.current.pool_live_image_count(serial) == 0
                                 && self.state.pending.current.pool_live_image_count(serial) == 0
-                        })
-                    } else {
-                        point.raw_envelope.as_ref().is_some_and(|env| {
+                        });
+                    pools_clean
+                        || point.raw_envelope.as_ref().is_some_and(|env| {
                             !self.accepted.current.may_have_image(env)
                                 && !self.state.pending.current.may_have_image(env)
                         })
-                    }
                 }
                 _ => false,
             };
@@ -187,10 +195,21 @@ impl Cut<'_> {
                 let accepted_current = &self.accepted.current;
                 let state = &mut self.state;
                 let pending_current = &state.pending.current;
-                let live_buckets = planes::buckets_or(
-                    accepted_current.image_buckets(),
-                    pending_current.image_buckets(),
-                );
+                let accepted_gen = if accepted_has_images {
+                    accepted_current.image_insert_gen()
+                } else {
+                    0
+                };
+                let accepted_buckets = if accepted_has_images {
+                    accepted_current.image_buckets()
+                } else {
+                    [0; 4]
+                };
+                let pending_buckets = if pending_has_images {
+                    pending_current.image_buckets()
+                } else {
+                    [0; 4]
+                };
                 let pending_gen = pending_current.image_insert_gen();
                 if state.pending_gap_gen != pending_gen {
                     state.pending_gap_mru = [(0, 0); 8];
@@ -199,23 +218,10 @@ impl Cut<'_> {
                 let pending_gap_mru = &mut state.pending_gap_mru;
                 let accepted_gap_mru = &mut state.accepted_gap_mru;
                 raw.visit(
-                    live_buckets,
+                    accepted_gen,
+                    accepted_buckets,
+                    pending_buckets,
                     |bounds| {
-                        if pending_has_images {
-                            if let Some(pos) = pending_gap_mru
-                                .iter()
-                                .position(|&(lo, hi)| lo < hi && lo <= bounds.start && bounds.end <= hi)
-                            {
-                                if pos > 0 {
-                                    pending_gap_mru.swap(0, pos);
-                                }
-                            } else if let Some(gap) = pending_current.image_free_gap(&bounds) {
-                                pending_gap_mru.rotate_right(1);
-                                pending_gap_mru[0] = (gap.start, gap.end);
-                            } else {
-                                return true;
-                            }
-                        }
                         if !accepted_has_images {
                             return false;
                         }
@@ -231,6 +237,26 @@ impl Cut<'_> {
                         if let Some(gap) = accepted_current.image_free_gap(&bounds) {
                             accepted_gap_mru.rotate_right(1);
                             accepted_gap_mru[0] = (gap.start, gap.end);
+                            return false;
+                        }
+                        true
+                    },
+                    |bounds| {
+                        if !pending_has_images {
+                            return false;
+                        }
+                        if let Some(pos) = pending_gap_mru
+                            .iter()
+                            .position(|&(lo, hi)| lo < hi && lo <= bounds.start && bounds.end <= hi)
+                        {
+                            if pos > 0 {
+                                pending_gap_mru.swap(0, pos);
+                            }
+                            return false;
+                        }
+                        if let Some(gap) = pending_current.image_free_gap(&bounds) {
+                            pending_gap_mru.rotate_right(1);
+                            pending_gap_mru[0] = (gap.start, gap.end);
                             return false;
                         }
                         true

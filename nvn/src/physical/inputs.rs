@@ -2,7 +2,13 @@
 //! Composition borrows those groups instead of rebuilding each physical row.
 use super::{PhysicalReadRole, PhysicalSlice, PhysicalUse};
 use crate::{commands::LogicalUse, footprint::Footprint};
-use std::{ops::Range, sync::Arc};
+use std::{
+    ops::Range,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 mod plan;
 use plan::Plan;
@@ -70,19 +76,26 @@ pub(crate) struct Group {
     guest_span: Option<(Range<u64>, bool)>,
     guest_envelope: Option<Range<u64>>,
     guest_buckets: [u64; 4],
+    clean_image_gen: AtomicU64,
     has_guest_access: bool,
     pure_private: bool,
 }
 
-/// 256-bit conservative address-bucket mask (4 MiB per bit, wrapping every 1 GiB).
+/// 256-bit conservative address-bucket mask (16 MiB per bit, covering 4 GiB without wraparound).
 #[inline]
 pub(crate) fn range_buckets(start: u64, end: u64) -> [u64; 4] {
     if start >= end {
         return [0; 4];
     }
-    const SHIFT: u32 = 22;
+    const SHIFT: u32 = 24;
     let first = start >> SHIFT;
     let last = (end - 1) >> SHIFT;
+    if first == last {
+        let idx = (first & 255) as usize;
+        let mut mask = [0u64; 4];
+        mask[idx >> 6] = 1u64 << (idx & 63);
+        return mask;
+    }
     if last - first >= 255 {
         return [u64::MAX; 4];
     }
@@ -275,6 +288,14 @@ impl Group {
     }
 
     #[inline]
+    pub(crate) fn guest_spans(&self) -> &[Range<u64>] {
+        match self.plan.as_deref() {
+            Some(plan) => &plan.guest_spans,
+            None => &[],
+        }
+    }
+
+    #[inline]
     pub(crate) fn has_guest_writes(&self) -> bool {
         if let Some(plan) = self.plan.as_deref() {
             plan.guest_writes
@@ -289,8 +310,11 @@ impl Group {
     /// bytes are covered or that a guest pool is still registered.
     pub(crate) fn visit_alias_rows(
         &self,
-        live_buckets: [u64; 4],
-        may_bridge: &mut impl FnMut(Range<u64>) -> bool,
+        accepted_gen: u64,
+        accepted_buckets: [u64; 4],
+        pending_buckets: [u64; 4],
+        accepted_may_bridge: &mut impl FnMut(Range<u64>) -> bool,
+        pending_may_bridge: &mut impl FnMut(Range<u64>) -> bool,
         mut visit: impl FnMut(&crate::allocation::Span, bool, bool),
     ) {
         if !self.has_guest_access {
@@ -301,8 +325,18 @@ impl Group {
             if spans.is_empty() {
                 return;
             }
-            if !buckets_intersect(self.guest_buckets, live_buckets) {
-                if plan.guest_writes {
+            let read_only = !plan.guest_writes;
+            let mut accepted_clean = accepted_gen == 0
+                || (read_only && self.clean_image_gen.load(Ordering::Relaxed) == accepted_gen);
+            if !accepted_clean && !buckets_intersect(self.guest_buckets, accepted_buckets) {
+                if read_only {
+                    self.clean_image_gen.store(accepted_gen, Ordering::Relaxed);
+                }
+                accepted_clean = true;
+            }
+            let pending_clean = !buckets_intersect(self.guest_buckets, pending_buckets);
+            if accepted_clean && pending_clean {
+                if !read_only {
                     for effect in &plan.effects {
                         if effect.guest_span != u32::MAX && effect.write {
                             visit(&effect.span, true, false);
@@ -312,8 +346,13 @@ impl Group {
                 return;
             }
             if spans.len() == 1 {
-                let bridge = may_bridge(spans[0].clone());
-                if !bridge && !plan.guest_writes {
+                let span = &spans[0];
+                let accepted_hit = !accepted_clean && accepted_may_bridge(span.clone());
+                if !accepted_clean && !accepted_hit && read_only {
+                    self.clean_image_gen.store(accepted_gen, Ordering::Relaxed);
+                }
+                let bridge = accepted_hit || (!pending_clean && pending_may_bridge(span.clone()));
+                if !bridge && read_only {
                     return;
                 }
                 for effect in &plan.effects {
@@ -324,9 +363,23 @@ impl Group {
                 return;
             }
             if let Some(envelope) = &self.guest_envelope
-                && !may_bridge(envelope.clone())
+                && !accepted_clean
+                && !accepted_may_bridge(envelope.clone())
             {
-                if plan.guest_writes {
+                if read_only {
+                    self.clean_image_gen.store(accepted_gen, Ordering::Relaxed);
+                }
+                accepted_clean = true;
+            }
+            let mut pending_active = !pending_clean;
+            if pending_active
+                && let Some(envelope) = &self.guest_envelope
+                && !pending_may_bridge(envelope.clone())
+            {
+                pending_active = false;
+            }
+            if accepted_clean && !pending_active {
+                if !read_only {
                     for effect in &plan.effects {
                         if effect.guest_span != u32::MAX && effect.write {
                             visit(&effect.span, true, false);
@@ -335,14 +388,22 @@ impl Group {
                 }
                 return;
             }
+            let mut any_accepted_hit = false;
             let mut any_bridge = false;
             let mut mask = 0u64;
             let mut overflow = Vec::new();
             if spans.len() <= 64 {
                 for (i, span) in spans.iter().enumerate() {
-                    if buckets_intersect(range_buckets(span.start, span.end), live_buckets)
-                        && may_bridge(span.clone())
-                    {
+                    let span_buckets = range_buckets(span.start, span.end);
+                    let acc_hit = !accepted_clean
+                        && buckets_intersect(span_buckets, accepted_buckets)
+                        && accepted_may_bridge(span.clone());
+                    any_accepted_hit |= acc_hit;
+                    let hit = acc_hit
+                        || (pending_active
+                            && buckets_intersect(span_buckets, pending_buckets)
+                            && pending_may_bridge(span.clone()));
+                    if hit {
                         mask |= 1u64 << i;
                         any_bridge = true;
                     }
@@ -350,15 +411,25 @@ impl Group {
             } else {
                 overflow.resize(spans.len(), false);
                 for (i, span) in spans.iter().enumerate() {
-                    if buckets_intersect(range_buckets(span.start, span.end), live_buckets)
-                        && may_bridge(span.clone())
-                    {
+                    let span_buckets = range_buckets(span.start, span.end);
+                    let acc_hit = !accepted_clean
+                        && buckets_intersect(span_buckets, accepted_buckets)
+                        && accepted_may_bridge(span.clone());
+                    any_accepted_hit |= acc_hit;
+                    let hit = acc_hit
+                        || (pending_active
+                            && buckets_intersect(span_buckets, pending_buckets)
+                            && pending_may_bridge(span.clone()));
+                    if hit {
                         overflow[i] = true;
                         any_bridge = true;
                     }
                 }
             }
-            if !any_bridge && !plan.guest_writes {
+            if !accepted_clean && !any_accepted_hit && read_only {
+                self.clean_image_gen.store(accepted_gen, Ordering::Relaxed);
+            }
+            if !any_bridge && read_only {
                 return;
             }
             for effect in &plan.effects {
@@ -377,8 +448,21 @@ impl Group {
             }
         } else if let [row] = self.rows.as_ref() {
             if let Some((span, write)) = &self.guest_span {
-                let bridge = buckets_intersect(self.guest_buckets, live_buckets)
-                    && may_bridge(span.clone());
+                let read_only = !*write;
+                let mut accepted_clean = accepted_gen == 0
+                    || (read_only && self.clean_image_gen.load(Ordering::Relaxed) == accepted_gen);
+                if !accepted_clean && !buckets_intersect(self.guest_buckets, accepted_buckets) {
+                    if read_only {
+                        self.clean_image_gen.store(accepted_gen, Ordering::Relaxed);
+                    }
+                    accepted_clean = true;
+                }
+                let pending_clean = !buckets_intersect(self.guest_buckets, pending_buckets);
+                let accepted_hit = !accepted_clean && accepted_may_bridge(span.clone());
+                if !accepted_clean && !accepted_hit && read_only {
+                    self.clean_image_gen.store(accepted_gen, Ordering::Relaxed);
+                }
+                let bridge = accepted_hit || (!pending_clean && pending_may_bridge(span.clone()));
                 if bridge || *write {
                     visit(&row.range.span, *write, bridge);
                 }
@@ -423,6 +507,7 @@ impl From<Vec<PhysicalUse>> for PhysicalInputs {
                 guest_span: None,
                 guest_envelope: None,
                 guest_buckets: [0; 4],
+                clean_image_gen: AtomicU64::new(0),
                 has_guest_access: false,
                 pure_private: true,
             })));
@@ -447,6 +532,7 @@ impl From<Vec<PhysicalUse>> for PhysicalInputs {
             guest_span: None,
             guest_envelope,
             guest_buckets,
+            clean_image_gen: AtomicU64::new(0),
             has_guest_access,
             pure_private: false,
         })))
@@ -538,6 +624,7 @@ impl PhysicalInputs {
             guest_span,
             guest_envelope,
             guest_buckets,
+            clean_image_gen: AtomicU64::new(0),
             has_guest_access,
             pure_private,
         })))
@@ -592,6 +679,7 @@ impl PhysicalInputs {
                 guest_span: None,
                 guest_envelope: None,
                 guest_buckets: [0; 4],
+                clean_image_gen: AtomicU64::new(0),
                 has_guest_access: false,
                 pure_private: true,
             }))));
@@ -616,6 +704,7 @@ impl PhysicalInputs {
             guest_span: None,
             guest_envelope,
             guest_buckets,
+            clean_image_gen: AtomicU64::new(0),
             has_guest_access,
             pure_private: false,
         }))))

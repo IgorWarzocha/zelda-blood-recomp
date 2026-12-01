@@ -133,39 +133,58 @@ impl AliasPoints {
                 let mut min_addr = u64::MAX;
                 let mut max_addr = 0u64;
                 if !point.physical.is_empty() {
-                    for access in point.physical.iter() {
-                        if access.size == 0 {
-                            continue;
-                        }
-                        let start = access.address;
-                        let end = start.saturating_add(access.size);
-                        min_addr = min_addr.min(start);
-                        max_addr = max_addr.max(end);
-                        program_raw_buckets = planes::buckets_or(
-                            program_raw_buckets,
-                            planes::range_buckets(start, end),
-                        );
-                        if access.write {
-                            has_raw_writes = true;
-                        }
-                        if raw_pools_complete {
-                            let serial = if last_pool.0 < last_pool.1
-                                && last_pool.0 <= start
-                                && end <= last_pool.1
+                    if let Some((envelope, buckets, writes)) = point.physical.launch_summary() {
+                        has_raw_writes = writes;
+                        program_raw_buckets = planes::buckets_or(program_raw_buckets, buckets);
+                        if let Some(env) = envelope {
+                            min_addr = env.start;
+                            max_addr = env.end;
+                            if let Some(serial) =
+                                lookup_pool(pool_phys, &mut last_pool, env.start, env.end)
                             {
-                                Some(last_pool.2)
+                                raw_pools.push(serial);
                             } else {
-                                find_pool_entry(pool_phys, start, end).map(|entry| {
-                                    last_pool = entry;
-                                    entry.2
-                                })
-                            };
-                            if let Some(serial) = serial {
-                                if !raw_pools.contains(&serial) {
-                                    raw_pools.push(serial);
+                                raw_pools_complete =
+                                    point.physical.visit_launch_pool_spans(|start, end| {
+                                        if let Some(serial) =
+                                            lookup_pool(pool_phys, &mut last_pool, start, end)
+                                        {
+                                            if !raw_pools.contains(&serial) {
+                                                raw_pools.push(serial);
+                                            }
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    });
+                            }
+                        }
+                    } else {
+                        for access in point.physical.iter() {
+                            if access.size == 0 {
+                                continue;
+                            }
+                            let start = access.address;
+                            let end = start.saturating_add(access.size);
+                            min_addr = min_addr.min(start);
+                            max_addr = max_addr.max(end);
+                            program_raw_buckets = planes::buckets_or(
+                                program_raw_buckets,
+                                planes::range_buckets(start, end),
+                            );
+                            if access.write {
+                                has_raw_writes = true;
+                            }
+                            if raw_pools_complete {
+                                if let Some(serial) =
+                                    lookup_pool(pool_phys, &mut last_pool, start, end)
+                                {
+                                    if !raw_pools.contains(&serial) {
+                                        raw_pools.push(serial);
+                                    }
+                                } else {
+                                    raw_pools_complete = false;
                                 }
-                            } else {
-                                raw_pools_complete = false;
                             }
                         }
                     }
@@ -271,6 +290,23 @@ pub(in crate::graphics::guest_memory) struct AliasMetadata {
     mappings: Vec<MappingProof>,
     missing: bool,
     missing_surfaces: Vec<u64>,
+}
+
+#[inline]
+fn lookup_pool(
+    pool_phys: &[(u64, u64, u64)],
+    last_pool: &mut (u64, u64, u64),
+    start: u64,
+    end: u64,
+) -> Option<u64> {
+    if last_pool.0 < last_pool.1 && last_pool.0 <= start && end <= last_pool.1 {
+        Some(last_pool.2)
+    } else {
+        find_pool_entry(pool_phys, start, end).map(|entry| {
+            *last_pool = entry;
+            entry.2
+        })
+    }
 }
 
 #[inline]
