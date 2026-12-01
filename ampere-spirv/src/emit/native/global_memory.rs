@@ -95,6 +95,49 @@ impl Gen {
         }
         let access = if store { ACCESS_WRITE } else { ACCESS_READ };
         let site = self.native.as_ref().unwrap().site;
+        // Naturally aligned 8B (`guest & 7 == 0`) / 16B (`guest & 15 == 0`)
+        // accesses—and any 4B-aligned in-page vector—can never cross a 4 KiB
+        // or 16 MiB page boundary, so ONE page-table walk with `bytes = 1`
+        // completely decides the vector access with zero slow-loop walk duplication.
+        if words > 1 && self.native.as_ref().unwrap().fault_capture.is_none() {
+            let width = bytes * words;
+            let physical = self.native_page_table_resolve(address, 1, access);
+            let zero64 = self.native_u64(0);
+            let resident = spv_binary!(self.module, OpINotEqual, self.bool_ty, physical, zero64);
+            let addr_lo32 = spv_result!(
+                self.module,
+                OpUConvert,
+                self.uint_ty,
+                unsigned_value: IdRef::from(address)
+            );
+            let mask3 = self.uconst(3);
+            let low2 = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, addr_lo32, mask3);
+            let word_aligned = spv_binary!(self.module, OpIEqual, self.bool_ty, low2, self.zero);
+            let mask4k = self.uconst(0xFFF);
+            let off4k = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, addr_lo32, mask4k);
+            let limit4k = self.uconst(0x1000 - width);
+            let single_page =
+                spv_binary!(self.module, OpULessThanEqual, self.bool_ty, off4k, limit4k);
+            let ok_addr =
+                spv_binary!(self.module, OpLogicalAnd, self.bool_ty, word_aligned, single_page);
+            let valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, resident, ok_addr);
+            let fast = self.module.id();
+            let fault = self.module.id();
+            let done = self.module.id();
+            self.module.selection_merge(done);
+            self.module.branch_cond(valid, fast, fault);
+            self.module.label_id(fast);
+            self.native_global_vector(physical, data, words, store, cta_scope);
+            self.module.branch(done);
+            self.module.label_id(fault);
+            self.native_fault(address, 4, access, site);
+            self.module.branch(done);
+            self.module.label_id(done);
+            if fence {
+                self.native_fence(scope);
+            }
+            return Ok(());
+        }
         let vector_done = if words > 1 {
             let physical = self.native_find_span(address, bytes * words, access, site, false);
             let zero = self.native_u64(0);
@@ -117,24 +160,13 @@ impl Gen {
         } else {
             None
         };
-        // Cross-span or unaligned vectors retain exact per-component admission,
-        // faults and partial results; never widen the admitted allocation.
-        if words > 1
-            && self.native_outlined_global_vector_slow(address, data, words, store, cta_scope, site)
-        {
-            if let Some(done) = vector_done {
-                self.module.branch(done);
-                self.module.label_id(done);
-            }
-            if fence {
-                self.native_fence(scope);
-            }
-            return Ok(());
-        }
         for component in 0..words {
             let bump = self.native_u64(u64::from(component * bytes));
             let guest = self.native_add(address, bump);
-            let physical = self.native_find_span(guest, bytes, access, site, false);
+            // Aligned 1/2/4-byte scalar accesses can never cross a 4 KiB or
+            // 16 MiB page boundary, and unaligned accesses are rejected by the
+            // alignment check below; pass `bytes = 1` to skip redundant fits checks.
+            let physical = self.native_page_table_resolve(guest, 1, access);
             let register = if data == 255 {
                 255
             } else {
@@ -173,8 +205,8 @@ impl Gen {
                 2 => (n.uint16, n.ptr16),
                 _ => (self.uint_ty, n.ptr32),
             };
-            let pointer = spv_result!(self.module, OpConvertUToPtr, pointer_ty, integer_value: IdRef::from(physical));
             if store {
+                let pointer = spv_result!(self.module, OpConvertUToPtr, pointer_ty, integer_value: IdRef::from(physical));
                 let value = if data == 255 {
                     self.zero
                 } else {
@@ -187,7 +219,7 @@ impl Gen {
                 };
                 self.native_global_store(pointer, value, bytes, cta_scope);
             } else {
-                let value = self.native_global_load(value_ty, pointer, bytes, cta_scope);
+                let value = self.native_global_read(value_ty, pointer_ty, physical, bytes, cta_scope);
                 let value = if bytes < 4 {
                     spv_result!(self.module, OpUConvert, self.uint_ty, unsigned_value: IdRef::from(value))
                 } else {
@@ -227,9 +259,9 @@ impl Gen {
         let pointer_ty = self
             .module
             .type_pointer(StorageClass::PhysicalStorageBuffer, ty);
-        let pointer = spv_result!(self.module, OpConvertUToPtr, pointer_ty, integer_value: IdRef::from(physical));
         // Guest vector forms require scalar-word alignment, not vector alignment.
         if store {
+            let pointer = spv_result!(self.module, OpConvertUToPtr, pointer_ty, integer_value: IdRef::from(physical));
             let values: Vec<_> = (0..words)
                 .map(|component| {
                     if data == 255 {
@@ -242,7 +274,7 @@ impl Gen {
             let value = self.module.construct(ty, &values);
             self.native_global_store(pointer, value, 4, cta_scope);
         } else {
-            let value = self.native_global_load(ty, pointer, 4, cta_scope);
+            let value = self.native_global_read(ty, pointer_ty, physical, 4, cta_scope);
             if data != 255 {
                 for component in 0..words {
                     let word = self.module.extract(self.uint_ty, value, component);
@@ -250,6 +282,30 @@ impl Gen {
                 }
             }
         }
+    }
+
+    /// Global load that routes through `native_readonly_data` (`NonWritable`)
+    /// when the shader never writes global memory and the access is unscoped,
+    /// giving Mesa `ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER` (`SCOPE_CU`).
+    pub(super) fn native_global_read(
+        &mut self,
+        ty: u32,
+        pointer_ty: u32,
+        address: u32,
+        alignment: u32,
+        cta_scope: Option<u32>,
+    ) -> u32 {
+        let has_writes = self.native.as_ref().is_some_and(|n| n.global_writes);
+        if !has_writes && cta_scope.is_none() {
+            return self.native_readonly_data(ty, address, alignment);
+        }
+        let pointer = spv_result!(
+            self.module,
+            OpConvertUToPtr,
+            pointer_ty,
+            integer_value: IdRef::from(address)
+        );
+        self.native_global_load(ty, pointer, alignment, cta_scope)
     }
 
     pub(super) fn native_global_load(

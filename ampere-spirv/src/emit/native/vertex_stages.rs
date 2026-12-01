@@ -335,88 +335,163 @@ impl Gen {
         let count = word.bits(74, 2) + 1;
         let register = word.bits(if load { 16 } else { 32 }, 8);
         let vertex = self.reg(word.bits(32, 8) as u8);
+        let state = self.native.as_ref().unwrap().vertex_stage.as_ref().unwrap();
+        let invocation = state.invocation;
+        let input_vertices = state.input_vertices;
+        let mut lanes = Vec::with_capacity(count as usize);
         for lane in 0..count {
             let address = base + lane * 4;
             if !patch && matches!(address, 0x2f0 | 0x2f4) && self.stage == Stage::TessEval {
                 output = false;
             }
-            let state = self.native.as_ref().unwrap().vertex_stage.as_ref().unwrap();
             let attribute = *state
                 .attributes
                 .get(&(address, patch, output))
                 .ok_or(Error::Code)?;
-            let invocation = state.invocation;
-            let mut indices = Vec::new();
-            let merge = self.module.id();
-            let mut bounded = false;
-            if attribute.vertices != 0 {
-                let vertex = if output {
-                    self.module.load(self.uint_ty, invocation)
-                } else {
-                    vertex
-                };
-                let limit = self.uconst(attribute.vertices);
-                let valid = spv_binary!(self.module, OpULessThan, self.bool_ty, vertex, limit);
-                let body = self.module.id();
-                let fault = self.module.id();
-                self.module.selection_merge(merge);
-                self.module.branch_cond(valid, body, fault);
-                self.module.label_id(fault);
-                let guest = self.native_widen(vertex);
-                let site = self.native.as_ref().unwrap().site;
-                self.native_fault(
-                    guest,
-                    4,
-                    ACCESS_ATTRIBUTE | if load { ACCESS_READ } else { ACCESS_WRITE },
-                    site,
-                );
-                self.module.branch(merge);
-                self.module.label_id(body);
-                indices.push(vertex);
-                bounded = true;
+            lanes.push((lane, address, output, attribute));
+        }
+        // BuiltIn::InvocationId is guaranteed < max_output_vertices by Vulkan,
+        // so TessControl output attributes require no bounds check.
+        let needs_invocation = lanes
+            .iter()
+            .any(|&(_, _, lane_output, attribute)| lane_output && attribute.vertices != 0);
+        let invocation_id = needs_invocation.then(|| self.module.load(self.uint_ty, invocation));
+        let checked_count = lanes
+            .iter()
+            .filter(|&&(_, _, lane_output, attribute)| !lane_output && attribute.vertices != 0)
+            .count();
+        if checked_count == 0 {
+            for (lane, address, lane_output, attribute) in lanes {
+                self.emit_vertex_attribute_lane(
+                    lane,
+                    address,
+                    lane_output,
+                    attribute,
+                    load,
+                    register,
+                    vertex,
+                    invocation_id,
+                )?;
             }
-            if let Some(component) = attribute.component {
-                indices.push(self.uconst(component));
-            }
-            let pointer = if indices.is_empty() {
-                attribute.variable
-            } else {
-                let pointer = self
-                    .module
-                    .type_pointer(attribute.storage, attribute.scalar);
-                self.module
-                    .access_chain(pointer, attribute.variable, &indices)
-            };
-            if load {
-                let value = self.module.load(attribute.scalar, pointer);
-                let value = if attribute.scalar == self.uint_ty {
-                    value
-                } else {
-                    self.bitcast(self.uint_ty, value)
-                };
-                if register + lane < 255 {
-                    self.module
-                        .store(self.regs[(register + lane) as usize], value);
+            return Ok(());
+        }
+        // Hoist the single `vertex < input_vertices` check outside the lane loop
+        // (1 guard per ALD/AST instead of up to 4).
+        let emit_unchecked = |this: &mut Self| -> Result<(), Error> {
+            for &(lane, address, lane_output, attribute) in &lanes {
+                if !lane_output && attribute.vertices != 0 {
+                    continue;
                 }
+                this.emit_vertex_attribute_lane(
+                    lane,
+                    address,
+                    lane_output,
+                    attribute,
+                    load,
+                    register,
+                    vertex,
+                    invocation_id,
+                )?;
+            }
+            Ok(())
+        };
+        if checked_count < lanes.len() {
+            emit_unchecked(self)?;
+        }
+        let limit = self.uconst(input_vertices);
+        let valid = spv_binary!(self.module, OpULessThan, self.bool_ty, vertex, limit);
+        let body = self.module.id();
+        let fault = self.module.id();
+        let merge = self.module.id();
+        self.module.selection_merge(merge);
+        self.module.branch_cond(valid, body, fault);
+        self.module.label_id(fault);
+        let guest = self.native_widen(vertex);
+        let site = self.native.as_ref().unwrap().site;
+        self.native_fault(
+            guest,
+            4,
+            ACCESS_ATTRIBUTE | if load { ACCESS_READ } else { ACCESS_WRITE },
+            site,
+        );
+        self.module.branch(merge);
+        self.module.label_id(body);
+        for (lane, address, lane_output, attribute) in lanes {
+            if !lane_output && attribute.vertices != 0 {
+                self.emit_vertex_attribute_lane(
+                    lane,
+                    address,
+                    lane_output,
+                    attribute,
+                    load,
+                    register,
+                    vertex,
+                    invocation_id,
+                )?;
+            }
+        }
+        self.module.branch(merge);
+        self.module.label_id(merge);
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_vertex_attribute_lane(
+        &mut self,
+        lane: u32,
+        address: u32,
+        lane_output: bool,
+        attribute: Attribute,
+        load: bool,
+        register: u32,
+        vertex: u32,
+        invocation_id: Option<u32>,
+    ) -> Result<(), Error> {
+        let mut indices = Vec::new();
+        if attribute.vertices != 0 {
+            indices.push(if lane_output {
+                invocation_id.unwrap()
             } else {
-                let value = self.reg(if register == 255 {
-                    255
-                } else {
-                    (register + lane).min(255) as u8
-                });
-                let value = if address == 0x5c {
-                    self.native_map_rate(value)?
-                } else if attribute.scalar == self.uint_ty {
-                    value
-                } else {
-                    self.bitcast(attribute.scalar, value)
-                };
-                self.module.store(pointer, value);
+                vertex
+            });
+        }
+        if let Some(component) = attribute.component {
+            indices.push(self.uconst(component));
+        }
+        let pointer = if indices.is_empty() {
+            attribute.variable
+        } else {
+            let pointer = self
+                .module
+                .type_pointer(attribute.storage, attribute.scalar);
+            self.module
+                .access_chain(pointer, attribute.variable, &indices)
+        };
+        if load {
+            let value = self.module.load(attribute.scalar, pointer);
+            let value = if attribute.scalar == self.uint_ty {
+                value
+            } else {
+                self.bitcast(self.uint_ty, value)
+            };
+            if register + lane < 255 {
+                self.module
+                    .store(self.regs[(register + lane) as usize], value);
             }
-            if bounded {
-                self.module.branch(merge);
-                self.module.label_id(merge);
-            }
+        } else {
+            let value = self.reg(if register == 255 {
+                255
+            } else {
+                (register + lane).min(255) as u8
+            });
+            let value = if address == 0x5c {
+                self.native_map_rate(value)?
+            } else if attribute.scalar == self.uint_ty {
+                value
+            } else {
+                self.bitcast(attribute.scalar, value)
+            };
+            self.module.store(pointer, value);
         }
         Ok(())
     }

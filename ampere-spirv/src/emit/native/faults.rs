@@ -7,6 +7,131 @@ use rspirv2::core::{
 use rspirv2::operand::{IdMemorySemantics, IdRef, IdScope};
 
 impl Gen {
+    /// Declare function-scope first-fault latch variables at entry (before any
+    /// `OpStore`) when `fault_capture` is disabled.
+    pub(in crate::emit) fn native_fault_latch_declare(&mut self) {
+        let Some(native) = self.native.as_ref() else {
+            return;
+        };
+        if native.fault_capture.is_some() {
+            return;
+        }
+        let ty64 = native.uint64;
+        let fn_u64 = self.module.type_pointer(StorageClass::Function, ty64);
+        let latch = Latch {
+            hit: self.module.fn_var(self.fn_bool),
+            guest: self.module.fn_var(fn_u64),
+            site: self.module.fn_var(self.fn_uint),
+            access: self.module.fn_var(self.fn_uint),
+            bytes: self.module.fn_var(self.fn_uint),
+        };
+        self.native.as_mut().unwrap().fault_report = Some(Reporter {
+            function: None,
+            latch: Some(latch),
+        });
+    }
+
+    /// Initialize function-scope first-fault latch variables at function entry.
+    pub(in crate::emit) fn native_fault_latch_init(&mut self) {
+        let Some(latch) = self.native_fault_latch() else {
+            return;
+        };
+        let zero64 = self.native_u64(0);
+        self.module.store(latch.hit, self.false_id);
+        self.module.store(latch.guest, zero64);
+        self.module.store(latch.site, self.zero);
+        self.module.store(latch.access, self.zero);
+        self.module.store(latch.bytes, self.zero);
+    }
+
+    pub(super) fn native_fault_latch(&self) -> Option<Latch> {
+        self.native
+            .as_ref()
+            .and_then(|n| n.fault_report)
+            .and_then(|r| r.latch)
+    }
+
+    /// Branchless first-fault latch into function-scope variables. Preserves
+    /// the first observed `(guest, site, access, bytes)` with zero atomics,
+    /// zero buffer stores, and zero branches inside the shader body.
+    pub(super) fn native_fault_latch_into(
+        &mut self,
+        latch: Latch,
+        guest: u32,
+        bytes: u32,
+        access: u32,
+        site: u32,
+    ) {
+        let ty64 = self.native.as_ref().unwrap().uint64;
+        let already = self.module.load(self.bool_ty, latch.hit);
+        let old_guest = self.module.load(ty64, latch.guest);
+        let old_site = self.module.load(self.uint_ty, latch.site);
+        let old_access = self.module.load(self.uint_ty, latch.access);
+        let old_bytes = self.module.load(self.uint_ty, latch.bytes);
+        let new_guest = self.module.select(ty64, already, old_guest, guest);
+        let new_site = self.module.select(self.uint_ty, already, old_site, site);
+        let new_access = self.module.select(self.uint_ty, already, old_access, access);
+        let new_bytes = self.module.select(self.uint_ty, already, old_bytes, bytes);
+        self.module.store(latch.guest, new_guest);
+        self.module.store(latch.site, new_site);
+        self.module.store(latch.access, new_access);
+        self.module.store(latch.bytes, new_bytes);
+        self.module.store(latch.hit, self.true_id);
+    }
+
+    /// Branchless conditional first-fault latch: records `(guest, site, access,
+    /// bytes)` only when `condition && !already`, and sets `hit = already || condition`.
+    pub(super) fn native_fault_latch_cond_into(
+        &mut self,
+        latch: Latch,
+        condition: u32,
+        guest: u32,
+        bytes: u32,
+        access: u32,
+        site: u32,
+    ) {
+        let ty64 = self.native.as_ref().unwrap().uint64;
+        let already = self.module.load(self.bool_ty, latch.hit);
+        let not_already = spv_unary!(self.module, OpLogicalNot, self.bool_ty, already);
+        let take = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, condition, not_already);
+        let old_guest = self.module.load(ty64, latch.guest);
+        let old_site = self.module.load(self.uint_ty, latch.site);
+        let old_access = self.module.load(self.uint_ty, latch.access);
+        let old_bytes = self.module.load(self.uint_ty, latch.bytes);
+        let new_guest = self.module.select(ty64, take, guest, old_guest);
+        let new_site = self.module.select(self.uint_ty, take, site, old_site);
+        let new_access = self.module.select(self.uint_ty, take, access, old_access);
+        let new_bytes = self.module.select(self.uint_ty, take, bytes, old_bytes);
+        let next_hit = spv_binary!(self.module, OpLogicalOr, self.bool_ty, already, condition);
+        self.module.store(latch.guest, new_guest);
+        self.module.store(latch.site, new_site);
+        self.module.store(latch.access, new_access);
+        self.module.store(latch.bytes, new_bytes);
+        self.module.store(latch.hit, next_hit);
+    }
+
+    /// Emit the single cold epilogue report if this invocation latched a fault.
+    pub(in crate::emit) fn native_fault_flush(&mut self) {
+        let Some(latch) = self.native_fault_latch() else {
+            return;
+        };
+        let ty64 = self.native.as_ref().unwrap().uint64;
+        let hit = self.module.load(self.bool_ty, latch.hit);
+        let report = self.module.id();
+        let done = self.module.id();
+        self.module.selection_merge(done);
+        self.module.branch_cond(hit, report, done);
+        self.module.label_id(report);
+        let address = self.native_root64(ROOT_FAULT_WORD);
+        let guest = self.module.load(ty64, latch.guest);
+        let site = self.module.load(self.uint_ty, latch.site);
+        let access = self.module.load(self.uint_ty, latch.access);
+        let bytes = self.module.load(self.uint_ty, latch.bytes);
+        self.native_fault_report(address, guest, bytes, access, site);
+        self.module.branch(done);
+        self.module.label_id(done);
+    }
+
     /// Keep a physical failure attached to this command's completion verdict.
     /// First-address fields are written only by the invocation winning count0.
     pub(in crate::emit) fn native_fault(&mut self, guest: u32, bytes: u32, access: u32, site: u32) {
@@ -14,8 +139,46 @@ impl Gen {
         self.native_fault_access(guest, bytes, access, site);
     }
 
+    /// Conditional fault report used to avoid nested fault diamonds when
+    /// `fault_capture` is disabled.
+    pub(super) fn native_fault_cond(
+        &mut self,
+        condition: u32,
+        guest: u32,
+        bytes: u32,
+        access: u32,
+        site: u32,
+    ) {
+        if let Some(latch) = self.native_fault_latch() {
+            let access = self.uconst(access);
+            let bytes = self.uconst(bytes);
+            let site = self.uconst(site);
+            self.native_fault_latch_cond_into(latch, condition, guest, bytes, access, site);
+            return;
+        }
+        let report = self.module.id();
+        let done = self.module.id();
+        self.module.selection_merge(done);
+        self.module.branch_cond(condition, report, done);
+        self.module.label_id(report);
+        self.native_fault(guest, bytes, access, site);
+        self.module.branch(done);
+        self.module.label_id(done);
+    }
+
     /// `access` is an emitted uint value. Bytes and site remain literal fields.
     pub(super) fn native_fault_access(&mut self, guest: u32, bytes: u32, access: u32, site: u32) {
+        if let Some(latch) = self.native_fault_latch() {
+            let site_val = self.uconst(site);
+            let bytes_val = self.uconst(bytes);
+            self.native_fault_latch_into(latch, guest, bytes_val, access, site_val);
+            // Terminal execute faults (`site == u32::MAX`) immediately return
+            // via bare `OpReturn` without passing through `native_return`.
+            if site == u32::MAX {
+                self.native_fault_flush();
+            }
+            return;
+        }
         let helper_merge = if self.stage == Stage::Fragment
             && self.native.as_ref().unwrap().fault_capture.is_some()
         {
@@ -109,11 +272,21 @@ impl Gen {
     }
 }
 
+// Function-scope first-fault latch variables (`!fault_capture` production path).
+#[derive(Clone, Copy)]
+pub(super) struct Latch {
+    pub(super) hit: u32,
+    pub(super) guest: u32,
+    pub(super) site: u32,
+    pub(super) access: u32,
+    pub(super) bytes: u32,
+}
+
 // One first-fault election and payload writer, shared by every executed access.
 #[derive(Clone, Copy)]
 pub(super) struct Reporter {
-    function: u32,
-    signature: u32,
+    function: Option<(u32, u32)>,
+    latch: Option<Latch>,
 }
 
 impl Gen {
@@ -127,37 +300,51 @@ impl Gen {
         access: u32,
         site: u32,
     ) -> u32 {
-        let reporter = if let Some(reporter) = self.native.as_ref().unwrap().fault_report {
-            reporter
+        let function = if let Some((function, _)) = self
+            .native
+            .as_ref()
+            .unwrap()
+            .fault_report
+            .and_then(|r| r.function)
+        {
+            function
         } else {
             let ty = self.native.as_ref().unwrap().uint64;
-            let reporter = Reporter {
-                function: self.module.id(),
-                signature: self.module.type_function_params(
-                    self.bool_ty,
-                    &[ty, ty, self.uint_ty, self.uint_ty, self.uint_ty],
-                ),
-            };
-            self.native.as_mut().unwrap().fault_report = Some(reporter);
-            reporter
+            let function = self.module.id();
+            let signature = self.module.type_function_params(
+                self.bool_ty,
+                &[ty, ty, self.uint_ty, self.uint_ty, self.uint_ty],
+            );
+            let slot = &mut self.native.as_mut().unwrap().fault_report;
+            let latch = slot.and_then(|r| r.latch);
+            *slot = Some(Reporter {
+                function: Some((function, signature)),
+                latch,
+            });
+            function
         };
         self.module.call(
             self.bool_ty,
-            reporter.function,
+            function,
             &[address, guest, bytes, access, site],
         )
     }
 
     pub(in crate::emit) fn native_fault_report_emit(&mut self) {
-        let Some(reporter) = self.native.as_ref().and_then(|n| n.fault_report) else {
+        let Some((function, signature)) = self
+            .native
+            .as_ref()
+            .and_then(|n| n.fault_report)
+            .and_then(|r| r.function)
+        else {
             return;
         };
         let n = self.native.as_ref().unwrap();
         let (ty, ptr32) = (n.uint64, n.ptr32);
         self.module.function_control(
-            reporter.function,
+            function,
             self.bool_ty,
-            reporter.signature,
+            signature,
             FunctionControl::DontInline,
         );
         let address = self.module.parameter(ty);

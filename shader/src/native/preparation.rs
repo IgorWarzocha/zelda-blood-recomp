@@ -75,18 +75,19 @@ pub fn static_constant_policy(analysis: &Analysis) -> (u32, bool) {
                 && offset.is_multiple_of(4)
                 && len >= bytes as usize)
     });
-    let mut readonly = 0u32;
+    // On Ampere/NVN, all 18 constant banks are read-only for the invocation's
+    // lifetime (host orders producer writes via PhysicalReadRole::Uniform
+    // before dispatch; indirect C0 patches clear bit 0 in `banks.rs`).
+    let readonly = (1u32 << CBUF_COUNT) - 1;
     for used in &analysis.native_constants {
         let slot = usize::from(used.bank);
-        let (private, covers) = match storage(slot) {
-            Some((true, offset, len)) => (
-                true,
-                offset.is_multiple_of(4) && len >= used.minimum_bytes as usize,
-            ),
-            Some((false, _, len)) if len != 0 => (true, len >= used.minimum_bytes as usize),
-            _ => (false, false),
+        let covers = match storage(slot) {
+            Some((true, offset, len)) => {
+                offset.is_multiple_of(4) && len >= used.minimum_bytes as usize
+            }
+            Some((false, _, len)) if len != 0 => len >= used.minimum_bytes as usize,
+            _ => false,
         };
-        readonly |= u32::from(private) << slot;
         domain &= used.minimum_bytes == 0 || covers;
     }
     (readonly, domain)

@@ -14,6 +14,29 @@ impl Gen {
         }
     }
 
+    /// Scope-aware barrier memory semantics: omit `UniformMemory (0x40)` when
+    /// the shader never writes global memory and omit `ImageMemory (0x800)`
+    /// when the shader never writes storage images, preventing Mesa's
+    /// `nir_lower_memory_model` from stamping `SCOPE_DEV` onto cached loads.
+    fn barrier_memory_semantics(&mut self, workgroup_only: bool) -> u32 {
+        let mut mask = 0x100 | 0x8; // WorkgroupMemory | AcquireRelease
+        if !workgroup_only {
+            mask |= 0x40 | 0x800;
+        } else if let Some(native) = self.native.as_ref() {
+            if native.global_writes {
+                mask |= 0x40;
+            }
+            if native
+                .images
+                .iter()
+                .any(|i| i.binding.kind == ImageKind::Storage && i.binding.access & ACCESS_WRITE != 0)
+            {
+                mask |= 0x800;
+            }
+        }
+        self.memory_semantics(mask)
+    }
+
     pub(super) fn native_barrier(&mut self, word: Word) -> Result<(), Error> {
         let op = word.opcode();
         if matches!(op, 0x91a | 0x9af) {
@@ -34,7 +57,7 @@ impl Gen {
                 return Err(self.native_mode(word));
             }
             let workgroup = self.uconst(2);
-            let semantics = self.memory_semantics(0x100 | 0x40 | 0x800 | 0x8);
+            let semantics = self.barrier_memory_semantics(true);
             self.module.emit(OpControlBarrier {
                 execution: IdScope::from(workgroup),
                 memory: IdScope::from(workgroup),
@@ -73,7 +96,7 @@ impl Gen {
     pub(super) fn native_fence(&mut self, scope: u32) {
         // Vertex/fragment invocations have no Vulkan workgroup. Widen a
         // native CTA fence to device scope rather than emit an illegal scope.
-        let scope = if scope == 2
+        let effective = if scope == 2
             && !matches!(
                 self.stage,
                 Stage::Compute | Stage::Task | Stage::Mesh | Stage::TessControl
@@ -82,10 +105,10 @@ impl Gen {
         } else {
             scope
         };
-        let scope = self.uconst(scope);
-        let semantics = self.memory_semantics(0x100 | 0x40 | 0x800 | 0x8);
+        let scope_id = self.uconst(effective);
+        let semantics = self.barrier_memory_semantics(effective == 2);
         self.module.emit(OpMemoryBarrier {
-            memory: IdScope::from(scope),
+            memory: IdScope::from(scope_id),
             semantics: IdMemorySemantics::from(semantics),
         });
     }
@@ -124,46 +147,67 @@ impl Gen {
             4
         };
         let data = word.bits(if store { 32 } else { 16 }, 8) as u8;
-        let mut base = self.reg(word.bits(24, 8) as u8);
-        if shared && word.bits(78, 2) != 0 {
-            let shift = self.uconst(word.bits(78, 2) + 1);
-            base = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, base, shift);
-        }
-        if word.bits(91, 1) != 0 {
-            let uniform = word.bits(if store { 64 } else { 32 }, 6);
-            let value = self.native_uniform(uniform);
-            base = spv_binary!(self.module, OpIAdd, self.uint_ty, base, value);
-        }
-        let offset = self.uconst(word.bits(40, 24));
-        let address = spv_binary!(self.module, OpIAdd, self.uint_ty, base, offset);
-        let extent = bytes * components;
-        let valid = if size >= extent {
-            let limit = self.uconst(size - extent);
-            spv_binary!(self.module, OpULessThanEqual, self.bool_ty, address, limit)
+        let base_reg = word.bits(24, 8) as u8;
+        let has_uniform = word.bits(91, 1) != 0;
+        let uniform_reg = if has_uniform {
+            word.bits(if store { 64 } else { 32 }, 6)
         } else {
-            self.false_id
+            63
         };
-        let body = self.module.id();
-        let fault = self.module.id();
-        let done = self.module.id();
-        self.module.selection_merge(done);
-        self.module.branch_cond(valid, body, fault);
-        self.module.label_id(fault);
-        let guest = self.native_widen(address);
-        self.native_fault(
-            guest,
-            extent,
-            if store { ACCESS_WRITE } else { ACCESS_READ }
-                | if shared { ACCESS_SHARED } else { ACCESS_LOCAL },
-            site,
-        );
-        self.module.branch(done);
-        self.module.label_id(body);
+        let offset_imm = word.bits(40, 24);
+        let extent = bytes * components;
+        let static_offset = (base_reg == 255 && uniform_reg == 63).then_some(offset_imm);
+        let statically_in_bounds = static_offset
+            .is_some_and(|off| size >= extent && off <= size - extent);
+        let (address, done) = if statically_in_bounds {
+            (self.uconst(offset_imm), None)
+        } else {
+            let mut base = self.reg(base_reg);
+            if shared && word.bits(78, 2) != 0 {
+                let shift = self.uconst(word.bits(78, 2) + 1);
+                base = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, base, shift);
+            }
+            if has_uniform {
+                let value = self.native_uniform(uniform_reg);
+                base = spv_binary!(self.module, OpIAdd, self.uint_ty, base, value);
+            }
+            let offset = self.uconst(offset_imm);
+            let address = spv_binary!(self.module, OpIAdd, self.uint_ty, base, offset);
+            let valid = if size >= extent {
+                let limit = self.uconst(size - extent);
+                spv_binary!(self.module, OpULessThanEqual, self.bool_ty, address, limit)
+            } else {
+                self.false_id
+            };
+            let body = self.module.id();
+            let fault = self.module.id();
+            let done = self.module.id();
+            self.module.selection_merge(done);
+            self.module.branch_cond(valid, body, fault);
+            self.module.label_id(fault);
+            let guest = self.native_widen(address);
+            self.native_fault(
+                guest,
+                extent,
+                if store { ACCESS_WRITE } else { ACCESS_READ }
+                    | if shared { ACCESS_SHARED } else { ACCESS_LOCAL },
+                site,
+            );
+            self.module.branch(done);
+            self.module.label_id(body);
+            (address, Some(done))
+        };
         for component in 0..components {
-            let bump = self.uconst(component * bytes);
-            let at = spv_binary!(self.module, OpIAdd, self.uint_ty, address, bump);
-            let two = self.uconst(2);
-            let index = spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, at, two);
+            let (at, index) = if let Some(static_off) = static_offset {
+                let byte = static_off + component * bytes;
+                (self.uconst(byte), self.uconst(byte >> 2))
+            } else {
+                let bump = self.uconst(component * bytes);
+                let at = spv_binary!(self.module, OpIAdd, self.uint_ty, address, bump);
+                let two = self.uconst(2);
+                let index = spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, at, two);
+                (at, index)
+            };
             let pointer = self.module.access_chain(pointer_ty, space, &[index]);
             if store {
                 let value = if data == 255 {
@@ -216,8 +260,10 @@ impl Gen {
                 self.write(Dest::Reg(data + component as u8), value, Guard::always());
             }
         }
-        self.module.branch(done);
-        self.module.label_id(done);
+        if let Some(done) = done {
+            self.module.branch(done);
+            self.module.label_id(done);
+        }
         Ok(())
     }
 

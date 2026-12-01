@@ -1,7 +1,7 @@
 //! Static banks share guarded loads without duplicating their cold failure CFG.
 use super::*;
 use rspirv2::core::inst::OpReturnValue;
-use rspirv2::core::operands::FunctionControl;
+use rspirv2::core::operands::{FunctionControl, StorageClass};
 use rspirv2::operand::IdRef;
 
 #[derive(Clone, Copy)]
@@ -18,6 +18,7 @@ impl Gen {
         site: u32,
         bytes: u32,
     ) -> Option<u32> {
+        let latch = self.native_fault_latch()?;
         let native = self.native.as_ref().unwrap();
         if native.fault_capture.is_some() {
             return None;
@@ -39,6 +40,7 @@ impl Gen {
             load
         } else {
             let ty = self.native.as_ref().unwrap().uint64;
+            let fn_u64 = self.module.type_pointer(StorageClass::Function, ty);
             let load = Load {
                 function: self.module.id(),
                 signature: self.module.type_function_params(
@@ -47,9 +49,13 @@ impl Gen {
                         ty,
                         self.uint_ty,
                         self.uint_ty,
-                        ty,
                         self.uint_ty,
                         self.uint_ty,
+                        self.fn_bool,
+                        fn_u64,
+                        self.fn_uint,
+                        self.fn_uint,
+                        self.fn_uint,
                     ],
                 ),
             };
@@ -59,12 +65,22 @@ impl Gen {
         // These are the entry's immutable descriptor snapshots. The helper
         // neither reloads metadata nor caches the mutable guest constant bytes.
         let (physical, size) = self.native_cbuf_descriptor(bank);
-        let fault = self.native_root64(ROOT_FAULT_WORD);
         let site = self.uconst(site);
         Some(self.module.call(
             self.uint_ty,
             load.function,
-            &[physical, size, byte, fault, bank, site],
+            &[
+                physical,
+                size,
+                byte,
+                bank,
+                site,
+                latch.hit,
+                latch.guest,
+                latch.site,
+                latch.access,
+                latch.bytes,
+            ],
         ))
     }
 
@@ -73,6 +89,7 @@ impl Gen {
             return;
         };
         let (loads, ty) = (n.constant_loads, n.uint64);
+        let fn_u64 = self.module.type_pointer(StorageClass::Function, ty);
         for (index, load) in loads.into_iter().enumerate() {
             let Some(load) = load else { continue };
             let bytes = 1 << (index % 3);
@@ -87,9 +104,15 @@ impl Gen {
             let physical = self.module.parameter(ty);
             let size = self.module.parameter(self.uint_ty);
             let byte = self.module.parameter(self.uint_ty);
-            let fault = self.module.parameter(ty);
             let bank = self.module.parameter(self.uint_ty);
             let site = self.module.parameter(self.uint_ty);
+            let latch = faults::Latch {
+                hit: self.module.parameter(self.fn_bool),
+                guest: self.module.parameter(fn_u64),
+                site: self.module.parameter(self.fn_uint),
+                access: self.module.parameter(self.fn_uint),
+                bytes: self.module.parameter(self.fn_uint),
+            };
             self.module.label();
             let width = self.uconst(bytes);
             let bounds = self.native_cbuf_bounds(size, byte, bytes);
@@ -115,7 +138,9 @@ impl Gen {
             };
             self.module.branch(done);
             self.module.label_id(failed);
-            let failed_pred = if user_zero_bound {
+            let guest = self.native_pair(byte, bank);
+            let access = self.uconst(ACCESS_READ | ACCESS_CONSTANT);
+            if user_zero_bound {
                 let present = spv_binary!(self.module, OpINotEqual, self.bool_ty, size, self.zero);
                 let zero_bound = if bounds.aligned == self.true_id {
                     present
@@ -128,26 +153,14 @@ impl Gen {
                         bounds.aligned
                     )
                 };
-                let report = self.module.id();
-                let failed_done = self.module.id();
-                self.module.selection_merge(failed_done);
-                self.module.branch_cond(zero_bound, failed_done, report);
-                self.module.label_id(report);
-                let guest = self.native_pair(byte, bank);
-                let access = self.uconst(ACCESS_READ | ACCESS_CONSTANT);
-                self.native_fault_report(fault, guest, width, access, site);
-                self.module.branch(failed_done);
-                self.module.label_id(failed_done);
-                failed_done
+                let report = spv_unary!(self.module, OpLogicalNot, self.bool_ty, zero_bound);
+                self.native_fault_latch_cond_into(latch, report, guest, width, access, site);
             } else {
-                let guest = self.native_pair(byte, bank);
-                let access = self.uconst(ACCESS_READ | ACCESS_CONSTANT);
-                self.native_fault_report(fault, guest, width, access, site);
-                failed
-            };
+                self.native_fault_latch_into(latch, guest, width, access, site);
+            }
             self.module.branch(done);
             self.module.label_id(done);
-            let result = spv_result!(self.module, OpPhi, self.uint_ty, pair_id_ref_id_ref: [(IdRef::from(word), IdRef::from(read)), (IdRef::from(self.zero), IdRef::from(failed_pred))].into_iter().collect());
+            let result = spv_result!(self.module, OpPhi, self.uint_ty, pair_id_ref_id_ref: [(IdRef::from(word), IdRef::from(read)), (IdRef::from(self.zero), IdRef::from(failed))].into_iter().collect());
             self.module.emit(OpReturnValue {
                 value: IdRef::from(result),
             });

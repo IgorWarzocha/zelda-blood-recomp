@@ -132,6 +132,13 @@ impl Gen {
             } else {
                 fault
             }
+        } else if self.native.as_ref().unwrap().fault_capture.is_none() {
+            // Production path: branchless conditional latch eliminates the
+            // nested fault diamond while preserving OOB-returns-zero semantics.
+            let report = spv_unary!(self.module, OpLogicalNot, self.bool_ty, zero_bound);
+            let address = self.native_pair(byte, bank);
+            self.native_fault_cond(report, address, bytes, ACCESS_READ | ACCESS_CONSTANT, site);
+            fault
         } else {
             let report = self.module.id();
             let failed = self.module.id();

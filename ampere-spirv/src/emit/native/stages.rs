@@ -142,6 +142,8 @@ impl Gen {
     }
 
     pub(in crate::emit) fn native_return(&mut self) {
+        // Flush any latched fault before alpha test (which may OpKill) or return.
+        self.native_fault_flush();
         if self
             .native
             .as_ref()

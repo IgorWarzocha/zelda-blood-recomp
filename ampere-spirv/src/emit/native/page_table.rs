@@ -16,11 +16,7 @@ pub(super) fn should_outline(guest: &Guest) -> bool {
     let mut accesses = 0usize;
     for word in &guest.words {
         match word.opcode() {
-            0x381 | 0x981 | 0x386 | 0x986 => {
-                let kind = word.bits(73, 3);
-                let words = if kind < 4 { 1 } else { 1 << (kind - 4) };
-                accesses += if words > 1 { 2 } else { 1 };
-            }
+            0x381 | 0x981 | 0x386 | 0x986 => accesses += 1,
             0xfae => accesses += 2,
             0x98e | 0x9a8 | 0x3a8 | 0x3a9 => accesses += 1,
             _ => {}
@@ -107,6 +103,12 @@ impl Gen {
         let shift_3 = self.native_u64(3);
         let addr_mask = self.native_u64(!0xFFFu64);
         let literal_bytes = self.uint_literal(bytes);
+        // Callers with naturally aligned / single-page proofs pass `bytes == 1`.
+        // Computing `bytes == 1` explicitly lets RADV constant-fold away both
+        // intra-page range checks immediately upon inlining the lookup helper.
+        let single_byte = literal_bytes
+            .is_none()
+            .then(|| spv_binary!(self.module, OpIEqual, self.bool_ty, bytes, self.one));
         let need_flags = if let Some(a) = self.uint_literal(access) {
             self.uconst((a << 2) | (PTE_VALID as u32))
         } else {
@@ -169,9 +171,13 @@ impl Gen {
                 spv_binary!(self.module, OpLogicalAnd, self.bool_ty, fits, perm_16m)
             }
             _ => {
-                let end_16m = spv_binary!(self.module, OpIAdd, self.uint_ty, off_16m_32, bytes);
                 let size_16m = self.uconst(0x0100_0000);
-                let fits = spv_binary!(self.module, OpULessThanEqual, self.bool_ty, end_16m, size_16m);
+                let limit = spv_binary!(self.module, OpISub, self.uint_ty, size_16m, bytes);
+                let within = spv_binary!(self.module, OpULessThanEqual, self.bool_ty, off_16m_32, limit);
+                let fits = match single_byte {
+                    Some(one) => spv_binary!(self.module, OpLogicalOr, self.bool_ty, one, within),
+                    None => within,
+                };
                 spv_binary!(self.module, OpLogicalAnd, self.bool_ty, fits, perm_16m)
             }
         };
@@ -208,9 +214,13 @@ impl Gen {
                 spv_binary!(self.module, OpLogicalAnd, self.bool_ty, fits, perm_4k)
             }
             _ => {
-                let end_4k = spv_binary!(self.module, OpIAdd, self.uint_ty, off_4k_32, bytes);
                 let size_4k = self.uconst(0x1000);
-                let fits = spv_binary!(self.module, OpULessThanEqual, self.bool_ty, end_4k, size_4k);
+                let limit = spv_binary!(self.module, OpISub, self.uint_ty, size_4k, bytes);
+                let within = spv_binary!(self.module, OpULessThanEqual, self.bool_ty, off_4k_32, limit);
+                let fits = match single_byte {
+                    Some(one) => spv_binary!(self.module, OpLogicalOr, self.bool_ty, one, within),
+                    None => within,
+                };
                 spv_binary!(self.module, OpLogicalAnd, self.bool_ty, fits, perm_4k)
             }
         };
