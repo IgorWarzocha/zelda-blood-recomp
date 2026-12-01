@@ -86,6 +86,7 @@ struct Lookup {
     rows: Vec<PhysicalSlice>,
     template: Vec<u8>,
     guards: Vec<(u64, u64)>,
+    segmented_null: bool,
 }
 
 impl Material {
@@ -273,15 +274,26 @@ impl Material {
         if cell.get().is_none() {
             let (headers, map) = self.descriptors.directory_map(runtime)?;
             let mut guards = Vec::new();
+            let mut null_groups = Vec::new();
             let mut first = headers;
             let mut segmented = runtime;
-            for group in &self.descriptors.images {
+            for (group_index, group) in self.descriptors.images.iter().enumerate() {
                 if group.null {
-                    segmented = false;
-                    for (i, (view, _)) in group.elements.values().enumerate() {
+                    let mut single_slot_zero = group.elements.len() == 1;
+                    for (i, (&handle, (view, _))) in group.elements.iter().enumerate() {
                         if let CheckedView::NullSlot(at) = view {
                             guards.push((*at, ((first + i) * 16 + 8) as u64));
+                            if handle != 0 {
+                                single_slot_zero = false;
+                            }
+                        } else {
+                            single_slot_zero = false;
                         }
+                    }
+                    if runtime && single_slot_zero && group.elements.len() == 1 {
+                        null_groups.push(group_index);
+                    } else {
+                        segmented = false;
                     }
                 }
                 first += group.elements.len();
@@ -295,6 +307,10 @@ impl Material {
                     match read_hit {
                         Some(Some((header, rows))) => (Some(header), rows),
                         Some(None) => {
+                            eprintln!(
+                                "nvn.dir_flat_fallback runtime={runtime} guards=0 reason=try_none groups={}",
+                                self.descriptors.images.len()
+                            );
                             let mut directories = directories.write().map_err(fault)?;
                             (directories.upload(map, device)?, Vec::new())
                         }
@@ -305,6 +321,10 @@ impl Material {
                             {
                                 (Some(header), rows)
                             } else {
+                                eprintln!(
+                                    "nvn.dir_flat_fallback runtime={runtime} guards=0 reason=upload_none groups={}",
+                                    self.descriptors.images.len()
+                                );
                                 (directories.upload(map, device)?, Vec::new())
                             }
                         }
@@ -318,13 +338,53 @@ impl Material {
                     rows,
                     template: Vec::new(),
                     guards,
+                    segmented_null: false,
+                }
+            } else if segmented && null_groups.len() == guards.len() {
+                let mut directories = directories.write().map_err(fault)?;
+                if let Some((template, rows)) =
+                    directories.upload_segmented_header_template(&map, &null_groups, device)?
+                {
+                    let seg_guards = guards
+                        .iter()
+                        .zip(&null_groups)
+                        .map(|(&(at, _), &group_index)| (at, group_index as u64))
+                        .collect();
+                    Lookup {
+                        resident: None,
+                        rows,
+                        template,
+                        guards: seg_guards,
+                        segmented_null: true,
+                    }
+                } else {
+                    eprintln!(
+                        "nvn.dir_flat_fallback runtime={runtime} guards={} reason=null_template_none groups={}",
+                        guards.len(),
+                        self.descriptors.images.len()
+                    );
+                    Lookup {
+                        resident: None,
+                        rows: Vec::new(),
+                        template: map.bytes(),
+                        guards,
+                        segmented_null: false,
+                    }
                 }
             } else {
+                if runtime {
+                    eprintln!(
+                        "nvn.dir_flat_fallback runtime={runtime} guards={} reason=non_slot0_null groups={}",
+                        guards.len(),
+                        self.descriptors.images.len()
+                    );
+                }
                 Lookup {
                     resident: None,
                     rows: Vec::new(),
                     template: map.bytes(),
                     guards,
+                    segmented_null: false,
                 }
             };
             if cell.set(lookup).is_ok() {
@@ -337,6 +397,35 @@ impl Material {
             slice.clone()
         } else if lookup.guards.is_empty() {
             return Ok((0, 0));
+        } else if lookup.segmented_null {
+            // Each NullSlot group gets a 1-entry direct table (`base=0, len=1`)
+            // in one private buffer patched by `null_slot/check.comp`.
+            let null_bytes = vec![0xffu8; lookup.guards.len() * 4];
+            let null_table = device
+                .retained_private_data(&null_bytes)
+                .map_err(fault)?;
+            let mut header = lookup.template.clone();
+            for (idx, &(at, group_index)) in lookup.guards.iter().enumerate() {
+                let elem_offset = (idx * 4) as u64;
+                let elem_slice = null_table.slice(elem_offset, 4).map_err(fault)?;
+                let words = n::ImageMapSlice {
+                    base_handle: 0,
+                    table_len: 1,
+                    address: elem_slice.address(),
+                }
+                .words();
+                let dst = (group_index as usize + 1) * 16;
+                for (w, word) in words.into_iter().enumerate() {
+                    header[dst + w * 4..dst + (w + 1) * 4].copy_from_slice(&word.to_le_bytes());
+                }
+                checks.push(device.null_check(at, elem_slice).map_err(fault)?);
+            }
+            uses.push(PhysicalUse {
+                range: null_table,
+                write: false,
+                read_role: nvn::PhysicalReadRole::Private,
+            });
+            device.retained_constant(&header).map_err(fault)?
         } else {
             // The checked slot and writable ordinals belong to this packet's mapping.
             let slice = device

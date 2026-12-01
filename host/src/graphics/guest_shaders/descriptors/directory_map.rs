@@ -10,8 +10,8 @@ use std::{
 mod resident;
 
 const WIDE_DIRECT_MAX_ENTRIES: u64 = 1 << 20;
-const INLINE_DIRECT_MAX_ENTRIES: u64 = 65_536;
-const INLINE_BUDGET: usize = 4 * 1024 * 1024;
+const INLINE_DIRECT_MAX_ENTRIES: u64 = 1 << 20;
+const INLINE_BUDGET: usize = 16 * 1024 * 1024;
 const HEADER_BUDGET: usize = 8 * 1024 * 1024;
 const WIDE_READ_BUDGET: usize = 128 * 1024 * 1024;
 const WIDE_READ_MIN_CHARGE: usize = 16 * 1024;
@@ -669,6 +669,116 @@ impl Directories {
             self.segmented_header_bytes += words.len() as u64;
         }
         Ok(Some((header, slices.into_vec())))
+    }
+
+    pub fn upload_segmented_header_template(
+        &mut self,
+        map: &DirectoryMap,
+        null_groups: &[usize],
+        device: &nvn::Preparation,
+    ) -> Result<Option<(Vec<u8>, Vec<nvn::PhysicalSlice>)>, BootFault> {
+        if map.groups.is_empty() || map.blocks.len() != map.groups.len() {
+            return Ok(None);
+        }
+        let mut ranges: smallvec::SmallVec<[(u32, u32); 8]> =
+            smallvec::SmallVec::with_capacity(map.groups.len());
+        for (idx, (&(binding, count), block)) in map.groups.iter().zip(&map.blocks).enumerate() {
+            if null_groups.contains(&idx) {
+                ranges.push((0, 1));
+                continue;
+            }
+            if count == 0 || block.len() != count as usize * 16 {
+                return Ok(None);
+            }
+            let range = match block {
+                PreparedBlock::Wide { rows, binding: old } => {
+                    if *old != binding {
+                        return Ok(None);
+                    }
+                    if let Some((range, _)) = self.wide_rows.get_read(rows, device) {
+                        range
+                    } else {
+                        let Some(range) = rows.direct_table_range(WIDE_DIRECT_MAX_ENTRIES) else {
+                            return Ok(None);
+                        };
+                        range
+                    }
+                }
+                PreparedBlock::Inline { direct_range, .. } => {
+                    let Some(range) = *direct_range else {
+                        return Ok(None);
+                    };
+                    range
+                }
+            };
+            ranges.push(range);
+        }
+        let mut words: smallvec::SmallVec<[u8; 256]> =
+            smallvec::SmallVec::with_capacity((map.groups.len() + 1) * 16);
+        push_words(&mut words, n::ImageMapSlice::prefix(map.groups.len() as u32));
+        let mut slices: smallvec::SmallVec<[nvn::PhysicalSlice; 8]> =
+            smallvec::SmallVec::with_capacity(map.groups.len());
+        for (idx, (&(base_handle, table_len), block)) in
+            ranges.iter().zip(&map.blocks).enumerate()
+        {
+            if null_groups.contains(&idx) || table_len == 0 {
+                push_words(
+                    &mut words,
+                    n::ImageMapSlice {
+                        base_handle: 0,
+                        table_len: 0,
+                        address: 0,
+                    }
+                    .words(),
+                );
+                continue;
+            }
+            let (slice, uploaded) = match block {
+                PreparedBlock::Wide { rows, .. } => {
+                    let (slice, uploaded) =
+                        self.rows.lend(rows, base_handle, table_len, device)?;
+                    self.wide_rows
+                        .remember(rows, (base_handle, table_len), &slice);
+                    (slice, uploaded)
+                }
+                PreparedBlock::Inline {
+                    bytes,
+                    sampler,
+                    key_hash,
+                    ..
+                } => {
+                    let uploaded_len = table_len as u64 * if *sampler { 8 } else { 4 };
+                    let (slice, hit) = self.inline_blocks.get_or_upload_keyed_hashed(
+                        *key_hash,
+                        u8::from(*sampler),
+                        bytes,
+                        device,
+                        INLINE_BUDGET,
+                        || {
+                            std::borrow::Cow::Owned(inline_direct_bytes(
+                                bytes,
+                                *sampler,
+                                base_handle,
+                                table_len,
+                            ))
+                        },
+                    )?;
+                    (slice, if hit { 0 } else { uploaded_len })
+                }
+            };
+            self.uploaded_bytes += uploaded;
+            push_words(
+                &mut words,
+                n::ImageMapSlice {
+                    base_handle,
+                    table_len,
+                    address: slice.address(),
+                }
+                .words(),
+            );
+            slices.push(slice);
+        }
+        Ok(Some((words.into_vec(), slices.into_vec())))
     }
 
     pub fn resident_totals(&self) -> impl std::fmt::Display + '_ {
