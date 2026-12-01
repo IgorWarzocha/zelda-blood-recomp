@@ -103,7 +103,7 @@ impl Resources {
                 image: std::sync::Mutex::new(image::State::new(initial)),
                 registry: self.images.clone(),
             }),
-        );
+        )?;
         self.textures.serial = serial;
         call.cpu.x[0] = 1;
         Ok(())

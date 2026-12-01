@@ -75,6 +75,27 @@ mod native {
                 },
             );
         }
+        // Texture binding, clear, and copy recording read only the shared
+        // TextureObjects RwLock and mutate only the per-buffer recorder, off owners.gpu.
+        if meta.recorder_texture {
+            super::cpu_inputs::prepare_recorder(cpu, meta.recorder_input)?;
+            let (recorder, hit) = select(cpu, owners, meta.special, can_retry)?;
+            return with_owner_marked(
+                cpu,
+                recorder.state(),
+                "NVN command buffer",
+                |state, cpu, waited| {
+                    state.note_local(waited, hit);
+                    let mut call = Call {
+                        cpu,
+                        deferred: None,
+                        can_retry,
+                    };
+                    state.record_texture(&owners.textures, &mut call, meta.name)?;
+                    Ok(call.deferred)
+                },
+            );
+        }
         let event = guest_commands::RecorderEvent::empty();
         let (recorder, hit) = select(cpu, owners, meta.special, can_retry)?;
         with_native_owner(

@@ -1,6 +1,6 @@
 //! Typed image clear; attachment position and ambient raster state do not apply.
 use super::{BootFault, Call, fault, graphics::words};
-use crate::graphics::guest_memory::{ClearRegion, Resources, TextureBinding, TextureUsage};
+use crate::graphics::guest_memory::{ClearRegion, TextureBinding, TextureObjects, TextureUsage};
 use crate::graphics::native_backend::Preparation as Device;
 use nvn::{
     Recording, TextureViewInfo, abi as vk,
@@ -45,9 +45,13 @@ pub(super) struct ClearTexture {
 }
 
 impl ClearTexture {
-    pub fn decode(resources: &Resources, call: &Call<'_>, name: &str) -> Result<Self, BootFault> {
+    pub fn decode(
+        textures: &TextureObjects,
+        call: &Call<'_>,
+        name: &str,
+    ) -> Result<Self, BootFault> {
         let x = call.cpu.x;
-        let texture = resources.texture(x[1], x[2])?;
+        let texture = textures.texture(x[1], x[2])?;
         let view = texture.view_info(TextureUsage::Attachment)?;
         let rectangle = texture.clear_region(&call.read_array(x[3])?, view.aspects)?;
         let info = format_info(rectangle.format).map_err(fault)?;

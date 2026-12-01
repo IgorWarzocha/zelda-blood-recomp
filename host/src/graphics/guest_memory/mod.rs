@@ -160,6 +160,10 @@ impl Resources {
     pub(in crate::graphics) fn descriptor_objects(&self) -> descriptor::DescriptorObjects {
         self.descriptors.objects.clone()
     }
+
+    pub(in crate::graphics) fn texture_objects(&self) -> texture::TextureObjects {
+        self.textures.objects.clone()
+    }
 }
 
 /// Submission-time choices plus the original mutable CPU authority owner.
@@ -196,7 +200,7 @@ pub(super) use pool::EventWord;
 pub(in crate::graphics) use pool::{BufferDirectory, BufferObjects};
 pub(in crate::graphics) use raw_words::has_in_flight_direct_cpu_write;
 pub(super) use residency::SceneImageKey;
-pub(in crate::graphics) use texture::UnpackagedTexture;
+pub(in crate::graphics) use texture::{TextureObjects, UnpackagedTexture};
 pub(super) use texture::{ClearRegion, PreparedTextureView, TextureBinding, TextureUsage};
 
 pub(super) fn invoke(

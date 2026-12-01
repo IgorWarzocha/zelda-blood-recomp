@@ -365,6 +365,7 @@ pub(crate) struct Owners {
     gpu: Mutex<GuestDevice>,
     gpu_fairness: GpuFairness,
     buffers: guest_memory::BufferObjects,
+    textures: guest_memory::TextureObjects,
     recorders: Arc<Mutex<guest_commands::Recorders>>,
     lists: guest_commands::ListMap,
     events: guest_commands::SharedEvents,
@@ -391,6 +392,7 @@ impl Owners {
         let lists = gpu.commands.recorders.lock().unwrap().lists.clone();
         Ok(Arc::new(Self {
             buffers: gpu.resources.buffer_objects(),
+            textures: gpu.resources.texture_objects(),
             recorders: gpu.commands.recorders.clone(),
             lists,
             events: gpu.commands.shared_events.clone(),

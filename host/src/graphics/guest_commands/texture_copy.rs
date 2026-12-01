@@ -1,6 +1,6 @@
 //! GPU texture copies consume the same qualified NVN regions as CPU texel APIs.
 use super::{BootFault, Call, fault, texture_clear::ClearTexture};
-use crate::graphics::guest_memory::{Resources, TextureBinding};
+use crate::graphics::guest_memory::{TextureBinding, TextureObjects};
 use crate::graphics::native_backend::Preparation as Device;
 use nvn::{PhysicalSlice, Recording, Surface, TextureRegion};
 
@@ -39,13 +39,13 @@ pub(super) enum Transfer {
 
 impl Transfer {
     pub fn decode(
-        resources: &Resources,
+        textures: &TextureObjects,
         call: &Call<'_>,
         name: &str,
     ) -> Result<Option<Self>, BootFault> {
         let x = call.cpu.x;
         let decode = |texture, view, region| {
-            let binding = resources.texture(texture, view)?;
+            let binding = textures.texture(texture, view)?;
             let region = call.read_array(region)?;
             Ok::<_, BootFault>((binding, region))
         };
@@ -53,7 +53,7 @@ impl Transfer {
             "nvnCommandBufferClearTexture"
             | "nvnCommandBufferClearTexturei"
             | "nvnCommandBufferClearTextureui" => {
-                Self::Clear(ClearTexture::decode(resources, call, name)?)
+                Self::Clear(ClearTexture::decode(textures, call, name)?)
             }
             "nvnCommandBufferCopyBufferToTexture" => {
                 flags(x[5])?;

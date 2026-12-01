@@ -39,6 +39,7 @@ pub(crate) struct ProcMeta {
     pub special: SpecialProc,
     pub recorder_resources: bool,
     pub recorder_event: bool,
+    pub recorder_texture: bool,
     pub scalar: Option<guest_commands::ScalarOperation>,
 }
 
@@ -63,12 +64,13 @@ pub(crate) const fn proc_meta(name: &'static str) -> ProcMeta {
         mutation_required: mutation::required(owner, name),
         sdk_input: cpu_inputs::classify_sdk(owner, name),
         recorder_input: match owner {
-            Owner::Recorder => cpu_inputs::classify_recorder(name),
+            Owner::Recorder | Owner::NativeRecorder => cpu_inputs::classify_recorder(name),
             _ => cpu_inputs::RecorderInput::None,
         },
         special,
         recorder_resources: guest_commands::RecorderResources::owns(name),
         recorder_event: guest_commands::RecorderEvent::owns(name),
+        recorder_texture: guest_commands::RecorderOwner::owns_texture(name),
         scalar: guest_commands::ScalarOperation::named(name),
     }
 }

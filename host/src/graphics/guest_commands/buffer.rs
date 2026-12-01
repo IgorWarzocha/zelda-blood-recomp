@@ -363,6 +363,63 @@ pub(in crate::graphics) fn record_event(
     Ok(())
 }
 
+impl RecorderOwner {
+    pub(in crate::graphics) const fn owns_texture(name: &str) -> bool {
+        matches!(
+            name.as_bytes(),
+            b"nvnCommandBufferSetRenderTargets"
+                | b"nvnCommandBufferBindShadingRateImage"
+                | b"nvnCommandBufferClearTexture"
+                | b"nvnCommandBufferClearTexturei"
+                | b"nvnCommandBufferClearTextureui"
+                | b"nvnCommandBufferCopyBufferToTexture"
+                | b"nvnCommandBufferCopyTextureToBuffer"
+                | b"nvnCommandBufferCopyTextureToTexture"
+        )
+    }
+}
+
+impl Recorder {
+    /// Record texture-binding and texture-transfer commands using only the
+    /// per-buffer recorder lock and the shared `TextureObjects` RwLock, off `owners.gpu`.
+    pub(in crate::graphics) fn record_texture(
+        &mut self,
+        textures: &crate::graphics::guest_memory::TextureObjects,
+        call: &mut Call<'_>,
+        name: &str,
+    ) -> Result<(), BootFault> {
+        let address = call.cpu.x[0];
+        let buffer = self
+            .buffer
+            .as_mut()
+            .ok_or_else(|| fault(("retired NVN command buffer", address)))?;
+        if let Some(copy) = texture_copy::Transfer::decode(textures, call, name)? {
+            if !buffer.can_charge(32) {
+                buffer.refill_command(call, 32)?;
+                return Ok(());
+            }
+            buffer.charge(32)?;
+            buffer.launch(Launch::Texture(Box::new(copy)))?;
+            return Ok(());
+        }
+        let handled = buffer.set(call, |context, call| {
+            if name == "nvnCommandBufferSetRenderTargets" {
+                Arc::make_mut(&mut context.graphics).set_targets(textures, call)?;
+                Ok(true)
+            } else if name == "nvnCommandBufferBindShadingRateImage" {
+                Arc::make_mut(&mut context.graphics).set_rate_image(textures, call)?;
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        })?;
+        if !handled {
+            return Err(fault(("unsupported NVN texture recorder operation", name)));
+        }
+        Ok(())
+    }
+}
+
 pub(in crate::graphics) fn record_native(
     guest: &mut GuestDevice,
     recorder: &mut Recorder,
@@ -415,10 +472,7 @@ pub(in crate::graphics) fn record_native(
             None
         }
         _ => {
-            if let Some(copy) = texture_copy::Transfer::decode(&guest.resources, call, name)? {
-                charge!(32);
-                buffer.launch(Launch::Texture(Box::new(copy)))?;
-            } else if let Some(counter) = Counter::decode(call, name)? {
+            if let Some(counter) = Counter::decode(call, name)? {
                 charge!(counter.command_bytes());
                 match counter {
                     Counter::ResetTimestamp => {}
@@ -438,18 +492,7 @@ pub(in crate::graphics) fn record_native(
                     .record(recording, |record| transfer.encode(record))
                     .map_err(fault)?;
             } else {
-                return buffer.set(call, |context, call| {
-                    if name == "nvnCommandBufferSetRenderTargets" {
-                        Arc::make_mut(&mut context.graphics).set_targets(&guest.resources, call)?;
-                        Ok(true)
-                    } else if name == "nvnCommandBufferBindShadingRateImage" {
-                        Arc::make_mut(&mut context.graphics)
-                            .set_rate_image(&guest.resources, call)?;
-                        Ok(true)
-                    } else {
-                        Ok(false)
-                    }
-                });
+                return Ok(false);
             }
             None
         }

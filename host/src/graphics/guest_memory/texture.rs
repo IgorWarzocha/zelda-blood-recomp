@@ -7,7 +7,7 @@ pub(super) mod view;
 
 use super::{pool::Pool, residency, *};
 use nvn::guest_layout::{self as layout, Layout, TexDesc};
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 pub(in crate::graphics) use image::{PreparedTextureView, TextureUsage};
 pub(in crate::graphics) use initialise::UnpackagedTexture;
@@ -15,10 +15,78 @@ pub(in crate::graphics) use region::ClearRegion;
 pub(super) use region::native_raw_layout;
 use view::View;
 
+#[derive(Clone, Default)]
+pub(in crate::graphics) struct TextureObjects(
+    Arc<std::sync::RwLock<platform::fast_hash::FastHashMap<u64, Arc<Texture>>>>,
+);
+
+impl TextureObjects {
+    fn get(&self, object: u64) -> Result<Arc<Texture>, BootFault> {
+        let objects = self
+            .0
+            .read()
+            .map_err(|_| fault("NVN texture objects poisoned"))?;
+        objects
+            .get(&object)
+            .cloned()
+            .ok_or_else(|| fault(("unknown NVN texture", object)))
+    }
+
+    fn insert(&self, object: u64, texture: Arc<Texture>) -> Result<(), BootFault> {
+        let replaced = {
+            let mut objects = self
+                .0
+                .write()
+                .map_err(|_| fault("NVN texture objects poisoned"))?;
+            objects.insert(object, texture)
+        };
+        drop(replaced);
+        Ok(())
+    }
+
+    fn remove(&self, object: u64) -> Result<(), BootFault> {
+        let removed = {
+            let mut objects = self
+                .0
+                .write()
+                .map_err(|_| fault("NVN texture objects poisoned"))?;
+            objects.remove(&object)
+        };
+        drop(removed);
+        Ok(())
+    }
+
+    pub(in crate::graphics) fn texture(
+        &self,
+        object: u64,
+        view_address: u64,
+    ) -> Result<TextureBinding, BootFault> {
+        let owner = self.get(object)?;
+        if !owner.pool.is_live() {
+            return Err(fault(("NVN texture backing has been replaced", object)));
+        }
+        let view = if view_address == 0 {
+            View::default()
+        } else {
+            let mut bytes = [0u8; 16];
+            crate::active::read_guest(view_address, &mut bytes)
+                .map_err(|detail| BootFault::Memory { detail })?;
+            View(bytes)
+        };
+        Ok(TextureBinding {
+            desc: owner.desc,
+            layout: owner.layout,
+            storage: owner.storage,
+            owner,
+            view,
+        })
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Textures {
     shared: Arc<std::sync::Mutex<sharing::Cache>>,
-    objects: BTreeMap<u64, Arc<Texture>>,
+    pub(super) objects: TextureObjects,
     serial: u64,
 }
 
@@ -79,27 +147,7 @@ impl Resources {
         object: u64,
         view_address: u64,
     ) -> Result<TextureBinding, BootFault> {
-        let owner = self
-            .textures
-            .objects
-            .get(&object)
-            .cloned()
-            .ok_or_else(|| fault(("unknown NVN texture", object)))?;
-        if !owner.pool.is_live() {
-            return Err(fault(("NVN texture backing has been replaced", object)));
-        }
-        let view = if view_address == 0 {
-            View::default()
-        } else {
-            View(super::super::read(view_address, 16)?.try_into().unwrap())
-        };
-        Ok(TextureBinding {
-            desc: owner.desc,
-            layout: owner.layout,
-            storage: owner.storage,
-            owner,
-            view,
-        })
+        self.textures.objects.texture(object, view_address)
     }
 
     pub(super) fn texture_call(
@@ -123,7 +171,7 @@ impl Resources {
             }
             "Finalize" => {
                 call.write(obj, &[0; 4])?;
-                self.textures.objects.remove(&obj);
+                self.textures.objects.remove(obj)?;
             }
             "SetDebugLabel" => {}
             "ReadTexels" | "ReadTexelsStrided" | "WriteTexels" | "WriteTexelsStrided"
@@ -135,11 +183,7 @@ impl Resources {
 
     fn texture_query(&self, call: &mut Call<'_>, op: &str) -> Result<(), BootFault> {
         let x = call.cpu.x;
-        let texture = self
-            .textures
-            .objects
-            .get(&x[0])
-            .ok_or_else(|| fault(("unknown NVN texture", x[0])))?;
+        let texture = self.textures.objects.get(x[0])?;
         let desc = &texture.desc;
         call.cpu.x[0] = match op {
             "GetTarget" => desc.target.into(),
@@ -166,11 +210,7 @@ impl Resources {
                 return Ok(());
             }
             "Compare" => {
-                let other = self
-                    .textures
-                    .objects
-                    .get(&x[1])
-                    .ok_or_else(|| fault(("unknown NVN texture", x[1])))?;
+                let other = self.textures.objects.get(x[1])?;
                 u64::from(
                     texture.pool.serial == other.pool.serial
                         && texture.storage == other.storage

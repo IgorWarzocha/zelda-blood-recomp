@@ -1,7 +1,7 @@
 //! NVN's fixed and dynamic graphics settings are command-list state, not
 //! driver commands. Keep only each final override across list boundaries.
 use super::{BootFault, Call, count, fault, predicate::Condition};
-use crate::graphics::guest_memory::{Resources, TextureBinding};
+use crate::graphics::guest_memory::{TextureBinding, TextureObjects};
 use crate::graphics::guest_shaders::Range;
 use std::sync::{Arc, OnceLock};
 
@@ -103,12 +103,12 @@ pub(super) mod shading_rate {
     impl Graphics {
         pub(in crate::graphics::guest_commands) fn set_rate_image(
             &mut self,
-            resources: &Resources,
+            textures: &TextureObjects,
             call: &Call<'_>,
         ) -> Result<(), BootFault> {
             let x = &call.cpu.x;
             self.rate_image =
-                Some(attachment(resources, x[1], x[2])?.map(|image| RateImage(Arc::new(image))));
+                Some(attachment(textures, x[1], x[2])?.map(|image| RateImage(Arc::new(image))));
             Ok(())
         }
 
@@ -288,8 +288,12 @@ impl Graphics {
         }
     }
 
-    pub fn set_targets(&mut self, resources: &Resources, call: &Call<'_>) -> Result<(), BootFault> {
-        self.targets = Some(Arc::new(targets(resources, call)?));
+    pub fn set_targets(
+        &mut self,
+        textures: &TextureObjects,
+        call: &Call<'_>,
+    ) -> Result<(), BootFault> {
+        self.targets = Some(Arc::new(targets(textures, call)?));
         Ok(())
     }
 
@@ -460,17 +464,17 @@ fn covered<T: PartialEq>(old: &[Option<T>], patch: &[Option<T>]) -> bool {
         .all(|(old, patch)| patch.is_none() || old == patch)
 }
 
-fn targets(resources: &Resources, call: &Call<'_>) -> Result<Targets, BootFault> {
+fn targets(textures: &TextureObjects, call: &Call<'_>) -> Result<Targets, BootFault> {
     let x = call.cpu.x;
     let count = count(x[1], 8)?;
     let addresses = pointers(call, x[2], count)?;
     let views = pointers(call, x[3], count)?;
-    let colors = addresses
-        .into_iter()
-        .zip(views)
-        .map(|(address, view)| attachment(resources, address, view))
+    let colors = addresses[..count]
+        .iter()
+        .zip(&views[..count])
+        .map(|(&address, &view)| attachment(textures, address, view))
         .collect::<Result<_, _>>()?;
-    let depth = attachment(resources, x[4], x[5])?;
+    let depth = attachment(textures, x[4], x[5])?;
     Ok(Targets {
         colors,
         depth,
@@ -479,26 +483,28 @@ fn targets(resources: &Resources, call: &Call<'_>) -> Result<Targets, BootFault>
 }
 
 fn attachment(
-    resources: &Resources,
+    textures: &TextureObjects,
     address: u64,
     view: u64,
 ) -> Result<Option<TextureBinding>, BootFault> {
     if address == 0 {
         Ok(None)
     } else {
-        resources.texture(address, view).map(Some)
+        textures.texture(address, view).map(Some)
     }
 }
 
-fn pointers(call: &Call<'_>, address: u64, n: usize) -> Result<Vec<u64>, BootFault> {
+fn pointers(call: &Call<'_>, address: u64, n: usize) -> Result<[u64; 8], BootFault> {
+    let mut out = [0u64; 8];
     if address == 0 || n == 0 {
-        return Ok(vec![0; n]);
+        return Ok(out);
     }
-    Ok(call
-        .read(address, n * 8)?
-        .chunks_exact(8)
-        .map(|ptr| u64::from_le_bytes(ptr.try_into().unwrap()))
-        .collect())
+    let mut raw = [0u8; 64];
+    call.read_into(address, &mut raw[..n * 8])?;
+    for (slot, ptr) in out[..n].iter_mut().zip(raw[..n * 8].chunks_exact(8)) {
+        *slot = u64::from_le_bytes(ptr.try_into().unwrap());
+    }
+    Ok(out)
 }
 
 fn merge_slice<T: Copy>(dst: &mut [Option<T>], src: &[Option<T>]) {
