@@ -25,7 +25,7 @@ pub const SLAB_SIZE: u64 = 64 << 20;
 pub const LARGE_POOL_THRESHOLD: u64 = SLAB_SIZE;
 /// Hard ceiling on live imported DMA-BUF BOs to bound AMDGPU resident BO count and
 /// RADV `ws->global_bo_list` submission validation overhead without forcing shadow pools.
-pub const MAX_HOST_IMPORT_BOS: usize = 256;
+pub const MAX_HOST_IMPORT_BOS: usize = 512;
 
 fn disabled_by_env() -> bool {
     static DISABLED: OnceLock<bool> = OnceLock::new();

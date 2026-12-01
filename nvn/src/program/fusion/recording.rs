@@ -20,6 +20,7 @@ struct Trace {
 #[derive(Clone, Copy)]
 pub(super) enum Inline {
     FullWindow,
+    TailOverlap,
     NoPool,
     OrderedState,
 }
@@ -28,6 +29,7 @@ impl Inline {
     fn label(self) -> &'static str {
         match self {
             Self::FullWindow => "inline_full_window",
+            Self::TailOverlap => "inline_tail_overlap",
             Self::NoPool => "inline_no_pool",
             Self::OrderedState => "inline_ordered_state",
         }
@@ -197,15 +199,21 @@ impl Ordered {
     ) -> Result<(), Error> {
         self.drain_ready()?;
         let capacity = CommandCapacity::current();
+        if required && self.outstanding > 0 {
+            // Earlier groups are already running on workers. Record the small
+            // terminal tail inline so it overlaps with them instead of sleeping
+            // immediately in drain().
+            let reason = if self.outstanding >= capacity.ordered_recordings {
+                Inline::FullWindow
+            } else {
+                Inline::TailOverlap
+            };
+            let (program, released) =
+                self.record_inline(device, group, reason, publication, true)?;
+            self.lend_with_release(program, released);
+            return Ok(());
+        }
         if self.outstanding >= capacity.ordered_recordings {
-            if required {
-                // A full window already has work. Encode its independent tail
-                // here while the older workers run, as on a poolless cut.
-                let (program, released) =
-                    self.record_inline(device, group, Inline::FullWindow, publication, true)?;
-                self.lend_with_release(program, released);
-                return Ok(());
-            }
             self.next()?;
             self.drain_ready()?;
         }

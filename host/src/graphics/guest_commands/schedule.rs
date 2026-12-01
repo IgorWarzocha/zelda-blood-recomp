@@ -220,10 +220,10 @@ mod pump {
                 break;
             }
             if !batch.is_empty()
-                && (batch.programs.len() >= 48
-                    || (batch.programs.len() >= 16 && batch.gpu_idle(None)?))
+                && (batch.programs.len() >= 96
+                    || (batch.programs.len() >= 48 && batch.gpu_idle(None)?))
             {
-                let cause = if batch.programs.len() >= 48 {
+                let cause = if batch.programs.len() >= 96 {
                     "prefix-watermark"
                 } else {
                     "gpu-idle-kick"
@@ -297,7 +297,7 @@ mod pump {
                 Some("reservation-observer")
             } else if publish_or_pending_blocked {
                 Some("batch-observer")
-            } else if batch.programs.len() >= 48 {
+            } else if batch.programs.len() >= 96 {
                 Some("prefix-watermark")
             } else if batch.gpu_feed_expired(None)? {
                 Some("prefix-gpu-idle")

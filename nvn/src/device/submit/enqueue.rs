@@ -5,7 +5,8 @@ use super::{
     *,
 };
 
-const GPU_TIMING_RING_SLOTS: u32 = 256;
+const GPU_TIMING_RING_SLOTS: u32 = 64;
+const GPU_TIMING_GROW_CHUNK: u32 = 16;
 
 struct PendingBatchTiming {
     value: u64,
@@ -27,6 +28,7 @@ struct BatchTimingRing {
     cmd_pool: vk::CommandPool,
     begin_cmds: Vec<vk::CommandBuffer>,
     end_cmds: Vec<vk::CommandBuffer>,
+    allocated: u32,
     free: Vec<u32>,
     pending: VecDeque<PendingBatchTiming>,
     mask: u64,
@@ -77,27 +79,51 @@ impl BatchTimingRing {
                 return Err(e.into());
             }
         };
-        let record_all = || -> Result<(Vec<vk::CommandBuffer>, Vec<vk::CommandBuffer>), Error> {
-            let cmds = unsafe {
-                ctx.vk.allocate_command_buffers(
-                    &vk::CommandBufferAllocateInfo::default()
-                        .command_pool(cmd_pool)
-                        .level(vk::CommandBufferLevel::PRIMARY)
-                        .command_buffer_count(total_queries),
-                )
-            }?;
-            let mut begin_cmds = Vec::with_capacity(GPU_TIMING_RING_SLOTS as usize);
-            let mut end_cmds = Vec::with_capacity(GPU_TIMING_RING_SLOTS as usize);
-            for slot in 0..GPU_TIMING_RING_SLOTS {
-                let begin_cmd = cmds[(slot * 2) as usize];
-                let end_cmd = cmds[(slot * 2 + 1) as usize];
+        let mut ring = Self {
+            renderer: ctx.renderer.clone(),
+            pool,
+            cmd_pool,
+            begin_cmds: Vec::with_capacity(GPU_TIMING_RING_SLOTS as usize),
+            end_cmds: Vec::with_capacity(GPU_TIMING_RING_SLOTS as usize),
+            allocated: 0,
+            free: Vec::with_capacity(GPU_TIMING_RING_SLOTS as usize),
+            pending: VecDeque::new(),
+            mask: u64::MAX >> (64 - bits),
+            period,
+            origin_tick: None,
+        };
+        ring.grow(ctx)?;
+        Ok(Some(ring))
+    }
+
+    fn grow(&mut self, ctx: &Context) -> Result<(), Error> {
+        let start = self.allocated;
+        let count = GPU_TIMING_GROW_CHUNK.min(GPU_TIMING_RING_SLOTS - start);
+        if count == 0 {
+            return Ok(());
+        }
+        let cmds = unsafe {
+            ctx.vk.allocate_command_buffers(
+                &vk::CommandBufferAllocateInfo::default()
+                    .command_pool(self.cmd_pool)
+                    .level(vk::CommandBufferLevel::PRIMARY)
+                    .command_buffer_count(count * 2),
+            )
+        }?;
+        let mut begin = Vec::with_capacity(count as usize);
+        let mut end = Vec::with_capacity(count as usize);
+        let record = (|| -> Result<(), Error> {
+            for offset in 0..count {
+                let slot = start + offset;
+                let begin_cmd = cmds[(offset * 2) as usize];
+                let end_cmd = cmds[(offset * 2 + 1) as usize];
                 unsafe {
                     ctx.vk
                         .begin_command_buffer(begin_cmd, &vk::CommandBufferBeginInfo::default())?;
                     ctx.vk.cmd_write_timestamp2(
                         begin_cmd,
                         vk::PipelineStageFlags2::TOP_OF_PIPE,
-                        pool,
+                        self.pool,
                         slot * 2,
                     );
                     ctx.vk.end_command_buffer(begin_cmd)?;
@@ -107,37 +133,25 @@ impl BatchTimingRing {
                     ctx.vk.cmd_write_timestamp2(
                         end_cmd,
                         vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
-                        pool,
+                        self.pool,
                         slot * 2 + 1,
                     );
                     ctx.vk.end_command_buffer(end_cmd)?;
                 }
-                begin_cmds.push(begin_cmd);
-                end_cmds.push(end_cmd);
+                begin.push(begin_cmd);
+                end.push(end_cmd);
             }
-            Ok((begin_cmds, end_cmds))
-        };
-        match record_all() {
-            Ok((begin_cmds, end_cmds)) => Ok(Some(Self {
-                renderer: ctx.renderer.clone(),
-                pool,
-                cmd_pool,
-                begin_cmds,
-                end_cmds,
-                free: (0..GPU_TIMING_RING_SLOTS).rev().collect(),
-                pending: VecDeque::new(),
-                mask: u64::MAX >> (64 - bits),
-                period,
-                origin_tick: None,
-            })),
-            Err(e) => {
-                unsafe {
-                    ctx.vk.destroy_command_pool(cmd_pool, None);
-                    ctx.vk.destroy_query_pool(pool, None);
-                }
-                Err(e)
-            }
+            Ok(())
+        })();
+        if let Err(error) = record {
+            unsafe { ctx.vk.free_command_buffers(self.cmd_pool, &cmds) };
+            return Err(error);
         }
+        self.begin_cmds.extend(begin);
+        self.end_cmds.extend(end);
+        self.free.extend((start..start + count).rev());
+        self.allocated = start + count;
+        Ok(())
     }
 }
 
@@ -153,7 +167,7 @@ impl BatchTimestamps {
     fn needs_retire(&self) -> bool {
         self.ring
             .as_ref()
-            .is_some_and(|ring| ring.free.len() <= 16 && !ring.pending.is_empty())
+            .is_some_and(|ring| ring.free.len() <= 4 && !ring.pending.is_empty())
     }
 
     fn prepare(&mut self, ctx: &Context) -> Result<Option<PreparedBatchTiming>, Error> {
@@ -170,6 +184,9 @@ impl BatchTimestamps {
             }
         }
         let ring = self.ring.as_mut().unwrap();
+        if ring.free.is_empty() && ring.allocated < GPU_TIMING_RING_SLOTS {
+            ring.grow(ctx)?;
+        }
         let Some(slot) = ring.free.pop() else {
             return Ok(None);
         };

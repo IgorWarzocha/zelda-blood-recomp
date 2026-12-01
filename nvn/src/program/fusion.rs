@@ -304,11 +304,17 @@ impl OrderedBatch {
         key: Option<CacheKey>,
     ) -> Result<bool, Error> {
         let capacity = CommandCapacity::current();
-        let max_fragments = capacity.group_fragments.max(128);
-        let max_operations = capacity.group_operations.max(2048);
+        let (max_fragments, max_operations) = if self.pool.is_some() {
+            (capacity.group_fragments.min(8), capacity.group_operations)
+        } else {
+            (
+                capacity.group_fragments.max(128),
+                capacity.group_operations.max(2048),
+            )
+        };
         let count = spec.op_count();
         let standalone = !spec.source().can_group() || count > max_operations;
-        let fragments_full = self.pending.len() == max_fragments;
+        let fragments_full = self.pending.len() >= max_fragments;
         let operations_full = self.pending_ops + count > max_operations;
         if standalone || fragments_full || operations_full {
             self.flush(device, false)?;

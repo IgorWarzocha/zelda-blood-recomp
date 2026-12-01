@@ -284,12 +284,8 @@ pub(super) fn ready_prefix(
             return Ok(Some(Advance::Runnable));
         }
         let start = *program;
-        let idle_kick_cap = if batch.programs.len() < 24 && batch.gpu_idle(queue.tail.as_ref())? {
-            24
-        } else {
-            nvn::CommandCapacity::current().ready_programs
-        };
-        let limit = end.min(start + idle_kick_cap.saturating_sub(batch.programs.len()).max(1));
+        let ready_cap = nvn::CommandCapacity::current().ready_programs;
+        let limit = end.min(start + ready_cap.saturating_sub(batch.programs.len()).max(1));
         *program += list.programs[start..limit]
             .iter()
             .take_while(|p| !p.has_retained_preparation())
@@ -305,10 +301,6 @@ pub(super) fn ready_prefix(
             flush(queue, gpu, batch, "ready-limit")?;
             return Ok(Some(Advance::Runnable));
         }
-        if batch.programs.len() >= 24 && batch.gpu_idle(queue.tail.as_ref())? {
-            flush(queue, gpu, batch, "gpu-idle-kick")?;
-            return Ok(Some(Advance::Runnable));
-        }
         if *program == end {
             break;
         }
@@ -319,7 +311,11 @@ pub(super) fn ready_prefix(
                 *program += 1;
             }
             Ok(None) => {
-                flush(queue, gpu, batch, "recording-pending")?;
+                if !batch.is_empty()
+                    && (batch.programs.len() >= 16 || batch.gpu_idle(queue.tail.as_ref())?)
+                {
+                    flush(queue, gpu, batch, "recording-pending")?;
+                }
                 return Ok(Some(Advance::Blocked(Block::Issue(
                     "retained-recording",
                     list.programs[*program].lifetime_key().0,
