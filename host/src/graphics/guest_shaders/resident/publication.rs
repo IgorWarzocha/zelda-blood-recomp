@@ -209,8 +209,8 @@ mod windows;
 use proof::MappingProof;
 pub(super) use windows::SharedWindows;
 
-const CACHED_PACKET_LRU: usize = 8;
-const SHARED_TEMPLATE_LIMIT: usize = 1024;
+const CACHED_PACKET_LRU: usize = 2;
+const SHARED_TEMPLATE_LIMIT: usize = 512;
 const TEMPLATE_BUCKET_LIMIT: usize = 8;
 
 fn empty_null_checks() -> Arc<[nvn::NullCheck]> {

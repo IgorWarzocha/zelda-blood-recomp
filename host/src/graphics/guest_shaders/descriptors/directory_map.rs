@@ -11,7 +11,7 @@ mod resident;
 
 const WIDE_DIRECT_MAX_ENTRIES: u64 = 1 << 20;
 const INLINE_DIRECT_MAX_ENTRIES: u64 = 1 << 20;
-const INLINE_BUDGET: usize = 16 * 1024 * 1024;
+const INLINE_BUDGET: usize = 96 * 1024 * 1024;
 const HEADER_BUDGET: usize = 8 * 1024 * 1024;
 const WIDE_READ_BUDGET: usize = 128 * 1024 * 1024;
 const WIDE_READ_MIN_CHARGE: usize = 16 * 1024;

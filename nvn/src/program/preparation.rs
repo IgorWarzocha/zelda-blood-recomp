@@ -148,7 +148,7 @@ impl RecordingPool {
         notify: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, Error> {
         let cpus = thread::available_parallelism().map_or(1, usize::from);
-        let default_count = (cpus / 2).clamp(4, 8);
+        let default_count = (cpus * 3 / 4).clamp(6, 12);
         let count = std::env::var("ZELDA_NVN_RECORD_WORKERS")
             .ok()
             .and_then(|value| value.parse::<usize>().ok())

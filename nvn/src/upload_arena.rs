@@ -85,14 +85,21 @@ impl Lifetime {
         match self {
             Self::Transient => (0, bytes.max(LARGE)),
             Self::Retained => {
-                // Similar sizes share a current page. A small survivor should
-                // pin at most a compact page, not a page of wide directories.
+                // Similar sizes share a compact page so one surviving entry
+                // never pins a 1 MiB slab of unrelated evicted directories.
+                // Large retained tables (>= 256 KiB) get exact-size buffers so
+                // their VRAM releases immediately on eviction.
                 let slot = bytes
                     .max(align)
                     .checked_next_power_of_two()
                     .unwrap_or(u64::MAX);
                 let bucket = slot.ilog2().saturating_sub(8).min(12) as usize;
-                (1 + bucket, bytes.max(slot.saturating_mul(256).min(LARGE)))
+                let page = if slot <= 1024 {
+                    64 * 1024
+                } else {
+                    slot.saturating_mul(16).min(256 * 1024)
+                };
+                (1 + bucket, bytes.max(page))
             }
         }
     }

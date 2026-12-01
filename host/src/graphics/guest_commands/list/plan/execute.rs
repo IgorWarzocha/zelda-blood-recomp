@@ -4,9 +4,9 @@ use crate::graphics::guest_commands::predicate::Condition;
 use std::sync::atomic::{AtomicBool, Ordering};
 use window::Window;
 
-const PARALLEL_MIN_DRAWS: usize = 16;
-const CHUNK_TARGET_DRAWS: usize = 24;
-const CHUNK_MAX_DRAWS: usize = 48;
+const PARALLEL_MIN_DRAWS: usize = 24;
+const CHUNK_TARGET_DRAWS: usize = 32;
+const CHUNK_MAX_DRAWS: usize = 64;
 
 struct Chunk {
     range: std::ops::Range<usize>,
@@ -341,7 +341,10 @@ impl ExecutionPlan {
                 chunks.len(),
             ),
         );
-        let max_in_flight = (runtime.recording_pool.worker_count() * 2).clamp(2, 16);
+        // Reserve half of the shared RecordingPool workers for required
+        // retained_recording and ordered_encoding jobs so speculative draw
+        // chunks never stall nvn-queue-progr into micro-submits.
+        let max_in_flight = (runtime.recording_pool.worker_count() / 2).clamp(2, 6);
         let incoming = Arc::new(incoming.clone());
         let values = Arc::new(runtime.values.clone());
         let caches = runtime.caches().clone();

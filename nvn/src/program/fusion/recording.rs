@@ -199,10 +199,14 @@ impl Ordered {
     ) -> Result<(), Error> {
         self.drain_ready()?;
         let capacity = CommandCapacity::current();
-        if required && self.outstanding > 0 {
-            // Earlier groups are already running on workers. Record the small
-            // terminal tail inline so it overlaps with them instead of sleeping
-            // immediately in drain().
+        let small_tail = 1 + group.tail.len() <= 2 && group.operations() <= 64;
+        if required
+            && self.outstanding > 0
+            && (self.outstanding >= capacity.ordered_recordings || small_tail)
+        {
+            // Earlier groups are already running on workers. Record only a tiny
+            // terminal tail (or full-window overflow) inline so nvn-queue-progr
+            // never stalls encoding a large command-buffer group synchronously.
             let reason = if self.outstanding >= capacity.ordered_recordings {
                 Inline::FullWindow
             } else {
