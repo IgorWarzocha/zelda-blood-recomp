@@ -16,6 +16,7 @@ Build a game-specific native Zelda PC recompilation. Acceptance is full-speed 60
 
 ## Ownership
 
+- Keep reusable investigation scripts in Git under `tools/`, grouped by workflow; extend an existing tool before adding one. Keep private inputs and results under ignored `build/`, not in the scripts. No temp-only recipes or per-bug helpers scattered through Rust crates.
 - Own compiler sources and recipes here. No C checkout includes or borrowed C runtime tools. Keep private generated inputs separate. C reference `/home/igorw/Work/zelda-pc` is read-only, with runtime staging under `Documents/zelda_pc`. Reference checkouts are read-only: server `~/Frameworks/{zelda-references,mesa}`, desktop `~/Server/Frameworks/{zelda-references,mesa}`. Hookshot and Longshot use their own Forgejo hosts.
 - Keep files sized for fast navigation and clear ownership rather than hitting a hard line cap: aim roughly around a few hundred to ~1,000 lines for cohesive Rust modules—split when a genuinely distinct owner emerges (avoiding unreadable god files), and collapse tiny fragmented files or duplicate helpers back together when refactoring. You own the codebase; restructure and simplify files so they stay easy to read, navigate, and edit.
 - Commit coherent validated changes along the way (`git commit --only` for owned paths, never generated build artifacts). No worktrees. Crate-local PRs cover one crate. Only integrator publishes `main`. Sync substantial validated work to GitHub and Origin via Git. PRs on GitHub only; no Origin browser.
