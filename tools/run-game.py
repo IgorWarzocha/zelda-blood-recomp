@@ -103,7 +103,7 @@ def main():
     parser.add_argument("--preparation-seconds", type=int, default=3600,
                         help="separate startup preparation ceiling (default 3600)")
     parser.add_argument("--observe-after-visual-failure-seconds", type=int, default=0,
-                        help="diagnostic observation after the first visual failure, capped by the run budget (0-300 seconds; default: 0)")
+                        help="keep recording after the first visual failure (max 300s, or the run budget for visible manual play; default: 0)")
     parser.add_argument("--input-delay", type=float, default=30,
                         help="minimum seconds before pressing A, from pipeline readiness in load mode "
                              "or first guest present in performance mode (default 30)")
@@ -146,8 +146,11 @@ def main():
         parser.error("--seconds must be positive")
     if args.preparation_seconds < 1:
         parser.error("--preparation-seconds must be positive")
-    if not 0 <= args.observe_after_visual_failure_seconds <= 300:
-        parser.error("--observe-after-visual-failure-seconds must be between 0 and 300")
+    manual_play = (args.visible_gamescope and args.input_pulses is None
+                   and args.mode == "performance" and args.interrupt_at is None)
+    observation_limit = max(300, seconds) if manual_play else 300
+    if not 0 <= args.observe_after_visual_failure_seconds <= observation_limit:
+        parser.error(f"--observe-after-visual-failure-seconds must be between 0 and {observation_limit}")
     if not math.isfinite(args.input_delay) or args.input_delay < 0:
         parser.error("--input-delay must be finite and nonnegative")
     if args.input_pulses is not None and args.input_pulses < 1:
