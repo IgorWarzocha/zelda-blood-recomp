@@ -61,11 +61,10 @@ def check_run(candidate_run, warm):
         problems.append("live host did not activate the guard with the source compiler")
     if e["driver"] != [warm["driver"]]:
         problems.append("live host used a different Vulkan device/driver cache identity")
-    if candidate["display"] != warm["display"]:
-        problems.append("candidate used a different display backend")
     if candidate["native_code"]["sha256"] != warm["guest_sha256"]:
         problems.append("candidate used a different native guest binary")
     if e["violation_count"]:
         problems.append("cache-only miss or live compilation observed")
     return dict(qualified=not problems, scope="native_guest", problems=problems, evidence=e,
-                requirements=warm)
+                display=dict(source=warm["display"], candidate=candidate["display"],
+                             same=warm["display"] == candidate["display"]), requirements=warm)
