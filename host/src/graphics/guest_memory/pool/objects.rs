@@ -48,8 +48,7 @@ impl Entries {
 pub(in crate::graphics) struct BufferObjects {
     pools: Entries,
     buffers: buffers::Shared,
-    authority: super::super::coherency::Authority,
-    pending_alias_retires: super::super::PendingAliasRetires,
+    pending_direct_flushes: super::super::coherency::PendingDirectFlushes,
 }
 
 impl BufferObjects {
@@ -77,9 +76,8 @@ impl BufferObjects {
         Ok(p.size - offset)
     }
 
-    /// Fast path for `nvn{MemoryPool,Buffer}{Flush,Invalidate}MappedRange` without
-    /// acquiring `owners.gpu`. Returns `Ok(false)` only when fallback to `owners.gpu`
-    /// is required (non-direct-coherent flush or unguarded host invalidate).
+    /// Guarded invalidates are lazy; host-coherent flushes hand the exact
+    /// backing to the graphics owner without waiting for it here.
     pub(in crate::graphics) fn try_mapped_range(
         &self,
         call: &mut Call<'_>,
@@ -121,17 +119,10 @@ impl BufferObjects {
         }
         let _flush = platform::frame_trace::Span::begin(
             "nvn_mapped_flush",
-            format_args!("bytes={}", x[2]),
+            format_args!("bytes={} direct=true", x[2]),
         );
-        let end = add(start, x[2])?;
-        let gaps = self.authority.direct_coherent_flush_gaps(start, end)?;
-        let base = pool.cpu_slice(start, x[2])?.address();
-        for gap in gaps {
-            let phys_start = base + (gap.start - start);
-            let phys_range = phys_start..phys_start + (gap.end - gap.start);
-            super::super::raw_words::clear_direct_shadows(&phys_range);
-            self.pending_alias_retires.push(phys_range);
-        }
+        self.pending_direct_flushes
+            .push(super::super::coherency::DirectFlush::new(&pool, start, x[2])?);
         Ok(true)
     }
 
@@ -204,8 +195,7 @@ impl Resources {
         BufferObjects {
             pools: self.pools.entries.clone(),
             buffers: self.pools.buffers.clone(),
-            authority: self.coherence.authority.clone(),
-            pending_alias_retires: self.pending_alias_retires.clone(),
+            pending_direct_flushes: self.pending_direct_flushes.clone(),
         }
     }
 }

@@ -28,6 +28,11 @@ impl Resources {
             format_args!("programs={}", logical.len() - preparation.prepared),
         );
         while let Some(program) = logical.get(preparation.prepared) {
+            // A new alias prefix may start after a fast SDK flush while the
+            // worker still owns the device (e.g. after a guarded-image cut).
+            if preparation.aliases.is_none() {
+                self.drain_pending_alias_retires();
+            }
             if self.has_pending_image_import(program) {
                 if !preparation.is_empty() || wait_pending {
                     return Ok(PreparedIssue::GuardedImage);

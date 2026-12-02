@@ -250,6 +250,15 @@ mod direct_coherent {
         guard.remove_range(phys_range);
     }
 
+    pub(in crate::graphics::guest_memory) fn clear_direct_image_shadows(phys_range: &Range<u64>) {
+        if SHADOW_COUNT.load(Ordering::Acquire) == 0 || phys_range.is_empty() {
+            return;
+        }
+        let mut guard = registry().write().unwrap_or_else(|e| e.into_inner());
+        guard.image_shadows.remove(phys_range.clone());
+        guard.sync_shadow_count();
+    }
+
     pub(in crate::graphics::guest_memory) fn clear_direct_shadows_by_cpu(cpu_range: &Range<u64>) {
         if POOL_COUNT.load(Ordering::Acquire) == 0
             || SHADOW_COUNT.load(Ordering::Acquire) == 0
@@ -484,9 +493,9 @@ mod direct_coherent {
 }
 pub(in crate::graphics) use direct_coherent::has_in_flight_direct_cpu_write;
 pub(in crate::graphics::guest_memory) use direct_coherent::{
-    clear_direct_shadows, clear_direct_shadows_by_cpu, is_direct_coherent_bda,
-    record_direct_image_writes_batch, record_direct_raw_writes_batch, register_direct_pool,
-    unregister_direct_pool,
+    clear_direct_image_shadows, clear_direct_shadows, clear_direct_shadows_by_cpu,
+    is_direct_coherent_bda, record_direct_image_writes_batch, record_direct_raw_writes_batch,
+    register_direct_pool, unregister_direct_pool,
 };
 
 mod events {

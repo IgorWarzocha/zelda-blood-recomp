@@ -63,7 +63,7 @@ impl LinearInput {
         &self,
         device: &nvn::Device,
         source: CpuSourceBytes<'_>,
-        pending: Option<&Arc<CpuSourceStamp>>,
+        pending: Option<&CpuSourceStamp>,
         mut capture: impl FnMut(Refresh),
     ) -> Result<Option<Arc<CpuSourceStamp>>, BootFault> {
         let changes = if let Some(stamp) = pending {

@@ -85,7 +85,6 @@ type ImageWrites = BTreeMap<u64, Vec<ImagePage>>;
 struct Plan {
     lifetime: Weak<dyn Send + Sync>,
     buffers: Arc<buffers::Buffers>,
-    linear_inputs: Vec<(nvn::Surface, Arc<residency::LinearInput>)>,
     writes: Arc<[CpuSpan]>,
     image_raw_writes: Arc<[CpuSpan]>,
     images: ImageWrites,
@@ -200,7 +199,6 @@ impl Plan {
         let mut plan = Self {
             lifetime,
             buffers,
-            linear_inputs: Vec::new(),
             writes: Arc::default(),
             image_raw_writes: Arc::default(),
             images: BTreeMap::new(),
@@ -217,12 +215,8 @@ impl Plan {
         let needs_alias_entries = residency::AliasPoints::needs_image_entries(program);
         let (writes_mapping, alias_meta) = if has_tex_writes || needs_alias_entries {
             let mut entries = images.entries()?;
-            entries.collect_surfaces(
-                program,
-                has_tex_writes.then_some(&mut plan.pools),
-                &mut plan.linear_inputs,
-            )?;
             let writes_mapping = if has_tex_writes {
+                entries.collect_writer_pools(program, &mut plan.pools)?;
                 entries.append_writes(pools.index, program, &mut plan.images, &mut image_writes)?
             } else {
                 residency::MappingProof::default()

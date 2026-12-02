@@ -142,6 +142,7 @@ impl Cut<'_> {
             writers,
             None,
             &mut program_raw_clean,
+            |_| Ok(false),
         )
     }
 
@@ -154,6 +155,7 @@ impl Cut<'_> {
         writers: Option<&replicas::WriterProof>,
         mut written_geometries: Option<&mut smallvec::SmallVec<[usize; 8]>>,
         program_raw_clean: &mut bool,
+        mut refresh: impl FnMut(&rows::CpuInput) -> Result<bool, BootFault>,
     ) -> Result<SealedCopies, BootFault> {
         let mut work = Copies::default();
         raw_writes.clear();
@@ -300,10 +302,12 @@ impl Cut<'_> {
         let mut unready: smallvec::SmallVec<[rows::Group<'a>; 8]> = smallvec::SmallVec::new();
         let mut exclusive_skipped: smallvec::SmallVec<[rows::Group<'a>; 4]> =
             smallvec::SmallVec::new();
+        let mut cpu_inputs = smallvec::SmallVec::<[&rows::CpuInput; 2]>::new();
         let allow_exclusive_skip = raw_writes.is_empty();
         match images {
             Images::Point(point, selected) => {
                 point.visit_groups(selected, |group| {
+                    cpu_inputs.extend(&group.effect.cpu_inputs);
                     if self.state.replicas.group_ready(group) {
                         return;
                     }
@@ -335,6 +339,24 @@ impl Cut<'_> {
                 raw_writes.iter().cloned(),
                 unready.iter().copied().flat_map(rows::Group::writes),
             )?;
+        }
+        let mut current_cpu = smallvec::SmallVec::<[u64; 2]>::new();
+        for cpu in cpu_inputs {
+            let id = cpu.surface.identity();
+            if current_cpu.contains(&id) {
+                continue;
+            }
+            // A retained writer may not change the plane. A bridge from a
+            // prior GPU producer keeps GPU authority even if it made a mirror.
+            let pending = &self.state.pending;
+            let gpu_predecessor = pending.raw_writes.overlaps(&cpu.physical)
+                || pending.image_writes.overlaps(&cpu.physical)
+                || pending.current
+                    .overlaps(cpu.physical.clone())
+                    .any(|(_, owner)| !matches!(owner, OwnerPlane::CpuSeed));
+            if !gpu_predecessor && refresh(cpu)? {
+                current_cpu.push(id);
+            }
         }
         for &group in &unready {
             for access in group.all().filter(|a| a.read || predicate && a.write) {
@@ -381,6 +403,13 @@ impl Cut<'_> {
                         needed,
                         |part, source| {
                             match source {
+                                // A raw seed was captured for a different
+                                // consumer and can predate the current CPU image.
+                                OwnerPlane::CpuSeed
+                                    if current_cpu.contains(&image.surface.identity()) =>
+                                {
+                                    return;
+                                }
                                 OwnerPlane::Image(prior)
                                     if prior.surface.identity() == image.surface.identity() =>
                                 {

@@ -5,8 +5,15 @@ use std::mem::{size_of, size_of_val};
 pub(super) struct Effect {
     all: Box<[Access]>,
     writers: Box<[usize]>,
+    pub(super) cpu_inputs: Box<[CpuInput]>,
     pub(super) ready: Arc<AtomicU64>,
     pub(super) exclusive_ready: Arc<AtomicU64>,
+}
+
+pub(super) struct CpuInput {
+    pub surface: nvn::Surface,
+    pub input: Arc<super::super::LinearInput>,
+    pub physical: Range<u64>,
 }
 
 impl Effect {
@@ -19,6 +26,7 @@ impl Effect {
                 .filter_map(|(i, a)| a.write.then_some(i))
                 .collect(),
             all: all.into_boxed_slice(),
+            cpu_inputs: Box::default(),
             ready: Arc::default(),
             exclusive_ready: Arc::default(),
         }
@@ -44,6 +52,7 @@ impl Effect {
             + 2 * size_of::<AtomicU64>()
             + size_of_val(self.all.as_ref())
             + size_of_val(self.writers.as_ref())
+            + size_of_val(self.cpu_inputs.as_ref())
     }
 }
 

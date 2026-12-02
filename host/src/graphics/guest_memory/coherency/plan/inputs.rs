@@ -24,7 +24,7 @@ pub(super) struct CapturedInputs {
 #[derive(Default)]
 struct AdmittedInputs {
     images: ImageWrites,
-    linear_stamps: LinearStamps,
+    image_sources: ImageSources,
     direct_writes: Vec<CpuSpan>,
     sources: sources::Sources,
     operations: usize,
@@ -65,13 +65,12 @@ pub(in crate::graphics) struct OperationInput {
     original: nvn::Program,
     pub(super) plan: Arc<Plan>,
     seed: Option<seed::Seed>,
-    pub(super) linear_upload: Option<nvn::Program>,
-    linear_stamps: LinearStamps,
     report_demands: Vec<nvn::PhysicalSlice>,
     counts: Option<InputCounts>,
 }
 
-type LinearStamps = Vec<(Arc<residency::LinearInput>, Arc<CpuSourceStamp>)>;
+type ImageSources =
+    platform::fast_hash::FastHashMap<usize, (Arc<residency::LinearInput>, Arc<CpuSourceStamp>)>;
 
 impl OperationInput {
     pub(in crate::graphics::guest_memory) fn aliases(&self) -> &residency::AliasPoints {
@@ -130,7 +129,6 @@ impl IssueInputs {
     /// The caller inserts this seed at the current physical program boundary
     /// before taking it. It does not admit a possibly skipped body's writers.
     pub(in crate::graphics) fn admit_seed(&mut self, input: &mut OperationInput) {
-        self.admitted.linear_stamps.append(&mut input.linear_stamps);
         if let Some(counts) = input.counts.take() {
             self.admitted.counts.copied += counts.copied;
             self.admitted.counts.reused += counts.reused;
@@ -343,7 +341,7 @@ impl Resources {
             admitted:
                 AdmittedInputs {
                     images,
-                    linear_stamps,
+                    image_sources,
                     direct_writes,
                     sources,
                     operations,
@@ -479,7 +477,7 @@ impl Resources {
         }
         self.aliases.sync_pools(&self.pools);
         self.aliases.commit(aliases, &receipt, &releases);
-        for (input, stamp) in linear_stamps {
+        for (_, (input, stamp)) in image_sources {
             input.publish(stamp)?;
         }
         self.coherence.sources.commit(sources);

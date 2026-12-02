@@ -19,7 +19,7 @@ mod alias_geometry;
 mod aliases;
 mod initial;
 mod linear;
-pub(super) use linear::LinearInput;
+pub(super) use linear::{LinearInput, Refresh};
 mod intervals;
 mod mapping;
 pub(super) use intervals::{HoleCursor, Intervals};
@@ -306,29 +306,20 @@ impl Registry {
 }
 
 impl Entries {
-    /// Collect mandatory CPU-image inputs in the same pass as writer-pool lifetimes.
-    pub(super) fn collect_surfaces(
+    pub(super) fn collect_writer_pools(
         &self,
         program: &nvn::Program,
-        mut writer_pools: Option<&mut Vec<u64>>,
-        selected: &mut Vec<(nvn::Surface, Arc<LinearInput>)>,
+        writer_pools: &mut Vec<u64>,
     ) -> Result<(), BootFault> {
         for surface in program.texture_surfaces() {
             let id = surface.identity();
             let Some(owner) = self.owners.get(&id) else {
                 continue;
             };
-            if let Some(pools) = writer_pools.as_deref_mut() {
-                if !owner.pool.is_live() {
-                    return Err(fault(("retired NVN image allocation", id)));
-                }
-                pools.push(owner.pool.serial);
+            if !owner.pool.is_live() {
+                return Err(fault(("retired NVN image allocation", id)));
             }
-            if let Some(input) = &owner.linear
-                && !selected.iter().any(|(_, prior)| Arc::ptr_eq(prior, input))
-            {
-                selected.push((surface.clone(), input.clone()));
-            }
+            writer_pools.push(owner.pool.serial);
         }
         Ok(())
     }
