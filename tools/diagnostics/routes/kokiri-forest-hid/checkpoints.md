@@ -1,0 +1,1 @@
+Pause 5 (Link on the ladder) marks where Igor saw white petals flicker in and out. The saved still may catch a correctly rendered frame. For route matching, check Link's position on the ladder and the camera view. For the visual defect, inspect successive frames around the approach and pause; a clean still neither contradicts the observation nor verifies a fix.
