@@ -436,6 +436,11 @@ fn prepare_request(
     {
         return 0;
     }
+    if platform::replay_cache_only() {
+        // Speculation may prefetch existing bytes, but only real guest demand
+        // may reject a replay for missing coverage.
+        return 1;
+    }
     // Keep discovering independent exact requests while the shared compiler
     // owner performs cold work. Admission does not retain a separate producer.
     match predictions.submit(Arc::new(request), flights, origin) {

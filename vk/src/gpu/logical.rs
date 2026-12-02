@@ -111,6 +111,12 @@ impl Logical {
                 .get_physical_device_features2(adapter.physical, &mut query)
         };
         let queried_core = query.features;
+        if platform::replay_cache_only() && supported13.pipeline_creation_cache_control == 0 {
+            eprintln!(
+                "replay.cache_only unavailable owner=vulkan feature=pipelineCreationCacheControl"
+            );
+            return Err(Error::Unsupported);
+        }
         let mut sampler_features = samplers::Features::query(
             loaded.instance(),
             adapter.physical,

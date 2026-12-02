@@ -163,6 +163,20 @@ fn pipeline_result(
     }
 }
 
+fn replay_pipeline_result(
+    result: Result<vk::Pipeline, vk::Result>,
+    owner: &str,
+    probe: bool,
+) -> Result<vk::Pipeline, vk::Result> {
+    if !probe
+        && platform::replay_cache_only()
+        && matches!(result, Err(vk::Result::PIPELINE_COMPILE_REQUIRED))
+    {
+        eprintln!("replay.cache_only miss owner={owner} error=PIPELINE_COMPILE_REQUIRED");
+    }
+    result
+}
+
 /// Create a dynamic-rendering pipeline with dynamic viewport and scissor.
 /// Shader modules are transient; the caller owns the returned pipeline and layout.
 ///
@@ -454,7 +468,8 @@ unsafe fn create_graphics_inner(
     if let Some(capture) = options.capture {
         info.flags |= capture.flags();
     }
-    if options.cache_only {
+    let cache_only = options.cache_only || platform::replay_cache_only();
+    if cache_only {
         info.flags |= vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED;
     }
     let mut rates =
@@ -494,20 +509,26 @@ unsafe fn create_graphics_inner(
             .push_next(&mut flags2)
             .flags(vk::PipelineCreateFlags::empty());
     }
-    let pipeline = pipeline_result(
+    let result = pipeline_result(
         device,
         match &shard {
-            Some(job) => job.cache().create_graphics_traced(
-                device,
-                &[info],
-                options.trace_id,
-                options.cache_only,
-            ),
+            Some(job) => {
+                job.cache()
+                    .create_graphics_traced(device, &[info], options.trace_id, cache_only)
+            }
             None => unsafe {
                 device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
             },
         },
-    )?;
+    );
+    let owner = match part {
+        None => "vulkan_graphics",
+        Some(GraphicsLibraryPart::VertexInput) => "vulkan_gpl_vertex_input",
+        Some(GraphicsLibraryPart::PreRaster) => "vulkan_gpl_pre_raster",
+        Some(GraphicsLibraryPart::FragmentShader) => "vulkan_gpl_fragment",
+        Some(GraphicsLibraryPart::FragmentOutput) => "vulkan_gpl_output",
+    };
+    let pipeline = replay_pipeline_result(result, owner, options.cache_only)?;
     if part.is_none()
         && let Some(capture) = options.capture
     {
@@ -565,17 +586,27 @@ pub unsafe fn link_device_graphics_libraries(
     use_heap: bool,
 ) -> Result<vk::Pipeline, vk::Result> {
     let mut library_info = vk::PipelineLibraryCreateInfoKHR::default().libraries(libraries);
-    let mut flags2 = vk::PipelineCreateFlags2CreateInfoKHR::default()
-        .flags(vk::PipelineCreateFlags2KHR::from_raw(PIPELINE_FLAG));
+    let flags = if platform::replay_cache_only() {
+        vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED
+    } else {
+        vk::PipelineCreateFlags::empty()
+    };
+    let mut flags2 = vk::PipelineCreateFlags2CreateInfoKHR::default().flags(
+        vk::PipelineCreateFlags2KHR::from_raw(PIPELINE_FLAG | u64::from(flags.as_raw())),
+    );
     let mut info = vk::GraphicsPipelineCreateInfo::default()
+        .flags(flags)
         .layout(vk::PipelineLayout::null())
         .push_next(&mut library_info);
     if use_heap {
-        info = info.push_next(&mut flags2);
+        info = info
+            .push_next(&mut flags2)
+            .flags(vk::PipelineCreateFlags::empty());
     }
-    pipeline_result(device, unsafe {
+    let result = pipeline_result(device, unsafe {
         device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
-    })
+    });
+    replay_pipeline_result(result, "vulkan_gpl_link", false)
 }
 
 /// Create a compute pipeline with the same prepared shader ABI as graphics.
@@ -609,14 +640,14 @@ pub unsafe fn create_device_compute_artifact(
         stage.flags |= vk::PipelineShaderStageCreateFlags::REQUIRE_FULL_SUBGROUPS;
     }
     let mut flags = capture.map_or(vk::PipelineCreateFlags::empty(), |c| c.flags());
-    if cache_only {
+    if cache_only || platform::replay_cache_only() {
         flags |= vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED;
     }
     let info = vk::ComputePipelineCreateInfo::default()
         .flags(flags)
         .stage(stage)
         .layout(layout);
-    let pipeline = pipeline_result(
+    let result = pipeline_result(
         device,
         match &shard {
             Some(job) => job.cache().create_compute(device, &[info]),
@@ -624,7 +655,8 @@ pub unsafe fn create_device_compute_artifact(
                 device.create_compute_pipelines(vk::PipelineCache::null(), &[info], None)
             },
         },
-    )?;
+    );
+    let pipeline = replay_pipeline_result(result, "vulkan_compute", cache_only)?;
     if let Some(capture) = capture {
         capture.complete(pipeline, shader);
     }

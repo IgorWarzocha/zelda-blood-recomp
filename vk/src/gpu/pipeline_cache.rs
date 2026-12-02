@@ -252,6 +252,17 @@ impl PipelineCache {
             .zip(&mut feedback_infos)
             .map(|(info, feedback)| info.push_next(feedback))
             .collect();
+        let fail_on_compile = vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED;
+        let guard_added = platform::replay_cache_only()
+            && infos
+                .iter()
+                .any(|info| !info.flags.contains(fail_on_compile));
+        if guard_added {
+            // The compute utility path uses legacy flags (unlike graphics).
+            for info in &mut instrumented {
+                info.flags |= fail_on_compile;
+            }
+        }
         let state = self.creation_state(device);
         let call = self.progress.begin("compute", infos.len());
         let result = unsafe { device.create_compute_pipelines(state.handle, &instrumented, None) };
@@ -262,13 +273,20 @@ impl PipelineCache {
             result,
             |infos| unsafe { device.create_compute_pipelines(state.handle, infos, None) },
         );
-        if result.is_ok() {
+        if result.is_ok() && !guard_added {
             state.generation.fetch_add(
                 cache_updates(&feedback, infos.iter().map(|info| info.flags)),
                 Ordering::Relaxed,
             );
         }
-        call.finish(result.is_ok());
+        if matches!(&result, Err((_, vk::Result::PIPELINE_COMPILE_REQUIRED))) && guard_added {
+            eprintln!(
+                "replay.cache_only miss owner=vulkan_utility_compute error=PIPELINE_COMPILE_REQUIRED"
+            );
+            call.cache_probe_miss();
+        } else {
+            call.finish(result.is_ok());
+        }
         result
     }
 

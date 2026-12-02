@@ -55,6 +55,20 @@ struct ColdCompilation {
 }
 
 impl ColdCompilation {
+    fn require_allowed(source: &Source, key: &[u8; 32]) -> Result<(), CompileFailure> {
+        if !platform::replay_cache_only() {
+            return Ok(());
+        }
+        publish_compilation(format!(
+            "replay.cache_only miss owner=native_shader source={} key={}\n",
+            crate::identity::hex_encode(&source.identity()),
+            crate::identity::hex_encode(key),
+        ));
+        Err(CompileFailure::SourcePersistence(
+            "replay requires a prepared native shader artifact".into(),
+        ))
+    }
+
     fn begin(source: &Source, key: &[u8; 32], stage: Stage) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let sequence = NEXT
@@ -332,6 +346,7 @@ impl Compiler {
         let canonical = artifact_store::specialization(source, specialization)?;
         let normal = artifact_store::key(source, &canonical);
         let key = optimizer::bounded::key(&normal);
+        ColdCompilation::require_allowed(source, &key)?;
         let mut receipt = ColdCompilation::begin(source, &key, source.info()?.stage);
         let artifact = super::lowering::compile_after_allocation_failure(source, &canonical)?;
         let root = self.directory.as_ref().ok_or_else(|| {
@@ -400,11 +415,12 @@ impl Compiler {
                 return Ok((ArtifactUse(key), artifact));
             }
             Ok(None) => (),
-            Err(error) => eprintln!("native artifact rejected, recompiling: {error}"),
+            Err(error) => eprintln!("native artifact rejected: {error}"),
         }
         optimizer::check_cancel()?;
         let normal_key = keys.normal;
         let large_key = keys.large;
+        ColdCompilation::require_allowed(source, &normal_key)?;
         let mut receipt = ColdCompilation::begin(source, &normal_key, source.info()?.stage);
         let (artifact, large_cfg) = super::lowering::compile(source, specialization)?;
         optimizer::check_cancel()?;

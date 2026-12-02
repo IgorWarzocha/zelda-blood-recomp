@@ -75,6 +75,14 @@ impl DriverWork {
         match probe {
             Ok(true) => {}
             Err(error) => job.reject(error),
+            Ok(false) if platform::replay_cache_only() => {
+                eprintln!(
+                    "replay.cache_only miss owner={} pso={pso} recipe={} error=PIPELINE_COMPILE_REQUIRED",
+                    kind.trace(),
+                    observed_graphics.unwrap_or("-")
+                );
+                job.reject(nvn::abi::Result::PIPELINE_COMPILE_REQUIRED.into());
+            }
             Ok(false) => {
                 let mut pool = self.0.pool.lock().map_err(fault)?;
                 if self.0.stopped.load(Ordering::Acquire) {

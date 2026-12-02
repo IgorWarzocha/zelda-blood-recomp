@@ -88,6 +88,12 @@ mod bootstrap {
             let guest = &mut *guest;
             crate::presentation::observe_native_work(&guest.device)?;
             let root = initialize(guest, cache)?;
+            if platform::replay_cache_only() {
+                eprintln!(
+                    "replay.cache_only active scope=native_guest compiler={}",
+                    shader::native::compiler_identity()
+                );
+            }
             guest.shaders.start_shader_lead(&root, guest.device.caps());
             eprintln!(
                 "nvn: pipeline preparation finished native=true compiler={}; live request owners ready, historical inventory owned offline; graphics_miss_receipts=true",
