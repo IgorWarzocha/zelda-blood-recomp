@@ -1,8 +1,8 @@
 //! Local startup publishes CPU products into the ordinary live compiler store.
 use super::*;
 use serde::{Deserialize, Serialize};
-mod receipt;
 mod libraries;
+mod receipt;
 pub use libraries::ArchiveLibraries;
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -64,7 +64,9 @@ impl ArchiveStageReport {
             && self.compute_sources <= self.sources
             && self.compute_candidates.len() <= self.compute_sources
             && self.compute_candidates.len() <= self.products
-            && self.libraries.is_accounted(self.products - self.compute_candidates.len())
+            && self
+                .libraries
+                .is_accounted(self.products - self.compute_candidates.len())
             && self
                 .compute_candidates
                 .windows(2)
@@ -138,7 +140,14 @@ pub fn prepare_archive_stages(
                 discovery::prepare_shader_sources_with_assets(romfs, cache, &mut |done, total| {
                     progress("Reading shader archive plan", done, total)
                 })?;
-            if prepare_candidates(&root, assets, target, &mut report, true, &mut progress)? {
+            if prepare_candidates(
+                &root,
+                Some(assets),
+                target,
+                &mut report,
+                true,
+                &mut progress,
+            )? {
                 return publish(&root, romfs, target, inputs, report);
             }
             eprintln!(
@@ -155,12 +164,50 @@ pub fn prepare_archive_stages(
         discovery::prepare_shader_sources_with_assets(romfs, cache, &mut |done, total| {
             progress(DISCOVERY, done, total)
         })?;
-    let inventory =
-        shader::archive::SourceInventory::load_native(&root).map_err(|error| error.0)?;
-    let stages = inventory
+    let mut report = prepare_originals(&root, target, None, &mut progress)?;
+    prepare_candidates(
+        &root,
+        Some(assets),
+        target,
+        &mut report,
+        false,
+        &mut progress,
+    )?;
+    publish(&root, romfs, target, inputs, report)
+}
+
+/// Explicit bounded developer selection. It uses the ordinary products but
+/// cannot publish or replace the complete archive pass receipt.
+pub fn prepare_selected_archive_stages(
+    root: &Path,
+    target: CpuPreparationTarget,
+    selected: &HashSet<[u8; 32]>,
+    mut progress: impl FnMut(&'static str, usize, usize) -> Result<(), String>,
+) -> Result<ArchiveStageReport, Error> {
+    n::verify_optimizer().map_err(|error| error.to_string())?;
+    let mut report = prepare_originals(root, target, Some(selected), &mut progress)?;
+    prepare_candidates(root, None, target, &mut report, false, &mut progress)?;
+    Ok(report)
+}
+
+fn prepare_originals(
+    root: &Path,
+    target: CpuPreparationTarget,
+    selected: Option<&HashSet<[u8; 32]>>,
+    progress: &mut impl FnMut(&'static str, usize, usize) -> Result<(), String>,
+) -> Result<ArchiveStageReport, Error> {
+    let inventory = shader::archive::SourceInventory::load_native(root).map_err(|error| error.0)?;
+    let nominated = |stage: &shader::archive::SourceStage| {
+        selected.is_none_or(|sources| sources.contains(&stage.source))
+    };
+    let programs = inventory
         .programs
         .iter()
-        .flat_map(|program| &program.stages);
+        .filter(|program| program.stages.iter().any(nominated));
+    let stages = programs
+        .clone()
+        .flat_map(|program| &program.stages)
+        .filter(|stage| nominated(stage));
     let declared_stages = stages.clone().count();
     let independent = libraries::independent_sources(&inventory);
     let compute_sources = stages
@@ -173,11 +220,11 @@ pub fn prepare_archive_stages(
     let digests: Vec<_> = stages
         .filter_map(|stage| seen.insert(stage.source).then_some(stage.source))
         .collect();
-    if digests.is_empty() {
-        return Err("checked archive has no native stage declarations".into());
+    if digests.is_empty() || selected.is_some_and(|sources| sources.len() != digests.len()) {
+        return Err("empty archive stage scope or selection outside checked archive".into());
     }
     let mut report = ArchiveStageReport {
-        declared_programs: inventory.programs.len(),
+        declared_programs: programs.count(),
         declared_stages,
         compute_sources,
         sources: digests.len(),
@@ -186,13 +233,13 @@ pub fn prepare_archive_stages(
     drop(inventory);
     drop(seen);
     let mut compiler = n::Compiler::default();
-    compiler.set_directory(&root);
+    compiler.set_directory(root);
     const ORIGINALS: &str = "Preparing archive shader stages";
     progress(ORIGINALS, 0, digests.len())?;
     for begin in (0..digests.len()).step_by(sources::CHUNK_SIZE) {
         let assigned: Vec<_> = (begin..(begin + sources::CHUNK_SIZE).min(digests.len())).collect();
         sources::compile_filtered(
-            &root,
+            root,
             &digests,
             &[],
             target,
@@ -210,7 +257,10 @@ pub fn prepare_archive_stages(
                             if (artifact.stage == n::Stage::Fragment
                                 || (artifact.stage == n::Stage::Vertex
                                     && target.canonical_vertex_inputs))
-                                && artifact.interface.required_features.runtime_descriptor_array
+                                && artifact
+                                    .interface
+                                    .required_features
+                                    .runtime_descriptor_array
                                 && artifact
                                     .interface
                                     .image_uses
@@ -260,13 +310,12 @@ pub fn prepare_archive_stages(
     report.compute_candidates.sort_unstable();
     report.libraries.finish();
     report.mixed_sampled_sources.sort_unstable();
-    prepare_candidates(&root, assets, target, &mut report, false, &mut progress)?;
-    publish(&root, romfs, target, inputs, report)
+    Ok(report)
 }
 
 fn prepare_candidates(
     root: &Path,
-    assets: shader::archive::vertex_profiles::Inventory,
+    assets: Option<shader::archive::vertex_profiles::Inventory>,
     target: CpuPreparationTarget,
     report: &mut ArchiveStageReport,
     retry: bool,
@@ -276,15 +325,18 @@ fn prepare_candidates(
     progress(VERTEX_INPUTS, 0, 0)?;
     let mut candidates = candidates::Candidates::new(
         root,
-        Some(assets),
+        assets,
         target,
         Some((target.graphics_subgroups, target.sampled_limit)),
         |done, total| progress(VERTEX_INPUTS, done, total),
     )?;
     const MIXED_LAYOUTS: &str = "Planning archive sampled layouts";
-    candidates.append_mixed_sampled(root, &report.mixed_sampled_sources, target, |done, total| {
-        progress(MIXED_LAYOUTS, done, total)
-    })?;
+    candidates.append_mixed_sampled(
+        root,
+        &report.mixed_sampled_sources,
+        target,
+        |done, total| progress(MIXED_LAYOUTS, done, total),
+    )?;
     const CANDIDATES: &str = "Preparing archive shader variants";
     let assigned: Vec<_> = if retry {
         if report.candidate_jobs != candidates.len()

@@ -1,35 +1,93 @@
 //! Asset-owned preparation on the device that would execute the guest.
 use super::{BootFault, fault, guest_shaders, native_backend::GuestDevice, native_window::Screen};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
-pub(super) fn prepare_selected_compute(
+pub(super) fn prepare_selected_originals(
     guest: &mut GuestDevice,
     root: &Path,
     sources: &[[u8; 32]],
     cancel: Option<PathBuf>,
 ) -> Result<bool, BootFault> {
-    let mut screen = Screen::new("Preparing selected compute pipelines", cancel);
-    let result = guest.shaders.prepare_archive_compute(
-        &guest.device,
-        root,
-        sources,
-        |phase, done, total| screen.show(&mut guest.renderer, phase, done, total),
-    );
+    let mut compute_sources = Vec::new();
+    let mut graphics_sources = HashSet::new();
+    for id in sources {
+        let source = shader::native::Source::load_original(root, id).map_err(fault)?;
+        if source.info().map_err(fault)?.stage == shader::native::Stage::Compute {
+            compute_sources.push(*id);
+        } else {
+            graphics_sources.insert(*id);
+        }
+    }
+    let mut screen = Screen::new("Preparing selected original shader products", cancel);
+    let result = (|| {
+        let mut complete = true;
+        if !graphics_sources.is_empty() {
+            let target = guest_shaders::archive_target(guest.device.caps());
+            let started = Instant::now();
+            let stages = shader_prep::prepare_selected_archive_stages(
+                root,
+                target,
+                &graphics_sources,
+                |phase, done, total| {
+                    screen
+                        .show(&mut guest.renderer, phase, done, total)
+                        .map_err(|error| error.to_string())
+                },
+            )
+            .map_err(fault)?;
+            eprintln!(
+                "nvn: archive stage products scope=selected programs={} declarations={} sources={} \
+                 products={} typed={} unavailable={} candidate_products={} candidate_unavailable={} \
+                 elapsed_ms={} no_title_coverage=true",
+                stages.declared_programs,
+                stages.declared_stages,
+                stages.sources,
+                stages.products,
+                stages.requires_runtime_specialization,
+                stages.unavailable,
+                stages.candidate_products,
+                stages.candidate_unavailable,
+                started.elapsed().as_millis(),
+            );
+            complete &= guest.shaders.prepare_archive_libraries(
+                &guest.device,
+                root,
+                target,
+                &stages,
+                |phase, done, total| screen.show(&mut guest.renderer, phase, done, total),
+            )? && stages.libraries.candidates().len() == stages.sources
+                && stages.candidate_unavailable == 0;
+        }
+        if !compute_sources.is_empty() {
+            let compute = guest.shaders.prepare_archive_compute(
+                &guest.device,
+                root,
+                &compute_sources,
+                |phase, done, total| screen.show(&mut guest.renderer, phase, done, total),
+            )?;
+            eprintln!(
+                "nvn: archive driver compute scope=selected candidates={} cache_hits={} created={} \
+                 shared_product={} declined={} failed={} elapsed_ms={} no_title_coverage=true",
+                compute_sources.len(),
+                compute.cache_hits,
+                compute.created,
+                compute.shared,
+                compute.declined,
+                compute.failed,
+                compute.elapsed_ms,
+            );
+            complete &= compute.declined == 0 && compute.failed == 0;
+        }
+        Ok::<_, BootFault>(complete)
+    })();
     let finished = screen.finish(&mut guest.renderer);
-    let compute = result?;
+    let complete = result?;
     finished?;
-    eprintln!(
-        "nvn: archive driver compute scope=selected candidates={} cache_hits={} created={} \
-         shared_product={} declined={} failed={} elapsed_ms={} no_title_coverage=true",
-        sources.len(),
-        compute.cache_hits,
-        compute.created,
-        compute.shared,
-        compute.declined,
-        compute.failed,
-        compute.elapsed_ms,
-    );
-    Ok(compute.declined == 0 && compute.failed == 0)
+    Ok(complete)
 }
 
 pub(super) fn prepare(

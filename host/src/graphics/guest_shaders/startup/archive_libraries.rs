@@ -18,7 +18,7 @@ impl State {
         target: CpuPreparationTarget,
         stages: &ArchiveStageReport,
         mut progress: impl FnMut(&'static str, usize, usize) -> Result<(), BootFault>,
-    ) -> Result<(), BootFault> {
+    ) -> Result<bool, BootFault> {
         const LABEL: &str = "Preparing independent graphics pipeline libraries";
         let driver = device.pipeline_compiler();
         let caps = driver.caps();
@@ -30,7 +30,7 @@ impl State {
                 "nvn: archive driver GPL declined candidates={}: no device-qualified persisted heap GPL",
                 roster.candidates().len(),
             );
-            return Ok(());
+            return Ok(false);
         }
         let mixed = stages.mixed_sampled_candidates();
         let jobs: Vec<_> = roster
@@ -45,6 +45,8 @@ impl State {
             .collect();
         let started = Instant::now();
         let device_local_before = device.local_memory_budget();
+        let mut device_local_peak = device_local_before.map(|sample| sample[0]);
+        let mut sampled = started;
         let rss_before = platform::memory::memory_pressure().and_then(|p| p.rss_bytes);
         let mut template = n::Compiler::default();
         template.set_directory(root);
@@ -93,6 +95,12 @@ impl State {
                 result.map_err(fault)
             },
             |result| {
+                if sampled.elapsed().as_millis() >= 50
+                    && let Some([usage, _]) = device.local_memory_budget()
+                {
+                    device_local_peak = device_local_peak.max(Some(usage));
+                    sampled = Instant::now();
+                }
                 if let Some((index, result)) = result {
                     use nvn::StageLibrary::{Cached, Compiled, Skipped};
                     done += 1;
@@ -119,11 +127,13 @@ impl State {
         let base = roster.candidates().len();
         let rss_after = platform::memory::memory_pressure().and_then(|p| p.rss_bytes);
         let device_local_after = device.local_memory_budget();
+        device_local_peak = device_local_peak.max(device_local_after.map(|sample| sample[0]));
         eprintln!(
             "nvn: archive driver GPL sources={all_graphics} base={base} mixed={} \
              coupled={} rate_export={} noncanonical_vertex={} unready={} \
              cache_only_accepted={} created={} declined={} failed={} elapsed_ms={} \
              device_local_before={device_local_before:?} device_local_after={device_local_after:?} \
+             device_local_sampled_peak={device_local_peak:?} \
              rss_before={rss_before:?} rss_after={rss_after:?} installed_handles=0 \
              scope=independent-default-rate not_executable_coverage=true",
             jobs.len() - base,
@@ -137,6 +147,6 @@ impl State {
             report.failed,
             started.elapsed().as_millis(),
         );
-        Ok(())
+        Ok(report.declined == 0 && report.failed == 0)
     }
 }

@@ -40,7 +40,7 @@ pub(crate) fn prepare(
     }
     let selected = match selected {
         Some(Selection::Originals(sources)) => {
-            return startup::prepare_selected_compute(&mut guest, &root, &sources, cancel);
+            return startup::prepare_selected_originals(&mut guest, &root, &sources, cancel);
         }
         Some(Selection::Retained { compute, graphics }) => Some((compute, graphics)),
         None => None,
@@ -159,7 +159,7 @@ fn read_selection(path: &Path, root: &Path) -> Result<Selection, BootFault> {
         Ok(Selection::Originals(originals))
     } else {
         Err(fault(
-            "original compute selection cannot mix with retained pipelines",
+            "original shader selection cannot mix with retained pipelines",
         ))
     }
 }
