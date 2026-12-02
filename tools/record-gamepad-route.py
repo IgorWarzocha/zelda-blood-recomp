@@ -14,7 +14,7 @@ With no TAKE, --check-route uses the committed Kokiri Forest input. A headless
 """
 
 import argparse
-from contextlib import closing
+from contextlib import ExitStack, closing
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -266,7 +266,8 @@ def replay(args, out):
     spool.touch(exist_ok=False)
     env = os.environ.copy()
     for prefix in ("DKB_", "TOTK_"):
-        for key in ("INPUT_SCRIPT", "LIVE_INPUT", "INPUT_RECORD", "INPUT", "INPUT_REPLAY", "INPUT_NPAD_REPLAY"):
+        for key in ("INPUT_SCRIPT", "LIVE_INPUT", "INPUT_RECORD", "INPUT", "INPUT_REPLAY",
+                    "INPUT_REPLAY_OBSERVED", "INPUT_NPAD_REPLAY"):
             env.pop(prefix + key, None)
     # Ordinary live input is bypassed by the replay owner. The runner still
     # uses its path to witness an external controller request during load.
@@ -309,6 +310,118 @@ def route_plan(args, take):
                   args.source_deadzone / 100, references), source
 
 
+def timed_npad(args, out):
+    from diagnostics._npad_replay import capture, plan
+    from diagnostics._replay_warm import check_run, warm_requirements
+
+    take = args.npad_replay.resolve(strict=True)
+    private = args.reference_images.resolve(strict=True)
+    source = args.source_run.resolve(strict=True)
+    provenance = json.loads((take / "route.json").read_text())
+    if (provenance["source_take"], provenance["source_run"]) != (private.name, source.name) or (
+            Path((private / "owned-run.txt").read_text().strip()).resolve() != source):
+        raise ValueError("private source receipt does not belong to the take")
+    if json.loads((private / "route-readiness.json").read_text())["recording_readiness"] != "verified":
+        raise ValueError("source recording was not verified and closed")
+    route = plan(take, private)
+    receipt = json.loads((private / "profile-source.json").read_text())
+    starting = (private / "profile-start").resolve(strict=True)
+    if Path(receipt["initial_profile"]).resolve() != starting or hash_profile(starting) != receipt["copied"]:
+        raise ValueError("private frozen profile no longer matches the source receipt")
+    source_run = json.loads((source / "run.json").read_text())
+    if source_run["display"] != "gamescope-sdl" or source_run["cpu_budget"]["percent"] != args.cpu_limit:
+        raise ValueError("replay expected an SDL Gamescope source with matching CPU budget")
+    native = source_run["native_code"]
+    warm = warm_requirements(source)
+    out.mkdir(mode=0o700, parents=True)
+    profile = out / "profile"
+    copy_profile(starting, profile)
+    if hash_profile(profile) != receipt["copied"]:
+        raise ValueError("failed to clone the frozen starting profile")
+    cache = args.prepared_cache.resolve(strict=True)
+    if not cache.is_dir():
+        raise ValueError("prepared shader cache is not a directory")
+    (profile / "shader-cache").symlink_to(cache, target_is_directory=True)
+    (out / "profile-source.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    spool = out / "input-replay.txt"
+    spool.touch(exist_ok=False)
+    env = os.environ.copy()
+    for prefix in ("DKB_", "TOTK_"):
+        for key in ("INPUT_SCRIPT", "LIVE_INPUT", "INPUT_RECORD", "INPUT", "INPUT_REPLAY", "INPUT_NPAD_REPLAY"):
+            env.pop(prefix + key, None)
+    env.update(DKB_INPUT="none", DKB_INPUT_REPLAY=str(spool), DKB_LIVE_INPUT=str(spool),
+               DKB_INPUT_REPLAY_OBSERVED="1",
+               ZELDA_NPAD_PUBLICATION=str(out / NPAD_FILENAME), ZELDA_REPLAY_CACHE_ONLY="1")
+    seconds = math.ceil(route.legs[-1][0] / 1e9) + 45
+    command = [sys.executable, str(ROOT / "tools/run-game.py"), "performance",
+               "--private-display", "--movie-only", "--cpu-limit", str(args.cpu_limit),
+               "--profile", str(profile), "--native-code", native["path"], "--seconds", str(seconds),
+               "--host-executable", str(args.host_executable.resolve(strict=True)),
+               "--expected-compiler-id", warm["compiler"],
+               "--observe-after-visual-failure-seconds", str(seconds)]
+    if args.route_video:
+        # A visual trial, not an FPS run. Start before first recorded movement
+        # and continue through the final possible recorded text.
+        movement = route.legs[3][1][0][0] / 1e9
+        command += ["--record-video", str(seconds - movement),
+                    "--record-video-delay", str(max(0, movement - 7))]
+    if product := native.get("product"):
+        command += ["--native-product", product["receipt"]]
+    print(f"Timed headless replay: {out}", flush=True)
+    with ExitStack() as owned:
+        pid, host_fd = None, None
+
+        def bind_host():
+            nonlocal pid, host_fd
+            if pid is None and (found := host_for_take(out, required=False)) is not None:
+                try:
+                    fd = os.pidfd_open(found)
+                except ProcessLookupError:
+                    return None
+                owned.callback(os.close, fd)
+                if host_for_take(out, required=False) != found:
+                    raise RuntimeError("owned host changed during binding")
+                pid, host_fd = found, fd
+            return pid
+
+        game = subprocess.Popen(command, cwd=ROOT, env=env)
+        try:
+            captures, failure = capture(out, route, private, game, bind_host, spool,
+                                        native_sha=native["sha256"], profile=profile, compiler=warm["compiler"])
+        finally:
+            if game.poll() is None:
+                if host_fd is not None:
+                    try:
+                        signal.pidfd_send_signal(host_fd, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                else:
+                    game.send_signal(signal.SIGINT)
+                game.wait()
+    runner = out / "owned-run.txt"
+    clean_stop, cache_check = False, None
+    if runner.is_file():
+        run = Path(runner.read_text().strip())
+        try:
+            cache_check = check_run(run, warm)
+        except (OSError, ValueError, KeyError) as error:
+            cache_check = dict(qualified=False, problems=[str(error)])
+        if (run / "display-result.json").is_file() and (run / "runner-stop.json").is_file():
+            display = json.loads((run / "display-result.json").read_text())
+            clean_stop = (display["child_exit"] == display["compositor_exit"] == 0
+                          and not display["receipt_error"]
+                          and not json.loads((run / "runner-stop.json").read_text())["escalated"])
+    passed = (not failure and clean_stop and cache_check and cache_check["qualified"]
+              and len(captures) == len(route.checkpoints))
+    verdict = dict(first_miss=failure, checkpoints=captures, required_checkpoints=len(route.checkpoints),
+                   runner_exit=game.returncode, clean_stop=clean_stop, warm=cache_check,
+                   source_display=source_run["display"], replay_display="gamescope-headless",
+                   route_match="verified" if passed else "unqualified", glyphs="requires separate review")
+    (out / "route-readiness.json").write_text(json.dumps(verdict, indent=2) + "\n")
+    print(f"Timed replay receipt: {out / 'route-readiness.json'}", flush=True)
+    return 0 if passed else 2
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--device", help="gamepad /dev/input/eventN or by-id event symlink")
@@ -317,11 +430,14 @@ def main():
     parser.add_argument("--cpu-limit", type=int, default=99)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--replay", type=Path, metavar="TAKE", help="run an unqualified headless delivery trial")
+    mode.add_argument("--npad-replay", type=Path, metavar="TAKE", help="replay recorded guest control timing")
     mode.add_argument("--check-route", nargs="?", type=Path, metavar="TAKE", const=CANONICAL_ROUTE,
                       help="check the route and supplied receipts offline (default take: Kokiri Forest)")
     parser.add_argument("--source-run", type=Path, metavar="RUN", help="runner receipt for the original take")
     parser.add_argument("--reference-images", type=Path, metavar="DIR", help="private source checkpoint PNG directory")
     parser.add_argument("--trial", type=Path, metavar="DIR", help="private replay receipt and PNG directory for --check-route")
+    parser.add_argument("--prepared-cache", type=Path, help="prepared private cache for timed replay")
+    parser.add_argument("--route-video", action="store_true", help="capture the timed route for transient glyph review")
     binary = parser.add_mutually_exclusive_group()
     binary.add_argument("--build", action="store_true", help="rebuild the Rust host before running")
     binary.add_argument("--host-executable", type=Path, help="exact retained host executable to run")
@@ -333,13 +449,17 @@ def main():
         parser.error("invalid pause, run duration or CPU limit")
     if (args.replay or args.check_route) and (args.device or not 0 <= args.source_deadzone <= 50):
         parser.error("route modes require a valid source dead zone and no --device")
-    if args.replay and args.source_run is None:
-        parser.error("--replay requires --source-run")
+    if (args.replay or args.npad_replay) and args.source_run is None:
+        parser.error("replay requires --source-run")
+    if args.npad_replay and (args.device or not (args.reference_images and args.host_executable and args.prepared_cache)):
+        parser.error("timed replay requires private --reference-images, --host-executable and --prepared-cache")
+    if not args.npad_replay and (args.route_video or args.prepared_cache):
+        parser.error("--route-video and --prepared-cache require --npad-replay")
     if (args.build or args.host_executable) and args.check_route:
         parser.error("--check-route does not launch a host")
     if args.trial and not args.check_route:
         parser.error("--trial requires --check-route")
-    if not (args.replay or args.check_route) and (args.source_run or args.reference_images or args.load_after_pause is not None):
+    if not (args.replay or args.check_route or args.npad_replay) and (args.source_run or args.reference_images or args.load_after_pause is not None):
         parser.error("source receipt, references and load boundary require --replay or --check-route")
     if args.check_route:
         from diagnostics._gamepad_replay import route_report
@@ -355,10 +475,10 @@ def main():
                       stdout=subprocess.DEVNULL).returncode == 0:
         parser.error("another host is already running")
     label = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
-    out = ROOT / "build/gamepad-routes" / (f"{label}-replay" if args.replay else label)
-    if args.replay:
+    out = ROOT / "build/gamepad-routes" / (f"{label}-replay" if args.replay or args.npad_replay else label)
+    if args.replay or args.npad_replay:
         try:
-            return replay(args, out)
+            return timed_npad(args, out) if args.npad_replay else replay(args, out)
         except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
             parser.exit(2, f"Replay incomplete: {error}\n")
     import evdev
