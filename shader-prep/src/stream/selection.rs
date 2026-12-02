@@ -243,6 +243,7 @@ fn plan(
             &Plan {
                 index,
                 request: None,
+                archive_stage: None,
                 owner,
                 candidate: None,
                 state,

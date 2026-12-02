@@ -25,6 +25,7 @@ BATCH = 512
 SERVER_BATCH = 512
 SELECTION_LIMIT = 4096
 RECORD_LIMIT = 256 * 1024
+ARCHIVE_STAGES = {"vertex", "tess_control", "tess_eval", "geometry", "fragment", "compute", "task", "mesh"}
 
 
 def request_text(request):
@@ -110,6 +111,7 @@ class Selected:
         self.server_verified = False
         self.node_outcomes = {"desktop": Counter(), "server": Counter()}
         self.archive = None
+        self.archive_outcomes = {}
         self.status_at = self.journal_sync_at = 0
 
     def status(self, phase="preparing"):
@@ -128,7 +130,7 @@ class Selected:
 
     def record(self, canonical, state, result, node, verified):
         session = self.session
-        kind, source = self.owners[canonical]
+        kind, source, stage = self.owners[canonical]
         detail = result.get("detail")
         fingerprint = result.get("fingerprint")
         files = result.get("files", [])
@@ -145,7 +147,10 @@ class Selected:
             raise ValueError("invalid selected preparation outcome")
         publish_files(session, files, node=node, verified=verified)
         with self.publish_lock:
-            self.journal.write(json.dumps(dict(canonical=canonical, source=source, node=node, **result)) + "\n")
+            entry = dict(canonical=canonical, source=source, node=node, **result)
+            if stage is not None:
+                entry["archive_stage"] = stage
+            self.journal.write(json.dumps(entry) + "\n")
             now = time.monotonic()
             if now - self.journal_sync_at >= 1:
                 self.journal.flush()
@@ -154,8 +159,11 @@ class Selected:
         with self.lock:
             self.served[node] += 1
             self.node_outcomes[node][state] += 1
+            if stage is not None:
+                self.archive_outcomes[stage][state] += 1
             outcome = "typed" if state == "typed" else (
-                "unavailable" if fingerprint is None else "compute" if kind == "original" else kind)
+                "unavailable" if fingerprint is None else
+                ("compute" if stage == "compute" else "graphics") if kind == "original" else kind)
             self.counts[outcome] += 1
             self.status()
 
@@ -189,13 +197,20 @@ class Selected:
         if self.archive is not None:
             header = next(events, {})
             roster = header.get("archive_roster", "")
+            stages = header.get("stages")
             if (not isinstance(roster, str) or not HEX.fullmatch(roster)
                     or type(header.get("sources")) is not int or header["sources"] <= 0
-                    or type(header.get("programs")) is not int or header["programs"] <= 0):
+                    or type(header.get("programs")) is not int or header["programs"] <= 0
+                    or not isinstance(stages, dict) or not stages.keys() <= ARCHIVE_STAGES
+                    or any(not isinstance(row, dict) or set(row) != {"declarations", "sources"}
+                           or type(row["declarations"]) is not int or type(row["sources"]) is not int
+                           or not 0 < row["sources"] <= row["declarations"] for row in stages.values())
+                    or sum(row["sources"] for row in stages.values()) != header["sources"]):
                 raise ValueError("archive producer did not identify its checked declaration roster")
             if self.archive["expected_roster"] not in (None, roster):
                 raise ValueError("archive roster no longer matches the interrupted run")
             self.archive.update(header)
+            self.archive_outcomes = {stage: Counter() for stage in stages}
             atomic_text(session.directory / "archive-roster.json", json.dumps(header) + "\n")
             expected = header["sources"]
         else:
@@ -238,9 +253,16 @@ class Selected:
     def admit(self, index, line, event, verified):
         session = self.session
         state = event["state"]
+        kind = line.split("\t", 1)[0]
+        stage = event.get("archive_stage")
+        if (kind == "original") != (stage is not None) or (
+                stage is not None and stage not in self.archive_outcomes):
+            raise ValueError("selected archive source lacks its declared stage")
         self.planned[index] = state
         with self.ready:
             if event["state"] == "unavailable":
+                if stage is not None:
+                    self.archive_outcomes[stage]["unavailable"] += 1
                 self.counts["unavailable"] += 1
                 self.total += 1
                 self.status()
@@ -248,14 +270,13 @@ class Selected:
             canonical, source = event["canonical"], event["source"]
             if not HEX.fullmatch(canonical) or not HEX.fullmatch(source):
                 raise ValueError("invalid canonical shader plan identity")
-            kind = line.split("\t", 1)[0]
             if state == "alias":
-                if self.owners[canonical] != (kind, source):
+                if self.owners[canonical] != (kind, source, stage):
                     raise ValueError("canonical shader alias differs from its owner")
                 return
             if state not in ("warm", "cold", "typed") or canonical in self.owners:
                 raise ValueError("conflicting selected shader owner")
-            self.owners[canonical] = (kind, source)
+            self.owners[canonical] = (kind, source, stage)
             self.total += 1
             if state == "cold":
                 while len(self.pending) >= 4 * BATCH:
@@ -435,6 +456,16 @@ class Selected:
                     future.result()
         if self.pending or sum(self.counts.values()) != self.total:
             raise ValueError("not all selected canonical work has an outcome")
+        archive_stages = None
+        if self.archive is not None:
+            archive_stages = {}
+            for stage, declared in self.archive["stages"].items():
+                outcomes = self.archive_outcomes[stage]
+                if sum(outcomes.values()) != declared["sources"]:
+                    raise ValueError(f"archive source outcomes differ from declared {stage} roster")
+                archive_stages[stage] = dict(declared, reused_products=outcomes["warm"],
+                    new_products=outcomes["ready"], requires_runtime_specialization=outcomes["typed"],
+                    unavailable_sources=outcomes["unavailable"])
         for name in nodes:
             session.node_reports[name] = dict(completed_jobs=self.served[name],
                 verified=name == "desktop" or self.server_verified,
@@ -444,6 +475,8 @@ class Selected:
                         completed_jobs=self.total, unavailable_jobs=self.counts["unavailable"],
                         archive_sources=None if self.archive is None else self.archive["sources"],
                         archive_programs=None if self.archive is None else self.archive["programs"],
+                        archive_stages=archive_stages,
+                        runtime_specialization_enumerated=False if self.archive is not None else None,
                         typed_sources=self.counts["typed"], compute_products=self.counts["compute"],
                         graphics_products=self.counts["graphics"],
                         asset_candidates=None if self.archive is None else self.archive["asset_candidates"],

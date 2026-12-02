@@ -2,20 +2,21 @@
 use shader::native as n;
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct CpuPreparationTarget {
-    pub(super) compute_subgroup_size: u32,
-    pub(super) graphics_subgroups: [u32; 8],
-    pub(super) dynamic_texture_offsets: bool,
-    pub(super) cooperative_matrix: bool,
-    pub(super) vulkan_memory_model: bool,
-    pub(super) preserved_float16: bool,
-    pub(super) shader_fma: n::FmaFeatures,
-    pub(super) denorm_flush_32: bool,
-    pub(super) sampled_limit: u32,
+pub struct CpuPreparationTarget {
+    pub compute_subgroup_size: u32,
+    pub graphics_subgroups: [u32; 8],
+    pub dynamic_texture_offsets: bool,
+    pub cooperative_matrix: bool,
+    pub vulkan_memory_model: bool,
+    pub preserved_float16: bool,
+    pub shader_fma: n::FmaFeatures,
+    pub denorm_flush_32: bool,
+    pub sampled_limit: u32,
+    pub canonical_vertex_inputs: bool,
     /// Subgroup size when a compute workgroup is too large to pin to 32 lanes.
-    pub(super) device_subgroup_size: u32,
+    pub device_subgroup_size: u32,
     /// `maxComputeWorkgroupSubgroups`. `u32::MAX` means every workgroup fits.
-    pub(super) max_compute_workgroup_subgroups: u32,
+    pub max_compute_workgroup_subgroups: u32,
 }
 
 impl CpuPreparationTarget {
@@ -27,9 +28,10 @@ impl CpuPreparationTarget {
         let analysis = source.analysis().map_err(|e| e.to_string())?;
         let subgroup = match info.stage {
             n::Stage::Compute => self.compute_program_subgroup(info.local_size),
-            n::Stage::Task | n::Stage::Mesh => {
-                self.subgroup_for(self.graphics_subgroups[info.stage.native_index()], info.local_size)
-            }
+            n::Stage::Task | n::Stage::Mesh => self.subgroup_for(
+                self.graphics_subgroups[info.stage.native_index()],
+                info.local_size,
+            ),
             stage => self.graphics_subgroups[stage.native_index()],
         };
         if subgroup == 0 || !subgroup.is_power_of_two() || subgroup > 128 {
@@ -96,7 +98,7 @@ impl CpuPreparationTarget {
             shader_fma: self.shader_fma,
             denorm_flush_32: self.denorm_flush_32,
             dynamic_texture_offsets: self.dynamic_texture_offsets,
-            canonical_vertex_inputs: true,
+            canonical_vertex_inputs: self.canonical_vertex_inputs,
         }
         .project(source, spec)
         .map_err(|e| e.to_string())

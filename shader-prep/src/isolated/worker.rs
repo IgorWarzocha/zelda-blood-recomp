@@ -9,23 +9,30 @@ pub(super) fn run() -> Result<(), String> {
     let root = Path::new(&args[0]);
     let kind = args[1].to_str().ok_or("invalid job kind")?;
     let token = args[2].to_str().ok_or("invalid job token")?;
-    let (vulkan_memory_model, graphics_subgroups, sampled_limit) = match (kind, &args[12..]) {
-        ("original", [flag, subgroups, limit]) => {
-            let vmm = match flag.to_str() {
-                Some("1") => true,
-                Some("0") => false,
-                _ => return Err("invalid native preparation job target".into()),
-            };
-            let (widths, limit) = request::graphics_device(
-                subgroups.to_str().ok_or("invalid graphics subgroups")?,
-                limit.to_str().ok_or("invalid sampled limit")?,
-            )?;
-            (vmm, widths, limit)
-        }
-        ("exact" | "exact-record" | "candidate", []) => (false, [0; 8], 0), // already in the record
-        _ => return Err("invalid native preparation job target".into()),
-    };
+    let (vulkan_memory_model, graphics_subgroups, sampled_limit, canonical_vertex_inputs) =
+        match (kind, &args[12..]) {
+            ("original", [flag, subgroups, limit, canonical]) => {
+                let vmm = match flag.to_str() {
+                    Some("1") => true,
+                    Some("0") => false,
+                    _ => return Err("invalid native preparation job target".into()),
+                };
+                let (widths, limit) = request::graphics_device(
+                    subgroups.to_str().ok_or("invalid graphics subgroups")?,
+                    limit.to_str().ok_or("invalid sampled limit")?,
+                )?;
+                let canonical = match canonical.to_str() {
+                    Some("1") => true,
+                    Some("0") => false,
+                    _ => return Err("invalid native preparation vertex input policy".into()),
+                };
+                (vmm, widths, limit, canonical)
+            }
+            ("exact" | "exact-record" | "candidate", []) => (false, [0; 8], 0, false), // already in the record
+            _ => return Err("invalid native preparation job target".into()),
+        };
     let target = CpuPreparationTarget {
+        canonical_vertex_inputs,
         sampled_limit,
         graphics_subgroups,
         compute_subgroup_size: args[3]

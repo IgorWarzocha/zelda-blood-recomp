@@ -57,6 +57,7 @@ impl Candidates {
                 &Plan {
                     index,
                     request: Some(selector),
+                    archive_stage: None,
                     owner: Some(Owner {
                         canonical: hex(&job.identity),
                         source: source_key,

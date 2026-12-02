@@ -58,6 +58,8 @@ pub(in crate::stream) struct Plan {
     pub(in crate::stream) index: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(in crate::stream) request: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(in crate::stream) archive_stage: Option<&'static str>,
     #[serde(flatten)]
     pub(in crate::stream) owner: Option<Owner>,
     #[serde(flatten)]

@@ -123,13 +123,9 @@ pub(super) fn run(
     ];
     if kind == "original" {
         args.push(u8::from(target.vulkan_memory_model).to_string());
-        args.push(
-            target
-                .graphics_subgroups
-                .map(|w| w.to_string())
-                .join(","),
-        );
+        args.push(target.graphics_subgroups.map(|w| w.to_string()).join(","));
         args.push(target.sampled_limit.to_string());
+        args.push(u8::from(target.canonical_vertex_inputs).to_string());
     }
     let mut key = root.as_os_str().as_encoded_bytes().to_vec();
     for arg in &args {

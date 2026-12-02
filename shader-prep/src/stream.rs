@@ -5,9 +5,11 @@ use std::{collections::HashSet, io::Write, time::Instant};
 mod candidates;
 mod coverage;
 mod graphics;
+mod player;
 mod publication;
 pub(super) mod selection;
 pub(super) use graphics::prepare_selected as prepare_selected_graphics;
+pub use player::{ArchiveStageReport, prepare_archive_stages};
 
 #[derive(Debug)]
 pub struct CpuPreparationReport {
@@ -26,7 +28,8 @@ pub(super) fn run(
     let digests = archive_digests(root)?;
     let mut compiler = n::Compiler::default();
     compiler.set_directory(root);
-    let candidates = candidates::Candidates::new(root, assets, target, graphics_device)?;
+    let candidates =
+        candidates::Candidates::new(root, assets, target, graphics_device, |_, _| Ok(()))?;
     let mut work_bytes = work_identity(&digests, &[])?.into_bytes();
     work_bytes.extend_from_slice(b"NVN-OFFLINE-ARCHIVE-DECLARATIONS-1");
     work_bytes.push(1);
@@ -88,6 +91,9 @@ pub(super) fn run(
             compiler.fork_worker(),
             &source_assigned,
             |event| {
+                let Some(event) = event else {
+                    return Ok(());
+                };
                 let (index, outcome, fingerprint, detail, files) = match event {
                     sources::Event::Variant { index, artifact } => {
                         let source =

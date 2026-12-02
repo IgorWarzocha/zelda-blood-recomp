@@ -44,7 +44,7 @@ pub(super) fn compile_filtered(
     target: CpuPreparationTarget,
     template: n::Compiler,
     assigned: &[usize],
-    mut consume: impl FnMut(Event) -> Result<(), Error>,
+    mut consume: impl FnMut(Option<Event>) -> Result<(), Error>,
 ) -> Result<Sources, Error> {
     let mut sources = Sources {
         compilers: Vec::new(),
@@ -133,14 +133,14 @@ pub(super) fn compile_filtered(
                     match result {
                         Ok(Outcome::Compute(artifact) | Outcome::Graphics(artifact)) => {
                             emitted += 1;
-                            consume(Event::Variant { index, artifact })
+                            consume(Some(Event::Variant { index, artifact }))
                         }
                         Ok(Outcome::Typed) => {
                             sources.typed += 1;
-                            consume(Event::Typed {
+                            consume(Some(Event::Typed {
                                 index,
                                 source: digest,
-                            })
+                            }))
                         }
                         Ok(Outcome::Unavailable(error)) => {
                             sources.unavailable += 1;
@@ -149,15 +149,16 @@ pub(super) fn compile_filtered(
                                     "nvn: native archive compiler coverage missing digest={digest:02x?}: {error}; live use remains an explicit error"
                                 );
                             }
-                            consume(Event::Unavailable {
+                            consume(Some(Event::Unavailable {
                                 index,
                                 source: digest,
                                 detail: error,
-                            })
+                            }))
                         }
                         Err(error) => Err(error),
                     }
                 }
+                Err(mpsc::RecvTimeoutError::Timeout) if failure.is_none() => consume(None),
                 Err(mpsc::RecvTimeoutError::Timeout) => Ok(()),
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             };

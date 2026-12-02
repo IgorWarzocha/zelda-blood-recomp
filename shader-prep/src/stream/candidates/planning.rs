@@ -66,6 +66,7 @@ impl Candidates {
         inventory: Option<Inventory>,
         target: CpuPreparationTarget,
         device: Option<graphics::Device>,
+        mut progress: impl FnMut(usize, usize) -> Result<(), Error>,
     ) -> Result<Self, Error> {
         let Some(inventory) = inventory else {
             return Ok(Self::default());
@@ -92,10 +93,14 @@ impl Candidates {
                 sources.entry(*original).or_default().push(id);
             }
         }
-        result.metadata.counts.unique_sources = sources.len();
+        let total = sources.len();
+        result.metadata.counts.unique_sources = total;
         result.metadata.counts.source_group_pairs = sources.values().map(Vec::len).sum();
         let mut jobs: BTreeMap<[u8; 32], Job> = BTreeMap::new();
-        for (original, groups) in sources {
+        for (index, (original, groups)) in sources.into_iter().enumerate() {
+            if index % 32 == 0 {
+                progress(index, total)?;
+            }
             result.metadata.counts.source_loads += 1;
             let source = match n::Source::load_original(root, &original) {
                 Ok(source) => source,
@@ -128,7 +133,10 @@ impl Candidates {
             }
             let mut variants: BTreeMap<[u8; 32], Variant> = BTreeMap::new();
             let mut rejections: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-            for groups in signatures.into_values() {
+            for (signature, groups) in signatures.into_values().enumerate() {
+                if signature != 0 && signature % 128 == 0 {
+                    progress(index, total)?;
+                }
                 let inputs = &input_groups[groups[0]].inputs;
                 result.metadata.counts.input_analyses += 1;
                 let candidate = (|| -> Result<_, String> {
@@ -198,6 +206,7 @@ impl Candidates {
                     .push(variant);
             }
         }
+        progress(total, total)?;
         result.jobs = jobs.into_values().collect();
         result.metadata.counts.canonical_candidates = result.jobs.len();
         eprintln!(

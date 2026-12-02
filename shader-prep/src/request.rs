@@ -48,6 +48,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
         value("sampled_capacity_limit")?,
     )?;
     let target = CpuPreparationTarget {
+        canonical_vertex_inputs: true,
         sampled_limit: graphics.1,
         graphics_subgroups: graphics.0,
         compute_subgroup_size: value("compute_subgroup_size")?

@@ -146,6 +146,7 @@ def run(args):
                       **{key: session.progress.get(key) for key in (
                           "completed_jobs", "selected_requests", "canonical_jobs",
                           "unavailable_jobs", "coverage_scope", "archive_sources", "archive_programs",
+                          "archive_stages", "runtime_specialization_enumerated",
                           "typed_sources", "compute_products", "graphics_products",
                           "asset_candidates", "candidate_products")})
         revision = session.directory / "source-revision"

@@ -11,6 +11,7 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
+    time::Duration,
 };
 
 struct Variant {
@@ -79,6 +80,9 @@ impl Candidates {
     ) -> Result<Stats, Error> {
         let mut stats = Stats::default();
         let workers = self.compile(root, assigned, target, compiler, |event| {
+            let Some(event) = event else {
+                return Ok(());
+            };
             let (index, identity, outcome, fingerprint, detail, files) = match event {
                 Event::Ready {
                     index,
@@ -152,7 +156,7 @@ impl Candidates {
         assigned: &[usize],
         target: CpuPreparationTarget,
         template: &n::Compiler,
-        mut consume: impl FnMut(Event) -> Result<(), Error>,
+        mut consume: impl FnMut(Option<Event>) -> Result<(), Error>,
     ) -> Result<Vec<n::Compiler>, Error> {
         let cpus = std::thread::available_parallelism().map_or(1, usize::from);
         let workers = cpus.clamp(1, 32).min(assigned.len());
@@ -204,7 +208,12 @@ impl Candidates {
             }
             drop(tx);
             let mut failure = None;
-            for event in rx {
+            loop {
+                let event = match rx.recv_timeout(Duration::from_millis(100)) {
+                    Ok(event) => Some(event),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                };
                 if failure.is_none() {
                     if let Err(error) = consume(event) {
                         cancel.store(true, Ordering::Release);
