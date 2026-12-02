@@ -206,10 +206,18 @@ pub(crate) mod ticks {
 
     /// `runtime/main.c::rt_tick_hz` for oot-update (`rt_game_version == 0`).
     pub(crate) const HZ: u64 = 31_250_000;
+    static START: OnceLock<Instant> = OnceLock::new();
 
     pub(crate) fn now() -> u64 {
-        static START: OnceLock<Instant> = OnceLock::new();
-        let start = START.get_or_init(Instant::now);
+        elapsed(START.get_or_init(Instant::now))
+    }
+
+    /// Observe the existing counter without establishing its epoch.
+    pub(crate) fn observed() -> Option<u64> {
+        START.get().map(elapsed)
+    }
+
+    fn elapsed(start: &Instant) -> u64 {
         let ns = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
         (u128::from(ns) * u128::from(HZ) / 1_000_000_000) as u64
     }

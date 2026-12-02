@@ -1,6 +1,7 @@
 //! Guest HID and audio SDK calls. No SDL subsystem or window ownership here.
 
 mod npad;
+mod npad_publication;
 mod opus;
 mod video;
 mod video_codec;
@@ -15,6 +16,7 @@ use host_cb::HostEntry;
 
 pub(crate) struct State {
     npad: input::sdk::Controller,
+    npad_publication: Option<npad_publication::Capture>,
     opus: audio::opus::Registry,
     video: std::sync::Arc<std::sync::Mutex<video::State>>,
 }
@@ -23,6 +25,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             npad: input::sdk::Controller::default(),
+            npad_publication: None,
             opus: audio::opus::Registry::new(),
             video: std::sync::Arc::new(std::sync::Mutex::new(video::State::default())),
         }
@@ -34,6 +37,11 @@ impl State {
         symbols: &rt_module::SymbolTable,
     ) -> Result<Self, crate::fault::BootFault> {
         Ok(Self {
+            npad_publication: npad_publication::Capture::open().map_err(|error| {
+                crate::fault::BootFault::Media {
+                    detail: format!("opening ZELDA_NPAD_PUBLICATION: {error}"),
+                }
+            })?,
             video: std::sync::Arc::new(std::sync::Mutex::new(video::State::with_symbols(symbols)?)),
             ..Self::default()
         })
@@ -67,15 +75,15 @@ pub(crate) const OVERRIDES: &[HostEntry] = &[
     },
     HostEntry {
         name: "_ZN2nn3hid13GetNpadStatesEPNS0_16NpadJoyDualStateEiRKj",
-        function: npad::joy,
+        function: npad::joy_dual,
     },
     HostEntry {
         name: "_ZN2nn3hid13GetNpadStatesEPNS0_16NpadJoyLeftStateEiRKj",
-        function: npad::joy,
+        function: npad::joy_left,
     },
     HostEntry {
         name: "_ZN2nn3hid13GetNpadStatesEPNS0_17NpadJoyRightStateEiRKj",
-        function: npad::joy,
+        function: npad::joy_right,
     },
     HostEntry {
         name: "_ZN2nn3hid18SetNpadJoyHoldTypeENS0_15NpadJoyHoldTypeE",

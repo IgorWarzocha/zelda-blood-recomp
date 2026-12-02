@@ -14,7 +14,9 @@ impl Operation {
             StyleSet | Disconnect | VibrationInitialize | SensorStart | SensorStop => {
                 [(a[0], 4), none]
             }
-            FullKeyStates | HandheldStates | JoyStates => [(a[2], 4), none],
+            FullKeyStates | HandheldStates | JoyDualStates | JoyLeftStates | JoyRightStates => {
+                [(a[2], 4), none]
+            }
             VibrationSend => [(a[0], 4), (a[1], 16)],
             VibrationSendMany if a[2] as i32 > 0 && a[0] != 0 && a[1] != 0 => {
                 let count = a[2] as i32 as u64;
@@ -45,7 +47,7 @@ impl Controller {
         let none = (0, 0);
         let word = |address| wire::word(memory, address).ok();
         let first = match op {
-            FullKeyStates | HandheldStates | JoyStates
+            FullKeyStates | HandheldStates | JoyDualStates | JoyLeftStates | JoyRightStates
                 if a[1] as i32 > 0 && word(a[2]).is_some() =>
             {
                 (a[0], 40)

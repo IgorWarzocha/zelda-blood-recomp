@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use input::sdk::Operation;
+use input::sdk::{NpadPublication, Operation};
 use memory::GuestAddr;
 
 use crate::active;
@@ -44,10 +44,27 @@ fn call(cpu: *mut cpu::Cpu, operation: Operation) {
         // Only pure operand description repeats after an outside-owner wait.
         // The original operation executes once, with no gap for re-arming
         // guards between its final checks and actual reads/writes.
-        break media
+        let observed_operation = media
+            .npad_publication
+            .as_ref()
+            .and_then(|_| super::npad_publication::operation_name(operation));
+        let mut publication = observed_operation.map(|_| NpadPublication::IdReadFailed);
+        let result = media
             .npad
-            .call(operation, args, &mut space)
-            .map_err(|error| error.to_string());
+            .call(operation, args, &mut space, publication.as_mut());
+        if let (Some(name), Some(publication)) = (observed_operation, publication) {
+            let counter = crate::boot::ticks::observed();
+            // The bytes are already published. Keep the media lock for
+            // recording order, not the guest mapping lock for file I/O.
+            drop(space);
+            if let Some(capture) = &mut media.npad_publication
+                && let Err(error) = capture.record(counter, name, args[1] as i32, publication)
+            {
+                eprintln!("ZELDA_NPAD_PUBLICATION: capture stopped: {error}");
+                media.npad_publication = None;
+            }
+        }
+        break result.map_err(|error| error.to_string());
     };
     match result {
         Ok(value) => cpu.x[0] = value,
@@ -85,7 +102,9 @@ wrapper!(supported_styles, SupportedStyles);
 wrapper!(style_set, StyleSet);
 wrapper!(full_key, FullKeyStates);
 wrapper!(handheld, HandheldStates);
-wrapper!(joy, JoyStates);
+wrapper!(joy_dual, JoyDualStates);
+wrapper!(joy_left, JoyLeftStates);
+wrapper!(joy_right, JoyRightStates);
 wrapper!(hold_type, HoldType);
 wrapper!(disconnect, Disconnect);
 wrapper!(controller_support, ControllerSupport);

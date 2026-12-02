@@ -18,7 +18,9 @@ pub enum Operation {
     StyleSet,
     FullKeyStates,
     HandheldStates,
-    JoyStates,
+    JoyDualStates,
+    JoyLeftStates,
+    JoyRightStates,
     HoldType,
     Disconnect,
     ControllerSupport,
@@ -72,6 +74,15 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// Result of the actual guest ID read and state publication, not a second
+/// read of guest memory or a sample taken before the controller gates.
+pub enum NpadPublication {
+    IdReadFailed,
+    Empty(u32),
+    WriteFailed(u32),
+    Published(u32, [u8; 40]),
+}
+
 pub struct Controller {
     enabled: bool,
     allowed: bool,
@@ -99,6 +110,7 @@ impl Controller {
         operation: Operation,
         args: [u64; 4],
         memory: &mut AddressSpace,
+        publication: Option<&mut NpadPublication>,
     ) -> Result<u64, Error> {
         let handheld = envset::value("OPERATION_MODE") == "handheld";
         let id = if handheld { 0x20 } else { 0 };
@@ -126,9 +138,16 @@ impl Controller {
                     0
                 });
             }
-            Operation::FullKeyStates | Operation::HandheldStates | Operation::JoyStates => {
+            Operation::FullKeyStates
+            | Operation::HandheldStates
+            | Operation::JoyDualStates
+            | Operation::JoyLeftStates
+            | Operation::JoyRightStates => {
                 let selected = read_id(memory, args[2])?;
                 if args[1] as i32 <= 0 {
+                    if let Some(publication) = publication {
+                        *publication = NpadPublication::Empty(selected);
+                    }
                     return Ok(0);
                 }
                 let want = match operation {
@@ -158,7 +177,15 @@ impl Controller {
                     }
                     bytes[32..36].copy_from_slice(&1u32.to_le_bytes());
                 }
-                memory.write(GuestAddr::new(args[0]), &bytes)?;
+                let result = memory.write(GuestAddr::new(args[0]), &bytes);
+                if let Some(publication) = publication {
+                    *publication = if result.is_ok() {
+                        NpadPublication::Published(selected, bytes)
+                    } else {
+                        NpadPublication::WriteFailed(selected)
+                    };
+                }
+                result?;
                 return Ok(1);
             }
             Operation::HoldType => {
