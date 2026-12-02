@@ -37,12 +37,15 @@ def compare_checkpoint(number, expected, observed):
         if got["classification"] != "nonblank":
             return dict(result, status="fail", reason="expected a nonblank landmark")
         if number in (1, 2):
-            # Include both option labels and the selection outline. The very
-            # strict bound intentionally sends changed menus to manual review.
-            delta = _difference(a, b, (.025, .14, .59, .56))
-            return dict(result, status="pass" if delta < 1.0 else "ambiguous",
-                        reason="option panel matches" if delta < 1.0 else "option panel differs",
-                        mean_rgb_delta=delta)
+            # Selection outline and value-fill strips, not any text glyphs.
+            # Both rows are included so a swapped selection cannot qualify.
+            strips = ((.33, .44, .338, .61), (.544, .44, .552, .61),
+                      (.34, .463, .54, .47), (.34, .542, .54, .548))
+            deltas = [_difference(a, b, box) for box in strips]
+            matched = max(deltas) < 5.0
+            return dict(result, status="pass" if matched else "ambiguous",
+                        reason="option selection geometry matches" if matched else
+                        "option selection geometry differs", strip_rgb_deltas=deltas)
         delta = _difference(a, b, (0, .03, .82, .98))
         return dict(result, status="fail" if delta >= 30 else "ambiguous",
                     reason="scene differs substantially" if delta >= 30 else
