@@ -18,7 +18,7 @@ use std::{
 };
 
 pub use stream::{ArchiveStageReport, prepare_archive_stages};
-pub use target::{CpuPreparationTarget, archive_shader_base};
+pub use target::CpuPreparationTarget;
 
 type Error = String;
 

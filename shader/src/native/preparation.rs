@@ -117,6 +117,29 @@ pub fn readonly_constant_banks(analysis: &Analysis) -> u32 {
     static_constant_policy(analysis).0
 }
 
+/// Compile the canonical source-owned domain, not arbitrary descriptor rows.
+/// Graphics IO still comes from the owner of the actual draw.
+pub fn archive_shader_base(
+    analysis: &Analysis,
+    sampled_limit: u32,
+) -> Result<Specialization, String> {
+    let (readonly_constant_banks, qualified_constant_domain) = static_constant_policy(analysis);
+    let mut spec = Specialization {
+        readonly_constant_banks,
+        qualified_constant_domain,
+        ..Default::default()
+    };
+    if !analysis.images.is_empty() {
+        if sampled_limit == 0 {
+            return Err("device does not enable canonical sampled descriptor arrays".into());
+        }
+        let layout = CanonicalSampledLayout::for_analysis(analysis)
+            .ok_or("source image uses are not eligible for canonical sampled layout")?;
+        layout.apply(&mut spec);
+    }
+    Ok(spec)
+}
+
 pub fn preparation_digest(bytes: &[u8]) -> [u8; 32] {
     crate::sha256::sha256(bytes)
 }

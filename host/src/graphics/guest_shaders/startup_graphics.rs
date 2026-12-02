@@ -109,6 +109,7 @@ pub(in crate::graphics) struct GraphicsStartupWorker {
     sources: sources::Sources,
     root: Arc<PathBuf>,
     caps: ShaderCaps,
+    null_descriptor: bool,
     flights: Arc<artifact_flights::Flights>,
 }
 
@@ -125,6 +126,61 @@ impl GraphicsStartupWorker {
             return Err(fault("compute source in retained graphics request"));
         }
         let spec = self.caps.specialize(&source, request.specialization)?;
+        self.prepare_source(source, spec, Some(key), cancel)
+    }
+
+    /// Project a mesh or fragment declaration from the original archive and
+    /// its authored attachment classes. This prepares only the canonical
+    /// sampled domain, which the live descriptor owner still has to select.
+    pub(in crate::graphics) fn prepare_authored(
+        &mut self,
+        declaration: &shader::archive::SourceStage,
+        color_types: &[n::Scalar],
+        cancel: &AtomicBool,
+    ) -> Result<Option<GraphicsStartupProduct>, BootFault> {
+        let stage = match declaration.stage {
+            shader::Stage::Fragment => n::Stage::Fragment,
+            shader::Stage::Mesh => n::Stage::Mesh,
+            _ => return Ok(None),
+        };
+        let source = n::Source::load_original(&self.root, &declaration.source).map_err(fault)?;
+        let info = source.info().map_err(fault)?;
+        if info.stage != stage {
+            return Err(fault("authored graphics stage/source mismatch"));
+        }
+        if source.task().is_some() {
+            // A retained mesh original alone does not carry the paired task code.
+            return Ok(None);
+        }
+        let analysis = source.analysis().map_err(fault)?;
+        let sampled_limit = if self.null_descriptor {
+            self.caps.sampled_limit
+        } else {
+            0
+        };
+        let mut spec = n::archive_shader_base(&analysis, sampled_limit).map_err(fault)?;
+        if stage == n::Stage::Fragment {
+            if color_types.len() < (32 - info.fragment_mask.leading_zeros()).div_ceil(4) as usize {
+                return Err(fault(
+                    "authored color classes do not cover fragment exports",
+                ));
+            }
+            spec.fragment_outputs.extend_from_slice(color_types);
+        }
+        let spec = self.caps.specialize(&source, spec)?;
+        if !spec.images.is_empty() && !spec.runtime_sampled_images {
+            return Ok(None);
+        }
+        self.prepare_source(source, spec, None, cancel)
+    }
+
+    fn prepare_source(
+        &mut self,
+        source: n::Source,
+        spec: n::Specialization,
+        retained_key: Option<[u8; 32]>,
+        cancel: &AtomicBool,
+    ) -> Result<Option<GraphicsStartupProduct>, BootFault> {
         if spec
             .images
             .iter()
@@ -138,7 +194,20 @@ impl GraphicsStartupWorker {
             let product = cold_startup::requested_product(
                 &mut self.compiler,
                 &self.root,
-                cold_startup::Request::Graphics(key),
+                |compiler| {
+                    let key = if let Some(key) = retained_key {
+                        key
+                    } else {
+                        compiler.remember(demand.source()).map_err(fault)?;
+                        n::GraphicsDeclaration::new(
+                            demand.source().identity(),
+                            demand.specialization(),
+                        )
+                        .publish(&self.root)
+                        .map_err(fault)?
+                    };
+                    Ok(cold_startup::Request::Graphics(key))
+                },
                 self.caps,
                 &demand,
                 cancel,
@@ -178,6 +247,7 @@ impl State {
             sources: sources::Sources::new(Arc::clone(&root)),
             root,
             caps: caps.into(),
+            null_descriptor: caps.null_descriptor,
             flights: compilation.flights.clone(),
         }
     }

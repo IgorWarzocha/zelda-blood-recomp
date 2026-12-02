@@ -54,10 +54,10 @@ pub(super) fn product(
     })
 }
 
-pub(super) fn requested_product(
+pub(super) fn requested_product<'a>(
     compiler: &mut n::Compiler,
     root: &Path,
-    request: Request<'_>,
+    isolation_request: impl FnOnce(&mut n::Compiler) -> Result<Request<'a>, BootFault>,
     caps: ShaderCaps,
     demand: &n::ExecutableRequest,
     cancel: &AtomicBool,
@@ -72,6 +72,9 @@ pub(super) fn requested_product(
         let (receipt, artifact) = compiler.compile_executable(demand).map_err(fault)?;
         return Ok((false, artifact_flights::Compiled::new(receipt, artifact)));
     }
+    // The direct compiler needs no serialized request. The external tool
+    // worker must be able to reopen its exact inputs in a separate process.
+    let request = isolation_request(compiler)?;
     isolated(
         compiler,
         root,

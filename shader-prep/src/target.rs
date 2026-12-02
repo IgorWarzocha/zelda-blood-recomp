@@ -40,21 +40,7 @@ impl CpuPreparationTarget {
                 info.stage
             ));
         }
-        let (readonly_constant_banks, qualified_constant_domain) =
-            n::static_constant_policy(&analysis);
-        let mut spec = n::Specialization {
-            readonly_constant_banks,
-            qualified_constant_domain,
-            ..Default::default()
-        };
-        if !analysis.images.is_empty() {
-            if self.sampled_limit == 0 {
-                return Err("device does not enable runtime sampled descriptor arrays".into());
-            }
-            let layout = n::CanonicalSampledLayout::for_analysis(&analysis)
-                .ok_or("source image uses are not eligible for canonical sampled layout")?;
-            layout.apply(&mut spec);
-        }
+        let spec = n::archive_shader_base(&analysis, self.sampled_limit)?;
         self.project_native(source, spec, subgroup, self.sampled_limit)
     }
 
