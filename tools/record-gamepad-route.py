@@ -3,6 +3,9 @@
 Launch via hc run --bg -- python3 tools/record-gamepad-route.py.
 Requires python-evdev and evemu. --device selects an evdev gamepad if several
 are connected. No automatic menu presses. Close the game to finish the take.
+
+Review from the repository root:
+  python3 -m tools.diagnostics.review_gamepad_route TAKE --contact-sheet
 """
 
 import argparse

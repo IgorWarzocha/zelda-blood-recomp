@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 from statistics import median
 
-from diagnostics._gamepad_route import ABS, DEFAULT_PAUSE_SECONDS, RIGHT_STICK, raw_pauses
+from .._gamepad_route import ABS, DEFAULT_PAUSE_SECONDS, RIGHT_STICK, raw_pauses
 
 
 def pause_receipts(take, legacy_seconds):
