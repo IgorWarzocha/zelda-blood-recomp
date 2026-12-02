@@ -27,4 +27,5 @@ player = { path = "../player" }
 quick_cache = { version = "0.7", default-features = false }
 rt-module = { path = "../rt-module" }
 shader = { path = "../shader" }
+shader-prep = { path = "../shader-prep" }
 smallvec = "1"

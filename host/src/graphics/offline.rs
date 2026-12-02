@@ -1,5 +1,6 @@
-//! Checked retained pipeline preparation has an explicit exclusive offline owner.
-use super::{BootFault, bootstrap, fault, native_backend::GuestDevice, native_window};
+//! Preparation-only runs own the full device and exclude gameplay.
+use super::{BootFault, bootstrap, fault, native_backend::GuestDevice, native_window, startup};
+use crate::args::PreparationInput;
 use std::{
     collections::HashSet,
     fs::File,
@@ -10,10 +11,10 @@ use std::{
 pub(crate) fn prepare(
     profile: &Path,
     cancel: Option<PathBuf>,
-    selection: Option<&Path>,
+    input: &PreparationInput,
 ) -> Result<bool, BootFault> {
     let policy = if platform::replay_cache_only() {
-        if selection.is_none() {
+        if !matches!(input, PreparationInput::Retained(Some(_))) {
             return Err(fault(
                 "cache-only pipeline verification requires an exact selection",
             ));
@@ -25,13 +26,19 @@ pub(crate) fn prepare(
     // This guard outlives the device, its preparation cohorts and owned children.
     let _profile = crate::profile_owner::Lease::acquire(profile)?;
     let cache = profile.join("shader-cache");
-    let selected = selection
-        .map(|path| read_selection(path, &cache.join("native-source")))
-        .transpose()?;
+    let selected = match input {
+        PreparationInput::Retained(Some(path)) => {
+            Some(read_selection(path, &cache.join("native-source"))?)
+        }
+        _ => None,
+    };
     let _window = input::GameWindow::open();
     let mut guest = GuestDevice::open(&cache)?;
+    if let PreparationInput::Archive(romfs) = input {
+        return startup::prepare(&mut guest, romfs, &cache, cancel);
+    }
     let root = bootstrap::initialize(&mut guest, &cache)?;
-    let mut screen = native_window::Screen::new(cancel);
+    let mut screen = native_window::Screen::new("Preparing known pipelines", cancel);
     let renderer = &mut guest.renderer;
     let scope = if selected.is_some() {
         "selected"

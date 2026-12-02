@@ -13,6 +13,38 @@ use std::{
 };
 
 mod capabilities;
+
+pub(in crate::graphics) fn archive_target(
+    caps: &nvn::GpuCaps,
+) -> shader_prep::CpuPreparationTarget {
+    let caps = ShaderCaps::from(caps);
+    let graphics_subgroups = [
+        n::Stage::Vertex,
+        n::Stage::TessControl,
+        n::Stage::TessEval,
+        n::Stage::Geometry,
+        n::Stage::Fragment,
+        n::Stage::Compute,
+        n::Stage::Task,
+        n::Stage::Mesh,
+    ]
+    .map(|stage| caps.stage_width(stage));
+    shader_prep::CpuPreparationTarget {
+        compute_subgroup_size: graphics_subgroups[n::Stage::Compute.native_index()],
+        graphics_subgroups,
+        device_subgroup_size: caps.subgroup_size,
+        max_compute_workgroup_subgroups: caps.max_compute_workgroup_subgroups,
+        dynamic_texture_offsets: caps.dynamic_texture_offsets,
+        cooperative_matrix: caps.matrix_wave32(),
+        vulkan_memory_model: caps.vulkan_memory_model,
+        preserved_float16: caps.preserved_float16,
+        shader_fma: caps.shader_fma,
+        denorm_flush_32: caps.denorm_flush_32,
+        canonical_vertex_inputs: caps.canonical_vertex_inputs,
+        sampled_limit: caps.sampled_limit,
+    }
+}
+
 mod offline_target {
     //! Snapshot the actual desktop execution target for the existing CPU producer.
     use super::*;
@@ -24,29 +56,21 @@ mod offline_target {
             .to_str()
             .filter(|s| !s.chars().any(char::is_control))
             .ok_or_else(|| fault("invalid shader source root for offline preparation"))?;
-        let caps = ShaderCaps::from(caps);
-        let subgroups = [
-            n::Stage::Vertex,
-            n::Stage::TessControl,
-            n::Stage::TessEval,
-            n::Stage::Geometry,
-            n::Stage::Fragment,
-            n::Stage::Compute,
-            n::Stage::Task,
-            n::Stage::Mesh,
-        ]
-        .map(|stage| caps.stage_width(stage).to_string())
-        .join(",");
+        let caps = archive_target(caps);
+        let subgroups = caps
+            .graphics_subgroups
+            .map(|size| size.to_string())
+            .join(",");
         let sampled = caps.sampled_limit;
         n::verify_optimizer().map_err(fault)?;
         let request = format!(
             "version\t10\nscope\tarchive\ncompiler\t{}\nsource_root\t{root_text}\ntarget_route\tnative\ncompute_subgroup_size\t{}\ndevice_subgroup_size\t{}\nmax_compute_workgroup_subgroups\t{}\ndynamic_offsets\t{}\ncooperative_matrix\t{}\npreserved_float16\t{}\nshader_fma\t{}\ndenorm_flush_32\t{}\nvulkan_memory_model\t{}\nfault_source\t-\noptimize\t1\npolicy\tchunks\nchunk_size\t5000\ngraphics_subgroups\t{subgroups}\nsampled_capacity_limit\t{sampled}\n",
             n::compiler_identity(),
-            caps.stage_width(n::Stage::Compute),
-            caps.subgroup_size,
+            caps.compute_subgroup_size,
+            caps.device_subgroup_size,
             caps.max_compute_workgroup_subgroups,
             u8::from(caps.dynamic_texture_offsets),
-            u8::from(caps.matrix_wave32()),
+            u8::from(caps.cooperative_matrix),
             u8::from(caps.preserved_float16),
             caps.shader_fma.bits(),
             u8::from(caps.denorm_flush_32),

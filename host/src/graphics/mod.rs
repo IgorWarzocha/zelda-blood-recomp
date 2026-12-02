@@ -109,6 +109,7 @@ mod bootstrap {
 }
 mod offline;
 mod pipeline_work;
+mod startup;
 pub(crate) use offline::prepare as prepare_pipelines;
 mod guest_commands;
 mod guest_memory;

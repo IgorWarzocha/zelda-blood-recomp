@@ -8,7 +8,7 @@ use crate::error::Error;
 pub const USAGE: &str = "\
 Usage: host <exefs-dir> <romfs-dir> <fsr-assets> [--native-code <library.so>] [--profile <directory>]
        host --preparation-ui <run-directory>
-       host --prepare-pipelines <profile-directory> [--cancel-file <path>] [--selection <path>]
+       host --prepare-pipelines <profile-directory> [--cancel-file <path>] [--selection <path> | --archive-romfs <romfs-dir>]
        host --compiler-id
 
 exefs-dir contains prepared main, subsdk0, and sdk.
@@ -29,7 +29,7 @@ pub enum Command {
     PreparePipelines {
         profile: PathBuf,
         cancel: Option<PathBuf>,
-        selection: Option<PathBuf>,
+        input: PreparationInput,
     },
     Launch {
         exefs: PathBuf,
@@ -38,6 +38,11 @@ pub enum Command {
         native: PathBuf,
         profile: PathBuf,
     },
+}
+
+pub enum PreparationInput {
+    Retained(Option<PathBuf>),
+    Archive(PathBuf),
 }
 
 pub fn parse<I>(args: I) -> Result<Command, Error>
@@ -55,7 +60,7 @@ where
         if args.get(1).is_none_or(|arg| arg.is_empty()) {
             return Err(Error::Usage);
         }
-        let (mut cancel, mut selection) = (None, None);
+        let (mut cancel, mut selection, mut romfs) = (None, None, None);
         let mut options = args[2..].chunks_exact(2);
         for pair in &mut options {
             if pair[1].is_empty() {
@@ -65,6 +70,8 @@ where
                 &mut cancel
             } else if pair[0] == "--selection" {
                 &mut selection
+            } else if pair[0] == "--archive-romfs" {
+                &mut romfs
             } else {
                 return Err(Error::Usage);
             };
@@ -78,7 +85,11 @@ where
         return Ok(Command::PreparePipelines {
             profile: PathBuf::from(&args[1]),
             cancel,
-            selection,
+            input: match (selection, romfs) {
+                (None, Some(romfs)) => PreparationInput::Archive(romfs),
+                (selection, None) => PreparationInput::Retained(selection),
+                (Some(_), Some(_)) => return Err(Error::Usage),
+            },
         });
     }
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {

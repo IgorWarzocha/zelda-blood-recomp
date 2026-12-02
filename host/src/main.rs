@@ -90,6 +90,9 @@ fn main() -> ExitCode {
     if let Some(status) = graphics::startup_shader_worker() {
         return status;
     }
+    if let Some(status) = shader_prep::startup_worker() {
+        return status;
+    }
     match args::parse(std::env::args_os().skip(1)) {
         Ok(args::Command::CompilerId) => {
             println!("{}", shader::native::compiler_identity());
@@ -109,8 +112,8 @@ fn main() -> ExitCode {
         Ok(args::Command::PreparePipelines {
             profile,
             cancel,
-            selection,
-        }) => match graphics::prepare_pipelines(&profile, cancel, selection.as_deref()) {
+            input,
+        }) => match graphics::prepare_pipelines(&profile, cancel, &input) {
             Ok(true) => ExitCode::SUCCESS,
             Ok(false) => ExitCode::from(2),
             Err(error) => {

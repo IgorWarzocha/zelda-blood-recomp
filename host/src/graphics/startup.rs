@@ -1,0 +1,41 @@
+//! Asset-owned preparation on the device that would execute the guest.
+use super::{BootFault, fault, guest_shaders, native_backend::GuestDevice, native_window::Screen};
+use std::path::{Path, PathBuf};
+
+pub(super) fn prepare(
+    guest: &mut GuestDevice,
+    romfs: &Path,
+    cache: &Path,
+    cancel: Option<PathBuf>,
+) -> Result<bool, BootFault> {
+    let compiler = shader::native::compiler_identity();
+    let target = guest_shaders::archive_target(guest.device.caps());
+    let mut screen = Screen::new("Preparing shader stages", cancel);
+    eprintln!("nvn: pipeline preparation PREPARING native=true compiler={compiler} scope=archive");
+    let stages = shader_prep::prepare_archive_stages(romfs, cache, target, |phase, done, total| {
+        screen
+            .show(&mut guest.renderer, phase, done, total)
+            .map_err(|error| error.to_string())
+    });
+    let finished = screen.finish(&mut guest.renderer);
+    let stages = stages.map_err(fault)?;
+    finished?;
+    eprintln!(
+        "nvn: pipeline preparation INCOMPLETE native=true compiler={compiler} scope=archive \
+         programs={} declarations={} sources={} completed={} products={} \
+         runtime_specialization={} unavailable={} candidate_products={} candidate_unavailable={} \
+         uncovered=runtime-specializations,driver-pipelines",
+        stages.declared_programs,
+        stages.declared_stages,
+        stages.sources,
+        stages.completed,
+        stages.products,
+        stages.requires_runtime_specialization,
+        stages.unavailable,
+        stages.candidate_products,
+        stages.candidate_unavailable,
+    );
+    // This preparation-only path is intentionally not called by ordinary boot
+    // until its stage producer and live driver owner can prove full coverage.
+    Ok(false)
+}

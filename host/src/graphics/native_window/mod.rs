@@ -89,14 +89,16 @@ mod preparation {
 
     pub(in crate::graphics) struct Screen {
         surface: vk::PreparationSurface,
+        title: &'static str,
         start: Instant,
         cancel: Option<PathBuf>,
     }
 
     impl Screen {
-        pub fn new(cancel: Option<PathBuf>) -> Self {
+        pub fn new(title: &'static str, cancel: Option<PathBuf>) -> Self {
             Self {
                 surface: Default::default(),
+                title,
                 start: Instant::now(),
                 cancel,
             }
@@ -129,7 +131,7 @@ mod preparation {
                     let detail = format!("Desktop: {}", phase.to_ascii_lowercase());
                     pixels(
                         &Snapshot {
-                            title: "Preparing known pipelines",
+                            title: self.title,
                             completed: Some(done as u64),
                             total: (total != 0).then_some(total as u64),
                             unit: Unit::Jobs,

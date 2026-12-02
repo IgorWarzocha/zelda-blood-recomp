@@ -107,7 +107,7 @@ pub(super) use stages::{
     RootWords, StageInvocation, StageInvocationRequest, StagePackets, StageProcedure,
     StageProcedures, StageSite, StageTemplate,
 };
-pub(super) use startup::{device_stage, stage_layout};
+pub(super) use startup::{archive_target, device_stage, stage_layout};
 pub(super) use startup_graphics::{GraphicsStartupProduct, GraphicsStartupWorker};
 pub(super) use startup_work::startup_workers;
 

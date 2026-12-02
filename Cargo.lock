@@ -692,6 +692,7 @@ dependencies = [
  "quick_cache",
  "rt-module",
  "shader",
+ "shader-prep",
  "smallvec",
  "vk",
 ]
