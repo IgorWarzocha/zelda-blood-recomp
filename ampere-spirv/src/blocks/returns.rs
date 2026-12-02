@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod callee;
 mod caller;
 mod writes;
-pub(super) use writes::preserves;
+pub(crate) use writes::preserves;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Call {

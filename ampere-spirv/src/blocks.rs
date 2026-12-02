@@ -5,6 +5,7 @@ mod constant_targets;
 pub(crate) use constant_targets::{ConstantTargets, Qualified as QualifiedTargets};
 mod returns;
 pub(crate) use returns::{Call, calls};
+pub(crate) use returns::preserves as preserves_gpr;
 pub(crate) mod edges;
 mod shared;
 pub(crate) use shared::{BarrierSites, barriers};

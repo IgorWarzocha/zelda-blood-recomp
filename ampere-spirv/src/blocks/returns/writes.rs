@@ -1,10 +1,10 @@
-//! Conservative GPR preservation for source-call link proofs.
+//! Conservative GPR preservation for source register proofs.
 use crate::{
     decode::{Dest, Inst},
     instruction::Word,
 };
 
-pub(in crate::blocks) fn preserves(inst: &Inst, register: u8) -> bool {
+pub(crate) fn preserves(inst: &Inst, register: u8) -> bool {
     let outside =
         |first: u8, count: u8| (0..count).all(|part| first.wrapping_add(part) != register);
     match *inst {

@@ -180,34 +180,36 @@ fn metadata_query(
     {
         return false;
     }
-    let reg = query.bits(24, 8);
+    let reg = query.bits(24, 8) as u8;
     if reg == 255 {
         return true;
     }
-    // The predecessor is in the same basic block. A predicated write or
-    // another legal entry at TXQ cannot prove its incoming register.
-    if dispatch
-        .steps
-        .binary_search_by_key(&index, |step| step.index)
-        .is_ok()
-    {
-        return false;
-    }
-    let prev = guest.words[index - 1];
-    if prev.predicate() != 7 {
-        return false;
-    }
-    match insts[index - 1] {
-        Inst::ZeroRegs { dest, count, .. } => {
-            (u32::from(dest)..u32::from(dest) + u32::from(count)).contains(&reg)
+    // Every legal block entry cuts off the proof. Bound the work per query,
+    // and stop at token-control instructions even when decoded as NOP.
+    let block = dispatch.steps.partition_point(|step| step.index <= index);
+    let start = dispatch.steps[block - 1].index.max(index.saturating_sub(32));
+    for at in (start..index).rev() {
+        let word = guest.words[at];
+        let inst = &insts[at];
+        if matches!(inst, Inst::Nop) && word.opcode() != 0x918 {
+            break;
         }
-        _ if prev.bits(16, 8) == reg => match prev.opcode() {
-            0x202 => prev.bits(32, 8) == 255,
-            0x802 => prev.word(1) == 0,
-            _ => false,
-        },
-        _ => false,
+        if crate::blocks::preserves_gpr(inst, reg) {
+            continue;
+        }
+        // A potentially clobbering predicated write cannot prove this value.
+        if word.predicate() != 7 {
+            return false;
+        }
+        // The preservation check already established that this write can
+        // touch reg, including the second lane of a decoded zero span.
+        return match word.opcode() {
+            0x202 => word.bits(32, 8) == 255,
+            0x802 => word.word(1) == 0,
+            _ => matches!(inst, Inst::ZeroRegs { .. }),
+        };
     }
+    false
 }
 
 pub(crate) mod constants;
