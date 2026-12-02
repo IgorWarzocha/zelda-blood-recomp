@@ -40,7 +40,8 @@ def parse(fields, clock):
 
 
 def columns(stream):
-    if (next(stream, ""), next(stream, "")) != (NPAD_V2_HEADER, NPAD_V2_COLUMNS):
+    # The live tailer uses tell()/seek() to leave an incomplete row pending.
+    if (stream.readline(), stream.readline()) != (NPAD_V2_HEADER, NPAD_V2_COLUMNS):
         raise ValueError("timed replay needs the exact v2 publication format")
 
 
