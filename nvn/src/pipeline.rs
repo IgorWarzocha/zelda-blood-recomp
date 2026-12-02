@@ -22,7 +22,7 @@ mod prepare_output;
 pub use deferred::{GraphicsJob, GraphicsStage};
 pub use diagnostic::GraphicsIdentity;
 use layout::sets_layout;
-pub use prepare_output::FragmentOutputProfile;
+pub use prepare_output::{FragmentOutputProfile, GraphicsPriming, PrimedMeshOutput};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BindingLayout {
@@ -303,7 +303,9 @@ impl PipelineCompiler {
             false,
             None,
             false,
+            false,
         )
+        .map(|(pipeline, _)| pipeline)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -329,7 +331,9 @@ impl PipelineCompiler {
             true,
             identity,
             false,
+            false,
         )
+        .map(|(pipeline, _)| pipeline)
     }
 
     pub fn prewarm_graphics_stage(
@@ -373,7 +377,7 @@ impl PipelineCompiler {
         let recipe = crate::stencil_clear::recipe(depth_format, stencil_format, face);
         let (vertex, fragment) = crate::stencil_clear::shader_words();
         let stages = crate::stencil_clear::stages(&vertex, &fragment);
-        let pipeline = self.create_graphics(
+        let (pipeline, _) = self.create_graphics(
             &recipe,
             &stages,
             &[],
@@ -385,6 +389,7 @@ impl PipelineCompiler {
             false,
             None,
             true,
+            false,
         )?;
         self.0
             .stencil_pipelines
@@ -408,7 +413,8 @@ impl PipelineCompiler {
         guest: bool,
         identity: Option<GraphicsIdentity>,
         dynamic_stencil_mask: bool,
-    ) -> Result<Pipeline, Error> {
+        cache_only: bool,
+    ) -> Result<(Pipeline, Option<[vk::Pipeline; 2]>), Error> {
         let flags = stages
             .iter()
             .map(|s| s.stage)
@@ -417,7 +423,7 @@ impl PipelineCompiler {
         if let Some(identity) = identity {
             pipeline.retain_graphics_identity(identity);
         }
-        let options = graphics_options(
+        let mut options = graphics_options(
             &pipeline,
             samples,
             sample_shading,
@@ -425,29 +431,31 @@ impl PipelineCompiler {
             rate_op,
             dynamic_stencil_mask,
         );
-        let result = if gpl::GplCache::eligible(
+        options.cache_only = cache_only;
+        let (result, parts) = if gpl::GplCache::eligible(
             &self.0,
             &pipeline.0,
             stages,
             stage_fingerprints,
             &options,
         ) {
-            self.0.gpl.create_or_link(
+            let linked = self.0.gpl.create_or_link(
                 &self.0,
                 &pipeline.0,
                 recipe,
                 stages,
                 stage_fingerprints,
                 &options,
-                false,
-            )?
+                cache_only,
+            )?;
+            (linked.executable, Some(linked.fragment_parts))
         } else {
-            unsafe {
+            (unsafe {
                 create_device_graphics(&self.0.vk, recipe, stages, &options, self.0.artifacts.get())
-            }?
+            }?, None)
         };
         pipeline.0.executable.set(Ok(result)).unwrap();
-        Ok(pipeline)
+        Ok((pipeline, parts))
     }
 
     fn graphics_layout(

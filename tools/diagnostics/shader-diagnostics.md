@@ -77,6 +77,15 @@ same device without submitting either draw. A quiet second recording shows
 same-device reuse for that exact output state. Reopen the device to check
 whether the part survives a restart. The debug dump distorts timing.
 
+To verify the original shading-rate mesh output without a retained recipe,
+use `--authored-main EXEFS/main` instead of `--selection` against a profile
+with a checked archive inventory. Run with `RADV_DEBUG=epilogs`. Expect
+`Fragment epilog` between the `nvn.authored_output` prime and verify
+markers, but not between verify and verified. The checked fragment exports
+only the red channel. Vulkan forbids enabling alpha-to-coverage without an
+alpha output, so the probe covers the sole legal host variant. It neither
+determines the original NVN alpha state nor qualifies the game for play.
+
 For a compiler change, `compile_route_shader_delta.py DIRECTORY PRODUCER`
 builds a private shader layer from an observed route's `selection.tsv`,
 `observed-requests.json` and the matching producer's `--plan-selected` output

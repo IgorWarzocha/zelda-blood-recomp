@@ -261,8 +261,8 @@ pub use physical::{
     AllocationWitness, PhysicalInputs, PhysicalReadRole, PhysicalSlice, PhysicalUse, ShaderInputs,
 };
 pub use pipeline::{
-    BindingLayout, ComputeJob, FragmentOutputProfile, GraphicsIdentity, GraphicsJob, GraphicsStage,
-    Pipeline, PipelineCompiler,
+    BindingLayout, ComputeJob, FragmentOutputProfile, GraphicsIdentity, GraphicsJob, GraphicsPriming,
+    GraphicsStage, Pipeline, PipelineCompiler, PrimedMeshOutput,
 };
 pub mod graphics {
     pub use native_vk::graphics::{

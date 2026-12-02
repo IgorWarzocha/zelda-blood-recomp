@@ -170,6 +170,12 @@ pub(crate) struct GplCache {
     logged: AtomicBool,
 }
 
+pub(super) struct Linked {
+    pub executable: vk::Pipeline,
+    // Both objects are owned by the device GPL cache for its lifetime.
+    pub fragment_parts: [vk::Pipeline; 2],
+}
+
 impl GplCache {
     pub(crate) fn eligible(
         ctx: &Context,
@@ -198,7 +204,7 @@ impl GplCache {
         fingerprints: &[[u8; 32]],
         options: &DeviceGraphicsOptions<'_>,
         cache_only: bool,
-    ) -> Result<vk::Pipeline, vk::Result> {
+    ) -> Result<Linked, vk::Result> {
         let mut pre_stages = Vec::with_capacity(stages.len());
         let mut pre_keys = Vec::with_capacity(stages.len());
         let mut fs_stage = None;
@@ -418,7 +424,10 @@ impl GplCache {
             let libs = [pre_lib, fs_lib, fo_lib];
             let linked = unsafe { link_device_graphics_libraries(&ctx.vk, &libs, true) }?;
             self.fast_links.fetch_add(1, Ordering::Relaxed);
-            return Ok(linked);
+            return Ok(Linked {
+                executable: linked,
+                fragment_parts: [fs_lib, fo_lib],
+            });
         }
 
         let vi_key = ViKey {
@@ -476,7 +485,10 @@ impl GplCache {
         let libs = [vi_lib, pre_lib, fs_lib, fo_lib];
         let linked = unsafe { link_device_graphics_libraries(&ctx.vk, &libs, true) }?;
         self.fast_links.fetch_add(1, Ordering::Relaxed);
-        Ok(linked)
+        Ok(Linked {
+            executable: linked,
+            fragment_parts: [fs_lib, fo_lib],
+        })
     }
 
     pub(crate) fn prewarm_stage(

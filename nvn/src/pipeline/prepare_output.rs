@@ -8,9 +8,210 @@ use crate::{
     surface::Image,
 };
 use ash::vk;
+use platform::fast_hash::FastHashSet;
 use std::sync::Arc;
 
-use super::Pipeline;
+use super::{BindingLayout, DeviceShaderStage, GraphicsRecipe, Pipeline};
+
+/// Startup-only owner. One command buffer and one scratch attachment are reused.
+/// No recording gets submitted or escapes this owner.
+pub struct GraphicsPriming {
+    preparation: crate::Preparation,
+    pool: vk::CommandPool,
+    command: vk::CommandBuffer,
+    color: Option<ColorTargets>,
+    primed: FastHashSet<FragmentPart>,
+}
+
+#[derive(Eq, Hash, PartialEq)]
+struct FragmentPart {
+    libraries: [vk::Pipeline; 2],
+    write_mask: u8,
+    blend_equation: [u8; 6],
+}
+
+pub struct PrimedMeshOutput {
+    pipeline: Pipeline,
+    raster: RasterValues,
+}
+
+impl PrimedMeshOutput {
+    pub fn into_pipeline(self) -> Pipeline {
+        self.pipeline
+    }
+}
+
+impl GraphicsPriming {
+    pub fn caps(&self) -> &crate::GpuCaps {
+        self.preparation.caps()
+    }
+
+    /// Distinct supported output states actually recorded on this device.
+    pub fn outputs_prepared(&self) -> usize {
+        self.primed.len()
+    }
+
+    /// Install the ordinary guest executable and prime its exact output once
+    /// on this device. The same recipe supplies installation and recording
+    /// formats, so no caller can pair a live pipeline with another pass.
+    pub fn install_mesh_output(
+        &mut self,
+        recipe: &GraphicsRecipe<'_>,
+        stages: &[DeviceShaderStage<'_>],
+        fingerprints: &[[u8; 32]],
+        descriptors: &[BindingLayout],
+        raster: RasterValues,
+    ) -> Result<PrimedMeshOutput, Error> {
+        use vk::{Format as F, ShaderStageFlags as S};
+        // Initial authored pass class: mesh triangles, one integer target,
+        // no depth/stencil, no rate attachment and no separate task stage.
+        if stages.len() != 2
+            || !stages.iter().any(|s| s.stage == S::MESH_EXT)
+            || !stages.iter().any(|s| s.stage == S::FRAGMENT)
+            || stages.iter().any(|s| !s.specialization.is_empty())
+            || fingerprints.len() != stages.len()
+            || recipe.colors.len() != 1
+            || recipe.colors[0].format != F::R8_UINT
+            || recipe.depth_format != F::UNDEFINED
+            || recipe.stencil_format != F::UNDEFINED
+            || !recipe.vertex_bindings.is_empty()
+            || !recipe.vertex_attributes.is_empty()
+            || recipe.raster.discard
+            || raster.raster_discard
+            || raster.samples != 1
+            || raster.depth_test
+            || raster.depth_write
+            || raster.depth_bounds_enable
+            || raster.stencil_test
+            || raster.logic_op_enable
+            || recipe.logic_op.is_some()
+            || raster.color_blend_enable != 0
+            || recipe.colors[0].blend.blend_enable != 0
+            || raster.alpha_to_coverage
+            || recipe.alpha_to_coverage
+        {
+            return Err(Error::Invalid("unsupported authored mesh output profile"));
+        }
+        let compiler = self.preparation.pipeline_compiler();
+        let install = |cache_only| {
+            compiler.create_graphics(
+                recipe,
+                stages,
+                fingerprints,
+                descriptors,
+                vk::SampleCountFlags::TYPE_1,
+                false,
+                0,
+                vk::FragmentShadingRateCombinerOpKHR::KEEP,
+                true,
+                None,
+                false,
+                cache_only,
+            )
+        };
+        let (pipeline, parts) = if compiler.caps().pipeline_cache_control {
+            match install(true) {
+                Err(Error::Vulkan(vk::Result::PIPELINE_COMPILE_REQUIRED)) => install(false),
+                result => result,
+            }
+        } else {
+            install(false)
+        }?;
+        let libraries = parts.ok_or(Error::Invalid("authored mesh output needs native GPL"))?;
+        // Identical executable FS/FO libraries and effective dynamic output
+        // equal the same epilog inputs on the inspected RADV path. There is
+        // one bound integer slot, no depth/stencil, remap or multisampling.
+        let key = FragmentPart {
+            libraries,
+            write_mask: raster.color_write_masks[0],
+            blend_equation: raster.color_blend_equations[0],
+        };
+        let output = PrimedMeshOutput { pipeline, raster };
+        if !self.primed.contains(&key) {
+            self.record_mesh_output(&output)?;
+            self.primed.insert(key);
+        }
+        Ok(output)
+    }
+
+    /// Diagnostic second recording only. The caller observes RADV compilation
+    /// independently; recording success alone does not prove absence of work.
+    pub fn verify_mesh_output(&mut self, output: &PrimedMeshOutput) -> Result<(), Error> {
+        self.record_mesh_output(output)
+    }
+
+    fn record_mesh_output(&mut self, output: &PrimedMeshOutput) -> Result<(), Error> {
+        if !Arc::ptr_eq(self.preparation.context(), &output.pipeline.0.ctx) {
+            return Err(Error::WrongDevice);
+        }
+        if self.color.is_none() {
+            let view = scratch_view(
+                &self.preparation,
+                vk::Format::R8_UINT,
+                vk::ImageAspectFlags::COLOR,
+                vk::ImageUsageFlags::COLOR_ATTACHMENT,
+                vk::SampleCountFlags::TYPE_1,
+            )?;
+            self.color = Some(ColorTargets::new(vec![Some(view)]));
+        }
+        let (area, viewport) = scratch_area();
+        let draw = Draw {
+            rate: None,
+            colors: self
+                .color
+                .as_ref()
+                .expect("qualified scratch format")
+                .clone(),
+            depth: None,
+            stencil: None,
+            area,
+            viewport,
+            scissor: area,
+            raster_values: Some(output.raster),
+            vertices: Arc::from([]),
+            binding_layouts: Default::default(),
+            vertex_input: None,
+            index: None,
+            args: DrawArgs::Mesh { groups: [1; 3] },
+        };
+        let ctx = self.preparation.context();
+        record_fragment_draw(ctx, self.command, &output.pipeline, &draw)
+    }
+}
+
+impl Drop for GraphicsPriming {
+    fn drop(&mut self) {
+        let ctx = self.preparation.context();
+        unsafe { ctx.vk.destroy_command_pool(self.pool, None) };
+    }
+}
+
+fn command_storage(
+    ctx: &crate::context::Context,
+) -> Result<(vk::CommandPool, vk::CommandBuffer), Error> {
+    let d = &ctx.vk;
+    let pool = unsafe {
+        d.create_command_pool(
+            &vk::CommandPoolCreateInfo::default()
+                .queue_family_index(ctx.family)
+                .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER),
+            None,
+        )
+    }?;
+    match unsafe {
+        d.allocate_command_buffers(
+            &vk::CommandBufferAllocateInfo::default()
+                .command_pool(pool)
+                .command_buffer_count(1),
+        )
+    } {
+        Ok(commands) => Ok((pool, commands[0])),
+        Err(error) => {
+            unsafe { d.destroy_command_pool(pool, None) };
+            Err(error.into())
+        }
+    }
+}
 
 pub struct FragmentOutputProfile<'a> {
     pub colors: &'a [vk::Format],
@@ -23,6 +224,29 @@ pub struct FragmentOutputProfile<'a> {
 }
 
 impl crate::Preparation {
+    pub fn graphics_priming(&self) -> Result<GraphicsPriming, Error> {
+        let ctx = self.context();
+        let mut driver = vk::PhysicalDeviceDriverProperties::default();
+        let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut driver);
+        unsafe {
+            ctx.instance
+                .get_physical_device_properties2(ctx.physical, &mut properties)
+        };
+        if driver.driver_id != vk::DriverId::MESA_RADV || !ctx.caps.graphics_pipeline_library {
+            return Err(Error::Invalid(
+                "authored fragment priming requires RADV GPL",
+            ));
+        }
+        let (pool, command) = command_storage(ctx)?;
+        Ok(GraphicsPriming {
+            preparation: self.clone(),
+            pool,
+            command,
+            color: None,
+            primed: FastHashSet::default(),
+        })
+    }
+
     /// Record, destroy and never submit a draw with the supplied output state.
     /// Storage only makes the recording well-formed; no shader reads it. RADV
     /// primes its device-local epilog here. Success on other drivers does not
@@ -42,16 +266,6 @@ impl crate::Preparation {
         if !Arc::ptr_eq(ctx, &p.ctx) {
             return Err(Error::WrongDevice);
         }
-        let executable = pipeline.executable()?.ok_or(Error::Invalid(
-            "fragment output preparation needs an installed pipeline",
-        ))?;
-        let heap = p.heap.as_ref().ok_or(Error::Invalid(
-            "fragment output preparation needs the native descriptor heap",
-        ))?;
-        let declaration = p.raster_values.ok_or(Error::Invalid(
-            "fragment output preparation needs dynamic raster state",
-        ))?;
-        declaration.check(&profile.raster, &ctx.caps)?;
         if !p.stages.contains(vk::ShaderStageFlags::FRAGMENT)
             || profile.raster.raster_discard
             || profile.raster.samples as u32 != profile.samples.as_raw()
@@ -72,33 +286,8 @@ impl crate::Preparation {
                 "fragment output preparation lacks instance divisors",
             ));
         }
-        let view = |format, aspects, usage| -> Result<TextureView, Error> {
-            let surface = Image::allocate(
-                ctx,
-                TextureInfo {
-                    format,
-                    kind: vk::ImageType::TYPE_2D,
-                    extent: [1, 1, 1],
-                    levels: 1,
-                    layers: 1,
-                    samples: profile.samples.as_raw(),
-                    usage,
-                    flags: vk::ImageCreateFlags::empty(),
-                },
-            )?;
-            self.texture_view(
-                &surface,
-                TextureViewInfo {
-                    format,
-                    kind: vk::ImageViewType::TYPE_2D,
-                    aspects,
-                    levels: 0..1,
-                    layers: 0..1,
-                    swizzle: [vk::ComponentSwizzle::IDENTITY; 4],
-                    usage,
-                },
-            )
-        };
+        let view =
+            |format, aspects, usage| scratch_view(self, format, aspects, usage, profile.samples);
         use vk::{Format, ImageAspectFlags as A, ImageUsageFlags as U};
         const UNDEFINED: Format = Format::UNDEFINED;
         let colors = profile
@@ -165,17 +354,14 @@ impl crate::Preparation {
                 })
                 .collect()
         };
-        let area = vk::Rect2D::default().extent(vk::Extent2D {
-            width: 1,
-            height: 1,
-        });
+        let (area, viewport) = scratch_area();
         let draw = Draw {
             rate: None,
             colors: ColorTargets::new(colors),
             depth: ds.clone().filter(|_| aspects.contains(A::DEPTH)),
             stencil: ds.filter(|_| aspects.contains(A::STENCIL)),
             area,
-            viewport: vk::Viewport::default().width(1.).height(1.).max_depth(1.),
+            viewport,
             scissor: area,
             raster_values: Some(profile.raster),
             vertices,
@@ -193,53 +379,112 @@ impl crate::Preparation {
                 })
             },
         };
-        let snapshot = ctx
-            .renderer
-            .graphics_heap_snapshot(&heap.vk, &[], &[], &[], &[])
-            .map_err(|e| Error::Loader(format!("fragment output descriptor heap: {e:?}")))?;
-        let d = &ctx.vk;
-        let pool = unsafe {
-            d.create_command_pool(
-                &vk::CommandPoolCreateInfo::default().queue_family_index(ctx.family),
-                None,
-            )
-        }?;
-        let result = (|| {
-            let cmd = unsafe {
-                d.allocate_command_buffers(
-                    &vk::CommandBufferAllocateInfo::default()
-                        .command_pool(pool)
-                        .command_buffer_count(1),
-                )
-            }?[0];
-            unsafe {
-                d.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default())?;
-                d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, executable);
-                snapshot.bind(cmd, &[0; 64], false);
-                for target in draw
-                    .colors
-                    .iter()
-                    .flatten()
-                    .chain(draw.depth.as_ref().or(draw.stencil.as_ref()))
-                {
-                    target.surface().0.barrier_exact(
-                        cmd,
-                        true,
-                        vk::PipelineStageFlags2::NONE,
-                        vk::AccessFlags2::NONE,
-                        vk::PipelineStageFlags2::ALL_GRAPHICS,
-                        vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
-                    );
-                }
-                draw.begin(ctx, cmd, AttachmentStores::default());
-                declaration.encode(&profile.raster, ctx, cmd, profile.colors.len(), None);
-                draw.encode(ctx, cmd, p.dynamic_vertex_input, None);
-                d.cmd_end_rendering(cmd);
-                d.end_command_buffer(cmd)?;
-            }
-            Ok(())
-        })();
-        unsafe { d.destroy_command_pool(pool, None) };
+        let (pool, command) = command_storage(ctx)?;
+        let result = record_fragment_draw(ctx, command, pipeline, &draw);
+        unsafe { ctx.vk.destroy_command_pool(pool, None) };
         result
     }
+}
+
+fn scratch_view(
+    preparation: &crate::Preparation,
+    format: vk::Format,
+    aspects: vk::ImageAspectFlags,
+    usage: vk::ImageUsageFlags,
+    samples: vk::SampleCountFlags,
+) -> Result<TextureView, Error> {
+    let surface = Image::allocate(
+        preparation.context(),
+        TextureInfo {
+            format,
+            kind: vk::ImageType::TYPE_2D,
+            extent: [1, 1, 1],
+            levels: 1,
+            layers: 1,
+            samples: samples.as_raw(),
+            usage,
+            flags: vk::ImageCreateFlags::empty(),
+        },
+    )?;
+    preparation.texture_view(
+        &surface,
+        TextureViewInfo {
+            format,
+            kind: vk::ImageViewType::TYPE_2D,
+            aspects,
+            levels: 0..1,
+            layers: 0..1,
+            swizzle: [vk::ComponentSwizzle::IDENTITY; 4],
+            usage,
+        },
+    )
+}
+
+fn scratch_area() -> (vk::Rect2D, vk::Viewport) {
+    (
+        vk::Rect2D::default().extent(vk::Extent2D {
+            width: 1,
+            height: 1,
+        }),
+        vk::Viewport::default().width(1.).height(1.).max_depth(1.),
+    )
+}
+
+fn record_fragment_draw(
+    ctx: &crate::context::Context,
+    cmd: vk::CommandBuffer,
+    pipeline: &Pipeline,
+    draw: &Draw,
+) -> Result<(), Error> {
+    let p = &pipeline.0;
+    let executable = pipeline.executable()?.ok_or(Error::Invalid(
+        "fragment output preparation needs an installed pipeline",
+    ))?;
+    let heap = p.heap.as_ref().ok_or(Error::Invalid(
+        "fragment output preparation needs the native descriptor heap",
+    ))?;
+    let declaration = p.raster_values.ok_or(Error::Invalid(
+        "fragment output preparation needs dynamic raster state",
+    ))?;
+    let raster = draw
+        .raster_values
+        .as_ref()
+        .expect("priming raster operands");
+    declaration.check(raster, &ctx.caps)?;
+    let snapshot = ctx
+        .renderer
+        .graphics_heap_snapshot(&heap.vk, &[], &[], &[], &[])
+        .map_err(|e| Error::Loader(format!("fragment output descriptor heap: {e:?}")))?;
+    let d = &ctx.vk;
+    unsafe {
+        d.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default())?;
+        d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, executable);
+        snapshot.bind(cmd, &[0; 64], false);
+        for target in draw
+            .colors
+            .iter()
+            .flatten()
+            .chain(draw.depth.as_ref().or(draw.stencil.as_ref()))
+        {
+            target.surface().0.barrier_exact(
+                cmd,
+                true,
+                vk::PipelineStageFlags2::NONE,
+                vk::AccessFlags2::NONE,
+                vk::PipelineStageFlags2::ALL_GRAPHICS,
+                vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
+            );
+        }
+        draw.begin(ctx, cmd, AttachmentStores::default());
+        declaration.encode(raster, ctx, cmd, draw.colors.len(), None);
+        draw.encode(ctx, cmd, p.dynamic_vertex_input, None);
+        d.cmd_end_rendering(cmd);
+        let ended = d.end_command_buffer(cmd);
+        // No queue ever sees this command. Release its references before
+        // dropping the snapshot, while keeping the recording allocation.
+        let reset = d.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty());
+        ended?;
+        reset?;
+    }
+    Ok(())
 }

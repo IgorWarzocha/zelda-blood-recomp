@@ -1,6 +1,8 @@
 //! Startup and live drawing install the same device-local graphics executable.
+mod authored;
 mod live;
 mod startup;
+pub(in crate::graphics) use authored::AuthoredGraphics;
 pub(in crate::graphics::guest_commands) use live::Demand;
 
 use super::{

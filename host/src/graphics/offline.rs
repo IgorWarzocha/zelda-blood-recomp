@@ -38,6 +38,15 @@ pub(crate) fn prepare(
         return startup::prepare(&mut guest, romfs, &cache, cancel);
     }
     let root = bootstrap::initialize(&mut guest, &cache)?;
+    if let PreparationInput::Authored(main) = input {
+        if let Some(path) = cancel
+            && path.try_exists().map_err(fault)?
+        {
+            return Err(fault("authored pipeline verification cancelled"));
+        }
+        super::authored::prime_mesh_output(&mut guest, &root, main, true)?;
+        return Ok(true);
+    }
     let mut screen = native_window::Screen::new("Preparing known pipelines", cancel);
     let renderer = &mut guest.renderer;
     let scope = if selected.is_some() {
