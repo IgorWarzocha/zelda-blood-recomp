@@ -96,7 +96,7 @@ impl TextureBinding {
             if let Some(bytes) = &image.initial {
                 let (native, info) = self.native_texture()?;
                 let surface = self.prepare_initial_surface(device, native, bytes, info)?;
-                self.install_surface(&surface, false)?;
+                self.install_surface(&surface, false, None)?;
                 image.initial = None;
                 image.surface = Some(surface.clone());
                 return Ok(surface);

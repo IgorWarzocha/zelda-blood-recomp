@@ -294,7 +294,7 @@ impl TextureBinding {
                 }
                 _ => device.create_texture(native).map_err(fault)?,
             };
-            self.install_surface(&surface, guarded)?;
+            self.install_surface(&surface, guarded, None)?;
             surface
         };
         if let Some(key) = key {
@@ -345,7 +345,12 @@ impl TextureBinding {
         Ok((native, info))
     }
 
-    fn install_surface(&self, surface: &nvn::Surface, guarded: bool) -> Result<(), BootFault> {
+    fn install_surface(
+        &self,
+        surface: &nvn::Surface,
+        guarded: bool,
+        linear: Option<Arc<residency::LinearInput>>,
+    ) -> Result<(), BootFault> {
         self.owner.registry.install(
             surface,
             self.desc,
@@ -353,6 +358,7 @@ impl TextureBinding {
             self.storage,
             self.owner.pool.clone(),
             guarded,
+            linear,
         )
     }
 }

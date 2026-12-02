@@ -218,7 +218,7 @@ impl PendingWrites {
         }
     }
 
-    fn overlaps(&self, range: Range<u64>) -> bool {
+    pub(super) fn overlaps(&self, range: Range<u64>) -> bool {
         self.raw.any_overlap(range.clone()) || self.converted.any_overlap(range)
     }
 }

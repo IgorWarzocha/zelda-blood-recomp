@@ -40,12 +40,13 @@ impl Resources {
         pending: &IssueInputs,
         plan: Arc<Plan>,
         gated: Option<(&AliasPrefix, bool)>,
-        observation: Option<&mut memory::CpuWriteObservation>,
+        mut observation: Option<&mut memory::CpuWriteObservation>,
     ) -> Result<(OperationInput, WordLoan<'a>, Option<PreservedInput>), InputFailure> {
         let mut staged = Staging::new(device);
         let reads = &plan.buffers.reads;
         let has_shadow_reads = reads.iter().any(|(pool, _)| !pool.is_direct_coherent());
         let needs_loan = has_shadow_reads
+            || !plan.linear_inputs.is_empty()
             || (plan.aliases.has_word_selectors() && self.pools.has_shadow_cpu_pools());
         let mut memory = needs_loan.then(|| locked_space(space)).transpose()?;
         let mut holes = std::mem::take(&mut self.coherence.capture_holes);
@@ -147,7 +148,7 @@ impl Resources {
                     &mut holes,
                     &mut staged,
                     pending,
-                    observation,
+                    observation.as_deref_mut(),
                 )?;
             }
             Ok(preserved)
@@ -155,6 +156,17 @@ impl Resources {
         holes.clear();
         self.coherence.capture_holes = holes;
         let preserved = admitted?;
+        let (linear_upload, linear_stamps) = if plan.linear_inputs.is_empty() {
+            (None, Vec::new())
+        } else {
+            self.capture_linear_inputs(
+                device,
+                memory.as_deref_mut().unwrap(),
+                &plan,
+                pending,
+                observation.unwrap_or(&mut CpuWriteObservation::default()),
+            )?
+        };
         let counts = Some(InputCounts {
             copied: staged.copied(),
             reused: staged.reused_bytes,
@@ -184,12 +196,85 @@ impl Resources {
                 original: program.clone(),
                 plan,
                 seed,
+                linear_upload,
+                linear_stamps,
                 report_demands,
                 counts,
             },
             WordLoan::new(Some(space), memory),
             preserved,
         ))
+    }
+
+    fn capture_linear_inputs(
+        &self,
+        device: &nvn::Device,
+        memory: &mut memory::AddressSpace,
+        plan: &Plan,
+        pending: &IssueInputs,
+        observation: &mut CpuWriteObservation,
+    ) -> Result<(Option<nvn::Program>, LinearStamps), BootFault> {
+        let mut copies = Vec::new();
+        let mut stamps = Vec::new();
+        for (image, input) in &plan.linear_inputs {
+            let range = &input.range;
+            let size = range.end - range.start;
+            if memory
+                .cpu_guard()
+                .is_some_and(|g| g.overlaps(range.start, size))
+                || pending.writers.overlaps(range.clone())
+                || pending
+                    .admitted
+                    .direct_writes
+                    .iter()
+                    .any(|w| w.range.start < range.end && range.start < w.range.end)
+            {
+                continue;
+            }
+            let state = self.coherence.authority.lock()?;
+            if state.unpublished_operand(range.clone())
+                || state.raw.any_overlap(range.clone())
+                || state.direct_writes.overlaps(range.clone()).next().is_some()
+                || state
+                    .images
+                    .range((range.start & !(PAGE_SIZE - 1))..range.end)
+                    .next()
+                    .is_some()
+            {
+                continue;
+            }
+            drop(state);
+            let Some(source) = memory
+                .cpu_source_observe(range.clone(), observation)
+                .map_err(mem)?
+            else {
+                continue;
+            };
+            let prior = pending
+                .admitted
+                .linear_stamps
+                .iter()
+                .rev()
+                .find(|(s, _)| Arc::ptr_eq(s, input))
+                .map(|(_, stamp)| stamp);
+            if let Some(stamp) =
+                input.capture(device, source, prior, |row| copies.push((image, row)))?
+            {
+                stamps.push((input.clone(), stamp));
+            }
+        }
+        let program = (!copies.is_empty())
+            .then(|| {
+                device.compile_linkable(|r| {
+                    for (image, row) in &copies {
+                        r.copy_buffer_to_texture(&row.pixels, image, row.region, row.pitch, 0)?;
+                    }
+                    Ok(())
+                })
+            })
+            .transpose()
+            .map_err(fault)?;
+        Ok((program, stamps))
     }
 }
 

@@ -346,6 +346,12 @@ impl Resources {
         preparation: &mut IssuePreparation,
         mut input: OperationInput,
     ) -> Result<SeedAdmitted, BootFault> {
+        if let Some(upload) = input.linear_upload.take() {
+            preparation
+                .aliases
+                .get_or_insert_with(|| self.aliases.prefix(preparation.workers.clone()))
+                .push_seed(&mut self.aliases, upload, &[]);
+        }
         if input.has_seed() {
             let can_hoist = preparation.prepared == 0
                 && preparation.aliases.as_ref().is_none_or(|a| !a.has_waits())

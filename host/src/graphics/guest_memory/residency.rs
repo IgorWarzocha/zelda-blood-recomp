@@ -18,6 +18,8 @@ use std::{
 mod alias_geometry;
 mod aliases;
 mod initial;
+mod linear;
+pub(super) use linear::LinearInput;
 mod intervals;
 mod mapping;
 pub(super) use intervals::{HoleCursor, Intervals};
@@ -178,6 +180,7 @@ pub(super) struct Owner {
     pub(super) layout: Layout,
     pub(super) storage: u64,
     pub(super) pool: Arc<Pool>,
+    linear: Option<Arc<LinearInput>>,
     geometry: platform::fast_hash::FastHashMap<RegionKey, Arc<Geometry>>,
     scene_key: Option<(u64, Option<SceneImageKey>)>,
     aliases: alias_geometry::Cache,
@@ -268,6 +271,7 @@ impl Registry {
         storage: u64,
         pool: Arc<Pool>,
         guarded: bool,
+        linear: Option<Arc<LinearInput>>,
     ) -> Result<(), BootFault> {
         let (id, life) = surface.lifetime_key();
         if guarded {
@@ -287,6 +291,7 @@ impl Registry {
                 desc,
                 layout,
                 storage,
+                linear,
                 mapping: mapping::Epoch::new(),
                 pool,
                 geometry: platform::fast_hash::FastHashMap::default(),
@@ -301,29 +306,41 @@ impl Registry {
 }
 
 impl Entries {
+    /// Collect mandatory CPU-image inputs in the same pass as writer-pool lifetimes.
+    pub(super) fn collect_surfaces(
+        &self,
+        program: &nvn::Program,
+        mut writer_pools: Option<&mut Vec<u64>>,
+        selected: &mut Vec<(nvn::Surface, Arc<LinearInput>)>,
+    ) -> Result<(), BootFault> {
+        for surface in program.texture_surfaces() {
+            let id = surface.identity();
+            let Some(owner) = self.owners.get(&id) else {
+                continue;
+            };
+            if let Some(pools) = writer_pools.as_deref_mut() {
+                if !owner.pool.is_live() {
+                    return Err(fault(("retired NVN image allocation", id)));
+                }
+                pools.push(owner.pool.serial);
+            }
+            if let Some(input) = &owner.linear
+                && !selected.iter().any(|(_, prior)| Arc::ptr_eq(prior, input))
+            {
+                selected.push((surface.clone(), input.clone()));
+            }
+        }
+        Ok(())
+    }
+
     pub fn append_writes(
         &mut self,
         pools: &Index,
         program: &nvn::Program,
         targets: &mut BTreeMap<u64, Vec<ImagePage>>,
-        owners: &mut Vec<u64>,
         raw: &mut Vec<super::coherency::CpuSpan>,
     ) -> Result<MappingProof, BootFault> {
-        let mut surfaces = program.texture_surfaces().peekable();
-        if surfaces.peek().is_none() {
-            return Ok(MappingProof::default());
-        }
         let mut mappings = Vec::new();
-        for surface in surfaces {
-            let id = surface.identity();
-            let Some(owner) = self.owners.get(&id) else {
-                continue;
-            };
-            if !owner.pool.is_live() {
-                return Err(fault(("retired NVN image allocation", id)));
-            }
-            owners.push(owner.pool.serial);
-        }
         for access in program.texture_writes() {
             let id = access.surface.identity();
             let Some(owner) = self.owners.get_mut(&id) else {
