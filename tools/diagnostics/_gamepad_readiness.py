@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 import re
 
+from ._gamepad_delivery import PAYLOAD
+
 
 PRESENT = re.compile(r"present\.counter: frames=(\d+) last_present_ns=(\d+)")
 BRIDGE = re.compile(r"present\.clock_bridge: private_ns=(\d+) monotonic_before_ns=(\d+)")
@@ -71,6 +73,12 @@ def present_anchor(log):
 
 def bind_source(run, take_id):
     log = (run / "game.err").read_text(errors="replace")
+    publications = re.findall(r"^npad: recording publications to (.+)$", log, re.MULTILINE)
+    if publications:
+        if len(publications) != 1 or Path(publications[0]).parts[-3:] != (
+                "gamepad-routes", take_id, NPAD_FILENAME):
+            raise ValueError("source publication log is not bound to the recording ID")
+        return log
     marker = re.findall(r"^input: recording to (.+)$", log, re.MULTILINE)
     if len(marker) != 1 or Path(marker[0]).parts[-3:] != ("gamepad-routes", take_id, "guest-input.txt"):
         raise ValueError("source game log is not bound to the recording ID")
@@ -104,40 +112,122 @@ def gameplay_progress(run, log):
                 visual_return=settled["image"], visual_return_elapsed=settled["elapsed"])
 
 
-class RecorderClock:
-    """Sample the clock only after a live post-load witness and new pad releases."""
+NPAD_FILENAME = "npad-publication.tsv"
+NPAD_V2_HEADER = "# zelda-npad-publication-v2 counter_hz=31250000\n"
+NPAD_V2_COLUMNS = ("ordinal\tguest_counter\toperation\tselected_id\trequested\treturned\tstatus\tpayload"
+                   "\tmonotonic_before_ns\tmonotonic_after_ns\n")
+
+
+class PublicationClock:
+    """Validate the actual successful guest writes as the trace grows."""
 
     def __init__(self, path):
         self.path = path
-        self.start = None
-        self.pending = None
-        self.verdict = dict(status="unverified", reason="no advancing post-load gameplay with new input observed")
+        self.offset = self.ordinal = self.sampling = self.last_after = 0
+        self.first_tick = self.last_tick = self.epoch = self.controller = None
+        self.active = self.non_neutral = 0
+        self.failure = None
 
-    def observe(self, run, releases):
-        if self.verdict["status"] in ("stalled", "missing"):
+    def observe(self, *, finished=False):
+        if self.failure is not None:
             return
-        progress = gameplay_progress(run, (run / "game.err").read_text(errors="replace"))
-        if progress is None:
+        if not self.path.exists():
+            if finished:
+                self.failure = "host did not open a guest publication trace"
             return
-        records = logical_samples(self.path)
-        frame = progress["last_present_frame"]
-        if self.start is None:
-            self.start = len(records), releases, frame
+        try:
+            with self.path.open("rb") as file:
+                file.seek(self.offset)
+                if not self.offset:
+                    header, columns = file.readline(), file.readline()
+                    if not finished and (not header.endswith(b"\n") or not columns.endswith(b"\n")):
+                        return
+                    if (header, columns) != (NPAD_V2_HEADER.encode(), NPAD_V2_COLUMNS.encode()):
+                        raise ValueError("guest publication format lacks the required v2 clock relation; rebuild host")
+                    self.offset = file.tell()
+                for line in file:
+                    if not line.endswith(b"\n"):
+                        if finished:
+                            raise ValueError("truncated guest publication row")
+                        return
+                    self.row(line.decode().strip().split("\t"))
+                    self.offset += len(line)
+        except (OSError, ValueError) as error:
+            self.failure = str(error)
+
+    def row(self, fields):
+        ordinal, counter, operation, selected, requested, returned, status, payload, before, after = fields
+        ordinal, before, after = int(ordinal), int(before), int(after)
+        if ordinal != self.ordinal + 1 or not 0 < before <= after or before < self.last_after:
+            raise ValueError("guest publication sequence or host monotonic clock reversed or lost rows")
+        if status != "ok":
+            raise ValueError(f"guest publication {ordinal}: {status}")
+        self.ordinal, self.last_after = ordinal, after
+        if counter != "-":
+            tick = int(counter)
+            if tick < 0 or (self.last_tick is not None and tick < self.last_tick):
+                raise ValueError("guest hardware counter went backwards")
+            if self.first_tick is None:
+                self.first_tick = tick
+            self.last_tick = tick
+            # 31.25 MHz: floor(elapsed_ns / 32). Each observed pair bounds
+            # the same counter epoch, allowing 31 ns of tick quantization.
+            low, high = before - tick * 32 - 31, after - tick * 32
+            if self.epoch is not None:
+                low, high = max(low, self.epoch[0]), min(high, self.epoch[1])
+            if low > high:
+                raise ValueError("guest counter does not correlate with CLOCK_MONOTONIC")
+            self.epoch = (low, high)
+        elif self.last_tick is not None:
+            raise ValueError("guest counter disappeared after initialization")
+        if returned == "0" and payload == "-" and int(requested) <= 0:
             return
-        count, old_releases, old_frame = self.start
-        if releases < old_releases + 2 or frame < old_frame + 8:
-            return
-        clocks = clock_summary(records[count:])
-        note = dict(gameplay=progress, input_releases=releases - old_releases, clocks=clocks)
-        if any(lane["advances"] for lane in clocks.values()):
-            self.verdict = dict(status="advancing", **note)
-            self.start = len(records), releases, frame
-            self.pending = None
-        elif len(records) >= count + 4:
-            if self.pending is None:
-                self.pending = len(records), releases, frame
-            elif (len(records) > self.pending[0] and releases > self.pending[1]
-                  and frame >= self.pending[2] + 8):
-                self.verdict = dict(status="stalled", reason="logical sample start times did not advance", **note)
-        elif releases >= old_releases + 4 and not clocks:
-            self.verdict = dict(status="missing", reason="real pad releases produced no logical samples", **note)
+        if returned != "1" or int(requested) <= 0:
+            raise ValueError("invalid guest publication returned count")
+        if len(payload) != PAYLOAD.size * 2:
+            raise ValueError("invalid guest publication payload length")
+        sampling, buttons, lx, ly, rx, ry, attr = PAYLOAD.unpack(bytes.fromhex(payload))
+        if sampling <= self.sampling:
+            raise ValueError("guest sampling number did not advance")
+        self.sampling = sampling
+        if attr & 1:
+            controller = (operation, int(selected))
+            if controller not in (("FullKey", 0), ("Handheld", 32)):
+                raise ValueError(f"unexpected selected controller: {controller}")
+            if self.controller is not None and controller != self.controller:
+                raise ValueError("selected controller changed during recording")
+            self.controller = controller
+            if counter != "-":
+                self.active += 1
+                self.non_neutral += bool(buttons or lx or ly or rx or ry)
+
+    @property
+    def ready(self):
+        return (self.failure is None and self.active > 1 and self.last_tick is not None
+                and self.last_tick > self.first_tick)
+
+    def report(self):
+        status = ("failed" if self.failure else "verified" if self.ready and self.non_neutral
+                  else "no-published-controls" if self.ready else "unverified")
+        return dict(status=status, reason=self.failure, publications=self.ordinal, controller=self.controller,
+                    active_with_counter=self.active, non_neutral_with_counter=self.non_neutral,
+                    first_counter=self.first_tick, last_counter=self.last_tick, counter_hz=31_250_000,
+                    counter_epoch_monotonic_ns_bounds=self.epoch,
+                    meaning="Guest hardware counter and published state order, not game simulation time.")
+
+
+def source_publication(take, run=None):
+    path = take / NPAD_FILENAME
+    if not path.is_file():
+        return dict(status="legacy", reason="this take did not record guest publication or its clock relation")
+    with path.open() as trace:
+        if trace.readline().startswith("# zelda-npad-publication-v1 "):
+            return dict(status="legacy", reason="guest publications were recorded without a host-clock relation")
+    if run is not None and Path((take / "owned-run.txt").read_text().strip()) != run:
+        raise ValueError("source publication trace does not belong to the supplied run")
+    clock = PublicationClock(path)
+    clock.observe(finished=True)
+    if run is not None and "ZELDA_NPAD_PUBLICATION: capture stopped:" in (
+            run / "game.err").read_text(errors="replace"):
+        clock.failure = "host reported a guest publication capture I/O failure"
+    return clock.report()

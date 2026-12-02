@@ -2,9 +2,9 @@
 
 Launch via hc run --bg -- python3 tools/record-gamepad-route.py.
 Requires python-evdev and evemu. --device selects an evdev gamepad if several
-are connected. No automatic menu presses. Close the game to finish the take.
-If the logical clock stalls, the recorder warns without stopping the game.
-The raw take stays on disk, even when the timing verdict fails.
+are connected. Wait for "Ready to record" before playing. There are no
+automatic presses or pause limits. Close the game to finish the take.
+The raw take and starting profile stay private, even if verification fails.
 
 Review from the repository root (no game launch):
   python3 -m tools.diagnostics.review_gamepad_route TAKE --contact-sheet
@@ -16,6 +16,7 @@ With no TAKE, --check-route uses the committed Kokiri Forest input. A headless
 import argparse
 from contextlib import closing
 from datetime import datetime, timezone
+import fcntl
 import hashlib
 import json
 import math
@@ -28,7 +29,7 @@ import subprocess
 import sys
 import time
 
-from diagnostics._gamepad_readiness import RecorderClock
+from diagnostics._gamepad_readiness import NPAD_FILENAME, PublicationClock, read_jsonl
 from diagnostics._gamepad_route import ABS, KEY, CANONICAL_ROUTE, DEFAULT_PAUSE_SECONDS, Pauses, axis_active, read_evemu
 import run_gamescope
 
@@ -53,7 +54,7 @@ def device_path(requested):
 
 def host_for_take(out, *, required=True):
     # Bind the game to this unique recording, never the desktop/active window.
-    marker = os.fsencode(f"DKB_INPUT_RECORD={out / 'guest-input.txt'}")
+    marker = os.fsencode(f"ZELDA_NPAD_PUBLICATION={out / NPAD_FILENAME}")
     matches = subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "host"],
                              text=True, capture_output=True, check=False)
     for word in matches.stdout.split():
@@ -82,7 +83,70 @@ def photograph(out, index, log, pause_seconds):
     print(row, flush=True)
 
 
-def record(args, pad, out, raw, log, clock):
+def copy_profile(source, target):
+    target.mkdir(mode=0o700)
+    for name in ("account.uid", "totk.ini"):
+        shutil.copy2(source / name, target / name)
+    shutil.copytree(source / "save", target / "save")
+
+
+def hash_profile(profile):
+    receipts = {}
+    for path in sorted(profile.rglob("*")):
+        if path.is_file():
+            with path.open("rb") as stream:
+                receipts[str(path.relative_to(profile))] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return receipts
+
+
+def manual_profile(out):
+    source = (ROOT / "build/profile-rust").resolve(strict=True)
+    starting, profile = out / "profile-start", out / "profile"
+    with (source / "native-profile.lock").open("a+b") as lease:
+        try:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeError("the starting profile is in use") from error
+        journal = source / "save-tx"
+        if journal.is_dir() and any(
+                entry.name != "work" for entry in journal.iterdir()):
+            raise RuntimeError("starting save has an unsettled journal; open and close the normal game first")
+        copy_profile(source, starting)
+    copy_profile(starting, profile)
+    (profile / "shader-cache").symlink_to(source / "shader-cache", target_is_directory=True)
+    (out / "profile-source.json").write_text(json.dumps(dict(
+        path=str(source), initial_profile=str(starting), working_profile=str(profile),
+        copied=hash_profile(starting)), indent=2) + "\n")
+    return profile
+
+
+def pause_publications(out):
+    """Join pause receipt timestamps to the surrounding observed publications."""
+    rows = read_jsonl(out / "pauses.jsonl")
+    if not rows:
+        return
+    with (out / NPAD_FILENAME).open() as trace:
+        next(trace)
+        next(trace)
+
+        def observations():
+            for line in trace:
+                ordinal, counter, *_, before, after = line.rstrip("\n").split("\t")
+                yield dict(ordinal=int(ordinal), guest_counter=None if counter == "-" else int(counter),
+                           monotonic_before_ns=int(before), monotonic_after_ns=int(after))
+
+        observed = iter(observations())
+        previous, current = None, next(observed, None)
+        for row in rows:
+            pause = row["detected_monotonic_ns"]
+            while current is not None and current["monotonic_after_ns"] <= pause:
+                previous, current = current, next(observed, None)
+            row["last_observation_before_pause"] = previous
+            row["next_or_overlapping_observation"] = current
+    (out / "pause-publications.json").write_text(json.dumps(rows, indent=2) + "\n")
+
+
+def record(args, pad, out, raw, log, clock, profile):
     axes = dict(pad.capabilities().get(ABS, []))
     pauses = Pauses(args.pause_seconds)
     now = time.monotonic()
@@ -90,22 +154,27 @@ def record(args, pad, out, raw, log, clock):
         pauses.event(now, KEY, code, True)
     for code, info in axes.items():
         pauses.event(now, ABS, code, axis_active(code, info.value, info))
-    env = os.environ | {"DKB_INPUT_RECORD": str(out / "guest-input.txt")}
+    env = os.environ | {"DKB_INPUT_RECORD": str(out / "guest-input.txt"),
+                        "ZELDA_NPAD_PUBLICATION": str(out / NPAD_FILENAME)}
     for prefix in ("DKB_", "TOTK_"):
-        for key in ("INPUT_SCRIPT", "LIVE_INPUT", "INPUT_REPLAY"):
+        for key in ("INPUT_SCRIPT", "LIVE_INPUT", "INPUT_REPLAY", "INPUT_NPAD_REPLAY"):
             env.pop(prefix + key, None)
     command = [sys.executable, str(ROOT / "tools/run-game.py"), "performance",
                "--visible-gamescope", "--movie-only", "--cpu-limit", str(args.cpu_limit),
-               "--seconds", str(args.seconds),
+               "--seconds", str(args.seconds), "--profile", str(profile),
                "--observe-after-visual-failure-seconds", str(args.seconds)]
+    if args.build:
+        command += ["--build"]
+    elif args.host_executable is not None:
+        command += ["--host-executable", str(args.host_executable.resolve(strict=True))]
     game = subprocess.Popen(command, cwd=ROOT, env=env)
     index = 0
-    releases, check_at, run_dir = 0, now, None
+    check_at, bind_deadline, run_dir, armed, actuated = now, None, None, False, False
     try:
         with os.fdopen(os.pidfd_open(game.pid), "rb", buffering=0) as runner, \
              os.fdopen(os.pidfd_open(raw.pid), "rb", buffering=0) as recorder:
             while True:
-                deadline = check_at if pauses.due is None else min(check_at, pauses.due)
+                deadline = check_at if not armed or pauses.due is None else min(check_at, pauses.due)
                 wait = max(0, deadline - time.monotonic())
                 ready, _, _ = select.select([pad, runner, recorder], [], [], wait)
                 if runner in ready:
@@ -120,26 +189,42 @@ def record(args, pad, out, raw, log, clock):
                             active = axis_active(event.code, event.value, axes[event.code])
                         else:
                             continue
-                        releases += not active and (event.type, event.code) in pauses.held
                         pauses.event(time.monotonic(), event.type, event.code, active)
                 if time.monotonic() >= check_at:
-                    check_at = time.monotonic() + 2
-                    previous = clock.verdict["status"]
-                    try:
-                        if run_dir is None and (pid := host_for_take(out, required=False)) is not None:
+                    check_at = time.monotonic() + 1
+                    if run_dir is None and (pid := host_for_take(out, required=False)) is not None:
+                        try:
                             log_path = Path(os.readlink(f"/proc/{pid}/fd/2"))
-                            if log_path.name == "game.err":
-                                run_dir = log_path.parent
-                                (out / "owned-run.txt").write_text(f"{run_dir}\n")
-                        if run_dir is not None:
-                            clock.observe(run_dir, releases)
-                    except (OSError, ValueError, KeyError) as error:
-                        clock.verdict = dict(status="unverified", reason=str(error))
-                    status = clock.verdict["status"]
-                    if status != previous and status in ("stalled", "missing"):
-                        print(f"Logical input clock {status}: {clock.verdict['reason']}. "
-                              "Manual play and raw recording are still running.", file=sys.stderr, flush=True)
-                if pauses.fire(time.monotonic()):
+                            if log_path.name != "game.err":
+                                raise RuntimeError("owned host has no dedicated game.err")
+                            run_dir = log_path.parent
+                            manifest = json.loads((run_dir / "run.json").read_text())
+                            exe = manifest["executable"]
+                            if (not os.path.samestat(Path(f"/proc/{pid}/exe").stat(), Path(exe["path"]).stat())
+                                    or Path(manifest["profile"]) != profile):
+                                raise RuntimeError("owned process does not match runner executable/profile")
+                        except FileNotFoundError:
+                            run_dir = None
+                            continue
+                        (out / "owned-run.txt").write_text(f"{run_dir}\n")
+                        (out / "capture-identity.json").write_text(json.dumps(dict(
+                            take=out.name, host_pid=pid, run=str(run_dir), executable=exe,
+                            native_code=manifest["native_code"], profile=str(profile)), indent=2) + "\n")
+                        bind_deadline = time.monotonic() + 60
+                    clock.observe()
+                    if clock.failure:
+                        raise RuntimeError(f"guest publication trace failed: {clock.failure}")
+                    if not armed and bind_deadline is not None and time.monotonic() >= bind_deadline:
+                        raise RuntimeError("no advancing guest publication from selected controller; do not play")
+                    if not armed and run_dir is not None and clock.ready:
+                        armed = True
+                        pauses.due = None
+                        print(f"Ready to record: {clock.controller}; guest publication and clock verified.",
+                              flush=True)
+                    if armed and not actuated and clock.non_neutral:
+                        actuated = True
+                        print("Controller input reached the guest.", flush=True)
+                if armed and pauses.fire(time.monotonic()):
                     index += 1
                     photograph(out, index, log, args.pause_seconds)
     finally:
@@ -172,23 +257,16 @@ def replay(args, out):
     profile_source = Path(plan.manifest["profile"]).resolve(strict=True)
     out.mkdir(mode=0o700, parents=True)
     profile = out / "profile"
-    profile.mkdir(mode=0o700)
-    for name in ("account.uid", "totk.ini"):
-        shutil.copy2(profile_source / name, profile / name)
-    shutil.copytree(profile_source / "save", profile / "save")
-    copied = {}
-    for path in sorted(profile.rglob("*")):
-        if path.is_file():
-            with path.open("rb") as stream:
-                copied[str(path.relative_to(profile))] = hashlib.file_digest(stream, "sha256").hexdigest()
-    (out / "profile-source.json").write_text(json.dumps(dict(path=str(profile_source), copied=copied), indent=2) + "\n")
+    copy_profile(profile_source, profile)
+    (out / "profile-source.json").write_text(json.dumps(dict(
+        path=str(profile_source), copied=hash_profile(profile)), indent=2) + "\n")
     # Keep guest save/settings writes private; reuse the warm shader cache.
     (profile / "shader-cache").symlink_to(profile_source / "shader-cache", target_is_directory=True)
     spool = out / "input-replay.txt"
     spool.touch(exist_ok=False)
     env = os.environ.copy()
     for prefix in ("DKB_", "TOTK_"):
-        for key in ("INPUT_SCRIPT", "LIVE_INPUT", "INPUT_RECORD", "INPUT", "INPUT_REPLAY"):
+        for key in ("INPUT_SCRIPT", "LIVE_INPUT", "INPUT_RECORD", "INPUT", "INPUT_REPLAY", "INPUT_NPAD_REPLAY"):
             env.pop(prefix + key, None)
     # Ordinary live input is bypassed by the replay owner. The runner still
     # uses its path to witness an external controller request during load.
@@ -245,8 +323,8 @@ def main():
     parser.add_argument("--reference-images", type=Path, metavar="DIR", help="private source checkpoint PNG directory")
     parser.add_argument("--trial", type=Path, metavar="DIR", help="private replay receipt and PNG directory for --check-route")
     binary = parser.add_mutually_exclusive_group()
-    binary.add_argument("--build", action="store_true", help="rebuild the Rust host before the replay trial")
-    binary.add_argument("--host-executable", type=Path, help="exact retained host executable for the replay trial")
+    binary.add_argument("--build", action="store_true", help="rebuild the Rust host before running")
+    binary.add_argument("--host-executable", type=Path, help="exact retained host executable to run")
     parser.add_argument("--load-after-pause", type=int, help="last pause before the recorded three load presses")
     parser.add_argument("--source-deadzone", type=float, default=8, metavar="PERCENT",
                         help="recorded pad dead zone for the physical-axis mapping (default: %(default)s)")
@@ -257,8 +335,8 @@ def main():
         parser.error("route modes require a valid source dead zone and no --device")
     if args.replay and args.source_run is None:
         parser.error("--replay requires --source-run")
-    if (args.build or args.host_executable) and not args.replay:
-        parser.error("--build and --host-executable require --replay")
+    if (args.build or args.host_executable) and args.check_route:
+        parser.error("--check-route does not launch a host")
     if args.trial and not args.check_route:
         parser.error("--trial requires --check-route")
     if not (args.replay or args.check_route) and (args.source_run or args.reference_images or args.load_after_pause is not None):
@@ -285,14 +363,22 @@ def main():
             parser.exit(2, f"Replay incomplete: {error}\n")
     import evdev
 
-    clock = RecorderClock(out / "guest-input.txt")
+    clock = PublicationClock(out / NPAD_FILENAME)
+    run_failure = None
     with closing(evdev.InputDevice(device_path(args.device))) as pad:
         out.mkdir(mode=0o700, parents=True)
-        print(f"Recording {pad.name}: {out}", flush=True)
+        try:
+            profile = manual_profile(out)
+        except (OSError, RuntimeError) as error:
+            parser.exit(2, f"Cannot freeze the starting profile: {error}\n")
+        print(f"Starting {pad.name} recording: {out}. Wait for the guest publication check.", flush=True)
         with (out / "xbox.evemu").open("xb") as events, (out / "pauses.jsonl").open("x") as log:
             raw = subprocess.Popen(["stdbuf", "-oL", "evemu-record", pad.path], stdout=events)
             try:
-                code = record(args, pad, out, raw, log, clock)
+                code = record(args, pad, out, raw, log, clock, profile)
+            except (OSError, RuntimeError, ValueError, KeyError) as error:
+                code, run_failure = 2, str(error)
+                print(f"Recording stopped: {error}", file=sys.stderr, flush=True)
             finally:
                 if raw.poll() is None:
                     raw.terminate()
@@ -305,15 +391,26 @@ def main():
                             events=len(packets), span_seconds=packets[-1][0] - packets[0][0])
     except (OSError, ValueError, KeyError) as error:
         raw_evidence = dict(status="invalid", reason=str(error))
-    failed = raw_evidence["status"] == "invalid" or clock.verdict["status"] in ("stalled", "missing")
-    report = dict(raw_timed_evidence=raw_evidence, logical_sample_timing=clock.verdict,
+    clock.observe(finished=True)
+    try:
+        run = Path((out / "owned-run.txt").read_text().strip())
+        diagnostics = (run / "game.err").read_text(errors="replace")
+        if "ZELDA_NPAD_PUBLICATION: capture stopped:" in diagnostics:
+            clock.failure = "host reported a guest publication capture I/O failure"
+        if clock.failure is None:
+            pause_publications(out)
+    except (OSError, ValueError, KeyError) as error:
+        run_failure = run_failure or str(error)
+    publication = clock.report()
+    ready = (not run_failure and raw_evidence["status"] == "timed" and publication["status"] == "verified")
+    report = dict(raw_timed_evidence=raw_evidence, guest_publication=publication, run_failure=run_failure,
                   replay_delivery=dict(status="not-tested"), checkpoints=dict(status="unverified"),
-                  replay_readiness="failed" if failed else "unverified")
+                  recording_readiness="verified" if ready else "failed", replay_readiness="unverified")
     path = out / "route-readiness.json"
     path.write_text(json.dumps(report, indent=2) + "\n")
-    print(f"Recording preserved: raw {raw_evidence['status']}; logical timing {clock.verdict['status']}; "
+    print(f"Recording preserved: raw {raw_evidence['status']}; guest publication {publication['status']}; "
           f"replay unqualified. {path}", file=sys.stderr, flush=True)
-    return code or (0 if raw_evidence["status"] == "timed" and clock.verdict["status"] == "advancing" else 2)
+    return code or (0 if ready else 2)
 
 
 if __name__ == "__main__":

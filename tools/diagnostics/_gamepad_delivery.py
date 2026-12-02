@@ -63,7 +63,8 @@ def trace_delivery(trial, replay_rows):
 
     publication = tsv(npad, stamp=True)
     header = next(publication)
-    if not header.startswith("# zelda-npad-publication-v1 counter_hz="):
+    if not header.startswith(("# zelda-npad-publication-v1 counter_hz=",
+                              "# zelda-npad-publication-v2 counter_hz=")):
         raise ValueError("unsupported Npad publication receipt")
     counter_hz = int(header.split("=")[1])
     styles, statuses = Counter(), Counter()

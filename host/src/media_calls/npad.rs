@@ -53,12 +53,21 @@ fn call(cpu: *mut cpu::Cpu, operation: Operation) {
             .npad
             .call(operation, args, &mut space, publication.as_mut());
         if let (Some(name), Some(publication)) = (observed_operation, publication) {
+            let before = platform::time::now_ns();
             let counter = crate::boot::ticks::observed();
+            let after = platform::time::now_ns();
             // The bytes are already published. Keep the media lock for
             // recording order, not the guest mapping lock for file I/O.
             drop(space);
             if let Some(capture) = &mut media.npad_publication
-                && let Err(error) = capture.record(counter, name, args[1] as i32, publication)
+                && let Err(error) = match (before, after) {
+                    (Ok(before), Ok(after)) => {
+                        capture.record([before, after], counter, name, args[1] as i32, publication)
+                    }
+                    (Err(error), _) | (_, Err(error)) => {
+                        Err(std::io::Error::other(error.to_string()))
+                    }
+                }
             {
                 eprintln!("ZELDA_NPAD_PUBLICATION: capture stopped: {error}");
                 media.npad_publication = None;

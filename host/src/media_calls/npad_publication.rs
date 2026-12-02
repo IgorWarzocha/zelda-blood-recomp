@@ -29,26 +29,31 @@ impl Capture {
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(path)?;
+            .open(&path)?;
         writeln!(
             file,
-            "# zelda-npad-publication-v1 counter_hz={}",
+            "# zelda-npad-publication-v2 counter_hz={}",
             crate::boot::ticks::HZ
         )?;
         file.write_all(
-            b"ordinal\tguest_counter\toperation\tselected_id\trequested\treturned\tstatus\tpayload\n",
+            b"ordinal\tguest_counter\toperation\tselected_id\trequested\treturned\tstatus\tpayload\tmonotonic_before_ns\tmonotonic_after_ns\n",
         )?;
+        eprintln!(
+            "npad: recording publications to {}",
+            std::path::Path::new(&path).display()
+        );
         Ok(Some(Self { file, ordinal: 0 }))
     }
 
     pub(super) fn record(
         &mut self,
+        [before, after]: [u64; 2],
         counter: Option<u64>,
         operation: &str,
         requested: i32,
         publication: NpadPublication,
     ) -> io::Result<()> {
-        let mut buf = [0; 192];
+        let mut buf = [0; 224];
         let mut row = Cursor::new(buf.as_mut_slice());
         self.ordinal += 1;
         write!(row, "{}\t", self.ordinal)?;
@@ -58,19 +63,19 @@ impl Capture {
         }
         write!(row, "{operation}\t")?;
         match publication {
-            NpadPublication::IdReadFailed => writeln!(row, "-\t{requested}\t-\tid_read_failed\t-")?,
-            NpadPublication::Empty(id) => writeln!(row, "{id}\t{requested}\t0\tok\t-")?,
+            NpadPublication::IdReadFailed => write!(row, "-\t{requested}\t-\tid_read_failed\t-")?,
+            NpadPublication::Empty(id) => write!(row, "{id}\t{requested}\t0\tok\t-")?,
             NpadPublication::WriteFailed(id) => {
-                writeln!(row, "{id}\t{requested}\t-\twrite_failed\t-")?
+                write!(row, "{id}\t{requested}\t-\twrite_failed\t-")?
             }
             NpadPublication::Published(id, bytes) => {
                 write!(row, "{id}\t{requested}\t1\tok\t")?;
                 for byte in bytes {
                     write!(row, "{byte:02x}")?;
                 }
-                writeln!(row)?;
             }
         }
+        writeln!(row, "\t{before}\t{after}")?;
         let len = row.position() as usize;
         // The runner may stop the host by signal, so don't retain a userspace tail.
         self.file.write_all(&buf[..len])

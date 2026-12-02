@@ -10,7 +10,9 @@ import select
 import sys
 import time
 
-from ._gamepad_readiness import bind_source, clock_summary, gameplay_progress, logical_samples, present_anchor, read_jsonl
+from ._gamepad_readiness import (
+    bind_source, clock_summary, gameplay_progress, logical_samples, present_anchor, read_jsonl, source_publication,
+)
 from ._gamepad_route import ABS, KEY, SYN, align, pause_receipts, read_evemu, route_metadata
 from PIL import Image
 from ._gamepad_delivery import trace_delivery
@@ -156,6 +158,7 @@ def source_time(log, origin):
 
 
 def route_report(plan, source=None, trial=None):
+    publication = source_publication(plan.take, source)
     source_samples = logical_samples(plan.take / "guest-input.txt")
     clocks = clock_summary(source_samples)
     meta = route_metadata(plan.take)
@@ -167,7 +170,8 @@ def route_report(plan, source=None, trial=None):
     acted_after_load = any(stamp > plan.first_gameplay_pause and line
                            for stamp, line in plan.timeline if stamp < plan.end)
     witnessed = progress is not None and acted_after_load
-    timing = ("stalled" if witnessed and clocks and not any(lane["advances"] for lane in clocks.values())
+    timing = ("supplemental" if publication["status"] != "legacy"
+              else "stalled" if witnessed and clocks and not any(lane["advances"] for lane in clocks.values())
               else "unverified")
     images = [row["image"] for row in plan.pauses.values() if "image" in row]
     reference_present = [name for name in images if (plan.references / name).is_file()]
@@ -207,11 +211,14 @@ def route_report(plan, source=None, trial=None):
                                         first_present_raw_seconds=plan.first, pause_due_raw_seconds=list(plan.pauses)),
                 logical_sample_timing=dict(status=timing, clocks=clocks, source_gameplay=progress,
                                            controls_after_first_gameplay_pause=acted_after_load),
+                source_guest_publication=publication,
                 replay_delivery=delivery,
                 checkpoints=dict(status="unverified", expected=len(plan.pauses), private_reference_dir=str(plan.references),
                                  reference_pngs=reference_present, trial_pngs=captured,
                                  reason="Captured images require checking actual scene landmarks against the references."),
-                replay_readiness=("failed" if timing == "stalled" or delivery["status"] == "different-or-missing"
+                replay_readiness=("failed" if (timing == "stalled"
+                                               or publication["status"] not in ("legacy", "verified")
+                                               or delivery["status"] == "different-or-missing")
                                   else "unverified"))
 
 
