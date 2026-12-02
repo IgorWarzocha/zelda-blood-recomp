@@ -12,6 +12,9 @@ mod inventory;
 mod receipt;
 pub mod vertex_profiles;
 pub use inventory::{SourceInventory, SourceProgram, SourceStage};
+pub use vertex_profiles::bfsha::{
+    ModelShadowAssignment, ModelShadowVariation, model_shadow_variations,
+};
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

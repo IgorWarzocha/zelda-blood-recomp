@@ -1,6 +1,6 @@
 //! Asset-declared vertex candidates, never inferred active material bindings.
 mod bfres;
-mod bfsha;
+pub(super) mod bfsha;
 pub mod persistence;
 mod read;
 
