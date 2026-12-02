@@ -7,7 +7,11 @@ use super::{
     Assembly, Attachments, BootFault, DeviceModes, GraphicsRead, VertexLayout, fault,
     guest_shaders, raster,
 };
-use nvn::{BindingLayout, Device, Pipeline, PipelineCompiler, abi as vk, graphics::GraphicsRecipe};
+use crate::graphics::pipeline_work::Words;
+use nvn::{
+    BindingLayout, Device, GraphicsJob, GraphicsStage, Pipeline, PipelineCompiler, abi as vk,
+    graphics::GraphicsRecipe,
+};
 use platform::fast_hash::FastHashMap;
 use shader::native as n;
 use std::{
@@ -293,6 +297,31 @@ impl Key {
             colors,
             fixed,
         }
+    }
+
+    fn defer(
+        &self,
+        device: &PipelineCompiler,
+        executable: Executable<'_>,
+    ) -> Result<(Pipeline, GraphicsJob<Words>), InstallError> {
+        self.prepare(device.caps(), executable, |recipe, shaders| {
+            let stages = executable
+                .artifacts
+                .into_iter()
+                .flatten()
+                .zip(shaders)
+                .map(|(a, s)| GraphicsStage::new(Words(Arc::clone(a)), s, a.fingerprint))
+                .collect();
+            device
+                .defer_graphics(
+                    recipe,
+                    stages,
+                    &self.descriptors,
+                    self.fixed.samples,
+                    self.fixed.rate.op,
+                )
+                .map_err(InstallError::Device)
+        })
     }
 
     fn install(

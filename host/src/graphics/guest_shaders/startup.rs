@@ -278,6 +278,7 @@ impl State {
         let mut waiting = Vec::new();
         let mut qualified_sources = HashSet::new();
         let mut done = 0;
+        let mut driver_cache_only = 0;
         progress(device, "Known compute shaders", 0, total)?;
         drive_startup(
             &jobs,
@@ -330,6 +331,7 @@ impl State {
                                         true,
                                     );
                                     pipelines += 1;
+                                    driver_cache_only += usize::from(cache_only);
                                     installed(source.identity(), *key, &artifact, hit, cache_only);
                                 }
                                 Some(Ok(Install::Waiting(_))) => {
@@ -358,7 +360,6 @@ impl State {
             },
         )?;
         let mut driver_deferred = 0;
-        let mut driver_cache_only = 0;
         let pending = waiting.len();
         if pending != 0 {
             let workers = startup_workers(pending);
@@ -442,6 +443,20 @@ fn install_compute(
     cancel: &AtomicBool,
     driver_only: bool,
 ) -> Result<Install, BootFault> {
+    if platform::replay_cache_only() {
+        return compiler
+            .try_cached_compute_artifact(
+                &device_stage(artifact, compiler.caps()),
+                layout,
+                &artifact.fingerprint,
+            )
+            .map_err(fault)?
+            .map(|pipeline| Install::Created {
+                pipeline,
+                cache_only: true,
+            })
+            .ok_or_else(|| fault(vk::Result::PIPELINE_COMPILE_REQUIRED));
+    }
     let mut request = DriverAdmissionRequest::for_pipeline(
         artifact.spirv.len(),
         DriverKind::Compute,

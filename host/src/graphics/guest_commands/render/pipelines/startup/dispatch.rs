@@ -396,6 +396,28 @@ impl Job {
         cancel: &AtomicBool,
         measurements: &Measurements,
     ) -> Result<Install, InstallError> {
+        let executable = Executable {
+            artifacts,
+            bindings: &self.record.bindings,
+            attributes: &self.record.attributes,
+            graphics: &self.record.graphics,
+        };
+        if platform::replay_cache_only() {
+            let (pipeline, mut job) = self.key.defer(device, executable)?;
+            if !job.try_cached().map_err(InstallError::Device)? {
+                return Err(InstallError::Device(
+                    vk::Result::PIPELINE_COMPILE_REQUIRED.into(),
+                ));
+            }
+            eprintln!(
+                "nvn: offline graphics cache-only hit recipe={}",
+                self.path.display()
+            );
+            return Ok(Install::Created(Installed {
+                pipeline,
+                prepared: AtomicBool::new(true),
+            }));
+        }
         let request = self.request.get_or_insert_with(|| {
             let words = artifacts.iter().flatten().map(|a| a.spirv.len()).sum();
             DriverAdmissionRequest::for_pipeline(words, DriverKind::Graphics, workers, true)
@@ -421,17 +443,9 @@ impl Job {
             }
         };
         let _running = measurements.driver.enter();
-        let pipeline = self.key.install(
-            device,
-            Executable {
-                artifacts,
-                bindings: &self.record.bindings,
-                attributes: &self.record.attributes,
-                graphics: &self.record.graphics,
-            },
-            true,
-            self.record.identity,
-        )?;
+        let pipeline = self
+            .key
+            .install(device, executable, true, self.record.identity)?;
         permit.driver_completed();
         Ok(Install::Created(pipeline))
     }

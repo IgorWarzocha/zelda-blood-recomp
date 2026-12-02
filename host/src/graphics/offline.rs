@@ -12,6 +12,16 @@ pub(crate) fn prepare(
     cancel: Option<PathBuf>,
     selection: Option<&Path>,
 ) -> Result<bool, BootFault> {
+    let policy = if platform::replay_cache_only() {
+        if selection.is_none() {
+            return Err(fault(
+                "cache-only pipeline verification requires an exact selection",
+            ));
+        }
+        "cache-only"
+    } else {
+        "prepare"
+    };
     // This guard outlives the device, its preparation cohorts and owned children.
     let _profile = crate::profile_owner::Lease::acquire(profile)?;
     let cache = profile.join("shader-cache");
@@ -29,7 +39,7 @@ pub(crate) fn prepare(
         "retained"
     };
     eprintln!(
-        "nvn: offline pipeline preparation PREPARING native=true compiler={} scope={scope}",
+        "nvn: offline pipeline preparation PREPARING native=true compiler={} scope={scope} policy={policy}",
         shader::native::compiler_identity()
     );
     let compute = guest.shaders.prepare_startup(
@@ -50,7 +60,7 @@ pub(crate) fn prepare(
     // accepted source work and reaps owned compiler children.
     drop(guest);
     eprintln!(
-        "nvn: offline pipeline preparation finished native=true compiler={} scope={scope} compute_complete={compute} graphics_complete={graphics}",
+        "nvn: offline pipeline preparation finished native=true compiler={} scope={scope} policy={policy} compute_complete={compute} graphics_complete={graphics}",
         shader::native::compiler_identity()
     );
     Ok(compute && graphics)

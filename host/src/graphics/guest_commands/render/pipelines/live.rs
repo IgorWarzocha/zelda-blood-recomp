@@ -1,8 +1,7 @@
 //! Drive exact first-use graphics creates without borrowing guest/device state.
 use super::*;
 pub(in crate::graphics::guest_commands) use crate::graphics::pipeline_work::Demand;
-use crate::graphics::pipeline_work::{DriverWork, Job, Words};
-use nvn::GraphicsStage;
+use crate::graphics::pipeline_work::{DriverWork, Job};
 
 #[derive(Default)]
 pub(super) struct Compiler {
@@ -29,26 +28,7 @@ impl Compiler {
         executable: Executable<'_>,
         remember: impl FnOnce() -> Result<Option<startup::record::Observation>, BootFault>,
     ) -> Result<Installed, BootFault> {
-        let (pipeline, job) = key
-            .prepare(device.caps(), executable, |recipe, shaders| {
-                let stages = executable
-                    .artifacts
-                    .into_iter()
-                    .flatten()
-                    .zip(shaders)
-                    .map(|(a, s)| GraphicsStage::new(Words(Arc::clone(a)), s, a.fingerprint))
-                    .collect();
-                device
-                    .defer_graphics(
-                        recipe,
-                        stages,
-                        &key.descriptors,
-                        key.fixed.samples,
-                        key.fixed.rate.op,
-                    )
-                    .map_err(InstallError::Device)
-            })
-            .map_err(InstallError::boot)?;
+        let (pipeline, job) = key.defer(device, executable).map_err(InstallError::boot)?;
         key.capture_shader_identities(&pipeline);
         let observation = remember()?;
         if let Some(observation) = &observation {

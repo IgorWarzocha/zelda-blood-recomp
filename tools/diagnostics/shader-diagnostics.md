@@ -54,3 +54,23 @@ against writes and uses a fresh writable layer for the diagnostic run. An
 installed override alone does not prove activation. Match the captured draw's
 request and fragment fingerprint against the manifest before attributing any
 pixel change. Do not use an override run to qualify rendering or performance.
+
+## Verify selected driver pipelines after reopening the device
+
+Run the matching host with `--prepare-pipelines PROFILE --selection SELECTION_TSV`
+through Herdr. Use exact retained recipe keys from live demand evidence. The
+TSV takes `graphics<TAB>RECIPE_SHA256` and `compute<TAB>RECIPE.compute` rows.
+
+To verify the prepared products, open a fresh device with the same selection
+and `ZELDA_REPLAY_CACHE_ONLY=1`. The host requires a selection in this mode.
+Check the cache-only hit receipts and the final completion line. Exit 2 means
+some selected products were unavailable. The same guard applies to Vulkan
+utility pipelines, so preserve the driver cache used at startup as a
+read-only lower. The probe verifies the selected recipes, not an unseen route.
+
+For a compiler change, `compile_route_shader_delta.py DIRECTORY PRODUCER`
+builds a private shader layer from an observed route's `selection.tsv`,
+`observed-requests.json` and the matching producer's `--plan-selected` output
+`plan.jsonl`. Use `request-plan.tsv` for the frozen device facts, candidate
+compiler ID and canonical source path. The result lists the checked artifact
+files. It does not qualify any driver pipeline.
