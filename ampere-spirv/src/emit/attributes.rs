@@ -32,6 +32,18 @@ impl Gen {
                 let pointer = self.module.access_chain(self.in_float, var, &[index]);
                 self.module.load(self.float_ty, pointer)
             }
+            (Slot::PointCoord(component), Stage::Fragment) => {
+                let var = *self
+                    .inputs
+                    .get(&Slot::PointCoord(0))
+                    .ok_or(Error::Attribute {
+                        index: 0,
+                        address: address as u16,
+                    })?;
+                let index = self.uconst(u32::from(component));
+                let pointer = self.module.access_chain(self.in_float, var, &[index]);
+                self.module.load(self.float_ty, pointer)
+            }
             (Slot::User { .. }, _) => {
                 let var = *self.inputs.get(&slot).ok_or(Error::Attribute {
                     index: 0,
@@ -117,7 +129,7 @@ impl Gen {
                 let float = self.bitcast(self.float_ty, value);
                 self.store_position(position, u32::from(component), float);
             }
-            Slot::User { .. } => {
+            Slot::PointSize | Slot::User { .. } => {
                 let var = *self.outputs.get(&slot).ok_or(Error::Attribute {
                     index: 0,
                     address: address as u16,

@@ -101,6 +101,13 @@ pub(super) fn declare_slot(
                 *position = Some(position_var(module, float_ty, vec4));
             }
         }
+        (Slot::PointSize, false, Stage::Vertex) => {
+            outputs.entry(slot).or_insert_with(|| {
+                let variable = module.variable(out_float, StorageClass::Output);
+                module.decorate(variable, Decoration::BuiltIn(BuiltIn::PointSize));
+                variable
+            });
+        }
         (
             Slot::User {
                 location,
@@ -212,7 +219,7 @@ pub(super) fn declare_slot(
             BuiltIn::PrimitiveId,
             1,
         ),
-        (Slot::PointCoord(_), true, _) => builtin_var(
+        (Slot::PointCoord(_), true, Stage::Fragment) => builtin_var(
             module,
             inputs,
             "point",
