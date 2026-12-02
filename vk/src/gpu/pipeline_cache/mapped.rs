@@ -141,7 +141,10 @@ impl Drop for Source {
     }
 }
 
-fn device_header(payload: &[u8], properties: &vk::PhysicalDeviceProperties) -> bool {
+pub(super) fn device_header(payload: &[u8], properties: &vk::PhysicalDeviceProperties) -> bool {
+    if payload.len() < 32 {
+        return false;
+    }
     let word = |offset: usize| u32::from_le_bytes(payload[offset..offset + 4].try_into().unwrap());
     word(0) >= 32
         && word(0) as usize <= payload.len()

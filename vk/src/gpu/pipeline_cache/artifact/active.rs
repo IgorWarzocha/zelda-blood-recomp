@@ -1,12 +1,12 @@
 use super::*;
 use std::{collections::HashMap, sync::Weak};
 
-type Slot = Mutex<Weak<ArtifactCache<ash::Device>>>;
+type Slot = Mutex<Weak<ArtifactCache>>;
 
 /// Only in-flight buckets are resident. Independent fixed states sharing a
 /// shader bucket compile concurrently into the same Vulkan cache.
 pub struct DeviceArtifacts {
-    location: Location,
+    store: Arc<store::Store>,
     active: Mutex<HashMap<[u8; 32], Arc<Slot>>>,
 }
 
@@ -16,7 +16,10 @@ impl DeviceArtifacts {
     pub unsafe fn new(instance: &ash::Instance, physical: vk::PhysicalDevice, dir: &Path) -> Self {
         let (name, p) = unsafe { cache_identity(instance, physical) };
         Self {
-            location: (dir.join(name).with_extension("artifacts"), p),
+            store: Arc::new(store::Store::new(
+                dir.join(name).with_extension("artifacts.sqlite3"),
+                p,
+            )),
             active: Default::default(),
         }
     }
@@ -58,9 +61,8 @@ impl DeviceArtifacts {
         } else {
             let s = Arc::new(ArtifactCache::open(
                 device.clone(),
-                Some(&self.location),
-                key,
-                Default::default(),
+                self.store.clone(),
+                *key,
             )?);
             *guard = Arc::downgrade(&s);
             s
@@ -75,7 +77,7 @@ pub(in crate::gpu) struct Job<'a> {
     owner: &'a DeviceArtifacts,
     key: [u8; 32],
     slot: Option<Arc<Slot>>,
-    shard: Option<Arc<ArtifactCache<ash::Device>>>,
+    shard: Option<Arc<ArtifactCache>>,
 }
 impl Job<'_> {
     pub(in crate::gpu) fn cache(&self) -> &PipelineCache {
@@ -85,7 +87,7 @@ impl Job<'_> {
 impl Drop for Job<'_> {
     fn drop(&mut self) {
         // Serialize only seed/retirement for this bucket. Otherwise a new
-        // worker could load its old file while the last worker publishes.
+        // worker could load old data while the last worker publishes.
         let slot = self.slot.take().unwrap();
         let guard = slot.lock().unwrap_or_else(|e| e.into_inner());
         drop(self.shard.take());

@@ -2,15 +2,14 @@
 //! shader's driver IR. Installed pipelines retain their own real native owners.
 use super::*;
 mod active;
+mod store;
 pub use active::DeviceArtifacts;
-use std::borrow::Borrow;
 
-type Location = (std::path::PathBuf, vk::PhysicalDeviceProperties);
-
-pub(in crate::gpu) struct ArtifactCache<D: Borrow<ash::Device>> {
+struct ArtifactCache {
     cache: PipelineCache,
-    device: D,
-    path: Option<std::path::PathBuf>,
+    device: ash::Device,
+    store: Arc<store::Store>,
+    key: [u8; 32],
     seeded_bytes: usize,
 }
 
@@ -32,33 +31,28 @@ fn shader_bucket<'s>(
     key
 }
 
-impl<D: Borrow<ash::Device>> ArtifactCache<D> {
+impl ArtifactCache {
     fn open(
-        device: D,
-        location: Option<&Location>,
-        fingerprint: &[u8; 32],
-        progress: progress::Progress,
+        device: ash::Device,
+        store: Arc<store::Store>,
+        key: [u8; 32],
     ) -> Result<Self, vk::Result> {
-        let path =
-            location.map(|(directory, _)| directory.join(format!("{}.bin", hex(fingerprint))));
-        let source = path.as_ref().zip(location)
-            .and_then(|(path, (_, properties))| match mapped::Source::open(path, properties) {
-                Ok(source) => Some(source),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => {
-                    eprintln!("vk.pipeline_cache artifact rejected path={} error={error}; cold job remains explicit", path.display());
-                    None
-                }
-            });
-        let initial = source.as_ref().map(mapped::Source::payload).unwrap_or(&[]);
+        let source = store.load(&key).unwrap_or_else(|error| {
+            eprintln!(
+                "vk.pipeline_cache artifact rejected path={} bucket={} error={error}; cold job remains explicit",
+                store.path.display(),
+                hex(&key),
+            );
+            None
+        });
+        let initial = source.as_deref().unwrap_or(&[]);
         let seeded_bytes = initial.len();
         let handle = unsafe {
-            device.borrow().create_pipeline_cache(
+            device.create_pipeline_cache(
                 &vk::PipelineCacheCreateInfo::default().initial_data(initial),
                 None,
             )
         }?;
-        drop(source);
         Ok(ArtifactCache {
             cache: PipelineCache {
                 state: Arc::new(RwLock::new(State {
@@ -66,13 +60,14 @@ impl<D: Borrow<ash::Device>> ArtifactCache<D> {
                     generation: AtomicU64::new(0),
                     initial: None,
                 })),
-                progress,
+                progress: Default::default(),
                 worker: Mutex::new(None),
                 artifact_location: None,
                 utility: OnceLock::new(),
             },
             device,
-            path,
+            store,
+            key,
             seeded_bytes,
         })
     }
@@ -81,33 +76,39 @@ impl<D: Borrow<ash::Device>> ArtifactCache<D> {
     }
 }
 
-impl<D: Borrow<ash::Device>> Drop for ArtifactCache<D> {
+impl Drop for ArtifactCache {
     fn drop(&mut self) {
         // All creates using this bucket have returned. Other buckets do not
         // need to stop while its final owner serializes the combined data.
-        let mut saved_bytes = None;
-        if let Some(path) = self.path.as_ref() {
-            let state = self.cache.state.read().unwrap_or_else(|e| e.into_inner());
-            if state.generation.load(Ordering::Relaxed) != 0 {
-                let result = mapped::Snapshot::capture(self.device.borrow(), state.handle, path)
-                    .and_then(mapped::Snapshot::persist);
-                match result {
-                    Ok(bytes) => saved_bytes = Some(bytes),
-                    Err(error) => eprintln!(
-                        "vk.pipeline_cache artifact save failed path={} error={error}; installed pipeline retained, previous complete cache unchanged",
-                        path.display()
-                    ),
+        let snapshot = {
+            let state = Arc::get_mut(&mut self.cache.state)
+                .expect("artifact cache has no worker")
+                .get_mut()
+                .unwrap_or_else(|e| e.into_inner());
+            (state.generation.load(Ordering::Relaxed) != 0)
+                .then(|| store::snapshot(&self.device, state.handle))
+        };
+        let saved_bytes = snapshot.and_then(|snapshot| {
+            match snapshot.and_then(|bytes| self.store.save(&self.key, &bytes).map(|()| bytes.len())) {
+                Ok(bytes) => Some(bytes),
+                Err(error) => {
+                    eprintln!(
+                        "vk.pipeline_cache artifact save failed path={} bucket={} error={error}; installed pipeline retained, previous complete cache unchanged",
+                        self.store.path.display(),
+                        hex(&self.key),
+                    );
+                    None
                 }
             }
-        }
+        });
         static RETIRED: AtomicU64 = AtomicU64::new(0);
         let count = RETIRED.fetch_add(1, Ordering::Relaxed) + 1;
         let sample = count <= 8 || count.is_power_of_two();
         let before = sample.then(platform::memory::memory_pressure).flatten();
-        self.cache.destroy(self.device.borrow());
+        self.cache.destroy(&self.device);
         if sample {
             eprintln!(
-                "vk.pipeline_cache artifact_retired jobs={count} seeded_bytes={} saved_bytes={saved_bytes:?} rss_before={:?} rss_after={:?}; driver cache destroyed, executable lifetime independent",
+                "vk.pipeline_cache artifact_retired storage=sqlite jobs={count} seeded_bytes={} saved_bytes={saved_bytes:?} rss_before={:?} rss_after={:?}; driver cache destroyed, executable lifetime independent",
                 self.seeded_bytes,
                 before.and_then(|p| p.rss_bytes),
                 platform::memory::memory_pressure().and_then(|p| p.rss_bytes),
