@@ -49,7 +49,7 @@ mod inputs {
         pub analysis: &'a Arc<n::Analysis>,
         pub artifact: &'a Arc<n::Artifact>,
         pub layout: &'a nvn::DescriptorLayout,
-        pub graphics_request: Option<[u8; 32]>,
+        pub graphics_request: Option<&'a GraphicsRequestLink>,
         pub rate_selector: nvn::graphics::rate_palette::Selector,
         pub runtime_directory: bool,
         pub operands: &'a Operands,
@@ -193,7 +193,7 @@ pub(crate) struct StagePacket {
     pub diagnostic_source: Option<Arc<[u8; 32]>>,
     pub null_checks: Arc<[nvn::NullCheck]>,
     pub artifact: Arc<n::Artifact>,
-    graphics_request: Option<[u8; 32]>,
+    graphics_request: Option<GraphicsRequestLink>,
     pub rate_selector: nvn::graphics::rate_palette::Selector,
     pub root: u64,
     pub immutable_root: Option<nvn::ImmutableRoot>,
@@ -215,8 +215,8 @@ impl StagePacket {
         self.scene.is_some()
     }
 
-    pub fn graphics_request(&self) -> Option<[u8; 32]> {
-        self.graphics_request
+    pub fn graphics_request(&self) -> Option<&GraphicsRequestLink> {
+        self.graphics_request.as_ref()
     }
 
     pub fn descriptor_witnesses(&self) -> &[DescriptorWitness] {

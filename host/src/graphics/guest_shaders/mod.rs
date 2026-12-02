@@ -161,9 +161,24 @@ struct Product {
 /// rows, root address, and borrowed native pipeline.
 struct StageLink {
     layout: nvn::DescriptorLayout,
-    graphics_request: Option<[u8; 32]>,
+    graphics_request: Option<GraphicsRequestLink>,
     runtime_directory: bool,
     rate_selector: nvn::graphics::rate_palette::Selector,
+}
+
+#[derive(Clone)]
+pub(crate) enum GraphicsRequestLink {
+    Recorded([u8; 32]),
+    Deferred(Arc<n::GraphicsDeclaration>),
+}
+
+impl GraphicsRequestLink {
+    pub(crate) fn publish(&self, root: &Path) -> Result<[u8; 32], BootFault> {
+        match self {
+            Self::Recorded(key) => Ok(*key),
+            Self::Deferred(request) => request.publish(root).map_err(fault),
+        }
+    }
 }
 
 impl StageLink {
@@ -171,12 +186,14 @@ impl StageLink {
         identity: [u8; 32],
         artifact: &n::Artifact,
         specialization: &n::Specialization,
+        observed: Option<[u8; 32]>,
     ) -> Arc<Self> {
         Self::with_selector(
             identity,
             artifact.stage,
             specialization,
             rate_selector(artifact),
+            observed,
         )
     }
 
@@ -185,11 +202,19 @@ impl StageLink {
         stage: n::Stage,
         specialization: &n::Specialization,
         rate_selector: nvn::graphics::rate_palette::Selector,
+        observed: Option<[u8; 32]>,
     ) -> Arc<Self> {
         Arc::new(Self {
             layout: stage_layout(stage, specialization),
-            graphics_request: (stage != n::Stage::Compute && !specialization.fault_capture)
-                .then(|| n::GraphicsRequest::key(identity, specialization)),
+            graphics_request: (stage != n::Stage::Compute && !specialization.fault_capture).then(
+                || match observed {
+                    Some(key) => GraphicsRequestLink::Recorded(key),
+                    None => GraphicsRequestLink::Deferred(Arc::new(n::GraphicsDeclaration::new(
+                        identity,
+                        specialization,
+                    ))),
+                },
+            ),
             runtime_directory: specialization.runtime_image_directory(),
             rate_selector,
         })
@@ -294,9 +319,11 @@ impl Compilation {
         {
             if let Some(hit) = product.artifact.upgrade() {
                 if std::mem::take(&mut product.from_startup) {
-                    self.compiler
+                    let observed = self
+                        .compiler
                         .remember_live_request(source, specialization)
                         .map_err(fault)?;
+                    product.link = Some(StageLink::new(identity, &hit, specialization, observed));
                     eprintln!(
                         "native.startup shader consumed source={} artifact={} stage={:?}",
                         startup::hex(identity),
@@ -309,7 +336,7 @@ impl Compilation {
                 }
                 let link = product
                     .link
-                    .get_or_insert_with(|| StageLink::new(identity, &hit, specialization))
+                    .get_or_insert_with(|| StageLink::new(identity, &hit, specialization, None))
                     .clone();
                 return Ok(Some((hit, link, product.artifact_use)));
             }
@@ -323,7 +350,9 @@ impl Compilation {
                     let artifact = p.artifact.upgrade()?;
                     let link = p
                         .link
-                        .get_or_insert_with(|| StageLink::new(identity, &artifact, &p.specialization))
+                        .get_or_insert_with(|| {
+                            StageLink::new(identity, &artifact, &p.specialization, None)
+                        })
                         .clone();
                     Some((artifact, p.artifact_use, link.rate_selector, link))
                 })
@@ -341,15 +370,10 @@ impl Compilation {
             }) {
                 return Ok(Some((hit, reused, artifact_use)));
             }
-            // Runtime-directory shaders share the exact executable across varying
-            // directory sizes/address modes; avoid writing unbounded duplicate
-            // `.request` files or growing `products` without bound.
-            if products.len() < 4 {
-                self.compiler
-                    .remember_live_request(source, specialization)
-                    .map_err(fault)?;
-            }
-            let link = StageLink::with_selector(identity, hit.stage, specialization, selector);
+            // Same executable; a layout alias only needs disk evidence if a
+            // new driver recipe actually consumes it.
+            let link =
+                StageLink::with_selector(identity, hit.stage, specialization, selector, None);
             if products.len() >= 16 {
                 products.remove(1);
             }

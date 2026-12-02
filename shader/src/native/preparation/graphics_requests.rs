@@ -1,7 +1,7 @@
 //! Observed address-free graphics requests, independent of compiled products.
 use super::*;
 use crate::native::artifact_codec::Codec;
-use std::{fs, io::Read, path::Path};
+use std::{fs, io::Read, path::Path, sync::OnceLock};
 
 const MAGIC: &[u8; 8] = b"TKNGFX08";
 const SCHEMA7_MAGIC: &[u8; 8] = b"TKNGFX07";
@@ -19,16 +19,47 @@ pub struct GraphicsRequest {
     pub specialization: Specialization,
 }
 
-impl GraphicsRequest {
-    /// Exact retained request name; independent of compiler scheduling and products.
-    pub fn key(source: [u8; 32], specialization: &Specialization) -> [u8; 32] {
+/// A layout-only variant is not independent shader demand. Lend its exact
+/// address-free declaration to the first real driver recipe that needs it.
+pub struct GraphicsDeclaration {
+    identity: [u8; 32],
+    bytes: Vec<u8>,
+    published: OnceLock<Result<[u8; 32], String>>,
+}
+
+impl GraphicsDeclaration {
+    pub fn new(source: [u8; 32], specialization: &Specialization) -> Self {
         let mut bytes = MAGIC.to_vec();
         ABI_VERSION.put(&mut bytes);
         source.put(&mut bytes);
         specialization.put(&mut bytes);
-        crate::sha256::sha256(&bytes)
+        let identity = crate::sha256::sha256(&bytes);
+        Self {
+            identity,
+            bytes,
+            published: OnceLock::new(),
+        }
     }
 
+    pub fn publish(&self, root: &Path) -> Result<[u8; 32], String> {
+        self.published
+            .get_or_init(|| {
+                if self.bytes.len() as u64 > MAX_BYTES {
+                    return Err("graphics request size".into());
+                }
+                let file = path(root, &self.identity);
+                if file.try_exists().map_err(|error| error.to_string())? {
+                    GraphicsRequest::load(root, self.identity)?;
+                } else {
+                    crate::ampere::provenance::atomic(&file, &self.bytes)?;
+                }
+                Ok(self.identity)
+            })
+            .clone()
+    }
+}
+
+impl GraphicsRequest {
     /// Complete native source identity from this checksum-validated request.
     pub fn source_identity(&self) -> [u8; 32] {
         self.source
@@ -60,38 +91,6 @@ impl GraphicsRequest {
         spec.runtime_sampled_images = false;
         spec.fault_capture = false;
         spec
-    }
-
-    pub fn inventory(root: &Path) -> Result<Vec<[u8; 32]>, String> {
-        let directory = root.join("native-graphics-requests");
-        let entries = match fs::read_dir(&directory) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(format!("graphics request inventory: {error}")),
-        };
-        let mut keys = Vec::new();
-        for entry in entries {
-            let path = entry.map_err(|e| e.to_string())?.path();
-            if path.extension().is_none_or(|ext| ext != "request") {
-                continue;
-            }
-            let name = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .ok_or("graphics request name")?;
-            if name.len() != 64 || !name.is_ascii() {
-                return Err("graphics request identity width".into());
-            }
-            let mut key = [0; 32];
-            for (index, byte) in key.iter_mut().enumerate() {
-                *byte = u8::from_str_radix(&name[index * 2..index * 2 + 2], 16)
-                    .map_err(|_| "graphics request identity encoding")?;
-            }
-            keys.push(key);
-        }
-        keys.sort_unstable();
-        keys.dedup();
-        Ok(keys)
     }
 
     pub fn load(root: &Path, identity: [u8; 32]) -> Result<Self, String> {
@@ -156,40 +155,6 @@ impl GraphicsRequest {
 }
 
 impl Compiler {
-    /// Recover requests persisted before an interrupted or rejected first compile.
-    /// Reuse the canonical graphics inventory, never a second preparation queue.
-    pub fn recover_graphics_requests(&mut self) -> Result<usize, CompileFailure> {
-        let Some(root) = self.directory.clone() else {
-            return Ok(0);
-        };
-        let before = GraphicsRequest::inventory(&root)
-            .map_err(CompileFailure::SourcePersistence)?
-            .len();
-        for identity in
-            ColdRequest::current_inventory(&root).map_err(CompileFailure::SourcePersistence)?
-        {
-            let request =
-                ColdRequest::load(&root, &identity).map_err(CompileFailure::SourcePersistence)?;
-            if request.specialization.fault_capture {
-                continue;
-            }
-            let source = request
-                .load_source(&root)
-                .map_err(CompileFailure::SourcePersistence)?;
-            if source.info()?.stage != Stage::Compute {
-                self.remember_graphics_request(&source, &request.specialization)?;
-            }
-        }
-        let total = GraphicsRequest::inventory(&root)
-            .map_err(CompileFailure::SourcePersistence)?
-            .len();
-        let recovered = total.saturating_sub(before);
-        eprintln!(
-            "native: graphics request recovery added={recovered} total={total}; exact recorded source/specialization, compilation and driver readiness unproven"
-        );
-        Ok(recovered)
-    }
-
     pub(super) fn remember_graphics_request(
         &mut self,
         source: &Source,
@@ -201,26 +166,14 @@ impl Compiler {
         if specialization.fault_capture {
             return Ok(None);
         }
-        let mut bytes = MAGIC.to_vec();
-        ABI_VERSION.put(&mut bytes);
-        source.identity().put(&mut bytes);
-        specialization.put(&mut bytes);
-        let identity = crate::sha256::sha256(&bytes);
+        let declaration = GraphicsDeclaration::new(source.identity(), specialization);
+        let identity = declaration.identity;
         if self.graphics_requests.contains(&identity) {
             return Ok(Some(identity));
         }
-        if bytes.len() as u64 > MAX_BYTES {
-            return Err(CompileFailure::SourcePersistence(
-                "graphics request size".into(),
-            ));
-        }
-        let path = path(root, &identity);
-        if path.exists() {
-            GraphicsRequest::load(root, identity).map_err(CompileFailure::SourcePersistence)?;
-        } else {
-            crate::ampere::provenance::atomic(&path, &bytes)
-                .map_err(CompileFailure::SourcePersistence)?;
-        }
+        declaration
+            .publish(root)
+            .map_err(CompileFailure::SourcePersistence)?;
         self.graphics_requests.insert(identity);
         if self.graphics_requests.len().is_power_of_two() {
             eprintln!(
