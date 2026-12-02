@@ -62,7 +62,11 @@ pub(crate) fn operands(word: Word) -> Operands {
     let reference = word.bits(78, 1) != 0;
     let total =
         count + u32::from(bindless) + u32::from(lod) + u32::from(offset) + u32::from(reference);
-    let in_a = if bindless && word.bits(60, 1) == 0 {
+    // Non-scalar TEX keeps the coordinate vector in src0 and starts the
+    // handle/LOD/offset/compare operands at src1, even if src0 is underfilled.
+    // Scalar TEX balances its words across the two bases instead.
+    let vector_tex = matches!(word.opcode(), 0xb60 | 0xf60 | 0x361) && word.bits(60, 1) == 0;
+    let in_a = if vector_tex {
         count
     } else if total <= 4 {
         total.div_ceil(2)
