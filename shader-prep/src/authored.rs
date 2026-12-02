@@ -1,6 +1,9 @@
-//! Source-side extraction of the game's shading-rate renderer construction.
+//! Source-side extraction of the game's renderer construction.
 //! A pass row is an obligation, not pipeline readiness. It includes neither
 //! runtime program selection operands nor device-qualified stage products.
+
+mod model_shadow;
+pub use model_shadow::{MAIN_STATIC_SHADOW_CONFIG, MainStaticShadow, qualify_main_static_shadow};
 
 use shader::{
     Stage,
