@@ -172,8 +172,13 @@ pub(crate) struct GplCache {
 
 pub(super) struct Linked {
     pub executable: vk::Pipeline,
-    // Both objects are owned by the device GPL cache for its lifetime.
-    pub fragment_parts: [vk::Pipeline; 2],
+    pub libraries: Libraries,
+}
+
+/// These objects are owned by the device GPL cache for its lifetime.
+pub(super) struct Libraries {
+    pub pre_raster: vk::Pipeline,
+    pub fragment: [vk::Pipeline; 2],
 }
 
 impl GplCache {
@@ -426,7 +431,10 @@ impl GplCache {
             self.fast_links.fetch_add(1, Ordering::Relaxed);
             return Ok(Linked {
                 executable: linked,
-                fragment_parts: [fs_lib, fo_lib],
+                libraries: Libraries {
+                    pre_raster: pre_lib,
+                    fragment: [fs_lib, fo_lib],
+                },
             });
         }
 
@@ -487,7 +495,10 @@ impl GplCache {
         self.fast_links.fetch_add(1, Ordering::Relaxed);
         Ok(Linked {
             executable: linked,
-            fragment_parts: [fs_lib, fo_lib],
+            libraries: Libraries {
+                pre_raster: pre_lib,
+                fragment: [fs_lib, fo_lib],
+            },
         })
     }
 

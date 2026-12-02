@@ -20,7 +20,9 @@ pub struct GraphicsPriming {
     pool: vk::CommandPool,
     command: vk::CommandBuffer,
     color: Option<ColorTargets>,
-    primed: FastHashSet<FragmentPart>,
+    indexed: Option<IndexedScratch>,
+    primed_fragments: FastHashSet<FragmentPart>,
+    primed_indexed: FastHashSet<vk::Pipeline>,
 }
 
 #[derive(Eq, Hash, PartialEq)]
@@ -30,12 +32,20 @@ struct FragmentPart {
     blend_equation: [u8; 6],
 }
 
-pub struct PrimedMeshOutput {
-    pipeline: Pipeline,
-    raster: RasterValues,
+struct IndexedScratch {
+    input: Arc<VertexInput>,
+    // Same buffer, one offset for each observable address class.
+    vertices: [Arc<[(u32, PhysicalSlice)]>; 3],
+    indices: PhysicalSlice,
 }
 
-impl PrimedMeshOutput {
+pub struct PrimedOutput {
+    pipeline: Pipeline,
+    raster: RasterValues,
+    indexed: bool,
+}
+
+impl PrimedOutput {
     pub fn into_pipeline(self) -> Pipeline {
         self.pipeline
     }
@@ -48,25 +58,52 @@ impl GraphicsPriming {
 
     /// Distinct supported output states actually recorded on this device.
     pub fn outputs_prepared(&self) -> usize {
-        self.primed.len()
+        self.primed_fragments.len()
     }
 
     /// Install the ordinary guest executable and prime its exact output once
     /// on this device. The same recipe supplies installation and recording
     /// formats, so no caller can pair a live pipeline with another pass.
-    pub fn install_mesh_output(
+    pub fn install_output(
         &mut self,
         recipe: &GraphicsRecipe<'_>,
         stages: &[DeviceShaderStage<'_>],
         fingerprints: &[[u8; 32]],
         descriptors: &[BindingLayout],
         raster: RasterValues,
-    ) -> Result<PrimedMeshOutput, Error> {
+    ) -> Result<PrimedOutput, Error> {
         use vk::{Format as F, ShaderStageFlags as S};
-        // Initial authored pass class: mesh triangles, one integer target,
-        // no depth/stencil, no rate attachment and no separate task stage.
+        let mesh = stages.iter().any(|s| s.stage == S::MESH_EXT);
+        if mesh {
+            if !recipe.vertex_bindings.is_empty() || !recipe.vertex_attributes.is_empty() {
+                return Err(Error::Invalid("authored mesh output has vertex input"));
+            }
+        } else {
+            // The original indexed shading-rate pass has one shared, per-vertex
+            // stream. These restrictions prove the address partition used below.
+            let [binding] = recipe.vertex_bindings else {
+                return Err(Error::Invalid("unsupported authored indexed stream"));
+            };
+            let [a, b] = recipe.vertex_attributes else {
+                return Err(Error::Invalid("unsupported authored indexed attributes"));
+            };
+            if !self.caps().index8
+                || !self.caps().dynamic_vertex_input
+                || recipe.topology != vk::PrimitiveTopology::TRIANGLE_LIST
+                || recipe.primitive_restart
+                || binding.binding != 0
+                || binding.stride != 16
+                || binding.input_rate != vk::VertexInputRate::VERTEX
+                || (a.binding, a.location, a.format, a.offset) != (0, 0, F::R16G16B16A16_SFLOAT, 0)
+                || (b.binding, b.location, b.format, b.offset) != (0, 1, F::R16G16_SFLOAT, 12)
+            {
+                return Err(Error::Invalid("unsupported authored indexed fetch"));
+            }
+        }
         if stages.len() != 2
-            || !stages.iter().any(|s| s.stage == S::MESH_EXT)
+            || !stages
+                .iter()
+                .any(|s| s.stage == if mesh { S::MESH_EXT } else { S::VERTEX })
             || !stages.iter().any(|s| s.stage == S::FRAGMENT)
             || stages.iter().any(|s| !s.specialization.is_empty())
             || fingerprints.len() != stages.len()
@@ -74,8 +111,6 @@ impl GraphicsPriming {
             || recipe.colors[0].format != F::R8_UINT
             || recipe.depth_format != F::UNDEFINED
             || recipe.stencil_format != F::UNDEFINED
-            || !recipe.vertex_bindings.is_empty()
-            || !recipe.vertex_attributes.is_empty()
             || recipe.raster.discard
             || raster.raster_discard
             || raster.samples != 1
@@ -90,7 +125,17 @@ impl GraphicsPriming {
             || raster.alpha_to_coverage
             || recipe.alpha_to_coverage
         {
-            return Err(Error::Invalid("unsupported authored mesh output profile"));
+            return Err(Error::Invalid(
+                "unsupported authored shading-rate output profile",
+            ));
+        }
+        if !mesh && self.indexed.is_none() {
+            let input = VertexInput::new(
+                &self.preparation,
+                recipe.vertex_bindings,
+                recipe.vertex_attributes,
+            )?;
+            self.indexed = Some(IndexedScratch::new(self.preparation.context(), input)?);
         }
         let compiler = self.preparation.pipeline_compiler();
         let install = |cache_only| {
@@ -117,30 +162,45 @@ impl GraphicsPriming {
         } else {
             install(false)
         }?;
-        let libraries = parts.ok_or(Error::Invalid("authored mesh output needs native GPL"))?;
+        let libraries = parts.ok_or(Error::Invalid("authored output needs native GPL"))?;
         // Identical executable FS/FO libraries and effective dynamic output
         // equal the same epilog inputs on the inspected RADV path. There is
         // one bound integer slot, no depth/stencil, remap or multisampling.
         let key = FragmentPart {
-            libraries,
+            libraries: libraries.fragment,
             write_mask: raster.color_write_masks[0],
             blend_equation: raster.color_blend_equations[0],
         };
-        let output = PrimedMeshOutput { pipeline, raster };
-        if !self.primed.contains(&key) {
-            self.record_mesh_output(&output)?;
-            self.primed.insert(key);
+        let output = PrimedOutput {
+            pipeline,
+            raster,
+            indexed: !mesh,
+        };
+        // One restricted indexed vertex declaration for this priming owner.
+        // The identical pre-raster library fixes RADV's remaining VS key
+        // inputs (stage, descriptor-use mask, wave size and NGG).
+        let index = !mesh && !self.primed_indexed.contains(&libraries.pre_raster);
+        if index || !self.primed_fragments.contains(&key) {
+            self.record_output(&output, index)?;
+            self.primed_fragments.insert(key);
+            if index {
+                self.primed_indexed.insert(libraries.pre_raster);
+            }
         }
         Ok(output)
     }
 
     /// Diagnostic second recording only. The caller observes RADV compilation
     /// independently; recording success alone does not prove absence of work.
-    pub fn verify_mesh_output(&mut self, output: &PrimedMeshOutput) -> Result<(), Error> {
-        self.record_mesh_output(output)
+    pub fn verify_output(&mut self, output: &PrimedOutput) -> Result<(), Error> {
+        self.record_output(output, output.indexed)
     }
 
-    fn record_mesh_output(&mut self, output: &PrimedMeshOutput) -> Result<(), Error> {
+    fn record_output(
+        &mut self,
+        output: &PrimedOutput,
+        all_indexed_residues: bool,
+    ) -> Result<(), Error> {
         if !Arc::ptr_eq(self.preparation.context(), &output.pipeline.0.ctx) {
             return Err(Error::WrongDevice);
         }
@@ -155,7 +215,7 @@ impl GraphicsPriming {
             self.color = Some(ColorTargets::new(vec![Some(view)]));
         }
         let (area, viewport) = scratch_area();
-        let draw = Draw {
+        let mut draw = Draw {
             rate: None,
             colors: self
                 .color
@@ -175,7 +235,58 @@ impl GraphicsPriming {
             args: DrawArgs::Mesh { groups: [1; 3] },
         };
         let ctx = self.preparation.context();
-        record_fragment_draw(ctx, self.command, &output.pipeline, &draw)
+        if !output.indexed {
+            return record_fragment_draw(ctx, self.command, &output.pipeline, &draw);
+        }
+        let scratch = self.indexed.as_ref().ok_or(Error::Invalid(
+            "indexed output belongs to another priming owner",
+        ))?;
+        draw.vertex_input = Some(scratch.input.clone());
+        draw.index = Some((scratch.indices.clone(), vk::IndexType::UINT8_EXT));
+        draw.args = DrawArgs::Indexed(vk::DrawIndexedIndirectCommand {
+            index_count: 3,
+            instance_count: 1,
+            ..Default::default()
+        });
+        let residues = if all_indexed_residues {
+            &scratch.vertices[..]
+        } else {
+            &scratch.vertices[..1]
+        };
+        for vertices in residues {
+            draw.vertices = vertices.clone();
+            record_fragment_draw(ctx, self.command, &output.pipeline, &draw)?;
+        }
+        Ok(())
+    }
+}
+
+impl IndexedScratch {
+    fn new(ctx: &Arc<crate::context::Context>, input: VertexInput) -> Result<Self, Error> {
+        let scratch = Buffer::new(ctx, 64, false)?;
+        let slice = |offset, len| {
+            PhysicalSlice::private(
+                Span {
+                    buffer: scratch.clone(),
+                    offset,
+                    len,
+                },
+                false,
+            )
+        };
+        // Vulkan requires alignment to the 2-byte component size (no legacy
+        // vertex attribute feature). RADV's format checks for the two original
+        // attributes are modulo 8 and 4; component checks are modulo 2.
+        // Residue 6 equals 2. All other dynamic prolog operands are invariant.
+        let vertices = [0u64, 2, 4].map(|residue| {
+            let offset = residue.wrapping_sub(scratch.address) & 7;
+            Arc::from([(0, slice(offset, 48))])
+        });
+        Ok(Self {
+            input: Arc::new(input),
+            vertices,
+            indices: slice(56, 3),
+        })
     }
 }
 
@@ -243,7 +354,9 @@ impl crate::Preparation {
             pool,
             command,
             color: None,
-            primed: FastHashSet::default(),
+            indexed: None,
+            primed_fragments: FastHashSet::default(),
+            primed_indexed: FastHashSet::default(),
         })
     }
 

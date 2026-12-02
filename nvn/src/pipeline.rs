@@ -22,7 +22,7 @@ mod prepare_output;
 pub use deferred::{GraphicsJob, GraphicsStage};
 pub use diagnostic::GraphicsIdentity;
 use layout::sets_layout;
-pub use prepare_output::{FragmentOutputProfile, GraphicsPriming, PrimedMeshOutput};
+pub use prepare_output::{FragmentOutputProfile, GraphicsPriming, PrimedOutput};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BindingLayout {
@@ -414,7 +414,7 @@ impl PipelineCompiler {
         identity: Option<GraphicsIdentity>,
         dynamic_stencil_mask: bool,
         cache_only: bool,
-    ) -> Result<(Pipeline, Option<[vk::Pipeline; 2]>), Error> {
+    ) -> Result<(Pipeline, Option<gpl::Libraries>), Error> {
         let flags = stages
             .iter()
             .map(|s| s.stage)
@@ -448,7 +448,7 @@ impl PipelineCompiler {
                 &options,
                 cache_only,
             )?;
-            (linked.executable, Some(linked.fragment_parts))
+            (linked.executable, Some(linked.libraries))
         } else {
             (unsafe {
                 create_device_graphics(&self.0.vk, recipe, stages, &options, self.0.artifacts.get())

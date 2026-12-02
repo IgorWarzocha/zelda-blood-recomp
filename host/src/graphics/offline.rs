@@ -44,8 +44,7 @@ pub(crate) fn prepare(
         {
             return Err(fault("authored pipeline verification cancelled"));
         }
-        super::authored::prime_mesh_output(&mut guest, &root, main, true)?;
-        return Ok(true);
+        return super::authored::verify_shading_rate_outputs(&mut guest, &root, main);
     }
     let mut screen = native_window::Screen::new("Preparing known pipelines", cancel);
     let renderer = &mut guest.renderer;

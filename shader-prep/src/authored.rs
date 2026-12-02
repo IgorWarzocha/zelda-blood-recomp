@@ -25,10 +25,22 @@ pub struct ColorTarget {
     pub channel_bits: u32,
 }
 
+/// Address-free fetch declarations. The producer has not supplied a host
+/// address-residue class, so this alone does not authorize a RADV prolog.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IndexedFetch {
+    pub primitive: u32,
+    pub index_type: u32,
+    pub stride: u32,
+    pub formats: [u32; 2],
+    pub offsets: [u32; 2],
+}
+
 pub struct Pass<'a> {
     pub name: String,
     pub submission: Submission,
     pub target: ColorTarget,
+    pub indexed_fetch: Option<IndexedFetch>,
     /// More than one program means the original pass has variation selection,
     /// not that every program can be paired with every other pass.
     pub programs: Vec<&'a SourceProgram>,
@@ -182,7 +194,55 @@ impl Main {
                 blend_bits: default_blend & !1,
                 channel_bits,
             },
+            indexed_fetch: if site.submission == Submission::Indexed {
+                Some(self.indexed_fetch()?)
+            } else {
+                None
+            },
             programs,
+        })
+    }
+
+    fn indexed_fetch(&self) -> io::Result<IndexedFetch> {
+        // The draw binds the two SDK arrays produced at 0x8e56e4.
+        // Both attribute selectors read the same buffer initialized at
+        // 0x8ed7b0, and 0x8e5cc0 derives stream stride from that buffer.
+        if self.text(0x288554)? != 0x5282_7c88
+            || self.text(0x28856c)? != 0x5282_8508
+            || self.text(0x8e56a4)? != 0x5282_5916
+            || self.text(0x8e56bc)? != 0x910e_02a2
+            || self.text(0x8e56d0)? != 0x910e_02a2
+            || self.text(0x8e56d8)? != 0x5280_0043
+            || branch(0x8e56e4, self.text(0x8e56e4)?)? != 0x8e5cc0
+            || branch(0x8ed7b0, self.text(0x8ed7b0)?)? != 0x8e6bd0
+            || self.text(0x8ed7d8)? != 0xf901_de68
+            || self.text(0x8ed804)? != 0xf901_ea68
+            || branch(0xc2b590, self.text(0xc2b590)?)? != 0xc2bd90
+            || self.text(0xc2bdb0)? != 0xa900_2408
+            || branch(0x8ed8d4, self.text(0x8ed8d4)?)? != 0x8eca10
+            || self.text(0x8eca6c)? != 0xb900_0a82
+        {
+            return Err(uncovered("unrecognised indexed fetch ownership"));
+        }
+        let primitive_word = self.text(0xc2bda4)?;
+        let offset_word = self.text(0x8ed800)?;
+        if primitive_word & !0x001f_ffe0 != 0xf2c0_0009
+            || offset_word & !0x001f_ffe0 != 0xf2c0_0008
+            || self.text(0x8ed8c0)? != 0x2a1f_03e2
+        {
+            return Err(uncovered(
+                "unrecognised indexed primitive or attribute words",
+            ));
+        }
+        Ok(IndexedFetch {
+            primitive: (primitive_word >> 5) & 0xffff,
+            index_type: 0,
+            stride: movz(self.text(0x8ed7a8)?, 0x5280_0002)?,
+            formats: [
+                movz(self.text(0x8ed7c0)?, 0x5280_0008)?,
+                movz(self.text(0x8ed7fc)?, 0xd280_0008)?,
+            ],
+            offsets: [0, (offset_word >> 5) & 0xffff],
         })
     }
 

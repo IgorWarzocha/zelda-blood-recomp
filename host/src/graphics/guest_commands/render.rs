@@ -86,7 +86,7 @@ use geometry::{Geometry, OriginOperands};
 mod template;
 pub(super) use template::{DrawInvocation, DrawSources, DrawTemplate};
 mod pipelines;
-pub(in crate::graphics) use pipelines::AuthoredGraphics;
+pub(in crate::graphics) use pipelines::{AuthoredGraphics, AuthoredInput};
 mod rate;
 pub(super) use rate::Rates;
 use super::{

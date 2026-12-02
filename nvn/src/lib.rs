@@ -262,7 +262,7 @@ pub use physical::{
 };
 pub use pipeline::{
     BindingLayout, ComputeJob, FragmentOutputProfile, GraphicsIdentity, GraphicsJob, GraphicsPriming,
-    GraphicsStage, Pipeline, PipelineCompiler, PrimedMeshOutput,
+    GraphicsStage, Pipeline, PipelineCompiler, PrimedOutput,
 };
 pub mod graphics {
     pub use native_vk::graphics::{
