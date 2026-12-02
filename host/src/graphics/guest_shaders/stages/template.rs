@@ -75,6 +75,7 @@ mod fragment_lead {
                 return;
             };
             let witnesses = stamps.map(|stamp| stamp.map(|stamp| stamp.witness()));
+            let caps = startup::ShaderCaps::from(gpu);
             let Ok(layout) = Descriptors::select(
                 analysis,
                 &words,
@@ -82,7 +83,7 @@ mod fragment_lead {
                 &self.recipes.catalogues,
                 &witnesses,
                 gpu.null_descriptor,
-                gpu.runtime_arrays && gpu.sampled_nonuniform && gpu.null_descriptor,
+                caps.sampled_limit,
             ) else {
                 return;
             };
@@ -97,7 +98,7 @@ mod fragment_lead {
                 interface.specialize(n::Stage::Fragment, &mut spec);
             }
             layout.specialize(&mut spec);
-            let Ok(spec) = startup::ShaderCaps::from(gpu).specialize(source, spec) else {
+            let Ok(spec) = caps.specialize(source, spec) else {
                 return;
             };
             if let Ok(request) = n::ExecutableRequest::new(source.clone(), spec) {

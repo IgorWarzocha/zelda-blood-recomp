@@ -161,6 +161,13 @@ pub struct NativeDeviceSpecialization {
 }
 
 impl NativeDeviceSpecialization {
+    pub fn runtime_sampled_stage(stage: Stage) -> bool {
+        matches!(
+            stage,
+            Stage::Vertex | Stage::Fragment | Stage::Task | Stage::Mesh | Stage::Compute
+        )
+    }
+
     pub fn project(
         self,
         source: &Source,
@@ -176,10 +183,7 @@ impl NativeDeviceSpecialization {
         spec.denorm_flush_32 = self.denorm_flush_32;
         spec.dynamic_texture_offsets = self.dynamic_texture_offsets;
         spec.runtime_sampled_images = self.sampled_limit != 0
-            && matches!(
-                info.stage,
-                Stage::Vertex | Stage::Fragment | Stage::Task | Stage::Mesh | Stage::Compute
-            )
+            && Self::runtime_sampled_stage(info.stage)
             && spec.images.iter().any(|b| b.runtime_array(true))
             && spec
                 .images

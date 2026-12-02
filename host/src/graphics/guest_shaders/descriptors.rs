@@ -179,7 +179,7 @@ impl Descriptors<CheckedView> {
         catalogues: &Catalogues,
         witnesses: &[Option<DescriptorWitness>; 2],
         null_supported: bool,
-        runtime_sampled_images: bool,
+        sampled_limit: u32,
     ) -> Result<Self, BootFault> {
         let stage = analysis.program.stage;
         let mut result = Self {
@@ -362,8 +362,11 @@ impl Descriptors<CheckedView> {
                     rows,
                 )
             });
-        if runtime_sampled_images && null_supported {
-            result.align_canonical_sampled(analysis)?;
+        if null_supported
+            && sampled_limit != 0
+            && n::NativeDeviceSpecialization::runtime_sampled_stage(stage)
+        {
+            result.align_canonical_sampled(analysis, sampled_limit)?;
         }
         if !directory.is_compile_only() {
             result.capture_sampler_uses(analysis, words)?;
@@ -379,7 +382,11 @@ impl Descriptors<CheckedView> {
     /// key `u32::MAX` (unreachable by any 20-bit TIC / 12-bit TSC guest handle),
     /// preserving exact original fault semantics and zero-overhead segmented
     /// upload while collapsing per-draw subsets to one offline AOT artifact key.
-    fn align_canonical_sampled(&mut self, analysis: &n::Analysis) -> Result<(), BootFault> {
+    fn align_canonical_sampled(
+        &mut self,
+        analysis: &n::Analysis,
+        sampled_limit: u32,
+    ) -> Result<(), BootFault> {
         let Some(canonical) = n::CanonicalSampledLayout::for_analysis(analysis) else {
             return Ok(());
         };
@@ -411,6 +418,17 @@ impl Descriptors<CheckedView> {
         if !images_compatible || !samplers_compatible {
             return Ok(());
         }
+        // Each absent type uses one null descriptor. Do not let adding
+        // these slots take the same draw onto the non-runtime-array path.
+        let projected_count = self
+            .images
+            .iter()
+            .map(|g| u64::from(g.declaration.count))
+            .sum::<u64>()
+            + canonical.images.len().saturating_sub(self.images.len()) as u64;
+        if projected_count > u64::from(sampled_limit) {
+            return Ok(());
+        }
         let mut slots: Vec<Option<Group<CheckedView>>> =
             (0..canonical.images.len()).map(|_| None).collect();
         for mut group in self.images.drain(..) {
@@ -422,11 +440,9 @@ impl Descriptors<CheckedView> {
                     group.class.depth,
                 )
                 .expect("checked canonical slot");
-            group.declaration.binding = canonical.images[slot].binding;
-            group
-                .declaration
-                .instructions
-                .clone_from(&canonical.images[slot].instructions);
+            let count = group.declaration.count;
+            group.declaration.clone_from(&canonical.images[slot]);
+            group.declaration.count = count;
             slots[slot] = Some(group);
         }
         self.images = canonical
@@ -513,7 +529,6 @@ impl<V: Clone> Descriptors<V> {
         if !class.matches(usage) {
             return Ok(None);
         }
-        let format = class.format;
         let class = class.group(usage.kind);
         let mut spec = n::ImageBinding {
             binding: 0,
@@ -524,7 +539,9 @@ impl<V: Clone> Descriptors<V> {
             arrayed: class.arrayed,
             multisampled: class.multisampled,
             depth: class.depth,
-            format,
+            // Sampled VkImageViews own the actual format and channel mapping.
+            // Copy the grouping type, not the format of the first live view.
+            format: class.format,
             access: 0,
             instructions: Vec::new(),
             texel_swizzle: class.texel_swizzle,
