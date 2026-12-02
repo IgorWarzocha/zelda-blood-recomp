@@ -373,7 +373,6 @@ def main():
                 elapsed = time.monotonic() - start
                 pid = host.find()
                 gate.observe_log(elapsed)
-                ready_at = gate.ready_at
                 if route is not None:
                     budget = (args.preparation_seconds if route.finished_at is None
                               else route.finished_at + seconds)
@@ -402,7 +401,7 @@ def main():
                         interrupted = True
                         (out / "interrupt.json").write_text(json.dumps(
                             dict(elapsed=elapsed, pid=pid, reason=gate.failure["reason"] if gate.failure else "requested stack capture" if args.interrupt_at is not None else
-                                 "preparation ceiling reached" if ready_at is None else "gameplay runtime budget reached"), indent=2))
+                                 "startup ceiling reached" if gate.boot_at is None else "gameplay runtime budget reached"), indent=2))
                         print(f"{elapsed:.0f}s: interrupted game for actual all-thread GDB stall capture", flush=True)
                 if route is not None and not interrupted:
                     route.advance(gate, pid, elapsed, inputs)

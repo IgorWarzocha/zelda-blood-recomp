@@ -256,6 +256,10 @@ fn run(
         media: media_calls::State::with_symbols(&symbols).map_err(Error::Boot)?,
         network: Arc::new(network_calls::State::with_symbols(&symbols).map_err(Error::Boot)?),
     };
+    eprintln!(
+        "nvn: guest startup native=true compiler={}; preparation=uncovered graphics_miss_receipts=true",
+        shader::native::compiler_identity()
+    );
     let result = boot::run(&loaded, &symbols, process, &mut progress, parameters);
     shader::native::Source::report_analysis_progress();
     report::write(&mut io::stdout(), exefs, &loaded, &progress)?;

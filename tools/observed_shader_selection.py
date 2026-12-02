@@ -12,7 +12,7 @@ LIMIT = 4096
 LOG_LIMIT = 64 << 20
 REQUEST = re.compile(rb"native\.live_request key=([0-9a-f]{64}) source=([0-9a-f]{64}) "
                      rb"(?:(graphics)=([0-9a-f]{64})|(compute)=([0-9a-f]{16}\.compute))\n")
-COMPILER = re.compile(rb"nvn: pipeline preparation finished native=true compiler=([0-9a-f]{64});")
+COMPILER = re.compile(rb"nvn: (?:guest startup|pipeline preparation finished) native=true compiler=([0-9a-f]{64});")
 GRAPHICS_PSO = re.compile(rb"native\.live_graphics_pso recipe=([0-9a-f]{64}) pso=[0-9]+\n")
 ROSTER = "observed-shader-roster.tsv"
 PER_SOURCE = 8

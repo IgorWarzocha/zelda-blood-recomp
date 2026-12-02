@@ -44,7 +44,7 @@ class VisualGate:
         self.out = out
         self.grace = grace
         self.blank_seconds = blank_seconds
-        self.ready_at = None
+        self.boot_at = None
         self.present_at = None
         self.visual_return_at = None
         self.movie_at = None
@@ -89,10 +89,11 @@ class VisualGate:
         else:
             text, self.tail = "", chunk[-4096:]
         markers = (
-            ("pipeline preparation PREPARING", "shader-preparation-started"),
+            ("nvn: pipeline preparation PREPARING ", "shader-preparation-started"),
             ("nvn: shader preparation screen presented", "shader-preparation-started"),
-            ("pipeline preparation finished", "shader-preparation-complete"),
-            ("pipeline preparation READY", "shader-preparation-complete"),
+            ("nvn: pipeline preparation READY ", "shader-preparation-complete"),
+            ("nvn: pipeline preparation finished native=true ", "legacy-renderer-initialized"),
+            ("nvn: guest startup ", "guest-startup"),
             ("first guest image successfully presented", "first-guest-present"),
             ("guest-delivered movie progress", "video-delivery-started"),
             ("video: nonblank picture delivered", "nonblank-video-source-delivered"),
@@ -100,8 +101,12 @@ class VisualGate:
         for marker, stage in markers:
             if marker in text and stage not in self.seen:
                 self.checkpoint(stage, elapsed, source="game.err", marker=marker)
-                if stage == "shader-preparation-complete":
-                    self.ready_at = elapsed
+                # Archived hosts used renderer initialisation as their launch
+                # clock. Preserve their timing without calling it readiness.
+                if stage == "guest-startup" or (
+                    stage == "legacy-renderer-initialized" and self.boot_at is None
+                ):
+                    self.boot_at = elapsed
                 elif stage == "first-guest-present":
                     self.present_at = elapsed
                 elif stage == "video-delivery-started":
@@ -218,8 +223,8 @@ class VisualGate:
     def deadline(self, elapsed):
         if self.failure:
             return self.failure
-        if self.ready_at is not None and self.present_at is None and elapsed - self.ready_at >= 30:
-            return self.fail(elapsed, "no guest presentation within 30s of shader readiness")
+        if self.boot_at is not None and self.present_at is None and elapsed - self.boot_at >= 30:
+            return self.fail(elapsed, "no guest presentation within 30s of guest startup")
         if self.present_at is not None:
             last = self.last_sample if self.last_sample is not None else self.present_at
             if elapsed - last >= 10:

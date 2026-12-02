@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 
 
-_COMPILER = re.compile(r"^nvn: pipeline preparation finished native=true compiler=([0-9a-f]{64});")
+_COMPILER = re.compile(r"^nvn: (?:guest startup|pipeline preparation finished) native=true compiler=([0-9a-f]{64});")
 _GUARD = re.compile(r"^replay\.cache_only active scope=native_guest compiler=([0-9a-f]{64})$")
 _DRIVER = re.compile(r"^vk\.pipeline_cache seed=deferred path=(.*); driver cache created only")
 _STAGE_COMPILES = re.compile(r"\bstage_compiles=(\d+)")

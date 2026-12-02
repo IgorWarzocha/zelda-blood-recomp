@@ -97,7 +97,7 @@ class InputRoute:
             self.a3_release_ns = now
 
     def ready_at(self, gate):
-        origin = gate.ready_at if self.mode == "load" else gate.present_at
+        origin = gate.boot_at if self.mode == "load" else gate.present_at
         return None if origin is None else origin + self.delay
 
     def wants_sample(self, gate, elapsed):
