@@ -412,15 +412,17 @@ def timed_npad(args, out):
             clean_stop = (display["child_exit"] == display["compositor_exit"] == 0
                           and not display["receipt_error"]
                           and not json.loads((run / "runner-stop.json").read_text())["escalated"])
-    passed = (not failure and clean_stop and cache_check and cache_check["qualified"]
-              and len(captures) == len(route.checkpoints))
+    pending = [c["checkpoint"] for c in captures if c["status"] == "ambiguous" and "operator" not in c]
+    complete = (not failure and clean_stop and cache_check and cache_check["qualified"]
+                and len(captures) == len(route.checkpoints))
+    route_match = ("pending review" if pending else "verified") if complete else "unqualified"
     verdict = dict(first_miss=failure, checkpoints=captures, required_checkpoints=len(route.checkpoints),
                    runner_exit=game.returncode, clean_stop=clean_stop, warm=cache_check,
                    source_display=source_run["display"], replay_display="gamescope-headless",
-                   route_match="verified" if passed else "unqualified", glyphs="requires separate review")
+                   route_match=route_match, pending_visual_review=pending, glyphs="requires separate review")
     (out / "route-readiness.json").write_text(json.dumps(verdict, indent=2) + "\n")
     print(f"Timed replay receipt: {out / 'route-readiness.json'}", flush=True)
-    return 0 if passed else 2
+    return 0 if route_match == "verified" else 2
 
 
 def main():

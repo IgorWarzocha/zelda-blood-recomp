@@ -22,7 +22,7 @@ def _difference(a, b, box):
 
 
 def compare_checkpoint(number, expected, observed):
-    """Return pass, fail, or ambiguous; only pass permits automatic advancement."""
+    """Return pass, fail, or an ambiguous image for manual review."""
     expected, observed = Path(expected), Path(observed)
     result = dict(checkpoint=number, expected=str(expected), observed=str(observed))
     with Image.open(expected) as original, Image.open(observed) as candidate:
@@ -34,6 +34,8 @@ def compare_checkpoint(number, expected, observed):
             if got["loading_indicator"]:
                 return dict(result, status="pass", reason="both show the recorded loading landmark")
             return dict(result, status="fail", reason="expected loading landmark is absent")
+        if got["loading_indicator"]:
+            return dict(result, status="fail", reason="loading instead of the recorded landmark")
         if got["classification"] != "nonblank":
             return dict(result, status="fail", reason="expected a nonblank landmark")
         if number in (1, 2):
@@ -46,7 +48,5 @@ def compare_checkpoint(number, expected, observed):
             return dict(result, status="pass" if matched else "ambiguous",
                         reason="option selection geometry matches" if matched else
                         "option selection geometry differs", strip_rgb_deltas=deltas)
-        delta = _difference(a, b, (0, .03, .82, .98))
-        return dict(result, status="fail" if delta >= 30 else "ambiguous",
-                    reason="scene differs substantially" if delta >= 30 else
-                    "gameplay landmark needs operator comparison", mean_rgb_delta=delta)
+        return dict(result, status="ambiguous", reason="gameplay landmark needs operator comparison",
+                    mean_rgb_delta=_difference(a, b, (0, .03, .82, .98)))

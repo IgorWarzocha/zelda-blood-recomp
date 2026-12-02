@@ -12,8 +12,6 @@ import subprocess
 import sys
 import time
 
-from PIL import Image
-
 from ._checkpoint_compare import compare_checkpoint
 from ._gamepad_readiness import (
     NPAD_FILENAME, NPAD_V2_COLUMNS, NPAD_V2_HEADER, PAYLOAD, PublicationClock,
@@ -130,6 +128,7 @@ def capture(out, route, private, game, locate_host, spool, *, native_sha, profil
     native_tail = ""
     stage = {"checkpoint": 1, "phase": "startup"}
     seen = []
+    pending = {}
     with os.fdopen(os.pidfd_open(game.pid), "rb", buffering=0) as watcher, \
             (out / "replay-checkpoints.jsonl").open("x") as report, ExitStack() as files:
         def receipt(kind, **detail):
@@ -196,6 +195,18 @@ def capture(out, route, private, game, locate_host, spool, *, native_sha, profil
                 def observe():
                     nonlocal epoch
                     observe_notices()
+                    for number, (approval, result) in list(pending.items()):
+                        if not approval.is_file():
+                            continue
+                        decision = approval.read_text().strip()
+                        if decision not in ("pass", "fail"):
+                            continue
+                        result["operator"] = decision
+                        del pending[number]
+                        receipt("operator", checkpoint=number, decision=decision)
+                        if decision == "fail":
+                            stage.update(checkpoint=number, phase="visual review")
+                            raise RuntimeError("operator confirmed a visual mismatch")
                     while True:
                         offset = trace.tell()
                         raw = trace.readline()
@@ -234,8 +245,6 @@ def capture(out, route, private, game, locate_host, spool, *, native_sha, profil
                         raise RuntimeError("owned Gamescope display changed before capture")
                     if run_gamescope.capture(display, path, sys.stderr):
                         raise RuntimeError(f"owned screenshot failed for {path.name}")
-                    with Image.open(path) as image:
-                        return image.convert("RGB")
 
                 while epoch is None and time.monotonic_ns() < start_timeout:
                     observe()
@@ -278,22 +287,14 @@ def capture(out, route, private, game, locate_host, spool, *, native_sha, profil
                         approval = out / f"checkpoint-{number:03}.approval"
                         if approval.exists():
                             raise RuntimeError("unexpected approval before checkpoint prompt")
-                        deadline = (epoch + route.legs[number][1][0][0] if number < len(route.legs)
-                                    else time.monotonic_ns() + 30_000_000_000)
-                        print(f"Timed route attention: compare expected {private / path.name} and observed {path}; "
-                              f"write pass or fail to {approval} before the next original deadline "
-                              f"({max(0, (deadline - time.monotonic_ns()) / 1e9):.1f}s, {deadline} monotonic ns).",
+                        pending[number] = (approval, result)
+                        print(f"Timed route attention: checkpoint {number} pending review; "
+                              f"compare expected {private / path.name} and observed {path}. "
+                              f"Input continues on time; pass or fail in {approval} during replay.",
                               flush=True)
-                        while not approval.is_file() and time.monotonic_ns() < deadline:
-                            observe()
-                            idle(deadline)
-                        decision = approval.read_text().strip() if approval.is_file() else "absent"
-                        receipt("operator", checkpoint=number, decision=decision, deadline_ns=deadline)
-                        if decision != "pass" or time.monotonic_ns() >= deadline:
-                            raise RuntimeError(f"operator visual approval not received by deadline ({decision})")
-                        result["operator"] = decision
                     elif result["status"] != "pass":
                         raise RuntimeError("unknown comparator verdict")
+                observe()
         except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
             receipt("first-miss", **stage, reason=str(error))
             print(f"Timed route attention: first miss at checkpoint {stage['checkpoint']} ({stage['phase']}): {error}",
