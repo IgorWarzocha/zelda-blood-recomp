@@ -85,7 +85,7 @@ pub(super) fn run() -> Result<(), String> {
             };
             let source = request.load_source(root)?;
             let artifact = if kind == "candidate" {
-                compiler.compile_candidate(&source, &request.specialization)
+                compiler.compile(&source, &request.specialization)
             } else {
                 compiler.compile(&source, &request.specialization)
             }

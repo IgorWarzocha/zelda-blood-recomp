@@ -2,6 +2,7 @@
 use super::*;
 use crate::graphics::guest_commands::graphics::Graphics;
 use crate::graphics::guest_commands::graphics::Stream;
+use crate::graphics::guest_shaders::GraphicsRequestLink;
 use std::{io::Read, path::PathBuf};
 
 const COMPLETE: &[u8; 8] = b"NVNGPS01";
@@ -322,7 +323,7 @@ pub(in crate::graphics::guest_commands::render::pipelines) struct Observation {
 #[allow(clippy::too_many_arguments)]
 pub(in crate::graphics::guest_commands::render::pipelines) fn publish(
     root: &Path,
-    links: &[[u8; 32]],
+    links: &[&GraphicsRequestLink],
     key: &Key,
     fetch: &Fetch,
     graphics: &dyn GraphicsRead,
@@ -332,6 +333,19 @@ pub(in crate::graphics::guest_commands::render::pipelines) fn publish(
     negative: bool,
 ) -> Result<Option<Observation>, BootFault> {
     use crate::graphics::guest_commands::state_objects::{BLEND, COLOR, DEPTH, POLYGON};
+    let primitive = match topology {
+        vk::PrimitiveTopology::POINT_LIST => 0,
+        vk::PrimitiveTopology::LINE_LIST => 1,
+        vk::PrimitiveTopology::LINE_STRIP => 3,
+        vk::PrimitiveTopology::TRIANGLE_LIST => 4,
+        vk::PrimitiveTopology::TRIANGLE_STRIP => 5,
+        vk::PrimitiveTopology::TRIANGLE_FAN => 6,
+        vk::PrimitiveTopology::LINE_LIST_WITH_ADJACENCY => 10,
+        vk::PrimitiveTopology::LINE_STRIP_WITH_ADJACENCY => 11,
+        vk::PrimitiveTopology::TRIANGLE_LIST_WITH_ADJACENCY => 12,
+        vk::PrimitiveTopology::TRIANGLE_STRIP_WITH_ADJACENCY => 13,
+        _ => return Ok(None),
+    };
     let f = &key.fixed;
     // Keep the complete first observed request on disk. Dynamic values no
     // longer multiply executable keys, but remain original draw operands.
@@ -369,21 +383,8 @@ pub(in crate::graphics::guest_commands::render::pipelines) fn publish(
     let put = |v: u32, out: &mut Vec<u8>| out.extend_from_slice(&v.to_le_bytes());
     put(links.len() as u32, &mut payload);
     for link in links {
-        payload.extend_from_slice(link);
+        payload.extend_from_slice(&link.publish(root)?);
     }
-    let primitive = match topology {
-        vk::PrimitiveTopology::POINT_LIST => 0,
-        vk::PrimitiveTopology::LINE_LIST => 1,
-        vk::PrimitiveTopology::LINE_STRIP => 3,
-        vk::PrimitiveTopology::TRIANGLE_LIST => 4,
-        vk::PrimitiveTopology::TRIANGLE_STRIP => 5,
-        vk::PrimitiveTopology::TRIANGLE_FAN => 6,
-        vk::PrimitiveTopology::LINE_LIST_WITH_ADJACENCY => 10,
-        vk::PrimitiveTopology::LINE_STRIP_WITH_ADJACENCY => 11,
-        vk::PrimitiveTopology::TRIANGLE_LIST_WITH_ADJACENCY => 12,
-        vk::PrimitiveTopology::TRIANGLE_STRIP_WITH_ADJACENCY => 13,
-        _ => return Ok(None),
-    };
     for v in [
         primitive,
         key.stages[3].is_some() as u32,

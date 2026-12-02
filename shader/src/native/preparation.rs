@@ -10,7 +10,7 @@ mod source_analysis;
 mod source_owners;
 mod vertex;
 pub use cold::ColdRequest;
-pub use graphics_requests::GraphicsRequest;
+pub use graphics_requests::{GraphicsDeclaration, GraphicsRequest};
 pub use image_family::{
     IMAGE_PREPARATION_FAMILY_LIMIT, ImagePreparationCandidate, ImagePreparationFamily,
     ImagePreparationProjection, ImagePreparationRejection, image_preparation_family,
@@ -279,28 +279,8 @@ impl Compiler {
         self.directory.as_deref()
     }
 
+    /// Compilation alone is not evidence of live guest demand.
     pub fn compile(
-        &mut self,
-        source: &Source,
-        specialization: &Specialization,
-    ) -> Result<Arc<Artifact>, CompileFailure> {
-        self.compile_live(source, specialization)
-            .map(|(_, artifact)| artifact)
-    }
-
-    pub fn compile_live(
-        &mut self,
-        source: &Source,
-        specialization: &Specialization,
-    ) -> Result<(ArtifactUse, Arc<Artifact>), CompileFailure> {
-        self.remember(source)?;
-        self.remember_live_request(source, specialization)?;
-        self.compile_remembered(source, specialization)
-    }
-
-    /// Same ordinary artifact path, without claiming this candidate was a live
-    /// draw request. Offline callers still own bounded child admission.
-    pub fn compile_candidate(
         &mut self,
         source: &Source,
         specialization: &Specialization,

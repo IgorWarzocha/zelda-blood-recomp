@@ -279,7 +279,7 @@ pub(crate) fn startup_shader_worker() -> Option<ExitCode> {
         let result = if mode == 2 {
             compiler.compile_allocation_fallback(&source, &spec)
         } else {
-            match compiler.compile_candidate(&source, &spec) {
+            match compiler.compile(&source, &spec) {
                 Err(error) if mode == 1 && error.optimizer_allocation_exhausted() => {
                     eprintln!(
                         "native.startup compiler enters bounded allocation fallback: {error}"

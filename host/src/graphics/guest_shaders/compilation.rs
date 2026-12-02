@@ -59,6 +59,7 @@ pub(super) enum Selection {
 
 pub(super) struct Pending {
     request: Arc<n::ExecutableRequest>,
+    observed_graphics: Option<[u8; 32]>,
     flight: Arc<Flight>,
     demand: Option<Demand>,
     product: OnceLock<Result<ProductLink, BootFault>>,
@@ -110,6 +111,7 @@ impl Pending {
                     compiled.artifact.stage,
                     self.request.specialization(),
                     compiled.rate,
+                    self.observed_graphics,
                 );
                 Ok((compiled.artifact, link, Some(compiled.receipt)))
             })
@@ -168,10 +170,6 @@ impl Compilation {
         let request =
             Arc::new(n::ExecutableRequest::new(source.clone(), specialization).map_err(fault)?);
         self.compiler.remember(source).map_err(fault)?;
-        let graphics = self
-            .compiler
-            .remember_live_request(source, request.specialization())
-            .map_err(fault)?;
         let compute = if stage == n::Stage::Compute
             && let Some(root) = self.compiler.source_directory()
         {
@@ -183,7 +181,15 @@ impl Compilation {
             None
         };
         let (flight, producer) = self.flights.claim(&request);
-        if producer.is_some() || flight.predicted() {
+        let observe = producer.is_some() || flight.predicted();
+        let graphics = if observe && stage != n::Stage::Compute {
+            self.compiler
+                .remember_live_request(source, request.specialization())
+                .map_err(fault)?
+        } else {
+            None
+        };
+        if observe {
             if graphics.is_some() || compute.is_some() {
                 let key = startup::hex(request.identity());
                 let source = startup::hex(identity);
@@ -213,6 +219,7 @@ impl Compilation {
         }
         Ok(Selection::Pending(Arc::new(Pending {
             request,
+            observed_graphics: graphics,
             flight,
             demand: self.workers.as_ref().map(artifact_flights::Workers::demand),
             product: OnceLock::new(),
