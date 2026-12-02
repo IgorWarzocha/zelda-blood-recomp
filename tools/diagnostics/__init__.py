@@ -1,10 +1,9 @@
-"""Each public module owns collect(run_directory, phase) -> iterable[str]."""
+"""Runner report scopes; standalone diagnostic commands are not collectors."""
 from importlib import import_module
-from pathlib import Path
 
 
 def scopes():
-    return tuple(sorted(p.stem for p in Path(__file__).parent.glob("*.py") if not p.name.startswith("_")))
+    return ("frame_causal",)
 
 
 def collect(scope, out, phase):
