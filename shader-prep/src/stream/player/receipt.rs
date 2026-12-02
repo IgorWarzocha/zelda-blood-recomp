@@ -7,7 +7,7 @@ use std::{fs, io::Read, os::unix::fs::MetadataExt};
 const NAME: &str = n::ARCHIVE_STAGE_PASS;
 const LIMIT: u64 = 4 * 1024 * 1024;
 // Bump when the archive stage/candidate planning or report contract changes.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 #[derive(Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct Inputs {

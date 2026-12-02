@@ -6,26 +6,51 @@ pub(super) fn prepare(
     guest: &mut GuestDevice,
     romfs: &Path,
     cache: &Path,
+    root: &Path,
     cancel: Option<PathBuf>,
 ) -> Result<bool, BootFault> {
     let compiler = shader::native::compiler_identity();
     let target = guest_shaders::archive_target(guest.device.caps());
-    let mut screen = Screen::new("Preparing shader stages", cancel);
+    let mut screen = Screen::new("Preparing shaders and pipelines", cancel);
     eprintln!("nvn: pipeline preparation PREPARING native=true compiler={compiler} scope=archive");
-    let stages = shader_prep::prepare_archive_stages(romfs, cache, target, |phase, done, total| {
-        screen
-            .show(&mut guest.renderer, phase, done, total)
-            .map_err(|error| error.to_string())
-    });
+    let result = (|| {
+        let stages =
+            shader_prep::prepare_archive_stages(romfs, cache, target, |phase, done, total| {
+                screen
+                    .show(&mut guest.renderer, phase, done, total)
+                    .map_err(|error| error.to_string())
+            })
+            .map_err(fault)?;
+        let compute = guest.shaders.prepare_archive_compute(
+            &guest.device,
+            root,
+            stages.compute_candidates(),
+            |phase, done, total| screen.show(&mut guest.renderer, phase, done, total),
+        )?;
+        Ok::<_, BootFault>((stages, compute))
+    })();
     let finished = screen.finish(&mut guest.renderer);
-    let stages = stages.map_err(fault)?;
+    let (stages, compute) = result?;
     finished?;
+    eprintln!(
+        "nvn: archive driver compute declarations={} candidates={} uncovered_sources={} \
+         cache_hits={} created={} shared_product={} declined={} failed={} elapsed_ms={} creation_or_restore_not_residency=true",
+        stages.compute_sources,
+        stages.compute_candidates().len(),
+        stages.compute_sources - stages.compute_candidates().len() + compute.declined + compute.failed,
+        compute.cache_hits,
+        compute.created,
+        compute.shared,
+        compute.declined,
+        compute.failed,
+        compute.elapsed_ms,
+    );
     eprintln!(
         "nvn: pipeline preparation INCOMPLETE native=true compiler={compiler} scope=archive \
          programs={} declarations={} sources={} completed={} products={} \
          runtime_specialization={} unavailable={} candidate_products={} candidate_unavailable={} \
          stage_pass_reused={} \
-         uncovered=runtime-specializations,driver-pipelines",
+         uncovered=runtime-specializations,driver-graphics,driver-other-compute",
         stages.declared_programs,
         stages.declared_stages,
         stages.sources,

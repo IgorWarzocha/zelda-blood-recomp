@@ -34,10 +34,10 @@ pub(crate) fn prepare(
     };
     let _window = input::GameWindow::open();
     let mut guest = GuestDevice::open(&cache)?;
-    if let PreparationInput::Archive(romfs) = input {
-        return startup::prepare(&mut guest, romfs, &cache, cancel);
-    }
     let root = bootstrap::initialize(&mut guest, &cache)?;
+    if let PreparationInput::Archive(romfs) = input {
+        return startup::prepare(&mut guest, romfs, &cache, &root, cancel);
+    }
     if let PreparationInput::Authored(main) = input {
         if let Some(path) = cancel
             && path.try_exists().map_err(fault)?

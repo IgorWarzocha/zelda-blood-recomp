@@ -1,0 +1,169 @@
+//! Create only standalone compute kernels with a source-complete executable ABI.
+use super::*;
+
+#[derive(Default)]
+pub(in crate::graphics) struct ArchiveCompute {
+    pub cache_hits: usize,
+    pub created: usize,
+    pub shared: usize,
+    pub declined: usize,
+    pub failed: usize,
+    pub elapsed_ms: u128,
+}
+
+enum Job {
+    Ready(Arc<n::Artifact>, nvn::DescriptorLayout, Pipeline, bool),
+    Shared([u8; 32]),
+    Declined(&'static str),
+}
+
+impl State {
+    pub(in crate::graphics) fn prepare_archive_compute(
+        &self,
+        device: &Device,
+        root: &Path,
+        sources: &[[u8; 32]],
+        mut progress: impl FnMut(&'static str, usize, usize) -> Result<(), BootFault>,
+    ) -> Result<ArchiveCompute, BootFault> {
+        const LABEL: &str = "Preparing source-owned compute pipelines";
+        let started = Instant::now();
+        let driver = device.pipeline_compiler();
+        let caps = ShaderCaps::from(driver.caps());
+        let alignment = banks::ExecutableBankPolicy::binding_alignment(driver.caps());
+        let workers = startup_workers(sources.len());
+        let mut template = n::Compiler::default();
+        template.set_directory(root);
+        // All admitted layouts are empty descriptor layouts, with the
+        // ordinary compute BDA root ABI. Same product means same VkPipeline.
+        let claimed = Mutex::new(HashMap::new());
+        let mut shared = Vec::new();
+        let mut report = ArchiveCompute::default();
+        let mut done = 0;
+        progress(LABEL, 0, sources.len())?;
+        eprintln!(
+            "nvn: archive driver compute PREPARING candidates={}",
+            sources.len()
+        );
+        drive_startup(
+            sources,
+            || template.fork_worker(),
+            |compiler, key, cancel| -> Result<Job, BootFault> {
+                let source = n::Source::load_original(root, key).map_err(fault)?;
+                let analysis = source.analysis().map_err(fault)?;
+                if analysis.program.stage != n::Stage::Compute
+                    || analysis.program.driver.kind != n::DriverKind::Compute
+                    || !analysis.images.is_empty()
+                {
+                    return Ok(Job::Declined(
+                        "source does not own a descriptor-free NVN compute ABI",
+                    ));
+                }
+                // The actual compute queue does not bind guest user CBUF extents.
+                // Its indirect launch changes C0 bytes 4..16 in private storage,
+                // which the shared bank policy leaves read-only at the consumer.
+                let spec = n::archive_shader_base(&analysis, 0).map_err(fault)?;
+                if spec.qualified_constant_domain && (alignment < 4 || !alignment.is_multiple_of(4))
+                {
+                    return Ok(Job::Declined(
+                        "device can't qualify source constant-bank alignment",
+                    ));
+                }
+                let spec = caps.specialize(&source, spec)?;
+                let artifact = compiler
+                    .load_prepared(&source, &spec)
+                    .map_err(fault)?
+                    .ok_or_else(|| fault("checked archive compute artifact no longer available"))?;
+                graphics::qualify(&artifact, driver.caps())?;
+                let layout = stage_layout(artifact.stage, &spec);
+                if !layout.is_empty() {
+                    return Ok(Job::Declined(
+                        "ordinary executable requires a descriptor layout",
+                    ));
+                }
+                let fingerprint = artifact.fingerprint;
+                {
+                    let mut claimed = claimed.lock().map_err(fault)?;
+                    match claimed.entry(fingerprint) {
+                        std::collections::hash_map::Entry::Occupied(_) => {
+                            return Ok(Job::Shared(fingerprint));
+                        }
+                        std::collections::hash_map::Entry::Vacant(entry) => {
+                            entry.insert(false);
+                        }
+                    }
+                }
+                let stage = device_stage(&artifact, driver.caps());
+                let result = match driver
+                    .try_cached_compute_artifact(&stage, &layout, &artifact.fingerprint)
+                    .map_err(fault)?
+                {
+                    Some(pipeline) => Install::Created {
+                        pipeline,
+                        cache_only: true,
+                    },
+                    None => install_compute(&driver, &artifact, &layout, workers, cancel, true)?,
+                };
+                match result {
+                    Install::Created {
+                        pipeline,
+                        cache_only,
+                    } => Ok(Job::Ready(artifact, layout, pipeline, cache_only)),
+                    Install::Waiting(wait) => {
+                        Err(fault(format!("driver admission deferred: {wait:?}")))
+                    }
+                }
+            },
+            |result| {
+                if let Some((index, result)) = result {
+                    done += 1;
+                    match result {
+                        Ok(Job::Ready(artifact, layout, pipeline, cache_only)) => {
+                            claimed
+                                .lock()
+                                .map_err(fault)?
+                                .insert(artifact.fingerprint, true);
+                            self.stable.publish_compute(
+                                artifact.fingerprint,
+                                layout,
+                                pipeline,
+                                true,
+                            );
+                            report.cache_hits += usize::from(cache_only);
+                            report.created += usize::from(!cache_only);
+                        }
+                        Ok(Job::Shared(fingerprint)) => shared.push(fingerprint),
+                        Ok(Job::Declined(reason)) => {
+                            report.declined += 1;
+                            if report.declined <= 8 {
+                                eprintln!(
+                                    "native.startup archive compute declined source={}: {reason}",
+                                    hex(sources[index])
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            report.failed += 1;
+                            if report.failed <= 12 {
+                                eprintln!(
+                                    "native.startup archive compute unavailable source={}: {error}",
+                                    hex(sources[index])
+                                );
+                            }
+                        }
+                    }
+                }
+                progress(LABEL, done, sources.len())
+            },
+        )?;
+        let claimed = claimed.into_inner().map_err(fault)?;
+        for fingerprint in shared {
+            if claimed.get(&fingerprint).copied() == Some(true) {
+                report.shared += 1;
+            } else {
+                report.failed += 1;
+            }
+        }
+        report.elapsed_ms = started.elapsed().as_millis();
+        Ok(report)
+    }
+}

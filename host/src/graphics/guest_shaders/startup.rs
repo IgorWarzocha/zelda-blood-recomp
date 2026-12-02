@@ -13,6 +13,7 @@ use std::{
 };
 
 mod capabilities;
+mod archive_compute;
 
 pub(in crate::graphics) fn archive_target(
     caps: &nvn::GpuCaps,

@@ -14,9 +14,12 @@ pub struct ArchiveStageReport {
     pub unavailable: usize,
     pub candidate_products: usize,
     pub candidate_unavailable: usize,
+    /// Unique compute declarations, including runtime-typed and failed sources.
+    pub compute_sources: usize,
     #[serde(skip)]
     pub reused: bool,
     candidate_jobs: usize,
+    compute_candidates: Vec<[u8; 32]>,
     typed_sources: Vec<String>,
     source_failures: Vec<Issue>,
     candidate_failures: Vec<Issue>,
@@ -30,6 +33,12 @@ struct Issue {
 }
 
 impl ArchiveStageReport {
+    /// Descriptor-free products from the actual original-stage pass. The
+    /// device consumer still owns exact executable and launch qualification.
+    pub fn compute_candidates(&self) -> &[[u8; 32]] {
+        &self.compute_candidates
+    }
+
     fn is_accounted(&self) -> bool {
         self.sources != 0
             && self.completed == self.sources
@@ -41,6 +50,12 @@ impl ArchiveStageReport {
                 .and_then(|count| count.checked_add(self.unavailable))
                 == Some(self.sources)
             && self.candidate_unavailable == self.candidate_failures.len()
+            && self.compute_sources <= self.sources
+            && self.compute_candidates.len() <= self.compute_sources
+            && self
+                .compute_candidates
+                .windows(2)
+                .all(|pair| pair[0] < pair[1])
             && self
                 .candidate_products
                 .checked_add(self.candidate_unavailable)
@@ -120,6 +135,12 @@ pub fn prepare_archive_stages(
         .iter()
         .flat_map(|program| &program.stages);
     let declared_stages = stages.clone().count();
+    let compute_sources = stages
+        .clone()
+        .filter(|stage| stage.stage == shader::Stage::Compute)
+        .map(|stage| stage.source)
+        .collect::<HashSet<_>>()
+        .len();
     let mut seen = HashSet::new();
     let digests: Vec<_> = stages
         .filter_map(|stage| seen.insert(stage.source).then_some(stage.source))
@@ -130,6 +151,7 @@ pub fn prepare_archive_stages(
     let mut report = ArchiveStageReport {
         declared_programs: inventory.programs.len(),
         declared_stages,
+        compute_sources,
         sources: digests.len(),
         ..Default::default()
     };
@@ -152,7 +174,15 @@ pub fn prepare_archive_stages(
                 if let Some(event) = event {
                     report.completed += 1;
                     match event {
-                        sources::Event::Variant { .. } => report.products += 1,
+                        sources::Event::Variant { index, artifact } => {
+                            report.products += 1;
+                            if artifact.stage == n::Stage::Compute
+                                && artifact.interface.images.is_empty()
+                                && artifact.interface.samplers.is_empty()
+                            {
+                                report.compute_candidates.push(digests[index]);
+                            }
+                        }
                         sources::Event::Typed { source, .. } => {
                             report.requires_runtime_specialization += 1;
                             report.typed_sources.push(hex(&source));
@@ -182,6 +212,7 @@ pub fn prepare_archive_stages(
         .source_failures
         .sort_unstable_by_key(|issue| issue.index);
     report.typed_sources.sort_unstable();
+    report.compute_candidates.sort_unstable();
     prepare_candidates(&root, assets, target, &mut report, false, &mut progress)?;
     publish(&root, romfs, target, inputs, report)
 }
