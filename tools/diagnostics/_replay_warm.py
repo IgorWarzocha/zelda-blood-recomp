@@ -37,14 +37,17 @@ def _evidence(run):
                 violations=violations, violation_count=total)
 
 
-def warm_requirements(source_run):
-    """Return the historical product namespace; do not infer that it was warm."""
+def warm_requirements(source_run, expected_compiler=None):
+    """Bind the source guest and driver, plus the selected compiler namespace."""
     source_run = Path(source_run).resolve(strict=True)
     source = json.loads((source_run / "run.json").read_text())
     e = _evidence(source_run)
     if len(e["compiler"]) != 1 or len(e["driver"]) != 1 or not e["driver"][0].endswith(".bin"):
         raise ValueError("source lacks one native compiler and Vulkan cache identity")
-    return dict(source_run=str(source_run), compiler=e["compiler"][0], driver=e["driver"][0],
+    if expected_compiler is not None and not re.fullmatch(r"[0-9a-f]{64}", expected_compiler):
+        raise ValueError("expected compiler ID must be 64 lowercase hex digits")
+    return dict(source_run=str(source_run), source_compiler=e["compiler"][0],
+                compiler=expected_compiler or e["compiler"][0], driver=e["driver"][0],
                 display=source["display"], guest_sha256=source["native_code"]["sha256"],
                 historical_guarded=e["guarded"] == e["compiler"] and e["violation_count"] == 0)
 
@@ -58,7 +61,7 @@ def check_run(candidate_run, warm):
     if candidate.get("flags", {}).get("ZELDA_REPLAY_CACHE_ONLY") != "1":
         problems.append("runner did not request cache-only operation")
     if e["guarded"] != [warm["compiler"]] or e["compiler"] != [warm["compiler"]]:
-        problems.append("live host did not activate the guard with the source compiler")
+        problems.append("live host did not activate the guard with the expected compiler")
     if e["driver"] != [warm["driver"]]:
         problems.append("live host used a different Vulkan device/driver cache identity")
     if candidate["native_code"]["sha256"] != warm["guest_sha256"]:

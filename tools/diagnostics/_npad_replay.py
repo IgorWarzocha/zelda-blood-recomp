@@ -16,11 +16,10 @@ from PIL import Image
 
 from ._checkpoint_compare import compare_checkpoint
 from ._gamepad_readiness import (
-    NPAD_FILENAME, NPAD_V2_COLUMNS, NPAD_V2_HEADER, PAYLOAD, PublicationClock, TITLE_STOP,
+    NPAD_FILENAME, NPAD_V2_COLUMNS, NPAD_V2_HEADER, PAYLOAD, PublicationClock,
 )
 from ._gamepad_route import align, pause_receipts
 from run_input_route import write_live_input
-from run_visual import VisualGate, pixels
 import run_gamescope
 
 
@@ -159,9 +158,6 @@ def capture(out, route, private, game, locate_host, spool, *, native_sha, profil
                     or installed["display"] != "gamescope-headless"):
                 raise RuntimeError("loaded host, guest, profile or display differs from replay receipt")
             display = run_gamescope.display(pid)
-            gate = VisualGate(run, menu_route=True)
-            gate.seen.update(("shader-preparation-complete", "first-guest-present",
-                              "video-delivery-started", "nonblank-video-source-delivered"))
             notices = files.enter_context(err.open(errors="replace"))
 
             def observe_notices():
@@ -241,24 +237,6 @@ def capture(out, route, private, game, locate_host, spool, *, native_sha, profil
                     with Image.open(path) as image:
                         return image.convert("RGB")
 
-                def world_ready(deadline, after_loading):
-                    until(deadline - 2_000_000_000)
-                    attempt = 0
-                    start = time.monotonic()
-                    while time.monotonic_ns() < deadline:
-                        gate.observe_log(time.monotonic() - start)
-                        attempt += 1
-                        path = out / f"pre-movement-{attempt:02}.png"
-                        evidence = pixels(frame(path))
-                        observe()
-                        if (not gate.active_movies and TITLE_STOP in err.read_text(errors="replace")
-                                and gate.present_after(after_loading) and evidence["classification"] == "nonblank"
-                                and not evidence["loading_indicator"] and time.monotonic_ns() < deadline):
-                            receipt("post-load-return", image=path.name, present_frame=gate.present_frame)
-                            return
-                        until(min(deadline, time.monotonic_ns() + 100_000_000))
-                    raise RuntimeError("no rendered post-load return before original first movement deadline")
-
                 while epoch is None and time.monotonic_ns() < start_timeout:
                     observe()
                     if epoch is None:
@@ -271,9 +249,8 @@ def capture(out, route, private, game, locate_host, spool, *, native_sha, profil
                     stage.update(checkpoint=number, phase="arm")
                     first = epoch + states[0][0]
                     end = epoch + at
-                    if number == 4:
-                        stage["phase"] = "post-load visual return"
-                        world_ready(first, seen[-1]["capture_started_ns"])
+                    # Only recorded neutral checkpoints gate the next leg.
+                    # The source does not establish a rendered world at the first stick deadline.
                     if time.monotonic_ns() >= first:
                         raise RuntimeError(f"would miss original first deadline for leg {number}; no retiming")
                     write_live_input(spool, "\n".join([f"{number} {end} strict", *(

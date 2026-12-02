@@ -333,7 +333,7 @@ def timed_npad(args, out):
     if source_run["display"] != "gamescope-sdl" or source_run["cpu_budget"]["percent"] != args.cpu_limit:
         raise ValueError("replay expected an SDL Gamescope source with matching CPU budget")
     native = source_run["native_code"]
-    warm = warm_requirements(source)
+    warm = warm_requirements(source, args.expected_compiler_id)
     out.mkdir(mode=0o700, parents=True)
     profile = out / "profile"
     copy_profile(starting, profile)
@@ -438,6 +438,8 @@ def main():
     parser.add_argument("--reference-images", type=Path, metavar="DIR", help="private source checkpoint PNG directory")
     parser.add_argument("--trial", type=Path, metavar="DIR", help="private replay receipt and PNG directory for --check-route")
     parser.add_argument("--prepared-cache", type=Path, help="prepared private cache for timed replay")
+    parser.add_argument("--expected-compiler-id",
+                        help="attested candidate compiler for timed replay (default: source compiler)")
     parser.add_argument("--route-video", action="store_true", help="capture the timed route for transient glyph review")
     binary = parser.add_mutually_exclusive_group()
     binary.add_argument("--build", action="store_true", help="rebuild the Rust host before running")
@@ -454,8 +456,8 @@ def main():
         parser.error("replay requires --source-run")
     if args.npad_replay and (args.device or not (args.reference_images and args.host_executable and args.prepared_cache)):
         parser.error("timed replay requires private --reference-images, --host-executable and --prepared-cache")
-    if not args.npad_replay and (args.route_video or args.prepared_cache):
-        parser.error("--route-video and --prepared-cache require --npad-replay")
+    if not args.npad_replay and (args.route_video or args.prepared_cache or args.expected_compiler_id is not None):
+        parser.error("--route-video, --prepared-cache and --expected-compiler-id require --npad-replay")
     if (args.build or args.host_executable) and args.check_route:
         parser.error("--check-route does not launch a host")
     if args.trial and not args.check_route:
