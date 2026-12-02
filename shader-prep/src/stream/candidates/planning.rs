@@ -61,6 +61,43 @@ pub(super) fn input_groups(profiles: &[VertexProfile]) -> (Vec<InputGroup>, Vec<
 }
 
 impl Candidates {
+    /// Add at most one independently addressable mixed sampled artifact per
+    /// source nominated by the same archive stage pass. These jobs borrow
+    /// the ordinary candidate compiler and never imply live row membership.
+    pub fn append_mixed_sampled(
+        &mut self,
+        root: &Path,
+        originals: &[[u8; 32]],
+        target: CpuPreparationTarget,
+        mut progress: impl FnMut(usize, usize) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.mixed_sampled_start = Some(self.jobs.len());
+        for (index, &original) in originals.iter().enumerate() {
+            if index % 32 == 0 {
+                progress(index, originals.len())?;
+            }
+            let source = n::Source::load_original(root, &original)?;
+            let Some(spec) =
+                target.original_domain(&source, n::CanonicalSampledDomain::FloatAndUint2D)?
+            else {
+                return Err("nominated archive stage has no mixed sampled domain".into());
+            };
+            if !spec.runtime_sampled_images {
+                continue;
+            }
+            let identity = n::compilation_identity(&source, &spec).map_err(|e| e.to_string())?;
+            self.jobs.push(Job {
+                identity,
+                variants: vec![Variant {
+                    original,
+                    spec,
+                    profiles: Vec::new(),
+                }],
+            });
+        }
+        progress(originals.len(), originals.len())
+    }
+
     pub fn new(
         root: &Path,
         inventory: Option<Inventory>,

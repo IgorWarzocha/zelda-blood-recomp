@@ -3,7 +3,7 @@ use super::{GlobalRoot, Scalar, ScalarExpr};
 use std::sync::Arc;
 
 mod canonical;
-pub use canonical::CanonicalSampledLayout;
+pub use canonical::{CanonicalSampledDomain, CanonicalSampledLayout};
 mod generic;
 pub use generic::{GenericImageRejection, SingleSampledImage};
 mod runtime;
@@ -57,6 +57,12 @@ pub struct ImageUse {
 }
 
 impl ImageUse {
+    /// Ordinary noncomparison TEX with a uniform register handle, in the
+    /// unsigned 2D/2D-array domain. The source does not select the live type.
+    pub const fn supports_canonical_uint(self) -> bool {
+        self.opcode == 0xf60 && matches!(self.dimension, 1 | 5) && !self.comparison
+    }
+
     pub const fn dimension_hint(self) -> Option<u8> {
         if matches!(self.opcode, 0xb6f | 0x370) {
             None

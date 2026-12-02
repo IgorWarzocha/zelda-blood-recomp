@@ -132,6 +132,12 @@ pub(super) struct Uses {
 }
 
 impl Uses {
+    pub(super) fn reindex_groups(&mut self, index: impl Fn(usize) -> usize) {
+        for (group, _) in &mut self.wide {
+            *group = index(*group);
+        }
+    }
+
     fn wide(&mut self, group: usize, requirements: Requirements) {
         if let Some((_, prior)) = self.wide.iter_mut().find(|(id, _)| *id == group) {
             *prior = prior.union(requirements);

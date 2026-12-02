@@ -200,6 +200,7 @@ impl Descriptors<CheckedView> {
         };
         let mut sampler_ids: SmallVec<[u32; 8]> = SmallVec::new();
         let mut opaque_samplers = false;
+        let mut comparison_fallback = false;
         let mut null_sampler = false;
         let mut ordinary_sampler_zero = false;
         let mut ids = [None, None];
@@ -312,6 +313,7 @@ impl Descriptors<CheckedView> {
                         )?
                         && consumes_sampler(usage)
                     {
+                        comparison_fallback |= usage.comparison;
                         let sid = word >> 20;
                         sampler_ids.push(sid);
                         ordinary_sampler_zero |= sid == 0;
@@ -349,6 +351,7 @@ impl Descriptors<CheckedView> {
                         )?
                         && consumes_sampler(usage)
                     {
+                        comparison_fallback |= usage.comparison;
                         let sid = word >> 20;
                         sampler_ids.push(sid);
                         ordinary_sampler_zero |= sid == 0;
@@ -399,21 +402,40 @@ impl Descriptors<CheckedView> {
                     rows,
                 )
             });
-        if null_supported
+        let align = null_supported
             && sampled_limit != 0
-            && n::NativeDeviceSpecialization::runtime_sampled_stage(stage)
-        {
-            result.align_canonical_sampled(analysis, sampled_limit)?;
+            && n::NativeDeviceSpecialization::runtime_sampled_stage(stage);
+        let domain = align
+            .then(|| {
+                use n::{CanonicalSampledDomain as Domain, SamplerNumeric as Numeric};
+                match Numeric::for_images(result.images.iter().map(|g| &g.declaration)) {
+                    Numeric::Float => Some(Domain::Float),
+                    // The draw already uses both sampler kinds. Without a depth
+                    // fallback, the same view request cannot put one TIC in two
+                    // canonical types for one site.
+                    Numeric::Mixed if !comparison_fallback => Some(Domain::FloatAndUint2D),
+                    _ => None,
+                }
+            })
+            .flatten();
+        let mixed = domain == Some(n::CanonicalSampledDomain::FloatAndUint2D);
+        let capture = !directory.is_compile_only();
+        if mixed && capture {
+            // Qualification follows the original candidates and their fault
+            // order, not the extra unreachable branches in the executable.
+            result.capture_sampler_uses(analysis, words)?;
         }
-        if !directory.is_compile_only() {
+        if let Some(domain) = domain {
+            result.align_canonical_sampled(analysis, words, sampled_limit, domain);
+        }
+        if !mixed && capture {
             result.capture_sampler_uses(analysis, words)?;
         }
         Ok(result)
     }
 
-    /// Align sampled runtime-array descriptors to the static canonical layout
-    /// derived purely from `analysis.images` whenever every live binding and
-    /// sampler falls within the canonical hardware-sampled domain.
+    /// Align sampled runtime arrays to one source-owned layout for the live
+    /// numeric domain. Layout selection creates no TIC or TSC membership.
     ///
     /// Empty canonical slots carry a single `NullSampledImage` with sentinel
     /// key `u32::MAX` (unreachable by any 20-bit TIC / 12-bit TSC guest handle),
@@ -422,10 +444,20 @@ impl Descriptors<CheckedView> {
     fn align_canonical_sampled(
         &mut self,
         analysis: &n::Analysis,
+        words: &[Option<u32>],
         sampled_limit: u32,
-    ) -> Result<(), BootFault> {
-        let Some(canonical) = n::CanonicalSampledLayout::for_analysis(analysis) else {
-            return Ok(());
+        domain: n::CanonicalSampledDomain,
+    ) {
+        let Some(canonical) = n::CanonicalSampledLayout::for_domain(analysis, domain) else {
+            return;
+        };
+        let slot = |g: &Group<CheckedView>| {
+            canonical.slot_index(
+                g.class.shape,
+                g.class.arrayed,
+                g.class.component,
+                g.class.depth,
+            )
         };
         let images_compatible = self.images.iter().all(|g| {
             !g.null
@@ -434,14 +466,7 @@ impl Descriptors<CheckedView> {
                 && g.declaration.format == 0
                 && !g.declaration.multisampled
                 && g.declaration.texel_swizzle == [2, 3, 4, 5]
-                && canonical
-                    .slot_index(
-                        g.class.shape,
-                        g.class.arrayed,
-                        g.class.component,
-                        g.class.depth,
-                    )
-                    .is_some()
+                && slot(g).is_some()
         });
         let samplers_compatible = self.samplers.as_ref().is_none_or(|(binding, rows)| {
             *binding == canonical.sampler.binding
@@ -453,7 +478,30 @@ impl Descriptors<CheckedView> {
                     .all(|&mode| matches!(mode, 1 | 3 | 5 | 6 | 7))
         });
         if !images_compatible || !samplers_compatible {
-            return Ok(());
+            return;
+        }
+        if domain == n::CanonicalSampledDomain::FloatAndUint2D
+            && self.images.iter().any(|group| {
+                let before = &group.declaration.instructions;
+                let after = &canonical.images[slot(group).unwrap()].instructions;
+                before.iter().any(|pc| after.binary_search(pc).is_err())
+                    || after.iter().any(|pc| {
+                        if before.binary_search(pc).is_ok() {
+                            return false;
+                        }
+                        // A type can be listed at another site only if it
+                        // cannot match there. An opaque handle gives no such
+                        // proof; don't widen its original directory.
+                        analysis
+                            .images
+                            .binary_search_by_key(pc, |u| u.instruction)
+                            .ok()
+                            .and_then(|i| words.get(i).copied().flatten())
+                            .is_none_or(|word| group.elements.get(&(word & TIC_MASK)).is_some())
+                    })
+            })
+        {
+            return;
         }
         // Each absent type uses one null descriptor. Do not let adding
         // these slots take the same draw onto the non-runtime-array path.
@@ -464,19 +512,14 @@ impl Descriptors<CheckedView> {
             .sum::<u64>()
             + canonical.images.len().saturating_sub(self.images.len()) as u64;
         if projected_count > u64::from(sampled_limit) {
-            return Ok(());
+            return;
         }
+        self.sampler_uses
+            .reindex_groups(|index| slot(&self.images[index]).unwrap());
         let mut slots: Vec<Option<Group<CheckedView>>> =
             (0..canonical.images.len()).map(|_| None).collect();
         for mut group in self.images.drain(..) {
-            let slot = canonical
-                .slot_index(
-                    group.class.shape,
-                    group.class.arrayed,
-                    group.class.component,
-                    group.class.depth,
-                )
-                .expect("checked canonical slot");
+            let slot = slot(&group).expect("checked canonical slot");
             let count = group.declaration.count;
             group.declaration.clone_from(&canonical.images[slot]);
             group.declaration.count = count;
@@ -522,7 +565,6 @@ impl Descriptors<CheckedView> {
             let rows = Arc::new(SamplerRows::direct(entries, vec![[7; 3]]));
             self.samplers = Some((canonical.sampler.binding, rows));
         }
-        Ok(())
     }
 }
 

@@ -24,6 +24,15 @@ impl CpuPreparationTarget {
         self,
         source: &n::Source,
     ) -> Result<n::Specialization, String> {
+        self.original_domain(source, n::CanonicalSampledDomain::Float)?
+            .ok_or_else(|| "source image uses are not eligible for canonical sampled layout".into())
+    }
+
+    pub(super) fn original_domain(
+        self,
+        source: &n::Source,
+        domain: n::CanonicalSampledDomain,
+    ) -> Result<Option<n::Specialization>, String> {
         let info = source.info().map_err(|e| e.to_string())?;
         let analysis = source.analysis().map_err(|e| e.to_string())?;
         let subgroup = match info.stage {
@@ -40,8 +49,12 @@ impl CpuPreparationTarget {
                 info.stage
             ));
         }
-        let spec = n::archive_shader_base(&analysis, self.sampled_limit)?;
+        let Some(spec) = n::archive_shader_base_for_domain(&analysis, self.sampled_limit, domain)?
+        else {
+            return Ok(None);
+        };
         self.project_native(source, spec, subgroup, self.sampled_limit)
+            .map(Some)
     }
 
     /// Size used when a compute workgroup can be pinned to 32 lanes, otherwise

@@ -124,6 +124,17 @@ pub fn archive_shader_base(
     analysis: &Analysis,
     sampled_limit: u32,
 ) -> Result<Specialization, String> {
+    archive_shader_base_for_domain(analysis, sampled_limit, CanonicalSampledDomain::Float)?
+        .ok_or_else(|| "source image uses are not eligible for canonical sampled layout".into())
+}
+
+/// A finite optional archive executable, sharing the ordinary device/ABI
+/// projection. This is not a statement that a particular draw uses the domain.
+pub fn archive_shader_base_for_domain(
+    analysis: &Analysis,
+    sampled_limit: u32,
+    domain: CanonicalSampledDomain,
+) -> Result<Option<Specialization>, String> {
     let (readonly_constant_banks, qualified_constant_domain) = static_constant_policy(analysis);
     let mut spec = Specialization {
         readonly_constant_banks,
@@ -134,11 +145,14 @@ pub fn archive_shader_base(
         if sampled_limit == 0 {
             return Err("device does not enable canonical sampled descriptor arrays".into());
         }
-        let layout = CanonicalSampledLayout::for_analysis(analysis)
-            .ok_or("source image uses are not eligible for canonical sampled layout")?;
+        let Some(layout) = CanonicalSampledLayout::for_domain(analysis, domain) else {
+            return Ok(None);
+        };
         layout.apply(&mut spec);
+    } else if domain != CanonicalSampledDomain::Float {
+        return Ok(None);
     }
-    Ok(spec)
+    Ok(Some(spec))
 }
 
 pub fn preparation_digest(bytes: &[u8]) -> [u8; 32] {

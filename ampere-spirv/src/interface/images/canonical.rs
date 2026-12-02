@@ -1,12 +1,12 @@
-//! Canonical static runtime-sampled descriptor-array layout derived purely from
-//! `Analysis::images`.
+//! Source-owned descriptor-array layouts for bounded sampled-image domains.
 //!
 //! When `runtime_sampled_images` and `null_descriptor` are enabled on the
 //! execution device, live draws align their sampled descriptor bindings to this
 //! static layout so offline AOT precompilation (`shader-prep`) and live
-//! execution produce identical canonical artifact keys regardless of per-draw
-//! texture/sampler subsets.
+//! execution produce identical artifact keys regardless of per-draw occupancy
+//! within the selected domain.
 use super::*;
+use crate::Stage;
 use crate::interface::{Analysis, Specialization};
 use std::collections::BTreeMap;
 
@@ -16,17 +16,36 @@ pub struct CanonicalSampledLayout {
     pub sampler: SamplerBinding,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CanonicalSampledDomain {
+    Float,
+    FloatAndUint2D,
+}
+
 impl CanonicalSampledLayout {
-    /// Derive the unique canonical sampled descriptor layout purely from
+    /// Derive the Float sampled descriptor layout purely from
     /// `analysis.images`. Returns `None` if the shader has no image uses or
     /// uses storage images, texel buffers, fetches, or dimension-less queries.
     pub fn for_analysis(analysis: &Analysis) -> Option<Self> {
+        Self::for_domain(analysis, CanonicalSampledDomain::Float)
+    }
+
+    /// The optional graphics domain adds unsigned 2D/2D-array views at
+    /// non-comparison register TEX sites. It grants no live row membership.
+    pub fn for_domain(analysis: &Analysis, domain: CanonicalSampledDomain) -> Option<Self> {
         if !analysis.has_typed_images() {
+            return None;
+        }
+        let mixed = domain == CanonicalSampledDomain::FloatAndUint2D;
+        if mixed && !matches!(analysis.program.stage, Stage::Vertex | Stage::Fragment) {
             return None;
         }
         let typed = || {
             analysis.images.iter().copied().filter(|usage| {
-                analysis.metadata_queries.binary_search(&usage.instruction).is_err()
+                analysis
+                    .metadata_queries
+                    .binary_search(&usage.instruction)
+                    .is_err()
             })
         };
         // Map (shape_ord, arrayed) -> (shape, arrayed, has_non_comparison)
@@ -50,10 +69,11 @@ impl CanonicalSampledLayout {
                 .or_insert((shape, arrayed, !usage.comparison));
         }
 
-        let base = analysis.program.stage.native_index() as u32 * super::super::IMAGE_BINDING_STRIDE;
+        let base =
+            analysis.program.stage.native_index() as u32 * super::super::IMAGE_BINDING_STRIDE;
         let mut images = Vec::new();
         for (shape, arrayed, has_non_comparison) in dims.into_values() {
-            let mut classes = Vec::with_capacity(2);
+            let mut classes = Vec::with_capacity(3);
             if has_non_comparison {
                 classes.push((Scalar::Float, false));
             }
@@ -61,6 +81,9 @@ impl CanonicalSampledLayout {
             // a physical depth image for both ordinary and Dref sampling.
             if shape != ImageShape::D3 {
                 classes.push((Scalar::Float, true));
+            }
+            if mixed && shape == ImageShape::D2 && has_non_comparison {
+                classes.push((Scalar::Uint, false));
             }
             for (component, depth) in classes {
                 let mut binding = ImageBinding {
@@ -78,13 +101,13 @@ impl CanonicalSampledLayout {
                     texel_swizzle: [2, 3, 4, 5],
                 };
                 for usage in typed() {
-                    let Some((u_shape, u_arrayed)) =
-                        usage.dimension_hint().and_then(sampled_shape)
+                    let Some((u_shape, u_arrayed)) = usage.dimension_hint().and_then(sampled_shape)
                     else {
                         continue;
                     };
                     if u_shape == shape
                         && u_arrayed == arrayed
+                        && (component != Scalar::Uint || usage.supports_canonical_uint())
                         && usage.accepts_binding(&binding)
                         && binding.instructions.last() != Some(&usage.instruction)
                     {
@@ -99,7 +122,7 @@ impl CanonicalSampledLayout {
                 }
             }
         }
-        if images.is_empty() {
+        if images.is_empty() || (mixed && !images.iter().any(|b| b.component == Scalar::Uint)) {
             return None;
         }
         let sampler = SamplerBinding {
@@ -123,15 +146,17 @@ impl CanonicalSampledLayout {
         depth: bool,
     ) -> Option<usize> {
         self.images.iter().position(|b| {
-            b.shape == shape
-                && b.arrayed == arrayed
-                && b.component == component
-                && b.depth == depth
+            b.shape == shape && b.arrayed == arrayed && b.component == component && b.depth == depth
         })
     }
 
     pub fn validates(analysis: &Analysis, spec: &Specialization) -> bool {
-        let Some(expected) = Self::for_analysis(analysis) else {
+        let domain = if spec.images.iter().any(|b| b.component == Scalar::Uint) {
+            CanonicalSampledDomain::FloatAndUint2D
+        } else {
+            CanonicalSampledDomain::Float
+        };
+        let Some(expected) = Self::for_domain(analysis, domain) else {
             return false;
         };
         if spec.images.len() != expected.images.len() || spec.samplers.len() != 1 {
@@ -156,14 +181,7 @@ impl CanonicalSampledLayout {
                     && actual.texel_swizzle == want.texel_swizzle
             });
         let sampler = &spec.samplers[0];
-        let sampler_ok = sampler.binding == expected.sampler.binding
-            && sampler.count >= 1
-            && sampler.address_modes.len() == sampler.count as usize
-            && sampler
-                .address_modes
-                .iter()
-                .flatten()
-                .all(|&mode| matches!(mode, 1 | 3 | 5 | 6 | 7));
+        let sampler_ok = sampler.binding == expected.sampler.binding && sampler.runtime_array(true);
         images_ok && sampler_ok
     }
 }

@@ -29,6 +29,7 @@ struct Job {
 #[derive(Default)]
 pub(super) struct Candidates {
     jobs: Vec<Job>,
+    mixed_sampled_start: Option<usize>,
     pub identity: Option<[u8; 32]>,
     metadata: metadata::Metadata,
 }
@@ -65,6 +66,11 @@ impl Candidates {
 
     pub fn job_identity(&self, index: usize) -> Option<[u8; 32]> {
         self.jobs.get(index).map(|job| job.identity)
+    }
+
+    pub fn mixed_sampled_original(&self, index: usize) -> Option<[u8; 32]> {
+        let first = self.mixed_sampled_start?;
+        (index >= first).then(|| self.jobs[index].variants[0].original)
     }
 
     pub fn metadata(&self) -> String {
