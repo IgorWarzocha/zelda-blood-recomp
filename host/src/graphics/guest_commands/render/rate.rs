@@ -1,18 +1,18 @@
 //! The palette selector belongs to the last pre-raster stage. Both factors
-//! are device-qualified before either the shader specialization or image lookup.
+//! are device-qualified before either the packed draw operand or image lookup.
 use super::*;
 use crate::graphics::guest_memory::TextureUsage;
 use nvn::graphics::rate_palette::{self, Selector};
 
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
 pub(super) struct Primitive {
-    pub rates: [u32; 16],
+    pub packed: u64,
     pub op: vk::FragmentShadingRateCombinerOpKHR,
 }
 impl Default for Primitive {
     fn default() -> Self {
         Self {
-            rates: [0; 16],
+            packed: 0,
             op: vk::FragmentShadingRateCombinerOpKHR::KEEP,
         }
     }
@@ -62,7 +62,7 @@ impl Rates {
             self.last = Some((key, primitive, image));
         }
         let (_, primitive, image) = self.last.as_ref().unwrap();
-        if *image == [0; 16] && primitive.rates == [0; 16] {
+        if *image == [0; 16] && primitive.packed == 0 {
             return Ok((Default::default(), None));
         }
         let view = binding
@@ -88,31 +88,29 @@ fn resolve(key: &Key, caps: &nvn::GpuCaps) -> Result<(Primitive, [u32; 16]), Boo
             )
         }
     };
-    let mut p = Primitive {
-        rates: state.primitive_rates,
-        op: state.combiner,
-    };
-    if image == [0; 16] && p.rates == [0; 16] {
-        return Ok((p, image));
+    let mut primitive = state.primitive_rates;
+    let op = state.combiner;
+    if image == [0; 16] && primitive == [0; 16] {
+        return Ok((Primitive { packed: 0, op }, image));
     }
     let rates = caps
         .fragment_rates
         .as_ref()
         .ok_or_else(|| fault("GPU has no NVN coarse shading attachment"))?;
-    if p.op != vk::FragmentShadingRateCombinerOpKHR::REPLACE && !rates.nontrivial_combiners {
+    if op != vk::FragmentShadingRateCombinerOpKHR::REPLACE && !rates.nontrivial_combiners {
         return Err(fault("GPU lacks native fragment-rate factor combiner"));
     }
-    for value in p.rates.iter_mut().chain(&mut image) {
+    for value in primitive.iter_mut().chain(&mut image) {
         *value = rates
             .refine_for(*value, key.mask && !rates.shader_sample_mask, key.samples)
             .map_err(fault)?;
     }
-    for prim in p.rates {
+    for prim in primitive {
         for att in image {
             let comp = |a: u32, b: u32| {
-                if p.op == vk::FragmentShadingRateCombinerOpKHR::MIN {
+                if op == vk::FragmentShadingRateCombinerOpKHR::MIN {
                     a.min(b)
-                } else if p.op == vk::FragmentShadingRateCombinerOpKHR::MAX {
+                } else if op == vk::FragmentShadingRateCombinerOpKHR::MAX {
                     a.max(b)
                 } else {
                     b
@@ -127,5 +125,11 @@ fn resolve(key: &Key, caps: &nvn::GpuCaps) -> Result<(Primitive, [u32; 16]), Boo
             }
         }
     }
-    Ok((p, image))
+    // refine_for returns two two-bit log2 dimensions. Pack after all device
+    // checks once per changed table, never in the draw's pipeline key.
+    let packed = primitive
+        .iter()
+        .enumerate()
+        .fold(0, |bits, (i, &v)| bits | u64::from(v) << (4 * i));
+    Ok((Primitive { packed, op }, image))
 }

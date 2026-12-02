@@ -58,7 +58,7 @@ pub struct ColorState {
 /// Exact native factorization of shader-selected NVN shading-rate palettes.
 #[derive(Clone, Copy, Debug)]
 pub struct ShadingRateState {
-    /// Compiler specialization IDs 0x56520000 through 0x5652000f.
+    /// Per-invocation rates for the 16 original primitive palette selectors.
     pub primitive_rates: [u32; 16],
     pub combiner: vk::FragmentShadingRateCombinerOpKHR,
 }

@@ -13,6 +13,9 @@ pub(in crate::graphics) enum AuthoredTarget<'a> {
 }
 
 impl State {
+    /// Qualifies only the no-rate-attachment (KEEP) class, not draws with
+    /// inherited MIN/MAX/REPLACE attachment state. The packed primitive
+    /// palette itself is an invocation operand in every class.
     pub(in crate::graphics) fn prepare_authored_graphics(
         &mut self,
         priming: &mut nvn::GraphicsPriming,
@@ -32,8 +35,8 @@ impl State {
         let mut fingerprints = Vec::new();
         for (product, expected) in slots.iter().zip(expected) {
             let Some(p) = product else { continue };
-            if p.artifact.stage != expected || p.artifact.interface.writes_shading_rate {
-                return Err(fault("unsupported graphics stage or shading-rate export"));
+            if p.artifact.stage != expected {
+                return Err(fault("unexpected authored graphics stage"));
             }
             // The stage scheduler already qualified this product on these caps.
             layouts.extend(
@@ -171,7 +174,7 @@ impl State {
             eprintln!("nvn.authored_output phase=verify mesh={mesh} depth={depth:?}");
             priming.verify_output(&output).map_err(fault)?;
             eprintln!(
-                "nvn.authored_output phase=verified outputs={} no_submit=true",
+                "nvn.authored_output phase=verified outputs={} rate_attachment=false no_submit=true",
                 priming.outputs_prepared()
             );
         }

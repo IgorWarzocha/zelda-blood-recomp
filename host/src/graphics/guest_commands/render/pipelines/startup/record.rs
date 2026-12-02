@@ -9,6 +9,8 @@ const COMPLETE: &[u8; 8] = b"NVNGPS01";
 const PENDING: &[u8; 8] = b"NVNGPS02";
 const NATIVE: &[u8; 8] = b"NVNGPS03";
 const BOUNDED: &[u8; 8] = b"NVNGPS04";
+const DRAW: &[u8; 8] = b"NVNGPS05";
+const DRAW_BOUNDED: &[u8; 8] = b"NVNGPS06";
 const MAX_BYTES: u64 = 16_384;
 
 pub(super) struct Record {
@@ -49,8 +51,14 @@ impl Record {
             return Err(malformed());
         }
         let pending = &header[..8] == PENDING;
-        let bounded = &header[..8] == BOUNDED;
-        if !pending && !bounded && &header[..8] != COMPLETE && &header[..8] != NATIVE {
+        let bounded = &header[..8] == BOUNDED || &header[..8] == DRAW_BOUNDED;
+        let dynamic_palette = &header[..8] == DRAW || &header[..8] == DRAW_BOUNDED;
+        if !dynamic_palette
+            && !pending
+            && !bounded
+            && &header[..8] != COMPLETE
+            && &header[..8] != NATIVE
+        {
             return Ok(None);
         }
         let mut r = Reader(payload);
@@ -121,38 +129,25 @@ impl Record {
                 offset,
             });
         }
-        let rates = r.words::<16>()?;
-        let op = vk::FragmentShadingRateCombinerOpKHR::from_raw(r.word()? as i32);
-        let rate = super::super::super::rate::Primitive {
-            rates,
-            op: if (pending || &header[..8] == COMPLETE)
-                && rates == [0; 16]
-                && op == vk::FragmentShadingRateCombinerOpKHR::REPLACE
-            {
-                vk::FragmentShadingRateCombinerOpKHR::KEEP
-            } else {
-                op
-            },
-        };
-        if rate != Default::default()
+        // Old records retained draw operands in the executable key. Only
+        // GPS01/02 used all-zero + REPLACE to encode no rate attachment.
+        let legacy = (!dynamic_palette).then(|| r.words::<16>()).transpose()?;
+        let mut rate = vk::FragmentShadingRateCombinerOpKHR::from_raw(r.word()? as i32);
+        if (pending || &header[..8] == COMPLETE)
+            && legacy == Some([0; 16])
+            && rate == vk::FragmentShadingRateCombinerOpKHR::REPLACE
+        {
+            rate = vk::FragmentShadingRateCombinerOpKHR::KEEP;
+        }
+        if rate != vk::FragmentShadingRateCombinerOpKHR::KEEP
             && !caps.fragment_rates.as_ref().is_some_and(|c| {
-                (rate.op == vk::FragmentShadingRateCombinerOpKHR::REPLACE
+                rate == vk::FragmentShadingRateCombinerOpKHR::REPLACE
                     || c.nontrivial_combiners
                         && matches!(
-                            rate.op,
+                            rate,
                             vk::FragmentShadingRateCombinerOpKHR::MIN
                                 | vk::FragmentShadingRateCombinerOpKHR::MAX
-                        ))
-                    && rates.iter().all(|&v| {
-                        v <= 10
-                            && c.supports(
-                                vk::Extent2D {
-                                    width: 1 << (v >> 2),
-                                    height: 1 << (v & 3),
-                                },
-                                vk::SampleCountFlags::from_raw(samples),
-                            )
-                    })
+                        )
             })
         {
             return Ok(None);
@@ -432,8 +427,7 @@ pub(in crate::graphics::guest_commands::render::pipelines) fn publish(
         .chain(fetch.bindings.iter().flatten().copied())
         .chain([fetch.attributes.len() as u32])
         .chain(fetch.attributes.iter().flatten().copied())
-        .chain(f.rate.rates)
-        .chain([f.rate.op.as_raw() as u32])
+        .chain([f.rate.as_raw() as u32])
     {
         put(v, &mut payload);
     }
@@ -445,9 +439,9 @@ pub(in crate::graphics::guest_commands::render::pipelines) fn publish(
         for word in bounds {
             put(word, &mut payload);
         }
-        BOUNDED
+        DRAW_BOUNDED
     } else {
-        NATIVE
+        DRAW
     };
     let digest = n::preparation_digest(&payload);
     let name = recipe_name(&digest);

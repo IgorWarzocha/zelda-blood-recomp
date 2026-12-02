@@ -84,7 +84,7 @@ impl Preparation {
             packet: ShaderPacket {
                 diagnostic_sources: None,
                 roots,
-            rate_palette_push: false,
+                rate_palette_push: false,
                 immutable_roots: Default::default(),
                 uses: vec![
                     PhysicalUse {

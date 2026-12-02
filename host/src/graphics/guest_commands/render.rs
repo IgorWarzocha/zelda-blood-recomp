@@ -58,12 +58,17 @@ mod assembly {
                 .iter()
                 .flatten()
                 .any(|s| s.artifact.interface.global_access & shader::native::ACCESS_WRITE != 0);
+            let rate_palette_push = stages[3]
+                .as_ref()
+                .or(stages[0].as_ref())
+                .is_some_and(|s| s.artifact.interface.writes_shading_rate);
             Self {
                 selector,
                 stages,
                 packet: ShaderPacket {
                     diagnostic_sources,
                     null_checks,
+                    rate_palette_push,
                     roots,
                     immutable_roots: if all_immutable {
                         immutable_roots.into()
@@ -88,7 +93,6 @@ pub(super) use template::{DrawInvocation, DrawSources, DrawTemplate};
 mod pipelines;
 pub(in crate::graphics) use pipelines::AuthoredTarget;
 mod rate;
-pub(super) use rate::Rates;
 use super::{
     BootFault,
     attachments::Attachments,
@@ -109,6 +113,7 @@ use crate::graphics::{
 use nvn::{BindingLayout, DrawArgs, Recording, ShaderPacket, abi as vk};
 pub(in crate::graphics::guest_commands) use pipelines::Demand;
 use platform::fast_hash::FastHashMap;
+pub(super) use rate::Rates;
 use std::{
     collections::HashMap,
     sync::{Arc, OnceLock, RwLock},
@@ -236,7 +241,7 @@ impl Cache {
             requirements.bind(packet.descriptor_witnesses())?;
             requirements.holes(&packet.holes);
         }
-        let assembly = Assembly::new(stages, device.caps());
+        let mut assembly = Assembly::new(stages, device.caps());
         let restart = if let Some(index_value) = graphics.restart().flatten() {
             let expected = match index.as_ref().map(|(_, format)| *format) {
                 Some(vk::IndexType::UINT8_EXT) => u8::MAX.into(),
@@ -261,6 +266,7 @@ impl Cache {
             extent,
             !modes.upper_left,
         )?;
+        assembly.packet.roots[shader::native::RATE_PALETTE_SLOT] = primitive.packed;
         let mut retained_pipeline = template.state.lock().unwrap();
         let pipeline = self.pipelines.live(
             device,
@@ -272,7 +278,7 @@ impl Cache {
             &attachments,
             &assembly,
             scene_enabled,
-            primitive,
+            primitive.op,
             Some(&mut retained_pipeline.pipeline),
         )?;
         drop(retained_pipeline);

@@ -86,7 +86,7 @@ impl Fetch {
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 struct Fixed {
-    rate: super::rate::Primitive,
+    rate: vk::FragmentShadingRateCombinerOpKHR,
     topology: vk::PrimitiveTopology,
     restart: bool,
     samples: vk::SampleCountFlags,
@@ -320,7 +320,7 @@ impl Key {
                     stages,
                     &self.descriptors,
                     self.fixed.samples,
-                    self.fixed.rate.op,
+                    self.fixed.rate,
                 )
                 .map_err(InstallError::Device)
         })
@@ -349,7 +349,7 @@ impl Key {
                     &fingerprints,
                     &self.descriptors,
                     p.samples,
-                    p.rate.op,
+                    p.rate,
                     identity,
                 )
                 .map_err(InstallError::Device)
@@ -409,32 +409,12 @@ impl Key {
             alpha_to_coverage: p.coverage,
             negative_one_to_one: p.negative,
         };
-        let constants: Vec<_> = p
-            .rate
-            .rates
-            .iter()
-            .enumerate()
-            .map(|(i, &v)| (0x56520000 + i as u32, v))
-            .collect();
         let shaders = e
             .artifacts
             .into_iter()
             .flatten()
-            .map(|s| {
-                let mut stage = guest_shaders::device_stage(s, caps);
-                if s.interface.writes_shading_rate {
-                    if !caps.fragment_rates.as_ref().is_some_and(|c| c.primitive)
-                        || s.stage == n::Stage::Mesh && !caps.mesh_rate
-                    {
-                        return Err(InstallError::State(fault(
-                            "native primitive shading rate is not enabled for stage",
-                        )));
-                    }
-                    stage.specialization = &constants;
-                }
-                Ok(stage)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|s| guest_shaders::device_stage(s, caps))
+            .collect::<Vec<_>>();
         start(&recipe, &shaders)
     }
 }
@@ -479,7 +459,7 @@ impl Cache {
         attachments: &Attachments,
         assembly: &Assembly,
         scene_enabled: bool,
-        rate: super::rate::Primitive,
+        rate: vk::FragmentShadingRateCombinerOpKHR,
         retained: Option<&mut Retained>,
     ) -> Result<DrawPipeline, BootFault> {
         let artifacts = assembly

@@ -108,7 +108,7 @@ pub(super) struct State {
     pub fragment_depth: Option<(u32, u8)>,
     pub fragment_mask: Option<(u32, u8)>,
     pub fragment_alpha: bool,
-    pub palette: Vec<u32>,
+    pub writes_rate: bool,
     mesh: Option<mesh::State>,
     matrix: Option<matrix::State>,
     matrix_layouts: Vec<MatrixLayoutIds>,
@@ -208,15 +208,10 @@ impl State {
                 .mesh
                 .as_ref()
                 .is_some_and(|m| m.primitive_lines.contains(&23));
-        let palette = if writes_rate {
+        if writes_rate {
             module.extension("SPV_KHR_fragment_shading_rate");
             module.capability(Capability::FragmentShadingRateKHR);
-            (0..16)
-                .map(|i| module.spec_constant(uint, 0, 0x56520000 + i))
-                .collect()
-        } else {
-            Vec::new()
-        };
+        }
         let page_table_lookup = page_table::should_outline(guest)
             .then(|| page_table::declare(module, uint, uint64));
         Ok(Self {
@@ -291,7 +286,7 @@ impl State {
             matrix,
             matrix_layouts: Vec::new(),
             vertex_stage,
-            palette,
+            writes_rate,
             fault_capture: spec
                 .fault_capture
                 .then(|| faults::declare_capture(module, uint, uint64)),

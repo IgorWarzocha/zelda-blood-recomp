@@ -101,6 +101,12 @@ pub(super) fn qualify(shader: &n::Artifact, device: &nvn::GpuCaps) -> Result<(),
     let sampler_arrays = interface.samplers.iter().any(|sampler| sampler.count > 1);
     let hardware = [
         (
+            interface.writes_shading_rate,
+            device.fragment_rates.as_ref().is_some_and(|c| c.primitive)
+                && (shader.stage != n::Stage::Mesh || device.mesh_rate),
+            "primitive shading-rate output",
+        ),
+        (
             shader.stage == n::Stage::Task,
             device.task_shader,
             "task stage",

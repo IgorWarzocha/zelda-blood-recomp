@@ -244,6 +244,7 @@ impl StagePacket {
                 .into_iter()
                 .collect(),
             roots,
+            rate_palette_push: false,
             immutable_roots: Default::default(),
             uses: self.uses.clone().into(),
             materials,

@@ -74,7 +74,13 @@ impl Launch {
                 // above byte 64, absent trailing stages need no token data.
                 // RADV's DGC upload is sized from the installed shader's
                 // reached push loads, not the whole logical packet.
-                8 * (u32::BITS - stages.as_raw().leading_zeros())
+                let lanes = stages
+                    | if self.packet.rate_palette_push {
+                        vk::ShaderStageFlags::COMPUTE
+                    } else {
+                        vk::ShaderStageFlags::empty()
+                    };
+                8 * (u32::BITS - lanes.as_raw().leading_zeros())
             } else {
                 (64 + roots.len()).try_into().map_err(|_| "push_bounds")?
             };

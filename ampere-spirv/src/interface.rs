@@ -16,6 +16,9 @@ pub const PTE_LARGE_16M: u64 = 0x2;
 pub const PTE_READ: u64 = 0x4;
 pub const PTE_WRITE: u64 = 0x8;
 pub const STAGE_COUNT: usize = 8;
+/// A graphics launch never binds a compute stage. Rate-writing graphics
+/// shaders read this lane as 16 packed KHR rate nibbles, not a root address.
+pub const RATE_PALETTE_SLOT: usize = Stage::Compute.native_index();
 pub const ROOT_PUSH_BYTES: u32 = 64;
 pub const IMAGE_BINDING_STRIDE: u32 = 256;
 pub const CBUF_COUNT: usize = 18;

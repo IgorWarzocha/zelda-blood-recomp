@@ -79,23 +79,30 @@ pub(super) fn fragment_declarations(
 
 impl Gen {
     pub(in crate::emit) fn native_map_rate(&mut self, value: u32) -> Result<u32, Error> {
-        let palette = self
+        let native = self
             .native
             .as_ref()
-            .map(|n| n.palette.clone())
-            .filter(|p| p.len() == 16)
+            .filter(|n| n.writes_rate)
             .ok_or(Error::Control)?;
+        let (push, pointer, ty) = (native.push, native.push64, native.uint64);
+        let slot = self.uconst(RATE_PALETTE_SLOT as u32);
+        let address = self
+            .module
+            .access_chain(pointer, push, &[self.index0, slot]);
+        let palette = self.module.load(ty, address);
         let mask = self.uconst(15);
         let selector = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, value, mask);
-        let mut rate = palette[0];
-        for i in 1..16 {
-            let code = self.uconst(i);
-            let active = spv_binary!(self.module, OpIEqual, self.bool_ty, selector, code);
-            rate = self
-                .module
-                .select(self.uint_ty, active, palette[i as usize], rate);
-        }
-        Ok(rate)
+        let two = self.uconst(2);
+        let shift = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, selector, two);
+        let shifted = spv_shift!(self.module, OpShiftRightLogical, ty, palette, shift);
+        let low = spv_result!(self.module, OpUConvert, self.uint_ty, unsigned_value: IdRef::from(shifted));
+        Ok(spv_binary!(
+            self.module,
+            OpBitwiseAnd,
+            self.uint_ty,
+            low,
+            mask
+        ))
     }
     fn native_alpha_test(&mut self) {
         // NVN compares target zero's alpha before any depth/colour export.

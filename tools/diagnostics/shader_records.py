@@ -28,7 +28,7 @@ def rgb_recipes(root, requests, location):
     found = {}
     for path in sorted((root / "nvn-device-graphics").glob("*.pipeline")):
         data = path.read_bytes()
-        if data[:8] not in (b"NVNGPS01", b"NVNGPS02", b"NVNGPS03", b"NVNGPS04"):
+        if data[:8] not in (b"NVNGPS01", b"NVNGPS02", b"NVNGPS03", b"NVNGPS04", b"NVNGPS05", b"NVNGPS06"):
             continue
         count = struct.unpack_from("<I", data, 40)[0]
         at = 44 + count * 32

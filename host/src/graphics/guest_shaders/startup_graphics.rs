@@ -114,7 +114,6 @@ impl GraphicsStartupProduct {
     ) -> Result<nvn::StageLibrary, BootFault> {
         use platform::memory::{DriverAdmission, DriverAdmissionRequest, DriverKind};
         if self.paired_task
-            || self.artifact.interface.writes_shading_rate
             || !matches!(
                 self.artifact.stage,
                 n::Stage::Vertex | n::Stage::Fragment | n::Stage::Mesh
