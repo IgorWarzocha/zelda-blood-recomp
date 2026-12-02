@@ -170,6 +170,7 @@ pub(crate) struct GplCache {
     fragment_shader: PartCache<FsKey>,
     fragment_output: PartCache<FoKey>,
     fast_links: AtomicU64,
+    cache_only_links: AtomicU64,
     stage_compiles: AtomicU64,
     stage_mem_hits: AtomicU64,
     stage_disk_hits: AtomicU64,
@@ -411,39 +412,47 @@ impl GplCache {
                     .collect()
             },
         };
-        let (fo_lib, fo_hit) = self.fragment_output.get_or_create(fo_key, false, |_| {
-            let fo_opts = DeviceGraphicsOptions {
-                cache_only: false,
-                capture: None,
-                trace_id: None,
-                ..*options
-            };
-            unsafe {
-                create_device_graphics_library(
-                    &ctx.vk,
-                    GraphicsLibraryPart::FragmentOutput,
-                    recipe,
-                    &[],
-                    &fo_opts,
-                    None,
-                )
-            }
-        })?;
-        if matches!(fo_hit, HitKind::Compiled) {
+        let (fo_lib, fo_hit) = self
+            .fragment_output
+            .get_or_create(fo_key, cache_only, |probe| {
+                let fo_opts = DeviceGraphicsOptions {
+                    cache_only: probe,
+                    capture: None,
+                    trace_id: None,
+                    ..*options
+                };
+                unsafe {
+                    create_device_graphics_library(
+                        &ctx.vk,
+                        GraphicsLibraryPart::FragmentOutput,
+                        recipe,
+                        &[],
+                        &fo_opts,
+                        None,
+                    )
+                }
+            })?;
+        if !matches!(fo_hit, HitKind::Memory) {
             self.fo_built.fetch_add(1, Ordering::Relaxed);
         }
 
-        if mesh {
-            let libs = [pre_lib, fs_lib, fo_lib];
-            let linked = unsafe { link_device_graphics_libraries(&ctx.vk, &libs, true) }?;
+        let link = |libs: &[vk::Pipeline]| {
+            let executable =
+                unsafe { link_device_graphics_libraries(&ctx.vk, libs, true, cache_only) }?;
             self.fast_links.fetch_add(1, Ordering::Relaxed);
-            return Ok(Linked {
-                executable: linked,
+            if cache_only {
+                self.cache_only_links.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(Linked {
+                executable,
                 libraries: Libraries {
                     pre_raster: pre_lib,
                     fragment: [fs_lib, fo_lib],
                 },
-            });
+            })
+        };
+        if mesh {
+            return link(&[pre_lib, fs_lib, fo_lib]);
         }
 
         let vi_key = ViKey {
@@ -476,9 +485,9 @@ impl GplCache {
             },
             primitive_restart: !options.dynamic_raster_values && recipe.primitive_restart,
         };
-        let (vi_lib, vi_hit) = self.vi.get_or_create(vi_key, false, |_| {
+        let (vi_lib, vi_hit) = self.vi.get_or_create(vi_key, cache_only, |probe| {
             let vi_opts = DeviceGraphicsOptions {
-                cache_only: false,
+                cache_only: probe,
                 capture: None,
                 trace_id: None,
                 ..*options
@@ -494,20 +503,11 @@ impl GplCache {
                 )
             }
         })?;
-        if matches!(vi_hit, HitKind::Compiled) {
+        if !matches!(vi_hit, HitKind::Memory) {
             self.vi_built.fetch_add(1, Ordering::Relaxed);
         }
 
-        let libs = [vi_lib, pre_lib, fs_lib, fo_lib];
-        let linked = unsafe { link_device_graphics_libraries(&ctx.vk, &libs, true) }?;
-        self.fast_links.fetch_add(1, Ordering::Relaxed);
-        Ok(Linked {
-            executable: linked,
-            libraries: Libraries {
-                pre_raster: pre_lib,
-                fragment: [fs_lib, fo_lib],
-            },
-        })
+        link(&[vi_lib, pre_lib, fs_lib, fo_lib])
     }
 
     pub(crate) fn prewarm_stage(
@@ -687,6 +687,7 @@ impl GplCache {
             return;
         }
         let fast_links = self.fast_links.load(Ordering::Relaxed);
+        let cache_only_links = self.cache_only_links.load(Ordering::Relaxed);
         let stage_compiles = self.stage_compiles.load(Ordering::Relaxed);
         let stage_mem_hits = self.stage_mem_hits.load(Ordering::Relaxed);
         let stage_disk_hits = self.stage_disk_hits.load(Ordering::Relaxed);
@@ -694,7 +695,7 @@ impl GplCache {
         let fo = self.fo_built.load(Ordering::Relaxed);
         if fast_links != 0 || stage_compiles != 0 || stage_mem_hits != 0 || stage_disk_hits != 0 {
             eprintln!(
-                "nvn.gpl_stats fast_links={fast_links} stage_compiles={stage_compiles} stage_mem_hits={stage_mem_hits} stage_disk_hits={stage_disk_hits} vi={vi} fo={fo}"
+                "nvn.gpl_stats fast_links={fast_links} stage_compiles={stage_compiles} stage_mem_hits={stage_mem_hits} stage_disk_hits={stage_disk_hits} vi={vi} fo={fo} cache_only_links={cache_only_links}"
             );
         }
     }

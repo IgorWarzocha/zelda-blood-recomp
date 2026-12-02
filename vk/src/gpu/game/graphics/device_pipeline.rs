@@ -580,13 +580,15 @@ pub unsafe fn create_device_graphics_library(
 /// # Safety
 /// Every handle in `libraries` must be a valid graphics pipeline library on `device`
 /// forming a complete pipeline interface under null layout (when `use_heap` is true).
+/// Cache-only linking requires enabled pipeline creation cache control.
 pub unsafe fn link_device_graphics_libraries(
     device: &ash::Device,
     libraries: &[vk::Pipeline],
     use_heap: bool,
+    cache_only: bool,
 ) -> Result<vk::Pipeline, vk::Result> {
     let mut library_info = vk::PipelineLibraryCreateInfoKHR::default().libraries(libraries);
-    let flags = if platform::replay_cache_only() {
+    let flags = if cache_only || platform::replay_cache_only() {
         vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED
     } else {
         vk::PipelineCreateFlags::empty()
@@ -606,7 +608,7 @@ pub unsafe fn link_device_graphics_libraries(
     let result = pipeline_result(device, unsafe {
         device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
     });
-    replay_pipeline_result(result, "vulkan_gpl_link", false)
+    replay_pipeline_result(result, "vulkan_gpl_link", cache_only)
 }
 
 /// Create a compute pipeline with the same prepared shader ABI as graphics.
