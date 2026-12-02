@@ -68,6 +68,15 @@ some selected products were unavailable. The same guard applies to Vulkan
 utility pipelines, so preserve the driver cache used at startup as a
 read-only lower. The probe verifies the selected recipes, not an unseen route.
 
+To inspect RADV fragment epilog creation, select one single-sample graphics
+recipe with no shading-rate attachment. Set
+`ZELDA_DRIVER_FRAGMENT_PART_PROBE=1` and `RADV_DEBUG=epilogs` on the cache-only
+run. Between the `nvn.fragment_part_probe` begin and end lines, the driver
+prints `Fragment epilog` if it compiles a part. The probe records twice on the
+same device without submitting either draw. A quiet second recording shows
+same-device reuse for that exact output state. Reopen the device to check
+whether the part survives a restart. The debug dump distorts timing.
+
 For a compiler change, `compile_route_shader_delta.py DIRECTORY PRODUCER`
 builds a private shader layer from an observed route's `selection.tsv`,
 `observed-requests.json` and the matching producer's `--plan-selected` output

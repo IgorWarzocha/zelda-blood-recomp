@@ -53,7 +53,7 @@ mod residency {
 }
 use super::*;
 use crate::graphics::guest_commands::State;
-use dispatch::{Dispatcher, Totals};
+use dispatch::{Dispatcher, Install, Totals};
 use std::{
     fs,
     path::Path,
@@ -93,6 +93,16 @@ impl State {
         };
         let total = paths.len();
         let compiler = device.pipeline_compiler();
+        let probe = if std::env::var_os("ZELDA_DRIVER_FRAGMENT_PART_PROBE").is_some() {
+            if selected.is_none() || total != 1 || !platform::replay_cache_only() {
+                return Err(fault(
+                    "fragment part probe requires one exact cache-only graphics recipe",
+                ));
+            }
+            Some(device.preparation())
+        } else {
+            None
+        };
         let (ok, covered) = if total == 0 {
             (true, std::collections::HashSet::new())
         } else {
@@ -113,6 +123,7 @@ impl State {
                     let compiler = compiler.clone();
                     let cancel = &cancel;
                     let measurements = &measurements;
+                    let probe = probe.as_ref();
                     scope.spawn(move || {
                         while !cancel.load(Ordering::Acquire) {
                             let Ok(job) = queue.lock().unwrap().recv() else {
@@ -130,13 +141,23 @@ impl State {
                                     Reply::Stage(key, result)
                                 }
                                 Work::Driver { mut job, artifacts } => {
-                                    let result = job.install(
-                                        &compiler,
-                                        artifacts.each_ref().map(Option::as_ref),
-                                        workers,
-                                        cancel,
-                                        measurements,
-                                    );
+                                    let refs = artifacts.each_ref().map(Option::as_ref);
+                                    let result = job
+                                        .install(&compiler, refs, workers, cancel, measurements)
+                                        .and_then(|installed| {
+                                            if let (
+                                                Some(preparation),
+                                                Install::Created(installed),
+                                            ) = (probe, &installed)
+                                            {
+                                                job.probe_fragment_part(
+                                                    preparation,
+                                                    installed,
+                                                    refs,
+                                                )?;
+                                            }
+                                            Ok(installed)
+                                        });
                                     Reply::Driver(job, result)
                                 }
                             };

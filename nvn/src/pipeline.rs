@@ -18,9 +18,11 @@ mod deferred;
 mod diagnostic;
 pub(crate) mod gpl;
 mod layout;
+mod prepare_output;
 pub use deferred::{GraphicsJob, GraphicsStage};
 pub use diagnostic::GraphicsIdentity;
 use layout::sets_layout;
+pub use prepare_output::FragmentOutputProfile;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BindingLayout {

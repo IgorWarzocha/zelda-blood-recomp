@@ -14,6 +14,10 @@ const MAX_BYTES: u64 = 16_384;
 pub(super) struct Record {
     pub identity: [u8; 32],
     pub mesh: bool,
+    pub topology: vk::PrimitiveTopology,
+    pub restart: bool,
+    pub samples: vk::SampleCountFlags,
+    pub negative: bool,
     pub requests: Vec<[u8; 32]>,
     pub graphics: Graphics,
     pub fixed: Fixed,
@@ -223,6 +227,10 @@ impl Record {
         let result = Self {
             identity: header[8..].try_into().unwrap(),
             mesh,
+            topology,
+            restart,
+            samples: vk::SampleCountFlags::from_raw(samples),
+            negative,
             requests,
             graphics,
             fixed,

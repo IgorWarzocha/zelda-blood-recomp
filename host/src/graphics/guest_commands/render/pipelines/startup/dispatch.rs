@@ -388,6 +388,69 @@ pub(super) enum Install {
 }
 
 impl Job {
+    pub(super) fn probe_fragment_part(
+        &self,
+        preparation: &nvn::Preparation,
+        installed: &Installed,
+        artifacts: super::super::StageSet<&Arc<n::Artifact>>,
+    ) -> Result<(), InstallError> {
+        let record = &self.record;
+        let fs = artifacts[1].ok_or_else(|| {
+            InstallError::State(fault("fragment part probe requires a fragment stage"))
+        })?;
+        let raster_topology = match artifacts[3] {
+            Some(mesh) => mesh_primitive(mesh).map_err(InstallError::State)?,
+            None => record.topology,
+        };
+        let provoking_last = artifacts[3].is_none() && fs.interface.inputs.iter().any(|i| i.flat);
+        if record.samples != vk::SampleCountFlags::TYPE_1 || record.fixed.rate != Default::default()
+        {
+            return Err(InstallError::State(fault(
+                "fragment part probe needs single-sample default-rate targets",
+            )));
+        }
+        let raster = raster::values(
+            &record.graphics,
+            record.topology,
+            raster_topology,
+            record.restart,
+            record.samples,
+            &record.colors,
+            fs.program.fragment_mask,
+            record.fixed.depth,
+            record.fixed.stencil,
+            provoking_last,
+            record.negative,
+        )
+        .map_err(InstallError::State)?;
+        let profile = nvn::FragmentOutputProfile {
+            colors: &record.colors,
+            depth: record.fixed.depth,
+            stencil: record.fixed.stencil,
+            samples: record.samples,
+            raster,
+            bindings: &record.bindings,
+            attributes: &record.attributes,
+        };
+        for attempt in 1..=2 {
+            eprintln!(
+                "nvn.fragment_part_probe phase=begin attempt={attempt} recipe={}",
+                self.path.display()
+            );
+            let start = Instant::now();
+            // SAFETY: this is the original record used to install this pipeline.
+            // The record has no shading-rate attachment and retains the actual
+            // formats, vertex declaration and invocation raster operands.
+            unsafe { preparation.prepare_fragment_output(&installed.pipeline, &profile) }
+                .map_err(InstallError::Device)?;
+            eprintln!(
+                "nvn.fragment_part_probe phase=end attempt={attempt} us={} no_submit=true",
+                start.elapsed().as_micros()
+            );
+        }
+        Ok(())
+    }
+
     pub fn install(
         &mut self,
         device: &PipelineCompiler,
