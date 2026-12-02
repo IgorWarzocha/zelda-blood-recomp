@@ -56,7 +56,7 @@ impl AssetVertexSource {
             return Err(NotVertex);
         }
         let analysis = source.analysis().map_err(Source)?;
-        let canonical_images = if analysis.images.is_empty() {
+        let canonical_images = if !analysis.has_typed_images() {
             None
         } else {
             let Some(layout) = CanonicalSampledLayout::for_analysis(&analysis) else {

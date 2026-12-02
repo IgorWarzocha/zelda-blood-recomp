@@ -1,5 +1,5 @@
 //! One material owns its typed native descriptors and immutable lookup directory.
-use super::super::descriptors::Descriptors;
+use super::super::descriptors::{Descriptors, QueryRow};
 use super::*;
 use std::sync::{Mutex, OnceLock, atomic::Ordering};
 mod complete_sampled {
@@ -90,6 +90,71 @@ struct Lookup {
     template: Vec<u8>,
     guards: Vec<(u64, u64)>,
     segmented_null: bool,
+    query: QueryLookup,
+}
+
+enum QueryLookup {
+    Empty,
+    Resident(PhysicalSlice),
+    Guarded {
+        bytes: Vec<u8>,
+        guards: Vec<(u64, u64)>,
+    },
+}
+
+impl QueryLookup {
+    fn prepare(rows: &[QueryRow], device: &Device) -> Result<Self, BootFault> {
+        if rows.is_empty() {
+            return Ok(Self::Empty);
+        }
+        let bytes = roots::words(rows.iter().flat_map(|row| row.words));
+        let guards = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, row)| row.null_slot.map(|at| (at, i as u64 * 16)))
+            .collect::<Vec<_>>();
+        if guards.is_empty() {
+            let slice = device.retained_constant(&bytes).map_err(fault)?;
+            Ok(Self::Resident(slice))
+        } else {
+            Ok(Self::Guarded { bytes, guards })
+        }
+    }
+
+    fn resident(&self) -> Option<&PhysicalSlice> {
+        if let Self::Resident(slice) = self {
+            Some(slice)
+        } else {
+            None
+        }
+    }
+
+    fn bind(
+        &self,
+        device: &mut Device,
+        uses: &mut smallvec::SmallVec<[PhysicalUse; 8]>,
+        checks: &mut smallvec::SmallVec<[nvn::NullCheck; 4]>,
+    ) -> Result<u64, BootFault> {
+        let slice = match self {
+            Self::Empty => return Ok(0),
+            Self::Resident(slice) => slice.clone(),
+            Self::Guarded { bytes, guards } => {
+                let slice = device.retained_private_data(bytes).map_err(fault)?;
+                for &(at, offset) in guards {
+                    let tic = slice.slice(offset, 4).map_err(fault)?;
+                    checks.push(device.null_check(at, tic).map_err(fault)?);
+                }
+                slice
+            }
+        };
+        let address = slice.address();
+        uses.push(PhysicalUse {
+            range: slice,
+            write: false,
+            read_role: nvn::PhysicalReadRole::Private,
+        });
+        Ok(address)
+    }
 }
 
 impl Material {
@@ -108,15 +173,19 @@ impl Material {
         self.native[usize::from(defer)].get()?.material.as_ref()
     }
 
-    /// Borrow the guard-free lookup `(address, header_count)` when already built.
-    pub(super) fn cached_lookup_entry(&self, runtime: bool) -> Option<((u64, u32), &nvn::PhysicalInputs)> {
+    /// Borrow a guard-free directory and query table with their physical uses.
+    pub(super) fn cached_lookup_entry(
+        &self,
+        runtime: bool,
+    ) -> Option<((u64, u32), u64, &nvn::PhysicalInputs)> {
         let lookup = self.directory[usize::from(runtime)].get()?;
         let uses = lookup.cached_uses.as_ref()?;
         let entry = match &lookup.resident {
             Some(slice) => (slice.address(), (slice.size() / 16) as u32),
             None => (0, 0),
         };
-        Some((entry, uses))
+        let query = lookup.query.resident().map_or(0, PhysicalSlice::address);
+        Some((entry, query, uses))
     }
 
     /// Refresh after lazy realization, not on every unchanged recipe hit.
@@ -146,6 +215,9 @@ impl Material {
             bytes += lookup.template.capacity()
                 + lookup.guards.capacity() * size_of::<(u64, u64)>()
                 + lookup.rows.capacity() * size_of::<PhysicalSlice>();
+            if let QueryLookup::Guarded { bytes: data, guards } = &lookup.query {
+                bytes += data.capacity() + guards.capacity() * size_of::<(u64, u64)>();
+            }
         }
         bytes
     }
@@ -155,7 +227,7 @@ impl Material {
             .directory
             .iter()
             .filter_map(OnceLock::get)
-            .flat_map(|v| v.resident.iter().chain(v.rows.iter()))
+            .flat_map(|v| v.resident.iter().chain(v.rows.iter()).chain(v.query.resident()))
         {
             let owner = slice.allocation_witness();
             if !storage
@@ -289,7 +361,7 @@ impl Material {
         device: &mut Device,
         uses: &mut smallvec::SmallVec<[PhysicalUse; 8]>,
         checks: &mut smallvec::SmallVec<[nvn::NullCheck; 4]>,
-    ) -> Result<(u64, u32), BootFault> {
+    ) -> Result<((u64, u32), u64), BootFault> {
         let cell = &self.directory[usize::from(runtime)];
         let build = cell
             .get()
@@ -327,6 +399,7 @@ impl Material {
                 }
                 first += group.elements.len();
             }
+            let query = QueryLookup::prepare(&self.descriptors.queries, device)?;
             let lookup = if guards.is_empty() {
                 let (resident, rows) = if segmented {
                     let read_hit = directories
@@ -361,24 +434,29 @@ impl Material {
                     let mut directories = directories.write().map_err(fault)?;
                     (directories.upload(map, device)?, Vec::new())
                 };
-                let cached_uses = if let Some(ref slice) = resident {
-                    let mut uses = Vec::with_capacity(rows.len() + 1);
-                    uses.extend(rows.iter().cloned().map(|range| PhysicalUse {
-                        range,
-                        write: false,
-                        read_role: nvn::PhysicalReadRole::Private,
-                    }));
-                    uses.push(PhysicalUse {
-                        range: slice.clone(),
-                        write: false,
-                        read_role: nvn::PhysicalReadRole::Private,
-                    });
+                let cached_uses = if matches!(query, QueryLookup::Guarded { .. }) {
+                    None
+                } else {
+                    let query_row = query.resident();
+                    let mut uses = Vec::with_capacity(
+                        rows.len() + usize::from(resident.is_some()) + usize::from(query_row.is_some()),
+                    );
+                    uses.extend(
+                        rows.iter()
+                            .chain(resident.iter())
+                            .chain(query_row)
+                            .cloned()
+                            .map(|range| PhysicalUse {
+                                range,
+                                write: false,
+                                read_role: nvn::PhysicalReadRole::Private,
+                            }),
+                    );
                     Some(match uses.len() {
+                        0 => nvn::PhysicalInputs::default(),
                         1 => nvn::PhysicalInputs::single(uses.pop().unwrap()),
                         _ => uses.into(),
                     })
-                } else {
-                    Some(nvn::PhysicalInputs::default())
                 };
                 Lookup {
                     resident,
@@ -387,6 +465,7 @@ impl Material {
                     template: Vec::new(),
                     guards,
                     segmented_null: false,
+                    query,
                 }
             } else if segmented && null_groups.len() == guards.len() {
                 let mut directories = directories.write().map_err(fault)?;
@@ -405,6 +484,7 @@ impl Material {
                         template,
                         guards: seg_guards,
                         segmented_null: true,
+                        query,
                     }
                 } else {
                     eprintln!(
@@ -419,6 +499,7 @@ impl Material {
                         template: map.bytes(),
                         guards,
                         segmented_null: false,
+                        query,
                     }
                 }
             } else {
@@ -436,6 +517,7 @@ impl Material {
                     template: map.bytes(),
                     guards,
                     segmented_null: false,
+                    query,
                 }
             };
             if cell.set(lookup).is_ok() {
@@ -444,10 +526,11 @@ impl Material {
         }
         drop(build);
         let lookup = cell.get().unwrap();
+        let query = lookup.query.bind(device, uses, checks)?;
         let slice = if let Some(slice) = &lookup.resident {
             slice.clone()
         } else if lookup.guards.is_empty() {
-            return Ok((0, 0));
+            return Ok(((0, 0), query));
         } else if lookup.segmented_null {
             // Each NullSlot group gets a 1-entry direct table (`base=0, len=1`)
             // in one private buffer patched by `null_slot/check.comp`.
@@ -504,7 +587,7 @@ impl Material {
             write: false,
             read_role: nvn::PhysicalReadRole::Private,
         });
-        Ok(entry)
+        Ok((entry, query))
     }
 
     pub(super) fn native(

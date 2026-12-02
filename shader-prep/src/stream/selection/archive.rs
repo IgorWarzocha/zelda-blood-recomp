@@ -168,7 +168,7 @@ fn admit(
             if target.sampled_limit == 0
                 && source
                     .analysis()
-                    .is_ok_and(|analysis| !analysis.images.is_empty())
+                    .is_ok_and(|analysis| analysis.has_typed_images())
             {
                 Some(typed(compiler, &source)?)
             } else {

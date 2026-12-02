@@ -85,7 +85,13 @@ pub(super) struct Group<V> {
 pub(super) struct Descriptors<V> {
     pub images: Vec<Group<V>>,
     pub samplers: Option<(u32, Arc<SamplerRows>)>,
+    pub queries: Vec<QueryRow>,
     sampler_uses: sampler_uses::Uses,
+}
+
+pub(super) struct QueryRow {
+    pub words: [u32; 4],
+    pub null_slot: Option<u64>,
 }
 
 enum ViewCache {
@@ -156,6 +162,7 @@ impl Descriptors<CheckedView> {
     /// Byte charges follow the immutable row owner, not each group borrowing it.
     pub(in crate::graphics::guest_shaders) fn private_bytes(&self) -> usize {
         self.sampler_uses.private_bytes()
+            + self.queries.capacity() * size_of::<QueryRow>()
             + self.images.capacity() * size_of::<Group<CheckedView>>()
             + self
                 .images
@@ -181,10 +188,14 @@ impl Descriptors<CheckedView> {
         null_supported: bool,
         sampled_limit: u32,
     ) -> Result<Self, BootFault> {
+        if !analysis.metadata_queries.is_empty() && analysis.images.len() != words.len() {
+            return Err(fault("incomplete selector words for native TXQ rows"));
+        }
         let stage = analysis.program.stage;
         let mut result = Self {
             images: Vec::new(),
             samplers: None,
+            queries: Vec::with_capacity(analysis.metadata_queries.len()),
             sampler_uses: Default::default(),
         };
         let mut sampler_ids: SmallVec<[u32; 8]> = SmallVec::new();
@@ -194,7 +205,33 @@ impl Descriptors<CheckedView> {
         let mut ids = [None, None];
         let mut views = std::array::from_fn::<ViewCache, 3, _>(|_| ViewCache::default());
         let texture_witness = witnesses[0].as_ref();
+        let mut queries = analysis.metadata_queries.iter().copied().peekable();
         for (&usage, &word) in analysis.images.iter().zip(words) {
+            if queries.next_if_eq(&usage.instruction).is_some() {
+                let word =
+                    word.ok_or_else(|| fault("TXQ requires its captured graphics C2 word"))?;
+                let tic = word & TIC_MASK;
+                let candidate = views[0]
+                    .get_or_try_insert(tic, || directory.image(tic, ViewRequest::Sampled))?;
+                let mut row = QueryRow {
+                    words: [u32::MAX, 0, 0, 0],
+                    null_slot: None,
+                };
+                if let Some((_, CheckedView::Image(view))) = candidate {
+                    let [x, y, z] = view.query_lod0();
+                    row.words = [tic, x, y, z];
+                } else if null_supported
+                    && word == 0
+                    && let Some((_, CheckedView::NullSlot(at))) = directory.null_sample(usage)?
+                {
+                    // The old direct TXQ path names a null 1D view. The GPU
+                    // guard owns whether TIC zero is still unregistered.
+                    row.words = [u32::MAX, 0, 1, 1];
+                    row.null_slot = Some(at);
+                }
+                result.queries.push(row);
+                continue;
+            }
             let request = ViewRequest::for_use(usage);
             if word.is_none()
                 && usage.kind == n::ImageKind::Sampled

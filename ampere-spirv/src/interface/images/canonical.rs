@@ -21,12 +21,17 @@ impl CanonicalSampledLayout {
     /// `analysis.images`. Returns `None` if the shader has no image uses or
     /// uses storage images, texel buffers, fetches, or dimension-less queries.
     pub fn for_analysis(analysis: &Analysis) -> Option<Self> {
-        if analysis.images.is_empty() {
+        if !analysis.has_typed_images() {
             return None;
         }
+        let typed = || {
+            analysis.images.iter().copied().filter(|usage| {
+                analysis.metadata_queries.binary_search(&usage.instruction).is_err()
+            })
+        };
         // Map (shape_ord, arrayed) -> (shape, arrayed, has_non_comparison)
         let mut dims: BTreeMap<(u8, bool), (ImageShape, bool, bool)> = BTreeMap::new();
-        for &usage in &analysis.images {
+        for usage in typed() {
             if usage.kind != ImageKind::Sampled || usage.access != super::super::ACCESS_READ {
                 return None;
             }
@@ -72,7 +77,7 @@ impl CanonicalSampledLayout {
                     instructions: Vec::new(),
                     texel_swizzle: [2, 3, 4, 5],
                 };
-                for &usage in &analysis.images {
+                for usage in typed() {
                     let Some((u_shape, u_arrayed)) =
                         usage.dimension_hint().and_then(sampled_shape)
                     else {

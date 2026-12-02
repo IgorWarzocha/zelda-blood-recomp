@@ -125,6 +125,7 @@ pub(super) fn state(
     constants: [n::ConstantBank; n::CBUF_COUNT],
     memory: (u64, u32),
     image: (u64, u32),
+    query_address: u64,
     fault_address: u64,
     driver: super::stages::RootWords,
 ) -> n::RootState {
@@ -140,6 +141,7 @@ pub(super) fn state(
         first_mesh_group: driver.first_mesh_group,
         hint_address: 0,
         hint_count: 0,
+        query_address,
     }
 }
 

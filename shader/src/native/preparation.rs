@@ -130,7 +130,7 @@ pub fn archive_shader_base(
         qualified_constant_domain,
         ..Default::default()
     };
-    if !analysis.images.is_empty() {
+    if analysis.has_typed_images() {
         if sampled_limit == 0 {
             return Err("device does not enable canonical sampled descriptor arrays".into());
         }

@@ -94,6 +94,7 @@ impl Prepared {
                 .saturating_add(std::mem::size_of_val(ranges.as_ref()) + 2 * size_of::<usize>());
         }
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.images));
+        bytes = bytes.saturating_add(vector_bytes(&self.analysis.metadata_queries));
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.image_handle_sources));
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.indexed_global_roots));
         let mut nodes = HashSet::new();

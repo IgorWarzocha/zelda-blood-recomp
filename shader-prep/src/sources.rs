@@ -221,7 +221,7 @@ pub(super) fn compile_one_direct(
     if target.sampled_limit == 0
         && source
             .analysis()
-            .is_ok_and(|analysis| !analysis.images.is_empty())
+            .is_ok_and(|analysis| analysis.has_typed_images())
     {
         return Ok(Outcome::Typed);
     }

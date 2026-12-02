@@ -18,6 +18,16 @@ impl Gen {
         } else {
             handle
         };
+        if let Ok(row) = self
+            .native
+            .as_ref()
+            .unwrap()
+            .metadata_queries
+            .binary_search(&site)
+        {
+            self.native_query_lod0(word, handle, key, row);
+            return Ok(());
+        }
         let candidates: Vec<_> = self
             .native
             .as_ref()
@@ -87,6 +97,60 @@ impl Gen {
         self.module.branch(merge);
         self.module.label_id(merge);
         Ok(())
+    }
+
+    fn native_query_lod0(&mut self, word: Word, handle: u32, key: u32, row: usize) {
+        let table = self.native_root64(ROOT_QUERY_WORD);
+        let zero = self.native_u64(0);
+        let present = spv_binary!(self.module, OpINotEqual, self.bool_ty, table, zero);
+        let entry = self.module.current_block();
+        let named = self.module.id();
+        let body = self.module.id();
+        let finish = self.module.id();
+        let joined = self.module.id();
+        self.module.selection_merge(joined);
+        self.module.branch_cond(present, named, joined);
+        self.module.label_id(named);
+        let offset = self.native_u64(row as u64 * 16);
+        let address = self.native_add(table, offset);
+        let tic = self.native_metadata32(address);
+        let matches = spv_binary!(self.module, OpIEqual, self.bool_ty, key, tic);
+        self.module.selection_merge(finish);
+        self.module.branch_cond(matches, body, finish);
+        self.module.label_id(body);
+        let mut values = Vec::new();
+        for component in 0..3 {
+            if word.bits(72, 4) & (1 << component) == 0 {
+                continue;
+            }
+            let byte = self.native_u64((component + 1) * 4);
+            let at = self.native_add(address, byte);
+            values.push(self.native_metadata32(at));
+        }
+        self.native_texture_results(word, &values);
+        self.module.branch(finish);
+        self.module.label_id(finish);
+        self.module.branch(joined);
+        self.module.label_id(joined);
+        let matched = spv_result!(
+            self.module,
+            OpPhi,
+            self.bool_ty,
+            pair_id_ref_id_ref: [
+                (IdRef::from(self.false_id), IdRef::from(entry)),
+                (IdRef::from(matches), IdRef::from(finish)),
+            ]
+            .into_iter()
+            .collect()
+        );
+        let fault = self.module.id();
+        let merge = self.module.id();
+        self.module.selection_merge(merge);
+        self.module.branch_cond(matched, merge, fault);
+        self.module.label_id(fault);
+        self.native_image_fault(handle, ACCESS_READ);
+        self.module.branch(merge);
+        self.module.label_id(merge);
     }
 
     fn native_coordinate(&mut self, values: &[u32]) -> u32 {

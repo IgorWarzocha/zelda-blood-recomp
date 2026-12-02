@@ -19,16 +19,16 @@ mod lookup {
             input: &PacketInputs<'_>,
             cache: &NativeCache,
             device: &mut Device,
-        ) -> Result<((u64, u32), nvn::PhysicalInputs, Arc<[nvn::NullCheck]>), BootFault> {
-            if let Some((image, uses)) = input
+        ) -> Result<((u64, u32), u64, nvn::PhysicalInputs, Arc<[nvn::NullCheck]>), BootFault> {
+            if let Some((image, query, uses)) = input
                 .material
                 .cached_lookup_entry(input.runtime_directory)
             {
-                return Ok((image, uses.clone(), empty_null_checks()));
+                return Ok((image, query, uses.clone(), empty_null_checks()));
             }
             let mut uses: smallvec::SmallVec<[PhysicalUse; 8]> = smallvec::SmallVec::new();
             let mut checks: smallvec::SmallVec<[nvn::NullCheck; 4]> = smallvec::SmallVec::new();
-            let image = input.material.lookup(
+            let (image, query) = input.material.lookup(
                 input.runtime_directory,
                 &cache.directories,
                 device,
@@ -45,7 +45,7 @@ mod lookup {
             } else {
                 checks.into_vec().into()
             };
-            Ok((image, uses, checks))
+            Ok((image, query, uses, checks))
         }
     }
 }
@@ -972,10 +972,10 @@ impl Publication {
             groups[n::CBUF_COUNT] = windows.uses.clone();
             (scene_windows, windows.holes.clone())
         };
-        let (image, lookup_uses, null_checks) = self.lookup.bind(input, cache, device)?;
+        let (image, query, lookup_uses, null_checks) = self.lookup.bind(input, cache, device)?;
         groups[n::CBUF_COUNT + 1] = lookup_uses;
         let memory = (device.page_table_bda(), device.page_table_l1_entries());
-        let state = roots::state(constants, memory, image, facts.fault, input.words);
+        let state = roots::state(constants, memory, image, query, facts.fault, input.words);
         let root_words = state.words();
         let emit_immutable_root =
             device.generated_commands_enabled() && input.graphics_request.is_some() && can_cache;

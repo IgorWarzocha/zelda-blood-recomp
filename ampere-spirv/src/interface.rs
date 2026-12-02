@@ -28,7 +28,10 @@ pub const ROOT_IMAGES_WORD: u32 = ROOT_MEMORY_WORD + 2;
 pub const ROOT_FAULT_WORD: u32 = ROOT_IMAGES_WORD + 2;
 pub const ROOT_HINTS_WORD: u32 = 84;
 pub const ROOT_HINT_COUNT_WORD: u32 = 86;
-pub const ROOT_WORDS: usize = 88;
+/// Optional pointer to source-ordered 16-byte TXQ rows: [TIC, X, Y, Z].
+/// The unreachable TIC u32::MAX marks an unbound row.
+pub const ROOT_QUERY_WORD: u32 = 88;
+pub const ROOT_WORDS: usize = 90;
 /// Optional per-stage queue-state specialization. Defaults retain live root
 /// metadata; addresses, guest contents and executed verdicts never specialize.
 pub const STATE_SPECIALIZATION_ENABLE: u32 = 0x5354_0000;
@@ -216,6 +219,7 @@ pub struct RootState {
     /// A zero access mask invalidates a slot; zero count disables all hints.
     pub hint_address: u64,
     pub hint_count: u32,
+    pub query_address: u64,
 }
 
 impl Default for RootState {
@@ -232,6 +236,7 @@ impl Default for RootState {
             first_mesh_group: 0,
             hint_address: 0,
             hint_count: 0,
+            query_address: 0,
         }
     }
 }
@@ -254,6 +259,7 @@ impl RootState {
             (ROOT_IMAGES_WORD, self.image_address),
             (ROOT_FAULT_WORD, self.fault_address),
             (ROOT_HINTS_WORD, self.hint_address),
+            (ROOT_QUERY_WORD, self.query_address),
         ] {
             words[offset as usize] = address as u32;
             words[offset as usize + 1] = (address >> 32) as u32;
@@ -389,6 +395,9 @@ pub struct Analysis {
     /// Source-owned union of fixed logical reads. None is unconsumed or unknown/indexed.
     pub constant_read_ranges: [Option<std::sync::Arc<[std::ops::Range<u32>]>>; CBUF_COUNT],
     pub images: Vec<ImageUse>,
+    /// Dimension queries that read a captured graphics C2 TIC at provable LOD 0.
+    /// The index in this source-ordered list names the corresponding runtime row.
+    pub metadata_queries: Vec<u32>,
     /// Complete register producers; runtime still proves current queued inputs,
     /// singleton values and disjointness from this operation's writes.
     pub image_handle_sources: Vec<ImageHandleSource>,
@@ -402,6 +411,12 @@ pub struct Analysis {
     /// Access classes with unknown alternatives after final CFG convergence.
     /// Runtime expression, authority or allocation-bound failures add fallback.
     pub unresolved_global_access: u32,
+}
+
+impl Analysis {
+    pub fn has_typed_images(&self) -> bool {
+        self.images.len() != self.metadata_queries.len()
+    }
 }
 
 /// Output primitive emitted for a mesh shader. Absent for every other stage,

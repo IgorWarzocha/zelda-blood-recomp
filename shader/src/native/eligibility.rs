@@ -69,7 +69,7 @@ impl Compiler {
         }
         self.archive_progress.analyzed += 1;
         let analysis = source.analysis()?;
-        let canonical_images = analysis.images.is_empty()
+        let canonical_images = !analysis.has_typed_images()
             || CanonicalSampledLayout::for_analysis(&analysis).is_some();
         let eligibility = match analysis.program.stage {
             Stage::Compute if canonical_images => ArchiveEligibility::Compute,

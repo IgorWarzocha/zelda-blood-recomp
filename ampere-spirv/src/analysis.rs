@@ -23,12 +23,16 @@ pub(crate) fn analyze_program(
 ) -> Analysis {
     let mut banks = constants::Banks::new(guest.stage);
     let mut images = Vec::new();
+    let mut metadata_queries = Vec::new();
     let mut global_access = 0;
     for (index, instruction) in instructions.iter().enumerate() {
         let raw = guest.words[index];
         if let Some(image) = image_use(raw, index as u32 * 16) {
             if let ImageHandle::Constant { bank: b, byte } = image.handle {
                 banks.add(u32::from(b), byte, 8, false, false);
+            }
+            if metadata_query(guest, instructions, dispatch, index, image) {
+                metadata_queries.push(image.instruction);
             }
             images.push(image);
             continue;
@@ -143,11 +147,66 @@ pub(crate) fn analyze_program(
         mesh_group_reads,
         constant_read_ranges,
         images,
+        metadata_queries,
         image_handle_sources,
         global_access,
         indexed_global_roots,
         unresolved_global: unresolved_global_access != 0,
         unresolved_global_access,
+    }
+}
+
+fn metadata_query(
+    guest: &program::Guest,
+    insts: &[Inst],
+    dispatch: &crate::blocks::Plan,
+    index: usize,
+    usage: ImageUse,
+) -> bool {
+    // The graphics driver materializes the low word of each texture handle
+    // in these immutable C2 slots (host BankProgram::handles).
+    if usage.opcode != 0xb6f
+        || !matches!(guest.stage, crate::Stage::Vertex | crate::Stage::Fragment)
+        || !matches!(usage.handle, ImageHandle::Constant { bank: 2, byte }
+            if (0x20..0x120).contains(&byte) && (byte - 0x20).is_multiple_of(8))
+    {
+        return false;
+    }
+    let query = guest.words[index];
+    if query.bits(59, 5) != 0
+        || query.bits(76, 14) != 0
+        || query.bits(91, 1) != 0
+        || !(1..8).contains(&query.bits(72, 4))
+    {
+        return false;
+    }
+    let reg = query.bits(24, 8);
+    if reg == 255 {
+        return true;
+    }
+    // The predecessor is in the same basic block. A predicated write or
+    // another legal entry at TXQ cannot prove its incoming register.
+    if dispatch
+        .steps
+        .binary_search_by_key(&index, |step| step.index)
+        .is_ok()
+    {
+        return false;
+    }
+    let prev = guest.words[index - 1];
+    if prev.predicate() != 7 {
+        return false;
+    }
+    match insts[index - 1] {
+        Inst::ZeroRegs { dest, count, .. } => {
+            (u32::from(dest)..u32::from(dest) + u32::from(count)).contains(&reg)
+        }
+        _ if prev.bits(16, 8) == reg => match prev.opcode() {
+            0x202 => prev.bits(32, 8) == 255,
+            0x802 => prev.word(1) == 0,
+            _ => false,
+        },
+        _ => false,
     }
 }
 

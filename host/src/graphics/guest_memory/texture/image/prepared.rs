@@ -13,6 +13,22 @@ impl PreparedTextureView {
         &self.info
     }
 
+    /// TXQ's first three components at view-relative LOD zero.
+    pub(in crate::graphics) fn query_lod0(&self) -> [u32; 3] {
+        use nvn::abi::ImageViewType as V;
+        let [w, h] = self.extent;
+        let layers = self.info.layers.len() as u32;
+        match self.info.kind {
+            V::TYPE_1D => [w, 1, 1],
+            V::TYPE_1D_ARRAY => [w, layers, 1],
+            V::TYPE_2D | V::CUBE => [w, h, 1],
+            V::TYPE_2D_ARRAY => [w, h, layers],
+            V::CUBE_ARRAY => [w, h, layers / 6],
+            V::TYPE_3D => [w, h, extent(&self.binding.desc, self.info.levels.start)[2]],
+            _ => unreachable!("sampled view already checked"),
+        }
+    }
+
     /// Inspect an existing native product without acquiring input or realizing
     /// a new view. Captured rows retain this exact original view owner.
     pub(in crate::graphics) fn matches_sampled(&self, row: &nvn::SampledRow) -> bool {
