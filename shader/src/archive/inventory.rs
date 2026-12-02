@@ -7,7 +7,7 @@ use std::path::Path;
 use super::{Error, container};
 use crate::{Stage, ampere};
 
-const MAGIC: &[u8; 8] = b"TKASI001";
+const MAGIC: &[u8; 8] = b"TKASI002";
 
 #[derive(Clone, Debug)]
 pub struct SourceStage {
@@ -19,6 +19,8 @@ pub struct SourceStage {
 pub struct SourceProgram {
     pub name: String,
     pub stages: Vec<SourceStage>,
+    /// Selected by a declared Model FSHA depth-shadow or Z-only program key.
+    pub model_shadow: bool,
 }
 
 #[derive(Default)]
@@ -54,6 +56,12 @@ impl SourceInventory {
             let name = String::from_utf8(container::span(&data[..end], at, length)?.to_vec())
                 .map_err(|_| Error("static program name encoding".into()))?;
             at += length;
+            let model_shadow = match container::u32(&data[..end], at)? {
+                0 => false,
+                1 => true,
+                _ => return Err(Error("static program assignment flags".into())),
+            };
+            at += 4;
             let count = container::u32(&data[..end], at)? as usize;
             at += 4;
             if count > 8 {
@@ -78,7 +86,11 @@ impl SourceInventory {
                 at += 32;
                 stages.push(SourceStage { stage, source });
             }
-            programs.push(SourceProgram { name, stages });
+            programs.push(SourceProgram {
+                name,
+                stages,
+                model_shadow,
+            });
         }
         if at != end {
             return Err(Error("static inventory trailing data".into()));
@@ -100,6 +112,7 @@ impl SourceInventory {
         for program in programs {
             data.extend_from_slice(&(program.name.len() as u32).to_le_bytes());
             data.extend_from_slice(program.name.as_bytes());
+            data.extend_from_slice(&u32::from(program.model_shadow).to_le_bytes());
             data.extend_from_slice(&(program.stages.len() as u32).to_le_bytes());
             for stage in &program.stages {
                 data.extend_from_slice(&(stage.stage as u32).to_le_bytes());

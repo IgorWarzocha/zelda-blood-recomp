@@ -1,5 +1,6 @@
 use super::container::{pointer, span, u32};
 use super::{Discovery, Error};
+use std::collections::HashSet;
 
 #[derive(Clone, Copy)]
 pub(super) struct Stage<'a> {
@@ -45,7 +46,7 @@ pub(super) fn descriptor(data: &[u8], at: usize, slot: usize) -> Result<Stage<'_
             _ => {
                 return Err(Error(
                     "BNSH extension is not a native task/mesh stage".into(),
-                ))
+                ));
             }
         }
     };
@@ -75,6 +76,7 @@ pub(super) fn bnsh(
     discovery: &mut Discovery,
     label: &str,
     data: &[u8],
+    shadow_variations: &mut HashSet<usize>,
     pulse: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
     if span(data, 0x0c, 2)? != [0xff, 0xfe] {
@@ -125,7 +127,12 @@ pub(super) fn bnsh(
             stages.push(source);
         }
         if !stages.is_empty() {
-            discovery.program(&format!("{label} BNSH variation {index}"), &stages, pulse)?;
+            discovery.program(
+                &format!("{label} BNSH variation {index}"),
+                &stages,
+                shadow_variations.remove(&index),
+                pulse,
+            )?;
         }
     }
     Ok(())
@@ -262,6 +269,7 @@ pub(super) fn bahs(
                     group.name
                 ),
                 &stages,
+                false,
                 pulse,
             )?;
         }

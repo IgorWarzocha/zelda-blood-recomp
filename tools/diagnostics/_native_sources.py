@@ -51,7 +51,8 @@ def original_source(root, original):
 
 def inventory_programs(path):
     """Yield static archive program names and (stage kind, original ID) pairs."""
-    data = _checked(path, b"TKASI001")
+    data = _checked(path, (b"TKASI001", b"TKASI002"))
+    with_assignments = data.startswith(b"TKASI002")
     count = struct.unpack_from("<I", data, 8)[0]
     at = 12
     for _ in range(count):
@@ -59,6 +60,11 @@ def inventory_programs(path):
         at += 4
         name = data[at:at + size].decode()
         at += size
+        if with_assignments:
+            flags = struct.unpack_from("<I", data, at)[0]
+            if flags not in (0, 1):
+                raise ValueError(f"{path}: invalid program assignment flags {flags}")
+            at += 4
         entries = struct.unpack_from("<I", data, at)[0]
         at += 4
         if entries > 8 or at + entries * 36 > len(data):

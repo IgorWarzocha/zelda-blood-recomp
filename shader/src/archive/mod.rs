@@ -155,6 +155,15 @@ impl Discovery {
         if decoded.get(..4) == Some(b"BAHS") {
             return bnsh::bahs(self, name, &decoded, pulse);
         }
+        let mut shadow = HashMap::<usize, HashSet<usize>>::new();
+        if name.starts_with("Shader/Model.Product.") && decoded.get(..4) == Some(b"FSHA") {
+            for row in model_shadow_variations(&decoded)? {
+                shadow
+                    .entry(row.bnsh_offset)
+                    .or_default()
+                    .insert(row.variation);
+            }
+        }
         let mut at = 0;
         let mut found = 0;
         while let Some(next) = decoded[at..].windows(8).position(|w| w == b"BNSH\0\0\0\0") {
@@ -165,7 +174,19 @@ impl Discovery {
                     return Err(Error("BNSH length excludes its variation header".into()));
                 }
                 let shader = container::span(&decoded, base, length)?;
-                bnsh::bnsh(self, &format!("{name} BNSH@{base:#x}"), shader, pulse)?;
+                let mut assignments = shadow.remove(&base).unwrap_or_default();
+                bnsh::bnsh(
+                    self,
+                    &format!("{name} BNSH@{base:#x}"),
+                    shader,
+                    &mut assignments,
+                    pulse,
+                )?;
+                if !assignments.is_empty() {
+                    return Err(Error(
+                        "declared Model shadow program missing native stages".into(),
+                    ));
+                }
                 found += 1;
                 at = base + length;
             } else {
@@ -177,6 +198,11 @@ impl Discovery {
                 "FSHA shader archive contains no supported BNSH program blocks".into(),
             ));
         }
+        if !shadow.is_empty() {
+            return Err(Error(
+                "declared Model shadow BNSH block not discovered".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -184,6 +210,7 @@ impl Discovery {
         &mut self,
         label: &str,
         stages: &[bnsh::Stage<'_>],
+        model_shadow: bool,
         pulse: &mut dyn FnMut() -> Result<(), Error>,
     ) -> Result<(), Error> {
         self.progress.programs += 1;
@@ -241,7 +268,10 @@ impl Discovery {
             self.inventory.programs.push(SourceProgram {
                 name: label.to_owned(),
                 stages: program_stages,
+                model_shadow,
             });
+        } else if model_shadow {
+            return Err(Error(format!("{label}: no native Model shadow stages")));
         }
         Ok(())
     }
