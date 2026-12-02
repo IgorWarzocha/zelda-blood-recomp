@@ -237,7 +237,11 @@ impl Gen {
             } else {
                 0
             }];
-            let value = self.module.extract(scalar, result, component);
+            // Per-pixel offsets name absolute texels relative to i0,j0. A
+            // single-offset gather adds its usual 2x2 footprint, so select
+            // its i0,j0 lane for every separately issued offset.
+            let lane = if offset_mode == 2 { 3 } else { component };
+            let value = self.module.extract(scalar, result, lane);
             values.push(if depth || image.binding.component != Scalar::Uint {
                 self.bitcast(self.uint_ty, value)
             } else {
