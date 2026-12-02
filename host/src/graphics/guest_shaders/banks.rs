@@ -3,14 +3,15 @@ use super::*;
 mod payload;
 mod policy {
     //! Native bank proofs use source-declared storage kinds and extents, not
-    //! invocation word values. Only an actual launch patch changes their policy.
+    //! invocation word values. A launch patch only changes policy if this
+    //! stage can read a physical word the patch would write.
     use super::*;
 
     pub(in crate::graphics::guest_shaders) struct Policy {
         readonly: u32,
         domain: bool,
-        compute: bool,
         first_instance_constant: bool,
+        mesh_group_reads: u8,
     }
 
     impl Policy {
@@ -19,8 +20,8 @@ mod policy {
             Self {
                 readonly,
                 domain,
-                compute: analysis.program.stage == n::Stage::Compute,
                 first_instance_constant: analysis.first_instance_constant,
+                mesh_group_reads: analysis.mesh_group_reads,
             }
         }
 
@@ -37,10 +38,18 @@ mod policy {
         pub fn project_aligned(&self, launch: Launch, alignment: u64) -> (u32, bool) {
             // Data buffers honour the device's storage/uniform alignments. The
             // ordered compute argument copy is private to its eventual reader.
-            let patch = launch
-                .driver_patch()
-                .filter(|&patch| patch != (0x644, 4) || self.first_instance_constant);
-            let mutable_c0 = patch.is_some() && !(self.compute && patch == Some((4, 12)));
+            let mutable_c0 = match launch {
+                Launch::GraphicsIndirect(_) => self.first_instance_constant,
+                Launch::MeshIndirect {
+                    first_in_driver, ..
+                } => {
+                    let writes = if first_in_driver { 0b1111 } else { 0b111 };
+                    // The same original physical read mask gates the actual
+                    // indirect copy. Indexed or unbounded uses set all bits.
+                    self.mesh_group_reads & writes != 0
+                }
+                _ => false,
+            };
             (
                 self.readonly & !u32::from(mutable_c0),
                 self.domain && alignment >= 4 && alignment.is_multiple_of(4),
