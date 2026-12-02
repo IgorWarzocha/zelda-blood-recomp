@@ -1,6 +1,7 @@
 //! Source-owned shader stage preparation for the player and offline producers.
 #![deny(unsafe_code)]
 
+pub mod authored;
 mod discovery;
 mod isolated;
 mod recipes;
@@ -17,7 +18,7 @@ use std::{
 };
 
 pub use stream::{ArchiveStageReport, prepare_archive_stages};
-pub use target::CpuPreparationTarget;
+pub use target::{CpuPreparationTarget, archive_shader_base};
 
 type Error = String;
 
