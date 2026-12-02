@@ -19,34 +19,11 @@ import time
 
 import evdev
 
+from diagnostics._gamepad_route import ABS, KEY, DEFAULT_PAUSE_SECONDS, Pauses, axis_active
 import run_gamescope
 
 
 ROOT = Path(__file__).resolve().parents[1]
-KEY, ABS = evdev.ecodes.EV_KEY, evdev.ecodes.EV_ABS
-
-
-class Pauses:
-    def __init__(self, seconds):
-        self.seconds = seconds
-        self.held = set()
-        self.due = None
-
-    def event(self, now, kind, code, active):
-        key = (kind, code)
-        if active:
-            self.held.add(key)
-            self.due = None
-        elif key in self.held:
-            self.held.remove(key)
-            if not self.held:
-                self.due = now + self.seconds
-
-    def fire(self, now):
-        if self.due is None or now < self.due:
-            return False
-        self.due = None  # Rearm only on the next real controller action.
-        return True
 
 
 def device_path(requested):
@@ -60,17 +37,6 @@ def device_path(requested):
     if len(pads) != 1:
         raise SystemExit(f"Expected one gamepad, found {pads}. Select one with --device.")
     return pads[0]
-
-
-def axis_active(code, value, info):
-    if code in (0, 1, 3, 4):  # sticks: ignore centre drift
-        mid = (info.min + info.max) / 2
-        return abs(value - mid) > max(info.flat, (info.max - info.min) / 16)
-    if code in (2, 5):  # triggers
-        return value - info.min > max(info.flat, (info.max - info.min) / 20)
-    if code in (16, 17):  # hat
-        return value != 0
-    return False
 
 
 def host_for_take(out):
@@ -88,8 +54,8 @@ def host_for_take(out):
     raise RuntimeError("No live host belonging to this take")
 
 
-def photograph(out, index, log):
-    row = dict(pause=index, detected_monotonic_ns=time.monotonic_ns())
+def photograph(out, index, log, pause_seconds):
+    row = dict(pause=index, detected_monotonic_ns=time.monotonic_ns(), pause_seconds=pause_seconds)
     path = out / f"pause-{index:03}.png"
     try:
         display = run_gamescope.display(host_for_take(out))
@@ -140,7 +106,7 @@ def record(args, pad, out, raw, log):
                                          axis_active(event.code, event.value, axes[event.code]))
                 if pauses.fire(time.monotonic()):
                     index += 1
-                    photograph(out, index, log)
+                    photograph(out, index, log, args.pause_seconds)
     finally:
         if game.poll() is None:
             try:
@@ -161,7 +127,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", help="gamepad /dev/input/eventN or by-id event symlink")
     parser.add_argument("--seconds", type=int, default=1800, help="budget from first present")
-    parser.add_argument("--pause-seconds", type=float, default=5)
+    parser.add_argument("--pause-seconds", type=float, default=DEFAULT_PAUSE_SECONDS)
     parser.add_argument("--cpu-limit", type=int, default=99)
     args = parser.parse_args()
     if not 0 < args.pause_seconds < float("inf") or args.seconds < 1 or not 1 <= args.cpu_limit <= 100:
