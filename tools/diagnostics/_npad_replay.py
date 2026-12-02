@@ -168,7 +168,12 @@ def capture(out, route, private, game, locate_host, spool, *, native_sha, profil
                 idle(start_timeout)
             with trace_path.open() as trace, sample_path.open() as polls, err.open(errors="replace") as notices:
                 columns(trace)
-                if polls.readline().rstrip("\n") != (
+                sample_header = polls.readline()
+                while not sample_header.endswith("\n") and time.monotonic_ns() < start_timeout:
+                    idle(start_timeout)
+                    polls.seek(0)
+                    sample_header = polls.readline()
+                if sample_header.rstrip("\n") != (
                         "monotonic_ns\tpresent_frame\tleg\tstate\tdeadline_ns\tbuttons\tlx\tly\trx\try"):
                     raise ValueError("no exact native HID sample clock")
 
@@ -221,6 +226,8 @@ def capture(out, route, private, game, locate_host, spool, *, native_sha, profil
                         idle(deadline)
 
                 def frame(path):
+                    if run_gamescope.display(pid) != display:
+                        raise RuntimeError("owned Gamescope display changed before capture")
                     if run_gamescope.capture(display, path, sys.stderr):
                         raise RuntimeError(f"owned screenshot failed for {path.name}")
                     with Image.open(path) as image:
