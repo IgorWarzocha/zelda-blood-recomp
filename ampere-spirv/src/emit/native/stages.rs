@@ -50,13 +50,15 @@ pub(super) fn fragment_declarations(
         }
         register_base += 4;
     }
-    let component_count = guest.info.fragment_mask.count_ones() as u8;
+    // Every active color target occupies a whole register vec4, including
+    // disabled components. The sample-mask and depth slots follow those vec4s.
+    let color_registers = register_base;
     let depth = if guest.info.fragment_depth {
         let float = module.type_float();
         let pointer = module.type_pointer(StorageClass::Output, float);
         let variable = module.variable(pointer, StorageClass::Output);
         module.decorate(variable, Decoration::BuiltIn(BuiltIn::FragDepth));
-        Some((variable, component_count + 1))
+        Some((variable, color_registers + 1))
     } else {
         None
     };
@@ -68,7 +70,7 @@ pub(super) fn fragment_declarations(
         let pointer = module.type_pointer(StorageClass::Output, array);
         let variable = module.variable(pointer, StorageClass::Output);
         module.decorate(variable, Decoration::BuiltIn(BuiltIn::SampleMask));
-        Some((variable, component_count))
+        Some((variable, color_registers))
     } else {
         None
     };
