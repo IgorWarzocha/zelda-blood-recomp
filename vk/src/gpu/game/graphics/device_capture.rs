@@ -168,12 +168,37 @@ impl RetainedDevice {
         source: &'static str,
     ) -> Result<vk::Pipeline, vk::Result> {
         unsafe {
-            super::create_device_compute_artifact(
+            super::device_pipeline::create_device_compute(
                 self.device(),
                 layout,
                 shader,
                 None,
                 None,
+                false,
+                self.compute_capture(None, source),
+            )
+        }
+    }
+
+    /// Retain driver data for a fixed backend utility needed on device open.
+    /// This does not read or publish guest shader artifacts.
+    ///
+    /// # Safety
+    /// Same layout, shader and lifetime requirements as `create_compute_pipeline`.
+    pub unsafe fn create_cached_compute_utility(
+        &self,
+        layout: vk::PipelineLayout,
+        shader: &DeviceShaderStage<'_>,
+        source: &'static str,
+    ) -> Result<vk::Pipeline, vk::Result> {
+        let device = self.device();
+        unsafe {
+            super::device_pipeline::create_device_compute(
+                device,
+                layout,
+                shader,
+                None,
+                Some(self.pipeline_cache().utility(device)),
                 false,
                 self.compute_capture(None, source),
             )

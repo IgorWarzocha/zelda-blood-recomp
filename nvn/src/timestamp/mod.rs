@@ -201,7 +201,7 @@ impl Engine {
         };
         result.pipeline = unsafe {
             ctx.renderer
-                .create_compute_pipeline(layout, &shader, "nvn.query_report")
+                .create_cached_compute_utility(layout, &shader, "nvn.query_report")
         }?;
         Ok(result)
     }

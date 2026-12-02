@@ -634,6 +634,28 @@ pub unsafe fn create_device_compute_artifact(
         plan.check_pipeline(device, std::slice::from_ref(shader))?;
     }
     let shard = artifact.map(|(a, k)| a.job(device, k)).transpose()?;
+    unsafe {
+        create_device_compute(
+            device,
+            layout,
+            shader,
+            heap,
+            shard.as_ref().map(|job| job.cache()),
+            cache_only,
+            capture,
+        )
+    }
+}
+
+pub(super) unsafe fn create_device_compute(
+    device: &ash::Device,
+    layout: vk::PipelineLayout,
+    shader: &DeviceShaderStage<'_>,
+    heap: Option<&GraphicsHeapPlan>,
+    cache: Option<&crate::gpu::pipeline_cache::PipelineCache>,
+    cache_only: bool,
+    capture: Option<super::DeviceComputeCapture<'_>>,
+) -> Result<vk::Pipeline, vk::Result> {
     let mut s = Stage::new(device, shader)?;
     let spec = s.constants.info();
     let mut stage = Stage::info(
@@ -667,8 +689,8 @@ pub unsafe fn create_device_compute_artifact(
     }
     let result = pipeline_result(
         device,
-        match &shard {
-            Some(job) => job.cache().create_compute(device, &[info]),
+        match cache {
+            Some(cache) => cache.create_compute(device, &[info]),
             None => unsafe {
                 device.create_compute_pipelines(vk::PipelineCache::null(), &[info], None)
             },
