@@ -1,53 +1,10 @@
 """Align an existing gamepad take with its pause images; never launches the game."""
 
 import argparse
-import json
 import math
 from pathlib import Path
-from statistics import median
 
-from .._gamepad_route import ABS, DEFAULT_PAUSE_SECONDS, RIGHT_STICK, raw_pauses
-
-
-def pause_receipts(take, legacy_seconds):
-    rows = [json.loads(line) for line in (take / "pauses.jsonl").read_text().splitlines()]
-    if not rows:
-        raise ValueError("no pause receipts")
-    previous = 0
-    for index, row in enumerate(rows, 1):
-        if row["pause"] != index:
-            raise ValueError("pause receipts are not in contiguous order from 1")
-        detected, finished = (row[name] for name in ("detected_monotonic_ns", "finished_monotonic_ns"))
-        if not previous < detected <= finished:
-            raise ValueError(f"pause {index}: invalid monotonic capture interval")
-        previous = finished
-        if "image" in row and row["image"] != f"pause-{index:03}.png":
-            raise ValueError(f"pause {index}: unexpected image name: {row['image']!r}")
-    seconds = rows[0].get("pause_seconds", legacy_seconds)
-    if not math.isfinite(seconds) or seconds <= 0 or any(
-        row.get("pause_seconds", legacy_seconds) != seconds for row in rows
-    ):
-        raise ValueError("invalid or inconsistent pause duration in receipts")
-    return rows, seconds
-
-
-def align(take, rows, seconds, limit_ms):
-    pauses, trailing = raw_pauses(take / "xbox.evemu", seconds)
-    trailing_match = len(rows) == len(pauses) + 1 and len(pauses) >= 2 and trailing is not None
-    if not trailing_match and len(pauses) != len(rows):
-        raise ValueError(f"{len(pauses)} observed raw pauses vs {len(rows)} receipts; alignment unverified")
-    offsets = [
-        row["detected_monotonic_ns"] / 1e9 - pause.due for row, pause in zip(rows, pauses)
-    ]
-    origin = median(offsets)
-    if trailing_match:
-        offsets.append(rows[-1]["detected_monotonic_ns"] / 1e9 - trailing.due)
-        pauses.append(trailing)
-    errors = [(offset - origin) * 1000 for offset in offsets]
-    if max(map(abs, errors)) > limit_ms:
-        raise ValueError(f"ordered alignment exceeds ±{limit_ms:g} ms: "
-                         + ", ".join(f"{error:+.2f}" for error in errors))
-    return pauses, origin, errors, trailing_match
+from .._gamepad_route import ABS, CANONICAL_ROUTE, DEFAULT_PAUSE_SECONDS, RIGHT_STICK, align, pause_receipts, route_metadata
 
 
 def contact_sheet(rows, take, path):
@@ -74,28 +31,36 @@ def contact_sheet(rows, take, path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("take", type=Path, help="take directory containing xbox.evemu and pauses.jsonl")
+    parser.add_argument("take", nargs="?", type=Path, default=CANONICAL_ROUTE,
+                        help="take containing xbox.evemu and pauses.jsonl (default: committed Kokiri Forest take)")
+    parser.add_argument("--reference-images", type=Path, metavar="DIR", help="private directory with the pause PNGs")
     parser.add_argument("--pause-seconds", type=float, default=DEFAULT_PAUSE_SECONDS,
                         help="threshold for older takes without pause_seconds in their receipts (default: %(default)s)")
     parser.add_argument("--max-error-ms", type=float, default=50,
                         help="maximum deviation from fitted monotonic offset (default: %(default)s)")
-    parser.add_argument("--contact-sheet", action="store_true", help="write review-contact-sheet.jpg in the take")
+    parser.add_argument("--contact-sheet", action="store_true", help="write review-contact-sheet.jpg beside the PNGs")
     args = parser.parse_args()
     if not 0 < args.max_error_ms < float("inf"):
         parser.error("--max-error-ms must be positive and finite")
+    portable = args.take.resolve() == CANONICAL_ROUTE and args.reference_images is None
+    if portable and args.contact_sheet:
+        parser.error("--contact-sheet for the canonical route requires a separate --reference-images directory")
+    references = args.reference_images or args.take
     try:
-        rows, seconds = pause_receipts(args.take, args.pause_seconds)
+        rows, seconds = pause_receipts(args.take, route_metadata(args.take).get("pause_seconds", args.pause_seconds))
         pauses, origin, errors, trailing = align(args.take, rows, seconds, args.max_error_ms)
         print(f"Neutral threshold {seconds:g} s; fitted raw→monotonic offset {origin:.9f} s")
         if len(rows) == 1:
             print("Only one marker: offset cannot be independently checked.")
         print("Raw controller time only, not guest time or presentation time; initial keys assumed released.")
         print("Control summaries cover the interval between raw pause deadlines, not between presented frames.")
+        if portable:
+            print("Checking anchors only. Reference PNGs are private; no checkpoint images inspected.")
         print("Pause  Neutral raw  Due raw      Fit delta  Capture ms  Image / capture error")
         missing = False
         for index, (row, pause, error) in enumerate(zip(rows, pauses, errors)):
             image = row.get("image")
-            if image is None or not (args.take / image).is_file():
+            if image is None or (not portable and not (references / image).is_file()):
                 missing = True
                 image = row.get("error", f"missing {image}" if image else "no image")
             capture_ms = (row["finished_monotonic_ns"] - row["detected_monotonic_ns"]) / 1e6
@@ -108,8 +73,8 @@ def main():
                 camera = " (camera-only input)" if controls and controls <= RIGHT_STICK else ""
                 print(f"       {index:03}→{index + 1:03} threshold-active controls: {names or 'none'}{camera}")
         if args.contact_sheet:
-            path = args.take / "review-contact-sheet.jpg"
-            contact_sheet(rows, args.take, path)
+            path = references / "review-contact-sheet.jpg"
+            contact_sheet(rows, references, path)
             print(f"Contact sheet: {path}")
         return 2 if missing else 0
     except (OSError, TypeError, ValueError, KeyError, ImportError) as error:
