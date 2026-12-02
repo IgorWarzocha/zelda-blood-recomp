@@ -5,14 +5,20 @@ use shader_prep::{ArchivePair, ArchiveStageReport, CpuPreparationTarget};
 
 #[derive(Clone, Copy)]
 enum Job {
-    Independent([u8; 32], CanonicalSampledDomain),
+    Independent([u8; 32], Variant),
     Pair(ArchivePair),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Variant {
+    Original(CanonicalSampledDomain),
+    GuardedConstants,
 }
 
 impl Job {
     fn identity(self) -> String {
         match self {
-            Self::Independent(id, domain) => format!("source={} domain={domain:?}", hex(id)),
+            Self::Independent(id, variant) => format!("source={} variant={variant:?}", hex(id)),
             Self::Pair(pair) => format!("task={} mesh={}", hex(pair.task), hex(pair.mesh)),
         }
     }
@@ -50,16 +56,21 @@ impl State {
             return Ok(false);
         }
         let mixed = stages.mixed_sampled_candidates();
+        let guarded = stages.guarded_constants_candidates();
         let jobs: Vec<_> = roster
             .candidates()
             .iter()
             .flat_map(|id| {
-                let base = Job::Independent(*id, Float);
-                let optional = mixed
+                let base = Job::Independent(*id, Variant::Original(Float));
+                let mixed = mixed
                     .binary_search(id)
                     .ok()
-                    .map(|_| Job::Independent(*id, FloatAndUint2D));
-                std::iter::once(base).chain(optional)
+                    .map(|_| Job::Independent(*id, Variant::Original(FloatAndUint2D)));
+                let guarded = guarded
+                    .binary_search(id)
+                    .ok()
+                    .map(|_| Job::Independent(*id, Variant::GuardedConstants));
+                std::iter::once(base).chain(mixed).chain(guarded)
             })
             .chain(roster.paired_candidates().iter().copied().map(Job::Pair))
             .collect();
@@ -81,11 +92,13 @@ impl State {
                 use nvn::StageLibrary::Skipped;
                 let mut pair_or_solo = Vec::with_capacity(2);
                 let mut layout = Vec::new();
-                let mut add = |source: &n::Source, domain| {
-                    let spec = target
-                        .original_domain(source, domain)
-                        .map_err(fault)?
-                        .ok_or_else(|| fault("checked GPL candidate lost its sampled domain"))?;
+                let mut add = |source: &n::Source, variant| {
+                    let spec = match variant {
+                        Variant::Original(domain) => target.original_domain(source, domain),
+                        Variant::GuardedConstants => target.original_guarded_constants(source),
+                    }
+                    .map_err(fault)?
+                    .ok_or_else(|| fault("checked GPL candidate lost its executable domain"))?;
                     if !spec.images.is_empty() && !caps.null_descriptor {
                         return Ok::<_, BootFault>(false);
                     }
@@ -99,13 +112,14 @@ impl State {
                     Ok(true)
                 };
                 let compatible = match job {
-                    Job::Independent(id, domain) => {
+                    Job::Independent(id, variant) => {
                         let source = n::Source::load_original(root, &id).map_err(fault)?;
-                        add(&source, domain)?
+                        add(&source, variant)?
                     }
                     Job::Pair(pair) if caps.task_shader && caps.mesh_shader => {
                         let (task, mesh) = pair.load(root).map_err(fault)?;
-                        add(&task, Float)? && add(&mesh, Float)?
+                        add(&task, Variant::Original(Float))?
+                            && add(&mesh, Variant::Original(Float))?
                     }
                     Job::Pair(_) => false,
                 };
@@ -169,12 +183,16 @@ impl State {
         let all_graphics = stages.sources - stages.compute_sources;
         let base = roster.candidates().len();
         let pairs = roster.paired_candidates().len();
+        let guarded = jobs
+            .iter()
+            .filter(|job| matches!(job, Job::Independent(_, Variant::GuardedConstants)))
+            .count();
         let [report, pair_report] = reports;
         let rss_after = platform::memory::memory_pressure().and_then(|p| p.rss_bytes);
         let device_local_after = device.local_memory_budget();
         device_local_peak = device_local_peak.max(device_local_after.map(|sample| sample[0]));
         eprintln!(
-            "nvn: archive driver GPL sources={all_graphics} base={base} mixed={} \
+            "nvn: archive driver GPL sources={all_graphics} base={base} mixed={} guarded_constants={guarded} \
              coupled_sources={} rate_export={} noncanonical_vertex={} unready={} \
              cache_only_accepted={} created={} declined={} failed={} elapsed_ms={} \
              paired_declared={} paired_distinct_task={} paired_candidates={pairs} \
@@ -183,7 +201,7 @@ impl State {
              device_local_sampled_peak={device_local_peak:?} \
              rss_before={rss_before:?} rss_after={rss_after:?} installed_handles=0 \
              scope=default-rate-stage-and-pair not_executable_coverage=true",
-            jobs.len() - base - pairs,
+            jobs.len() - base - pairs - guarded,
             roster.coupled,
             roster.exports_rate,
             roster.noncanonical_vertex,

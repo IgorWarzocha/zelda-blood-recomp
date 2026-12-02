@@ -8,7 +8,7 @@ const NAME: &str = n::ARCHIVE_STAGE_PASS;
 // Original GPL candidates add at most one digest per archive source.
 const LIMIT: u64 = 16 * 1024 * 1024;
 // Bump when the archive stage/candidate planning or report contract changes.
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 
 #[derive(Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct Inputs {

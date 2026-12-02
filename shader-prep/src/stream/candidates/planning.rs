@@ -69,20 +69,56 @@ impl Candidates {
         root: &Path,
         originals: &[[u8; 32]],
         target: CpuPreparationTarget,
+        progress: impl FnMut(usize, usize) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.append_originals(
+            root,
+            originals,
+            target,
+            OriginalVariant::MixedSampled,
+            progress,
+        )
+    }
+
+    pub fn append_guarded_constants(
+        &mut self,
+        root: &Path,
+        originals: &[[u8; 32]],
+        target: CpuPreparationTarget,
+        progress: impl FnMut(usize, usize) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.append_originals(
+            root,
+            originals,
+            target,
+            OriginalVariant::GuardedConstants,
+            progress,
+        )
+    }
+
+    fn append_originals(
+        &mut self,
+        root: &Path,
+        originals: &[[u8; 32]],
+        target: CpuPreparationTarget,
+        kind: OriginalVariant,
         mut progress: impl FnMut(usize, usize) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        self.mixed_sampled_start = Some(self.jobs.len());
         for (index, &original) in originals.iter().enumerate() {
             if index % 32 == 0 {
                 progress(index, originals.len())?;
             }
             let source = n::Source::load_original(root, &original)?;
-            let Some(spec) =
-                target.original_domain(&source, n::CanonicalSampledDomain::FloatAndUint2D)?
-            else {
-                return Err("nominated archive stage has no mixed sampled domain".into());
+            let spec = match kind {
+                OriginalVariant::MixedSampled => Some(
+                    target
+                        .original_domain(&source, n::CanonicalSampledDomain::FloatAndUint2D)?
+                        .ok_or("nominated archive stage has no mixed sampled domain")?,
+                ),
+                OriginalVariant::GuardedConstants => target.original_guarded_constants(&source)?,
             };
-            if !spec.runtime_sampled_images {
+            let Some(spec) = spec else { continue };
+            if !spec.images.is_empty() && !spec.runtime_sampled_images {
                 continue;
             }
             let identity = n::compilation_identity(&source, &spec).map_err(|e| e.to_string())?;
@@ -93,6 +129,7 @@ impl Candidates {
                     spec,
                     profiles: Vec::new(),
                 }],
+                original_variant: Some(kind),
             });
         }
         progress(originals.len(), originals.len())
@@ -263,6 +300,7 @@ impl Candidates {
                     .or_insert_with(|| Job {
                         identity,
                         variants: Vec::new(),
+                        original_variant: None,
                     })
                     .variants
                     .push(variant);

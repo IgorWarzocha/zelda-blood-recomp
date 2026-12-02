@@ -1,4 +1,4 @@
-//! Asset-proved vertex variants share the ordinary bounded CPU work stream.
+//! Asset-proved vertex layouts and bounded original variants share the CPU work stream.
 mod metadata;
 mod planning;
 pub(super) mod selected;
@@ -24,12 +24,18 @@ struct Variant {
 struct Job {
     identity: [u8; 32],
     variants: Vec<Variant>,
+    original_variant: Option<OriginalVariant>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum OriginalVariant {
+    MixedSampled,
+    GuardedConstants,
 }
 
 #[derive(Default)]
 pub(super) struct Candidates {
     jobs: Vec<Job>,
-    mixed_sampled_start: Option<usize>,
     pub identity: Option<[u8; 32]>,
     metadata: metadata::Metadata,
 }
@@ -69,8 +75,16 @@ impl Candidates {
     }
 
     pub fn mixed_sampled_original(&self, index: usize) -> Option<[u8; 32]> {
-        let first = self.mixed_sampled_start?;
-        (index >= first).then(|| self.jobs[index].variants[0].original)
+        self.original_for(index, OriginalVariant::MixedSampled)
+    }
+
+    pub fn guarded_constants_original(&self, index: usize) -> Option<[u8; 32]> {
+        self.original_for(index, OriginalVariant::GuardedConstants)
+    }
+
+    fn original_for(&self, index: usize, kind: OriginalVariant) -> Option<[u8; 32]> {
+        let job = self.jobs.get(index)?;
+        (job.original_variant == Some(kind)).then(|| job.variants[0].original)
     }
 
     pub fn metadata(&self) -> String {

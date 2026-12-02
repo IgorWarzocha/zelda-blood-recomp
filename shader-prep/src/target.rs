@@ -20,10 +20,49 @@ pub struct CpuPreparationTarget {
 }
 
 impl CpuPreparationTarget {
-    pub fn original_specialization(
+    /// Nominate canonical Vertex sources whose real user-bank extents must
+    /// still be qualified at invocation. Never guess bound extents or add
+    /// alternatives for each bank or image-domain combination.
+    pub(super) fn may_need_guarded_constants(
+        self,
+        program: n::ProgramInfo,
+        constants: &[n::ConstantUse],
+    ) -> bool {
+        self.canonical_vertex_inputs
+            && program.stage == n::Stage::Vertex
+            && matches!(program.driver.kind, n::DriverKind::Graphics { .. })
+            && constants
+                .iter()
+                .any(|used| (3..17).contains(&used.bank) && used.minimum_bytes != 0)
+    }
+
+    /// The ordinary Float image domain with the emitter's exact reached-load
+    /// guards, used when an invocation cannot qualify its user bank spans.
+    /// Keep the fast original separate; do not multiply image domains.
+    pub fn original_guarded_constants(
         self,
         source: &n::Source,
-    ) -> Result<n::Specialization, String> {
+    ) -> Result<Option<n::Specialization>, String> {
+        if source.task().is_some() {
+            return Ok(None);
+        }
+        let analysis = source.analysis().map_err(|e| e.to_string())?;
+        if !self.may_need_guarded_constants(analysis.program, &analysis.native_constants) {
+            return Ok(None);
+        }
+        let Some(mut spec) = self.original_domain(source, n::CanonicalSampledDomain::Float)? else {
+            return Ok(None);
+        };
+        if !spec.qualified_constant_domain
+            || (!spec.images.is_empty() && !spec.runtime_sampled_images)
+        {
+            return Ok(None);
+        }
+        spec.qualified_constant_domain = false;
+        Ok(Some(spec))
+    }
+
+    pub fn original_specialization(self, source: &n::Source) -> Result<n::Specialization, String> {
         self.original_domain(source, n::CanonicalSampledDomain::Float)?
             .ok_or_else(|| "source image uses are not eligible for canonical sampled layout".into())
     }

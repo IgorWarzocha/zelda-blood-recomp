@@ -23,11 +23,29 @@ pub struct ArchiveStageReport {
     pub reused: bool,
     candidate_jobs: usize,
     compute_candidates: Vec<[u8; 32]>,
-    mixed_sampled_sources: Vec<[u8; 32]>,
-    mixed_sampled_candidates: Vec<[u8; 32]>,
+    mixed_sampled: VariantRoster,
+    guarded_constants: VariantRoster,
     typed_sources: Vec<String>,
     source_failures: Vec<Issue>,
     candidate_failures: Vec<Issue>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct VariantRoster {
+    sources: Vec<[u8; 32]>,
+    ready: Vec<[u8; 32]>,
+}
+
+impl VariantRoster {
+    fn is_accounted(&self, products: usize) -> bool {
+        self.sources.len() <= products
+            && self.sources.windows(2).all(|pair| pair[0] < pair[1])
+            && self.ready.windows(2).all(|pair| pair[0] < pair[1])
+            && self
+                .ready
+                .iter()
+                .all(|id| self.sources.binary_search(id).is_ok())
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -47,7 +65,13 @@ impl ArchiveStageReport {
     /// Archive-source IDs with the optional mixed image executable present in
     /// the ordinary checked store. This is CPU readiness, not a driver proof.
     pub fn mixed_sampled_candidates(&self) -> &[[u8; 32]] {
-        &self.mixed_sampled_candidates
+        &self.mixed_sampled.ready
+    }
+
+    /// Canonical Vertex companions whose original guarded CPU artifact is
+    /// present. A failed live extent proof selects these, never the fast code.
+    pub fn guarded_constants_candidates(&self) -> &[[u8; 32]] {
+        &self.guarded_constants.ready
     }
 
     fn is_accounted(&self) -> bool {
@@ -71,20 +95,14 @@ impl ArchiveStageReport {
                 .compute_candidates
                 .windows(2)
                 .all(|pair| pair[0] < pair[1])
-            && self.mixed_sampled_sources.len() <= self.products
-            && self.mixed_sampled_candidates.len() <= self.candidate_products
+            && self.mixed_sampled.is_accounted(self.products)
+            && self.guarded_constants.is_accounted(self.products)
             && self
-                .mixed_sampled_sources
-                .windows(2)
-                .all(|pair| pair[0] < pair[1])
-            && self
-                .mixed_sampled_candidates
-                .windows(2)
-                .all(|pair| pair[0] < pair[1])
-            && self
-                .mixed_sampled_candidates
-                .iter()
-                .all(|id| self.mixed_sampled_sources.binary_search(id).is_ok())
+                .mixed_sampled
+                .ready
+                .len()
+                .checked_add(self.guarded_constants.ready.len())
+                .is_some_and(|ready| ready <= self.candidate_products)
             && self
                 .candidate_products
                 .checked_add(self.candidate_unavailable)
@@ -300,7 +318,13 @@ fn prepare_originals(
                                     .iter()
                                     .any(|usage| usage.supports_canonical_uint())
                             {
-                                report.mixed_sampled_sources.push(digests[index]);
+                                report.mixed_sampled.sources.push(digests[index]);
+                            }
+                            if target.may_need_guarded_constants(
+                                artifact.program,
+                                &artifact.interface.constants,
+                            ) {
+                                report.guarded_constants.sources.push(digests[index]);
                             }
                             if artifact.stage != n::Stage::Compute {
                                 report.libraries.original(
@@ -345,7 +369,8 @@ fn prepare_originals(
     report
         .libraries
         .qualify_pairs(declared_pairs, &ready_pair_members);
-    report.mixed_sampled_sources.sort_unstable();
+    report.mixed_sampled.sources.sort_unstable();
+    report.guarded_constants.sources.sort_unstable();
     Ok(report)
 }
 
@@ -369,9 +394,16 @@ fn prepare_candidates(
     const MIXED_LAYOUTS: &str = "Planning archive sampled layouts";
     candidates.append_mixed_sampled(
         root,
-        &report.mixed_sampled_sources,
+        &report.mixed_sampled.sources,
         target,
         |done, total| progress(MIXED_LAYOUTS, done, total),
+    )?;
+    const GUARDED_CONSTANTS: &str = "Planning guarded vertex constant banks";
+    candidates.append_guarded_constants(
+        root,
+        &report.guarded_constants.sources,
+        target,
+        |done, total| progress(GUARDED_CONSTANTS, done, total),
     )?;
     const CANDIDATES: &str = "Preparing archive shader variants";
     let assigned: Vec<_> = if retry {
@@ -405,7 +437,10 @@ fn prepare_candidates(
                 Some(candidates::Event::Ready { index, .. }) => {
                     report.candidate_products += 1;
                     if let Some(original) = candidates.mixed_sampled_original(index) {
-                        report.mixed_sampled_candidates.push(original);
+                        report.mixed_sampled.ready.push(original);
+                    }
+                    if let Some(original) = candidates.guarded_constants_original(index) {
+                        report.guarded_constants.ready.push(original);
                     }
                 }
                 Some(candidates::Event::Unavailable {
@@ -438,7 +473,8 @@ fn prepare_candidates(
     report
         .candidate_failures
         .sort_unstable_by_key(|issue| issue.index);
-    report.mixed_sampled_candidates.sort_unstable();
+    report.mixed_sampled.ready.sort_unstable();
+    report.guarded_constants.ready.sort_unstable();
     Ok(true)
 }
 
