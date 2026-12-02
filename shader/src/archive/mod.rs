@@ -190,7 +190,13 @@ impl Discovery {
         let task = stages
             .iter()
             .find(|s| s.stage == crate::Stage::Task)
-            .map(|s| ampere::identity(s.control, s.code).map(|id| (s.control, id)))
+            .map(|s| {
+                // Live ingestion retains the declared task bytes, not the
+                // full archive descriptor slice with its alignment padding.
+                let (control, code) = ampere::source_parts(s.control, s.code)?;
+                let id = ampere::identity(control, code)?;
+                Ok::<_, ampere::Error>((control, id))
+            })
             .transpose()
             .map_err(|err| Error(format!("{label}: task identity: {err:?}")))?;
         let mut program_stages = Vec::new();
@@ -199,7 +205,7 @@ impl Discovery {
                 // Portable NVN source already requires no native lowering.
                 continue;
             }
-            let pairing = if ampere::native_kind(stage.control).is_some() {
+            let pairing = if stage.stage == crate::Stage::Mesh {
                 task
             } else {
                 None
