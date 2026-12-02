@@ -24,6 +24,7 @@ pub(super) fn prepare(
         "nvn: pipeline preparation INCOMPLETE native=true compiler={compiler} scope=archive \
          programs={} declarations={} sources={} completed={} products={} \
          runtime_specialization={} unavailable={} candidate_products={} candidate_unavailable={} \
+         stage_pass_reused={} \
          uncovered=runtime-specializations,driver-pipelines",
         stages.declared_programs,
         stages.declared_stages,
@@ -34,6 +35,7 @@ pub(super) fn prepare(
         stages.unavailable,
         stages.candidate_products,
         stages.candidate_unavailable,
+        stages.reused,
     );
     // This preparation-only path is intentionally not called by ordinary boot
     // until its stage producer and live driver owner can prove full coverage.

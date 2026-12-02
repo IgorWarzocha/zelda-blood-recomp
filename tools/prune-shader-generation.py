@@ -2,17 +2,21 @@
 """Dry-run or remove attributed products of an explicitly retired native compiler."""
 import argparse
 from collections import defaultdict
+from contextlib import nullcontext
+import fcntl
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import stat
 
-from server_preparation_transport import HEX, safe_destination
+from server_preparation_transport import HEX, revoke_archive_stage_pass, safe_destination
 
 
 ARTIFACT = re.compile(r"native-artifacts/([a-f0-9]{64}\.spv-cache)\Z")
-WORK = re.compile(r"[a-f0-9]{64}-[01]-(?:(?:native|legacy)-)?\d+(?:-[01]){4}\Z")
+WORK = re.compile(r"[a-f0-9]{64}-[01]-(?:(?:native|legacy)-)?\d+(?:-[01]){4}(?:-[01]-[0-3])?\Z")
+ARTIFACT_FORMATS = {b"TKNSPV01", b"TKNSPV02", b"TKNSPV03"}
 
 
 def retired_artifacts(root, compiler, ledger):
@@ -97,6 +101,19 @@ def coverage(root, compiler):
 
 def prune(args):
     profile = args.profile.resolve()
+    lease_path = profile / "native-profile.lock"
+    flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW
+    with (os.fdopen(os.open(lease_path, flags, 0o600), "r+b") if args.apply
+          else nullcontext()) as lease:
+        if lease is not None:
+            try:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise ValueError("gameplay or preparation already owns the selected profile") from error
+        prune_locked(args, profile)
+
+
+def prune_locked(args, profile):
     cache = safe_destination(profile, Path("shader-cache"))
     root = safe_destination(cache, Path("native-source"))
     target = safe_destination(cache, Path("native-preparation-target.tsv"))
@@ -121,13 +138,15 @@ def prune(args):
         with path.open("rb") as f:
             header = f.read(40)
             f.seek(0)
-            checked = (header[:8] == b"TKNSPV01" and header[8:40].hex() == path.stem
+            checked = (header[:8] in ARTIFACT_FORMATS and header[8:40].hex() == path.stem
                        and hashlib.file_digest(f, "sha256").hexdigest() in digests)
         if checked:
             artifacts.append((path, status))
         else:
             unproved += 1
     reports = list(coverage(root, args.retired_compiler))
+    if args.apply and artifacts:
+        revoke_archive_stage_pass(root)
     for label, files in (("artifacts", artifacts), ("coverage", reports), ("job receipts", journals)):
         if args.apply:
             for path, before in files:

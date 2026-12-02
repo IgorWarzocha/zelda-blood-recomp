@@ -63,6 +63,10 @@ impl Candidates {
         self.jobs.len()
     }
 
+    pub fn job_identity(&self, index: usize) -> Option<[u8; 32]> {
+        self.jobs.get(index).map(|job| job.identity)
+    }
+
     pub fn metadata(&self) -> String {
         self.metadata.json(self.identity.as_ref())
     }

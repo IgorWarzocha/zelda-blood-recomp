@@ -283,5 +283,5 @@ pub(super) fn remember(root: &Path, key: &[u8; 32], artifact: &Artifact) -> Resu
         &zstd::stream::encode_all(payload.as_slice(), 1).map_err(|e| e.to_string())?,
     );
     bytes.extend_from_slice(&crate::sha256::sha256(&bytes));
-    crate::ampere::provenance::atomic(&path(root, key), &bytes)
+    crate::ampere::provenance::publish_stage_product(root, &path(root, key), &bytes)
 }

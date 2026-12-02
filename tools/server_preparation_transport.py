@@ -11,6 +11,13 @@ from server_verified_files import Parents, VerifiedFiles, identity
 
 
 HEX = re.compile(r"[0-9a-f]{64}\Z")
+STAGE_PRODUCT_DIRS = {"originals", "native-artifacts", "native-eligibility"}
+
+
+def revoke_archive_stage_pass(native_source):
+    # Keep in sync with shader::native::ARCHIVE_STAGE_PASS. Caller owns the
+    # destination profile lease; revoke before replacing or removing a key.
+    (native_source / "archive-stage-pass.receipt").unlink(missing_ok=True)
 
 
 def atomic_text(path, value):
@@ -130,6 +137,8 @@ def _publish_files(session, records, verified, root, node):
                 stamp = identity(os.fstat(output.fileno()))
             if actual != expected:
                 raise ValueError(f"producer file checksum mismatch: {relative}")
+            if relative.parts[0] in STAGE_PRODUCT_DIRS and target.exists():
+                revoke_archive_stage_pass(root)
             os.replace(temporary, target)
             # Rename may update ctime; verify the published object is still
             # the inode whose copied bytes were checked, then retain it.

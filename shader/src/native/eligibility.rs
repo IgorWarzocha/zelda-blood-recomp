@@ -78,7 +78,7 @@ impl Compiler {
             }
             _ => ArchiveEligibility::Typed,
         };
-        if let Some(path) = path {
+        if let Some((root, path)) = self.directory.as_ref().zip(path) {
             let mut bytes = MAGIC.to_vec();
             bytes.extend_from_slice(&key);
             analysis.program.put(&mut bytes);
@@ -88,7 +88,7 @@ impl Compiler {
                 ArchiveEligibility::Graphics => 2,
             });
             bytes.extend_from_slice(&crate::sha256::sha256(&bytes));
-            crate::ampere::provenance::atomic(&path, &bytes)
+            crate::ampere::provenance::publish_stage_product(root, &path, &bytes)
                 .map_err(CompileFailure::SourcePersistence)?;
         }
         Ok(eligibility)

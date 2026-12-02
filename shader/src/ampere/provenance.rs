@@ -11,6 +11,25 @@ use std::{
 const ORIGINAL: &[u8; 8] = b"TKNOR001";
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
+pub const ARCHIVE_STAGE_PASS: &str = "archive-stage-pass.receipt";
+
+/// Publishing an immutable new key is additive; replacing a retained key can
+/// revoke a completed archive stage pass. Invalidate before the replacement so
+/// interruption cannot resurrect the old witness. The profile owner excludes
+/// pruning and pass publication while worker writes are in flight.
+pub(crate) fn publish_stage_product(root: &Path, path: &Path, bytes: &[u8]) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => match fs::remove_file(root.join(ARCHIVE_STAGE_PASS)) {
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(format!("invalidate archive stage pass: {error}")),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+        Err(error) => return Err(format!("stat {}: {error}", path.display())),
+    }
+    atomic(path, bytes)
+}
+
 pub(crate) fn atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     fs::create_dir_all(path.parent().ok_or("native provenance parent")?)
@@ -93,7 +112,7 @@ pub(crate) fn remember_original(
     }
     let checksum = sha256(&data);
     data.extend_from_slice(&checksum);
-    atomic(&path, &data)
+    publish_stage_product(root, &path, &data)
 }
 
 type Original<'a> = (&'a [u8], &'a [u8], Option<(&'a [u8], u64)>);

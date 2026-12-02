@@ -1,4 +1,5 @@
 //! Preparation API and worker ownership; no guest emission or optimizer policy.
+pub use crate::ampere::provenance::ARCHIVE_STAGE_PASS;
 pub use super::cache::ArtifactUse;
 pub use super::optimizer::OptimizerCancellation;
 use super::*;

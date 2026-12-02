@@ -51,6 +51,12 @@ impl PreparedBacking {
         }
         Ok(())
     }
+
+    /// Identity of the immutable prepared index and image, not the path of
+    /// their directory or symlink. Used by downstream pass owners.
+    pub fn identity(&self) -> [u8; 32] {
+        sha256(format!("{}\n{}", self.index, self.image).as_bytes())
+    }
 }
 
 /// An absent or stale local receipt triggers visible real discovery. Explicit
@@ -92,11 +98,12 @@ fn load_current(root: &Path, romfs: &Path) -> Result<Inventory, Error> {
             .copied()
             .ok_or_else(|| failure(format!("missing pointer {key}")))
     };
-    if fields.len() != 9
-        || get("version")? != "2"
+    if fields.len() != 10
+        || get("version")? != "3"
         || get("parser")? != super::super::discovery_identity()
         || get("romfs_index")? != before.index
         || get("romfs_image")? != before.image
+        || get("originals_owner")? != originals_owner(root)?
     {
         return Err(failure("pointer contract/backing identity mismatch"));
     }
@@ -117,6 +124,21 @@ fn load_current(root: &Path, romfs: &Path) -> Result<Inventory, Error> {
     }
     before.check(romfs)?;
     Ok(inventory)
+}
+
+fn originals_owner(root: &Path) -> Result<String, Error> {
+    let meta = fs::symlink_metadata(root.join("originals"))
+        .map_err(|error| failure(format!("originals owner: {error}")))?;
+    if !meta.is_dir() {
+        return Err(failure("originals owner is not a directory"));
+    }
+    // No directory mtime or ctime: later immutable source insertions are safe.
+    Ok(format!(
+        "{},{},{:?}",
+        meta.dev(),
+        meta.ino(),
+        meta.created().ok()
+    ))
 }
 
 /// Publish the immutable plan first, then its small atomic discovery pointer.
@@ -143,7 +165,7 @@ pub fn write_plan(
     let path = root.join(&relative);
     atomic(&path, &bytes).map_err(Error)?;
     let pointer = format!(
-        "version\t2\nparser\t{}\nplan_sha256\t{}\npayload_sha256\t{}\ninventory_sha256\t{}\nassets_identity\t{}\nplan\t{relative}\nromfs_index\t{}\nromfs_image\t{}\n",
+        "version\t3\nparser\t{}\nplan_sha256\t{}\npayload_sha256\t{}\ninventory_sha256\t{}\nassets_identity\t{}\nplan\t{relative}\nromfs_index\t{}\nromfs_image\t{}\noriginals_owner\t{}\n",
         super::super::discovery_identity(),
         hex(&plan_sha),
         hex(&payload_sha),
@@ -151,6 +173,7 @@ pub fn write_plan(
         hex(&inventory.identity),
         before.index,
         before.image,
+        originals_owner(root)?,
     );
     before.check(romfs)?;
     atomic(&root.join(POINTER), pointer.as_bytes()).map_err(Error)?;
