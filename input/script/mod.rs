@@ -3,6 +3,7 @@
 mod live;
 mod play;
 mod record;
+pub(crate) mod replay;
 
 use crate::map::{Action, action_from_name, action_name};
 

@@ -2,7 +2,7 @@
 
 use std::sync::{Mutex, OnceLock};
 
-use crate::map::{NpadButtons, Stick, action_from_name};
+use crate::map::{NpadButtons, Stick};
 
 pub fn live_apply(buttons: &mut NpadButtons, left: &mut Stick, right: &mut Stick) {
     static PATH: OnceLock<Option<String>> = OnceLock::new();
@@ -35,25 +35,39 @@ fn read_file(path: &str) -> (NpadButtons, Stick, Stick) {
     let Some(line) = text.lines().next() else {
         return (bits, left, right);
     };
-    for token in line.split(|ch: char| matches!(ch, ' ' | ',' | '\t' | '\r')) {
+    let _ = parse_state(line, &mut bits, &mut left, &mut right);
+    (bits, left, right)
+}
+
+/// Merge a line as before. Return whether every nonempty token was understood
+/// so the prebuffered replay decoder can reject an incomplete state.
+pub(super) fn parse_state(
+    line: &str,
+    bits: &mut NpadButtons,
+    left: &mut Stick,
+    right: &mut Stick,
+) -> bool {
+    let mut complete = true;
+    for token in line.split([' ', ',', '\t', '\r']).filter(|s| !s.is_empty()) {
         if let Some((stick, rest)) = token.split_once(':').filter(|(name, _)| {
             name.eq_ignore_ascii_case("LSTICK") || name.eq_ignore_ascii_case("RSTICK")
         }) {
             if let Some((x, y)) = pair(rest) {
                 let sample = Stick { x, y };
                 if stick.eq_ignore_ascii_case("LSTICK") {
-                    left = sample;
+                    *left = sample;
                 } else {
-                    right = sample;
+                    *right = sample;
                 }
+                continue;
             }
-        } else if let Some(action) = action_from_name(token) {
-            if !action.is_stick_direction() {
-                bits = bits.union(NpadButtons::bit(action));
-            }
+        } else if let Some(action) = super::action_of(token) {
+            *bits = bits.union(NpadButtons::bit(action));
+            continue;
         }
+        complete = false;
     }
-    (bits, left, right)
+    complete
 }
 
 fn pair(text: &str) -> Option<(i32, i32)> {

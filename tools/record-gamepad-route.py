@@ -16,6 +16,7 @@ With no TAKE, --check-route uses the committed Kokiri Forest input. A headless
 import argparse
 from contextlib import closing
 from datetime import datetime, timezone
+import hashlib
 import json
 import math
 import os
@@ -91,7 +92,7 @@ def record(args, pad, out, raw, log, clock):
         pauses.event(now, ABS, code, axis_active(code, info.value, info))
     env = os.environ | {"DKB_INPUT_RECORD": str(out / "guest-input.txt")}
     for prefix in ("DKB_", "TOTK_"):
-        for key in ("INPUT_SCRIPT", "LIVE_INPUT"):
+        for key in ("INPUT_SCRIPT", "LIVE_INPUT", "INPUT_REPLAY"):
             env.pop(prefix + key, None)
     command = [sys.executable, str(ROOT / "tools/run-game.py"), "performance",
                "--visible-gamescope", "--movie-only", "--cpu-limit", str(args.cpu_limit),
@@ -175,27 +176,41 @@ def replay(args, out):
     for name in ("account.uid", "totk.ini"):
         shutil.copy2(profile_source / name, profile / name)
     shutil.copytree(profile_source / "save", profile / "save")
+    copied = {}
+    for path in sorted(profile.rglob("*")):
+        if path.is_file():
+            with path.open("rb") as stream:
+                copied[str(path.relative_to(profile))] = hashlib.file_digest(stream, "sha256").hexdigest()
+    (out / "profile-source.json").write_text(json.dumps(dict(path=str(profile_source), copied=copied), indent=2) + "\n")
     # Keep guest save/settings writes private; reuse the warm shader cache.
     (profile / "shader-cache").symlink_to(profile_source / "shader-cache", target_is_directory=True)
-    live = out / "live-input.txt"
-    write_live_input(live, "")
+    spool = out / "input-replay.txt"
+    spool.touch(exist_ok=False)
     env = os.environ.copy()
     for prefix in ("DKB_", "TOTK_"):
-        for key in ("INPUT_SCRIPT", "LIVE_INPUT", "INPUT_RECORD", "INPUT"):
+        for key in ("INPUT_SCRIPT", "LIVE_INPUT", "INPUT_RECORD", "INPUT", "INPUT_REPLAY"):
             env.pop(prefix + key, None)
-    env.update(DKB_LIVE_INPUT=str(live), DKB_INPUT_RECORD=str(out / "guest-input.txt"), DKB_INPUT="none")
+    # Ordinary live input is bypassed by the replay owner. The runner still
+    # uses its path to witness an external controller request during load.
+    env.update(DKB_LIVE_INPUT=str(spool), DKB_INPUT_REPLAY=str(spool),
+               DKB_INPUT_RECORD=str(out / "guest-input.txt"), DKB_INPUT="none")
+    env["ZELDA_NPAD_PUBLICATION"] = str(out / "npad-publication.tsv")
     native = plan.manifest["native_code"]
     command = [sys.executable, str(ROOT / "tools/run-game.py"), "performance",
                "--private-display", "--movie-only", "--cpu-limit", str(args.cpu_limit),
-               "--profile", str(profile), "--host-executable", plan.manifest["executable"]["path"],
+               "--profile", str(profile),
                "--native-code", native["path"], "--seconds", str(math.ceil(plan.end - plan.first) + 16)]
+    if args.build:
+        command += ["--build"]
+    elif args.host_executable is not None:
+        command += ["--host-executable", str(args.host_executable.resolve(strict=True))]
     if product := native.get("product"):
         command += ["--native-product", product["receipt"]]
     print(f"Headless route replay: {out}", flush=True)
     game = subprocess.Popen(command, cwd=ROOT, env=env)
     try:
         with (out / "replay.jsonl").open("x") as log:
-            plan.run(out, game, lambda: host_for_take(out, required=False), live, log)
+            plan.run(out, game, lambda: host_for_take(out, required=False), spool, log, build=args.build)
         code = game.wait()
         verdict = route_report(plan, source, out)
         report_path = out / "route-readiness.json"
@@ -203,7 +218,7 @@ def replay(args, out):
         print(f"Replay is not qualified: {report_path}", file=sys.stderr, flush=True)
         return code or 2
     finally:
-        write_live_input(live, "")
+        write_live_input(spool, "")
         stop_game(game, out)
 
 
@@ -229,9 +244,12 @@ def main():
     parser.add_argument("--source-run", type=Path, metavar="RUN", help="runner receipt for the original take")
     parser.add_argument("--reference-images", type=Path, metavar="DIR", help="private source checkpoint PNG directory")
     parser.add_argument("--trial", type=Path, metavar="DIR", help="private replay receipt and PNG directory for --check-route")
+    binary = parser.add_mutually_exclusive_group()
+    binary.add_argument("--build", action="store_true", help="rebuild the Rust host before the replay trial")
+    binary.add_argument("--host-executable", type=Path, help="exact retained host executable for the replay trial")
     parser.add_argument("--load-after-pause", type=int, help="last pause before the recorded three load presses")
     parser.add_argument("--source-deadzone", type=float, default=8, metavar="PERCENT",
-                        help="recorded pad dead zone for matching raw timestamps only (default: %(default)s)")
+                        help="recorded pad dead zone for the physical-axis mapping (default: %(default)s)")
     args = parser.parse_args()
     if not 0 < args.pause_seconds < float("inf") or args.seconds < 1 or not 1 <= args.cpu_limit <= 100:
         parser.error("invalid pause, run duration or CPU limit")
@@ -239,6 +257,8 @@ def main():
         parser.error("route modes require a valid source dead zone and no --device")
     if args.replay and args.source_run is None:
         parser.error("--replay requires --source-run")
+    if (args.build or args.host_executable) and not args.replay:
+        parser.error("--build and --host-executable require --replay")
     if args.trial and not args.check_route:
         parser.error("--trial requires --check-route")
     if not (args.replay or args.check_route) and (args.source_run or args.reference_images or args.load_after_pause is not None):

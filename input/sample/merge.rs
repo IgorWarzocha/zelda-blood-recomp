@@ -6,8 +6,8 @@ use crate::envset;
 use crate::hold;
 use crate::keyboard::KeyboardMouse;
 use crate::map::{
-    KEY_COUNT, NpadButtons, Stick, StickSide, key_buttons, mouse_stick, pad_buttons, pad_layout_pick,
-    pad_stick, stick_from_keys,
+    KEY_COUNT, NpadButtons, Stick, StickSide, key_buttons, mouse_stick, pad_buttons,
+    pad_layout_pick, pad_stick, stick_from_keys,
 };
 use crate::script::{self, Clock};
 use crate::window::pad::{self, Mode};
@@ -16,6 +16,28 @@ use crate::window::pad_read;
 const STICK_DIR: i32 = 16384;
 
 pub fn poll(block_game: bool) -> super::NpadSample {
+    if let Some(replay) = script::replay::owner() {
+        // The host UI is not a guest HID poll and cannot consume this route.
+        if !block_game {
+            return neutral();
+        }
+        let present = clock::now();
+        let value = replay
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .poll(present.frames);
+        script::record(
+            value.buttons,
+            value.left,
+            value.right,
+            Clock {
+                frames: present.frames,
+                ticks: present.ticks,
+                world_us: present.world_us,
+            },
+        );
+        return value;
+    }
     let mut sample = merge();
     if block_game
         && (hold::blocking(&hold::TEXT, sample.buttons.0)

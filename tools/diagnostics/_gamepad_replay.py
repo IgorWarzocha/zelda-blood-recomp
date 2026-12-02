@@ -5,6 +5,7 @@ import json
 from math import hypot
 import os
 from pathlib import Path
+import re
 import select
 import sys
 import time
@@ -12,6 +13,7 @@ import time
 from ._gamepad_readiness import bind_source, clock_summary, gameplay_progress, logical_samples, present_anchor, read_jsonl
 from ._gamepad_route import ABS, KEY, SYN, align, pause_receipts, read_evemu, route_metadata
 from PIL import Image
+from ._gamepad_delivery import trace_delivery
 from run_input_route import MENUS, menu_visible, write_live_input
 from run_visual import VisualGate, pixels
 import run_gamescope
@@ -35,8 +37,9 @@ def logical_states(records):
 
 
 def candidate_stick(x, y, dead):
-    # Predictor solely for timestamp matching. Replay emits the original merged
-    # values, not this projection. Compare input/map/eval.rs::pad_stick.
+    # Match the native radial mapping in input/map/eval.rs::pad_stick. The
+    # logical take corroborates it point for point before using intermediate
+    # physical values that the legacy recorder deliberately quantised away.
     magnitude = hypot(x, y)
     if magnitude <= dead * 32767:
         return 0, 0
@@ -97,8 +100,11 @@ def recover(take, dead):
     if raw_buttons != Counter(logical_buttons) or buttons:
         raise ValueError(f"raw/logical button counts differ: {raw_buttons} vs {logical_buttons}")
 
+    complete = {t: change.copy() for t, change in changes.items()}
     for name in STICKS:
         samples, cursor = raw[name], 0
+        for t, sample in samples:
+            complete.setdefault(t, {})[name] = sample
         for value in logical[name]:
             at = next((i for i in range(cursor, len(samples)) if samples[i][1] == value), None)
             if at is None:
@@ -110,6 +116,10 @@ def recover(take, dead):
             if sample == (0, 0):
                 changes.setdefault(t, {})[name] = (0, 0)
 
+    return timeline_from(changes), timeline_from(complete), edges
+
+
+def timeline_from(changes):
     lanes, previous, timeline = {}, "", []
     for t, change in sorted(changes.items()):
         lanes.update(change)
@@ -122,7 +132,7 @@ def recover(take, dead):
         if line != previous:
             timeline.append((t, line))
             previous = line
-    return timeline, edges
+    return timeline
 
 
 def sampled_controls(source, replay):
@@ -170,9 +180,21 @@ def route_report(plan, source=None, trial=None):
         delivery["trial_clock_observations"] = clock_summary(logical_samples(trial / "guest-input.txt"))
         log = trial / "replay.jsonl"
         rows = read_jsonl(log) if log.is_file() else []
+        if (trace := trace_delivery(trial, rows)) is not None:
+            delivery["native_trace"] = trace
+            complete = (trace["verified_sampled_prefix"] and trace["after_last_poll"] == 0
+                        and trace["published_unpaired_tail"] < 64
+                        and set(trace["publication_status"]) == {"ok"}
+                        and any(row.get("event") == "emitted" for row in rows))
+            delivery["native_deadline_delivery"] = "verified" if complete else "incomplete"
         submitted = [(row.get("raw_seconds"), row.get("line")) for row in rows if row.get("event") == "control"]
+        anchor = next((row for row in rows if row.get("event") == "present-anchor"), {})
+        model = anchor.get("control_model", "legacy-logical")
+        delivery["control_model"] = model
+        timeline = {"legacy-logical": plan.legacy, "complete-raw": plan.timeline}.get(model, [])
         delivery["submitted_states"] = len(submitted)
-        delivery["submission_matches_route"] = submitted == [state for state in plan.timeline if state[0] <= plan.end]
+        delivery["submission_matches_route"] = bool(timeline and submitted == [
+            state for state in timeline if state[0] <= plan.end])
         if delivery["sequence_equal"] and not delivery["submission_matches_route"]:
             delivery["status"] = "submission-unverified"
         for row in rows:
@@ -181,6 +203,7 @@ def route_report(plan, source=None, trial=None):
                     and row.get("image") in images and (trial / row["image"]).is_file()):
                 captured.append(row["image"])
     return dict(raw_timed_evidence=dict(status="aligned", recovered_states=len(plan.timeline),
+                                        corroborated_logical_states=len(plan.legacy),
                                         first_present_raw_seconds=plan.first, pause_due_raw_seconds=list(plan.pauses)),
                 logical_sample_timing=dict(status=timing, clocks=clocks, source_gameplay=progress,
                                            controls_after_first_gameplay_pause=acted_after_load),
@@ -214,7 +237,7 @@ class Replay:
             self.first = checked_first
         if self.first is None:
             raise ValueError("route has no source first-present anchor")
-        self.timeline, edges = recover(take, deadzone)
+        self.legacy, self.timeline, edges = recover(take, deadzone)
         if not 0 < load_after < len(pauses):
             raise ValueError("--load-after-pause must precede at least one gameplay pause")
         begin, end = (pause.due for pause in pauses[load_after - 1:load_after + 1])
@@ -230,8 +253,18 @@ class Replay:
                            if load[-1] < stamp < end and "LSTICK:" in line), None)
         if self.world is None or self.timeline[0][0] <= self.first:
             raise ValueError("no supported readiness boundary for this take")
+        self.legs = []
+        boundaries = sorted([*self.menus, self.world, self.end])
+        previous = self.first
+        indexed = list(enumerate(self.timeline, 1))
+        for boundary in boundaries:
+            leg = [(i, stamp, line) for i, (stamp, line) in indexed if previous <= stamp < boundary]
+            if not leg or leg[-1][2]:
+                raise ValueError(f"leg ending before {boundary:.6f} has no neutral handoff")
+            self.legs.append(leg)
+            previous = boundary
 
-    def run(self, out, runner, locate_host, live, log):
+    def run(self, out, runner, locate_host, spool, log, *, build=False):
         def receipt(event, **fields):
             print(json.dumps(dict(event=event, monotonic_ns=time.monotonic_ns(), **fields)),
                   file=log, flush=True)
@@ -242,7 +275,7 @@ class Replay:
                 if select.select([watcher], [], [], timeout)[0]:
                     raise RuntimeError("game runner exited before replay completed")
 
-            expires = time.monotonic() + 180
+            expires = time.monotonic() + (1200 if build else 180)
             pid, run_dir, anchor = None, None, None
             while time.monotonic() < expires:
                 pid = pid or locate_host()
@@ -253,10 +286,15 @@ class Replay:
                             raise RuntimeError("owned game has no dedicated game.err")
                         run_dir = log_path.parent
                         candidate = json.loads((run_dir / "run.json").read_text())
-                        for field in ("executable", "native_code"):
-                            if candidate[field]["sha256"] != self.manifest[field]["sha256"]:
-                                raise RuntimeError(f"replay {field} differs from the source take")
+                        if candidate["native_code"]["sha256"] != self.manifest["native_code"]["sha256"]:
+                            raise RuntimeError("replay guest differs from the source take")
+                        if not os.path.samestat(Path(f"/proc/{pid}/exe").stat(),
+                                               Path(candidate["executable"]["path"]).stat()):
+                            raise RuntimeError("owned process is not the runner's candidate executable")
                         (out / "owned-run.txt").write_text(f"{run_dir}\n")
+                        receipt("identity", candidate=candidate["executable"],
+                                source=self.manifest["executable"], guest=candidate["native_code"],
+                                profile=candidate["profile"])
                     anchor = present_anchor((run_dir / "game.err").read_text(errors="replace"))
                     if anchor is not None:
                         break
@@ -271,8 +309,37 @@ class Replay:
                               "video-delivery-started", "nonblank-video-source-delivered"))
             gate_zero = time.monotonic()
             origin = anchor - self.first
+            notice_offset, notice_tail, completed = 0, "", 0
+
+            def native_progress():
+                nonlocal notice_offset, notice_tail, completed
+                with (run_dir / "game.err").open(errors="replace") as file:
+                    file.seek(notice_offset)
+                    text = notice_tail + file.read()
+                    notice_offset = file.tell()
+                if "\n" not in text:
+                    notice_tail = text
+                    return
+                text, notice_tail = text.rsplit("\n", 1)
+                failure = next((line for line in text.splitlines() if line.startswith("input.replay FAILED:")), None)
+                if failure:
+                    raise RuntimeError(failure)
+                for number in re.findall(r"input\.replay: completed leg=(\d+)", text):
+                    completed = max(completed, int(number))
+
+            def wait_for_leg(number):
+                until = time.monotonic() + 15
+                while completed < number:
+                    native_progress()
+                    if completed >= number:
+                        return
+                    if time.monotonic() >= until:
+                        raise RuntimeError(f"no true HID poll completed replay leg {number}")
+                    wait(time.monotonic() + .02)
+
             receipt("present-anchor", host_pid=pid, source_raw_seconds=self.first, runner=str(run_dir),
-                    control_states=len(self.timeline), raw_logical_alignment="exact ordered states")
+                    control_states=len(self.timeline), control_model="complete-raw",
+                    raw_logical_alignment="exact ordered states")
 
             def frame(path):
                 if run_gamescope.capture(display, path, sys.stderr):
@@ -293,17 +360,34 @@ class Replay:
                         delay = time.monotonic() - start
                         receipt("gate", gate=label, raw_seconds=stamp, delay_ms=round(delay * 1000, 2),
                                 attempts=calls, present_frame=gate.present_frame, image=path.name)
-                        return delay
+                        return
                     wait(time.monotonic() + .3)
                 raise RuntimeError(f"rendered {label} gate did not qualify (see {path})")
 
-            events = [(stamp, 1, line) for stamp, line in self.timeline if stamp <= self.end]
+            def stage(number, states):
+                nonlocal origin
+                first = states[0][1]
+                adjusted = max(origin, time.monotonic() + .25 - first)
+                shift_ms = (adjusted - origin) * 1000
+                origin = adjusted
+                end_ns = round((origin + states[-1][1] + .05) * 1e9)
+                rows = [f"{number} {end_ns}"]
+                for i, stamp, line in states:
+                    rows.append(f"{i} {round((origin + stamp) * 1e9)} {line}")
+                write_live_input(spool, "\n".join(rows))
+                receipt("leg", leg=number, first_raw_seconds=first, shift_ms=round(shift_ms, 3))
+                for i, stamp, line in states:
+                    receipt("control", state=i, leg=number, raw_seconds=stamp,
+                            deadline_ns=round((origin + stamp) * 1e9), line=line)
+
+            stage(1, self.legs[0])
+            events = [(leg[0][1], 1, number) for number, leg in enumerate(self.legs[1:], 2)]
             events.extend((stamp, 0, row) for stamp, row in self.pauses.items())
-            worst_delay = 0
             examined = 0
             for stamp, action, value in sorted(events):
-                wait(origin + stamp)
                 if action == 0:
+                    wait(origin + stamp)
+                    native_progress()
                     image_name = value["image"]
                     path = out / image_name
                     capture_start = time.monotonic_ns()
@@ -315,16 +399,15 @@ class Replay:
                     examined += 1
                     print(f"Replay pause {value['pause']:03}: {path}", flush=True)
                     continue
+                # Observe the existing readiness gate before the target time so
+                # an on-time gate doesn't stretch the original controller tail.
+                wait(origin + stamp - 1.1)
                 if menu := self.menus.get(stamp):
-                    origin += ready_at(stamp, menu,
-                                       lambda image: bool(gate.active_movies) and menu_visible(image, menu))
+                    ready_at(stamp, menu, lambda image: bool(gate.active_movies) and menu_visible(image, menu))
                 elif stamp == self.world:
-                    origin += ready_at(stamp, "post-load-nonblank", lambda image: not gate.active_movies
-                                       and pixels(image)["classification"] == "nonblank")
-                write_live_input(live, value)
-                delay = max(0, time.monotonic() - origin - stamp)
-                worst_delay = max(worst_delay, delay)
-                receipt("control", raw_seconds=stamp, lag_ms=round(delay * 1000, 3), line=value)
-            write_live_input(live, "")
-            receipt("emitted", pauses=examined, max_lag_ms=round(worst_delay * 1000, 3),
-                    meaning="file writes and captured images, not proof of guest timing or landmark match")
+                    ready_at(stamp, "post-load-nonblank", lambda image: not gate.active_movies
+                             and pixels(image)["classification"] == "nonblank")
+                wait_for_leg(value - 1)
+                stage(value, self.legs[value - 1])
+            receipt("emitted", pauses=examined,
+                    meaning="prebuffered schedule and image captures, not proof of landmark match")
