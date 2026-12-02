@@ -2,6 +2,7 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) enum Slot {
     Position(u8),
+    PointSize,
     User { location: u8, component: u8 },
     VertexIndex,
     InstanceIndex,
@@ -20,6 +21,7 @@ pub(crate) fn slot(address: u32) -> Option<Slot> {
     match address {
         0x05c => return Some(Slot::ShadingRate),
         0x060 => return Some(Slot::PrimitiveId),
+        0x06c => return Some(Slot::PointSize),
         0x2f8 => return Some(Slot::InstanceIndex),
         0x2fc => return Some(Slot::VertexIndex),
         0x3fc => return Some(Slot::FrontFacing),
