@@ -113,11 +113,6 @@ pub(in crate::graphics) struct GraphicsStartupWorker {
     flights: Arc<artifact_flights::Flights>,
 }
 
-enum AuthoredOutputs<'a> {
-    Color(&'a [n::Scalar]),
-    StaticDepth,
-}
-
 impl GraphicsStartupWorker {
     pub(in crate::graphics) fn prepare(
         &mut self,
@@ -137,46 +132,20 @@ impl GraphicsStartupWorker {
     /// Project a graphics declaration from the original archive and
     /// its authored attachment classes. This prepares only the canonical
     /// sampled domain, which the live descriptor owner still has to select.
+    /// An empty attachment vector retains the shader's default Float exports,
+    /// including its SPH alpha/discard behavior.
     pub(in crate::graphics) fn prepare_authored(
         &mut self,
         declaration: &shader::archive::SourceStage,
+        task: Option<&shader::archive::SourceStage>,
         color_types: &[n::Scalar],
-        cancel: &AtomicBool,
-    ) -> Result<Option<GraphicsStartupProduct>, BootFault> {
-        self.prepare_authored_stage(
-            declaration,
-            None,
-            AuthoredOutputs::Color(color_types),
-            cancel,
-        )
-    }
-
-    /// The static depth pass binds zero color attachments. The live fragment
-    /// interface therefore has an empty scalar vector, not disabled shader
-    /// exports. In particular, keep the SPH alpha and discard semantics.
-    pub(in crate::graphics) fn prepare_shadow_stage(
-        &mut self,
-        declaration: &shader::archive::SourceStage,
-        task: Option<&shader::archive::SourceStage>,
-        cancel: &AtomicBool,
-    ) -> Result<Option<GraphicsStartupProduct>, BootFault> {
-        self.prepare_authored_stage(declaration, task, AuthoredOutputs::StaticDepth, cancel)
-    }
-
-    fn prepare_authored_stage(
-        &mut self,
-        declaration: &shader::archive::SourceStage,
-        task: Option<&shader::archive::SourceStage>,
-        outputs: AuthoredOutputs<'_>,
         cancel: &AtomicBool,
     ) -> Result<Option<GraphicsStartupProduct>, BootFault> {
         let stage = match declaration.stage {
             shader::Stage::Vertex if self.caps.canonical_vertex_inputs => n::Stage::Vertex,
             shader::Stage::Fragment => n::Stage::Fragment,
             shader::Stage::Mesh => n::Stage::Mesh,
-            shader::Stage::Task if matches!(outputs, AuthoredOutputs::StaticDepth) => {
-                n::Stage::Task
-            }
+            shader::Stage::Task => n::Stage::Task,
             _ => return Ok(None),
         };
         let mut source =
@@ -204,23 +173,7 @@ impl GraphicsStartupWorker {
         };
         let mut spec = n::archive_shader_base(&analysis, sampled_limit).map_err(fault)?;
         if stage == n::Stage::Fragment {
-            match outputs {
-                AuthoredOutputs::Color(colors) => {
-                    if colors.len() < (32 - info.fragment_mask.leading_zeros()).div_ceil(4) as usize
-                    {
-                        return Err(fault(
-                            "authored color classes do not cover fragment exports",
-                        ));
-                    }
-                    spec.fragment_outputs.extend_from_slice(colors);
-                }
-                AuthoredOutputs::StaticDepth => {
-                    if info.fragment_mask != 0xf || info.fragment_depth || info.fragment_sample_mask
-                    {
-                        return Ok(None);
-                    }
-                }
-            }
+            spec.fragment_outputs.extend_from_slice(color_types);
         }
         let spec = self.caps.specialize(&source, spec)?;
         if !spec.images.is_empty() && !spec.runtime_sampled_images {

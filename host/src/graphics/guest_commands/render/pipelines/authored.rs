@@ -5,55 +5,64 @@ use crate::graphics::guest_commands::{
 };
 use shader_prep::authored::{ColorTarget, IndexedFetch, MainStaticShadow};
 
-/// Exact shading-rate pass family; no retained live request or recipe IDs.
-pub(in crate::graphics) enum AuthoredInput<'a> {
-    Mesh(&'a guest_shaders::GraphicsStartupProduct),
-    Indexed(&'a guest_shaders::GraphicsStartupProduct, IndexedFetch),
-}
-
-pub(in crate::graphics) struct AuthoredGraphics<'a> {
-    pub input: AuthoredInput<'a>,
-    pub fragment: &'a guest_shaders::GraphicsStartupProduct,
-    pub target: ColorTarget,
+/// Source-qualified attachment declarations; no executable or stage is keyed
+/// by the material/pass name.
+pub(in crate::graphics) enum AuthoredTarget<'a> {
+    Color(ColorTarget),
+    Depth(&'a MainStaticShadow),
 }
 
 impl State {
     pub(in crate::graphics) fn prepare_authored_graphics(
         &mut self,
         priming: &mut nvn::GraphicsPriming,
-        pass: AuthoredGraphics<'_>,
+        slots: [Option<&guest_shaders::GraphicsStartupProduct>; 4],
+        fetch: Option<IndexedFetch>,
+        target: AuthoredTarget<'_>,
         verify: bool,
     ) -> Result<(), BootFault> {
         let caps = priming.caps().clone();
-        let AuthoredGraphics {
-            input,
-            fragment,
-            target,
-        } = pass;
-        let mesh = matches!(input, AuthoredInput::Mesh(_));
+        let expected = [
+            n::Stage::Vertex,
+            n::Stage::Fragment,
+            n::Stage::Task,
+            n::Stage::Mesh,
+        ];
+        let mut layouts = Vec::new();
+        let mut fingerprints = Vec::new();
+        for (product, expected) in slots.iter().zip(expected) {
+            let Some(p) = product else { continue };
+            if p.artifact.stage != expected || p.artifact.interface.writes_shading_rate {
+                return Err(fault("unsupported graphics stage or shading-rate export"));
+            }
+            p.qualify(&caps)?;
+            layouts.extend(
+                guest_shaders::stage_layout(expected, &p.spec)
+                    .iter()
+                    .copied(),
+            );
+            fingerprints.push(p.artifact.fingerprint);
+        }
+        let eds = caps.dynamic_state3;
+        if !eds.polygon_mode
+            || !eds.depth_clamp_enable
+            || !eds.sample_mask
+            || !eds.depth_clip_negative_one_to_one
+        {
+            return Err(fault("graphics output requires dynamic raster state"));
+        }
+        let Some(fragment) = slots[1] else {
+            return Err(fault("missing authored fragment stage"));
+        };
+        let fs = &fragment.artifact;
         let mut bindings = Vec::new();
         let mut attributes = Vec::new();
-        let (topology, geometry, artifacts) = match input {
-            AuthoredInput::Mesh(product) => {
-                if product.artifact.stage != n::Stage::Mesh {
-                    return Err(fault("authored mesh stage mismatch"));
-                }
-                (
-                    mesh_primitive(&product.artifact)?,
-                    product,
-                    [
-                        None,
-                        Some(&fragment.artifact),
-                        None,
-                        Some(&product.artifact),
-                    ],
-                )
-            }
-            AuthoredInput::Indexed(product, fetch) => {
-                if product.artifact.stage != n::Stage::Vertex
-                    || !caps.canonical_vertex_inputs()
+        let (mesh, topology) = match (slots[0], slots[2], slots[3], fetch) {
+            (None, _, Some(p), None) => (true, mesh_primitive(&p.artifact)?),
+            (Some(p), None, None, Some(fetch)) => {
+                if !caps.canonical_vertex_inputs()
                     || raster::index(u64::from(fetch.index_type))?.0 != vk::IndexType::UINT8_EXT
-                    || product.artifact.interface.inputs.iter().any(|io| {
+                    || p.artifact.interface.inputs.iter().any(|io| {
                         io.location >= fetch.formats.len() as u32 || io.scalar != n::Scalar::Float
                     })
                 {
@@ -70,71 +79,63 @@ impl State {
                             .offset(offset),
                     );
                 }
+                (false, raster::topology(u64::from(fetch.primitive))?)
+            }
+            _ => return Err(fault("incompatible authored stages or fetch")),
+        };
+        if topology != vk::PrimitiveTopology::TRIANGLE_LIST {
+            return Err(fault("unsupported authored primitive"));
+        }
+        let absent = vk::Format::UNDEFINED;
+        let samples = vk::SampleCountFlags::TYPE_1;
+        let format = |nvn_format| {
+            nvn::guest_layout::format_info(nvn_format)
+                .map(|info| info.format)
+                .map_err(fault)
+        };
+        let (graphics, colors, depth): (_, Arc<[_]>, _) = match target {
+            AuthoredTarget::Color(target)
+                if target.samples == 1
+                    && target.logic_op == 3
+                    && target.blend_bits & 1 == 0
+                    && fragment.spec.fragment_outputs == [n::Scalar::Uint]
+                    && fs.program.fragment_mask == 1 =>
+            {
+                // R-only export cannot legally enable A2C (VUID 08919).
+                let graphics = Graphics {
+                    color: Some((COLOR & !0xfff) | u32::from(target.logic_op) << 8),
+                    channel_mask: Some(target.channel_bits),
+                    alpha_to_coverage: Some(false),
+                    ..Graphics::default()
+                };
+                (graphics, Arc::from([format(target.nvn_format)?]), absent)
+            }
+            AuthoredTarget::Depth(target)
+                if target.samples() == 1
+                    && fragment.spec.fragment_outputs.is_empty()
+                    && eds.alpha_to_coverage_enable
+                    && target.alpha_to_coverage(
+                        fs.program.fragment_mask,
+                        fs.program.fragment_depth,
+                        fs.program.fragment_sample_mask,
+                    ) == Some([false, true]) =>
+            {
                 (
-                    raster::topology(u64::from(fetch.primitive))?,
-                    product,
-                    [
-                        Some(&product.artifact),
-                        Some(&fragment.artifact),
-                        None,
-                        None,
-                    ],
+                    Graphics::default(),
+                    Arc::from([]),
+                    format(target.nvn_format())?,
                 )
             }
+            _ => return Err(fault("unsupported authored fragment output class")),
         };
-        if fragment.artifact.stage != n::Stage::Fragment
-            || fragment.spec.fragment_outputs != [n::Scalar::Uint]
-            // The native fragment emitter declares only the channels in
-            // this mask. Dynamic Vulkan A2C requires Location 0/Index 0
-            // alpha (VUID 08919); the exact R-only export cannot enable it.
-            || fragment.artifact.program.fragment_mask != 1
-            || topology != vk::PrimitiveTopology::TRIANGLE_LIST
-            || geometry.artifact.interface.writes_shading_rate
-            || fragment.artifact.interface.writes_shading_rate
-        {
-            return Err(fault("unsupported authored shading-rate stages"));
-        }
-        let eds = caps.dynamic_state3;
-        if target.samples != 1
-            || target.logic_op != 3
-            || target.blend_bits & 1 != 0
-            || !eds.polygon_mode
-            || !eds.depth_clamp_enable
-            || !eds.sample_mask
-            || !eds.depth_clip_negative_one_to_one
-        {
-            return Err(fault("unsupported authored shading-rate output state"));
-        }
-        let color = nvn::guest_layout::format_info(target.nvn_format)
-            .map_err(fault)?
-            .format;
-        // Unrepresented draw operands remain dynamic on the selected device
-        // and are irrelevant to the restricted scratch fragment output.
-        let graphics = Graphics {
-            color: Some((COLOR & !0xfff) | u32::from(target.logic_op) << 8),
-            channel_mask: Some(target.channel_bits),
-            // Sole legal host state, not a claim about the original NVN bit.
-            alpha_to_coverage: Some(false),
-            ..Graphics::default()
-        };
-        let samples = vk::SampleCountFlags::TYPE_1;
-        let absent = vk::Format::UNDEFINED;
-        let stage_products = if mesh {
-            [fragment, geometry]
-        } else {
-            [geometry, fragment]
-        };
-        for product in stage_products {
-            product.qualify(&caps)?;
-        }
-        let colors: Arc<[_]> = [color].into();
+        let artifacts = slots.map(|p| p.map(|p| &p.artifact));
         let key = Key::new(
             artifacts.map(|artifact| artifact.map(Arc::as_ref)),
-            authored_layout(&stage_products, &caps),
+            BindingLayout::graphics_schema(&layouts, &caps),
             None,
             colors.clone(),
             Fixed::key(
-                &graphics, topology, false, samples, absent, absent, false, &caps, mesh,
+                &graphics, topology, false, samples, depth, absent, false, &caps, mesh,
             ),
         );
         let raster = raster::values(
@@ -144,10 +145,10 @@ impl State {
             false,
             samples,
             &colors,
-            fragment.artifact.program.fragment_mask,
+            fs.program.fragment_mask,
+            depth,
             absent,
-            absent,
-            !mesh && fragment.artifact.interface.inputs.iter().any(|io| io.flat),
+            !mesh && fs.interface.inputs.iter().any(|io| io.flat),
             false,
         )?;
         let executable = Executable {
@@ -156,9 +157,8 @@ impl State {
             attributes: &attributes,
             graphics: &graphics,
         };
-        let fingerprints = stage_products.map(|product| product.artifact.fingerprint);
         if verify {
-            eprintln!("nvn.authored_output phase=prime mesh={mesh} legal_a2c=false");
+            eprintln!("nvn.authored_output phase=prime mesh={mesh} depth={depth:?}");
         }
         let output = key
             .prepare(&caps, executable, |recipe, stages| {
@@ -168,112 +168,10 @@ impl State {
             })
             .map_err(InstallError::boot)?;
         if verify {
-            eprintln!("nvn.authored_output phase=verify mesh={mesh} legal_a2c=false");
+            eprintln!("nvn.authored_output phase=verify mesh={mesh} depth={depth:?}");
             priming.verify_output(&output).map_err(fault)?;
             eprintln!(
-                "nvn.authored_output phase=verified mesh={mesh} outputs={} legal_a2c=false invalid_a2c=true original_a2c=unresolved no_submit=true",
-                priming.outputs_prepared()
-            );
-        }
-        self.retain_authored(key, output.into_pipeline());
-        Ok(())
-    }
-
-    /// Only the exact Main static shadow mesh path. Indexed shadow passes
-    /// require source-owned fetch declarations and are not qualified here.
-    pub(in crate::graphics) fn prepare_authored_shadow(
-        &mut self,
-        priming: &mut nvn::GraphicsPriming,
-        target: &MainStaticShadow,
-        task: &guest_shaders::GraphicsStartupProduct,
-        mesh: &guest_shaders::GraphicsStartupProduct,
-        fragment: &guest_shaders::GraphicsStartupProduct,
-        verify: bool,
-    ) -> Result<(), BootFault> {
-        let caps = priming.caps().clone();
-        let eds = caps.dynamic_state3;
-        let fs = &fragment.artifact;
-        // Both A2C states are legal only with MRT0 alpha. No Z/S/mask
-        // exports may introduce dependence on the dynamic depth state.
-        if task.artifact.stage != n::Stage::Task
-            || mesh.artifact.stage != n::Stage::Mesh
-            || fs.stage != n::Stage::Fragment
-            || !fragment.spec.fragment_outputs.is_empty()
-            || target.alpha_to_coverage(
-                fs.program.fragment_mask,
-                fs.program.fragment_depth,
-                fs.program.fragment_sample_mask,
-            ) != Some([false, true])
-            || target.samples() != 1
-            || [task, mesh, fragment]
-                .iter()
-                .any(|p| p.artifact.interface.writes_shading_rate)
-            || !eds.polygon_mode
-            || !eds.depth_clamp_enable
-            || !eds.sample_mask
-            || !eds.depth_clip_negative_one_to_one
-            || !eds.alpha_to_coverage_enable
-        {
-            return Err(fault(
-                "unsupported authored Main static-shadow mesh stages or device",
-            ));
-        }
-        let topology = mesh_primitive(&mesh.artifact)?;
-        if topology != vk::PrimitiveTopology::TRIANGLE_LIST {
-            return Err(fault("unsupported authored static-shadow mesh primitive"));
-        }
-        let stages = [fragment, task, mesh];
-        let artifacts = [None, Some(fs), Some(&task.artifact), Some(&mesh.artifact)];
-        let graphics = Graphics::default();
-        let depth = nvn::guest_layout::format_info(target.nvn_format())
-            .map_err(fault)?
-            .format;
-        let absent = vk::Format::UNDEFINED;
-        let samples = vk::SampleCountFlags::TYPE_1;
-        let key = Key::new(
-            artifacts.map(|artifact| artifact.map(Arc::as_ref)),
-            authored_layout(&stages, &caps),
-            None,
-            Arc::from([]),
-            Fixed::key(
-                &graphics, topology, false, samples, depth, absent, false, &caps, true,
-            ),
-        );
-        let raster = raster::values(
-            &graphics,
-            topology,
-            topology,
-            false,
-            samples,
-            &[],
-            fs.program.fragment_mask,
-            depth,
-            absent,
-            false,
-            false,
-        )?;
-        let executable = Executable {
-            artifacts,
-            bindings: &[],
-            attributes: &[],
-            graphics: &graphics,
-        };
-        let fingerprints = stages.map(|stage| stage.artifact.fingerprint);
-        if verify {
-            eprintln!("nvn.authored_shadow phase=prime target=d32 samples=1 a2c=false,true");
-        }
-        let output = key
-            .prepare(&caps, executable, |recipe, stages| {
-                priming
-                    .install_depth_mesh(recipe, stages, &fingerprints, &key.descriptors, raster)
-                    .map_err(InstallError::Device)
-            })
-            .map_err(InstallError::boot)?;
-        if verify {
-            eprintln!("nvn.authored_shadow phase=verify target=d32 samples=1 a2c=false,true");
-            priming.verify_output(&output).map_err(fault)?;
-            eprintln!(
-                "nvn.authored_shadow phase=verified outputs={} no_submit=true",
+                "nvn.authored_output phase=verified outputs={} no_submit=true",
                 priming.outputs_prepared()
             );
         }
@@ -293,19 +191,4 @@ impl State {
                 prepared: AtomicBool::new(true),
             });
     }
-}
-
-fn authored_layout(
-    stages: &[&guest_shaders::GraphicsStartupProduct],
-    caps: &nvn::GpuCaps,
-) -> Arc<[BindingLayout]> {
-    let mut layouts = Vec::new();
-    for product in stages {
-        layouts.extend(
-            guest_shaders::stage_layout(product.artifact.stage, &product.spec)
-                .iter()
-                .copied(),
-        );
-    }
-    BindingLayout::graphics_schema(&layouts, caps)
 }

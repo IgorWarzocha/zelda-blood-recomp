@@ -109,6 +109,7 @@ mod bootstrap {
 }
 mod authored;
 mod authored_shadow;
+mod authored_stages;
 mod offline;
 mod pipeline_work;
 mod startup;

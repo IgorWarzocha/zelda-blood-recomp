@@ -44,14 +44,9 @@ struct IndexedScratch {
 pub struct PrimedOutput {
     pipeline: Pipeline,
     raster: RasterValues,
-    kind: OutputKind,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum OutputKind {
-    ColorMesh,
-    ColorIndexed,
-    DepthMesh,
+    indexed: bool,
+    depth_only: bool,
+    alpha_states: &'static [bool],
 }
 
 impl PrimedOutput {
@@ -109,35 +104,47 @@ impl GraphicsPriming {
                 return Err(Error::Invalid("unsupported authored indexed fetch"));
             }
         }
-        if stages.len() != 2
-            || !stages
-                .iter()
-                .any(|s| s.stage == if mesh { S::MESH_EXT } else { S::VERTEX })
-            || !stages.iter().any(|s| s.stage == S::FRAGMENT)
+        let flags = stages.iter().fold(S::empty(), |mask, s| mask | s.stage);
+        let geometry = if mesh { S::MESH_EXT } else { S::VERTEX };
+        let required = geometry | S::FRAGMENT;
+        if !(flags == required || mesh && flags == required | S::TASK_EXT)
+            || flags.as_raw().count_ones() as usize != stages.len()
             || stages.iter().any(|s| !s.specialization.is_empty())
             || fingerprints.len() != stages.len()
-            || recipe.colors.len() != 1
-            || recipe.colors[0].format != F::R8_UINT
-            || recipe.depth_format != F::UNDEFINED
             || recipe.stencil_format != F::UNDEFINED
             || recipe.raster.discard
             || raster.raster_discard
             || raster.samples != 1
-            || raster.depth_test
-            || raster.depth_write
-            || raster.depth_bounds_enable
             || raster.stencil_test
             || raster.logic_op_enable
             || recipe.logic_op.is_some()
             || raster.color_blend_enable != 0
-            || recipe.colors[0].blend.blend_enable != 0
-            || raster.alpha_to_coverage
-            || recipe.alpha_to_coverage
         {
-            return Err(Error::Invalid(
-                "unsupported authored shading-rate output profile",
-            ));
+            return Err(Error::Invalid("unsupported graphics priming state"));
         }
+        // The caller qualifies the fragment export interface against these
+        // attachment classes (including MRT0 alpha for dynamic A2C).
+        let depth_only = recipe.colors.is_empty();
+        let alpha_states: &'static [bool] = match recipe.colors {
+            [] if recipe.depth_format == F::D32_SFLOAT
+                && self.caps().dynamic_state3.alpha_to_coverage_enable =>
+            {
+                &[false, true]
+            }
+            [color]
+                if color.format == F::R8_UINT
+                    && color.blend.blend_enable == 0
+                    && recipe.depth_format == F::UNDEFINED
+                    && !raster.depth_test
+                    && !raster.depth_write
+                    && !raster.depth_bounds_enable
+                    && !recipe.alpha_to_coverage
+                    && !raster.alpha_to_coverage =>
+            {
+                &[false]
+            }
+            _ => return Err(Error::Invalid("unsupported attachment priming class")),
+        };
         if !mesh && self.indexed.is_none() {
             let input = VertexInput::new(
                 &self.preparation,
@@ -147,91 +154,37 @@ impl GraphicsPriming {
             self.indexed = Some(IndexedScratch::new(self.preparation.context(), input)?);
         }
         let (pipeline, libraries) = self.install(recipe, stages, fingerprints, descriptors)?;
-        // Identical executable FS/FO libraries and effective dynamic output
-        // equal the same epilog inputs on the inspected RADV path. There is
-        // one bound integer slot, no depth/stencil, remap or multisampling.
-        let key = FragmentPart {
-            libraries: libraries.fragment,
-            write_mask: raster.color_write_masks[0],
-            blend_equation: raster.color_blend_equations[0],
-            alpha_to_coverage: false,
-        };
         let output = PrimedOutput {
             pipeline,
             raster,
-            kind: if mesh {
-                OutputKind::ColorMesh
-            } else {
-                OutputKind::ColorIndexed
-            },
+            indexed: !mesh,
+            depth_only,
+            alpha_states,
         };
-        // One restricted indexed vertex declaration for this priming owner.
-        // The identical pre-raster library fixes RADV's remaining VS key
-        // inputs (stage, descriptor-use mask, wave size and NGG).
-        let index = !mesh && !self.primed_indexed.contains(&libraries.pre_raster);
-        if index || !self.primed_fragments.contains(&key) {
-            self.record_output(&output, index, false)?;
-            self.primed_fragments.insert(key);
-            if index {
-                self.primed_indexed.insert(libraries.pre_raster);
-            }
-        }
-        Ok(output)
-    }
-
-    /// Prime both dynamic alpha-to-coverage states for the static D32 shadow
-    /// pass. The caller qualifies the fragment's MRT0 alpha and absence of
-    /// depth, stencil, sample-mask and dual-source exports.
-    pub fn install_depth_mesh(
-        &mut self,
-        recipe: &GraphicsRecipe<'_>,
-        stages: &[DeviceShaderStage<'_>],
-        fingerprints: &[[u8; 32]],
-        descriptors: &[BindingLayout],
-        raster: RasterValues,
-    ) -> Result<PrimedOutput, Error> {
-        use vk::{Format as F, ShaderStageFlags as S};
-        let stage_flags = stages
-            .iter()
-            .fold(S::empty(), |mask, stage| mask | stage.stage);
-        if stages.len() != 3
-            || stage_flags != S::TASK_EXT | S::MESH_EXT | S::FRAGMENT
-            || stages.iter().any(|s| !s.specialization.is_empty())
-            || fingerprints.len() != stages.len()
-            || !self.caps().dynamic_state3.alpha_to_coverage_enable
-            || !recipe.colors.is_empty()
-            || recipe.depth_format != F::D32_SFLOAT
-            || recipe.stencil_format != F::UNDEFINED
-            || !recipe.vertex_bindings.is_empty()
-            || !recipe.vertex_attributes.is_empty()
-            || recipe.raster.discard
-            || raster.raster_discard
-            || raster.samples != 1
-            || raster.stencil_test
-            || raster.logic_op_enable
-            || recipe.logic_op.is_some()
-            || raster.color_blend_enable != 0
-        {
-            return Err(Error::Invalid(
-                "unsupported authored depth mesh output profile",
-            ));
-        }
-        let (pipeline, libraries) = self.install(recipe, stages, fingerprints, descriptors)?;
-        let output = PrimedOutput {
-            pipeline,
-            raster,
-            kind: OutputKind::DepthMesh,
-        };
-        for alpha_to_coverage in [false, true] {
+        for &alpha_to_coverage in alpha_states {
             let key = FragmentPart {
                 libraries: libraries.fragment,
-                write_mask: 0,
-                blend_equation: [0; 6],
+                write_mask: if depth_only {
+                    0
+                } else {
+                    raster.color_write_masks[0]
+                },
+                blend_equation: if depth_only {
+                    [0; 6]
+                } else {
+                    raster.color_blend_equations[0]
+                },
                 alpha_to_coverage,
             };
-            if !self.primed_fragments.contains(&key) {
-                self.record_output(&output, false, alpha_to_coverage)?;
+            // One exact indexed declaration per owner; additional declarations
+            // need the binding/address class included in the prolog key.
+            let index = !mesh && !self.primed_indexed.contains(&libraries.pre_raster);
+            if index || !self.primed_fragments.contains(&key) {
+                self.record_output(&output, index, alpha_to_coverage)?;
                 self.primed_fragments.insert(key);
+                if index {
+                    self.primed_indexed.insert(libraries.pre_raster);
+                }
             }
         }
         Ok(output)
@@ -278,9 +231,8 @@ impl GraphicsPriming {
     /// Diagnostic second recording only. The caller observes RADV compilation
     /// independently; recording success alone does not prove absence of work.
     pub fn verify_output(&mut self, output: &PrimedOutput) -> Result<(), Error> {
-        self.record_output(output, output.kind == OutputKind::ColorIndexed, false)?;
-        if output.kind == OutputKind::DepthMesh {
-            self.record_output(output, false, true)?;
+        for &alpha in output.alpha_states {
+            self.record_output(output, output.indexed, alpha)?;
         }
         Ok(())
     }
@@ -294,7 +246,7 @@ impl GraphicsPriming {
         if !Arc::ptr_eq(self.preparation.context(), &output.pipeline.0.ctx) {
             return Err(Error::WrongDevice);
         }
-        let depth_only = output.kind == OutputKind::DepthMesh;
+        let depth_only = output.depth_only;
         if depth_only && self.depth.is_none() {
             self.depth = Some(scratch_view(
                 &self.preparation,
@@ -346,7 +298,7 @@ impl GraphicsPriming {
             args: DrawArgs::Mesh { groups: [1; 3] },
         };
         let ctx = self.preparation.context();
-        if output.kind != OutputKind::ColorIndexed {
+        if !output.indexed {
             return record_fragment_draw(ctx, self.command, &output.pipeline, &draw);
         }
         let scratch = self.indexed.as_ref().ok_or(Error::Invalid(

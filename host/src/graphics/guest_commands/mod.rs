@@ -218,7 +218,7 @@ mod predicate;
 mod queue;
 mod raster;
 mod render;
-pub(in crate::graphics) use render::{AuthoredGraphics, AuthoredInput};
+pub(in crate::graphics) use render::AuthoredTarget;
 mod requirements;
 mod schedule;
 pub(in crate::graphics) use schedule::PoolIssue;
