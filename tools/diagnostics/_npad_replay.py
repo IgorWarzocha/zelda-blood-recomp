@@ -288,9 +288,10 @@ def capture(out, route, private, game, locate_host, spool, *, native_sha, profil
                             raise RuntimeError("unexpected approval before checkpoint prompt")
                         deadline = (epoch + route.legs[number][1][0][0] if number < len(route.legs)
                                     else time.monotonic_ns() + 30_000_000_000)
-                        print(f"Operator must compare expected {private / path.name} and observed {path}; "
+                        print(f"Timed route attention: compare expected {private / path.name} and observed {path}; "
                               f"write pass or fail to {approval} before the next original deadline "
-                              f"({max(0, (deadline - time.monotonic_ns()) / 1e9):.1f}s).", flush=True)
+                              f"({max(0, (deadline - time.monotonic_ns()) / 1e9):.1f}s, {deadline} monotonic ns).",
+                              flush=True)
                         while not approval.is_file() and time.monotonic_ns() < deadline:
                             observe()
                             idle(deadline)
@@ -303,7 +304,7 @@ def capture(out, route, private, game, locate_host, spool, *, native_sha, profil
                         raise RuntimeError("unknown comparator verdict")
         except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
             receipt("first-miss", **stage, reason=str(error))
-            print(f"First miss at checkpoint {stage['checkpoint']} ({stage['phase']}): {error}",
+            print(f"Timed route attention: first miss at checkpoint {stage['checkpoint']} ({stage['phase']}): {error}",
                   file=sys.stderr, flush=True)
             return seen, dict(stage, reason=str(error))
     return seen, None
