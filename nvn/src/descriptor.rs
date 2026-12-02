@@ -39,6 +39,9 @@ pub struct ShaderPacket {
     pub diagnostic_sources: Option<Arc<[[u8; 32]]>>,
     pub null_checks: Vec<Arc<[crate::NullCheck]>>,
     pub roots: [u64; 8],
+    /// Graphics reads a packed rate palette from the otherwise compute-only
+    /// root lane. Even an all-zero operand must reach the shader.
+    pub rate_palette_push: bool,
     pub immutable_roots: Arc<[(u8, crate::ImmutableRoot)]>,
     pub uses: crate::ShaderInputs,
     /// Original immutable material owners, in guest order, without a second array owner.
@@ -152,7 +155,8 @@ impl Pipeline {
                     &p.ctx,
                     &p.bindings,
                     materials,
-                    draw_layout.ok_or(Error::Invalid("heap draw lacks live descriptor layout"))?,
+                    draw_layout
+                        .ok_or(Error::Invalid("heap launch lacks live descriptor layout"))?,
                 )
                 .map(Some);
         }

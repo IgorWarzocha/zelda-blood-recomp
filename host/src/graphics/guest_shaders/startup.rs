@@ -14,6 +14,7 @@ use std::{
 
 mod capabilities;
 mod archive_compute;
+mod archive_libraries;
 
 pub(in crate::graphics) fn archive_target(
     caps: &nvn::GpuCaps,
@@ -351,7 +352,7 @@ impl State {
                                 })) => {
                                     self.stable.publish_compute(
                                         artifact.fingerprint,
-                                        layout,
+                                        layout.compute_schema(driver.caps()),
                                         pipeline,
                                         true,
                                     );
@@ -408,7 +409,7 @@ impl State {
                             }) => {
                                 self.stable.publish_compute(
                                     artifact.fingerprint,
-                                    layout.clone(),
+                                    layout.compute_schema(driver.caps()),
                                     pipeline,
                                     true,
                                 );

@@ -62,7 +62,9 @@ impl<K: Eq + std::hash::Hash> PartCache<K> {
     ) -> Result<(vk::Pipeline, HitKind), vk::Result> {
         let slot = {
             let mut map = self.entries.lock().unwrap_or_else(|p| p.into_inner());
-            map.entry(key).or_insert_with(|| Arc::new(Slot::new())).clone()
+            map.entry(key)
+                .or_insert_with(|| Arc::new(Slot::new()))
+                .clone()
         };
         let raw = slot.handle.load(Ordering::Acquire);
         if raw != 0 {
@@ -304,30 +306,32 @@ impl GplCache {
             dynamic_stencil_mask: options.dynamic_stencil_mask,
         };
 
-        let (pre_lib, pre_hit) = self.pre_raster.get_or_create(pre_key, cache_only, |probe| {
-            let plan = ctx
-                .heap_plans
-                .get(ctx, &pre_slots)
-                .map_err(|_| vk::Result::ERROR_INITIALIZATION_FAILED)?;
-            let pre_opts = DeviceGraphicsOptions {
-                cache_only: probe,
-                heap: Some(&plan.vk),
-                layout: vk::PipelineLayout::null(),
-                capture: None,
-                trace_id: None,
-                ..*options
-            };
-            unsafe {
-                create_device_graphics_library(
-                    &ctx.vk,
-                    GraphicsLibraryPart::PreRaster,
-                    recipe,
-                    &pre_stages,
-                    &pre_opts,
-                    ctx.artifacts.get(),
-                )
-            }
-        })?;
+        let (pre_lib, pre_hit) = self
+            .pre_raster
+            .get_or_create(pre_key, cache_only, |probe| {
+                let plan = ctx
+                    .heap_plans
+                    .get(ctx, &pre_slots)
+                    .map_err(|_| vk::Result::ERROR_INITIALIZATION_FAILED)?;
+                let pre_opts = DeviceGraphicsOptions {
+                    cache_only: probe,
+                    heap: Some(&plan.vk),
+                    layout: vk::PipelineLayout::null(),
+                    capture: None,
+                    trace_id: None,
+                    ..*options
+                };
+                unsafe {
+                    create_device_graphics_library(
+                        &ctx.vk,
+                        GraphicsLibraryPart::PreRaster,
+                        recipe,
+                        &pre_stages,
+                        &pre_opts,
+                        ctx.artifacts.get(),
+                    )
+                }
+            })?;
         self.record_stage_hit(pre_hit);
 
         let fs_stage_slice: &[DeviceShaderStage<'_>] = match &fs_stage {
@@ -514,7 +518,7 @@ impl GplCache {
         &self,
         ctx: &Context,
         stage: &DeviceShaderStage<'_>,
-        fingerprint: [u8; 32],
+        retain_for: Option<[u8; 32]>,
         bindings: &[BindingLayout],
     ) -> Result<StageLibrary, Error> {
         if !ctx.caps.graphics_pipeline_library || !ctx.caps.graphics_descriptor_heap {
@@ -540,7 +544,6 @@ impl GplCache {
         if !plan.vk.uses_stage_windows() {
             return Ok(StageLibrary::Skipped);
         }
-        let sorted_bindings: Box<[BindingLayout]> = slots.values().copied().collect();
         let mesh = stage.stage == vk::ShaderStageFlags::MESH_EXT;
         let dynamic_vertex_input = !mesh && ctx.caps.dynamic_vertex_input;
         let eds3 = ctx.caps.dynamic_state3;
@@ -586,12 +589,37 @@ impl GplCache {
             dynamic_stencil_mask: false,
         };
         let stage_slice = std::slice::from_ref(stage);
+        let create = |cache_only| unsafe {
+            create_device_graphics_library(
+                &ctx.vk,
+                part,
+                &recipe,
+                stage_slice,
+                &DeviceGraphicsOptions {
+                    cache_only,
+                    ..options
+                },
+                ctx.artifacts.get(),
+            )
+        };
         let probe = |cache_only| -> Result<HitKind, vk::Result> {
+            let Some(fingerprint) = retain_for else {
+                let temporary = create(cache_only)?;
+                // No callers have borrowed this handle. The shader bucket's
+                // immediate retirement publishes its cache before this returns.
+                unsafe { ctx.vk.destroy_pipeline(temporary, None) };
+                return Ok(if cache_only {
+                    HitKind::Disk
+                } else {
+                    HitKind::Compiled
+                });
+            };
+            let sorted_bindings: Box<[BindingLayout]> = slots.values().copied().collect();
             let res = match part {
                 GraphicsLibraryPart::PreRaster => {
                     let key = PreRasterKey {
                         stages: vec![StageKey::from_stage(stage, fingerprint)].into_boxed_slice(),
-                        bindings: sorted_bindings.clone(),
+                        bindings: sorted_bindings,
                         rate_op: None,
                         patch_control_points: 0,
                         depth_clamp: false,
@@ -599,28 +627,12 @@ impl GplCache {
                         provoking_last: false,
                         negative_one_to_one: false,
                     };
-                    self.pre_raster.get_or_create(key, cache_only, |p| {
-                        let mut opts = DeviceGraphicsOptions {
-                            cache_only: p,
-                            ..options
-                        };
-                        opts.heap = Some(&plan.vk);
-                        unsafe {
-                            create_device_graphics_library(
-                                &ctx.vk,
-                                GraphicsLibraryPart::PreRaster,
-                                &recipe,
-                                stage_slice,
-                                &opts,
-                                ctx.artifacts.get(),
-                            )
-                        }
-                    })
+                    self.pre_raster.get_or_create(key, cache_only, create)
                 }
                 GraphicsLibraryPart::FragmentShader => {
                     let key = FsKey {
                         stage: Some(StageKey::from_stage(stage, fingerprint)),
-                        bindings: sorted_bindings.clone(),
+                        bindings: sorted_bindings,
                         rate_op: None,
                         samples: vk::SampleCountFlags::TYPE_1.as_raw(),
                         sample_shading: false,
@@ -628,23 +640,7 @@ impl GplCache {
                         alpha_to_coverage: false,
                         dynamic_stencil_mask: false,
                     };
-                    self.fragment_shader.get_or_create(key, cache_only, |p| {
-                        let mut opts = DeviceGraphicsOptions {
-                            cache_only: p,
-                            ..options
-                        };
-                        opts.heap = Some(&plan.vk);
-                        unsafe {
-                            create_device_graphics_library(
-                                &ctx.vk,
-                                GraphicsLibraryPart::FragmentShader,
-                                &recipe,
-                                stage_slice,
-                                &opts,
-                                ctx.artifacts.get(),
-                            )
-                        }
-                    })
+                    self.fragment_shader.get_or_create(key, cache_only, create)
                 }
                 _ => unreachable!(),
             };

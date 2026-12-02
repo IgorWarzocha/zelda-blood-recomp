@@ -9,7 +9,7 @@ mod player;
 mod publication;
 pub(super) mod selection;
 pub(super) use graphics::prepare_selected as prepare_selected_graphics;
-pub use player::{ArchiveStageReport, prepare_archive_stages};
+pub use player::{ArchiveLibraries, ArchiveStageReport, prepare_archive_stages};
 
 #[derive(Debug)]
 pub struct CpuPreparationReport {

@@ -84,6 +84,7 @@ impl Preparation {
             packet: ShaderPacket {
                 diagnostic_sources: None,
                 roots,
+            rate_palette_push: false,
                 immutable_roots: Default::default(),
                 uses: vec![
                     PhysicalUse {
@@ -123,6 +124,6 @@ impl NullCheck {
     }
 
     pub(crate) fn record(&self, r: &mut Recorder<'_>) -> Result<(), Error> {
-        r.dispatch(&self.pipeline, &self.packet, [1; 3])
+        r.dispatch(&self.pipeline, &self.packet, [1; 3], None)
     }
 }

@@ -625,10 +625,14 @@ pub unsafe fn create_device_compute_artifact(
     device: &ash::Device,
     layout: vk::PipelineLayout,
     shader: &DeviceShaderStage<'_>,
+    heap: Option<&GraphicsHeapPlan>,
     artifact: Option<(&super::DeviceArtifacts, &[u8; 32])>,
     cache_only: bool,
     capture: Option<super::DeviceComputeCapture<'_>>,
 ) -> Result<vk::Pipeline, vk::Result> {
+    if let Some(plan) = heap {
+        plan.check_pipeline(device, std::slice::from_ref(shader))?;
+    }
     let shard = artifact.map(|(a, k)| a.job(device, k)).transpose()?;
     let mut s = Stage::new(device, shader)?;
     let spec = s.constants.info();
@@ -641,14 +645,26 @@ pub unsafe fn create_device_compute_artifact(
     if shader.full_subgroups {
         stage.flags |= vk::PipelineShaderStageCreateFlags::REQUIRE_FULL_SUBGROUPS;
     }
+    let mut mapping = heap.map(|plan| MappingInfo::new(plan.mappings(shader.stage)));
+    if let Some(mapping) = &mut mapping {
+        stage = stage.push_next(mapping);
+    }
     let mut flags = capture.map_or(vk::PipelineCreateFlags::empty(), |c| c.flags());
     if cache_only || platform::replay_cache_only() {
         flags |= vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED;
     }
-    let info = vk::ComputePipelineCreateInfo::default()
+    let mut info = vk::ComputePipelineCreateInfo::default()
         .flags(flags)
         .stage(stage)
         .layout(layout);
+    let mut flags2 = vk::PipelineCreateFlags2CreateInfoKHR::default().flags(
+        vk::PipelineCreateFlags2KHR::from_raw(PIPELINE_FLAG | u64::from(flags.as_raw())),
+    );
+    if heap.is_some() {
+        info = info
+            .flags(vk::PipelineCreateFlags::empty())
+            .push_next(&mut flags2);
+    }
     let result = pipeline_result(
         device,
         match &shard {

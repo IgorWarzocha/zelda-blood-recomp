@@ -255,30 +255,9 @@ impl PipelineCompiler {
         fingerprint: &[u8; 32],
         cache_only: bool,
     ) -> Result<Pipeline, Error> {
-        if shader.stage != vk::ShaderStageFlags::COMPUTE {
-            return Err(Error::Invalid("non-compute stage in compute pipeline"));
-        }
-        let mut pipeline = self.install(
-            bindings,
-            vk::PipelineBindPoint::COMPUTE,
-            shader.stage,
-            None,
-            |layout| unsafe {
-                let ctx = &self.0;
-                create_device_compute_artifact(
-                    &ctx.vk,
-                    layout,
-                    shader,
-                    ctx.artifacts.get().map(|a| (a, fingerprint)),
-                    cache_only,
-                    ctx.renderer
-                        .compute_capture(Some(fingerprint), "nvn.native_compute"),
-                )
-            },
-        )?;
-        Arc::get_mut(&mut pipeline.0)
-            .expect("unpublished compute pipeline")
-            .compute_fingerprint = Some(*fingerprint);
+        let (pipeline, job) =
+            self.defer_compute_artifact(shader.spirv, shader, bindings, fingerprint)?;
+        job.install(cache_only)?;
         Ok(pipeline)
     }
     pub fn graphics(
@@ -344,7 +323,24 @@ impl PipelineCompiler {
     ) -> Result<gpl::StageLibrary, Error> {
         self.0
             .gpl
-            .prewarm_stage(&self.0, stage, fingerprint, bindings)
+            .prewarm_stage(&self.0, stage, Some(fingerprint), bindings)
+    }
+
+    /// Whether the live device has a persistent driver cache owner and
+    /// supports Vulkan's no-compile cache probe.
+    pub fn has_graphics_stage_cache(&self) -> bool {
+        self.0.artifacts.get().is_some() && self.0.caps.pipeline_cache_control
+    }
+
+    /// Prepare the same independent stage bucket without installing a handle.
+    pub fn prepare_graphics_stage_cache(
+        &self,
+        stage: &DeviceShaderStage<'_>,
+        bindings: &[BindingLayout],
+    ) -> Result<gpl::StageLibrary, Error> {
+        self.0
+            .gpl
+            .prewarm_stage(&self.0, stage, None, bindings)
     }
 
     pub(crate) fn stencil_mask(

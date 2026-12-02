@@ -20,7 +20,7 @@ pub struct CpuPreparationTarget {
 }
 
 impl CpuPreparationTarget {
-    pub(super) fn original_specialization(
+    pub fn original_specialization(
         self,
         source: &n::Source,
     ) -> Result<n::Specialization, String> {
@@ -28,7 +28,7 @@ impl CpuPreparationTarget {
             .ok_or_else(|| "source image uses are not eligible for canonical sampled layout".into())
     }
 
-    pub(super) fn original_domain(
+    pub fn original_domain(
         self,
         source: &n::Source,
         domain: n::CanonicalSampledDomain,

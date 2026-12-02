@@ -1,6 +1,20 @@
 use super::*;
 
 impl BindingLayout {
+    /// Launch counts are not part of a source-owned sampled compute executable.
+    pub(crate) fn compute_heap(rows: &[Self], caps: &crate::GpuCaps) -> bool {
+        caps.graphics_descriptor_heap
+            && !rows.is_empty()
+            && rows.iter().all(|row| {
+                row.runtime
+                    && row.stages == vk::ShaderStageFlags::COMPUTE
+                    && matches!(
+                        row.kind,
+                        vk::DescriptorType::SAMPLED_IMAGE | vk::DescriptorType::SAMPLER
+                    )
+            })
+    }
+
     /// Exactly the executable schema. A heap's base offsets and runtime
     /// capacities belong to the launch, not to the native pipeline.
     pub fn graphics_schema(rows: &[Self], caps: &crate::GpuCaps) -> Arc<[Self]> {

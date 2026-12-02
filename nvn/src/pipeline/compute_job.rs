@@ -20,13 +20,24 @@ impl PipelineCompiler {
         if shader.stage != vk::ShaderStageFlags::COMPUTE {
             return Err(Error::Invalid("non-compute stage in compute pipeline"));
         }
+        let heap = BindingLayout::compute_heap(bindings, self.caps());
+        let schema;
+        let bindings = if heap {
+            schema = bindings
+                .iter()
+                .map(|row| BindingLayout { count: 0, ..*row })
+                .collect::<Vec<_>>();
+            schema.as_slice()
+        } else {
+            bindings
+        };
         let mut pipeline = self.layout(
             bindings,
             vk::PipelineBindPoint::COMPUTE,
             shader.stage,
             None,
             false,
-            false,
+            heap,
             None,
         )?;
         Arc::get_mut(&mut pipeline.0)
@@ -44,6 +55,12 @@ impl PipelineCompiler {
 }
 
 impl<S: AsRef<[u32]>> ComputeJob<S> {
+    pub(super) fn install(self, cache_only: bool) -> Result<(), Error> {
+        let handle = self.create(cache_only)?;
+        self.publish(Ok(handle));
+        Ok(())
+    }
+
     pub fn pipeline_identity(&self) -> usize {
         self.pipeline.identity()
     }
@@ -100,6 +117,7 @@ impl<S: AsRef<[u32]>> ComputeJob<S> {
                 &ctx.vk,
                 pipeline.layout,
                 &shader,
+                pipeline.heap.as_ref().map(|plan| &plan.vk),
                 ctx.artifacts.get().map(|a| (a, fingerprint)),
                 cache_only,
                 ctx.renderer

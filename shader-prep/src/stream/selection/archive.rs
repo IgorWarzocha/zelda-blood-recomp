@@ -153,7 +153,7 @@ fn typed(compiler: &n::Compiler, source: &n::Source) -> Result<State, Error> {
     })
 }
 
-fn admit(
+pub(super) fn admit(
     root: &Path,
     digest: [u8; 32],
     target: CpuPreparationTarget,

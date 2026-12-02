@@ -28,17 +28,15 @@ impl DirectoriesLock {
     /// Read-only access for diagnostics (`stages.rs`) without taking a write lock.
     pub fn lock(
         &self,
-    ) -> std::sync::LockResult<
-        std::sync::RwLockReadGuard<'_, super::super::descriptors::Directories>,
-    > {
+    ) -> std::sync::LockResult<std::sync::RwLockReadGuard<'_, super::super::descriptors::Directories>>
+    {
         self.0.read()
     }
 
     pub fn read(
         &self,
-    ) -> std::sync::LockResult<
-        std::sync::RwLockReadGuard<'_, super::super::descriptors::Directories>,
-    > {
+    ) -> std::sync::LockResult<std::sync::RwLockReadGuard<'_, super::super::descriptors::Directories>>
+    {
         self.0.read()
     }
 
@@ -141,12 +139,13 @@ impl StableCache {
         stage: nvn::graphics::DeviceShaderStage<'_>,
     ) -> Result<Pipeline, BootFault> {
         let identity = artifact.fingerprint;
+        let schema = stage_layout.compute_schema(device.caps());
         {
             let cache = self.compute.read().unwrap();
             if let Some(installed) = cache.compute.get(&identity).and_then(|entries| {
-                entries.iter().find(|entry| {
-                    entry.layout.same_owner(stage_layout) || &entry.layout == stage_layout
-                })
+                entries
+                    .iter()
+                    .find(|entry| entry.layout.same_owner(&schema) || entry.layout == schema)
             }) {
                 if installed.startup.load(Ordering::Relaxed)
                     && installed.startup.swap(false, Ordering::Relaxed)
@@ -164,7 +163,7 @@ impl StableCache {
             .defer_compute_artifact(
                 Words(artifact.clone()),
                 &stage,
-                stage_layout,
+                &schema,
                 &artifact.fingerprint,
             )
             .map_err(fault)?;
@@ -184,7 +183,7 @@ impl StableCache {
             compiler.caps().pipeline_cache_control,
             None,
         )?;
-        self.publish_compute(identity, stage_layout.clone(), pipeline.clone(), false);
+        self.publish_compute(identity, schema, pipeline.clone(), false);
         Ok(pipeline)
     }
 

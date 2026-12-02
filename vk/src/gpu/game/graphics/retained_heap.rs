@@ -111,9 +111,6 @@ impl RetainedDevice {
         let mut stages = vk::ShaderStageFlags::empty();
         for &(stage, binding, kind) in rows {
             stage_index(stage)?;
-            if stage == vk::ShaderStageFlags::COMPUTE {
-                return Err(Error::Unsupported);
-            }
             let (expected_kind, users) = schema
                 .entry(binding)
                 .or_insert((kind, vk::ShaderStageFlags::empty()));
@@ -122,6 +119,10 @@ impl RetainedDevice {
             }
             *users |= stage;
             stages |= stage;
+        }
+        if stages.contains(vk::ShaderStageFlags::COMPUTE) && stages != vk::ShaderStageFlags::COMPUTE
+        {
+            return Err(Error::Pipeline);
         }
 
         let mut counts = [0usize; 3];
@@ -264,7 +265,7 @@ impl GraphicsHeapPlan {
             return Err(vk::Result::ERROR_INITIALIZATION_FAILED);
         }
         for s in stages {
-            if s.stage == vk::ShaderStageFlags::COMPUTE || stage_index(s.stage).is_err() {
+            if stage_index(s.stage).is_err() {
                 return Err(vk::Result::ERROR_INITIALIZATION_FAILED);
             }
         }

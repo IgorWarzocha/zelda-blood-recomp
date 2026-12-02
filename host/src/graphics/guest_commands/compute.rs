@@ -62,9 +62,13 @@ impl Dispatch {
         device
             .record(recording, |recorder| {
                 match self {
-                    Self::Direct(groups) => {
-                        recorder.dispatch_planned(plan, &pipeline, &packet, groups)?
-                    }
+                    Self::Direct(groups) => recorder.dispatch_planned(
+                        plan,
+                        &pipeline,
+                        &packet,
+                        groups,
+                        &prepared.layout,
+                    )?,
                     Self::Indirect(_) => {
                         let arguments = indirect.as_ref().expect("qualified indirect buffer");
                         if let Some(driver) = &prepared.indirect_driver {
@@ -84,7 +88,13 @@ impl Dispatch {
                                 recorder.copy_physical(&source, &target, bytes)?;
                             }
                         }
-                        recorder.dispatch_indirect_planned(plan, &pipeline, &packet, arguments)?;
+                        recorder.dispatch_indirect_planned(
+                            plan,
+                            &pipeline,
+                            &packet,
+                            arguments,
+                            &prepared.layout,
+                        )?;
                     }
                 }
                 Ok(())

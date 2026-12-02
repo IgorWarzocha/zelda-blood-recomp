@@ -317,8 +317,12 @@ impl Compute {
                 }
                 self.prelude.encode(r)?;
                 match &self.dispatch {
-                    Dispatch::Direct(groups) => r.dispatch(pipeline, &fork, *groups),
-                    Dispatch::Indirect(args) => r.dispatch_indirect(pipeline, &fork, args),
+                    Dispatch::Direct(groups) => {
+                        r.dispatch(pipeline, &fork, *groups, Some(&original.layout))
+                    }
+                    Dispatch::Indirect(args) => {
+                        r.dispatch_indirect(pipeline, &fork, args, &original.layout)
+                    }
                 }
             })
             .map_err(fault)

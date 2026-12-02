@@ -28,8 +28,8 @@ mod dispatch {
     impl DispatchIdentity {
         pub(crate) fn capture(launch: &Launch) -> Option<Self> {
             let arguments = match launch.action {
-                Action::Dispatch(groups) => Arguments::Direct(groups),
-                Action::Indirect(ref slice) => {
+                Action::Dispatch(groups, _) => Arguments::Direct(groups),
+                Action::Indirect(ref slice, _) => {
                     Arguments::Indirect(Arc::downgrade(&slice.span.buffer), slice.span.offset)
                 }
                 Action::Draw(_) => return None,
@@ -59,8 +59,8 @@ mod dispatch {
                     .is_some_and(|binding| self.binding.as_ptr() == Arc::as_ptr(binding))
                 && self.roots == launch.packet.roots
                 && match (&self.arguments, &launch.action) {
-                    (Arguments::Direct(old), Action::Dispatch(new)) => old == new,
-                    (Arguments::Indirect(buffer, offset), Action::Indirect(slice)) => {
+                    (Arguments::Direct(old), Action::Dispatch(new, _)) => old == new,
+                    (Arguments::Indirect(buffer, offset), Action::Indirect(slice, _)) => {
                         buffer.as_ptr() == Arc::as_ptr(&slice.span.buffer)
                             && *offset == slice.span.offset
                     }
@@ -81,15 +81,15 @@ pub(crate) use images::{ImageRole, ImageUse};
 pub use plan::LaunchPlan;
 #[derive(Clone)]
 enum Action {
-    Dispatch([u32; 3]),
-    Indirect(PhysicalSlice),
+    Dispatch([u32; 3], Option<crate::DescriptorLayout>),
+    Indirect(PhysicalSlice, Option<crate::DescriptorLayout>),
     Draw(Draw),
 }
 impl Action {
     fn binding_layouts(&self) -> Option<&crate::DescriptorLayout> {
         match self {
             Self::Draw(draw) => Some(&draw.binding_layouts),
-            _ => None,
+            Self::Dispatch(_, layout) | Self::Indirect(_, layout) => layout.as_ref(),
         }
     }
 }
@@ -104,10 +104,7 @@ pub(crate) struct GuestSummary {
     pub(crate) any_access: bool,
 }
 
-fn summarize_guest(
-    packet: &ShaderPacket,
-    operands: &[crate::hazards::Use],
-) -> GuestSummary {
+fn summarize_guest(packet: &ShaderPacket, operands: &[crate::hazards::Use]) -> GuestSummary {
     let mut summary = GuestSummary {
         min_addr: u64::MAX,
         max_addr: 0,
@@ -125,7 +122,8 @@ fn summarize_guest(
         if group.has_guest_writes() {
             summary.writes = true;
         }
-        summary.buckets = crate::physical::inputs::buckets_or(summary.buckets, group.guest_buckets());
+        summary.buckets =
+            crate::physical::inputs::buckets_or(summary.buckets, group.guest_buckets());
         if let Some(env) = group.guest_envelope() {
             if !env.is_empty() {
                 summary.min_addr = summary.min_addr.min(env.start);
@@ -182,8 +180,8 @@ impl Launch {
     }
     pub(crate) fn kind(&self) -> &'static str {
         match self.action {
-            Action::Dispatch(_) => "dispatch",
-            Action::Indirect(_) => "dispatch_indirect",
+            Action::Dispatch(..) => "dispatch",
+            Action::Indirect(..) => "dispatch_indirect",
             Action::Draw(_) => "draw",
         }
     }
@@ -209,7 +207,7 @@ impl Launch {
 
     pub(crate) fn probe_pipeline(&self) -> (&Pipeline, Option<[u32; 3]>) {
         let groups = match self.action {
-            Action::Dispatch(groups) => Some(groups),
+            Action::Dispatch(groups, _) => Some(groups),
             _ => None,
         };
         (&self.pipeline, groups)
@@ -398,7 +396,7 @@ impl Recorder<'_> {
             buffers::admit(self, &packet, p, graphics)?;
         let mut operands = Vec::new();
         match &action {
-            Action::Indirect(s) => buffers::indirect(&mut operands, &mut buffer_scope, self, s)?,
+            Action::Indirect(s, _) => buffers::indirect(&mut operands, &mut buffer_scope, self, s)?,
             Action::Draw(d) => {
                 d.check()?;
                 if p.0.dynamic_vertex_input && d.vertex_input.is_none() {
@@ -485,8 +483,9 @@ impl Recorder<'_> {
         p: &Pipeline,
         packet: &ShaderPacket,
         groups: [u32; 3],
+        layout: Option<&crate::DescriptorLayout>,
     ) -> Result<(), Error> {
-        self.dispatch_with_plan(None, p, packet, groups)
+        self.dispatch_with_plan(None, p, packet, groups, layout)
     }
 
     pub fn dispatch_planned(
@@ -495,8 +494,9 @@ impl Recorder<'_> {
         p: &Pipeline,
         packet: &ShaderPacket,
         groups: [u32; 3],
+        layout: &crate::DescriptorLayout,
     ) -> Result<(), Error> {
-        self.dispatch_with_plan(Some(plan), p, packet, groups)
+        self.dispatch_with_plan(Some(plan), p, packet, groups, Some(layout))
     }
 
     fn dispatch_with_plan(
@@ -505,6 +505,7 @@ impl Recorder<'_> {
         p: &Pipeline,
         packet: &ShaderPacket,
         groups: [u32; 3],
+        layout: Option<&crate::DescriptorLayout>,
     ) -> Result<(), Error> {
         if groups
             .into_iter()
@@ -513,15 +514,22 @@ impl Recorder<'_> {
         {
             return Err(Error::Invalid("dispatch exceeds device limits"));
         }
-        self.launch(p, packet.clone(), Action::Dispatch(groups), None, plan)
+        self.launch(
+            p,
+            packet.clone(),
+            Action::Dispatch(groups, layout.filter(|_| p.0.heap.is_some()).cloned()),
+            None,
+            plan,
+        )
     }
     pub fn dispatch_indirect(
         &mut self,
         p: &Pipeline,
         packet: &ShaderPacket,
         args: &PhysicalSlice,
+        layout: &crate::DescriptorLayout,
     ) -> Result<(), Error> {
-        self.dispatch_indirect_with_plan(None, p, packet, args)
+        self.dispatch_indirect_with_plan(None, p, packet, args, Some(layout))
     }
 
     pub fn dispatch_indirect_planned(
@@ -530,8 +538,9 @@ impl Recorder<'_> {
         p: &Pipeline,
         packet: &ShaderPacket,
         args: &PhysicalSlice,
+        layout: &crate::DescriptorLayout,
     ) -> Result<(), Error> {
-        self.dispatch_indirect_with_plan(Some(plan), p, packet, args)
+        self.dispatch_indirect_with_plan(Some(plan), p, packet, args, Some(layout))
     }
 
     fn dispatch_indirect_with_plan(
@@ -540,6 +549,7 @@ impl Recorder<'_> {
         p: &Pipeline,
         packet: &ShaderPacket,
         args: &PhysicalSlice,
+        layout: Option<&crate::DescriptorLayout>,
     ) -> Result<(), Error> {
         if args.span.offset % 4 != 0 {
             return Err(Error::Invalid("unaligned indirect dispatch"));
@@ -547,7 +557,10 @@ impl Recorder<'_> {
         self.launch(
             p,
             packet.clone(),
-            Action::Indirect(args.slice(0, 12)?),
+            Action::Indirect(
+                args.slice(0, 12)?,
+                layout.filter(|_| p.0.heap.is_some()).cloned(),
+            ),
             None,
             plan,
         )

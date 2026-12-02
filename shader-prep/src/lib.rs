@@ -17,7 +17,7 @@ use std::{
     sync::Arc,
 };
 
-pub use stream::{ArchiveStageReport, prepare_archive_stages};
+pub use stream::{ArchiveLibraries, ArchiveStageReport, prepare_archive_stages};
 pub use target::CpuPreparationTarget;
 
 type Error = String;

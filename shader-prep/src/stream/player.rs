@@ -2,6 +2,8 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 mod receipt;
+mod libraries;
+pub use libraries::ArchiveLibraries;
 
 #[derive(Debug, Default, Deserialize, Serialize)]
 pub struct ArchiveStageReport {
@@ -16,10 +18,13 @@ pub struct ArchiveStageReport {
     pub candidate_unavailable: usize,
     /// Unique compute declarations, including runtime-typed and failed sources.
     pub compute_sources: usize,
+    pub libraries: ArchiveLibraries,
     #[serde(skip)]
     pub reused: bool,
     candidate_jobs: usize,
     compute_candidates: Vec<[u8; 32]>,
+    mixed_sampled_sources: Vec<[u8; 32]>,
+    mixed_sampled_candidates: Vec<[u8; 32]>,
     typed_sources: Vec<String>,
     source_failures: Vec<Issue>,
     candidate_failures: Vec<Issue>,
@@ -33,10 +38,16 @@ struct Issue {
 }
 
 impl ArchiveStageReport {
-    /// Descriptor-free products from the actual original-stage pass. The
-    /// device consumer still owns exact executable and launch qualification.
+    /// Compute products from the actual original-stage pass. The device
+    /// consumer still owns exact executable and launch qualification.
     pub fn compute_candidates(&self) -> &[[u8; 32]] {
         &self.compute_candidates
+    }
+
+    /// Archive-source IDs with the optional mixed image executable present in
+    /// the ordinary checked store. This is CPU readiness, not a driver proof.
+    pub fn mixed_sampled_candidates(&self) -> &[[u8; 32]] {
+        &self.mixed_sampled_candidates
     }
 
     fn is_accounted(&self) -> bool {
@@ -52,10 +63,26 @@ impl ArchiveStageReport {
             && self.candidate_unavailable == self.candidate_failures.len()
             && self.compute_sources <= self.sources
             && self.compute_candidates.len() <= self.compute_sources
+            && self.compute_candidates.len() <= self.products
+            && self.libraries.is_accounted(self.products - self.compute_candidates.len())
             && self
                 .compute_candidates
                 .windows(2)
                 .all(|pair| pair[0] < pair[1])
+            && self.mixed_sampled_sources.len() <= self.products
+            && self.mixed_sampled_candidates.len() <= self.candidate_products
+            && self
+                .mixed_sampled_sources
+                .windows(2)
+                .all(|pair| pair[0] < pair[1])
+            && self
+                .mixed_sampled_candidates
+                .windows(2)
+                .all(|pair| pair[0] < pair[1])
+            && self
+                .mixed_sampled_candidates
+                .iter()
+                .all(|id| self.mixed_sampled_sources.binary_search(id).is_ok())
             && self
                 .candidate_products
                 .checked_add(self.candidate_unavailable)
@@ -135,6 +162,7 @@ pub fn prepare_archive_stages(
         .iter()
         .flat_map(|program| &program.stages);
     let declared_stages = stages.clone().count();
+    let independent = libraries::independent_sources(&inventory);
     let compute_sources = stages
         .clone()
         .filter(|stage| stage.stage == shader::Stage::Compute)
@@ -176,11 +204,28 @@ pub fn prepare_archive_stages(
                     match event {
                         sources::Event::Variant { index, artifact } => {
                             report.products += 1;
-                            if artifact.stage == n::Stage::Compute
-                                && artifact.interface.images.is_empty()
-                                && artifact.interface.samplers.is_empty()
-                            {
+                            if artifact.stage == n::Stage::Compute {
                                 report.compute_candidates.push(digests[index]);
+                            }
+                            if (artifact.stage == n::Stage::Fragment
+                                || (artifact.stage == n::Stage::Vertex
+                                    && target.canonical_vertex_inputs))
+                                && artifact.interface.required_features.runtime_descriptor_array
+                                && artifact
+                                    .interface
+                                    .image_uses
+                                    .iter()
+                                    .any(|usage| usage.supports_canonical_uint())
+                            {
+                                report.mixed_sampled_sources.push(digests[index]);
+                            }
+                            if artifact.stage != n::Stage::Compute {
+                                report.libraries.original(
+                                    digests[index],
+                                    &artifact,
+                                    &independent,
+                                    target.canonical_vertex_inputs,
+                                );
                             }
                         }
                         sources::Event::Typed { source, .. } => {
@@ -213,6 +258,8 @@ pub fn prepare_archive_stages(
         .sort_unstable_by_key(|issue| issue.index);
     report.typed_sources.sort_unstable();
     report.compute_candidates.sort_unstable();
+    report.libraries.finish();
+    report.mixed_sampled_sources.sort_unstable();
     prepare_candidates(&root, assets, target, &mut report, false, &mut progress)?;
     publish(&root, romfs, target, inputs, report)
 }
@@ -227,14 +274,18 @@ fn prepare_candidates(
 ) -> Result<bool, Error> {
     const VERTEX_INPUTS: &str = "Reading asset vertex declarations";
     progress(VERTEX_INPUTS, 0, 0)?;
-    let candidates = candidates::Candidates::new(
+    let mut candidates = candidates::Candidates::new(
         root,
         Some(assets),
         target,
         Some((target.graphics_subgroups, target.sampled_limit)),
         |done, total| progress(VERTEX_INPUTS, done, total),
     )?;
-    const CANDIDATES: &str = "Preparing asset vertex variants";
+    const MIXED_LAYOUTS: &str = "Planning archive sampled layouts";
+    candidates.append_mixed_sampled(root, &report.mixed_sampled_sources, target, |done, total| {
+        progress(MIXED_LAYOUTS, done, total)
+    })?;
+    const CANDIDATES: &str = "Preparing archive shader variants";
     let assigned: Vec<_> = if retry {
         if report.candidate_jobs != candidates.len()
             || report.candidate_failures.iter().any(|issue| {
@@ -263,7 +314,12 @@ fn prepare_candidates(
     for batch in assigned.chunks(sources::CHUNK_SIZE) {
         candidates.compile(root, batch, target, &compiler, |event| {
             match event {
-                Some(candidates::Event::Ready { .. }) => report.candidate_products += 1,
+                Some(candidates::Event::Ready { index, .. }) => {
+                    report.candidate_products += 1;
+                    if let Some(original) = candidates.mixed_sampled_original(index) {
+                        report.mixed_sampled_candidates.push(original);
+                    }
+                }
                 Some(candidates::Event::Unavailable {
                     index,
                     identity,
@@ -273,7 +329,7 @@ fn prepare_candidates(
                     let identity = hex(&identity);
                     if report.candidate_unavailable <= 8 {
                         eprintln!(
-                            "nvn: archive vertex variant unavailable candidate={identity}: {detail}"
+                            "nvn: archive shader variant unavailable candidate={identity}: {detail}"
                         );
                     }
                     report.candidate_failures.push(Issue {
@@ -294,6 +350,7 @@ fn prepare_candidates(
     report
         .candidate_failures
         .sort_unstable_by_key(|issue| issue.index);
+    report.mixed_sampled_candidates.sort_unstable();
     Ok(true)
 }
 

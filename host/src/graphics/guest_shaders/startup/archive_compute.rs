@@ -13,7 +13,7 @@ pub(in crate::graphics) struct ArchiveCompute {
 
 enum Job {
     Ready(Arc<n::Artifact>, nvn::DescriptorLayout, Pipeline, bool),
-    Shared([u8; 32]),
+    Shared(([u8; 32], nvn::DescriptorLayout)),
     Declined(&'static str),
 }
 
@@ -33,8 +33,8 @@ impl State {
         let workers = startup_workers(sources.len());
         let mut template = n::Compiler::default();
         template.set_directory(root);
-        // All admitted layouts are empty descriptor layouts, with the
-        // ordinary compute BDA root ABI. Same product means same VkPipeline.
+        // Both descriptor-free and canonical sampled heap jobs use the
+        // ordinary compute BDA roots. Share only the complete driver schema.
         let claimed = Mutex::new(HashMap::new());
         let mut shared = Vec::new();
         let mut report = ArchiveCompute::default();
@@ -52,16 +52,22 @@ impl State {
                 let analysis = source.analysis().map_err(fault)?;
                 if analysis.program.stage != n::Stage::Compute
                     || analysis.program.driver.kind != n::DriverKind::Compute
-                    || !analysis.images.is_empty()
                 {
                     return Ok(Job::Declined(
-                        "source does not own a descriptor-free NVN compute ABI",
+                        "source does not own an independent NVN compute ABI",
                     ));
+                }
+                if !analysis.images.is_empty()
+                    && (!driver.caps().graphics_descriptor_heap
+                        || !driver.caps().null_descriptor
+                        || caps.sampled_limit == 0)
+                {
+                    return Ok(Job::Declined("device lacks canonical sampled compute heap"));
                 }
                 // The actual compute queue does not bind guest user CBUF extents.
                 // Its indirect launch changes C0 bytes 4..16 in private storage,
                 // which the shared bank policy leaves read-only at the consumer.
-                let spec = n::archive_shader_base(&analysis, 0).map_err(fault)?;
+                let spec = n::archive_shader_base(&analysis, caps.sampled_limit).map_err(fault)?;
                 if spec.qualified_constant_domain && (alignment < 4 || !alignment.is_multiple_of(4))
                 {
                     return Ok(Job::Declined(
@@ -74,18 +80,19 @@ impl State {
                     .map_err(fault)?
                     .ok_or_else(|| fault("checked archive compute artifact no longer available"))?;
                 graphics::qualify(&artifact, driver.caps())?;
-                let layout = stage_layout(artifact.stage, &spec);
-                if !layout.is_empty() {
+                let layout = stage_layout(artifact.stage, &spec).compute_schema(driver.caps());
+                if layout.iter().any(|row| row.count != 0) {
                     return Ok(Job::Declined(
-                        "ordinary executable requires a descriptor layout",
+                        "ordinary executable requires invocation-specific descriptor layouts",
                     ));
                 }
                 let fingerprint = artifact.fingerprint;
+                let product = (fingerprint, layout.clone());
                 {
                     let mut claimed = claimed.lock().map_err(fault)?;
-                    match claimed.entry(fingerprint) {
+                    match claimed.entry(product) {
                         std::collections::hash_map::Entry::Occupied(_) => {
-                            return Ok(Job::Shared(fingerprint));
+                            return Ok(Job::Shared((fingerprint, layout)));
                         }
                         std::collections::hash_map::Entry::Vacant(entry) => {
                             entry.insert(false);
@@ -121,7 +128,7 @@ impl State {
                             claimed
                                 .lock()
                                 .map_err(fault)?
-                                .insert(artifact.fingerprint, true);
+                                .insert((artifact.fingerprint, layout.clone()), true);
                             self.stable.publish_compute(
                                 artifact.fingerprint,
                                 layout,
@@ -131,7 +138,7 @@ impl State {
                             report.cache_hits += usize::from(cache_only);
                             report.created += usize::from(!cache_only);
                         }
-                        Ok(Job::Shared(fingerprint)) => shared.push(fingerprint),
+                        Ok(Job::Shared(product)) => shared.push(product),
                         Ok(Job::Declined(reason)) => {
                             report.declined += 1;
                             if report.declined <= 8 {
@@ -156,8 +163,8 @@ impl State {
             },
         )?;
         let claimed = claimed.into_inner().map_err(fault)?;
-        for fingerprint in shared {
-            if claimed.get(&fingerprint).copied() == Some(true) {
+        for product in shared {
+            if claimed.get(&product).copied() == Some(true) {
                 report.shared += 1;
             } else {
                 report.failed += 1;

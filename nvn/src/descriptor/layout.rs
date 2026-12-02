@@ -16,6 +16,7 @@ struct Layout {
     rows: Arc<[BindingLayout]>,
     launch_key: std::sync::OnceLock<u64>,
     qualified: Mutex<VecDeque<Arc<Qualified>>>,
+    compute_heap_schema: std::sync::OnceLock<DescriptorLayout>,
     graphics: Mutex<graphics::Combinations>,
 }
 pub(super) struct Qualified {
@@ -24,6 +25,20 @@ pub(super) struct Qualified {
     pub bindings: BTreeMap<u32, BindingLayout>,
 }
 impl DescriptorLayout {
+    /// Live rows keep their counts. Only the executable lookup uses this shape.
+    pub fn compute_schema(&self, caps: &crate::GpuCaps) -> Self {
+        if !BindingLayout::compute_heap(self, caps) || self.iter().all(|row| row.count == 0) {
+            return self.clone();
+        }
+        self.0
+            .compute_heap_schema
+            .get_or_init(|| {
+                self.iter()
+                    .map(|row| BindingLayout { count: 0, ..*row })
+                    .collect()
+            })
+            .clone()
+    }
     pub(crate) fn launch_key(&self) -> u64 {
         *self.0.launch_key.get_or_init(|| {
             use std::hash::{Hash, Hasher};
@@ -124,6 +139,7 @@ impl DescriptorLayout {
             launch_key: Default::default(),
             rows,
             qualified: Mutex::new(VecDeque::with_capacity(QUALIFICATIONS)),
+            compute_heap_schema: Default::default(),
             graphics: Mutex::default(),
         }))
     }

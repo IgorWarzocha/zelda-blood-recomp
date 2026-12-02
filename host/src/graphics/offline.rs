@@ -38,6 +38,13 @@ pub(crate) fn prepare(
     if let PreparationInput::Archive(romfs) = input {
         return startup::prepare(&mut guest, romfs, &cache, &root, cancel);
     }
+    let selected = match selected {
+        Some(Selection::Originals(sources)) => {
+            return startup::prepare_selected_compute(&mut guest, &root, &sources, cancel);
+        }
+        Some(Selection::Retained { compute, graphics }) => Some((compute, graphics)),
+        None => None,
+    };
     if let PreparationInput::AuthoredShadow { main, romfs } = input {
         let target = shader_prep::authored::MainStaticShadow::load(main, romfs).map_err(fault)?;
         let mut screen = native_window::Screen::new("Preparing static depth pipelines", cancel);
@@ -91,7 +98,13 @@ pub(crate) fn prepare(
     Ok(compute && graphics)
 }
 
-type Selection = (Vec<PathBuf>, Vec<PathBuf>);
+enum Selection {
+    Retained {
+        compute: Vec<PathBuf>,
+        graphics: Vec<PathBuf>,
+    },
+    Originals(Vec<[u8; 32]>),
+}
 
 fn read_selection(path: &Path, root: &Path) -> Result<Selection, BootFault> {
     const LIMIT: usize = 4096;
@@ -106,7 +119,7 @@ fn read_selection(path: &Path, root: &Path) -> Result<Selection, BootFault> {
         return Err(fault("retained pipeline selection size"));
     }
     let mut seen = HashSet::new();
-    let (mut compute, mut graphics) = Selection::default();
+    let (mut compute, mut graphics, mut originals) = (Vec::new(), Vec::new(), Vec::new());
     let hex = |value: &str, len| {
         value.len() == len
             && value
@@ -121,6 +134,13 @@ fn read_selection(path: &Path, root: &Path) -> Result<Selection, BootFault> {
             .split_once('\t')
             .ok_or_else(|| fault("retained pipeline selection row"))?;
         match kind {
+            "original" if hex(key, 64) => {
+                let mut source = [0; 32];
+                for (index, out) in source.iter_mut().enumerate() {
+                    *out = u8::from_str_radix(&key[index * 2..index * 2 + 2], 16).map_err(fault)?;
+                }
+                originals.push(source);
+            }
             "graphics" if hex(key, 64) => {
                 graphics.push(
                     root.join("nvn-device-graphics")
@@ -133,5 +153,13 @@ fn read_selection(path: &Path, root: &Path) -> Result<Selection, BootFault> {
             _ => return Err(fault("invalid retained pipeline selection key")),
         }
     }
-    Ok((compute, graphics))
+    if originals.is_empty() {
+        Ok(Selection::Retained { compute, graphics })
+    } else if compute.is_empty() && graphics.is_empty() {
+        Ok(Selection::Originals(originals))
+    } else {
+        Err(fault(
+            "original compute selection cannot mix with retained pipelines",
+        ))
+    }
 }

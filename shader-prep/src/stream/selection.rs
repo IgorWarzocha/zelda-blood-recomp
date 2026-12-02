@@ -187,7 +187,7 @@ fn plan(
         if !requests.insert(line.as_str()) {
             return Err("duplicate exact shader selection".into());
         }
-        let result = (|| -> Result<_, Error> {
+        let mut plan_retained = || -> Result<_, Error> {
             let (_, source, spec) = kind.inputs(root, target, device, &mut inputs)?;
             let canonical = n::compilation_identity(&source, &spec).map_err(|e| e.to_string())?;
             let source_id = source.identity();
@@ -233,7 +233,11 @@ fn plan(
             };
             owners.insert(canonical);
             Ok((owner, detail))
-        })();
+        };
+        let result = match kind {
+            Kind::Original(key) => archive::admit(root, decode(key)?, target, &mut compiler),
+            _ => plan_retained(),
+        };
         let (owner, state) = match result {
             Ok((owner, state)) => (Some(owner), state),
             Err(detail) => (None, State::Unavailable { detail }),

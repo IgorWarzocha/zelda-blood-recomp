@@ -73,10 +73,10 @@ impl Launch {
                 }
             }
             match &self.action {
-                Action::Dispatch([x, y, z]) => {
+                Action::Dispatch([x, y, z], _) => {
                     execute(gate, cmd, || vk.cmd_dispatch(cmd, *x, *y, *z));
                 }
-                Action::Indirect(s) => {
+                Action::Indirect(s, _) => {
                     execute(gate, cmd, || {
                         vk.cmd_dispatch_indirect(cmd, s.span.buffer.handle, s.span.offset)
                     });
