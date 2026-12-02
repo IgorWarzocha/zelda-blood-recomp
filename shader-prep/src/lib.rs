@@ -17,6 +17,7 @@ use std::{
     sync::Arc,
 };
 
+pub use sources::ArchivePair;
 pub use stream::{
     ArchiveLibraries, ArchiveStageReport, prepare_archive_stages, prepare_selected_archive_stages,
 };

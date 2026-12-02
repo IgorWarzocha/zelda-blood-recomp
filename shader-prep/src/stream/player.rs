@@ -197,8 +197,20 @@ fn prepare_originals(
     progress: &mut impl FnMut(&'static str, usize, usize) -> Result<(), String>,
 ) -> Result<ArchiveStageReport, Error> {
     let inventory = shader::archive::SourceInventory::load_native(root).map_err(|error| error.0)?;
+    let pairs = sources::archive_pairs(&inventory)?;
+    let selected = selected.map(|sources| {
+        let mut closure = sources.clone();
+        closure.extend(
+            sources
+                .iter()
+                .filter_map(|id| pairs.get(id).map(|pair| pair.task)),
+        );
+        closure
+    });
     let nominated = |stage: &shader::archive::SourceStage| {
-        selected.is_none_or(|sources| sources.contains(&stage.source))
+        selected
+            .as_ref()
+            .is_none_or(|sources| sources.contains(&stage.source))
     };
     let programs = inventory
         .programs
@@ -220,7 +232,11 @@ fn prepare_originals(
     let digests: Vec<_> = stages
         .filter_map(|stage| seen.insert(stage.source).then_some(stage.source))
         .collect();
-    if digests.is_empty() || selected.is_some_and(|sources| sources.len() != digests.len()) {
+    if digests.is_empty()
+        || selected
+            .as_ref()
+            .is_some_and(|sources| sources.len() != digests.len())
+    {
         return Err("empty archive stage scope or selection outside checked archive".into());
     }
     let mut report = ArchiveStageReport {
@@ -231,7 +247,19 @@ fn prepare_originals(
         ..Default::default()
     };
     drop(inventory);
-    drop(seen);
+    let originals: Vec<_> = digests
+        .iter()
+        .copied()
+        .map(|digest| sources::Original {
+            digest,
+            pair: pairs.get(&digest).copied(),
+        })
+        .collect();
+    let declared_pairs = pairs
+        .values()
+        .copied()
+        .filter(|pair| seen.contains(&pair.mesh));
+    let mut ready_pair_members = HashSet::new();
     let mut compiler = n::Compiler::default();
     compiler.set_directory(root);
     const ORIGINALS: &str = "Preparing archive shader stages";
@@ -240,7 +268,7 @@ fn prepare_originals(
         let assigned: Vec<_> = (begin..(begin + sources::CHUNK_SIZE).min(digests.len())).collect();
         sources::compile_filtered(
             root,
-            &digests,
+            &originals,
             &[],
             target,
             compiler.fork_worker(),
@@ -251,6 +279,11 @@ fn prepare_originals(
                     match event {
                         sources::Event::Variant { index, artifact } => {
                             report.products += 1;
+                            if matches!(artifact.stage, n::Stage::Task)
+                                || originals[index].pair.is_some()
+                            {
+                                ready_pair_members.insert(digests[index]);
+                            }
                             if artifact.stage == n::Stage::Compute {
                                 report.compute_candidates.push(digests[index]);
                             }
@@ -309,6 +342,9 @@ fn prepare_originals(
     report.typed_sources.sort_unstable();
     report.compute_candidates.sort_unstable();
     report.libraries.finish();
+    report
+        .libraries
+        .qualify_pairs(declared_pairs, &ready_pair_members);
     report.mixed_sampled_sources.sort_unstable();
     Ok(report)
 }

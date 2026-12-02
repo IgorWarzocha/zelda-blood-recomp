@@ -24,7 +24,7 @@ pub(super) fn worker() -> Option<ExitCode> {
 
 pub(super) fn original(
     root: &Path,
-    digest: &[u8; 32],
+    original: sources::Original,
     target: CpuPreparationTarget,
     compiler: &mut n::Compiler,
     cancel: &AtomicBool,
@@ -33,9 +33,9 @@ pub(super) fn original(
         if cancel.load(std::sync::atomic::Ordering::Acquire) {
             return Err("native CPU preparation cancelled".into());
         }
-        return sources::compile_one_direct(root, digest, target, compiler);
+        return sources::compile_one_direct(root, original, target, compiler);
     }
-    let source = n::Source::load_original(root, digest)?;
+    let source = original.load(root)?;
     let eligibility = match compiler.archive_eligibility(&source) {
         Ok(n::ArchiveEligibility::Typed) => return Ok(sources::Outcome::Typed),
         Ok(eligibility) => eligibility,
@@ -62,14 +62,14 @@ pub(super) fn original(
             n::ArchiveEligibility::Typed => unreachable!(),
         });
     }
-    let weight = source.code().len();
+    let weight = n::cold_source_bytes(&source);
     // The parent's analysis is not needed while a child owns its IR heap.
     drop(source);
-    let reply = process::run(root, "original", &hex(digest), target, weight, cancel)?;
+    let reply = process::run(root, "original", &original.token(), target, weight, cancel)?;
     if let Some(detail) = reply.strip_prefix("unavailable\t") {
         return Ok(sources::Outcome::Unavailable(decode(detail.trim())?));
     }
-    let source = n::Source::load_original(root, digest)?;
+    let source = original.load(root)?;
     match eligibility {
         n::ArchiveEligibility::Compute => {
             product(compiler, &source, &spec, &reply).map(sources::Outcome::Compute)

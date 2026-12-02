@@ -160,6 +160,12 @@ pub(super) fn admit(
     compiler: &mut n::Compiler,
 ) -> Result<(Owner, State), Error> {
     let source = n::Source::load_original(root, &digest)?;
+    if source.task().is_some() {
+        return Err(
+            "detached archive mesh packet has no checked Task; use the original-pair stage pass"
+                .into(),
+        );
+    }
     let identity = hex(&digest);
     let canonical = hex(&owner(&digest));
     let state = match compiler.retained_archive_eligibility(&source) {
@@ -207,7 +213,13 @@ pub(super) fn compile(
     if owner(&digest) != canonical {
         return Err("packet differs from its archive source owner".into());
     }
-    match isolated::original(root, &digest, target, compiler, cancel)? {
+    match isolated::original(
+        root,
+        sources::Original { digest, pair: None },
+        target,
+        compiler,
+        cancel,
+    )? {
         sources::Outcome::Compute(artifact) | sources::Outcome::Graphics(artifact) => {
             let source = n::Source::load_original(root, &digest)?;
             let spec = target.original_specialization(&source)?;

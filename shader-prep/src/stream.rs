@@ -27,7 +27,8 @@ pub(super) fn run(
     receipts: &mut dyn Write,
 ) -> Result<CpuPreparationReport, Error> {
     let started = Instant::now();
-    let digests = archive_digests(root)?;
+    let originals = archive_originals(root)?;
+    let digests: Vec<_> = originals.iter().map(|job| job.digest).collect();
     let mut compiler = n::Compiler::default();
     compiler.set_directory(root);
     let candidates =
@@ -87,7 +88,7 @@ pub(super) fn run(
             .collect();
         let sources = sources::compile_filtered(
             root,
-            &digests,
+            &originals,
             &[],
             target,
             compiler.fork_worker(),
@@ -98,8 +99,7 @@ pub(super) fn run(
                 };
                 let (index, outcome, fingerprint, detail, files) = match event {
                     sources::Event::Variant { index, artifact } => {
-                        let source =
-                            n::Source::load_original(root, &digests[index]).map_err(failure)?;
+                        let source = originals[index].load(root)?;
                         let spec = target.original_specialization(&source).map_err(failure)?;
                         let files = lookup
                             .prepared_files(&source, &spec)
@@ -217,7 +217,7 @@ pub(super) fn failure(detail: impl Into<String>) -> Error {
     detail.into()
 }
 
-fn archive_digests(root: &Path) -> Result<Vec<[u8; 32]>, Error> {
+fn archive_originals(root: &Path) -> Result<Vec<sources::Original>, Error> {
     let inventory = shader::archive::SourceInventory::load_native(root)
         .map_err(|error| format!("native source inventory: {error:?}"))?;
     let unique: HashSet<_> = inventory
@@ -227,7 +227,14 @@ fn archive_digests(root: &Path) -> Result<Vec<[u8; 32]>, Error> {
         .collect();
     let mut digests: Vec<_> = unique.into_iter().collect();
     digests.sort_unstable();
-    Ok(digests)
+    let pairs = sources::archive_pairs(&inventory)?;
+    Ok(digests
+        .into_iter()
+        .map(|digest| sources::Original {
+            digest,
+            pair: pairs.get(&digest).copied(),
+        })
+        .collect())
 }
 
 // Bind preparation receipts to the exact ordered source and typed work list.

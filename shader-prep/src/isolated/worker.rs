@@ -107,7 +107,22 @@ pub(super) fn run() -> Result<(), String> {
             }
         }
         "original" => {
-            match sources::compile_one_direct(root, &digest(token)?, target, &mut compiler)? {
+            let original = if let Some((mesh, task)) = token.split_once(':') {
+                let mesh = digest(mesh)?;
+                sources::Original {
+                    digest: mesh,
+                    pair: Some(sources::ArchivePair {
+                        mesh,
+                        task: digest(task)?,
+                    }),
+                }
+            } else {
+                sources::Original {
+                    digest: digest(token)?,
+                    pair: None,
+                }
+            };
+            match sources::compile_one_direct(root, original, target, &mut compiler)? {
                 sources::Outcome::Compute(artifact) => {
                     println!("compute\t{}", hex(&artifact.fingerprint))
                 }

@@ -1,11 +1,15 @@
 use super::*;
 use shader::{Stage, archive::SourceInventory};
+use sources::ArchivePair;
 
 /// Ready original products for the default-rate independent GPL domain.
 /// Numeric attachment variants and full render/link states are separate work.
 #[derive(Debug, Default, Deserialize, Serialize)]
 pub struct ArchiveLibraries {
     candidates: Vec<[u8; 32]>,
+    pairs: Vec<ArchivePair>,
+    pub declared_pairs: usize,
+    pub declared_pair_tasks: usize,
     pub coupled: usize,
     pub exports_rate: usize,
     pub noncanonical_vertex: usize,
@@ -14,6 +18,38 @@ pub struct ArchiveLibraries {
 impl ArchiveLibraries {
     pub fn candidates(&self) -> &[[u8; 32]] {
         &self.candidates
+    }
+
+    pub fn paired_candidates(&self) -> &[ArchivePair] {
+        &self.pairs
+    }
+
+    /// A Task used by multiple pairs covers one CPU source, not several.
+    pub fn paired_candidate_sources(&self) -> usize {
+        self.pairs.len()
+            + self
+                .pairs
+                .iter()
+                .map(|pair| pair.task)
+                .collect::<HashSet<_>>()
+                .len()
+    }
+
+    pub(super) fn qualify_pairs(
+        &mut self,
+        declared: impl Iterator<Item = ArchivePair>,
+        ready: &HashSet<[u8; 32]>,
+    ) {
+        let mut tasks = HashSet::new();
+        for pair in declared {
+            self.declared_pairs += 1;
+            tasks.insert(pair.task);
+            if ready.contains(&pair.task) && ready.contains(&pair.mesh) {
+                self.pairs.push(pair);
+            }
+        }
+        self.declared_pair_tasks = tasks.len();
+        self.pairs.sort_unstable();
     }
 
     pub(super) fn original(
@@ -46,6 +82,10 @@ impl ArchiveLibraries {
             .and_then(|count| count.checked_add(self.noncanonical_vertex))
             == Some(graphics_products)
             && self.candidates.windows(2).all(|pair| pair[0] < pair[1])
+            && self.pairs.len() <= self.declared_pairs
+            && self.declared_pair_tasks <= self.declared_pairs
+            && self.pairs.windows(2).all(|pair| pair[0] < pair[1])
+            && self.paired_candidate_sources() <= self.coupled
     }
 }
 

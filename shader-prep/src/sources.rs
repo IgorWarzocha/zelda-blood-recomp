@@ -1,5 +1,7 @@
 //! Independent source and typed-recipe workers stream products to the owner.
 use super::*;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
     mpsc,
@@ -7,6 +9,79 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 pub(super) const CHUNK_SIZE: usize = 5000;
+
+/// A pre-raster authored pair, not two independently runnable stages.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub struct ArchivePair {
+    pub task: [u8; 32],
+    pub mesh: [u8; 32],
+}
+
+impl ArchivePair {
+    pub fn load(self, root: &Path) -> Result<(Arc<n::Source>, n::Source), String> {
+        let task = Arc::new(n::Source::load_original(root, &self.task)?);
+        let mesh =
+            n::Source::load_original(root, &self.mesh)?.restore_original_task(task.clone())?;
+        Ok((task, mesh))
+    }
+}
+
+pub(super) fn archive_pairs(
+    inventory: &shader::archive::SourceInventory,
+) -> Result<BTreeMap<[u8; 32], ArchivePair>, Error> {
+    use shader::Stage;
+    let mut pairs = BTreeMap::new();
+    for program in &inventory.programs {
+        let mut pre = program
+            .stages
+            .iter()
+            .filter(|s| !matches!(s.stage, Stage::Fragment | Stage::Compute));
+        let (Some(first), Some(second), None) = (pre.next(), pre.next(), pre.next()) else {
+            continue;
+        };
+        let (task, mesh) = match (first.stage, second.stage) {
+            (Stage::Task, Stage::Mesh) => (first.source, second.source),
+            (Stage::Mesh, Stage::Task) => (second.source, first.source),
+            _ => continue,
+        };
+        let pair = ArchivePair { task, mesh };
+        if let Some(previous) = pairs.insert(mesh, pair)
+            && previous != pair
+        {
+            return Err("archive mesh original names two Task producers".into());
+        }
+    }
+    Ok(pairs)
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Original {
+    pub digest: [u8; 32],
+    pub pair: Option<ArchivePair>,
+}
+
+impl Original {
+    pub fn load(self, root: &Path) -> Result<n::Source, Error> {
+        if let Some(pair) = self.pair {
+            debug_assert_eq!(pair.mesh, self.digest);
+            return pair.load(root).map(|(_, mesh)| mesh);
+        }
+        let source = n::Source::load_original(root, &self.digest)?;
+        if source.task().is_some() {
+            return Err("archive mesh has no checked Task declaration".into());
+        }
+        Ok(source)
+    }
+
+    pub fn token(self) -> String {
+        let mut token = hex(&self.digest);
+        if let Some(pair) = self.pair {
+            token.push(':');
+            token.push_str(&hex(&pair.task));
+        }
+        token
+    }
+}
 
 pub(super) struct Sources {
     pub compilers: Vec<n::Compiler>,
@@ -39,7 +114,7 @@ pub(super) enum Outcome {
 
 pub(super) fn compile_filtered(
     root: &Path,
-    digests: &[[u8; 32]],
+    originals: &[Original],
     recipes: &[Recipe],
     target: CpuPreparationTarget,
     template: n::Compiler,
@@ -51,7 +126,7 @@ pub(super) fn compile_filtered(
         typed: 0,
         unavailable: 0,
     };
-    let total = digests.len() + recipes.len();
+    let total = originals.len() + recipes.len();
     if assigned.iter().any(|&index| index >= total)
         || assigned.windows(2).any(|pair| pair[0] >= pair[1])
     {
@@ -95,8 +170,8 @@ pub(super) fn compile_filtered(
                         eprintln!("nvn: known native compute end worker={worker} recipe={index} source={:02x?} success={} elapsed_ms={}", recipe.identity, result.is_ok(), begin.elapsed().as_millis());
                         (recipe.identity, result)
                     } else {
-                        let digest = digests[index - recipes.len()];
-                        (digest, isolate_worker(cancel, || isolated::original(root, &digest, target, &mut compiler, cancel)))
+                        let original = originals[index - recipes.len()];
+                        (original.digest, isolate_worker(cancel, || isolated::original(root, original, target, &mut compiler, cancel)))
                     };
                     jobs += 1;
                     emitted += usize::from(matches!(
@@ -204,11 +279,12 @@ pub(super) fn compile_filtered(
 
 pub(super) fn compile_one_direct(
     root: &Path,
-    digest: &[u8; 32],
+    original: Original,
     target: CpuPreparationTarget,
     compiler: &mut n::Compiler,
 ) -> Result<Outcome, String> {
-    let source = n::Source::load_original(root, digest)
+    let source = original
+        .load(root)
         .map_err(|error| format!("native original source: {error}"))?;
     let eligibility = match compiler.archive_eligibility(&source) {
         Ok(n::ArchiveEligibility::Typed) => return Ok(Outcome::Typed),

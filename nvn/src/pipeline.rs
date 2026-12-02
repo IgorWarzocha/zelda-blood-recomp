@@ -323,7 +323,7 @@ impl PipelineCompiler {
     ) -> Result<gpl::StageLibrary, Error> {
         self.0
             .gpl
-            .prewarm_stage(&self.0, stage, Some(fingerprint), bindings)
+            .prewarm_stage(&self.0, std::slice::from_ref(stage), Some(fingerprint), bindings)
     }
 
     /// Whether the live device has a persistent driver cache owner and
@@ -332,15 +332,16 @@ impl PipelineCompiler {
         self.0.artifacts.get().is_some() && self.0.caps.pipeline_cache_control
     }
 
-    /// Prepare the same independent stage bucket without installing a handle.
+    /// Prepare one independent stage or exact Task+Mesh pre-raster library
+    /// without installing a device-lifetime handle.
     pub fn prepare_graphics_stage_cache(
         &self,
-        stage: &DeviceShaderStage<'_>,
+        stages: &[DeviceShaderStage<'_>],
         bindings: &[BindingLayout],
     ) -> Result<gpl::StageLibrary, Error> {
         self.0
             .gpl
-            .prewarm_stage(&self.0, stage, None, bindings)
+            .prewarm_stage(&self.0, stages, None, bindings)
     }
 
     pub(crate) fn stencil_mask(

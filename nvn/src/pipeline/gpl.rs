@@ -517,24 +517,37 @@ impl GplCache {
     pub(crate) fn prewarm_stage(
         &self,
         ctx: &Context,
-        stage: &DeviceShaderStage<'_>,
+        stages: &[DeviceShaderStage<'_>],
         retain_for: Option<[u8; 32]>,
         bindings: &[BindingLayout],
     ) -> Result<StageLibrary, Error> {
         if !ctx.caps.graphics_pipeline_library || !ctx.caps.graphics_descriptor_heap {
             return Ok(StageLibrary::Skipped);
         }
-        let part = match stage.stage {
-            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::MESH_EXT => {
-                GraphicsLibraryPart::PreRaster
+        use vk::ShaderStageFlags as S;
+        let (part, enabled_stages) = match stages {
+            [stage] if matches!(stage.stage, S::VERTEX | S::MESH_EXT) => {
+                (GraphicsLibraryPart::PreRaster, stage.stage)
             }
-            vk::ShaderStageFlags::FRAGMENT => GraphicsLibraryPart::FragmentShader,
+            [stage] if stage.stage == S::FRAGMENT => {
+                (GraphicsLibraryPart::FragmentShader, S::FRAGMENT)
+            }
+            [task, mesh]
+                if retain_for.is_none()
+                    && task.stage == S::TASK_EXT
+                    && mesh.stage == S::MESH_EXT
+                    && ctx.caps.task_shader
+                    && ctx.caps.mesh_shader =>
+            {
+                (GraphicsLibraryPart::PreRaster, S::TASK_EXT | S::MESH_EXT)
+            }
             _ => return Ok(StageLibrary::Skipped),
         };
         let mut slots = BTreeMap::new();
         for &b in bindings {
             if (b.count == 0) != b.runtime
-                || !stage.stage.contains(b.stages)
+                || !enabled_stages.contains(b.stages)
+                || b.stages.as_raw().count_ones() != 1
                 || slots.insert(b.binding, b).is_some()
             {
                 return Ok(StageLibrary::Skipped);
@@ -544,7 +557,7 @@ impl GplCache {
         if !plan.vk.uses_stage_windows() {
             return Ok(StageLibrary::Skipped);
         }
-        let mesh = stage.stage == vk::ShaderStageFlags::MESH_EXT;
+        let mesh = enabled_stages.contains(S::MESH_EXT);
         let dynamic_vertex_input = !mesh && ctx.caps.dynamic_vertex_input;
         let eds3 = ctx.caps.dynamic_state3;
         let recipe = GraphicsRecipe {
@@ -588,13 +601,12 @@ impl GplCache {
             patch_control_points: 0,
             dynamic_stencil_mask: false,
         };
-        let stage_slice = std::slice::from_ref(stage);
         let create = |cache_only| unsafe {
             create_device_graphics_library(
                 &ctx.vk,
                 part,
                 &recipe,
-                stage_slice,
+                stages,
                 &DeviceGraphicsOptions {
                     cache_only,
                     ..options
@@ -614,6 +626,7 @@ impl GplCache {
                     HitKind::Compiled
                 });
             };
+            let stage = &stages[0]; // Only independent stages can be retained here.
             let sorted_bindings: Box<[BindingLayout]> = slots.values().copied().collect();
             let res = match part {
                 GraphicsLibraryPart::PreRaster => {

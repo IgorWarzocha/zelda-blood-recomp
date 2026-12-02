@@ -59,7 +59,9 @@ pub(super) fn prepare_selected_originals(
                 target,
                 &stages,
                 |phase, done, total| screen.show(&mut guest.renderer, phase, done, total),
-            )? && stages.libraries.candidates().len() == stages.sources
+            )? && stages.libraries.candidates().len()
+                + stages.libraries.paired_candidate_sources()
+                == stages.sources
                 && stages.candidate_unavailable == 0;
         }
         if !compute_sources.is_empty() {
