@@ -113,6 +113,11 @@ pub(in crate::graphics) struct GraphicsStartupWorker {
     flights: Arc<artifact_flights::Flights>,
 }
 
+enum AuthoredOutputs<'a> {
+    Color(&'a [n::Scalar]),
+    StaticDepth,
+}
+
 impl GraphicsStartupWorker {
     pub(in crate::graphics) fn prepare(
         &mut self,
@@ -129,7 +134,7 @@ impl GraphicsStartupWorker {
         self.prepare_source(source, spec, Some(key), cancel)
     }
 
-    /// Project a mesh or fragment declaration from the original archive and
+    /// Project a graphics declaration from the original archive and
     /// its authored attachment classes. This prepares only the canonical
     /// sampled domain, which the live descriptor owner still has to select.
     pub(in crate::graphics) fn prepare_authored(
@@ -138,19 +143,58 @@ impl GraphicsStartupWorker {
         color_types: &[n::Scalar],
         cancel: &AtomicBool,
     ) -> Result<Option<GraphicsStartupProduct>, BootFault> {
+        self.prepare_authored_stage(
+            declaration,
+            None,
+            AuthoredOutputs::Color(color_types),
+            cancel,
+        )
+    }
+
+    /// The static depth pass binds zero color attachments. The live fragment
+    /// interface therefore has an empty scalar vector, not disabled shader
+    /// exports. In particular, keep the SPH alpha and discard semantics.
+    pub(in crate::graphics) fn prepare_shadow_stage(
+        &mut self,
+        declaration: &shader::archive::SourceStage,
+        task: Option<&shader::archive::SourceStage>,
+        cancel: &AtomicBool,
+    ) -> Result<Option<GraphicsStartupProduct>, BootFault> {
+        self.prepare_authored_stage(declaration, task, AuthoredOutputs::StaticDepth, cancel)
+    }
+
+    fn prepare_authored_stage(
+        &mut self,
+        declaration: &shader::archive::SourceStage,
+        task: Option<&shader::archive::SourceStage>,
+        outputs: AuthoredOutputs<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<Option<GraphicsStartupProduct>, BootFault> {
         let stage = match declaration.stage {
+            shader::Stage::Vertex if self.caps.canonical_vertex_inputs => n::Stage::Vertex,
             shader::Stage::Fragment => n::Stage::Fragment,
             shader::Stage::Mesh => n::Stage::Mesh,
+            shader::Stage::Task if matches!(outputs, AuthoredOutputs::StaticDepth) => {
+                n::Stage::Task
+            }
             _ => return Ok(None),
         };
-        let source = n::Source::load_original(&self.root, &declaration.source).map_err(fault)?;
+        let mut source =
+            n::Source::load_original(&self.root, &declaration.source).map_err(fault)?;
         let info = source.info().map_err(fault)?;
         if info.stage != stage {
             return Err(fault("authored graphics stage/source mismatch"));
         }
-        if source.task().is_some() {
-            // A retained mesh original alone does not carry the paired task code.
-            return Ok(None);
+        match task {
+            Some(task) if stage == n::Stage::Mesh && task.stage == shader::Stage::Task => {
+                let task = n::Source::load_original(&self.root, &task.source).map_err(fault)?;
+                source = source
+                    .restore_original_task(Arc::new(task))
+                    .map_err(fault)?;
+            }
+            Some(_) => return Err(fault("authored Task producer attached to the wrong stage")),
+            None if source.task().is_some() => return Ok(None),
+            None => {}
         }
         let analysis = source.analysis().map_err(fault)?;
         let sampled_limit = if self.null_descriptor {
@@ -160,12 +204,23 @@ impl GraphicsStartupWorker {
         };
         let mut spec = n::archive_shader_base(&analysis, sampled_limit).map_err(fault)?;
         if stage == n::Stage::Fragment {
-            if color_types.len() < (32 - info.fragment_mask.leading_zeros()).div_ceil(4) as usize {
-                return Err(fault(
-                    "authored color classes do not cover fragment exports",
-                ));
+            match outputs {
+                AuthoredOutputs::Color(colors) => {
+                    if colors.len() < (32 - info.fragment_mask.leading_zeros()).div_ceil(4) as usize
+                    {
+                        return Err(fault(
+                            "authored color classes do not cover fragment exports",
+                        ));
+                    }
+                    spec.fragment_outputs.extend_from_slice(colors);
+                }
+                AuthoredOutputs::StaticDepth => {
+                    if info.fragment_mask != 0xf || info.fragment_depth || info.fragment_sample_mask
+                    {
+                        return Ok(None);
+                    }
+                }
             }
-            spec.fragment_outputs.extend_from_slice(color_types);
         }
         let spec = self.caps.specialize(&source, spec)?;
         if !spec.images.is_empty() && !spec.runtime_sampled_images {

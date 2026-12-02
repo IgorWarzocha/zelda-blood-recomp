@@ -38,6 +38,16 @@ pub(crate) fn prepare(
     if let PreparationInput::Archive(romfs) = input {
         return startup::prepare(&mut guest, romfs, &cache, &root, cancel);
     }
+    if let PreparationInput::AuthoredShadow { main, romfs } = input {
+        let target = shader_prep::authored::MainStaticShadow::load(main, romfs).map_err(fault)?;
+        let mut screen = native_window::Screen::new("Preparing static depth pipelines", cancel);
+        let result =
+            super::authored_shadow::prepare_device(&mut guest, &root, &target, &mut screen, true);
+        let finished = screen.finish(&mut guest.renderer);
+        let complete = result?;
+        finished?;
+        return Ok(complete);
+    }
     if let PreparationInput::Authored(main) = input {
         if let Some(path) = cancel
             && path.try_exists().map_err(fault)?

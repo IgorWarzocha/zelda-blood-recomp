@@ -157,6 +157,30 @@ impl Source {
         source.task_identity = task_identity;
         Ok(source)
     }
+
+    /// Complete a mesh original with the Task declaration from the same
+    /// archive program. The retained mesh witness contains control and the
+    /// declared-byte identity, but not the Task instructions.
+    pub fn restore_original_task(mut self, task: Arc<Self>) -> Result<Self, String> {
+        let witness = self
+            .task
+            .as_ref()
+            .ok_or("mesh original has no task witness")?;
+        if self.info().map_err(|err| err.to_string())?.stage != Stage::Mesh
+            || task.info().map_err(|err| err.to_string())?.stage != Stage::Task
+            || task.task.is_some()
+            || !witness.code().is_empty()
+            || witness.control() != task.control()
+            || self.task_identity != Some(task.original_identity().map_err(|err| err.to_string())?)
+        {
+            return Err("archive task does not match the mesh original witness".into());
+        }
+        self.task = Some(task);
+        // Changing the producer must invalidate any derived paired identity.
+        self.identity = OnceLock::new();
+        self.scene_stage = OnceLock::new();
+        Ok(self)
+    }
 }
 
 #[derive(Clone, Debug)]

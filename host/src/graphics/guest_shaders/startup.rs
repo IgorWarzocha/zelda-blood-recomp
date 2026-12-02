@@ -93,7 +93,7 @@ pub(super) struct ComputeProducts {
 
 pub(super) const RETAINED_GRAPHICS: usize = 256;
 
-pub(super) fn hex(key: [u8; 32]) -> String {
+pub(in crate::graphics) fn hex(key: [u8; 32]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut out = [0u8; 64];
     for (i, byte) in key.into_iter().enumerate() {
