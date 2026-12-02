@@ -41,6 +41,7 @@ pub fn prepare_shader_sources_with_assets(
             || path.ends_with(".blarc")
             || path.ends_with(".vsetb.byml.zs")
             || path.ends_with(".esetb.zs")
+            || path == "Movie/Ndve/Ndve-Nvn2-vid_seq5.dat.zs"
             || selected(path)
         {
             archives.push((path.to_owned(), size));
@@ -49,7 +50,7 @@ pub fn prepare_shader_sources_with_assets(
     archives.sort_by(|a, b| a.0.cmp(&b.0));
     let total = archives.len() + usize::from(dictionary.is_some());
     eprintln!(
-        "shader: archive discovery selected={} scope=shader-libraries/effects/layouts; static source discovery is not enumeration of runtime render-state variants",
+        "shader: archive discovery selected={} scope=shader-libraries/effects/layouts/movie-decoder; static source discovery is not enumeration of runtime render-state variants",
         archives.len()
     );
     progress(0, total)?;

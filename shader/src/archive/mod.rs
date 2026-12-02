@@ -1,14 +1,16 @@
 //! Static game-program discovery, separate from live shader specializations.
 //!
 //! Formats: Nintendo SARC/SFAT/SFNT, dictionary-backed zstd, embedded BNSH
-//! (`grsc` variations), and agl BAHS native-code records. Layouts are documented
-//! by nxnative's `dm/gfx/tools/shader_split.py`; all extracted ranges are checked
-//! here and retained as original Ampere inputs for the direct compiler.
+//! (`grsc` variations), agl BAHS native-code records, and NDSR neural-rendering
+//! programs. Extracted ranges are checked and retained as original Ampere
+//! inputs for the direct compiler.
 
 mod bahs;
 mod bnsh;
 mod container;
 mod inventory;
+mod ndsr;
+mod ndve;
 mod receipt;
 pub mod vertex_profiles;
 pub use inventory::{SourceInventory, SourceProgram, SourceStage};
@@ -154,6 +156,12 @@ impl Discovery {
         }
         if decoded.get(..4) == Some(b"BAHS") {
             return bnsh::bahs(self, name, &decoded, pulse);
+        }
+        if decoded.get(..4) == Some(b"NDSR") {
+            return ndsr::agl(self, name, &decoded, pulse);
+        }
+        if decoded.get(..4) == Some(b"NDVE") {
+            return ndve::movie(self, name, &decoded, pulse);
         }
         let mut shadow = HashMap::<usize, HashSet<usize>>::new();
         if name.starts_with("Shader/Model.Product.") && decoded.get(..4) == Some(b"FSHA") {
