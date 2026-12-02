@@ -48,8 +48,14 @@ pub(crate) fn prepare(
     if let PreparationInput::AuthoredShadow { main, romfs } = input {
         let target = shader_prep::authored::MainStaticShadow::load(main, romfs).map_err(fault)?;
         let mut screen = native_window::Screen::new("Preparing static depth pipelines", cancel);
-        let result =
-            super::authored_shadow::prepare_device(&mut guest, &root, &target, &mut screen, true);
+        let result = super::authored_shadow::prepare_device(
+            &mut guest,
+            &root,
+            romfs,
+            &target,
+            &mut screen,
+            true,
+        );
         let finished = screen.finish(&mut guest.renderer);
         let complete = result?;
         finished?;

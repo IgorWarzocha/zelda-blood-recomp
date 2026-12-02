@@ -1,6 +1,6 @@
 //! The original Main scene's static shadow target, not a retained draw recipe.
 
-use super::{Main, uncovered};
+use super::{IndexedAttribute, IndexedFetch, Main, uncovered};
 use std::{io, path::Path};
 
 pub const MAIN_STATIC_SHADOW_CONFIG: &str =
@@ -8,6 +8,7 @@ pub const MAIN_STATIC_SHADOW_CONFIG: &str =
 
 pub struct MainStaticShadow {
     nvn_format: u32,
+    vertex_formats: [(u32, u32); 56],
 }
 
 impl MainStaticShadow {
@@ -54,6 +55,45 @@ impl MainStaticShadow {
         1
     }
 
+    /// Translate the shape's BFRES format through the same table as the guest
+    /// attribute constructor. Format zero does not declare a fetch.
+    fn nvn_vertex_format(&self, bfres_format: u32) -> Option<u32> {
+        let i = self
+            .vertex_formats
+            .binary_search_by_key(&bfres_format, |&(format, _)| format)
+            .ok()?;
+        let format = self.vertex_formats[i].1;
+        (format != 0).then_some(format)
+    }
+
+    /// A source-backed class for the actual VS input mask. Runtime variant
+    /// selection is not needed to rule out a missing consumed location.
+    pub fn indexed_fetch(
+        &self,
+        fetch: &shader::archive::vertex_profiles::IndexedFetch,
+        mut locations: u32,
+    ) -> Option<IndexedFetch> {
+        let mut attributes = Vec::with_capacity(locations.count_ones() as usize);
+        for attr in &fetch.attributes {
+            let bit = 1u32 << attr.location;
+            if locations & bit == 0 {
+                continue;
+            }
+            attributes.push(IndexedAttribute {
+                location: attr.location,
+                format: self.nvn_vertex_format(attr.bfres_format)?,
+                offset: u32::from(attr.offset),
+            });
+            locations &= !bit;
+        }
+        (locations == 0 && !attributes.is_empty()).then_some(IndexedFetch {
+            primitive: 4,
+            index_type: 1,
+            stride: fetch.stride,
+            attributes,
+        })
+    }
+
     /// A2C is inherited, not implied by the material's alpha-test option.
     /// With only MRT0 RGBA exported, both host states are legal even though
     /// the pass binds no color view. Neither variant asserts guest selection.
@@ -91,7 +131,23 @@ pub fn qualify_main_static_shadow(main: &Path, config: &[u8]) -> Result<MainStat
         if nvn_format != 0x34 {
             return Err(uncovered("unexpected static shadow NVN format"));
         }
-        Ok(MainStaticShadow { nvn_format })
+        // +422d4c calls +12a3380 to search these original format pairs.
+        let mut table = [0; 56 * 8];
+        image.read(0x20, 0x3e59974, &mut table)?;
+        let vertex_formats = std::array::from_fn(|i| {
+            let at = i * 8;
+            (
+                u32::from_le_bytes(table[at..at + 4].try_into().unwrap()),
+                u32::from_le_bytes(table[at + 4..at + 8].try_into().unwrap()),
+            )
+        });
+        if !vertex_formats.windows(2).all(|p| p[0].0 < p[1].0) {
+            return Err(uncovered("unexpected vertex format order"));
+        }
+        Ok(MainStaticShadow {
+            nvn_format,
+            vertex_formats,
+        })
     };
     result().map_err(|err| format!("Main static shadow configuration: {err}"))
 }

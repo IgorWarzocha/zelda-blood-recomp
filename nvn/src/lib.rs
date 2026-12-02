@@ -262,9 +262,18 @@ pub use physical::{
 };
 pub use pipeline::gpl::StageLibrary;
 pub use pipeline::{
-    BindingLayout, ComputeJob, FragmentOutputProfile, GraphicsIdentity, GraphicsJob, GraphicsPriming,
-    GraphicsStage, Pipeline, PipelineCompiler, PrimedOutput,
+    BindingLayout, ComputeJob, FragmentOutputProfile, GraphicsIdentity, GraphicsJob,
+    GraphicsPriming, GraphicsStage, Pipeline, PipelineCompiler, PrimedOutput,
 };
+
+/// One shared per-vertex binding projected to the locations consumed by a VS.
+/// Index type is needed by the scratch invocation, not part of the link key.
+pub struct IndexedOutput<'a> {
+    pub binding: ash::vk::VertexInputBindingDescription,
+    pub attributes: &'a [ash::vk::VertexInputAttributeDescription],
+    pub index_type: ash::vk::IndexType,
+}
+
 pub mod graphics {
     pub use native_vk::graphics::{
         ColorState, DepthState, DeviceShaderStage, DynamicState3Caps, GraphicsRecipe, RasterState,

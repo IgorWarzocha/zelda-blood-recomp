@@ -53,7 +53,7 @@ fn verify_pass(
             match guest.commands.prepare_authored_graphics(
                 priming,
                 products,
-                pass.indexed_fetch,
+                pass.indexed_fetch.as_slice(),
                 AuthoredTarget::Color(pass.target),
                 true,
             ) {

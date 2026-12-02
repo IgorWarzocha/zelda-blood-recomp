@@ -1,8 +1,10 @@
 //! Prime an exact fragment-output state on this logical device. Some Vulkan
 //! drivers materialize shader parts when recording a draw, not at PSO creation.
+mod indexed;
+
 use crate::{
-    ColorTargets, Draw, DrawArgs, Error, PhysicalSlice, RasterValues, TextureInfo, TextureView,
-    TextureViewInfo, VertexInput,
+    ColorTargets, Draw, DrawArgs, Error, IndexedOutput, PhysicalSlice, RasterValues, TextureInfo,
+    TextureView, TextureViewInfo, VertexInput,
     allocation::{Buffer, Span},
     output::AttachmentStores,
     surface::Image,
@@ -21,9 +23,9 @@ pub struct GraphicsPriming {
     command: vk::CommandBuffer,
     color: Option<ColorTargets>,
     depth: Option<TextureView>,
-    indexed: Option<IndexedScratch>,
+    indexed_scratch: Option<Arc<Buffer>>,
     primed_fragments: FastHashSet<FragmentPart>,
-    primed_indexed: FastHashSet<vk::Pipeline>,
+    primed_indexed: FastHashSet<indexed::Part>,
 }
 
 #[derive(Eq, Hash, PartialEq)]
@@ -34,17 +36,10 @@ struct FragmentPart {
     alpha_to_coverage: bool,
 }
 
-struct IndexedScratch {
-    input: Arc<VertexInput>,
-    // Same buffer, one offset for each observable address class.
-    vertices: [Arc<[(u32, PhysicalSlice)]>; 3],
-    indices: PhysicalSlice,
-}
-
 pub struct PrimedOutput {
     pipeline: Pipeline,
     raster: RasterValues,
-    indexed: bool,
+    indexed: Vec<indexed::Witness>,
     depth_only: bool,
     alpha_states: &'static [bool],
 }
@@ -65,6 +60,10 @@ impl GraphicsPriming {
         self.primed_fragments.len()
     }
 
+    pub fn indexed_parts_prepared(&self) -> usize {
+        self.primed_indexed.len()
+    }
+
     /// Install the ordinary guest executable and prime its exact output once
     /// on this device. The same recipe supplies installation and recording
     /// formats, so no caller can pair a live pipeline with another pass.
@@ -75,34 +74,20 @@ impl GraphicsPriming {
         fingerprints: &[[u8; 32]],
         descriptors: &[BindingLayout],
         raster: RasterValues,
+        fetches: &[IndexedOutput<'_>],
     ) -> Result<PrimedOutput, Error> {
         use vk::{Format as F, ShaderStageFlags as S};
         let mesh = stages.iter().any(|s| s.stage == S::MESH_EXT);
-        if mesh {
-            if !recipe.vertex_bindings.is_empty() || !recipe.vertex_attributes.is_empty() {
-                return Err(Error::Invalid("authored mesh output has vertex input"));
-            }
-        } else {
-            // The original indexed shading-rate pass has one shared, per-vertex
-            // stream. These restrictions prove the address partition used below.
-            let [binding] = recipe.vertex_bindings else {
-                return Err(Error::Invalid("unsupported authored indexed stream"));
-            };
-            let [a, b] = recipe.vertex_attributes else {
-                return Err(Error::Invalid("unsupported authored indexed attributes"));
-            };
-            if !self.caps().index8
-                || !self.caps().dynamic_vertex_input
-                || recipe.topology != vk::PrimitiveTopology::TRIANGLE_LIST
-                || recipe.primitive_restart
-                || binding.binding != 0
-                || binding.stride != 16
-                || binding.input_rate != vk::VertexInputRate::VERTEX
-                || (a.binding, a.location, a.format, a.offset) != (0, 0, F::R16G16B16A16_SFLOAT, 0)
-                || (b.binding, b.location, b.format, b.offset) != (0, 1, F::R16G16_SFLOAT, 12)
-            {
-                return Err(Error::Invalid("unsupported authored indexed fetch"));
-            }
+        if mesh
+            && (!recipe.vertex_bindings.is_empty()
+                || !recipe.vertex_attributes.is_empty()
+                || !fetches.is_empty())
+            || !mesh
+                && (fetches.is_empty()
+                    || recipe.topology != vk::PrimitiveTopology::TRIANGLE_LIST
+                    || recipe.primitive_restart)
+        {
+            return Err(Error::Invalid("incompatible authored vertex input"));
         }
         let flags = stages.iter().fold(S::empty(), |mask, s| mask | s.stage);
         let geometry = if mesh { S::MESH_EXT } else { S::VERTEX };
@@ -145,19 +130,15 @@ impl GraphicsPriming {
             }
             _ => return Err(Error::Invalid("unsupported attachment priming class")),
         };
-        if !mesh && self.indexed.is_none() {
-            let input = VertexInput::new(
-                &self.preparation,
-                recipe.vertex_bindings,
-                recipe.vertex_attributes,
-            )?;
-            self.indexed = Some(IndexedScratch::new(self.preparation.context(), input)?);
-        }
+        let indexed = fetches
+            .iter()
+            .map(|fetch| indexed::Witness::new(&self.preparation, &mut self.indexed_scratch, fetch))
+            .collect::<Result<_, _>>()?;
         let (pipeline, libraries) = self.install(recipe, stages, fingerprints, descriptors)?;
         let output = PrimedOutput {
             pipeline,
             raster,
-            indexed: !mesh,
+            indexed,
             depth_only,
             alpha_states,
         };
@@ -176,15 +157,30 @@ impl GraphicsPriming {
                 },
                 alpha_to_coverage,
             };
-            // One exact indexed declaration per owner; additional declarations
-            // need the binding/address class included in the prolog key.
-            let index = !mesh && !self.primed_indexed.contains(&libraries.pre_raster);
-            if index || !self.primed_fragments.contains(&key) {
-                self.record_output(&output, index, alpha_to_coverage)?;
-                self.primed_fragments.insert(key);
-                if index {
-                    self.primed_indexed.insert(libraries.pre_raster);
+            let mut encoded = false;
+            for fetch in &output.indexed {
+                for (residue, (misaligned, _)) in fetch.vertices.iter().enumerate() {
+                    let part = indexed::Part {
+                        library: libraries.pre_raster,
+                        formats: fetch.formats.clone(),
+                        misaligned: *misaligned,
+                    };
+                    if !self.primed_indexed.contains(&part) {
+                        self.record_output(&output, Some((fetch, residue)), alpha_to_coverage)?;
+                        self.primed_indexed.insert(part);
+                        encoded = true;
+                    }
                 }
+            }
+            if encoded || !self.primed_fragments.contains(&key) {
+                if !encoded {
+                    self.record_output(
+                        &output,
+                        output.indexed.first().map(|fetch| (fetch, 0)),
+                        alpha_to_coverage,
+                    )?;
+                }
+                self.primed_fragments.insert(key);
             }
         }
         Ok(output)
@@ -232,7 +228,14 @@ impl GraphicsPriming {
     /// independently; recording success alone does not prove absence of work.
     pub fn verify_output(&mut self, output: &PrimedOutput) -> Result<(), Error> {
         for &alpha in output.alpha_states {
-            self.record_output(output, output.indexed, alpha)?;
+            if output.indexed.is_empty() {
+                self.record_output(output, None, alpha)?;
+            }
+            for fetch in &output.indexed {
+                for row in 0..fetch.vertices.len() {
+                    self.record_output(output, Some((fetch, row)), alpha)?;
+                }
+            }
         }
         Ok(())
     }
@@ -240,7 +243,7 @@ impl GraphicsPriming {
     fn record_output(
         &mut self,
         output: &PrimedOutput,
-        all_indexed_residues: bool,
+        indexed: Option<(&indexed::Witness, usize)>,
         alpha_to_coverage: bool,
     ) -> Result<(), Error> {
         if !Arc::ptr_eq(self.preparation.context(), &output.pipeline.0.ctx) {
@@ -298,58 +301,18 @@ impl GraphicsPriming {
             args: DrawArgs::Mesh { groups: [1; 3] },
         };
         let ctx = self.preparation.context();
-        if !output.indexed {
+        let Some((fetch, residue)) = indexed else {
             return record_fragment_draw(ctx, self.command, &output.pipeline, &draw);
-        }
-        let scratch = self.indexed.as_ref().ok_or(Error::Invalid(
-            "indexed output belongs to another priming owner",
-        ))?;
-        draw.vertex_input = Some(scratch.input.clone());
-        draw.index = Some((scratch.indices.clone(), vk::IndexType::UINT8_EXT));
+        };
+        draw.vertex_input = Some(fetch.input.clone());
+        draw.index = Some(fetch.index.clone());
         draw.args = DrawArgs::Indexed(vk::DrawIndexedIndirectCommand {
             index_count: 3,
             instance_count: 1,
             ..Default::default()
         });
-        let residues = if all_indexed_residues {
-            &scratch.vertices[..]
-        } else {
-            &scratch.vertices[..1]
-        };
-        for vertices in residues {
-            draw.vertices = vertices.clone();
-            record_fragment_draw(ctx, self.command, &output.pipeline, &draw)?;
-        }
-        Ok(())
-    }
-}
-
-impl IndexedScratch {
-    fn new(ctx: &Arc<crate::context::Context>, input: VertexInput) -> Result<Self, Error> {
-        let scratch = Buffer::new(ctx, 64, false)?;
-        let slice = |offset, len| {
-            PhysicalSlice::private(
-                Span {
-                    buffer: scratch.clone(),
-                    offset,
-                    len,
-                },
-                false,
-            )
-        };
-        // Vulkan requires alignment to the 2-byte component size (no legacy
-        // vertex attribute feature). RADV's format checks for the two original
-        // attributes are modulo 8 and 4; component checks are modulo 2.
-        // Residue 6 equals 2. All other dynamic prolog operands are invariant.
-        let vertices = [0u64, 2, 4].map(|residue| {
-            let offset = residue.wrapping_sub(scratch.address) & 7;
-            Arc::from([(0, slice(offset, 48))])
-        });
-        Ok(Self {
-            input: Arc::new(input),
-            vertices,
-            indices: slice(56, 3),
-        })
+        draw.vertices = fetch.vertices[residue].1.clone();
+        record_fragment_draw(ctx, self.command, &output.pipeline, &draw)
     }
 }
 
@@ -418,7 +381,7 @@ impl crate::Preparation {
             command,
             color: None,
             depth: None,
-            indexed: None,
+            indexed_scratch: None,
             primed_fragments: FastHashSet::default(),
             primed_indexed: FastHashSet::default(),
         })

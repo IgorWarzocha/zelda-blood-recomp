@@ -1,9 +1,9 @@
 //! Shape-owned material/vertex joins. No scan for coincidental magic bytes.
 use super::super::{
-    container::{pointer, span, u32},
     Error,
+    container::{pointer, span, u32},
 };
-use super::{read::*, Material};
+use super::{Material, RawAttribute, read::*};
 use std::collections::BTreeMap;
 
 pub(super) fn parse(asset: &str, data: &[u8]) -> Result<Vec<Material>, Error> {
@@ -56,10 +56,13 @@ pub(super) fn parse(asset: &str, data: &[u8]) -> Result<Vec<Material>, Error> {
             span(data, attrs, attr_count * 16)?;
             for k in 0..attr_count {
                 let at = attrs + k * 16;
-                if formats
-                    .insert(name(data, at)?, u32(data, at + 8)?)
-                    .is_some()
-                {
+                let record = span(data, at, 16)?;
+                let attribute = RawAttribute {
+                    format: u32(data, at + 8)?,
+                    offset: half(data, at + 12)?,
+                    stream: record[14],
+                };
+                if formats.insert(name(data, at)?, attribute).is_some() {
                     return Err(Error("duplicate FVTX attribute".into()));
                 }
             }
@@ -111,6 +114,12 @@ pub(super) fn parse(asset: &str, data: &[u8]) -> Result<Vec<Material>, Error> {
                     attributes.insert(reflection_names[index].clone(), format);
                 }
             }
+            let archive = name(data, reflection)?;
+            let indexed_stride = if archive == "Model" {
+                indexed_stride(data, shape, vertex_record)?
+            } else {
+                None
+            };
             result.push(Material {
                 asset: format!(
                     "{asset}/{}:{}:{}",
@@ -118,11 +127,44 @@ pub(super) fn parse(asset: &str, data: &[u8]) -> Result<Vec<Material>, Error> {
                     name(data, shape + 8)?,
                     name(data, mat + 8)?
                 ),
-                archive: name(data, reflection)?,
+                archive,
                 model: name(data, reflection + 8)?,
                 attributes,
+                indexed_stride,
             });
         }
     }
     Ok(result)
+}
+
+fn indexed_stride(data: &[u8], shape: usize, vertex: &[u8]) -> Result<Option<u32>, Error> {
+    // Main+42d870 reads bit 4 to choose the meshlet route, otherwise +42d878
+    // reads the Mesh count. Main+59b44 selects a LOD in the same 0x38-stride array.
+    let lods = span(data, shape + 0x5b, 1)?[0] as usize;
+    if u32(data, shape + 4)? & 0x10 != 0 || lods == 0 || vertex[0x4d] != 1 {
+        return Ok(None);
+    }
+    let meshes = pointer(data, shape + 0x18)?;
+    if meshes == 0 {
+        return Ok(None);
+    }
+    span(data, meshes, lods * 0x38)?;
+    for lod in 0..lods {
+        let mesh = meshes + lod * 0x38;
+        // The SDK wrappers at +27fef0 / +6f840 consume these words.
+        // Original conversion tables map (3, 1) to (NVN TRIANGLES, UINT16).
+        if (u32(data, mesh + 0x24)?, u32(data, mesh + 0x28)?) != (3, 1)
+            || half(data, mesh + 0x34)? == 0
+        {
+            return Ok(None);
+        }
+    }
+    // Main+422410 and +422444 copy stride, but not the relocated base address.
+    let stride = pointer(vertex, 0x38)?;
+    if stride == 0 {
+        return Ok(None);
+    }
+    span(data, stride, 16)?;
+    let stride = u32(data, stride)?;
+    Ok((stride != 0).then_some(stride))
 }

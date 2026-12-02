@@ -30,13 +30,19 @@ pub struct ColorTarget {
 
 /// Address-free fetch declarations. The producer has not supplied a host
 /// address-residue class, so this alone does not authorize a RADV prolog.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct IndexedFetch {
     pub primitive: u32,
     pub index_type: u32,
     pub stride: u32,
-    pub formats: [u32; 2],
-    pub offsets: [u32; 2],
+    pub attributes: Vec<IndexedAttribute>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct IndexedAttribute {
+    pub location: u32,
+    pub format: u32,
+    pub offset: u32,
 }
 
 pub struct Pass<'a> {
@@ -241,11 +247,18 @@ impl Main {
             primitive: (primitive_word >> 5) & 0xffff,
             index_type: 0,
             stride: movz(self.text(0x8ed7a8)?, 0x5280_0002)?,
-            formats: [
-                movz(self.text(0x8ed7c0)?, 0x5280_0008)?,
-                movz(self.text(0x8ed7fc)?, 0xd280_0008)?,
+            attributes: vec![
+                IndexedAttribute {
+                    location: 0,
+                    format: movz(self.text(0x8ed7c0)?, 0x5280_0008)?,
+                    offset: 0,
+                },
+                IndexedAttribute {
+                    location: 1,
+                    format: movz(self.text(0x8ed7fc)?, 0xd280_0008)?,
+                    offset: (offset_word >> 5) & 0xffff,
+                },
             ],
-            offsets: [0, (offset_word >> 5) & 0xffff],
         })
     }
 

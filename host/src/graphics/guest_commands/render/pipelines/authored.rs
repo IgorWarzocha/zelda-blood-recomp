@@ -12,6 +12,20 @@ pub(in crate::graphics) enum AuthoredTarget<'a> {
     Depth(&'a MainStaticShadow),
 }
 
+impl guest_shaders::GraphicsStartupProduct {
+    pub(in crate::graphics) fn indexed_locations(&self) -> Option<u32> {
+        let locations = self
+            .artifact
+            .interface
+            .inputs
+            .iter()
+            .try_fold(0, |mask, io| {
+                1u32.checked_shl(io.location).map(|bit| mask | bit)
+            })?;
+        (locations != 0).then_some(locations)
+    }
+}
+
 impl State {
     /// Qualifies only the no-rate-attachment (KEEP) class, not draws with
     /// inherited MIN/MAX/REPLACE attachment state. The packed primitive
@@ -20,7 +34,7 @@ impl State {
         &mut self,
         priming: &mut nvn::GraphicsPriming,
         slots: [Option<&guest_shaders::GraphicsStartupProduct>; 4],
-        fetch: Option<IndexedFetch>,
+        fetches: &[IndexedFetch],
         target: AuthoredTarget<'_>,
         verify: bool,
     ) -> Result<(), BootFault> {
@@ -58,31 +72,47 @@ impl State {
             return Err(fault("missing authored fragment stage"));
         };
         let fs = &fragment.artifact;
-        let mut bindings = Vec::new();
-        let mut attributes = Vec::new();
-        let (mesh, topology) = match (slots[0], slots[2], slots[3], fetch) {
-            (None, _, Some(p), None) => (true, mesh_primitive(&p.artifact)?),
-            (Some(p), None, None, Some(fetch)) => {
-                if !caps.canonical_vertex_inputs()
-                    || raster::index(u64::from(fetch.index_type))?.0 != vk::IndexType::UINT8_EXT
-                    || p.artifact.interface.inputs.iter().any(|io| {
-                        io.location >= fetch.formats.len() as u32 || io.scalar != n::Scalar::Float
-                    })
-                {
+        let mut indexed = Vec::new();
+        let (mesh, topology) = match (slots[0], slots[2], slots[3], fetches) {
+            (None, _, Some(p), []) => (true, mesh_primitive(&p.artifact)?),
+            (Some(p), None, None, [first, ..]) => {
+                if !caps.canonical_vertex_inputs() {
                     return Err(fault("unsupported authored indexed stage"));
                 }
-                bindings.push(vk::VertexInputBindingDescription::default().stride(fetch.stride));
-                for (location, (format, offset)) in
-                    fetch.formats.into_iter().zip(fetch.offsets).enumerate()
-                {
-                    attributes.push(
-                        vk::VertexInputAttributeDescription::default()
-                            .location(location as u32)
-                            .format(vertex_format(format)?)
-                            .offset(offset),
-                    );
+                let required = p
+                    .indexed_locations()
+                    .ok_or_else(|| fault("unsupported authored indexed stage input locations"))?;
+                for fetch in fetches {
+                    if fetch.primitive != first.primitive {
+                        return Err(fault("incompatible authored indexed primitives"));
+                    }
+                    let mut locations = 0;
+                    let mut attributes = Vec::new();
+                    for attr in &fetch.attributes {
+                        let bit = 1u32.checked_shl(attr.location).ok_or_else(|| {
+                            fault("unsupported authored vertex attribute location")
+                        })?;
+                        if required & bit == 0 {
+                            continue;
+                        }
+                        locations |= bit;
+                        attributes.push(
+                            vk::VertexInputAttributeDescription::default()
+                                .location(attr.location)
+                                .format(vertex_format(attr.format)?)
+                                .offset(attr.offset),
+                        );
+                    }
+                    if locations != required {
+                        return Err(fault("authored fetch lacks consumed indexed locations"));
+                    }
+                    indexed.push((
+                        vk::VertexInputBindingDescription::default().stride(fetch.stride),
+                        attributes,
+                        raster::index(u64::from(fetch.index_type))?.0,
+                    ));
                 }
-                (false, raster::topology(u64::from(fetch.primitive))?)
+                (false, raster::topology(u64::from(first.primitive))?)
             }
             _ => return Err(fault("incompatible authored stages or fetch")),
         };
@@ -156,17 +186,32 @@ impl State {
         )?;
         let executable = Executable {
             artifacts,
-            bindings: &bindings,
-            attributes: &attributes,
+            bindings: indexed.first().map_or(&[], |i| std::slice::from_ref(&i.0)),
+            attributes: indexed.first().map_or(&[], |i| i.1.as_slice()),
             graphics: &graphics,
         };
+        let fetches: Vec<_> = indexed
+            .iter()
+            .map(|(binding, attributes, index_type)| nvn::IndexedOutput {
+                binding: *binding,
+                attributes,
+                index_type: *index_type,
+            })
+            .collect();
         if verify {
             eprintln!("nvn.authored_output phase=prime mesh={mesh} depth={depth:?}");
         }
         let output = key
             .prepare(&caps, executable, |recipe, stages| {
                 priming
-                    .install_output(recipe, stages, &fingerprints, &key.descriptors, raster)
+                    .install_output(
+                        recipe,
+                        stages,
+                        &fingerprints,
+                        &key.descriptors,
+                        raster,
+                        &fetches,
+                    )
                     .map_err(InstallError::Device)
             })
             .map_err(InstallError::boot)?;
@@ -174,8 +219,9 @@ impl State {
             eprintln!("nvn.authored_output phase=verify mesh={mesh} depth={depth:?}");
             priming.verify_output(&output).map_err(fault)?;
             eprintln!(
-                "nvn.authored_output phase=verified outputs={} rate_attachment=false no_submit=true",
-                priming.outputs_prepared()
+                "nvn.authored_output phase=verified outputs={} indexed_parts={} rate_attachment=false no_submit=true",
+                priming.outputs_prepared(),
+                priming.indexed_parts_prepared(),
             );
         }
         self.retain_authored(key, output.into_pipeline());

@@ -28,6 +28,22 @@ pub struct VertexAttribute {
     pub scalar: ScalarType,
 }
 
+/// Original Model triangle-list, UINT16 draws using one per-vertex stream.
+/// Locations are post-FMAT remap and FSHA-owned; the physical base remains a
+/// draw operand. This declaration does not say which locations a VS consumes.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct IndexedFetch {
+    pub stride: u32,
+    pub attributes: Vec<FetchAttribute>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct FetchAttribute {
+    pub location: u32,
+    pub bfres_format: u32,
+    pub offset: u16,
+}
+
 #[derive(Clone, Debug)]
 pub struct VertexProfile {
     pub asset: String,
@@ -38,6 +54,7 @@ pub struct VertexProfile {
     /// Index into Inventory::declarations; never a selected draw binding.
     pub declaration: Option<usize>,
     pub inputs: Vec<VertexAttribute>,
+    pub indexed_fetch: Option<IndexedFetch>,
     /// Unresolved ownership/remapping invalidates this profile, not other assets.
     pub issues: Vec<String>,
     /// Missing/unsupported attributes are not defaults. Reject only if consumed.
@@ -56,7 +73,15 @@ struct Material {
     asset: String,
     archive: String,
     model: String,
-    attributes: BTreeMap<String, u32>,
+    attributes: BTreeMap<String, RawAttribute>,
+    indexed_stride: Option<u32>,
+}
+
+#[derive(Clone, Copy)]
+struct RawAttribute {
+    format: u32,
+    offset: u16,
+    stream: u8,
 }
 
 struct Model {
@@ -194,6 +219,7 @@ impl Assets {
                 sources: Arc::new(Vec::new()),
                 declaration: None,
                 inputs: Vec::new(),
+                indexed_fetch: None,
                 issues: Vec::new(),
                 slot_issues: Vec::new(),
             };
@@ -203,14 +229,38 @@ impl Assets {
                         let mut profile = base.clone();
                         profile.declaration = Some(*index);
                         profile.sources = Arc::clone(&declarations[*index].sources);
+                        let mut fetch = material.indexed_stride.map(|stride| IndexedFetch {
+                            stride,
+                            attributes: Vec::new(),
+                        });
                         for (name, &location) in locations {
-                            match material.attributes.get(name).and_then(|&f| attribute_format(f)) {
+                            let attr = material.attributes.get(name);
+                            if let (Some(class), Some(attr)) = (&mut fetch, attr) {
+                                if attr.stream != 0
+                                    || location >= 16
+                                    || u32::from(attr.offset) >= class.stride
+                                {
+                                    fetch = None;
+                                } else {
+                                    class.attributes.push(FetchAttribute {
+                                        location,
+                                        bfres_format: attr.format,
+                                        offset: attr.offset,
+                                    });
+                                }
+                            }
+                            match attr.and_then(|a| attribute_format(a.format)) {
                             Some((components, scalar)) => profile.inputs.push(VertexAttribute {
                                 name: name.clone(), location, components, scalar }),
                             None => profile.slot_issues.push(format!("location={location} name={name}: absent or unsupported asset format")),
                         }
                         }
                         profile.inputs.sort_by_key(|input| input.location);
+                        profile.indexed_fetch =
+                            fetch.filter(|f| !f.attributes.is_empty()).map(|mut f| {
+                                f.attributes.sort_unstable();
+                                f
+                            });
                         profiles.push(profile);
                     }
                 }

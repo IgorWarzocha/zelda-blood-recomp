@@ -1,5 +1,8 @@
 //! Checked desktop discovery products. These are not compiler or device receipts.
-use super::{Error, Inventory, VertexAttribute, VertexDeclaration, VertexProfile};
+use super::{
+    Error, FetchAttribute, IndexedFetch, Inventory, VertexAttribute, VertexDeclaration,
+    VertexProfile,
+};
 use crate::{ScalarType, ampere::provenance::atomic, sha256::sha256};
 use std::{
     collections::{HashMap, hash_map::Entry},
@@ -10,7 +13,7 @@ use std::{
     sync::Arc,
 };
 
-const MAGIC: &[u8; 8] = b"TKADP001";
+const MAGIC: &[u8; 8] = b"TKADP002";
 const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 pub const POINTER: &str = "asset-discovery-plan.tsv";
 
@@ -282,6 +285,17 @@ fn encode(inventory: &Inventory) -> Result<Vec<u8>, Error> {
             word(&mut out, input.location);
             out.extend_from_slice(&[input.components, input.scalar as u8]);
         }
+        if let Some(fetch) = &profile.indexed_fetch {
+            word(&mut out, fetch.stride);
+            count(&mut out, fetch.attributes.len())?;
+            for attr in &fetch.attributes {
+                word(&mut out, attr.location);
+                word(&mut out, attr.bfres_format);
+                out.extend_from_slice(&attr.offset.to_le_bytes());
+            }
+        } else {
+            word(&mut out, 0);
+        }
         strings(&mut out, &profile.issues)?;
         strings(&mut out, &profile.slot_issues)?;
     }
@@ -351,6 +365,35 @@ fn decode(mut reader: Reader<'_>) -> Result<Inventory, Error> {
                 scalar,
             });
         }
+        let stride = reader.word()?;
+        let indexed_fetch = if stride == 0 {
+            None
+        } else {
+            let count = reader.count(10)?;
+            if !(1..=16).contains(&count) || declaration.is_none() || shader_archive != "Model" {
+                return Err(failure("invalid indexed fetch declaration"));
+            }
+            let mut attributes = Vec::<FetchAttribute>::with_capacity(count);
+            for _ in 0..count {
+                let location = reader.word()?;
+                let bfres_format = reader.word()?;
+                let offset = u16::from_le_bytes(reader.take(2)?.try_into().unwrap());
+                if location >= 16
+                    || u32::from(offset) >= stride
+                    || attributes
+                        .last()
+                        .is_some_and(|attr| attr.location >= location)
+                {
+                    return Err(failure("invalid indexed fetch attribute"));
+                }
+                attributes.push(FetchAttribute {
+                    location,
+                    bfres_format,
+                    offset,
+                });
+            }
+            Some(IndexedFetch { stride, attributes })
+        };
         profiles.push(VertexProfile {
             asset,
             shader_archive,
@@ -358,6 +401,7 @@ fn decode(mut reader: Reader<'_>) -> Result<Inventory, Error> {
             declaration,
             sources,
             inputs,
+            indexed_fetch,
             issues: reader.strings()?,
             slot_issues: reader.strings()?,
         });
