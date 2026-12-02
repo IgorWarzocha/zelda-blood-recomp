@@ -38,7 +38,6 @@ fn prove(words: &[u32]) -> Option<Selector> {
     let code = instructions(words)?;
     let mut output = None;
     let mut entry = None;
-    let mut specs = HashMap::new();
     for i in &code {
         match (i.op, i.args) {
             // Decoration groups and member outputs need a separate alias proof.
@@ -47,9 +46,6 @@ fn prove(words: &[u32]) -> Option<Selector> {
                 if output.replace(*id).is_some_and(|old| old != *id) {
                     return None;
                 }
-            }
-            (71, [id, 1, spec @ 0x5652_0000..=0x5652_000f]) => {
-                specs.insert(*id, (*spec - 0x5652_0000) as u8);
             }
             (15, args) => {
                 if entry.replace(args).is_some() {
@@ -76,7 +72,7 @@ fn prove(words: &[u32]) -> Option<Selector> {
         return None;
     }
     let output_type = output_type(&code, output)?;
-    let values = Values::new(&code, &specs, output_type);
+    let values = Values::new(&code)?;
     let mut blocks: Vec<Block> = Vec::new();
     let mut function = None;
     let mut selected = None;
@@ -104,7 +100,8 @@ fn prove(words: &[u32]) -> Option<Selector> {
                             if function != Some(entry[1]) {
                                 return None;
                             }
-                            let selector = values.constant(*value, &mut HashSet::new())?;
+                            let selector =
+                                values.selector(*value, output_type, &mut HashSet::new())?;
                             if selected
                                 .replace(selector)
                                 .is_some_and(|old| old != selector)
@@ -142,41 +139,141 @@ fn output_type(code: &[Instruction<'_>], output: u32) -> Option<u32> {
 }
 
 struct Values<'a> {
-    specs: HashMap<u32, u8>,
     definitions: HashMap<u32, Instruction<'a>>,
+    push: u32,
+    uint64: u32,
 }
 
 impl<'a> Values<'a> {
-    fn new(code: &[Instruction<'a>], decorations: &HashMap<u32, u8>, ty: u32) -> Self {
-        let specs = code
-            .iter()
-            .filter_map(|i| match (i.op, i.args) {
-                (50, [scalar, id, _]) if *scalar == ty => {
-                    decorations.get(id).map(|selector| (*id, *selector))
-                }
-                _ => None,
-            })
-            .collect();
-        let definitions = code
+    fn new(code: &[Instruction<'a>]) -> Option<Self> {
+        let definitions: HashMap<_, _> = code
             .iter()
             .filter_map(|i| {
-                (matches!(i.op, 83 | 169 | 245) && i.args.first() == Some(&ty))
-                    .then(|| i.args.get(1).map(|id| (*id, *i)))
-                    .flatten()
+                let result = match i.op {
+                    21 | 28 | 30 | 32 => 0, // Integer, array, struct and pointer types.
+                    43 | 46 | 61 | 65 | 66 | 83 | 113 | 169 | 194 | 199 | 245 => 1,
+                    _ => return None,
+                };
+                Some((*i.args.get(result)?, *i))
             })
             .collect();
-        Self { specs, definitions }
+        let mut push = code.iter().filter_map(|i| match (i.op, i.args) {
+            (59, [ty, id, 9]) => Some((*ty, *id)),
+            _ => None,
+        });
+        let (pointer, push_id) = push.next()?;
+        if push.next().is_some() {
+            return None;
+        }
+        let [_, 9, block] = args(&definitions, pointer, 32)? else {
+            return None;
+        };
+        let [_, array] = args(&definitions, *block, 30)? else {
+            return None;
+        };
+        let [_, uint64, count] = args(&definitions, *array, 28)? else {
+            return None;
+        };
+        let (mut is_block, mut at_zero, mut stride_eight) = (false, false, false);
+        for i in code {
+            match (i.op, i.args) {
+                (71, [id, 2]) if id == block => is_block = true,
+                (72, [id, 0, 35, 0]) if id == block => at_zero = true,
+                (71, [id, 6, 8]) if id == array => stride_eight = true,
+                _ => {}
+            }
+        }
+        if !(is_block
+            && at_zero
+            && stride_eight
+            && matches!(args(&definitions, *uint64, 21)?, [_, 64, 0]))
+        {
+            return None;
+        }
+        let (uint64, count) = (*uint64, *count);
+        let values = Self {
+            definitions,
+            push: push_id,
+            uint64,
+        };
+        (values.literal(count) == Some(8)).then_some(values)
     }
 
-    fn constant(&self, id: u32, visiting: &mut HashSet<u32>) -> Option<u8> {
-        if let Some(selector) = self.specs.get(&id) {
-            return Some(*selector);
+    fn integer32(&self, ty: u32) -> bool {
+        matches!(args(&self.definitions, ty, 21), Some([_, 32, 0 | 1]))
+    }
+
+    fn literal(&self, id: u32) -> Option<u32> {
+        let i = self.definitions.get(&id)?;
+        match (i.op, i.args) {
+            (43, [ty, _, word]) if self.integer32(*ty) => Some(*word),
+            (46, [ty, _]) if self.integer32(*ty) => Some(0),
+            _ => None,
+        }
+    }
+
+    fn palette_pointer(&self, id: u32) -> Option<()> {
+        let i = self.definitions.get(&id)?;
+        let (65 | 66, [pointer, _, base, member, slot]) = (i.op, i.args) else {
+            return None;
+        };
+        // Graphics repurposes the compute root slot: push[0][5] (bytes 40..48).
+        (*base == self.push
+            && self.literal(*member) == Some(0)
+            && self.literal(*slot) == Some(5)
+            && matches!(args(&self.definitions, *pointer, 32), Some([_, 9, ty]) if *ty == self.uint64))
+        .then_some(())
+    }
+
+    fn palette_row(&self, ty: u32, mask: u32, value: u32) -> Option<u8> {
+        if self.literal(mask)? != 15 {
+            return None;
+        }
+        let [result, _, bits] = args(&self.definitions, value, 113)? else {
+            return None;
+        };
+        if *result != ty {
+            return None;
+        }
+        let shifted = self.definitions.get(bits)?;
+        let (load, offset) = match (shifted.op, shifted.args) {
+            // Keep the previous optimizer boundary: unfolded direct
+            // selector arithmetic was Dynamic even if it could fold.
+            (194, [ty, _, load, shift]) if *ty == self.uint64 => (*load, self.literal(*shift)?),
+            (61, _) => (*bits, 0), // The optimizer eliminates a zero shift.
+            _ => return None,
+        };
+        let [ty, _, pointer, ..] = args(&self.definitions, load, 61)? else {
+            return None;
+        };
+        if *ty != self.uint64 || offset > 60 || offset % 4 != 0 {
+            return None;
+        }
+        self.palette_pointer(*pointer)?;
+        // This is the aligned nibble's index, not its encoded KHR rate.
+        Some((offset / 4) as u8)
+    }
+
+    fn selector(&self, id: u32, ty: u32, visiting: &mut HashSet<u32>) -> Option<u8> {
+        let i = self.definitions.get(&id)?;
+        if i.args.first() != Some(&ty) {
+            return None;
+        }
+        if let (199, [_, _, a, b]) = (i.op, i.args) {
+            return self
+                .palette_row(ty, *a, *b)
+                .or_else(|| self.palette_row(ty, *b, *a));
         }
         // Cycles and excessively deep expressions are unproved, never guessed.
         if visiting.len() >= 64 || !visiting.insert(id) {
             return None;
         }
-        let i = self.definitions.get(&id)?;
+        let result = self.alias(*i, ty, visiting);
+        visiting.remove(&id);
+        result
+    }
+
+    fn alias(&self, i: Instruction<'_>, ty: u32, visiting: &mut HashSet<u32>) -> Option<u8> {
         let (inputs, stride) = match (i.op, i.args) {
             (83, [_, _, input]) => (std::slice::from_ref(input), 1),
             (169, [_, _, _, _, _]) => (&i.args[3..5], 1),
@@ -185,14 +282,18 @@ impl<'a> Values<'a> {
         };
         let mut result = None;
         for input in inputs.iter().step_by(stride) {
-            let selector = self.constant(*input, visiting)?;
-            if result.replace(selector).is_some_and(|old| old != selector) {
+            let value = self.selector(*input, ty, visiting)?;
+            if result.replace(value).is_some_and(|old| old != value) {
                 return None;
             }
         }
-        visiting.remove(&id);
         result
     }
+}
+
+fn args<'a>(defs: &HashMap<u32, Instruction<'a>>, id: u32, op: u16) -> Option<&'a [u32]> {
+    let i = defs.get(&id)?;
+    (i.op == op).then_some(i.args)
 }
 
 struct Block {
