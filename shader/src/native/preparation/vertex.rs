@@ -1,6 +1,6 @@
 //! Complete asset-typed vertex candidates, not observed draws or selected variants.
 use super::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug)]
 pub struct VertexDevice {
@@ -33,7 +33,6 @@ pub enum VertexCandidateError {
     UnsupportedAddressing { instruction: u32, opcode: u32 },
     UnsupportedAttribute { instruction: u32, address: u32 },
     Source(Error),
-    Canonical(CompileFailure),
 }
 
 impl std::fmt::Display for VertexCandidateError {
@@ -42,34 +41,16 @@ impl std::fmt::Display for VertexCandidateError {
     }
 }
 
-/// Ordinary compiler inputs and canonical deduplication key. The caller retains
-/// asset/model/declared-variant provenance separately in its coverage ledger.
-pub struct AssetVertexCandidate {
-    pub source: [u8; 32],
-    pub identity: [u8; 32],
-    pub specialization: Specialization,
-    pub required_inputs: Vec<(u32, u8)>,
-}
-
-pub fn asset_vertex_candidate(
-    source: &Source,
-    inputs: &[AssetVertexInput],
-    device: VertexDevice,
-) -> Result<AssetVertexCandidate, VertexCandidateError> {
-    AssetVertexSource::new(source)?.candidate(inputs, device)
-}
-
 /// Prepare once per original source, then reuse its static footprint across
 /// matching material profiles. No profile or queued resource facts live here.
-pub struct AssetVertexSource<'a> {
-    source: &'a Source,
+pub struct AssetVertexSource {
     required_inputs: Vec<(u32, u8)>,
     constant_policy: (u32, bool),
     canonical_images: Option<CanonicalSampledLayout>,
 }
 
-impl<'a> AssetVertexSource<'a> {
-    pub fn new(source: &'a Source) -> Result<Self, VertexCandidateError> {
+impl AssetVertexSource {
+    pub fn new(source: &Source) -> Result<Self, VertexCandidateError> {
         use VertexCandidateError::*;
         if source.info().map_err(Source)?.stage != Stage::Vertex {
             return Err(NotVertex);
@@ -89,24 +70,20 @@ impl<'a> AssetVertexSource<'a> {
             return Err(NoStaticInputs);
         }
         Ok(Self {
-            source,
             required_inputs,
             constant_policy,
             canonical_images,
         })
     }
 
-    pub fn candidate(
+    /// Check that this real asset supplies every consumed attribute, retaining
+    /// the scalar classes for backends that cannot erase vertex input types.
+    pub fn check_inputs(
         &self,
         inputs: &[AssetVertexInput],
-        device: VertexDevice,
-    ) -> Result<AssetVertexCandidate, VertexCandidateError> {
+    ) -> Result<[Option<Scalar>; 32], VertexCandidateError> {
         use VertexCandidateError::*;
-        let source = self.source;
-        if !matches!(device.subgroup_size, 32 | 64 | 128) {
-            return Err(InvalidSubgroup(device.subgroup_size));
-        }
-        let mut types = BTreeMap::new();
+        let mut types = [None; 32];
         for input in inputs {
             if input.location >= 32 || !(1..=4).contains(&input.components) {
                 return Err(InvalidInput {
@@ -119,17 +96,29 @@ impl<'a> AssetVertexSource<'a> {
                 crate::ScalarType::Sint => Scalar::Sint,
                 crate::ScalarType::Uint => Scalar::Uint,
             };
-            if types.insert(input.location, scalar).is_some() {
+            if types[input.location as usize].replace(scalar).is_some() {
                 return Err(DuplicateLocation(input.location));
             }
         }
         for &(location, component) in &self.required_inputs {
-            if !types.contains_key(&location) {
+            if types[location as usize].is_none() {
                 return Err(MissingLocation {
                     location,
                     component,
                 });
             }
+        }
+        Ok(types)
+    }
+
+    pub fn specialization(
+        &self,
+        types: [Option<Scalar>; 32],
+        device: VertexDevice,
+    ) -> Result<Specialization, VertexCandidateError> {
+        use VertexCandidateError::*;
+        if !matches!(device.subgroup_size, 32 | 64 | 128) {
+            return Err(InvalidSubgroup(device.subgroup_size));
         }
         let (readonly_constant_banks, qualified_constant_domain) = self.constant_policy;
         let mut specialization = Specialization {
@@ -146,6 +135,8 @@ impl<'a> AssetVertexSource<'a> {
             // not infer a type for an absent attribute location.
             inputs: types
                 .into_iter()
+                .enumerate()
+                .filter_map(|(location, scalar)| scalar.map(|scalar| (location as u32, scalar)))
                 .flat_map(|(location, scalar)| {
                     (0..4).map(move |component| Io {
                         location,
@@ -163,17 +154,13 @@ impl<'a> AssetVertexSource<'a> {
         if let Some(layout) = &self.canonical_images {
             layout.apply(&mut specialization);
         }
-        let identity = compilation_identity(source, &specialization).map_err(Canonical)?;
-        Ok(AssetVertexCandidate {
-            source: source.identity(),
-            identity,
-            specialization,
-            required_inputs: self.required_inputs.clone(),
-        })
+        Ok(specialization)
     }
 }
 
-pub(in crate::native) fn required_inputs(source: &Source) -> Result<Vec<(u32, u8)>, VertexCandidateError> {
+pub(in crate::native) fn required_inputs(
+    source: &Source,
+) -> Result<Vec<(u32, u8)>, VertexCandidateError> {
     use VertexCandidateError::*;
     // Source::analysis above already checked the complete instruction decoder.
     // This is only a conservative static operand footprint, not another IR.

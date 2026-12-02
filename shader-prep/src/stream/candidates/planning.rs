@@ -133,6 +133,35 @@ impl Candidates {
             }
             let mut variants: BTreeMap<[u8; 32], Variant> = BTreeMap::new();
             let mut rejections: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+            let mut common = None;
+            let mut common_groups = Vec::new();
+            let project = |types| -> Result<_, String> {
+                let (widths, sampled_limit) =
+                    device.ok_or("missing execution-device vertex subgroup")?;
+                let subgroup_size = widths[0];
+                let spec = prepared
+                    .specialization(
+                        types,
+                        n::VertexDevice {
+                            subgroup_size,
+                            dynamic_texture_offsets: target.dynamic_texture_offsets,
+                            cooperative_matrix: target.cooperative_matrix,
+                            preserved_float16: target.preserved_float16,
+                            shader_fma: target.shader_fma,
+                            denorm_flush_32: target.denorm_flush_32,
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
+                if !spec.images.is_empty() && sampled_limit == 0 {
+                    return Err(
+                        "image-using vertex candidate requires runtime sampled descriptor arrays"
+                            .into(),
+                    );
+                }
+                let spec = target.project_native(&source, spec, subgroup_size, sampled_limit)?;
+                let key = n::compilation_identity(&source, &spec).map_err(|e| e.to_string())?;
+                Ok((spec, key))
+            };
             for (signature, groups) in signatures.into_values().enumerate() {
                 if signature != 0 && signature % 128 == 0 {
                     progress(index, total)?;
@@ -140,40 +169,22 @@ impl Candidates {
                 let inputs = &input_groups[groups[0]].inputs;
                 result.metadata.counts.input_analyses += 1;
                 let candidate = (|| -> Result<_, String> {
-                    let (widths, sampled_limit) =
-                        device.ok_or("missing execution-device vertex subgroup")?;
-                    let subgroup_size = widths[0];
-                    let mut candidate = prepared
-                        .candidate(
-                            inputs,
-                            n::VertexDevice {
-                                subgroup_size,
-                                dynamic_texture_offsets: target.dynamic_texture_offsets,
-                                cooperative_matrix: target.cooperative_matrix,
-                                preserved_float16: target.preserved_float16,
-                                shader_fma: target.shader_fma,
-                                denorm_flush_32: target.denorm_flush_32,
-                            },
-                        )
-                        .map_err(|e| e.to_string())?;
-                    if !candidate.specialization.images.is_empty() && sampled_limit == 0 {
-                        return Err(
-                            "image-using vertex candidate requires runtime sampled descriptor arrays"
-                                .into(),
-                        );
+                    let types = prepared.check_inputs(inputs).map_err(|e| e.to_string())?;
+                    if target.canonical_vertex_inputs {
+                        // The execution device removes all typed input rows.
+                        // Every admitted profile shares this exact source key;
+                        // its asset coverage still requires the check above.
+                        common
+                            .get_or_insert_with(|| project([None; 32]))
+                            .as_ref()
+                            .map_err(Clone::clone)?;
+                        Ok(None)
+                    } else {
+                        project(types).map(Some)
                     }
-                    candidate.specialization = target.project_native(
-                        &source,
-                        candidate.specialization,
-                        subgroup_size,
-                        sampled_limit,
-                    )?;
-                    let key = n::compilation_identity(&source, &candidate.specialization)
-                        .map_err(|e| e.to_string())?;
-                    Ok((candidate.specialization, key))
                 })();
                 match candidate {
-                    Ok((spec, key)) => {
+                    Ok(Some((spec, key))) => {
                         result.metadata.admit(&groups);
                         variants
                             .entry(key)
@@ -185,11 +196,25 @@ impl Candidates {
                             .profiles
                             .extend(groups);
                     }
+                    Ok(None) => {
+                        result.metadata.admit(&groups);
+                        common_groups.extend(groups);
+                    }
                     Err(detail) => {
                         result.metadata.counts.rejected_input_signatures += 1;
                         rejections.entry(detail).or_default().extend(groups);
                     }
                 }
+            }
+            if let Some(Ok((spec, key))) = common {
+                variants.insert(
+                    key,
+                    Variant {
+                        original,
+                        spec,
+                        profiles: common_groups,
+                    },
+                );
             }
             for (detail, groups) in rejections {
                 result

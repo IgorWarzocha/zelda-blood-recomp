@@ -19,11 +19,8 @@ pub use image_family::{
 pub use source_analysis::{
     KnownComputeSources, PacketSourceObserver, PacketSourceSample, SourceAnalysisFailure,
 };
-pub use vertex::{
-    AssetVertexCandidate, AssetVertexInput, AssetVertexSource, VertexCandidateError, VertexDevice,
-    asset_vertex_candidate,
-};
 pub(super) use vertex::required_inputs as required_vertex_inputs;
+pub use vertex::{AssetVertexInput, AssetVertexSource, VertexCandidateError, VertexDevice};
 
 pub fn compiler_identity() -> &'static str {
     const BASE: &str = env!("ZELDA_DIRECT_COMPILER_ID");
