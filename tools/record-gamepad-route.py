@@ -52,7 +52,7 @@ def device_path(requested):
     return pads[0]
 
 
-def host_for_take(out, *, required=True):
+def host_for_take(out, *, required=True, game_log=False):
     # Bind the game to this unique recording, never the desktop/active window.
     marker = os.fsencode(f"ZELDA_NPAD_PUBLICATION={out / NPAD_FILENAME}")
     matches = subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "host"],
@@ -60,7 +60,8 @@ def host_for_take(out, *, required=True):
     for word in matches.stdout.split():
         pid = int(word)
         try:
-            if marker in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0"):
+            if (marker in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+                    and (not game_log or Path(os.readlink(f"/proc/{pid}/fd/2")).name == "game.err")):
                 return pid
         except FileNotFoundError:
             pass
@@ -373,13 +374,13 @@ def timed_npad(args, out):
 
         def bind_host():
             nonlocal pid, host_fd
-            if pid is None and (found := host_for_take(out, required=False)) is not None:
+            if pid is None and (found := host_for_take(out, required=False, game_log=True)) is not None:
                 try:
                     fd = os.pidfd_open(found)
                 except ProcessLookupError:
                     return None
                 owned.callback(os.close, fd)
-                if host_for_take(out, required=False) != found:
+                if host_for_take(out, required=False, game_log=True) != found:
                     raise RuntimeError("owned host changed during binding")
                 pid, host_fd = found, fd
             return pid

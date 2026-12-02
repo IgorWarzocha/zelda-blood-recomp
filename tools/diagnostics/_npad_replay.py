@@ -1,6 +1,7 @@
 """Replay observed control transitions by time, never by publication ordinal."""
 
 from bisect import bisect_left, bisect_right
+from contextlib import ExitStack
 from dataclasses import dataclass
 import json
 import os
@@ -130,7 +131,7 @@ def capture(out, route, private, game, locate_host, spool, *, native_sha, profil
     stage = {"checkpoint": 1, "phase": "startup"}
     seen = []
     with os.fdopen(os.pidfd_open(game.pid), "rb", buffering=0) as watcher, \
-            (out / "replay-checkpoints.jsonl").open("x") as report:
+            (out / "replay-checkpoints.jsonl").open("x") as report, ExitStack() as files:
         def receipt(kind, **detail):
             print(json.dumps(dict(kind=kind, monotonic_ns=time.monotonic_ns(), **detail)),
                   file=report, flush=True)
@@ -141,9 +142,9 @@ def capture(out, route, private, game, locate_host, spool, *, native_sha, profil
                 raise RuntimeError("runner exited before route accepted")
 
         try:
-            while not trace_path.is_file() or (pid := locate_host()) is None:
+            while (pid := locate_host()) is None:
                 if time.monotonic_ns() >= start_timeout:
-                    raise RuntimeError("no owned host/publication stream")
+                    raise RuntimeError("no owned game host")
                 idle(start_timeout)
             err = Path(os.readlink(f"/proc/{pid}/fd/2"))
             if err.name != "game.err":
@@ -160,13 +161,31 @@ def capture(out, route, private, game, locate_host, spool, *, native_sha, profil
             gate = VisualGate(run, menu_route=True)
             gate.seen.update(("shader-preparation-complete", "first-guest-present",
                               "video-delivery-started", "nonblank-video-source-delivered"))
+            notices = files.enter_context(err.open(errors="replace"))
+
+            def observe_notices():
+                nonlocal completed, native_tail, warm_active
+                text = native_tail + notices.read()
+                if "\n" not in text:
+                    native_tail = text
+                    return
+                text, native_tail = text.rsplit("\n", 1)
+                completed = max([completed, *map(int, re.findall(
+                    r"^input\.replay: completed leg=(\d+)", text, re.MULTILINE))])
+                for line in text.splitlines():
+                    if line == f"replay.cache_only active scope=native_guest compiler={compiler}":
+                        warm_active = True
+                    if line.startswith(("input.replay FAILED:", "ZELDA_NPAD_PUBLICATION: capture stopped:",
+                                        "replay.cache_only miss ", "replay.cache_only unavailable ")):
+                        raise RuntimeError(line)
 
             sample_path = spool.with_name("hid-replay.tsv")
-            while not sample_path.is_file():
+            while not trace_path.is_file() or not sample_path.is_file():
+                observe_notices()
                 if time.monotonic_ns() >= start_timeout:
-                    raise RuntimeError("no owned native HID sampler trace")
+                    raise RuntimeError("no owned HID sampler/publication stream")
                 idle(start_timeout)
-            with trace_path.open() as trace, sample_path.open() as polls, err.open(errors="replace") as notices:
+            with trace_path.open() as trace, sample_path.open() as polls:
                 columns(trace)
                 sample_header = polls.readline()
                 while not sample_header.endswith("\n") and time.monotonic_ns() < start_timeout:
@@ -178,20 +197,8 @@ def capture(out, route, private, game, locate_host, spool, *, native_sha, profil
                     raise ValueError("no exact native HID sample clock")
 
                 def observe():
-                    nonlocal epoch, completed, native_tail, warm_active
-                    text = native_tail + notices.read()
-                    if "\n" in text:
-                        text, native_tail = text.rsplit("\n", 1)
-                        completed = max([completed, *map(int, re.findall(
-                            r"^input\.replay: completed leg=(\d+)", text, re.MULTILINE))])
-                        for line in text.splitlines():
-                            if line == f"replay.cache_only active scope=native_guest compiler={compiler}":
-                                warm_active = True
-                            if line.startswith(("input.replay FAILED:", "ZELDA_NPAD_PUBLICATION: capture stopped:",
-                                                "replay.cache_only miss ", "replay.cache_only unavailable ")):
-                                raise RuntimeError(line)
-                    else:
-                        native_tail = text
+                    nonlocal epoch
+                    observe_notices()
                     while True:
                         offset = trace.tell()
                         raw = trace.readline()
