@@ -233,12 +233,6 @@ impl State {
     }
 }
 
-enum StagePrewarmOutcome {
-    Compiled,
-    Cached,
-    Skipped,
-}
-
 fn roster_graphics_requests(
     root: &Path,
     covered: &std::collections::HashSet<Request>,
@@ -323,20 +317,14 @@ fn prewarm_stage_libraries(
                     let Some(&key) = keys.get(idx) else {
                         break;
                     };
-                    match prewarm_one_stage(
-                        &mut worker_shaders,
-                        &compiler,
-                        key,
-                        workers,
-                        cancel,
-                    ) {
-                        Ok(StagePrewarmOutcome::Compiled) => {
+                    match prewarm_one_stage(&mut worker_shaders, &compiler, key, workers, cancel) {
+                        Ok(nvn::StageLibrary::Compiled) => {
                             compiled.fetch_add(1, Ordering::Relaxed);
                         }
-                        Ok(StagePrewarmOutcome::Cached) => {
+                        Ok(nvn::StageLibrary::Cached) => {
                             cached.fetch_add(1, Ordering::Relaxed);
                         }
-                        Ok(StagePrewarmOutcome::Skipped) => {
+                        Ok(nvn::StageLibrary::Skipped) => {
                             skipped.fetch_add(1, Ordering::Relaxed);
                         }
                         Err(error) => {
@@ -382,47 +370,12 @@ fn prewarm_one_stage(
     key: Request,
     workers: usize,
     cancel: &AtomicBool,
-) -> Result<StagePrewarmOutcome, BootFault> {
-    use platform::memory::{DriverAdmission, DriverAdmissionRequest, DriverKind};
+) -> Result<nvn::StageLibrary, BootFault> {
     let Some(product) = shaders.prepare(key, cancel)? else {
-        return Ok(StagePrewarmOutcome::Skipped);
+        return Ok(nvn::StageLibrary::Skipped);
     };
     product.qualify(compiler.caps())?;
-    if product.artifact.interface.writes_shading_rate
-        || !matches!(
-            product.artifact.stage,
-            n::Stage::Vertex | n::Stage::Fragment | n::Stage::Mesh
-        )
-    {
-        return Ok(StagePrewarmOutcome::Skipped);
-    }
-    let layout = guest_shaders::stage_layout(product.artifact.stage, &product.spec);
-    let schema = BindingLayout::graphics_schema(&layout, compiler.caps());
-    let stage = guest_shaders::device_stage(&product.artifact, compiler.caps());
-    let mut request = DriverAdmissionRequest::for_pipeline(
-        product.artifact.spirv.len(),
-        DriverKind::Graphics,
-        workers,
-        true,
-    );
-    let mut permit = loop {
-        match request.poll(cancel).map_err(fault)? {
-            DriverAdmission::Granted(permit) => break permit,
-            DriverAdmission::Waiting(wait) if wait.active != 0 || !wait.ordered => {
-                request.wait_for_change(cancel).map_err(fault)?;
-            }
-            DriverAdmission::Waiting(_) => return Ok(StagePrewarmOutcome::Skipped),
-        }
-    };
-    let compiled = compiler
-        .prewarm_graphics_stage(&stage, product.artifact.fingerprint, &schema)
-        .map_err(fault)?;
-    permit.driver_completed();
-    Ok(if compiled {
-        StagePrewarmOutcome::Compiled
-    } else {
-        StagePrewarmOutcome::Cached
-    })
+    product.prewarm_library(compiler, workers, cancel)
 }
 
 fn inventory(root: &Path) -> Result<Vec<std::path::PathBuf>, BootFault> {

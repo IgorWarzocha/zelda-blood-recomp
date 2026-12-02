@@ -94,6 +94,7 @@ use std::{path::PathBuf, sync::atomic::AtomicBool};
 
 pub(in crate::graphics) struct GraphicsStartupProduct {
     pub(super) source: [u8; 32],
+    paired_task: bool,
     pub(in crate::graphics) spec: n::Specialization,
     pub(in crate::graphics) artifact: Arc<n::Artifact>,
 }
@@ -101,6 +102,49 @@ pub(in crate::graphics) struct GraphicsStartupProduct {
 impl GraphicsStartupProduct {
     pub(in crate::graphics) fn qualify(&self, caps: &nvn::GpuCaps) -> Result<(), BootFault> {
         graphics::qualify(&self.artifact, caps)
+    }
+
+    /// Default-rate independent library. A Task and its paired Mesh compile
+    /// together in the full pre-raster library, never as two solo stages.
+    pub(in crate::graphics) fn prewarm_library(
+        &self,
+        compiler: &nvn::PipelineCompiler,
+        workers: usize,
+        cancel: &AtomicBool,
+    ) -> Result<nvn::StageLibrary, BootFault> {
+        use platform::memory::{DriverAdmission, DriverAdmissionRequest, DriverKind};
+        if self.paired_task
+            || self.artifact.interface.writes_shading_rate
+            || !matches!(
+                self.artifact.stage,
+                n::Stage::Vertex | n::Stage::Fragment | n::Stage::Mesh
+            )
+        {
+            return Ok(nvn::StageLibrary::Skipped);
+        }
+        let layout = stage_layout(self.artifact.stage, &self.spec);
+        let schema = nvn::BindingLayout::graphics_schema(&layout, compiler.caps());
+        let stage = device_stage(&self.artifact, compiler.caps());
+        let mut request = DriverAdmissionRequest::for_pipeline(
+            self.artifact.spirv.len(),
+            DriverKind::Graphics,
+            workers,
+            true,
+        );
+        let mut permit = loop {
+            match request.poll(cancel).map_err(fault)? {
+                DriverAdmission::Granted(permit) => break permit,
+                DriverAdmission::Waiting(wait) if wait.active != 0 || !wait.ordered => {
+                    request.wait_for_change(cancel).map_err(fault)?;
+                }
+                DriverAdmission::Waiting(_) => return Ok(nvn::StageLibrary::Skipped),
+            }
+        };
+        let result = compiler
+            .prewarm_graphics_stage(&stage, self.artifact.fingerprint, &schema)
+            .map_err(fault)?;
+        permit.driver_completed();
+        Ok(result)
     }
 }
 
@@ -236,6 +280,7 @@ impl GraphicsStartupWorker {
         };
         Ok(Some(GraphicsStartupProduct {
             source: demand.source().identity(),
+            paired_task: demand.source().task().is_some(),
             spec: demand.specialization().clone(),
             artifact,
         }))

@@ -20,7 +20,7 @@ pub(super) fn prepare_device(
     verify: bool,
 ) -> Result<bool, BootFault> {
     let inventory = SourceInventory::load_native(root).map_err(|e| fault(e.0))?;
-    let caps = guest.device.caps();
+    let compiler = guest.device.pipeline_compiler();
     let mut priming = guest
         .device
         .preparation()
@@ -36,7 +36,7 @@ pub(super) fn prepare_device(
         |submission| matches!(submission, Submission::Indexed | Submission::TaskMesh),
         &[],
         &guest.shaders,
-        caps,
+        &compiler,
         root,
         |done, total| screen.show(&mut guest.renderer, "Static depth shaders", done, total),
         |name, _, products| {

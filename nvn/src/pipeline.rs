@@ -341,8 +341,10 @@ impl PipelineCompiler {
         stage: &DeviceShaderStage<'_>,
         fingerprint: [u8; 32],
         bindings: &[BindingLayout],
-    ) -> Result<bool, Error> {
-        self.0.gpl.prewarm_stage(&self.0, stage, fingerprint, bindings)
+    ) -> Result<gpl::StageLibrary, Error> {
+        self.0
+            .gpl
+            .prewarm_stage(&self.0, stage, fingerprint, bindings)
     }
 
     pub(crate) fn stencil_mask(

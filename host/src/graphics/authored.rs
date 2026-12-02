@@ -46,7 +46,7 @@ fn verify_pass(
         |actual| actual == submission,
         &[Scalar::Uint],
         &guest.shaders,
-        guest.device.caps(),
+        &guest.device.pipeline_compiler(),
         root,
         |_, _| Ok(()),
         |name, _, products| {

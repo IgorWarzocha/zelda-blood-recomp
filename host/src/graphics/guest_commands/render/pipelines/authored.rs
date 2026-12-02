@@ -35,7 +35,7 @@ impl State {
             if p.artifact.stage != expected || p.artifact.interface.writes_shading_rate {
                 return Err(fault("unsupported graphics stage or shading-rate export"));
             }
-            p.qualify(&caps)?;
+            // The stage scheduler already qualified this product on these caps.
             layouts.extend(
                 guest_shaders::stage_layout(expected, &p.spec)
                     .iter()

@@ -3,7 +3,7 @@
 //! here doesn't qualify fetch, render state, or driver parts.
 use super::{
     BootFault, fault,
-    guest_shaders::{self, GraphicsStartupProduct, drive_startup, hex},
+    guest_shaders::{self, GraphicsStartupProduct, drive_startup, hex, startup_workers},
 };
 use shader::{
     Stage,
@@ -76,11 +76,13 @@ pub(super) fn prepare<'a>(
     allowed_submission: impl Fn(Submission) -> bool,
     colors: &[Scalar],
     shaders: &guest_shaders::State,
-    caps: &nvn::GpuCaps,
+    compiler: &nvn::PipelineCompiler,
     root: &Path,
     mut progress: impl FnMut(usize, usize) -> Result<(), BootFault>,
     mut visit: impl FnMut(&str, Submission, Products<'_>) -> Result<(), BootFault>,
 ) -> Result<Coverage, BootFault> {
+    use nvn::StageLibrary::{Cached, Compiled, Skipped};
+    let caps = compiler.caps();
     let mut coverage = Coverage::default();
     let mut seen_tuples = HashSet::new();
     let mut seen_jobs = HashMap::new();
@@ -124,23 +126,44 @@ pub(super) fn prepare<'a>(
         return Err(fault("no authored graphics declarations"));
     }
     let (mut done, mut published) = (0, 0);
+    let (mut libraries_compiled, mut libraries_cached, mut libraries_skipped, mut libraries_errors) =
+        (0, 0, 0, 0);
+    let workers = startup_workers(jobs.len());
     let mut products: Vec<_> = (0..jobs.len()).map(|_| StageProduct::Pending).collect();
     progress(done, jobs.len())?;
     drive_startup(
         &jobs,
         || shaders.fork_graphics_startup(root, caps),
         |worker, &(stage, task), cancel| {
-            let product = worker.prepare_authored(stage, task, colors, cancel)?;
-            if let Some(product) = &product {
-                product.qualify(caps)?;
-            }
-            Ok(product)
+            let Some(product) = worker.prepare_authored(stage, task, colors, cancel)? else {
+                return Ok(None);
+            };
+            product.qualify(caps)?;
+            let library = product.prewarm_library(compiler, workers, cancel);
+            Ok(Some((product, library)))
         },
         |result: Option<(usize, Result<_, BootFault>)>| {
             if let Some((index, result)) = result {
                 done += 1;
                 products[index] = match result {
-                    Ok(Some(product)) => StageProduct::Ready(Box::new(product)),
+                    Ok(Some((product, library))) => {
+                        match library {
+                            Ok(Compiled) => libraries_compiled += 1,
+                            Ok(Cached) => libraries_cached += 1,
+                            Ok(Skipped) => libraries_skipped += 1,
+                            Err(error) => {
+                                libraries_errors += 1;
+                                eprintln!(
+                                    "nvn.authored_stage independent_library_unavailable stage={:?} original={}: {error}",
+                                    jobs[index].0.stage,
+                                    hex(jobs[index].0.source),
+                                );
+                            }
+                        }
+                        // Independent default-rate library readiness is not
+                        // required for the complete, exact tuple to qualify.
+                        StageProduct::Ready(Box::new(product))
+                    }
                     decline => {
                         let (stage, _) = jobs[index];
                         eprintln!(
@@ -177,6 +200,9 @@ pub(super) fn prepare<'a>(
             progress(done, jobs.len())
         },
     )?;
+    eprintln!(
+        "nvn.authored_stage independent_libraries compiled={libraries_compiled} cached={libraries_cached} skipped={libraries_skipped} errors={libraries_errors}"
+    );
     Ok(coverage)
 }
 

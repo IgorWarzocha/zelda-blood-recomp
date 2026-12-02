@@ -260,6 +260,7 @@ pub use map::{BindingSpan, MapVacancy, MapWitness};
 pub use physical::{
     AllocationWitness, PhysicalInputs, PhysicalReadRole, PhysicalSlice, PhysicalUse, ShaderInputs,
 };
+pub use pipeline::gpl::StageLibrary;
 pub use pipeline::{
     BindingLayout, ComputeJob, FragmentOutputProfile, GraphicsIdentity, GraphicsJob, GraphicsPriming,
     GraphicsStage, Pipeline, PipelineCompiler, PrimedOutput,

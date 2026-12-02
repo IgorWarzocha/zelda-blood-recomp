@@ -12,6 +12,14 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
+/// Only a successful GPL lookup or creation covers this stage library.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StageLibrary {
+    Skipped,
+    Cached,
+    Compiled,
+}
+
 struct Slot {
     handle: AtomicU64,
     build: Mutex<()>,
@@ -508,16 +516,16 @@ impl GplCache {
         stage: &DeviceShaderStage<'_>,
         fingerprint: [u8; 32],
         bindings: &[BindingLayout],
-    ) -> Result<bool, Error> {
+    ) -> Result<StageLibrary, Error> {
         if !ctx.caps.graphics_pipeline_library || !ctx.caps.graphics_descriptor_heap {
-            return Ok(false);
+            return Ok(StageLibrary::Skipped);
         }
         let part = match stage.stage {
             vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::MESH_EXT => {
                 GraphicsLibraryPart::PreRaster
             }
             vk::ShaderStageFlags::FRAGMENT => GraphicsLibraryPart::FragmentShader,
-            _ => return Ok(false),
+            _ => return Ok(StageLibrary::Skipped),
         };
         let mut slots = BTreeMap::new();
         for &b in bindings {
@@ -525,12 +533,12 @@ impl GplCache {
                 || !stage.stage.contains(b.stages)
                 || slots.insert(b.binding, b).is_some()
             {
-                return Ok(false);
+                return Ok(StageLibrary::Skipped);
             }
         }
         let plan = ctx.heap_plans.get(ctx, &slots)?;
         if !plan.vk.uses_stage_windows() {
-            return Ok(false);
+            return Ok(StageLibrary::Skipped);
         }
         let sorted_bindings: Box<[BindingLayout]> = slots.values().copied().collect();
         let mesh = stage.stage == vk::ShaderStageFlags::MESH_EXT;
@@ -646,7 +654,7 @@ impl GplCache {
             match probe(true) {
                 Ok(hit) => {
                     self.record_stage_hit(hit);
-                    return Ok(false);
+                    return Ok(StageLibrary::Cached);
                 }
                 Err(vk::Result::PIPELINE_COMPILE_REQUIRED) => {}
                 Err(error) => return Err(error.into()),
@@ -654,7 +662,10 @@ impl GplCache {
         }
         let hit = probe(false)?;
         self.record_stage_hit(hit);
-        Ok(matches!(hit, HitKind::Compiled))
+        Ok(match hit {
+            HitKind::Compiled => StageLibrary::Compiled,
+            _ => StageLibrary::Cached,
+        })
     }
 
     fn record_stage_hit(&self, hit: HitKind) {
