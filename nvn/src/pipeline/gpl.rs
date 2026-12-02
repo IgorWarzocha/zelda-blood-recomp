@@ -4,7 +4,8 @@ use crate::context::Context;
 use ash::vk::{self, Handle};
 use native_vk::graphics::{
     DeviceGraphicsOptions, DeviceShaderStage, GraphicsLibraryPart, GraphicsRecipe,
-    create_device_graphics_library, link_device_graphics_libraries,
+    create_device_graphics_fixed_library, create_device_graphics_library,
+    link_device_graphics_libraries,
 };
 use platform::fast_hash::FastHashMap;
 use std::sync::{
@@ -416,6 +417,7 @@ impl GplCache {
                     .collect()
             },
         };
+        let fo_bucket = fixed_bucket(b"gpl-fo01", &fo_key);
         let (fo_lib, fo_hit) = self
             .fragment_output
             .get_or_create(fo_key, cache_only, |probe| {
@@ -426,13 +428,13 @@ impl GplCache {
                     ..*options
                 };
                 unsafe {
-                    create_device_graphics_library(
+                    create_device_graphics_fixed_library(
                         &ctx.vk,
                         GraphicsLibraryPart::FragmentOutput,
                         recipe,
-                        &[],
                         &fo_opts,
-                        None,
+                        ctx.artifacts.get(),
+                        &fo_bucket,
                     )
                 }
             })?;
@@ -489,6 +491,14 @@ impl GplCache {
             },
             primitive_restart: !options.dynamic_raster_values && recipe.primitive_restart,
         };
+        let vi_bucket = fixed_bucket(b"gpl-vi01", &vi_key);
+        // Seed the same template that this key represents. With dynamic
+        // topology, the draw still supplies the actual topology; only the
+        // class is required when unrestricted dynamic topology is unavailable.
+        let vi_recipe = GraphicsRecipe {
+            topology: vk::PrimitiveTopology::from_raw(vi_key.topology),
+            ..*recipe
+        };
         let (vi_lib, vi_hit) = self.vi.get_or_create(vi_key, cache_only, |probe| {
             let vi_opts = DeviceGraphicsOptions {
                 cache_only: probe,
@@ -497,13 +507,13 @@ impl GplCache {
                 ..*options
             };
             unsafe {
-                create_device_graphics_library(
+                create_device_graphics_fixed_library(
                     &ctx.vk,
                     GraphicsLibraryPart::VertexInput,
-                    recipe,
-                    &[],
+                    &vi_recipe,
                     &vi_opts,
-                    None,
+                    ctx.artifacts.get(),
+                    &vi_bucket,
                 )
             }
         })?;
@@ -739,4 +749,14 @@ fn canonical_topology_class(topology: vk::PrimitiveTopology) -> vk::PrimitiveTop
         | T::LINE_STRIP_WITH_ADJACENCY => T::LINE_LIST,
         _ => T::TRIANGLE_LIST,
     }
+}
+
+fn fixed_bucket(namespace: &[u8; 8], interface: &impl std::hash::Hash) -> [u8; 32] {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut hash = DefaultHasher::new();
+    interface.hash(&mut hash);
+    let mut bucket = [0; 32];
+    bucket[..8].copy_from_slice(namespace);
+    bucket[8..16].copy_from_slice(&hash.finish().to_le_bytes());
+    bucket
 }

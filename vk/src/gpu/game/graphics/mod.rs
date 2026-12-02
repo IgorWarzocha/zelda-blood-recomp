@@ -40,7 +40,8 @@ pub use crate::gpu::shading_rate::Capabilities as FragmentRateCaps;
 pub use device_capture::{DeviceComputeCapture, DeviceGraphicsCapture};
 pub use device_pipeline::{
     DeviceGraphicsOptions, DeviceShaderStage, GraphicsLibraryPart, create_device_compute_artifact,
-    create_device_graphics, create_device_graphics_library, link_device_graphics_libraries,
+    create_device_graphics, create_device_graphics_fixed_library, create_device_graphics_library,
+    link_device_graphics_libraries,
 };
 pub use fixed::GraphicsRecipe;
 pub use packet::{

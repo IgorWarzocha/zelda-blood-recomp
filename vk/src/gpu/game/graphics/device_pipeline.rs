@@ -359,6 +359,7 @@ unsafe fn create_graphics_inner(
     stages: &[DeviceShaderStage<'_>],
     options: &DeviceGraphicsOptions<'_>,
     artifacts: Option<&super::DeviceArtifacts>,
+    fixed_key: Option<&[u8; 32]>,
 ) -> Result<vk::Pipeline, vk::Result> {
     if options.heap.is_some() != (options.layout == vk::PipelineLayout::null()) {
         return Err(vk::Result::ERROR_INITIALIZATION_FAILED);
@@ -383,7 +384,9 @@ unsafe fn create_graphics_inner(
                 GraphicsLibraryPart::PreRaster | GraphicsLibraryPart::FragmentShader
             )
         });
-    let shard = if cache_shaders {
+    let shard = if let Some((owner, key)) = artifacts.zip(fixed_key) {
+        Some(owner.job(device, key)?)
+    } else if cache_shaders {
         artifacts
             .map(|a| a.shaders(device, stages.iter().map(|s| (s.stage, s.spirv))))
             .transpose()?
@@ -555,7 +558,7 @@ pub unsafe fn create_device_graphics(
     options: &DeviceGraphicsOptions<'_>,
     artifacts: Option<&super::DeviceArtifacts>,
 ) -> Result<vk::Pipeline, vk::Result> {
-    unsafe { create_graphics_inner(device, None, recipe, stages, options, artifacts) }
+    unsafe { create_graphics_inner(device, None, recipe, stages, options, artifacts, None) }
 }
 
 /// Create one graphics pipeline library subset (`VI`, `PreRaster`, `FragmentShader`,
@@ -572,7 +575,33 @@ pub unsafe fn create_device_graphics_library(
     options: &DeviceGraphicsOptions<'_>,
     artifacts: Option<&super::DeviceArtifacts>,
 ) -> Result<vk::Pipeline, vk::Result> {
-    unsafe { create_graphics_inner(device, Some(part), recipe, stages, options, artifacts) }
+    unsafe { create_graphics_inner(device, Some(part), recipe, stages, options, artifacts, None) }
+}
+
+/// Create a shader-independent VI or FO library. Its bucket is shared by
+/// all shader pairs using the interface; Vulkan still checks its own exact key.
+///
+/// # Safety
+/// Same as [`create_device_graphics_library`]; `part` must be VI or FO.
+pub unsafe fn create_device_graphics_fixed_library(
+    device: &ash::Device,
+    part: GraphicsLibraryPart,
+    recipe: &GraphicsRecipe<'_>,
+    options: &DeviceGraphicsOptions<'_>,
+    artifacts: Option<&super::DeviceArtifacts>,
+    key: &[u8; 32],
+) -> Result<vk::Pipeline, vk::Result> {
+    unsafe {
+        create_graphics_inner(
+            device,
+            Some(part),
+            recipe,
+            &[],
+            options,
+            artifacts,
+            Some(key),
+        )
+    }
 }
 
 /// Fast-link complete graphics pipeline libraries without link-time optimization.
