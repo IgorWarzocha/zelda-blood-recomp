@@ -24,6 +24,7 @@ pub(crate) fn analyze_program(
     let mut banks = constants::Banks::new(guest.stage);
     let mut images = Vec::new();
     let mut metadata_queries = Vec::new();
+    let mut sampled_aux_dimensions = Vec::new();
     let mut global_access = 0;
     for (index, instruction) in instructions.iter().enumerate() {
         let raw = guest.words[index];
@@ -33,6 +34,12 @@ pub(crate) fn analyze_program(
             }
             if metadata_query(guest, instructions, dispatch, index, image) {
                 metadata_queries.push(image.instruction);
+            }
+            if image.opcode == 0xb66
+                && matches!(image.dimension, 1 | 5)
+                && raw.bits(78, 1) == 0
+            {
+                sampled_aux_dimensions.push((image.instruction, image.dimension));
             }
             images.push(image);
             continue;
@@ -134,6 +141,7 @@ pub(crate) fn analyze_program(
             _ => {}
         }
     }
+    sampled_aux_queries(guest, &images, &metadata_queries, &mut sampled_aux_dimensions);
     let (indexed_global_roots, unresolved_global_access, _covered, image_handle_sources) =
         indexed::roots(&guest.words, &instructions, dispatch, calls);
     let (constants, native_constants, first_instance_constant, compute_group_reads, mesh_group_reads, constant_read_ranges) = banks.finish();
@@ -148,11 +156,57 @@ pub(crate) fn analyze_program(
         constant_read_ranges,
         images,
         metadata_queries,
+        sampled_aux_dimensions,
         image_handle_sources,
         global_access,
         indexed_global_roots,
         unresolved_global: unresolved_global_access != 0,
         unresolved_global_access,
+    }
+}
+
+/// A direct TXQ may share the bounded class of the same authored texture
+/// slot's shaped consumers. The live view and original site membership must
+/// still match; in particular TXQ itself does not request an array conversion.
+fn sampled_aux_queries(
+    guest: &program::Guest,
+    images: &[ImageUse],
+    metadata_queries: &[u32],
+    dimensions: &mut Vec<(u32, u8)>,
+) {
+    let driver = guest.info.driver;
+    let start = driver.texture_start();
+    let mut queries = Vec::new();
+    for query in images.iter().filter(|usage| usage.opcode == 0xb6f) {
+        if metadata_queries.binary_search(&query.instruction).is_ok()
+            || !matches!(query.handle, ImageHandle::Constant { bank, byte }
+                if bank == driver.handle_bank() && (start..driver.image_start()).contains(&byte)
+                     && (byte - start).is_multiple_of(8))
+        {
+            continue;
+        }
+        let word = guest.words[query.instruction as usize / 16];
+        if word.bits(59, 5) != 0
+            || word.bits(76, 14) != 0
+            || word.bits(91, 1) != 0
+            || word.bits(72, 4) == 0
+        {
+            continue;
+        }
+        let mut shaped = images.iter().filter_map(|u| {
+            (u.kind == ImageKind::Sampled && u.handle == query.handle)
+                .then(|| u.dimension_hint())
+                .flatten()
+        });
+        if let Some(dim @ (1 | 5)) = shaped.next()
+            && shaped.all(|other| other == dim)
+        {
+            queries.push((query.instruction, dim));
+        }
+    }
+    if !queries.is_empty() {
+        dimensions.extend(queries);
+        dimensions.sort_unstable_by_key(|&(pc, _)| pc);
     }
 }
 
@@ -206,6 +260,16 @@ fn metadata_query(
         return match word.opcode() {
             0x202 => word.bits(32, 8) == 255,
             0x802 => word.word(1) == 0,
+            // Narrow scalar IMAD RZ, RZ, RZ without .X carry-in.
+            0x224 => {
+                word.bits(24, 8) == 255
+                    && word.bits(32, 8) == 255
+                    && word.bits(64, 8) == 255
+                    && word.bits(72, 1) == 0
+                    && word.bits(74, 1) == 0
+                    && word.bits(76, 5) == 0
+                    && word.bits(81, 3) == 7
+            }
             _ => matches!(inst, Inst::ZeroRegs { .. }),
         };
     }

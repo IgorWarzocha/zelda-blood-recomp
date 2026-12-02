@@ -126,8 +126,7 @@ impl ViewCache {
                         entries.push((id, value));
                         Action::Inline(entries.len() - 1)
                     } else {
-                        let mut map =
-                            FastHashMap::with_capacity_and_hasher(16, Default::default());
+                        let mut map = FastHashMap::with_capacity_and_hasher(16, Default::default());
                         for (k, v) in entries.drain(..) {
                             map.insert(k, v);
                         }
@@ -145,9 +144,7 @@ impl ViewCache {
         };
         if let Action::Spill(map) = action {
             *self = Self::Map(map);
-            let Self::Map(map) = self else {
-                unreachable!()
-            };
+            let Self::Map(map) = self else { unreachable!() };
             return Ok(&map[&id]);
         }
         Ok(match (self, action) {
@@ -410,25 +407,29 @@ impl Descriptors<CheckedView> {
                 use n::{CanonicalSampledDomain as Domain, SamplerNumeric as Numeric};
                 match Numeric::for_images(result.images.iter().map(|g| &g.declaration)) {
                     Numeric::Float => Some(Domain::Float),
-                    // The draw already uses both sampler kinds. Without a depth
-                    // fallback, the same view request cannot put one TIC in two
-                    // canonical types for one site.
-                    Numeric::Mixed if !comparison_fallback => Some(Domain::FloatAndUint2D),
+                    Numeric::Mixed => Some(Domain::FloatAndUint2D),
                     _ => None,
                 }
             })
             .flatten();
-        let mixed = domain == Some(n::CanonicalSampledDomain::FloatAndUint2D);
+        let layout = domain
+            .and_then(|domain| n::CanonicalSampledLayout::for_domain(analysis, domain))
+            // A comparison fallback can alias an existing TIC in a different
+            // class, where changing binding order could affect an observer.
+            .filter(|layout| !layout.preserve_site_membership || !comparison_fallback);
+        let preserve_sites = layout
+            .as_ref()
+            .is_some_and(|layout| layout.preserve_site_membership);
         let capture = !directory.is_compile_only();
-        if mixed && capture {
+        if preserve_sites && capture {
             // Qualification follows the original candidates and their fault
             // order, not the extra unreachable branches in the executable.
             result.capture_sampler_uses(analysis, words)?;
         }
-        if let Some(domain) = domain {
-            result.align_canonical_sampled(analysis, words, sampled_limit, domain);
+        if let Some(layout) = layout {
+            result.align_canonical_sampled(analysis, words, sampled_limit, layout);
         }
-        if !mixed && capture {
+        if !preserve_sites && capture {
             result.capture_sampler_uses(analysis, words)?;
         }
         Ok(result)
@@ -446,11 +447,8 @@ impl Descriptors<CheckedView> {
         analysis: &n::Analysis,
         words: &[Option<u32>],
         sampled_limit: u32,
-        domain: n::CanonicalSampledDomain,
+        canonical: n::CanonicalSampledLayout,
     ) {
-        let Some(canonical) = n::CanonicalSampledLayout::for_domain(analysis, domain) else {
-            return;
-        };
         let slot = |g: &Group<CheckedView>| {
             canonical.slot_index(
                 g.class.shape,
@@ -469,7 +467,10 @@ impl Descriptors<CheckedView> {
                 && slot(g).is_some()
         });
         let samplers_compatible = self.samplers.as_ref().is_none_or(|(binding, rows)| {
-            *binding == canonical.sampler.binding
+            canonical
+                .sampler
+                .as_ref()
+                .is_some_and(|sampler| *binding == sampler.binding)
                 && rows.entries.len() <= n::MAX_RUNTIME_SAMPLER_COUNT as usize
                 && rows
                     .modes
@@ -480,7 +481,7 @@ impl Descriptors<CheckedView> {
         if !images_compatible || !samplers_compatible {
             return;
         }
-        if domain == n::CanonicalSampledDomain::FloatAndUint2D
+        if canonical.preserve_site_membership
             && self.images.iter().any(|group| {
                 let before = &group.declaration.instructions;
                 let after = &canonical.images[slot(group).unwrap()].instructions;
@@ -556,14 +557,16 @@ impl Descriptors<CheckedView> {
                 }
             })
             .collect();
-        if self.samplers.is_none() {
+        if self.samplers.is_none()
+            && let Some(sampler) = canonical.sampler
+        {
             let mut params = [0u8; 44];
             params[2..5].fill(7);
             params[6] = 1;
             let mut entries = BTreeMap::new();
             entries.insert(u32::MAX, params);
             let rows = Arc::new(SamplerRows::direct(entries, vec![[7; 3]]));
-            self.samplers = Some((canonical.sampler.binding, rows));
+            self.samplers = Some((sampler.binding, rows));
         }
     }
 }

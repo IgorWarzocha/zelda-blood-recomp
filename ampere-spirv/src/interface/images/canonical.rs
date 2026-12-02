@@ -13,7 +13,9 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CanonicalSampledLayout {
     pub images: Vec<ImageBinding>,
-    pub sampler: SamplerBinding,
+    pub sampler: Option<SamplerBinding>,
+    /// Live alignment must prove the added sites cannot select existing rows.
+    pub preserve_site_membership: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -23,9 +25,9 @@ pub enum CanonicalSampledDomain {
 }
 
 impl CanonicalSampledLayout {
-    /// Derive the Float sampled descriptor layout purely from
-    /// `analysis.images`. Returns `None` if the shader has no image uses or
-    /// uses storage images, texel buffers, fetches, or dimension-less queries.
+    /// Derive the Float sampled descriptor layout from source analysis.
+    /// Returns `None` if the shader has no typed image uses or
+    /// uses storage, texel buffers, or a sampled type outside the bounded domain.
     pub fn for_analysis(analysis: &Analysis) -> Option<Self> {
         Self::for_domain(analysis, CanonicalSampledDomain::Float)
     }
@@ -48,21 +50,40 @@ impl CanonicalSampledLayout {
                     .is_err()
             })
         };
+        let dimension = |usage: ImageUse| {
+            if matches!(
+                usage.opcode,
+                0xb60 | 0xf60 | 0x361 | 0xb63 | 0xf63 | 0xb69 | 0xf69 | 0x36a | 0xb6c | 0xf6c
+            ) {
+                usage.dimension_hint()
+            } else if !mixed
+                && matches!(
+                    analysis.program.stage,
+                    Stage::Vertex | Stage::Fragment | Stage::Compute
+                )
+            {
+                let dimensions = &analysis.sampled_aux_dimensions;
+                dimensions
+                    .binary_search_by_key(&usage.instruction, |&(pc, _)| pc)
+                    .ok()
+                    .map(|i| dimensions[i].1)
+            } else {
+                None
+            }
+        };
+        let mut uses_sampler = false;
+        let mut auxiliary = false;
         // Map (shape_ord, arrayed) -> (shape, arrayed, has_non_comparison)
         let mut dims: BTreeMap<(u8, bool), (ImageShape, bool, bool)> = BTreeMap::new();
         for usage in typed() {
             if usage.kind != ImageKind::Sampled || usage.access != super::super::ACCESS_READ {
                 return None;
             }
-            // Only non-buffer, non-multisampled texture sampling ops have exact
-            // static dimensionality and consume a sampler.
-            if !matches!(
-                usage.opcode,
-                0xb60 | 0xf60 | 0x361 | 0xb63 | 0xf63 | 0xb69 | 0xf69 | 0x36a | 0xb6c | 0xf6c
-            ) {
-                return None;
+            match usage.opcode {
+                0xb66 | 0xb6f => auxiliary = true,
+                _ => uses_sampler = true,
             }
-            let (shape, arrayed) = sampled_shape(usage.dimension_hint()?)?;
+            let (shape, arrayed) = sampled_shape(dimension(usage)?)?;
             let key = (shape_order(shape), arrayed);
             dims.entry(key)
                 .and_modify(|(_, _, non_cmp)| *non_cmp |= !usage.comparison)
@@ -101,7 +122,7 @@ impl CanonicalSampledLayout {
                     texel_swizzle: [2, 3, 4, 5],
                 };
                 for usage in typed() {
-                    let Some((u_shape, u_arrayed)) = usage.dimension_hint().and_then(sampled_shape)
+                    let Some((u_shape, u_arrayed)) = dimension(usage).and_then(sampled_shape)
                     else {
                         continue;
                     };
@@ -125,17 +146,21 @@ impl CanonicalSampledLayout {
         if images.is_empty() || (mixed && !images.iter().any(|b| b.component == Scalar::Uint)) {
             return None;
         }
-        let sampler = SamplerBinding {
+        let sampler = uses_sampler.then(|| SamplerBinding {
             binding: base + 255,
             count: 2,
             address_modes: vec![[7; 3]; 2],
-        };
-        Some(Self { images, sampler })
+        });
+        Some(Self {
+            images,
+            sampler,
+            preserve_site_membership: mixed || auxiliary,
+        })
     }
 
     pub fn apply(&self, spec: &mut Specialization) {
         spec.images.clone_from(&self.images);
-        spec.samplers = vec![self.sampler.clone()];
+        spec.samplers = self.sampler.iter().cloned().collect();
     }
 
     pub fn slot_index(
@@ -159,7 +184,7 @@ impl CanonicalSampledLayout {
         let Some(expected) = Self::for_domain(analysis, domain) else {
             return false;
         };
-        if spec.images.len() != expected.images.len() || spec.samplers.len() != 1 {
+        if spec.images.len() != expected.images.len() {
             return false;
         }
         let images_ok = spec
@@ -180,8 +205,13 @@ impl CanonicalSampledLayout {
                     && actual.instructions == want.instructions
                     && actual.texel_swizzle == want.texel_swizzle
             });
-        let sampler = &spec.samplers[0];
-        let sampler_ok = sampler.binding == expected.sampler.binding && sampler.runtime_array(true);
+        let sampler_ok = match (&expected.sampler, spec.samplers.as_slice()) {
+            (Some(expected), [sampler]) => {
+                sampler.binding == expected.binding && sampler.runtime_array(true)
+            }
+            (None, []) => true,
+            _ => false,
+        };
         images_ok && sampler_ok
     }
 }

@@ -401,6 +401,9 @@ pub struct Analysis {
     /// Dimension queries that read a captured graphics C2 TIC at provable LOD 0.
     /// The index in this source-ordered list names the corresponding runtime row.
     pub metadata_queries: Vec<u32>,
+    /// Direct non-MS TLD or shaped-slot TXQ declarations, in source order.
+    /// A TXQ entry is a candidate ABI, not a statement about the live view.
+    pub sampled_aux_dimensions: Vec<(u32, u8)>,
     /// Complete register producers; runtime still proves current queued inputs,
     /// singleton values and disjointness from this operation's writes.
     pub image_handle_sources: Vec<ImageHandleSource>,
