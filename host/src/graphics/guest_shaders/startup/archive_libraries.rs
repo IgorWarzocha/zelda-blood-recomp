@@ -1,4 +1,4 @@
-//! Prepare ordinary default-rate GPL stage data, never device-lifetime handles.
+//! Prepare ordinary GPL stage data, never device-lifetime handles.
 use super::*;
 use n::CanonicalSampledDomain::{self, Float, FloatAndUint2D};
 use shader_prep::{ArchivePair, ArchiveStageReport, CpuPreparationTarget};
@@ -30,6 +30,22 @@ struct Report {
     created: usize,
     declined: usize,
     failed: usize,
+}
+
+use nvn::{StageLibrary, abi::FragmentShadingRateCombinerOpKHR as Op};
+type RateResult = (Op, Result<StageLibrary, nvn::Error>);
+
+impl Report {
+    fn tally(&mut self, result: StageLibrary) {
+        match result {
+            StageLibrary::Cached => self.restored += 1,
+            StageLibrary::Compiled => self.created += 1,
+            StageLibrary::Skipped => self.declined += 1,
+        }
+    }
+    fn complete(&self) -> bool {
+        self.declined == 0 && self.failed == 0
+    }
 }
 
 impl State {
@@ -83,6 +99,7 @@ impl State {
         template.set_directory(root);
         let workers = startup_workers(jobs.len());
         let mut reports = [Report::default(), Report::default()];
+        let mut rates: [Report; 3] = std::array::from_fn(|_| Report::default());
         let mut done = 0;
         progress(LABEL, 0, jobs.len())?;
         drive_startup(
@@ -124,7 +141,7 @@ impl State {
                     Job::Pair(_) => false,
                 };
                 if !compatible {
-                    return Ok(Skipped);
+                    return Ok((Skipped, Vec::<RateResult>::new()));
                 }
                 let schema = BindingLayout::graphics_schema(&layout, caps);
                 let stages: Vec<_> = pair_or_solo
@@ -143,10 +160,28 @@ impl State {
                         DriverAdmission::Waiting(wait) if wait.active != 0 || !wait.ordered => {
                             request.wait_for_change(cancel).map_err(fault)?;
                         }
-                        DriverAdmission::Waiting(_) => return Ok(Skipped),
+                        DriverAdmission::Waiting(_) => return Ok((Skipped, Vec::new())),
                     }
                 };
-                let result = driver.prepare_graphics_stage_cache(&stages, &schema);
+                let create = |op| driver.prepare_graphics_stage_cache(&stages, &schema, op);
+                let result = create(None).map(|base| {
+                    let mut active = Vec::new();
+                    if base != Skipped
+                        && let Job::Independent(..) = job
+                        && let [artifact] = pair_or_solo.as_slice()
+                        && artifact.interface.writes_shading_rate
+                        && let Some(caps) = &caps.fragment_rates
+                    {
+                        let selector = super::super::rate_selector(artifact);
+                        for &op in nvn::graphics::rate_palette::attachment_combiners(
+                            selector,
+                            caps.nontrivial_combiners,
+                        ) {
+                            active.push((op, create(Some(op))));
+                        }
+                    }
+                    (base, active)
+                });
                 permit.driver_completed();
                 result.map_err(fault)
             },
@@ -158,14 +193,31 @@ impl State {
                     sampled = Instant::now();
                 }
                 if let Some((index, result)) = result {
-                    use nvn::StageLibrary::{Cached, Compiled, Skipped};
                     let job = jobs[index];
                     let report = &mut reports[usize::from(matches!(job, Job::Pair(_)))];
                     done += 1;
                     match result {
-                        Ok(Cached) => report.restored += 1,
-                        Ok(Compiled) => report.created += 1,
-                        Ok(Skipped) => report.declined += 1,
+                        Ok((base, active)) => {
+                            report.tally(base);
+                            for (op, result) in active {
+                                let rate = &mut rates[match op {
+                                    Op::REPLACE => 0,
+                                    Op::MIN => 1,
+                                    Op::MAX => 2,
+                                    _ => unreachable!("checked attachment combiner"),
+                                }];
+                                if rate.restored + rate.created + rate.declined + rate.failed < 8 {
+                                    eprintln!(
+                                        "nvn: archive driver GPL rate {} op={op:?} result={result:?}",
+                                        job.identity()
+                                    );
+                                }
+                                match result {
+                                    Ok(stage) => rate.tally(stage),
+                                    Err(_) => rate.failed += 1,
+                                }
+                            }
+                        }
                         Err(error) => {
                             report.failed += 1;
                             if report.failed <= 12 {
@@ -193,19 +245,19 @@ impl State {
         device_local_peak = device_local_peak.max(device_local_after.map(|sample| sample[0]));
         eprintln!(
             "nvn: archive driver GPL sources={all_graphics} base={base} mixed={} guarded_constants={guarded} \
-             coupled_sources={} rate_export={} noncanonical_vertex={} unready={} \
+             coupled_sources={} independent_rate_exporters={} noncanonical_vertex={} unready={} \
              cache_only_accepted={} created={} declined={} failed={} elapsed_ms={} \
              paired_declared={} paired_distinct_task={} paired_candidates={pairs} \
              paired_cache_only_accepted={} paired_created={} paired_declined={} paired_failed={} \
              device_local_before={device_local_before:?} device_local_after={device_local_after:?} \
              device_local_sampled_peak={device_local_peak:?} \
              rss_before={rss_before:?} rss_after={rss_after:?} installed_handles=0 \
-             scope=default-rate-stage-and-pair not_executable_coverage=true",
+             scope=stage-and-pair not_executable_coverage=true",
             jobs.len() - base - pairs - guarded,
             roster.coupled,
             roster.exports_rate,
             roster.noncanonical_vertex,
-            all_graphics - base - roster.coupled - roster.exports_rate - roster.noncanonical_vertex,
+            all_graphics - base - roster.coupled - roster.noncanonical_vertex,
             report.restored,
             report.created,
             report.declined,
@@ -218,9 +270,21 @@ impl State {
             pair_report.declined,
             pair_report.failed,
         );
-        Ok(report.declined == 0
-            && report.failed == 0
-            && pair_report.declined == 0
-            && pair_report.failed == 0)
+        for (op, rate) in [Op::REPLACE, Op::MIN, Op::MAX].into_iter().zip(&rates) {
+            eprintln!(
+                "nvn: archive driver GPL rate op={op:?} cache_only_accepted={} created={} \
+                 declined={} failed={} nontrivial_supported={} attachment_operands_unqualified=true",
+                rate.restored,
+                rate.created,
+                rate.declined,
+                rate.failed,
+                driver
+                    .caps()
+                    .fragment_rates
+                    .as_ref()
+                    .is_some_and(|caps| caps.nontrivial_combiners),
+            );
+        }
+        Ok(report.complete() && pair_report.complete() && rates.iter().all(Report::complete))
     }
 }

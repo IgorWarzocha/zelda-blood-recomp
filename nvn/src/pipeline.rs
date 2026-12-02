@@ -321,9 +321,13 @@ impl PipelineCompiler {
         fingerprint: [u8; 32],
         bindings: &[BindingLayout],
     ) -> Result<gpl::StageLibrary, Error> {
-        self.0
-            .gpl
-            .prewarm_stage(&self.0, std::slice::from_ref(stage), Some(fingerprint), bindings)
+        self.0.gpl.prewarm_stage(
+            &self.0,
+            std::slice::from_ref(stage),
+            Some(fingerprint),
+            bindings,
+            None,
+        )
     }
 
     /// Whether the live device has a persistent driver cache owner and
@@ -338,10 +342,11 @@ impl PipelineCompiler {
         &self,
         stages: &[DeviceShaderStage<'_>],
         bindings: &[BindingLayout],
+        rate_op: Option<vk::FragmentShadingRateCombinerOpKHR>,
     ) -> Result<gpl::StageLibrary, Error> {
         self.0
             .gpl
-            .prewarm_stage(&self.0, stages, None, bindings)
+            .prewarm_stage(&self.0, stages, None, bindings, rate_op)
     }
 
     pub(crate) fn stencil_mask(

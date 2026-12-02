@@ -10,6 +10,22 @@ pub enum Selector {
 }
 pub type Factors = (ShadingRateState, [u32; 16]);
 
+/// Finite attached pipeline states reachable through the ordinary resolver.
+/// A constant/viewport row (or identical dynamic rows) uses REPLACE.
+/// Non-identical dynamic rows factor to MIN or MAX. The row entries,
+/// actual image, and sample-count qualification remain invocation-owned.
+pub fn attachment_combiners(
+    selector: Selector,
+    nontrivial: bool,
+) -> &'static [vk::FragmentShadingRateCombinerOpKHR] {
+    use vk::FragmentShadingRateCombinerOpKHR as Op;
+    if selector == Selector::Dynamic && nontrivial {
+        &[Op::REPLACE, Op::MIN, Op::MAX]
+    } else {
+        &[Op::REPLACE]
+    }
+}
+
 pub fn decode_row(palette: u64, row: usize) -> Result<[u32; 16], String> {
     let mut rates = [0; 16];
     for (column, rate) in rates.iter_mut().enumerate() {

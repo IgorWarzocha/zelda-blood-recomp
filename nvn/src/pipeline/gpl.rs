@@ -530,6 +530,7 @@ impl GplCache {
         stages: &[DeviceShaderStage<'_>],
         retain_for: Option<[u8; 32]>,
         bindings: &[BindingLayout],
+        rate_op: Option<vk::FragmentShadingRateCombinerOpKHR>,
     ) -> Result<StageLibrary, Error> {
         if !ctx.caps.graphics_pipeline_library || !ctx.caps.graphics_descriptor_heap {
             return Ok(StageLibrary::Skipped);
@@ -553,6 +554,15 @@ impl GplCache {
             }
             _ => return Ok(StageLibrary::Skipped),
         };
+        use vk::FragmentShadingRateCombinerOpKHR as Op;
+        if rate_op.is_some_and(|op| {
+            ctx.caps.fragment_rates.as_ref().is_none_or(|rates| {
+                op != Op::REPLACE
+                    && (!rates.nontrivial_combiners || !matches!(op, Op::MIN | Op::MAX))
+            })
+        }) {
+            return Ok(StageLibrary::Skipped);
+        }
         let mut slots = BTreeMap::new();
         for &b in bindings {
             if (b.count == 0) != b.runtime
@@ -603,7 +613,7 @@ impl GplCache {
             dynamic_state3: eds3,
             trace_id: None,
             capture: None,
-            rate_op: None,
+            rate_op,
             layout: vk::PipelineLayout::null(),
             heap: Some(&plan.vk),
             samples: vk::SampleCountFlags::TYPE_1,
@@ -643,7 +653,7 @@ impl GplCache {
                     let key = PreRasterKey {
                         stages: vec![StageKey::from_stage(stage, fingerprint)].into_boxed_slice(),
                         bindings: sorted_bindings,
-                        rate_op: None,
+                        rate_op: rate_op.map(|op| op.as_raw()),
                         patch_control_points: 0,
                         depth_clamp: false,
                         polygon: vk::PolygonMode::FILL.as_raw(),
@@ -656,7 +666,7 @@ impl GplCache {
                     let key = FsKey {
                         stage: Some(StageKey::from_stage(stage, fingerprint)),
                         bindings: sorted_bindings,
-                        rate_op: None,
+                        rate_op: rate_op.map(|op| op.as_raw()),
                         samples: vk::SampleCountFlags::TYPE_1.as_raw(),
                         sample_shading: false,
                         sample_mask: u32::MAX,

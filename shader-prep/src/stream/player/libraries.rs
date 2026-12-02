@@ -2,7 +2,7 @@ use super::*;
 use shader::{Stage, archive::SourceInventory};
 use sources::ArchivePair;
 
-/// Ready original products for the default-rate independent GPL domain.
+/// Ready original products for the independent and paired GPL domains.
 /// Numeric attachment variants and full render/link states are separate work.
 #[derive(Debug, Default, Deserialize, Serialize)]
 pub struct ArchiveLibraries {
@@ -61,11 +61,10 @@ impl ArchiveLibraries {
     ) {
         if !independent.contains(&id) {
             self.coupled += 1;
-        } else if artifact.interface.writes_shading_rate {
-            self.exports_rate += 1;
         } else if artifact.stage == n::Stage::Vertex && !canonical_vertex {
             self.noncanonical_vertex += 1;
         } else {
+            self.exports_rate += usize::from(artifact.interface.writes_shading_rate);
             self.candidates.push(id);
         }
     }
@@ -78,9 +77,9 @@ impl ArchiveLibraries {
         self.candidates
             .len()
             .checked_add(self.coupled)
-            .and_then(|count| count.checked_add(self.exports_rate))
             .and_then(|count| count.checked_add(self.noncanonical_vertex))
             == Some(graphics_products)
+            && self.exports_rate <= self.candidates.len()
             && self.candidates.windows(2).all(|pair| pair[0] < pair[1])
             && self.pairs.len() <= self.declared_pairs
             && self.declared_pair_tasks <= self.declared_pairs
