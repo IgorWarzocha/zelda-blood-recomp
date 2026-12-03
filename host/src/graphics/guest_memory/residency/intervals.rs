@@ -335,6 +335,25 @@ impl<T: Clone + PartialEq> Intervals<T> {
         if self.outside(start, end) {
             return;
         }
+        let self_len = match &self.backing {
+            Backing::Flat(v) => v.len(),
+            Backing::Chunked(c) => c.len(),
+        };
+        if len <= 32 || len.saturating_mul(4) <= self_len {
+            for (cut, _) in written.ranges() {
+                if cut.end <= self.min {
+                    continue;
+                }
+                if cut.start >= self.max {
+                    break;
+                }
+                self.remove(cut);
+                if !self.any() {
+                    return;
+                }
+            }
+            return;
+        }
         self.subtract(start..end, |stored| {
             written.overlaps(stored).map(|(cut, _)| cut)
         });

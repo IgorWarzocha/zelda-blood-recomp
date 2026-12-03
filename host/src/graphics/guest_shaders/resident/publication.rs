@@ -19,10 +19,10 @@ mod lookup {
             input: &PacketInputs<'_>,
             cache: &NativeCache,
             device: &mut Device,
-        ) -> Result<((u64, u32), u64, nvn::PhysicalInputs, Arc<[nvn::NullCheck]>), BootFault> {
-            if let Some((image, query, uses)) = input
-                .material
-                .cached_lookup_entry(input.runtime_directory)
+        ) -> Result<((u64, u32), u64, nvn::PhysicalInputs, Arc<[nvn::NullCheck]>), BootFault>
+        {
+            if let Some((image, query, uses)) =
+                input.material.cached_lookup_entry(input.runtime_directory)
             {
                 return Ok((image, query, uses.clone(), empty_null_checks()));
             }
@@ -234,7 +234,7 @@ fn merge_holes(
 #[inline]
 fn combine_uses(
     static_uses: &nvn::PhysicalInputs,
-    dynamic_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 12]>,
+    dynamic_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 16]>,
     transient_slices: &[PhysicalSlice],
 ) -> nvn::PhysicalInputs {
     if dynamic_uses.is_empty() {
@@ -245,9 +245,7 @@ fn combine_uses(
         let combined = if static_uses.is_empty() {
             nvn::PhysicalInputs::join(dynamic_uses)
         } else {
-            nvn::PhysicalInputs::join(
-                std::iter::once(static_uses.clone()).chain(dynamic_uses),
-            )
+            nvn::PhysicalInputs::join(std::iter::once(static_uses.clone()).chain(dynamic_uses))
         };
         nvn::PhysicalInputs::with_private_slices(&combined, transient_slices)
     }
@@ -411,7 +409,10 @@ enum CachedBank {
     IgnoredBytes,
     Empty,
     EmptyBytes,
-    Source { offset: usize, len: usize },
+    Source {
+        offset: usize,
+        len: usize,
+    },
     /// Exact guest range (fallback when a UBO has holes or no contiguous BindingSpan).
     GuestExact(Range),
     /// Dynamic pool-span match: matches ANY non-empty `Bank::Guest(Range)`,
@@ -514,12 +515,7 @@ impl CachedPacket {
         true
     }
 
-    fn matches_inputs(
-        &self,
-        input: &PacketInputs<'_>,
-        active_slots: u32,
-        device: &Device,
-    ) -> bool {
+    fn matches_inputs(&self, input: &PacketInputs<'_>, active_slots: u32, device: &Device) -> bool {
         if self.active_slots != active_slots
             || input.patch_first_group
             || self.source.as_ptr() != Arc::as_ptr(input.source)
@@ -547,9 +543,12 @@ impl CachedPacket {
     }
 
     fn mappings_current(&self, device: &Device) -> bool {
-        self.proof
-            .current(device, self.static_uses.iter(), &self.null_checks, &self.holes)
-            && self.guest_spans.iter().all(|g| g.span.current(device))
+        self.proof.current(
+            device,
+            self.static_uses.iter(),
+            &self.null_checks,
+            &self.holes,
+        ) && self.guest_spans.iter().all(|g| g.span.current(device))
     }
 
     fn materialize(
@@ -563,8 +562,9 @@ impl CachedPacket {
         state.flags = input.words.flags;
         state.alpha_reference = input.words.alpha_reference;
         state.first_mesh_group = input.words.first_mesh_group;
-        let mut transient_slices: smallvec::SmallVec<[PhysicalSlice; 4]> = smallvec::SmallVec::new();
-        let mut dynamic_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 12]> =
+        let mut transient_slices: smallvec::SmallVec<[PhysicalSlice; 4]> =
+            smallvec::SmallVec::new();
+        let mut dynamic_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 16]> =
             smallvec::SmallVec::new();
         if self.borrow_material_lookup {
             let lookup_uses = input
@@ -860,7 +860,8 @@ impl Publication {
             smallvec::SmallVec::new();
         let mut guest_spans: smallvec::SmallVec<[banks::GuestSpanSpec; 4]> =
             smallvec::SmallVec::new();
-        let mut transient_slices: smallvec::SmallVec<[PhysicalSlice; 4]> = smallvec::SmallVec::new();
+        let mut transient_slices: smallvec::SmallVec<[PhysicalSlice; 4]> =
+            smallvec::SmallVec::new();
         let mut dynamic_mask = 0u32;
         let active_slots = input
             .bank_plan
@@ -953,7 +954,7 @@ impl Publication {
             bank_holes.extend(bank.holes.iter().cloned());
             indirect_driver = indirect_driver.or(bank.indirect);
         }
-        let mut dynamic_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 12]> =
+        let mut dynamic_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 16]> =
             smallvec::SmallVec::new();
         let (scene_windows, window_holes) = if can_cache {
             let window_holes = windows::resolve_dynamic(

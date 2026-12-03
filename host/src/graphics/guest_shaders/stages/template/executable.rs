@@ -96,8 +96,10 @@ impl StageTemplate {
                     .compiler
                     .touch_artifact(receipt, &artifact);
             }
-            self.counts.executable_hits.fetch_add(1, Relaxed);
-            self.counts.executable_owner_hits.fetch_add(1, Relaxed);
+            if platform::frame_trace::configured() {
+                self.counts.executable_hits.fetch_add(1, Relaxed);
+                self.counts.executable_owner_hits.fetch_add(1, Relaxed);
+            }
             return Ok(Selection::Ready((artifact, link, None)));
         }
         let device = startup::ShaderCaps::from(caps);
@@ -111,10 +113,10 @@ impl StageTemplate {
             {
                 guard.promote_index(material, constant_policy, device);
             }
-            self.counts.executable_hits.fetch_add(1, Relaxed);
-            if needs_touch
-                && let Selection::Ready((artifact, _, Some(receipt))) = &hit
-            {
+            if platform::frame_trace::configured() {
+                self.counts.executable_hits.fetch_add(1, Relaxed);
+            }
+            if needs_touch && let Selection::Ready((artifact, _, Some(receipt))) = &hit {
                 compilation
                     .lock()
                     .map_err(fault)?

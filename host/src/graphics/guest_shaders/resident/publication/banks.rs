@@ -19,8 +19,8 @@ pub(super) fn read_prefixes(uses: &[n::ConstantUse]) -> [usize; n::CBUF_COUNT] {
 
 const SPAN_CACHE_LEN: usize = 8;
 const THREAD_SPAN_CACHE_LEN: usize = 64;
-const THREAD_GUEST_INPUTS_SETS: usize = 128;
-const THREAD_GUEST_INPUTS_WAYS: usize = 2;
+const THREAD_GUEST_INPUTS_SETS: usize = 256;
+const THREAD_GUEST_INPUTS_WAYS: usize = 4;
 const THREAD_GUEST_INPUTS_LEN: usize = THREAD_GUEST_INPUTS_SETS * THREAD_GUEST_INPUTS_WAYS;
 const MAPPED_CACHE_LEN: usize = 16;
 
@@ -36,39 +36,124 @@ struct ThreadGuestInputsEntry {
     uses: nvn::PhysicalInputs,
 }
 
+struct ThreadSpans {
+    spans: [Option<nvn::BindingSpan>; THREAD_SPAN_CACHE_LEN],
+    len: usize,
+}
+
+impl ThreadSpans {
+    const fn new() -> Self {
+        Self {
+            spans: [const { None }; THREAD_SPAN_CACHE_LEN],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn promote(&mut self, i: usize) {
+        if i == 0 {
+            return;
+        }
+        if i <= 3 {
+            self.spans[..=i].rotate_right(1);
+        } else {
+            self.spans.swap(0, i);
+        }
+    }
+
+    fn compact_tail(&mut self) {
+        while self.len > 0 && self.spans[self.len - 1].is_none() {
+            self.len -= 1;
+        }
+    }
+}
+
+struct ThreadGuestInputs {
+    rev: u64,
+    populated: bool,
+    entries: Vec<Option<ThreadGuestInputsEntry>>,
+}
+
+impl ThreadGuestInputs {
+    const fn new() -> Self {
+        Self {
+            rev: 0,
+            populated: false,
+            entries: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn ensure_init(&mut self) {
+        if self.entries.is_empty() {
+            self.entries.resize_with(THREAD_GUEST_INPUTS_LEN, || None);
+        }
+    }
+}
+
 thread_local! {
-    static THREAD_SPANS: std::cell::RefCell<[Option<nvn::BindingSpan>; THREAD_SPAN_CACHE_LEN]> =
-        const { std::cell::RefCell::new([const { None }; THREAD_SPAN_CACHE_LEN]) };
-    static THREAD_GUEST_INPUTS_REV: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    static THREAD_GUEST_INPUTS: std::cell::RefCell<[Option<ThreadGuestInputsEntry>; THREAD_GUEST_INPUTS_LEN]> =
-        const { std::cell::RefCell::new([const { None }; THREAD_GUEST_INPUTS_LEN]) };
+    static THREAD_SPANS: std::cell::RefCell<ThreadSpans> =
+        const { std::cell::RefCell::new(ThreadSpans::new()) };
+    static THREAD_GUEST_INPUTS: std::cell::RefCell<ThreadGuestInputs> =
+        const { std::cell::RefCell::new(ThreadGuestInputs::new()) };
 }
 
 pub(super) fn remember_thread_span(span: nvn::BindingSpan) {
     let start = span.start();
     let end = span.end();
     THREAD_SPANS.with(|cell| {
-        let mut spans = cell.borrow_mut();
-        if let Some(pos) = spans
-            .iter()
-            .position(|entry| entry.as_ref().is_some_and(|s| s.start() == start && s.end() == end))
-        {
-            spans[pos] = Some(span);
-            if pos > 0 {
-                spans[..=pos].rotate_right(1);
-            }
+        let mut cache = cell.borrow_mut();
+        let len = cache.len;
+        if let Some(pos) = cache.spans[..len].iter().position(|entry| {
+            entry
+                .as_ref()
+                .is_some_and(|s| s.start() == start && s.end() == end)
+        }) {
+            cache.spans[pos] = Some(span);
+            cache.promote(pos);
             return;
         }
-        if let Some(empty) = spans.iter().position(Option::is_none) {
-            spans[empty] = Some(span);
-            if empty > 0 {
-                spans[..=empty].rotate_right(1);
-            }
+        if let Some(empty) = cache.spans[..len].iter().position(Option::is_none) {
+            cache.spans[empty] = Some(span);
+            cache.promote(empty);
             return;
         }
-        spans.rotate_right(1);
-        spans[0] = Some(span);
+        if len < THREAD_SPAN_CACHE_LEN {
+            cache.spans[len] = Some(span);
+            cache.len = len + 1;
+            cache.promote(len);
+            return;
+        }
+        cache.spans.rotate_right(1);
+        cache.spans[0] = Some(span);
     });
+}
+
+fn check_thread_span(device: &Device, range: Range, min_bytes: u64) -> Option<bool> {
+    let end = range.address.checked_add(range.size)?;
+    THREAD_SPANS.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        let len = cache.len;
+        for i in 0..len {
+            let matches = cache.spans[i]
+                .as_ref()
+                .is_some_and(|span| range.address >= span.start() && end <= span.end());
+            if !matches {
+                continue;
+            }
+            let span = cache.spans[i].as_ref().unwrap();
+            if let Some(slice) = span.bind(device, range.address, range.size) {
+                let ok = slice.size() >= min_bytes && slice.address().is_multiple_of(4);
+                cache.promote(i);
+                return Some(ok);
+            }
+            cache.spans[i] = None;
+            if i + 1 == cache.len {
+                cache.compact_tail();
+            }
+        }
+        None
+    })
 }
 
 /// Verify that every statically accessed user constant bank (`C3..user_cbuf_end`)
@@ -86,8 +171,8 @@ pub(in crate::graphics::guest_shaders) fn user_banks_qualified(
                 if range.size < min || !range.address.is_multiple_of(4) {
                     return false;
                 }
-                if let Some((_, slice)) = bind_thread_span(device, *range) {
-                    if slice.size() < min || !slice.address().is_multiple_of(4) {
+                if let Some(ok) = check_thread_span(device, *range, min) {
+                    if !ok {
                         return false;
                     }
                 } else {
@@ -129,31 +214,33 @@ pub(super) fn bind_thread_span(
 ) -> Option<(nvn::BindingSpan, PhysicalSlice)> {
     let end = range.address.checked_add(range.size)?;
     THREAD_SPANS.with(|cell| {
-        let mut spans = cell.borrow_mut();
-        for i in 0..THREAD_SPAN_CACHE_LEN {
-            let matches = spans[i]
+        let mut cache = cell.borrow_mut();
+        let len = cache.len;
+        for i in 0..len {
+            let matches = cache.spans[i]
                 .as_ref()
                 .is_some_and(|span| range.address >= span.start() && end <= span.end());
             if !matches {
                 continue;
             }
-            let span = spans[i].as_ref().unwrap();
+            let span = cache.spans[i].as_ref().unwrap();
             if let Some(slice) = span.bind(device, range.address, range.size) {
                 let cloned = span.clone();
-                if i > 0 {
-                    spans[..=i].rotate_right(1);
-                }
+                cache.promote(i);
                 return Some((cloned, slice));
             }
-            spans[i] = None;
+            cache.spans[i] = None;
+            if i + 1 == cache.len {
+                cache.compact_tail();
+            }
         }
         None
     })
 }
 
 /// Materialize `PhysicalInputs` for a dynamic `Bank::Guest(Range)` bound via `BindingSpan`.
-/// Uses a 16-set x 2-way thread-local table (32 slots, zero heap allocation) so shared
-/// frame/camera/scene UBOs reuse their `Arc<Group>` in O(1) across draws on the same worker.
+/// Uses a 256-set x 4-way thread-local table keyed by `(address, size, fixed_reads, prefix)`
+/// so multiple shaders sharing a global UBO never conflict-thrash on the same bucket.
 pub(super) fn dynamic_guest_inputs(
     mapping_revision: u64,
     span: &nvn::BindingSpan,
@@ -168,9 +255,12 @@ pub(super) fn dynamic_guest_inputs(
         fixed_reads.map_or((0, 0), |f| (Arc::as_ptr(f) as *const () as usize, f.len()));
     let slice_address = slice.address();
     let slice_size = slice.size();
-    let base = ((((range.address >> 8) ^ (range.address >> 14)) as usize)
-        & (THREAD_GUEST_INPUTS_SETS - 1))
-        * THREAD_GUEST_INPUTS_WAYS;
+    let mut h = range.address.wrapping_mul(0x517c_c1b7_2722_0a95);
+    h ^= (fixed_ptr as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    h ^= (native_prefix as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= range.size;
+    let base =
+        (((h ^ (h >> 32)) as usize) & (THREAD_GUEST_INPUTS_SETS - 1)) * THREAD_GUEST_INPUTS_WAYS;
     let matches = |e: &ThreadGuestInputsEntry| {
         e.span_start == span_start
             && e.span_end == span_end
@@ -181,40 +271,40 @@ pub(super) fn dynamic_guest_inputs(
             && e.slice_address == slice_address
             && e.slice_size == slice_size
     };
-    let cleared = THREAD_GUEST_INPUTS_REV.with(|rev| {
-        if rev.get() != mapping_revision {
-            rev.set(mapping_revision);
-            THREAD_GUEST_INPUTS.with(|cell| {
-                let mut cache = cell.borrow_mut();
-                let mut old = Vec::new();
-                for slot in cache.iter_mut() {
+    let (hit, cleared) = THREAD_GUEST_INPUTS.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        let mut cleared = Vec::new();
+        if cache.rev != mapping_revision {
+            cache.rev = mapping_revision;
+            if cache.populated {
+                for slot in &mut cache.entries {
                     if let Some(entry) = slot.take() {
-                        old.push(entry);
+                        cleared.push(entry);
                     }
                 }
-                old
-            })
-        } else {
-            Vec::new()
+                cache.populated = false;
+            }
+            return (None, cleared);
         }
+        if !cache.populated {
+            return (None, cleared);
+        }
+        for way in 0..THREAD_GUEST_INPUTS_WAYS {
+            let idx = base + way;
+            if let Some(e) = &cache.entries[idx]
+                && matches(e)
+            {
+                let hit = e.uses.clone();
+                if way > 0 {
+                    cache.entries[base..=idx].rotate_right(1);
+                }
+                return (Some(hit), cleared);
+            }
+        }
+        (None, cleared)
     });
     drop(cleared);
-    if let Some(hit) = THREAD_GUEST_INPUTS.with(|cell| {
-        let mut cache = cell.borrow_mut();
-        if let Some(e) = &cache[base]
-            && matches(e)
-        {
-            return Some(e.uses.clone());
-        }
-        if let Some(e) = &cache[base + 1]
-            && matches(e)
-        {
-            let hit = e.uses.clone();
-            cache.swap(base, base + 1);
-            return Some(hit);
-        }
-        None
-    }) {
+    if let Some(hit) = hit {
         return Ok(hit);
     }
     let sparse = native_prefix != 0 && fixed_reads.is_some_and(|ranges| !ranges.is_empty());
@@ -238,6 +328,8 @@ pub(super) fn dynamic_guest_inputs(
     }
     let displaced = THREAD_GUEST_INPUTS.with(|cell| {
         let mut cache = cell.borrow_mut();
+        cache.ensure_init();
+        cache.populated = true;
         let entry = ThreadGuestInputsEntry {
             span_start,
             span_end,
@@ -249,8 +341,10 @@ pub(super) fn dynamic_guest_inputs(
             slice_size,
             uses: uses.clone(),
         };
-        let old_mru = cache[base].replace(entry);
-        std::mem::replace(&mut cache[base + 1], old_mru)
+        let evicted = cache.entries[base + THREAD_GUEST_INPUTS_WAYS - 1].take();
+        cache.entries[base..base + THREAD_GUEST_INPUTS_WAYS].rotate_right(1);
+        cache.entries[base] = Some(entry);
+        evicted
     });
     drop(displaced);
     Ok(uses)
@@ -324,10 +418,11 @@ impl Binding {
             if !matches {
                 continue;
             }
-            if let Some(slice) = self.spans[i]
-                .as_ref()
-                .unwrap()
-                .bind(device, range.address, range.size)
+            if let Some(slice) =
+                self.spans[i]
+                    .as_ref()
+                    .unwrap()
+                    .bind(device, range.address, range.size)
             {
                 if i > 0 {
                     self.spans[..=i].rotate_right(1);
@@ -343,11 +438,11 @@ impl Binding {
     fn cache_span(&mut self, span: nvn::BindingSpan) {
         let start = span.start();
         let end = span.end();
-        if let Some(pos) = self
-            .spans
-            .iter()
-            .position(|entry| entry.as_ref().is_some_and(|s| s.start() == start && s.end() == end))
-        {
+        if let Some(pos) = self.spans.iter().position(|entry| {
+            entry
+                .as_ref()
+                .is_some_and(|s| s.start() == start && s.end() == end)
+        }) {
             self.spans[pos] = Some(span);
             if pos > 0 {
                 self.spans[..=pos].rotate_right(1);

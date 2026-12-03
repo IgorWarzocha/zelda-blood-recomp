@@ -7,7 +7,7 @@ use super::*;
 pub(in crate::graphics::guest_shaders) struct CapturedBanks {
     banks: Option<Arc<Banks>>,
     driver: Option<[u32; 6]>,
-    runs: Vec<Option<TableProof>>,
+    runs: smallvec::SmallVec<[Option<TableProof>; 8]>,
     guest_uniforms: Option<TableProof>,
 }
 
@@ -41,9 +41,9 @@ impl CapturedBanks {
         let mut driver = None;
         let guest_sources = (program.guest_uniforms != 0)
             .then(|| input.table_sources(BindingTable::Uniform, program.guest_uniforms, false));
-        let same_guests = guest_sources
-            .as_ref()
-            .is_some_and(|sources| sources.qualify(BindingTable::Uniform, &mut self.guest_uniforms));
+        let same_guests = guest_sources.as_ref().is_some_and(|sources| {
+            sources.qualify(BindingTable::Uniform, &mut self.guest_uniforms)
+        });
 
         for (slot, operation) in &program.operations {
             let old = self.banks.as_ref().map(|banks| &banks.banks[*slot]);
@@ -55,7 +55,8 @@ impl CapturedBanks {
                 },
                 Operation::Guest(_) if same_guests => continue,
                 Operation::Guest(i) => {
-                    let bank = Bank::Guest(guest_sources.as_ref().unwrap().bindings_for(*i).ubo[*i]);
+                    let bank =
+                        Bank::Guest(guest_sources.as_ref().unwrap().bindings_for(*i).ubo[*i]);
                     if old.is_some_and(|old| old.same_value(&bank)) {
                         continue;
                     }
@@ -196,7 +197,12 @@ impl Bytes {
             return Ok((None, false));
         };
         if sparse {
-            emit_before(&mut out, usize::MAX, &mut literal_emitted, &mut launch_cursor);
+            emit_before(
+                &mut out,
+                usize::MAX,
+                &mut literal_emitted,
+                &mut launch_cursor,
+            );
         } else {
             if self.driver_literal {
                 out.word(0x610, 2047f32.to_bits());

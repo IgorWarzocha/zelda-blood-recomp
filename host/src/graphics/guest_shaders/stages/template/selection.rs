@@ -36,16 +36,14 @@ fn material_loan_key(words: &[Option<u32>], directories: [u64; 2], null_descript
     let mut h = platform::fast_hash::FastHasher::default();
     h.write_u64(directories[0]);
     h.write_u64(directories[1]);
-    h.write_u8(u8::from(null_descriptor));
+    h.write_u64(u64::from(null_descriptor));
     h.write_usize(words.len());
     for word in words {
-        match word {
-            Some(v) => {
-                h.write_u8(1);
-                h.write_u32(*v);
-            }
-            None => h.write_u8(0),
-        }
+        let encoded = match word {
+            Some(v) => (1u64 << 32) | u64::from(*v),
+            None => 0,
+        };
+        h.write_u64(encoded);
     }
     h.finish()
 }
@@ -167,16 +165,21 @@ impl StageSite {
         shared_templates: &resident::TemplateCache,
         device: &mut Preparation,
     ) -> Result<Arc<StagePacket>, BootFault> {
-        self.0
-            .publication
-            .lock()
-            .map_err(fault)?
-            .packet(input, cache, Some(shared_templates), device)
+        self.0.publication.lock().map_err(fault)?.packet(
+            input,
+            cache,
+            Some(shared_templates),
+            device,
+        )
     }
 
     /// ReBAR publication slabs are strictly transient and never pinned by a
     /// dormant stage site, so control-book retirement needs no weak registration.
-    pub(in crate::graphics) fn nominate(&self, _generation: u64, _owner: Weak<nvn::DormantReceipt>) {
+    pub(in crate::graphics) fn nominate(
+        &self,
+        _generation: u64,
+        _owner: Weak<nvn::DormantReceipt>,
+    ) {
     }
 
     pub(super) fn preview_words(

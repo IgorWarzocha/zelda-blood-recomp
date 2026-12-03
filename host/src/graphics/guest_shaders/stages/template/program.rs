@@ -137,27 +137,39 @@ impl Program {
     }
 
     pub fn handles(&self, source: &n::Source, banks: Arc<Banks>, launch: Launch) -> SelectorWords {
+        if self.handles.is_empty() {
+            static EMPTY: std::sync::OnceLock<Arc<[Option<u32>]>> = std::sync::OnceLock::new();
+            return SelectorWords {
+                banks,
+                launch,
+                words: EMPTY.get_or_init(|| Arc::from([])).clone(),
+                uses_compute: false,
+            };
+        }
         let mut read = |bank, byte| banks.word(source, launch, bank, byte);
         let mut uses_compute = false;
-        let words = self
-            .handles
-            .iter()
-            .map(|handle| match handle {
-                Handle::Constant(bank, byte) => read(*bank, *byte),
-                Handle::Unknown => None,
-                Handle::Scalar(term) => self.scalar.eval_queued_uniform(term, &mut read).or_else(|| {
-                    uses_compute |= self.analysis.program.stage == n::Stage::Compute;
-                    if let Launch::Compute(groups) = launch {
-                        self.scalar
-                            .evaluator(groups, self.analysis.program.local_size)
-                            .evaluate(term, &mut read)
-                            .and_then(|(min, max)| (min == max).then_some(min))
-                    } else {
-                        None
-                    }
-                }),
-            })
-            .collect();
+        let words =
+            self.handles
+                .iter()
+                .map(|handle| match handle {
+                    Handle::Constant(bank, byte) => read(*bank, *byte),
+                    Handle::Unknown => None,
+                    Handle::Scalar(term) => self
+                        .scalar
+                        .eval_queued_uniform(term, &mut read)
+                        .or_else(|| {
+                            uses_compute |= self.analysis.program.stage == n::Stage::Compute;
+                            if let Launch::Compute(groups) = launch {
+                                self.scalar
+                                    .evaluator(groups, self.analysis.program.local_size)
+                                    .evaluate(term, &mut read)
+                                    .and_then(|(min, max)| (min == max).then_some(min))
+                            } else {
+                                None
+                            }
+                        }),
+                })
+                .collect();
         SelectorWords {
             banks,
             launch,

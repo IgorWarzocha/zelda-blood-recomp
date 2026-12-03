@@ -60,6 +60,9 @@ const MAX_CACHED_ROWS: usize = 64;
 const THREAD_SINGLE_SETS: usize = 256;
 const THREAD_SINGLE_WAYS: usize = 2;
 const THREAD_SINGLE_LEN: usize = THREAD_SINGLE_SETS * THREAD_SINGLE_WAYS;
+const THREAD_MULTI_SETS: usize = 64;
+const THREAD_MULTI_WAYS: usize = 2;
+const THREAD_MULTI_LEN: usize = THREAD_MULTI_SETS * THREAD_MULTI_WAYS;
 const THREAD_SPARSE_CAP: usize = 8;
 
 fn finalize_holes(mut holes: Vec<nvn::MapVacancy>) -> Arc<[nvn::MapVacancy]> {
@@ -80,6 +83,13 @@ struct SingleWindowEntry {
     uses: nvn::PhysicalInputs,
 }
 
+struct DenseMultiEntry {
+    input: Arc<[roots::Window]>,
+    cut: (u64, u64),
+    checked_revision: u64,
+    uses: nvn::PhysicalInputs,
+}
+
 struct SparseWindowEntry {
     key: u64,
     resolved: Arc<Resolved>,
@@ -90,6 +100,7 @@ struct ThreadWindows {
     swept_revision: u64,
     rows: Rows,
     single: [Option<SingleWindowEntry>; THREAD_SINGLE_LEN],
+    dense_multi: Vec<Option<DenseMultiEntry>>,
     sparse: smallvec::SmallVec<[SparseWindowEntry; THREAD_SPARSE_CAP]>,
 }
 
@@ -99,6 +110,7 @@ impl Default for ThreadWindows {
             swept_revision: 0,
             rows: Rows::default(),
             single: [const { None }; THREAD_SINGLE_LEN],
+            dense_multi: Vec::new(),
             sparse: smallvec::SmallVec::new(),
         }
     }
@@ -115,6 +127,13 @@ fn single_window_set(range: Range, write: bool) -> usize {
     h ^= range.size.wrapping_mul(0x9e37_79b9_7f4a_7c15);
     h ^= u64::from(write);
     (((h ^ (h >> 32)) >> 8) as usize) & (THREAD_SINGLE_SETS - 1)
+}
+
+#[inline]
+fn multi_window_set(input: &Arc<[roots::Window]>) -> usize {
+    let ptr = Arc::as_ptr(input) as *const () as usize as u64;
+    let h = ptr.wrapping_mul(0x517c_c1b7_2722_0a95);
+    (((h ^ (h >> 32)) >> 6) as usize) & (THREAD_MULTI_SETS - 1)
 }
 
 #[inline]
@@ -137,6 +156,15 @@ impl ThreadWindows {
         dropped_resolved: &mut smallvec::SmallVec<[Arc<Resolved>; 4]>,
     ) {
         for slot in &mut self.single {
+            if let Some(entry) = slot {
+                if entry.uses.iter().all(|u| u.range.mappings_current()) {
+                    entry.checked_revision = revision;
+                } else if let Some(evicted) = slot.take() {
+                    dropped_uses.push(evicted.uses);
+                }
+            }
+        }
+        for slot in &mut self.dense_multi {
             if let Some(entry) = slot {
                 if entry.uses.iter().all(|u| u.range.mappings_current()) {
                     entry.checked_revision = revision;
@@ -175,6 +203,21 @@ impl ThreadWindows {
     ) {
         let old_mru = self.single[base].replace(entry);
         if let Some(evicted) = std::mem::replace(&mut self.single[base + 1], old_mru) {
+            dropped_uses.push(evicted.uses);
+        }
+    }
+
+    fn insert_dense_multi(
+        &mut self,
+        base: usize,
+        entry: DenseMultiEntry,
+        dropped_uses: &mut smallvec::SmallVec<[nvn::PhysicalInputs; 8]>,
+    ) {
+        if self.dense_multi.is_empty() {
+            self.dense_multi.resize_with(THREAD_MULTI_LEN, || None);
+        }
+        let old_mru = self.dense_multi[base].replace(entry);
+        if let Some(evicted) = std::mem::replace(&mut self.dense_multi[base + 1], old_mru) {
             dropped_uses.push(evicted.uses);
         }
     }
@@ -240,7 +283,14 @@ impl ThreadWindows {
         {
             dropped_resolved.push(old.resolved);
         }
-        self.sparse.insert(0, SparseWindowEntry { key, resolved, proof });
+        self.sparse.insert(
+            0,
+            SparseWindowEntry {
+                key,
+                resolved,
+                proof,
+            },
+        );
     }
 
     fn resolve_sparse(
@@ -373,32 +423,20 @@ pub(super) fn resolve_dynamic(
     input: &Arc<[roots::Window]>,
     shared: Option<&SharedWindows>,
     device: &Device,
-    out_uses: &mut smallvec::SmallVec<[nvn::PhysicalInputs; 12]>,
+    out_uses: &mut smallvec::SmallVec<[nvn::PhysicalInputs; 16]>,
 ) -> Result<Arc<[nvn::MapVacancy]>, BootFault> {
     if input.is_empty() {
         return Ok(super::empty_holes());
     }
     let mut work = Work::new(device);
-    let mut unique: smallvec::SmallVec<[(Range, bool); 16]> = smallvec::SmallVec::new();
-    if input.len() == 1 {
-        let w = input[0];
-        unique.push((w.range, w.access & n::ACCESS_WRITE != 0));
-    } else if is_disjoint(input) {
-        for w in input.iter() {
-            unique.push((w.range, w.access & n::ACCESS_WRITE != 0));
-        }
-    } else {
-        for w in input.iter() {
-            let write = w.access & n::ACCESS_WRITE != 0;
-            if let Some(existing) = unique.iter_mut().find(|(r, _)| *r == w.range) {
-                existing.1 |= write;
-            } else {
-                unique.push((w.range, write));
-            }
-        }
-    }
     let revision = device.mapping_revision();
     let cut = device.mapping_cut();
+    let multi = input.len() >= 2;
+    let multi_base = if multi {
+        multi_window_set(input) * THREAD_MULTI_WAYS
+    } else {
+        0
+    };
     let mut dropped_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 8]> = smallvec::SmallVec::new();
     let mut dropped_resolved: smallvec::SmallVec<[Arc<Resolved>; 4]> = smallvec::SmallVec::new();
     let result = THREAD_WINDOWS.with(|cell| {
@@ -406,7 +444,42 @@ pub(super) fn resolve_dynamic(
         if tl.swept_revision != revision {
             tl.sweep(device, revision, &mut dropped_uses, &mut dropped_resolved);
         }
-        tl.rows.begin();
+        if multi && !tl.dense_multi.is_empty() {
+            let mut hit = None;
+            for way in 0..THREAD_MULTI_WAYS {
+                let idx = multi_base + way;
+                let mut stale = false;
+                if let Some(e) = &mut tl.dense_multi[idx]
+                    && Arc::ptr_eq(&e.input, input)
+                    && e.cut.0 <= cut.0
+                    && e.cut.1 <= cut.1
+                    && e.uses
+                        .iter()
+                        .next()
+                        .is_none_or(|u| device.owns_physical(&u.range))
+                {
+                    if e.checked_revision == revision
+                        || e.uses.iter().all(|u| u.range.mappings_current())
+                    {
+                        e.checked_revision = revision;
+                        hit = Some((way, e.uses.clone()));
+                        break;
+                    }
+                    stale = true;
+                }
+                if stale && let Some(evicted) = tl.dense_multi[idx].take() {
+                    dropped_uses.push(evicted.uses);
+                }
+            }
+            if let Some((way, uses)) = hit {
+                if way != 0 {
+                    tl.dense_multi.swap(multi_base, multi_base + way);
+                }
+                work.product_lends += 1;
+                out_uses.push(uses);
+                return Ok(super::empty_holes());
+            }
+        }
         if !tl.sparse.is_empty()
             && let Some(resolved) = tl.lookup_sparse_ptr(input, device, &mut dropped_resolved)
         {
@@ -414,8 +487,37 @@ pub(super) fn resolve_dynamic(
             out_uses.push(resolved.uses.clone());
             return Ok(resolved.holes.clone());
         }
+        tl.rows.begin();
+        let mut single_buf = [(
+            Range {
+                address: 0,
+                size: 0,
+            },
+            false,
+        ); 1];
+        let mut unique_buf: smallvec::SmallVec<[(Range, bool); 16]> = smallvec::SmallVec::new();
+        let unique: &[(Range, bool)] = if !multi {
+            let w = input[0];
+            single_buf[0] = (w.range, w.access & n::ACCESS_WRITE != 0);
+            &single_buf
+        } else if is_disjoint(input) {
+            for w in input.iter() {
+                unique_buf.push((w.range, w.access & n::ACCESS_WRITE != 0));
+            }
+            &unique_buf
+        } else {
+            for w in input.iter() {
+                let write = w.access & n::ACCESS_WRITE != 0;
+                if let Some(existing) = unique_buf.iter_mut().find(|(r, _)| *r == w.range) {
+                    existing.1 |= write;
+                } else {
+                    unique_buf.push((w.range, write));
+                }
+            }
+            &unique_buf
+        };
         let base_out_len = out_uses.len();
-        for &(range, write) in &unique {
+        for &(range, write) in unique {
             let set_base = single_window_set(range, write) * THREAD_SINGLE_WAYS;
             let mut hit = None;
             for way in 0..THREAD_SINGLE_WAYS {
@@ -505,6 +607,25 @@ pub(super) fn resolve_dynamic(
             );
             out_uses.push(uses);
         }
+        if multi {
+            let added = out_uses.len() - base_out_len;
+            let joined = if added == 1 {
+                out_uses.pop().unwrap()
+            } else {
+                nvn::PhysicalInputs::join(out_uses.drain(base_out_len..))
+            };
+            tl.insert_dense_multi(
+                multi_base,
+                DenseMultiEntry {
+                    input: input.clone(),
+                    cut,
+                    checked_revision: revision,
+                    uses: joined.clone(),
+                },
+                &mut dropped_uses,
+            );
+            out_uses.push(joined);
+        }
         Ok(super::empty_holes())
     });
     drop(dropped_uses);
@@ -547,7 +668,13 @@ impl RangeDedup {
             Self::Disjoint
         } else if hint <= SMALL_DEDUP_CAP {
             Self::Small {
-                entries: [(Range { address: 0, size: 0 }, 0); SMALL_DEDUP_CAP],
+                entries: [(
+                    Range {
+                        address: 0,
+                        size: 0,
+                    },
+                    0,
+                ); SMALL_DEDUP_CAP],
                 len: 0,
             }
         } else {

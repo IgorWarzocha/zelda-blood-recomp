@@ -117,12 +117,12 @@ impl Cache {
         caps: &nvn::GpuCaps,
         program: Option<&resident::QualificationProgram>,
     ) -> Result<materials::Selected, BootFault> {
-        let key = materials::Key {
-            source: source.identity(),
-            directories: directory.identities(descriptor_usage),
+        let key = materials::Key::new(
+            source.identity(),
+            directory.identities(descriptor_usage),
             words,
-            null_descriptor: caps.null_descriptor,
-        };
+            caps.null_descriptor,
+        );
         let catalogues = &self.catalogues;
         self.selections
             .select(key, directory.resources.descriptor_scope(), |words| {

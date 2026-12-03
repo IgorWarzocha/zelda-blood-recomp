@@ -82,19 +82,26 @@ impl Cut<'_> {
                     true
                 } else {
                     let mru = &mut self.state.accepted_covers_raw_mru;
-                    if let Some(pos) = mru
-                        .iter()
-                        .position(|&(s, e, _)| s == range.start && e == range.end)
-                    {
+                    if let Some(pos) = mru.iter().position(|&(lo, hi, cov)| {
+                        lo < hi
+                            && if cov {
+                                lo <= range.start && range.end <= hi
+                            } else {
+                                lo == range.start && hi == range.end
+                            }
+                    }) {
                         let entry = mru[pos];
                         if pos > 0 {
                             mru[..=pos].rotate_right(1);
                         }
                         entry.2
                     } else {
-                        let covered = self.accepted.current.covers(&range, &plane);
+                        let (lo, hi, covered) = match self.accepted.current.at_covering(&range) {
+                            Some((span, OwnerPlane::Raw)) => (span.start, span.end, true),
+                            _ => (range.start, range.end, false),
+                        };
                         mru.rotate_right(1);
-                        mru[0] = (range.start, range.end, covered);
+                        mru[0] = (lo, hi, covered);
                         covered
                     }
                 }
@@ -164,9 +171,7 @@ impl Cut<'_> {
                 Images::Point(point, _) => point.has_raw_writes,
                 Images::Single(_) => matches!(raw, Raw::Program(_)),
             };
-            if has_writes
-                && let Raw::Program(program) = raw
-            {
+            if has_writes && let Raw::Program(program) = raw {
                 for bytes in program.potential_writers() {
                     if bytes.size != 0 {
                         raw_writes.push(bytes.address..bytes.address + bytes.size);
@@ -199,9 +204,7 @@ impl Cut<'_> {
                     Images::Point(point, _) => point.has_raw_writes,
                     Images::Single(_) => matches!(raw, Raw::Program(_)),
                 };
-                if has_writes
-                    && let Raw::Program(program) = raw
-                {
+                if has_writes && let Raw::Program(program) = raw {
                     for bytes in program.potential_writers() {
                         if bytes.size != 0 {
                             raw_writes.push(bytes.address..bytes.address + bytes.size);
@@ -286,7 +289,9 @@ impl Cut<'_> {
                         // The condition may skip even a full overwrite. Acquire the old
                         // image-backed bytes before the action publishes raw authority.
                         // Native linking keeps this representation bridge outside the gate.
-                        if bridge && (bytes.read || (bytes.write && (!bytes.overwrite || predicate))) {
+                        if bridge
+                            && (bytes.read || (bytes.write && (!bytes.overwrite || predicate)))
+                        {
                             accepted_current.visit_images(pending_current, span, |part, image| {
                                 work.raw(image, part);
                             });
@@ -351,7 +356,8 @@ impl Cut<'_> {
             let pending = &self.state.pending;
             let gpu_predecessor = pending.raw_writes.overlaps(&cpu.physical)
                 || pending.image_writes.overlaps(&cpu.physical)
-                || pending.current
+                || pending
+                    .current
                     .overlaps(cpu.physical.clone())
                     .any(|(_, owner)| !matches!(owner, OwnerPlane::CpuSeed));
             if !gpu_predecessor && refresh(cpu)? {
@@ -429,12 +435,12 @@ impl Cut<'_> {
                     );
                     None
                 });
-                if bridged
-                    && diag::active()
-                {
+                if bridged && diag::active() {
                     let dst_fmt = image.geometry.region.as_deref().ok().map(|r| r.vk_format());
                     let (op_index, has_selection, materials_len) = match &images {
-                        Images::Point(point, _) => (point.index, point.selection, point.materials.len()),
+                        Images::Point(point, _) => {
+                            (point.index, point.selection, point.materials.len())
+                        }
                         Images::Single(_) => (usize::MAX, false, 0),
                     };
                     let group_len = group.all().count();

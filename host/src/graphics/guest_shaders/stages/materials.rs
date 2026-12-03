@@ -85,20 +85,74 @@ mod retired {
 }
 use retention::{Charge, Retention};
 
-#[derive(Eq, Hash, PartialEq)]
 pub(super) struct Key {
     pub source: [u8; 32],
     pub directories: [u64; 2],
     pub words: Arc<[Option<u32>]>,
     pub null_descriptor: bool,
+    hash: u64,
 }
 
 impl Key {
+    pub(super) fn new(
+        source: [u8; 32],
+        directories: [u64; 2],
+        words: Arc<[Option<u32>]>,
+        null_descriptor: bool,
+    ) -> Self {
+        use std::hash::Hasher;
+        let mut h = FastHash::default();
+        h.write(&source);
+        h.write_u64(directories[0]);
+        h.write_u64(directories[1]);
+        h.write_u64(u64::from(null_descriptor));
+        h.write_usize(words.len());
+        for word in words.iter() {
+            let encoded = match word {
+                Some(v) => (1u64 << 32) | u64::from(*v),
+                None => 0,
+            };
+            h.write_u64(encoded);
+        }
+        Self {
+            source,
+            directories,
+            words,
+            null_descriptor,
+            hash: h.finish(),
+        }
+    }
+
+    #[inline]
+    fn shard(&self) -> usize {
+        ((self.hash ^ (self.hash >> 16)) as usize) & (SHARDS - 1)
+    }
+
     fn retained_bytes(&self) -> usize {
         // Key and selector slice each retain an Arc allocation.
         std::mem::size_of::<Self>()
             + 4 * std::mem::size_of::<usize>()
             + std::mem::size_of_val(self.words.as_ref())
+    }
+}
+
+impl PartialEq for Key {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.hash == other.hash
+            && self.null_descriptor == other.null_descriptor
+            && self.directories == other.directories
+            && self.source == other.source
+            && (Arc::ptr_eq(&self.words, &other.words) || self.words == other.words)
+    }
+}
+
+impl Eq for Key {}
+
+impl std::hash::Hash for Key {
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(self.hash);
     }
 }
 
@@ -221,13 +275,6 @@ const SHARD_METADATA_BYTES: usize = retention::METADATA_BYTES / SHARDS;
 // tight so stale directory slices release back to upload_arena promptly.
 const SHARD_STORAGE_BYTES: u64 = retention::STORAGE_BYTES / 2;
 
-fn shard_index(key: &Key) -> usize {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = FastHash::default();
-    key.hash(&mut hasher);
-    (hasher.finish() as usize) & (SHARDS - 1)
-}
-
 #[derive(Default)]
 struct Shard {
     entries: FastMap<Arc<Key>, Entry>,
@@ -270,19 +317,21 @@ impl Selections {
         ) -> Result<(resident::Material, Vec<DescriptorWitness>), BootFault>,
     ) -> Result<Selected, BootFault> {
         use std::sync::atomic::Ordering::Relaxed;
-        let shard_lock = &self.shards[shard_index(&key)];
+        let shard_lock = &self.shards[key.shard()];
         {
             let shard = shard_lock.read().unwrap();
             if let Some(entry) = shard.entries.get(&key)
                 && let Some(hit) = entry.material.clone_for_metadata(scope)
             {
                 hit.touch();
-                shard.hits.fetch_add(1, Relaxed);
-                if !hit.witnesses.is_empty() {
-                    if hit.exact {
-                        shard.exact_hits.fetch_add(1, Relaxed);
-                    } else {
-                        shard.directory_hits.fetch_add(1, Relaxed);
+                if platform::frame_trace::configured() {
+                    shard.hits.fetch_add(1, Relaxed);
+                    if !hit.witnesses.is_empty() {
+                        if hit.exact {
+                            shard.exact_hits.fetch_add(1, Relaxed);
+                        } else {
+                            shard.directory_hits.fetch_add(1, Relaxed);
+                        }
                     }
                 }
                 return Ok(hit);
@@ -317,12 +366,14 @@ impl Selections {
                 && let Some(hit) = entry.material.clone_in_scope(scope)
             {
                 hit.touch();
-                shard.hits.fetch_add(1, Relaxed);
-                if !hit.witnesses.is_empty() {
-                    if hit.exact {
-                        shard.exact_hits.fetch_add(1, Relaxed);
-                    } else {
-                        shard.directory_hits.fetch_add(1, Relaxed);
+                if platform::frame_trace::configured() {
+                    shard.hits.fetch_add(1, Relaxed);
+                    if !hit.witnesses.is_empty() {
+                        if hit.exact {
+                            shard.exact_hits.fetch_add(1, Relaxed);
+                        } else {
+                            shard.directory_hits.fetch_add(1, Relaxed);
+                        }
                     }
                 }
                 return Ok(hit);
@@ -374,9 +425,9 @@ impl Selections {
                 dropped.push(revoked.material);
             }
             shard.maintenance_ticks = shard.maintenance_ticks.wrapping_add(1);
-            if shard.maintenance_ticks.is_multiple_of(64) || shard.entries.len() > SHARD_MAX_ENTRIES
-            {
-                shard.trim(scope, &mut dropped);
+            let sweep_stale = shard.maintenance_ticks.is_multiple_of(64);
+            if sweep_stale || shard.entries.len() > SHARD_MAX_ENTRIES {
+                shard.trim(scope, &mut dropped, sweep_stale);
             }
             drop(shard);
             drop(dropped);
@@ -431,7 +482,7 @@ impl Selections {
     ) {
         let mut dropped = Vec::new();
         {
-            let shard_lock = &self.shards[shard_index(key)];
+            let shard_lock = &self.shards[key.shard()];
             let mut shard = shard_lock.write().unwrap();
             shard.finish(key, material, scope, &mut dropped);
         }
@@ -502,8 +553,9 @@ impl Shard {
         self.retained.release(&entry.charge);
         entry.charge = charge;
         self.maintenance_ticks = self.maintenance_ticks.wrapping_add(1);
-        if self.maintenance_ticks.is_multiple_of(64) || self.over_budget() {
-            self.trim(scope, dropped);
+        let sweep_stale = self.maintenance_ticks.is_multiple_of(64);
+        if sweep_stale || self.over_budget() {
+            self.trim(scope, dropped, sweep_stale);
         }
     }
 
@@ -524,24 +576,29 @@ impl Shard {
             || self.retained.storage_bytes() > SHARD_STORAGE_BYTES
     }
 
-    fn trim(&mut self, scope: &DescriptorScope, dropped: &mut Vec<DescriptorCached<Selected>>) {
+    fn trim(
+        &mut self,
+        scope: &DescriptorScope,
+        dropped: &mut Vec<DescriptorCached<Selected>>,
+        sweep_stale: bool,
+    ) {
         self.release_retired();
-        // Immediately drop entries whose descriptor witnesses were already
-        // revoked by pool updates so stale 124 KiB directory slices and
-        // HeapPlan snapshots release back to VRAM without waiting for a cap.
-        let mut stale = Vec::new();
-        for (&pos, key) in &self.order {
-            if let Some(entry) = self.entries.get_mut(key)
-                && entry.material.with_scope(scope, |_| ()).is_none()
-            {
-                stale.push((pos, key.clone()));
+        if sweep_stale {
+            // Periodically drop entries whose descriptor witnesses were already
+            // revoked by pool updates without subscribing live entries to `scope`
+            // or re-hashing every key from `self.order`.
+            let mut stale = Vec::new();
+            for (key, entry) in &self.entries {
+                if entry.material.clone_for_metadata(scope).is_none() {
+                    stale.push((entry.position, key.clone()));
+                }
             }
-        }
-        for (pos, key) in stale {
-            self.order.remove(&pos);
-            if let Some(entry) = self.entries.remove(&key) {
-                self.retained.release(&entry.charge);
-                dropped.push(entry.material);
+            for (pos, key) in stale {
+                self.order.remove(&pos);
+                if let Some(entry) = self.entries.remove(&key) {
+                    self.retained.release(&entry.charge);
+                    dropped.push(entry.material);
+                }
             }
         }
         while self.over_budget() {
@@ -563,9 +620,7 @@ impl Shard {
                         .swap(false, std::sync::atomic::Ordering::Relaxed)
                 })
                 .unwrap_or(false)
-                && entry.material.with_scope(scope, |_| ()).is_some();
-            // A second chance can admit this exact scope too. Include any
-            // resulting subscription capacity before the next budget check.
+                && entry.material.clone_for_metadata(scope).is_some();
             self.retained
                 .refresh_cached(&mut entry.charge, entry.material.retained_metadata_bytes());
             if keep {

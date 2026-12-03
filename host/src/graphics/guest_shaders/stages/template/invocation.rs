@@ -125,11 +125,13 @@ impl StageInvocation {
             .packets
             .try_materialize(&inputs, None, device)
             .or_else(|| values.site.try_cached_packet(&inputs, device))?;
-        values
-            .template
-            .counts
-            .indexed_packets
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if platform::frame_trace::configured() {
+            values
+                .template
+                .counts
+                .indexed_packets
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         Some(packet)
     }
 
@@ -145,12 +147,13 @@ impl StageInvocation {
             Selection::Ready((artifact, link, _)) => (artifact, link),
             Selection::Pending(pending) => {
                 let (artifact, link, receipt) = pending.resolve(device.caps())?;
-                values
-                    .template
-                    .executables
-                    .write()
-                    .map_err(fault)?
-                    .promote(pending, &artifact, &link, receipt, touch_epoch);
+                values.template.executables.write().map_err(fault)?.promote(
+                    pending,
+                    &artifact,
+                    &link,
+                    receipt,
+                    touch_epoch,
+                );
                 values.template.remember_material(
                     &values.material.selected.material,
                     values.constant_policy,
@@ -187,10 +190,11 @@ impl StageInvocation {
             witnesses: &values.material.selected.witnesses,
             bank_plan: Some(values.template.program.banks.packet_plan()),
         };
-        let packet = if let Some(packet) = values
-            .template
-            .packets
-            .try_materialize(&inputs, Some(cache), device)
+        let packet = if let Some(packet) =
+            values
+                .template
+                .packets
+                .try_materialize(&inputs, Some(cache), device)
         {
             packet
         } else {
@@ -198,9 +202,10 @@ impl StageInvocation {
                 .site
                 .packet(&inputs, cache, &values.template.packets, device)?
         };
-        use std::sync::atomic::Ordering::Relaxed;
-        let counts = &values.template.counts;
-        counts.indexed_packets.fetch_add(1, Relaxed);
+        if platform::frame_trace::configured() {
+            use std::sync::atomic::Ordering::Relaxed;
+            values.template.counts.indexed_packets.fetch_add(1, Relaxed);
+        }
         Ok(packet)
     }
 

@@ -78,6 +78,7 @@ impl<'a> TableSources<'a> {
         }
     }
 
+    #[inline]
     pub fn push(
         &mut self,
         table: BindingTable,
@@ -142,6 +143,7 @@ impl<'a> TableSources<'a> {
         Ok(())
     }
 
+    #[inline]
     pub(super) fn same(&self, proof: &OwnerProof) -> bool {
         self.parts.len() == proof.len()
             && self
@@ -166,9 +168,9 @@ impl<'a> TableSources<'a> {
         let old = prior
             .as_ref()
             .filter(|proof| self.same(&proof.parts))
-            .map(|proof| proof.symbols.as_ref());
+            .map(|proof| proof.symbols.as_slice());
         let mut matched = 0;
-        let mut replacement = None;
+        let mut replacement: Option<SmallVec<[(usize, u64); 4]>> = None;
         if self.deferred != 0
             && let Some(values) = self.values
         {
@@ -182,7 +184,7 @@ impl<'a> TableSources<'a> {
                     return;
                 }
                 let symbols = replacement.get_or_insert_with(|| {
-                    old.map_or_else(Vec::new, |old| old[..matched].to_vec())
+                    old.map_or_else(SmallVec::new, |old| SmallVec::from_slice(&old[..matched]))
                 });
                 if let Some(word) = word {
                     symbols.push((slot, word));
@@ -197,19 +199,28 @@ impl<'a> TableSources<'a> {
         if replacement.is_none() && old.is_some_and(|old| matched == old.len()) {
             return true;
         }
-        let symbols =
-            replacement.unwrap_or_else(|| old.map_or_else(Vec::new, |old| old[..matched].to_vec()));
-        *prior = Some(TableProof {
-            parts: self.retain(),
-            symbols: symbols.into_boxed_slice(),
+        let symbols = replacement.unwrap_or_else(|| {
+            old.map_or_else(SmallVec::new, |old| SmallVec::from_slice(&old[..matched]))
         });
+        if let Some(proof) = prior.as_mut() {
+            proof.parts.clear();
+            proof
+                .parts
+                .extend(self.parts.iter().map(|part| (part.mask, part.version)));
+            proof.symbols = symbols;
+        } else {
+            *prior = Some(TableProof {
+                parts: self.retain(),
+                symbols,
+            });
+        }
         false
     }
 }
 
 pub(super) struct TableProof {
     parts: OwnerProof,
-    symbols: Box<[(usize, u64)]>,
+    symbols: SmallVec<[(usize, u64); 4]>,
 }
 
 pub(super) type OwnerProof = SmallVec<[(u128, u64); 3]>;

@@ -126,16 +126,20 @@ impl StageProcedures {
             let alternate = self.alternates.as_ref()?;
             let store = alternate.budget.store.lock().unwrap();
             let owner = store.get(alternate.id)?.lend(source, graphics)?;
-            owner.program.counts.site_returns.fetch_add(1, Relaxed);
+            if platform::frame_trace::configured() {
+                owner.program.counts.site_returns.fetch_add(1, Relaxed);
+            }
             self.current = Some(owner.clone());
             owner
         };
-        let counts = &owner.program.counts;
-        counts.site_lends.fetch_add(1, Relaxed);
-        if let (Some(a), Some(b)) = (&owner.program.graphics, graphics)
-            && !Arc::ptr_eq(a, b)
-        {
-            counts.site_interface_lends.fetch_add(1, Relaxed);
+        if platform::frame_trace::configured() {
+            let counts = &owner.program.counts;
+            counts.site_lends.fetch_add(1, Relaxed);
+            if let (Some(a), Some(b)) = (&owner.program.graphics, graphics)
+                && !Arc::ptr_eq(a, b)
+            {
+                counts.site_interface_lends.fetch_add(1, Relaxed);
+            }
         }
         Some(owner)
     }

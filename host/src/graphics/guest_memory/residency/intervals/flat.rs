@@ -73,14 +73,6 @@ impl<T> Flat<T> {
         self.ends.append(&mut other.ends);
         self.values.append(&mut other.values);
     }
-
-    pub(super) fn into_iter(self) -> IntoIter<T> {
-        IntoIter {
-            starts: self.starts.into_iter(),
-            ends: self.ends.into_iter(),
-            values: self.values.into_iter(),
-        }
-    }
 }
 
 /// Linear-first probe (`lo..lo+4`), then gallop + binary search for the first
@@ -138,7 +130,10 @@ pub(super) fn at<T>(v: &Flat<T>, addr: u64) -> Option<&T> {
     (idx < v.starts.len() && v.starts[idx] <= addr).then(|| &v.values[idx])
 }
 
-pub(super) fn at_covering<'a, T>(v: &'a Flat<T>, range: &Range<u64>) -> Option<(Range<u64>, &'a T)> {
+pub(super) fn at_covering<'a, T>(
+    v: &'a Flat<T>,
+    range: &Range<u64>,
+) -> Option<(Range<u64>, &'a T)> {
     let idx = v.ends.partition_point(|&e| e <= range.start);
     if idx < v.starts.len() && v.starts[idx] <= range.start && v.ends[idx] >= range.end {
         Some((v.starts[idx]..v.ends[idx], &v.values[idx]))
@@ -242,7 +237,10 @@ pub(super) fn overlapping_prefix<'a, T>(v: &'a Flat<T>, end: u64) -> RawSlice<'a
     }
 }
 
-pub(super) fn overlapping_bounds<'a, T>(v: &'a Flat<T>, envelope: Range<u64>) -> (&'a [u64], &'a [u64]) {
+pub(super) fn overlapping_bounds<'a, T>(
+    v: &'a Flat<T>,
+    envelope: Range<u64>,
+) -> (&'a [u64], &'a [u64]) {
     if envelope.is_empty() || v.is_empty() {
         return (&[], &[]);
     }
@@ -251,11 +249,7 @@ pub(super) fn overlapping_bounds<'a, T>(v: &'a Flat<T>, envelope: Range<u64>) ->
     (&v.starts[lo..hi], &v.ends[lo..hi])
 }
 
-pub(super) fn covers_disjoint<T: PartialEq>(
-    v: &Flat<T>,
-    ranges: &[Range<u64>],
-    value: &T,
-) -> bool {
+pub(super) fn covers_disjoint<T: PartialEq>(v: &Flat<T>, ranges: &[Range<u64>], value: &T) -> bool {
     let Some(first) = ranges.first() else {
         return true;
     };
@@ -295,15 +289,17 @@ pub(super) fn push_coalesced<T: PartialEq>(out: &mut Flat<T>, range: Range<u64>,
     }
 }
 
-pub(super) fn set_disjoint<T: Clone + PartialEq>(
-    v: &mut Flat<T>,
-    ranges: &[Range<u64>],
-    value: T,
-) {
+pub(super) fn set_disjoint<T: Clone + PartialEq>(v: &mut Flat<T>, ranges: &[Range<u64>], value: T) {
     if ranges.is_empty() {
         return;
     }
-    if v.is_empty() {
+    let first_start = ranges[0].start;
+    if v.is_empty() || first_start >= v.last_end() {
+        if v.is_empty() {
+            v.starts.reserve(ranges.len());
+            v.ends.reserve(ranges.len());
+            v.values.reserve(ranges.len());
+        }
         let mut i = 0;
         while i < ranges.len() {
             let mut inc = ranges[i].clone();
@@ -323,10 +319,31 @@ pub(super) fn set_disjoint<T: Clone + PartialEq>(
         }
         return;
     }
+    let last_end = ranges.last().unwrap().end;
+    if ranges.windows(2).all(|w| w[0].end == w[1].start) {
+        if first_start < last_end {
+            set(v, first_start..last_end, value);
+        }
+        return;
+    }
+    let lo = v.ends.partition_point(|&e| e < first_start);
+    let hi = hi_le(&v.starts, lo, last_end);
     let old = std::mem::take(v);
     let mut out = Flat::with_capacity(old.len() + ranges.len());
-    let mut old_iter = old.into_iter();
-    let mut cur_old = old_iter.next();
+    let mut old_vals = old.values.into_iter();
+    if lo > 0 {
+        out.starts.extend_from_slice(&old.starts[..lo]);
+        out.ends.extend_from_slice(&old.ends[..lo]);
+        out.values.extend(old_vals.by_ref().take(lo));
+    }
+    let mut mid_idx = lo;
+    let mut cur_old: Option<(Range<u64>, T)> = if mid_idx < hi {
+        let r = old.starts[mid_idx]..old.ends[mid_idx];
+        mid_idx += 1;
+        Some((r, old_vals.next().unwrap()))
+    } else {
+        None
+    };
     let mut i = 0;
     while i < ranges.len() {
         let mut inc = ranges[i].clone();
@@ -342,13 +359,25 @@ pub(super) fn set_disjoint<T: Clone + PartialEq>(
             if old_entry.0.end <= inc.start {
                 let finished = cur_old.take().unwrap();
                 push_coalesced(&mut out, finished.0, finished.1);
-                cur_old = old_iter.next();
+                cur_old = if mid_idx < hi {
+                    let r = old.starts[mid_idx]..old.ends[mid_idx];
+                    mid_idx += 1;
+                    Some((r, old_vals.next().unwrap()))
+                } else {
+                    None
+                };
             } else if old_entry.0.start < inc.start {
                 if old_entry.0.end <= inc.end {
                     let mut finished = cur_old.take().unwrap();
                     finished.0.end = inc.start;
                     push_coalesced(&mut out, finished.0, finished.1);
-                    cur_old = old_iter.next();
+                    cur_old = if mid_idx < hi {
+                        let r = old.starts[mid_idx]..old.ends[mid_idx];
+                        mid_idx += 1;
+                        Some((r, old_vals.next().unwrap()))
+                    } else {
+                        None
+                    };
                 } else {
                     push_coalesced(&mut out, old_entry.0.start..inc.start, old_entry.1.clone());
                     old_entry.0.start = inc.end;
@@ -358,13 +387,20 @@ pub(super) fn set_disjoint<T: Clone + PartialEq>(
                 break;
             }
         }
-        push_coalesced(&mut out, inc.clone(), value.clone());
+        let inc_end = inc.end;
+        push_coalesced(&mut out, inc, value.clone());
         while let Some(old_entry) = cur_old.as_mut() {
-            if old_entry.0.end <= inc.end {
-                cur_old = old_iter.next();
+            if old_entry.0.end <= inc_end {
+                cur_old = if mid_idx < hi {
+                    let r = old.starts[mid_idx]..old.ends[mid_idx];
+                    mid_idx += 1;
+                    Some((r, old_vals.next().unwrap()))
+                } else {
+                    None
+                };
             } else {
-                if old_entry.0.start < inc.end {
-                    old_entry.0.start = inc.end;
+                if old_entry.0.start < inc_end {
+                    old_entry.0.start = inc_end;
                 }
                 break;
             }
@@ -373,8 +409,15 @@ pub(super) fn set_disjoint<T: Clone + PartialEq>(
     if let Some(rem) = cur_old {
         push_coalesced(&mut out, rem.0, rem.1);
     }
-    for rem in old_iter {
-        push_coalesced(&mut out, rem.0, rem.1);
+    while mid_idx < hi {
+        let r = old.starts[mid_idx]..old.ends[mid_idx];
+        mid_idx += 1;
+        push_coalesced(&mut out, r, old_vals.next().unwrap());
+    }
+    if hi < old.starts.len() {
+        out.starts.extend_from_slice(&old.starts[hi..]);
+        out.ends.extend_from_slice(&old.ends[hi..]);
+        out.values.extend(old_vals);
     }
     *v = out;
 }
@@ -495,26 +538,72 @@ pub(super) fn merge_overlay_iter<T: Clone + PartialEq>(
     base: &mut Flat<T>,
     o_starts: &[u64],
     o_ends: &[u64],
-    o_values: impl Iterator<Item = T>,
+    mut o_values: impl Iterator<Item = T>,
     keep: &impl Fn(&T) -> bool,
 ) {
     if o_starts.is_empty() {
         return;
     }
-    if base.is_empty() {
-        let mut out = Flat::with_capacity(o_starts.len());
+    if base.is_empty() || o_starts[0] >= base.last_end() {
+        if base.is_empty() {
+            base.starts.reserve(o_starts.len());
+            base.ends.reserve(o_starts.len());
+            base.values.reserve(o_starts.len());
+        }
         for ((&is, &ie), iv) in o_starts.iter().zip(o_ends).zip(o_values) {
-            if keep(&iv) {
-                push_coalesced(&mut out, is..ie, iv);
+            if keep(&iv) && is < ie {
+                push_coalesced(base, is..ie, iv);
             }
         }
-        *base = out;
         return;
     }
+    if o_starts.len() == 1 {
+        let is = o_starts[0];
+        let ie = o_ends[0];
+        let iv = o_values.next().unwrap();
+        let kept = keep(&iv);
+        if is < ie {
+            if kept {
+                set(base, is..ie, iv);
+            } else {
+                remove(base, is..ie);
+            }
+        }
+        return;
+    }
+    if o_starts.len() <= 4 && base.len() > 8 {
+        for ((&is, &ie), iv) in o_starts.iter().zip(o_ends).zip(o_values) {
+            let kept = keep(&iv);
+            if is < ie {
+                if kept {
+                    set(base, is..ie, iv);
+                } else {
+                    remove(base, is..ie);
+                }
+            }
+        }
+        return;
+    }
+    let first_start = o_starts[0];
+    let last_end = *o_ends.last().unwrap();
+    let lo = base.ends.partition_point(|&e| e < first_start);
+    let hi = hi_le(&base.starts, lo, last_end);
     let old = std::mem::take(base);
     let mut out = Flat::with_capacity(old.len() + o_starts.len());
-    let mut old_iter = old.into_iter();
-    let mut cur_old = old_iter.next();
+    let mut old_vals = old.values.into_iter();
+    if lo > 0 {
+        out.starts.extend_from_slice(&old.starts[..lo]);
+        out.ends.extend_from_slice(&old.ends[..lo]);
+        out.values.extend(old_vals.by_ref().take(lo));
+    }
+    let mut mid_idx = lo;
+    let mut cur_old: Option<(Range<u64>, T)> = if mid_idx < hi {
+        let r = old.starts[mid_idx]..old.ends[mid_idx];
+        mid_idx += 1;
+        Some((r, old_vals.next().unwrap()))
+    } else {
+        None
+    };
     for ((&is, &ie), iv) in o_starts.iter().zip(o_ends).zip(o_values) {
         if is >= ie {
             let _ = keep(&iv);
@@ -524,13 +613,25 @@ pub(super) fn merge_overlay_iter<T: Clone + PartialEq>(
             if old_entry.0.end <= is {
                 let finished = cur_old.take().unwrap();
                 push_coalesced(&mut out, finished.0, finished.1);
-                cur_old = old_iter.next();
+                cur_old = if mid_idx < hi {
+                    let r = old.starts[mid_idx]..old.ends[mid_idx];
+                    mid_idx += 1;
+                    Some((r, old_vals.next().unwrap()))
+                } else {
+                    None
+                };
             } else if old_entry.0.start < is {
                 if old_entry.0.end <= ie {
                     let mut finished = cur_old.take().unwrap();
                     finished.0.end = is;
                     push_coalesced(&mut out, finished.0, finished.1);
-                    cur_old = old_iter.next();
+                    cur_old = if mid_idx < hi {
+                        let r = old.starts[mid_idx]..old.ends[mid_idx];
+                        mid_idx += 1;
+                        Some((r, old_vals.next().unwrap()))
+                    } else {
+                        None
+                    };
                 } else {
                     push_coalesced(&mut out, old_entry.0.start..is, old_entry.1.clone());
                     old_entry.0.start = ie;
@@ -545,7 +646,13 @@ pub(super) fn merge_overlay_iter<T: Clone + PartialEq>(
         }
         while let Some(old_entry) = cur_old.as_mut() {
             if old_entry.0.end <= ie {
-                cur_old = old_iter.next();
+                cur_old = if mid_idx < hi {
+                    let r = old.starts[mid_idx]..old.ends[mid_idx];
+                    mid_idx += 1;
+                    Some((r, old_vals.next().unwrap()))
+                } else {
+                    None
+                };
             } else {
                 if old_entry.0.start < ie {
                     old_entry.0.start = ie;
@@ -557,8 +664,15 @@ pub(super) fn merge_overlay_iter<T: Clone + PartialEq>(
     if let Some(rem) = cur_old {
         push_coalesced(&mut out, rem.0, rem.1);
     }
-    for rem in old_iter {
-        push_coalesced(&mut out, rem.0, rem.1);
+    while mid_idx < hi {
+        let r = old.starts[mid_idx]..old.ends[mid_idx];
+        mid_idx += 1;
+        push_coalesced(&mut out, r, old_vals.next().unwrap());
+    }
+    if hi < old.starts.len() {
+        out.starts.extend_from_slice(&old.starts[hi..]);
+        out.ends.extend_from_slice(&old.ends[hi..]);
+        out.values.extend(old_vals);
     }
     *base = out;
 }
@@ -676,27 +790,3 @@ impl Iterator for Holes<'_> {
 }
 
 impl FusedIterator for Holes<'_> {}
-
-pub(super) struct IntoIter<T> {
-    starts: std::vec::IntoIter<u64>,
-    ends: std::vec::IntoIter<u64>,
-    values: std::vec::IntoIter<T>,
-}
-
-impl<T> Iterator for IntoIter<T> {
-    type Item = (Range<u64>, T);
-
-    #[inline]
-    fn next(&mut self) -> Option<Self::Item> {
-        let start = self.starts.next()?;
-        let end = self.ends.next()?;
-        let val = self.values.next()?;
-        Some((start..end, val))
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.starts.size_hint()
-    }
-}
-
-impl<T> FusedIterator for IntoIter<T> {}

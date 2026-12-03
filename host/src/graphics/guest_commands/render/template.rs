@@ -153,7 +153,12 @@ impl DrawTemplate {
                 .render
                 .geometry(next, graphics, owner.device, retained.as_ref())
         })?;
-        self.state.lock().unwrap().inputs = Some(geometry.inputs.clone());
+        if retained
+            .as_ref()
+            .is_none_or(|prev| !Arc::ptr_eq(prev, &geometry.inputs))
+        {
+            self.state.lock().unwrap().inputs = Some(geometry.inputs.clone());
+        }
         let mut stages: [Option<StageInvocation>; 4] = Default::default();
         let mut origin = None;
         let capture: Result<(), BootFault> = async {
@@ -247,18 +252,45 @@ impl DrawTemplate {
         }
         let retained = self.state.lock().unwrap().inputs.clone();
         let geometry = render.geometry(next, graphics, device, retained.as_ref())?;
-        self.state.lock().unwrap().inputs = Some(geometry.inputs.clone());
+        let inputs_changed = retained
+            .as_ref()
+            .is_none_or(|prev| !Arc::ptr_eq(prev, &geometry.inputs));
         let mut stages: [Option<StageInvocation>; 4] = Default::default();
         let mut origin = None;
-        let capture: Result<(), BootFault> = (|| {
-            for input in stages::inputs(sources, shaders).into_iter().flatten() {
-                let input = input?;
+        let raw_inputs = stages::inputs(sources, shaders);
+        let mut lent: [Option<Arc<StageProcedure>>; 4] = Default::default();
+        {
+            let mut state = self.state.lock().unwrap();
+            if inputs_changed {
+                state.inputs = Some(geometry.inputs.clone());
+            }
+            for item in raw_inputs.iter().flatten() {
+                let Ok(input) = item else {
+                    break;
+                };
                 let interface = if input.output == 1 {
                     render.fragment_interface(&geometry.attachments)
                 } else {
                     &geometry.inputs.interface
                 };
-                let procedure = self.stage(input.output, &input.source, interface, shaders)?;
+                lent[input.output] =
+                    state.stages[input.output].lend(&input.source, Some(interface));
+            }
+        }
+        let capture: Result<(), BootFault> = (|| {
+            for input in raw_inputs.into_iter().flatten() {
+                let input = input?;
+                let procedure = match lent[input.output].take() {
+                    Some(procedure) => procedure,
+                    None => {
+                        let interface = if input.output == 1 {
+                            render.fragment_interface(&geometry.attachments)
+                        } else {
+                            &geometry.inputs.interface
+                        };
+                        self.stage(input.output, &input.source, interface, shaders)?
+                    }
+                };
                 let bindings = operands.bindings(input.slot);
                 let mut stage = shaders.capture_template(
                     &procedure.program,

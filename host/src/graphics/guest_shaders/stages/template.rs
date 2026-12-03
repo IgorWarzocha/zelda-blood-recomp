@@ -21,14 +21,11 @@ mod fragment_lead {
                 return true;
             }
             let compilation = self.compilation.lock().unwrap();
-            let has = compilation
-                .products
-                .get(&identity)
-                .is_some_and(|products| {
-                    products
-                        .iter()
-                        .any(|product| product.artifact.strong_count() != 0)
-                });
+            let has = compilation.products.get(&identity).is_some_and(|products| {
+                products
+                    .iter()
+                    .any(|product| product.artifact.strong_count() != 0)
+            });
             drop(compilation);
             if has {
                 KNOWN_COMPILED.with(|cell| {
@@ -193,10 +190,12 @@ impl State {
                     .materials
                     .lend(&words, dir_ids, device.caps().null_descriptor, scope)
             }) {
-            template
-                .counts
-                .indexed_material_lends
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if platform::frame_trace::configured() {
+                template
+                    .counts
+                    .indexed_material_lends
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             selected
         } else {
             let selected = self.recipes.select_material(
@@ -213,8 +212,8 @@ impl State {
             selected
         };
         let (readonly, domain) = program.banks.policy.project(input.launch, device.caps());
-        let domain = domain
-            && resident::user_banks_qualified(&banks, &program.user_cbuf_extents, device);
+        let domain =
+            domain && resident::user_banks_qualified(&banks, &program.user_cbuf_extents, device);
         let constant_policy = (readonly, domain);
         let executable = template.executable(
             &selected.material,
@@ -223,30 +222,32 @@ impl State {
             constant_policy,
             device.caps(),
         )?;
-        use std::sync::atomic::Ordering::Relaxed;
-        template
-            .counts
-            .bound_loans
-            .fetch_add(u64::from(bound_loan), Relaxed);
-        template
-            .counts
-            .geometry_loans
-            .fetch_add(u64::from(bound_loan), Relaxed);
-        if sparse.banks != 0 {
+        if platform::frame_trace::configured() {
+            use std::sync::atomic::Ordering::Relaxed;
             template
                 .counts
-                .sparse_banks
-                .fetch_add(sparse.banks, Relaxed);
+                .bound_loans
+                .fetch_add(u64::from(bound_loan), Relaxed);
             template
                 .counts
-                .sparse_dense_bytes
-                .fetch_add(sparse.dense_bytes, Relaxed);
-            template
-                .counts
-                .sparse_words
-                .fetch_add(sparse.words, Relaxed);
+                .geometry_loans
+                .fetch_add(u64::from(bound_loan), Relaxed);
+            if sparse.banks != 0 {
+                template
+                    .counts
+                    .sparse_banks
+                    .fetch_add(sparse.banks, Relaxed);
+                template
+                    .counts
+                    .sparse_dense_bytes
+                    .fetch_add(sparse.dense_bytes, Relaxed);
+                template
+                    .counts
+                    .sparse_words
+                    .fetch_add(sparse.words, Relaxed);
+            }
+            template.counts.invocation_captures.fetch_add(1, Relaxed);
         }
-        template.counts.invocation_captures.fetch_add(1, Relaxed);
         let operands = resident::Operands { banks, windows };
         Ok(StageInvocation::new(
             template.clone(),
