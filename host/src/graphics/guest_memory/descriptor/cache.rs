@@ -432,6 +432,30 @@ impl<T: Send + 'static> Cached<T> {
         }
     }
 
+    /// Check whether a retained entry is still current under `scope` without
+    /// cloning the cached payload.
+    pub(in crate::graphics) fn is_current(&self, scope: &Scope) -> bool {
+        match &self.0 {
+            Product::Independent(_) => true,
+            Product::Tracked(slot) => {
+                if slot.qualified_scope.load(Ordering::Acquire) == scope.id() {
+                    let state = slot.state.lock().unwrap();
+                    return state.product.is_some()
+                        && (state.live || scope.qualifies(&slot.qualifications));
+                }
+                if !scope.qualifies(&slot.qualifications) {
+                    return false;
+                }
+                let state = slot.state.lock().unwrap();
+                if state.live {
+                    slot.qualified_scope.store(scope.id(), Ordering::Release);
+                }
+                state.product.is_some()
+            }
+            Product::Retired => false,
+        }
+    }
+
     /// A compile-only projection can inspect a product under the same immutable
     /// book without subscribing it to a new execution scope.
     pub(in crate::graphics) fn clone_for_metadata(&self, scope: &Scope) -> Option<T>

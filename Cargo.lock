@@ -946,6 +946,7 @@ dependencies = [
  "ash",
  "platform",
  "slab",
+ "smallvec",
  "vk",
 ]
 

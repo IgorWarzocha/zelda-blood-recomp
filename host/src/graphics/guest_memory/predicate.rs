@@ -104,6 +104,7 @@ pub(super) struct CpuWord {
     pub(super) physical: u64,
 }
 
+#[derive(Clone, Copy)]
 pub(in crate::graphics) enum Ordered {
     Cpu([u64; 2]),
     Device(DeviceWords),
@@ -149,7 +150,7 @@ impl DeviceWords {
 
 #[derive(Default)]
 pub(in crate::graphics) struct PredicatePrefix {
-    recent: std::collections::VecDeque<Probe>,
+    recent: platform::fast_hash::FastHashMap<u64, Probe>,
     tail: Option<u64>,
     writers: writers::Writers,
     attempted: u64,
@@ -196,6 +197,33 @@ impl Drop for PredicatePrefix {
 }
 
 impl PredicatePrefix {
+    fn sync_prefix(&mut self, resources: &Resources, tail: Option<u64>, programs: &[nvn::Program]) {
+        // The SDK owner holds mappings fixed. A new tail does not share
+        // this prefix's original sampled words or writer evidence.
+        if self.tail != tail {
+            self.recent.clear();
+            self.writers = writers::Writers::default();
+            self.tail = tail;
+        }
+        self.program_visits += self.writers.extend(resources, programs) as u64;
+    }
+
+    fn take_probe(&mut self, resources: &Resources, address: u64) -> Probe {
+        if let Some(probe) = self.recent.remove(&address) {
+            self.resumed += 1;
+            probe
+        } else {
+            if self.recent.len() >= 2048 {
+                self.recent.clear();
+            }
+            Probe {
+                address,
+                words: resources.cpu_pair(address),
+                ..Probe::default()
+            }
+        }
+    }
+
     pub(in crate::graphics) fn classify(
         &mut self,
         resources: &Resources,
@@ -205,29 +233,65 @@ impl PredicatePrefix {
         programs: &[nvn::Program],
     ) -> Option<Ordered> {
         self.attempted += 1;
-        // The SDK owner holds mappings fixed. A new tail does not share
-        // this prefix's original sampled words or writer evidence.
-        if self.tail != tail {
-            self.recent.clear();
-            self.writers = writers::Writers::default();
-            self.tail = tail;
-        }
-        let mut probe = if let Some(at) = self.recent.iter().position(|p| p.address == address) {
-            self.resumed += 1;
-            self.recent.remove(at).unwrap()
-        } else {
-            if self.recent.len() == 32 {
-                self.recent.pop_front();
-            }
-            Probe {
-                address,
-                words: resources.cpu_pair(address),
-                ..Probe::default()
-            }
-        };
-        let result = self.classify_probe(resources, space, programs, &mut probe);
-        self.recent.push_back(probe);
+        self.sync_prefix(resources, tail, programs);
+        let mut probe = self.take_probe(resources, address);
+        let result = self.classify_probe(resources, space, None, &mut probe);
+        self.recent.insert(address, probe);
         result
+    }
+
+    /// Classify a batch of predicate addresses under at most one `space` +
+    /// `coherence.authority` lock pair instead of locking per gate.
+    pub(in crate::graphics) fn classify_batch(
+        &mut self,
+        resources: &Resources,
+        space: &SharedSpace,
+        tail: Option<u64>,
+        programs: &[nvn::Program],
+        addresses: &[u64],
+        out: &mut Vec<Option<Ordered>>,
+    ) {
+        self.sync_prefix(resources, tail, programs);
+        out.clear();
+        out.reserve(addresses.len());
+        // First pass: handle hits that need no locks at all; lazily acquire
+        // `space` + `predicate_preview` once if any gate misses.
+        let mut pending_indices = smallvec::SmallVec::<[usize; 32]>::new();
+        for (i, &address) in addresses.iter().enumerate() {
+            self.attempted += 1;
+            if let Some(probe) = self.recent.get(&address)
+                && let Some(words) = probe.words
+                && !probe.unknown_alias
+                && let [Some(a), Some(b)] = probe.sampled
+                && !self.writers.image_overlap(words)
+                && !self.writers.raw_overlap(words[0])
+                && !self.writers.raw_overlap(words[1])
+            {
+                self.resumed += 1;
+                self.cpu_backed += 1;
+                self.independent += 1;
+                self.joined += 1;
+                out.push(Some(Ordered::Cpu([a, b])));
+                continue;
+            }
+            out.push(None);
+            pending_indices.push(i);
+        }
+        if pending_indices.is_empty() {
+            return;
+        }
+        let Ok(mem) = space.lock() else {
+            return;
+        };
+        let Ok(preview) = resources.predicate_preview(&mem) else {
+            return;
+        };
+        for i in pending_indices {
+            let address = addresses[i];
+            let mut probe = self.take_probe(resources, address);
+            out[i] = self.classify_probe(resources, space, Some((&mem, &preview)), &mut probe);
+            self.recent.insert(address, probe);
+        }
     }
 
     /// Conservative fast check: returns `false` only when no program in
@@ -262,7 +326,10 @@ impl PredicatePrefix {
         &mut self,
         resources: &Resources,
         space: &SharedSpace,
-        programs: &[nvn::Program],
+        locked: Option<(
+            &memory::AddressSpace,
+            &super::coherency::PredicatePreview<'_>,
+        )>,
         probe: &mut Probe,
     ) -> Option<Ordered> {
         let words = probe.words?;
@@ -270,7 +337,6 @@ impl PredicatePrefix {
         if probe.unknown_alias {
             return None;
         }
-        self.program_visits += self.writers.extend(resources, programs) as u64;
         if self.writers.image_overlap(words) {
             probe.unknown_alias = true;
             return None;
@@ -283,8 +349,15 @@ impl PredicatePrefix {
             self.joined += 1;
             return Some(Ordered::Cpu([a, b]));
         }
-        let mem = space.lock().ok()?;
-        let mut preview = None;
+        let owned_mem;
+        let mem = match locked {
+            Some((mem, _)) => mem,
+            None => {
+                owned_mem = space.lock().ok()?;
+                &owned_mem
+            }
+        };
+        let mut owned_preview = None;
         let mut operand = |index: usize| {
             let word = words[index];
             if raw[index] {
@@ -302,10 +375,16 @@ impl PredicatePrefix {
             let value = match *saved {
                 Some(v) => v,
                 None => {
-                    if preview.is_none() {
-                        preview = Some(resources.predicate_preview(&mem).ok()?);
-                    }
-                    match preview.as_ref()?.word(word.at).ok()?? {
+                    let preview = match locked {
+                        Some((_, preview)) => preview,
+                        None => {
+                            if owned_preview.is_none() {
+                                owned_preview = Some(resources.predicate_preview(mem).ok()?);
+                            }
+                            owned_preview.as_ref()?
+                        }
+                    };
+                    match preview.word(word.at).ok()?? {
                         PreviewWord::Released(value) => {
                             self.retained_observation_hits += 1;
                             *saved = Some(value);

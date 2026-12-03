@@ -240,33 +240,26 @@ impl PhysicalAccesses {
             let mut launch_pending_buckets = pending_buckets;
             if summary.known_complete {
                 if launch_accepted_gen != 0
-                    && !crate::physical::inputs::buckets_intersect(
+                    && (!crate::physical::inputs::buckets_intersect(
                         summary.buckets,
                         launch_accepted_buckets,
-                    )
+                    ) || (summary.has_envelope
+                        && !accepted_may_bridge(summary.min_addr..summary.max_addr)))
                 {
                     launch_accepted_gen = 0;
                     launch_accepted_buckets = [0; 4];
                 }
-                if !crate::physical::inputs::buckets_intersect(
-                    summary.buckets,
-                    launch_pending_buckets,
-                ) {
+                if launch_pending_buckets != [0; 4]
+                    && (!crate::physical::inputs::buckets_intersect(
+                        summary.buckets,
+                        launch_pending_buckets,
+                    ) || (summary.has_envelope
+                        && !pending_may_bridge(summary.min_addr..summary.max_addr)))
+                {
                     launch_pending_buckets = [0; 4];
                 }
-                if !summary.writes {
-                    if launch_accepted_gen == 0 && launch_pending_buckets == [0; 4] {
-                        return;
-                    }
-                    if launch_pending_buckets != [0; 4]
-                        && summary.has_envelope
-                        && !pending_may_bridge(summary.min_addr..summary.max_addr)
-                    {
-                        launch_pending_buckets = [0; 4];
-                        if launch_accepted_gen == 0 {
-                            return;
-                        }
-                    }
+                if !summary.writes && launch_accepted_gen == 0 && launch_pending_buckets == [0; 4] {
+                    return;
                 }
             }
             let mut live = |span: &Span, write, bridge| {

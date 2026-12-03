@@ -81,8 +81,8 @@ pub(super) use event_demands::EventDemands;
 mod events;
 pub(super) use events::DelayedWait;
 mod issue;
-use issue::{flush_device, ready_prefix};
 pub(super) use issue::{Ready, flush};
+use issue::{flush_device, ready_prefix};
 mod pump {
     //! Requalify queues and coalesce them into one device-level DeviceBatch under SDK ownership.
     use super::super::GuestDevice;
@@ -268,10 +268,7 @@ mod pump {
                     .as_ref()
                     .is_none_or(native_scene::State::needs_origin_flush);
             let publish_or_pending_blocked = last_blocks.values().any(|(_, block)| {
-                matches!(
-                    block,
-                    Block::Publish(_) | Block::Physical(_, "event-value")
-                )
+                matches!(block, Block::Publish(_) | Block::Physical(_, "event-value"))
             });
             let event_or_sync_blocked = last_blocks.values().any(|(_, block)| {
                 matches!(
@@ -681,6 +678,9 @@ impl Cursor {
             {
                 return Ok(advance);
             }
+            if let Some(cause) = native.should_feed_gpu(queue.tail.as_ref())? {
+                flush(queue, gpu, native, cause)?;
+            }
             retiring.publish(self.point, queue, gpu, native)?;
             let pending = match point {
                 Point::Conditional {
@@ -997,7 +997,11 @@ impl Gpu<'_> {
         Ok(())
     }
 
-    fn advance_with(&mut self, queue: &mut Queue, native: &mut Ready) -> Result<Advance, BootFault> {
+    fn advance_with(
+        &mut self,
+        queue: &mut Queue,
+        native: &mut Ready,
+    ) -> Result<Advance, BootFault> {
         if native.flush_requested {
             native.flush_requested = false;
             flush(queue, self, native, "pool-retirement")?;

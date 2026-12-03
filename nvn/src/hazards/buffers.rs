@@ -28,7 +28,10 @@ impl Hasher for HandleHasher {
 }
 
 #[inline]
-fn get_or_insert<K: PartialEq>(rows: &mut Vec<(K, Ranges)>, key: K) -> &mut Ranges {
+fn get_or_insert<K: PartialEq>(
+    rows: &mut smallvec::SmallVec<[(K, Ranges); 2]>,
+    key: K,
+) -> &mut Ranges {
     if let Some(pos) = rows.iter().position(|(k, _)| *k == key) {
         &mut rows[pos].1
     } else {
@@ -37,27 +40,31 @@ fn get_or_insert<K: PartialEq>(rows: &mut Vec<(K, Ranges)>, key: K) -> &mut Rang
     }
 }
 
+#[inline]
+fn discard_ranges<K>(rows: &mut smallvec::SmallVec<[(K, Ranges); 2]>, a: u64, b: u64) {
+    let mut i = 0;
+    while i < rows.len() {
+        rows[i].1.remove(a, b);
+        if rows[i].1.is_empty() {
+            rows.swap_remove(i);
+        } else {
+            i += 1;
+        }
+    }
+}
+
 #[derive(Default)]
 struct Buffer {
-    writers: Vec<(Scope, Ranges)>,
-    readers: Vec<(Scope, Ranges)>,
-    visible: Vec<(P, Ranges)>,
+    writers: smallvec::SmallVec<[(Scope, Ranges); 2]>,
+    readers: smallvec::SmallVec<[(Scope, Ranges); 2]>,
+    visible: smallvec::SmallVec<[(P, Ranges); 2]>,
 }
 
 impl Buffer {
     fn discard(&mut self, a: u64, b: u64) {
-        self.writers.retain_mut(|(_, ranges)| {
-            ranges.remove(a, b);
-            !ranges.is_empty()
-        });
-        self.readers.retain_mut(|(_, ranges)| {
-            ranges.remove(a, b);
-            !ranges.is_empty()
-        });
-        self.visible.retain_mut(|(_, ranges)| {
-            ranges.remove(a, b);
-            !ranges.is_empty()
-        });
+        discard_ranges(&mut self.writers, a, b);
+        discard_ranges(&mut self.readers, a, b);
+        discard_ranges(&mut self.visible, a, b);
     }
 }
 

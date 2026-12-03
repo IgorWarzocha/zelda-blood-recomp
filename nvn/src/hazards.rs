@@ -142,7 +142,7 @@ pub(crate) use buffers::Hazards;
 pub(crate) use scope::BufferScope;
 
 #[derive(Default)]
-pub(crate) struct Ranges(Vec<(u64, u64)>);
+pub(crate) struct Ranges(smallvec::SmallVec<[(u64, u64); 2]>);
 
 impl Ranges {
     #[inline]

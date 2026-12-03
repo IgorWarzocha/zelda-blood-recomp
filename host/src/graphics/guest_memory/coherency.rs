@@ -37,7 +37,11 @@ mod image_seed {
                     if !memory.readable(GuestAddr::new(range.start), range.end - range.start) {
                         return Err(fault(("unreadable NVN image seed", range)));
                     }
-                    if self.authority.lock()?.image_import_conflicts(&range, direct) {
+                    if self
+                        .authority
+                        .lock()?
+                        .image_import_conflicts(&range, direct)
+                    {
                         return Err(fault(
                             "guarded image backing has a GPU producer missing from its physical alias ledger",
                         ));
@@ -69,8 +73,8 @@ mod image_seed {
     }
 }
 mod operand;
-pub(super) use operand::PreviewWord;
 pub(in crate::graphics) use operand::Sample;
+pub(super) use operand::{PredicatePreview, PreviewWord};
 mod plan;
 pub(in crate::graphics) use plan::{
     BoundGate, IssuePlan, IssuePreparation, PlanProjection, PreparedIssue,
@@ -425,9 +429,9 @@ impl Resources {
             for scope in &wanted {
                 for (receipt, _) in state.direct_writes.overlaps(scope.clone()) {
                     if !receipt.0.completed().map_err(fault)?
-                        && !waits.iter().any(|w| {
-                            w.same_timeline(&receipt.0) && w.value() >= receipt.0.value()
-                        })
+                        && !waits
+                            .iter()
+                            .any(|w| w.same_timeline(&receipt.0) && w.value() >= receipt.0.value())
                     {
                         waits.retain(|w| {
                             !(w.same_timeline(&receipt.0) && w.value() < receipt.0.value())

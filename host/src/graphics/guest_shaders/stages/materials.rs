@@ -553,7 +553,7 @@ impl Shard {
         self.retained.release(&entry.charge);
         entry.charge = charge;
         self.maintenance_ticks = self.maintenance_ticks.wrapping_add(1);
-        let sweep_stale = self.maintenance_ticks.is_multiple_of(64);
+        let sweep_stale = self.maintenance_ticks.is_multiple_of(1024);
         if sweep_stale || self.over_budget() {
             self.trim(scope, dropped, sweep_stale);
         }
@@ -589,7 +589,7 @@ impl Shard {
             // or re-hashing every key from `self.order`.
             let mut stale = Vec::new();
             for (key, entry) in &self.entries {
-                if entry.material.clone_for_metadata(scope).is_none() {
+                if !entry.material.is_current(scope) {
                     stale.push((entry.position, key.clone()));
                 }
             }
@@ -620,7 +620,7 @@ impl Shard {
                         .swap(false, std::sync::atomic::Ordering::Relaxed)
                 })
                 .unwrap_or(false)
-                && entry.material.clone_for_metadata(scope).is_some();
+                && entry.material.is_current(scope);
             self.retained
                 .refresh_cached(&mut entry.charge, entry.material.retained_metadata_bytes());
             if keep {

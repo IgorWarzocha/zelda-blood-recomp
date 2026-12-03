@@ -207,19 +207,33 @@ fn admit_batch(
         Device(DeviceWords, [nvn::PredicateOperand; 2]),
     }
     let body_has_writers = body.has_predicate_operand_writers();
+    let mut query_addrs = smallvec::SmallVec::<[u64; 32]>::new();
+    for (idx, (_, test)) in gates.iter().enumerate() {
+        if !matches!(cpu_decisions.get(idx), Some(Some(_))) {
+            query_addrs.push(test.address());
+        }
+    }
+    let mut classified = Vec::new();
+    if !query_addrs.is_empty() {
+        prefix.classify_batch(
+            gpu.resources,
+            gpu.space,
+            tail,
+            prefix_programs,
+            &query_addrs,
+            &mut classified,
+        );
+    }
+    let mut classified_pos = 0usize;
     let mut choices = Vec::with_capacity(gates.len());
     for (idx, (range, test)) in gates.iter().enumerate() {
         if let Some(Some(run)) = cpu_decisions.get(idx) {
             choices.push((idx, range.clone(), *test, Choice::Cpu(*run)));
             continue;
         }
-        let decision = match prefix.classify(
-            gpu.resources,
-            gpu.space,
-            test.address(),
-            tail,
-            prefix_programs,
-        ) {
+        let ordered = classified[classified_pos];
+        classified_pos += 1;
+        let decision = match ordered {
             Some(OrderedPredicate::Cpu([a, b])) => {
                 if !body_has_writers {
                     Choice::Cpu(test.compare(a, b))
@@ -229,12 +243,11 @@ fn admit_batch(
                         .address
                         .checked_add(16)
                         .and_then(|va| gpu.device.binding(va, 8).ok());
-                    let intra = first_span
-                        .as_ref()
-                        .is_some_and(|s| body.writes_predicate_operand(s.address(), s.address() + 8))
-                        || second_span.as_ref().is_some_and(|s| {
-                            body.writes_predicate_operand(s.address(), s.address() + 8)
-                        });
+                    let intra = first_span.as_ref().is_some_and(|s| {
+                        body.writes_predicate_operand(s.address(), s.address() + 8)
+                    }) || second_span.as_ref().is_some_and(|s| {
+                        body.writes_predicate_operand(s.address(), s.address() + 8)
+                    });
                     if intra {
                         let Some((s0, s1)) = first_span.zip(second_span) else {
                             return Ok(BatchGate::NeedCpu {
@@ -303,9 +316,7 @@ fn admit_batch(
     };
     let device_ranges: Vec<_> = choices
         .iter()
-        .filter(|(_, _, _, choice)| {
-            matches!(choice, Choice::IntraDevice(_) | Choice::Device(..))
-        })
+        .filter(|(_, _, _, choice)| matches!(choice, Choice::IntraDevice(_) | Choice::Device(..)))
         .map(|(_, range, _, _)| range.clone())
         .collect();
     let fallback_without_skips = |gpu: &Gpu<'_>| -> Result<BatchGate, BootFault> {

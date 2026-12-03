@@ -125,6 +125,30 @@ impl Ready {
         self.gpu_idle(tail)
     }
 
+    /// Flush a ready prefix during long single-queue sweeps before the GPU
+    /// drains its previous batch and stalls idle waiting on remaining CPU work.
+    pub(super) fn should_feed_gpu(
+        &self,
+        tail: Option<&nvn::Submission>,
+    ) -> Result<Option<&'static str>, BootFault> {
+        if self.programs.len() >= 48 {
+            return Ok(Some("prefix-watermark"));
+        }
+        let Some(opened) = self.opened_at else {
+            return Ok(None);
+        };
+        if self.programs.len() >= 16 && opened.elapsed() >= Duration::from_millis(4) {
+            return Ok(Some("prefix-feed"));
+        }
+        if self.programs.len() >= 8
+            && opened.elapsed() >= Duration::from_millis(1)
+            && self.gpu_idle(tail)?
+        {
+            return Ok(Some("gpu-idle-kick"));
+        }
+        Ok(None)
+    }
+
     /// Arm a pool-retirement cut if any unsubmitted program parked in Ready
     /// still references this closing pool, and request an immediate flush.
     pub(super) fn cut(&mut self, query: &PoolUse<'_>) -> Option<PoolIssue> {
@@ -462,11 +486,7 @@ fn defer_wait(
     finish(&receipt, gpu, batch)
 }
 
-fn finish(
-    receipt: &nvn::Submission,
-    gpu: &Gpu<'_>,
-    batch: &mut Ready,
-) -> Result<(), BootFault> {
+fn finish(receipt: &nvn::Submission, gpu: &Gpu<'_>, batch: &mut Ready) -> Result<(), BootFault> {
     batch.last_tail = Some(receipt.clone());
     let had_event_signal = batch.has_event_signal;
     for end in batch.ends.drain(..) {
