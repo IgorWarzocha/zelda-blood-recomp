@@ -8,7 +8,7 @@ use crate::error::Error;
 pub const USAGE: &str = "\
 Usage: host <exefs-dir> <romfs-dir> <fsr-assets> [--native-code <library.so>] [--profile <directory>]
        host --preparation-ui <run-directory>
-       host --prepare-pipelines <profile-directory> [--cancel-file <path>] [--selection <path> | --archive-romfs <romfs-dir> | --authored-main <exefs-main>]
+       host --prepare-pipelines <profile-directory> [--cancel-file <path>] [--selection <path> | --archive-romfs <romfs-dir> [--authored-main <exefs-main>] | --authored-main <exefs-main>]
        host --prepare-pipelines <profile-directory> --authored-shadow-main <exefs-main> --archive-romfs <romfs-dir> [--cancel-file <path>]
        host --compiler-id
 
@@ -43,9 +43,15 @@ pub enum Command {
 
 pub enum PreparationInput {
     Retained(Option<PathBuf>),
-    Archive(PathBuf),
+    Archive {
+        romfs: PathBuf,
+        main: Option<PathBuf>,
+    },
     Authored(PathBuf),
-    AuthoredShadow { main: PathBuf, romfs: PathBuf },
+    AuthoredShadow {
+        main: PathBuf,
+        romfs: PathBuf,
+    },
 }
 
 pub fn parse<I>(args: I) -> Result<Command, Error>
@@ -94,7 +100,7 @@ where
             profile: PathBuf::from(&args[1]),
             cancel,
             input: match (selection, romfs, main, shadow) {
-                (None, Some(romfs), None, None) => PreparationInput::Archive(romfs),
+                (None, Some(romfs), main, None) => PreparationInput::Archive { romfs, main },
                 (None, None, Some(main), None) => PreparationInput::Authored(main),
                 (None, Some(romfs), None, Some(main)) => {
                     PreparationInput::AuthoredShadow { main, romfs }

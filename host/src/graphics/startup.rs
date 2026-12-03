@@ -63,14 +63,20 @@ pub(super) fn prepare_selected_originals(
 pub(super) fn prepare(
     guest: &mut GuestDevice,
     romfs: &Path,
+    main: Option<&Path>,
     cache: &Path,
     root: &Path,
     cancel: Option<PathBuf>,
 ) -> Result<bool, BootFault> {
     let compiler = shader::native::compiler_identity();
     let target = guest_shaders::archive_target(guest.device.caps());
+    let scope = if main.is_some() {
+        "title"
+    } else {
+        "archive-only"
+    };
     let mut screen = Screen::new("Preparing shaders and pipelines", cancel);
-    eprintln!("nvn: pipeline preparation PREPARING native=true compiler={compiler} scope=archive");
+    eprintln!("nvn: pipeline preparation PREPARING native=true compiler={compiler} scope={scope}");
     let result = (|| {
         let stages =
             shader_prep::prepare_archive_stages(romfs, cache, target, |phase, done, total| {
@@ -81,16 +87,29 @@ pub(super) fn prepare(
             .map_err(fault)?;
         let durable =
             driver_domains::prepare(guest, root, target, &stages, &mut screen, "archive")?;
-        Ok::<_, BootFault>((stages, durable))
+        // The durable archive domains don't authorize numeric outputs or any
+        // first-encode parts on a new device.
+        let authored_shading_rate = if let Some(main) = main {
+            if super::authored::prepare_shading_rate_outputs(guest, root, main, &mut screen, false)?
+            {
+                "ready"
+            } else {
+                "uncovered"
+            }
+        } else {
+            "not-requested"
+        };
+        Ok::<_, BootFault>((stages, durable, authored_shading_rate))
     })();
     let finished = screen.finish(&mut guest.renderer);
-    let (stages, durable) = result?;
+    let (stages, durable, authored_shading_rate) = result?;
     finished?;
     eprintln!(
-        "nvn: pipeline preparation INCOMPLETE native=true compiler={compiler} scope=archive \
+        "nvn: pipeline preparation INCOMPLETE native=true compiler={compiler} scope={scope} \
          programs={} declarations={} sources={} completed={} products={} \
          runtime_specialization={} unavailable={} candidate_products={} candidate_unavailable={} \
          stage_pass_reused={} nominated_driver_domains_durable={durable} \
+         authored_r8_uint_keep={authored_shading_rate} \
          uncovered=runtime-specializations,driver-graphics-executables,driver-other-compute",
         stages.declared_programs,
         stages.declared_stages,

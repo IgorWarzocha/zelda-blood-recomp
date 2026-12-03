@@ -35,8 +35,8 @@ pub(crate) fn prepare(
     let _window = input::GameWindow::open();
     let mut guest = GuestDevice::open(&cache)?;
     let root = bootstrap::initialize(&mut guest, &cache)?;
-    if let PreparationInput::Archive(romfs) = input {
-        return startup::prepare(&mut guest, romfs, &cache, &root, cancel);
+    if let PreparationInput::Archive { romfs, main } = input {
+        return startup::prepare(&mut guest, romfs, main.as_deref(), &cache, &root, cancel);
     }
     let selected = match selected {
         Some(Selection::Originals(sources)) => {
@@ -62,12 +62,19 @@ pub(crate) fn prepare(
         return Ok(complete);
     }
     if let PreparationInput::Authored(main) = input {
-        if let Some(path) = cancel
-            && path.try_exists().map_err(fault)?
-        {
-            return Err(fault("authored pipeline verification cancelled"));
-        }
-        return super::authored::verify_shading_rate_outputs(&mut guest, &root, main);
+        let mut screen = native_window::Screen::new("Preparing shading-rate outputs", cancel);
+        screen.show(&mut guest.renderer, "Reading shading-rate renderer", 0, 1)?;
+        let result = super::authored::prepare_shading_rate_outputs(
+            &mut guest,
+            &root,
+            main,
+            &mut screen,
+            true,
+        );
+        let finished = screen.finish(&mut guest.renderer);
+        let complete = result?;
+        finished?;
+        return Ok(complete);
     }
     let mut screen = native_window::Screen::new("Preparing known pipelines", cancel);
     let renderer = &mut guest.renderer;
