@@ -149,6 +149,14 @@ pub(super) fn qualify(shader: &n::Artifact, device: &nvn::GpuCaps) -> Result<(),
             "64-bit shared atomics",
         ),
         (
+            interface
+                .images
+                .iter()
+                .any(n::ImageBinding::requires_extended_storage_formats),
+            device.core.shader_storage_image_extended_formats != 0,
+            "extended storage image formats",
+        ),
+        (
             needs.storage_image_read_without_format,
             device.core.shader_storage_image_read_without_format != 0,
             "unformatted storage image read",

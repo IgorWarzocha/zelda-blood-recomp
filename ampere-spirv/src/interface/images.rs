@@ -147,17 +147,32 @@ pub struct ImageBinding {
 }
 
 impl ImageBinding {
-    pub(crate) fn typed_rgba8_store(&self) -> bool {
-        self.kind == ImageKind::Storage
+    pub(crate) fn typed_color_store(&self) -> Option<rspirv2::core::operands::ImageFormat> {
+        use rspirv2::core::operands::ImageFormat;
+        if self.kind == ImageKind::Storage
             && self.shape == ImageShape::D2
             && self.component == Scalar::Float
-            && self.format == 37 // VK_FORMAT_R8G8B8A8_UNORM
             && self.access == super::ACCESS_WRITE
             && self.count == 1
             && !self.arrayed
             && !self.multisampled
             && !self.depth
             && self.texel_swizzle == [2, 3, 4, 5]
+        {
+            match self.format {
+                37 => Some(ImageFormat::Rgba8),
+                64 => Some(ImageFormat::Rgb10A2),
+                _ => None,
+            }
+        } else {
+            None
+        }
+    }
+
+    /// Matches the capability emitted for this storage declaration.
+    pub fn requires_extended_storage_formats(&self) -> bool {
+        self.kind == ImageKind::Storage
+            && self.typed_color_store() != Some(rspirv2::core::operands::ImageFormat::Rgba8)
     }
 }
 

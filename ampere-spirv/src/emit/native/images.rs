@@ -52,9 +52,11 @@ pub(super) fn declare(
             (true, false) => Capability::UniformTexelBufferArrayNonUniformIndexing,
             (true, true) => Capability::StorageTexelBufferArrayNonUniformIndexing,
         });
-        let typed_rgba8_store = binding.typed_rgba8_store();
-        if storage && !typed_rgba8_store {
+        let typed_color_store = binding.typed_color_store();
+        if binding.requires_extended_storage_formats() {
             module.capability(Capability::StorageImageExtendedFormats);
+        }
+        if storage && typed_color_store.is_none() {
             module.capability(Capability::StorageImageReadWithoutFormat);
             module.capability(Capability::StorageImageWriteWithoutFormat);
         }
@@ -98,12 +100,11 @@ pub(super) fn declare(
             binding.multisampled,
             storage,
             if storage {
-                match (binding.format, typed_rgba8_store) {
-                    (37, true) => ImageFormat::Rgba8,
-                    (98, _) => ImageFormat::R32ui,
-                    (99, _) => ImageFormat::R32i,
+                typed_color_store.unwrap_or(match binding.format {
+                    98 => ImageFormat::R32ui,
+                    99 => ImageFormat::R32i,
                     _ => ImageFormat::Unknown,
-                }
+                })
             } else {
                 ImageFormat::Unknown
             },

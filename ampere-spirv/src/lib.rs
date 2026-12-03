@@ -128,7 +128,7 @@ fn compile_using(
                 storage_image_write_without_format: specialization.images.iter().any(|i| {
                     i.kind == ImageKind::Storage
                         && i.access & ACCESS_WRITE != 0
-                        && !i.typed_rgba8_store()
+                        && i.typed_color_store().is_none()
                 }),
                 ..Default::default()
             },

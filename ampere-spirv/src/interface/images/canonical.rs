@@ -27,7 +27,7 @@ pub enum CanonicalSampledDomain {
 
 impl CanonicalSampledLayout {
     /// Derive the Float sampled descriptor layout from source analysis.
-    /// The NDVE-shaped compute domain may also declare one fixed RGBA8 output.
+    /// The NDVE-shaped compute domain may also declare one fixed output.
     /// Its live view, type and membership are not source facts.
     pub fn for_analysis(analysis: &Analysis) -> Option<Self> {
         Self::for_domain(analysis, CanonicalSampledDomain::Float)
@@ -76,24 +76,38 @@ impl CanonicalSampledLayout {
         let mut auxiliary = false;
         let mut stores = Vec::new();
         let driver = analysis.program.driver;
-        let storage_domain = analysis.program.stage == Stage::Compute
-            && driver.kind == super::super::DriverKind::Compute
-            && driver.images == 1
-            && driver.textures == 3
-            && driver.uniform_buffers == 0
-            && driver.storage_buffers == 0;
+        // Offsets within the compute texture and image handle tables.
+        let storage_slots: Option<(&[u32], u32, u32)> = match (
+            analysis.program.stage,
+            driver.kind,
+            driver.uniform_buffers,
+            driver.storage_buffers,
+            driver.textures,
+            driver.images,
+        ) {
+            // Supplemental output, primary intermediate, NDSR output.
+            // 37 = R8G8B8A8_UNORM, 64 = A2B10G10R10_UNORM_PACK32.
+            (Stage::Compute, super::super::DriverKind::Compute, 0, 0, 3, 1) => {
+                Some((&[8, 16], 0, 37))
+            }
+            (Stage::Compute, super::super::DriverKind::Compute, 0, 4, 5, 1) => Some((&[32], 0, 64)),
+            (Stage::Compute, super::super::DriverKind::Compute, 0, 3, 4, 2) => {
+                Some((&[0, 24], 8, 37))
+            }
+            _ => None,
+        };
         // Map (shape_ord, arrayed) -> (shape, arrayed, has_non_comparison)
         let mut dims: BTreeMap<(u8, bool), (ImageShape, bool, bool)> = BTreeMap::new();
         for usage in typed() {
             if usage.kind == ImageKind::Storage {
-                if !storage_domain
-                    || usage.opcode != 0xb9b
+                let (_, image_offset, _) = storage_slots?;
+                if usage.opcode != 0xb9b
                     || usage.access != super::super::ACCESS_WRITE
                     || usage.dimension != 3
                     || usage.handle
                         != (ImageHandle::Constant {
                             bank: 0,
-                            byte: driver.image_start(),
+                            byte: driver.image_start() + image_offset,
                         })
                 {
                     return None;
@@ -173,15 +187,16 @@ impl CanonicalSampledLayout {
         }
         let storage = !stores.is_empty();
         if storage {
-            // The producer binds two ordinary D2 textures followed by one
-            // storage image. Other shapes, register handles and depth
-            // comparisons are not part of this independent compute domain.
+            // NDVE's output passes reach different C0 slots, but each writes
+            // one D2 image. A declared but unused image slot needs no row.
+            // The bound output view must still match at live alignment.
+            let (sampled_offsets, _, format) = storage_slots?;
             if images.len() >= 255
                 || images.iter().any(|b| b.shape != ImageShape::D2 || b.arrayed)
                 || typed().filter(|u| u.kind == ImageKind::Sampled).any(|u| {
                     u.comparison
                         || !matches!(u.handle, ImageHandle::Constant { bank: 0, byte }
-                            if [driver.texture_start() + 8, driver.texture_start() + 16].contains(&byte))
+                            if sampled_offsets.iter().any(|&slot| driver.texture_start() + slot == byte))
                 })
             {
                 return None;
@@ -195,7 +210,7 @@ impl CanonicalSampledLayout {
                 arrayed: false,
                 multisampled: false,
                 depth: false,
-                format: 37, // VK_FORMAT_R8G8B8A8_UNORM (NDVE_Output view)
+                format,
                 access: super::super::ACCESS_WRITE,
                 instructions: stores,
                 texel_swizzle: [2, 3, 4, 5],
