@@ -8,6 +8,12 @@ const MAX_SOURCE: i32 = 64 * 1024 * 1024;
 pub(super) const MAX_RECEIPT: i32 = 128 * 1024 * 1024;
 
 pub(super) fn writer(root: &Path) -> Result<Connection, String> {
+    if platform::native_products_read_only() {
+        return Err(
+            "archive source store is read-only; prepare this missing or stale archive on the normal profile before using the diagnostic overlay"
+                .into(),
+        );
+    }
     fs::create_dir_all(root).map_err(|e| format!("create archive source directory: {e}"))?;
     let db = open(
         root,
@@ -33,14 +39,20 @@ fn open(root: &Path, flags: OpenFlags) -> Result<Connection, String> {
     Ok(db)
 }
 
-pub(crate) fn read_original(root: &Path, digest: &[u8; 32]) -> Result<Option<Vec<u8>>, String> {
+pub(super) fn reader(root: &Path) -> Result<Option<Connection>, String> {
     match fs::symlink_metadata(root.join(FILE)) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("archive source owner: {error}")),
         Ok(metadata) if !metadata.is_file() => return Err("archive source owner not a file".into()),
         Ok(_) => (),
     }
-    let db = open(root, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    open(root, OpenFlags::SQLITE_OPEN_READ_ONLY).map(Some)
+}
+
+pub(crate) fn read_original(root: &Path, digest: &[u8; 32]) -> Result<Option<Vec<u8>>, String> {
+    let Some(db) = reader(root)? else {
+        return Ok(None);
+    };
     db.query_row(
         "SELECT CASE WHEN length(payload) BETWEEN 104 AND ?2 THEN payload END
          FROM originals WHERE digest=?1",

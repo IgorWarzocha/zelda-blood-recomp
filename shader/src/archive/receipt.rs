@@ -46,9 +46,8 @@ impl Discovery {
         pulse: &mut dyn FnMut() -> Result<(), Error>,
     ) -> Result<(), Error> {
         if self.store.is_none() {
-            self.store = Some(Rc::new(store::writer(&self.root).map_err(Error)?));
+            self.store = store::reader(&self.root).map_err(Error)?.map(Rc::new);
         }
-        let db = Rc::clone(self.store.as_ref().expect("archive source writer"));
         let cache = &mut self.archive_cache;
         let start = Instant::now();
         let mut identity = MAGIC.to_vec();
@@ -60,7 +59,11 @@ impl Discovery {
         let key = crate::sha256::sha256(&identity);
         cache.hash_time += start.elapsed();
         let start = Instant::now();
-        match load(&db, name, &key) {
+        match self
+            .store
+            .as_deref()
+            .map_or(Ok(None), |db| load(db, name, &key))
+        {
             Ok(Some(receipt)) => {
                 self.restore_archive(receipt, pulse)?;
                 let cache = &mut self.archive_cache;
@@ -80,6 +83,18 @@ impl Discovery {
         let first = self.inventory.programs.len();
         let visited = self.progress.programs;
         let start = Instant::now();
+        let writable = self
+            .store
+            .as_deref()
+            .map(|db| db.is_readonly(rusqlite::MAIN_DB))
+            .transpose()
+            .map_err(|error| Error(format!("archive source backing access: {error}")))?
+            == Some(false);
+        if !writable {
+            drop(self.store.take());
+            self.store = Some(Rc::new(store::writer(&self.root).map_err(Error)?));
+        }
+        let db = Rc::clone(self.store.as_ref().expect("archive source writer"));
         let tx = db
             .unchecked_transaction()
             .map_err(|error| Error(format!("begin archive source commit: {error}")))?;

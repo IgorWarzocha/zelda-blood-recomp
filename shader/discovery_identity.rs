@@ -36,9 +36,9 @@ pub fn identity() -> String {
         println!("cargo:rerun-if-changed={path}");
         bytes.extend_from_slice(&(path.len() as u64).to_le_bytes());
         bytes.extend_from_slice(path.as_bytes());
-        bytes.extend_from_slice(&crate::sha256::sha256(
-            &std::fs::read(path).expect("read archive discovery contract"),
-        ));
+        let digest =
+            crate::sha256::sha256(&std::fs::read(path).expect("read archive discovery contract"));
+        bytes.extend_from_slice(&crate::discovery_source_digest(path, digest));
     }
     crate::sha256::sha256(&bytes)
         .iter()
