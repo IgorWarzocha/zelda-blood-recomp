@@ -116,7 +116,7 @@ def plan(take, private):
 
 
 def capture(out, route, private, game, locate_host, spool, *, native_sha, profile, compiler,
-            cache_only=True):
+            cache_only=True, backend="gamescope-headless"):
     start_timeout = time.monotonic_ns() + 180_000_000_000
     trace_path = out / NPAD_FILENAME
     clock = PublicationClock(trace_path)
@@ -155,7 +155,7 @@ def capture(out, route, private, game, locate_host, spool, *, native_sha, profil
             if (not os.path.samestat(Path(f"/proc/{pid}/exe").stat(), Path(installed["executable"]["path"]).stat())
                     or installed["native_code"]["sha256"] != native_sha
                     or Path(installed["profile"]) != profile
-                    or installed["display"] != "gamescope-headless"):
+                    or installed["display"] != backend):
                 raise RuntimeError("loaded host, guest, profile or display differs from replay receipt")
             display = run_gamescope.display(pid)
             notices = files.enter_context(err.open(errors="replace"))

@@ -373,8 +373,10 @@ def timed_npad(args, out):
     else:
         env.pop("ZELDA_REPLAY_CACHE_ONLY", None)
     seconds = math.ceil(route.legs[-1][0] / 1e9) + 45
+    backend = "gamescope-sdl" if args.route_visible else "gamescope-headless"
     command = [sys.executable, str(ROOT / "tools/run-game.py"), "performance",
-               "--private-display", "--movie-only", "--cpu-limit", str(args.cpu_limit),
+               "--visible-gamescope" if args.route_visible else "--private-display",
+               "--movie-only", "--cpu-limit", str(args.cpu_limit),
                "--profile", str(profile), "--native-code", native["path"], "--seconds", str(seconds),
                "--host-executable", str(host),
                "--expected-compiler-id", warm["compiler"],
@@ -389,7 +391,10 @@ def timed_npad(args, out):
                     "--record-video-delay", str(max(0, movement - 7))]
     if product := native.get("product"):
         command += ["--native-product", product["receipt"]]
-    print(f"Timed headless replay: {out}", flush=True)
+    # Keep the existing replay-path marker for evidence collectors. The live
+    # run receipt names the validated display backend.
+    print(f"Timed replay ({backend}): {out}" if args.route_visible else f"Timed headless replay: {out}",
+          flush=True)
     with ExitStack() as owned:
         pid, host_fd = None, None
 
@@ -410,7 +415,7 @@ def timed_npad(args, out):
         try:
             captures, failure = capture(out, route, private, game, bind_host, spool,
                                         native_sha=native["sha256"], profile=profile, compiler=warm["compiler"],
-                                        cache_only=cache_only)
+                                        cache_only=cache_only, backend=backend)
         finally:
             if game.poll() is None:
                 if host_fd is not None:
@@ -447,7 +452,7 @@ def timed_npad(args, out):
     verdict = dict(first_miss=failure, checkpoints=captures, required_checkpoints=len(route.checkpoints),
                    runner_exit=game.returncode, clean_stop=clean_stop, warm=cache_check,
                    execution_policy="cache-only" if cache_only else "live-compilation-diagnostic",
-                   source_display=source_run["display"], replay_display="gamescope-headless",
+                   source_display=source_run["display"], replay_display=backend,
                    route_match=route_match if len(route.checkpoints) == total_checkpoints else "not-run",
                    full_route_checkpoints=total_checkpoints,
                    prefix_match=route_match if len(route.checkpoints) < total_checkpoints else None,
@@ -480,6 +485,8 @@ def main():
     parser.add_argument("--expected-compiler-id",
                         help="attested candidate compiler for timed replay (default: source compiler)")
     parser.add_argument("--route-video", action="store_true", help="capture the timed route for transient glyph review")
+    parser.add_argument("--route-visible", action="store_true",
+                        help="run the timed replay in visible Gamescope on workspace 5")
     parser.add_argument("--route-allow-live-compile", action="store_true",
                         help="diagnostic only: replay exact controls without claiming a warm route")
     parser.add_argument("--route-gpu-timeline", type=int, choices=range(1, 121), metavar="SECONDS",
@@ -507,7 +514,7 @@ def main():
         parser.error("--route-cache-check requires --route-cache-lower")
     if args.route_cache_lower and not args.npad_replay:
         parser.error("--route-cache-lower requires --npad-replay")
-    if not args.npad_replay and (args.route_video or args.prepared_cache or args.expected_compiler_id is not None
+    if not args.npad_replay and (args.route_visible or args.route_video or args.prepared_cache or args.expected_compiler_id is not None
                                 or args.route_allow_live_compile or args.route_gpu_timeline is not None):
         parser.error("timed route options require --npad-replay")
     if (args.build or args.host_executable) and args.check_route:
