@@ -36,7 +36,13 @@ pub(crate) fn analyze_program(
                 metadata_queries.push(image.instruction);
             }
             if image.opcode == 0xb66
-                && matches!(image.dimension, 1 | 5)
+                && (matches!(image.dimension, 1 | 5)
+                    // Direct compute volume fetch: XYZ are A, A+1, B;
+                    // LOD zero, with no packed offset or MS sample operand.
+                    || (guest.stage == crate::Stage::Compute
+                        && image.dimension == 2
+                        && raw.bits(87, 3) == 1
+                        && raw.bits(76, 1) == 0))
                 && raw.bits(78, 1) == 0
             {
                 sampled_aux_dimensions.push((image.instruction, image.dimension));

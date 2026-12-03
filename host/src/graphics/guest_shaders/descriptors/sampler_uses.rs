@@ -217,13 +217,10 @@ impl Descriptors<CheckedView> {
         Ok(())
     }
 
-    pub(in crate::graphics::guest_shaders) fn qualify_sampler_uses(
+    pub(in crate::graphics::guest_shaders) fn qualify_view_uses(
         &self,
         device: &nvn::Preparation,
     ) -> Result<(), BootFault> {
-        if self.sampler_uses.wide.is_empty() && self.sampler_uses.direct.is_empty() {
-            return Ok(());
-        }
         let owner = device.sampler_view_device();
         if self.sampler_uses.qualified.get() == Some(&owner) {
             return Ok(());
@@ -239,9 +236,39 @@ impl Descriptors<CheckedView> {
         for &(class, requirements) in &self.sampler_uses.direct {
             class.qualify(requirements, self.sampler_uses.stages, device)?;
         }
+        self.qualify_storage_views(device)?;
         // One bounded original-device slot. Another device always runs its own
         // checks; neither a failure nor a racing publication grants it success.
         let _ = self.sampler_uses.qualified.set(owner);
+        Ok(())
+    }
+
+    fn qualify_storage_views(&self, device: &nvn::Preparation) -> Result<(), BootFault> {
+        for group in &self.images {
+            let formatless = group.declaration.formatless_storage_access();
+            if formatless == 0 {
+                continue;
+            }
+            for (tic, (view, access)) in group.elements.iter() {
+                let CheckedView::Image(image) = view else {
+                    continue;
+                };
+                let access = formatless & *access;
+                let format = image.info().format;
+                device
+                    .formatless_storage_view_supported(
+                        format,
+                        access & n::ACCESS_READ != 0,
+                        access & n::ACCESS_WRITE != 0,
+                    )
+                    .map_err(|reason| {
+                        let binding = group.declaration.binding;
+                        fault(format!(
+                            "native storage binding {binding} TIC {tic} ({format:?}): {reason}"
+                        ))
+                    })?;
+            }
+        }
         Ok(())
     }
 }

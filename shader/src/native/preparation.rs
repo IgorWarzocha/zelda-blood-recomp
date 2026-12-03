@@ -152,7 +152,7 @@ pub fn archive_shader_base_for_domain(
         ..Default::default()
     };
     if analysis.has_typed_images() {
-        if sampled_limit == 0 {
+        if sampled_limit == 0 && analysis.needs_sampled_descriptors() {
             return Err("device does not enable canonical sampled descriptor arrays".into());
         }
         let Some(layout) = CanonicalSampledLayout::for_domain(analysis, domain) else {

@@ -176,9 +176,67 @@ impl CanonicalSampledLayout {
             }
             _ => None,
         };
+        // AGL compute passes bind their image table directly in C0. One
+        // declaration per *used handle slot*, not per format or current TIC:
+        // the same program can operate on differently formatted ping-pongs.
+        let slot_images = fixed.is_none()
+            && analysis.program.stage == Stage::Compute
+            && driver.kind == super::super::DriverKind::Compute
+            && driver.roots == [0; 8]
+            && (1..=4).contains(&driver.images)
+            && typed().any(|u| u.kind == ImageKind::Storage);
+        let mut slots = BTreeMap::<u32, ImageBinding>::new();
         // Map (shape_ord, arrayed) -> (shape, arrayed, has_non_comparison)
         let mut dims: BTreeMap<(u8, bool), (ImageShape, bool, bool)> = BTreeMap::new();
         for usage in typed() {
+            if slot_images {
+                let ImageHandle::Constant { bank: 0, byte } = usage.handle else {
+                    return None;
+                };
+                if usage.kind == ImageKind::Storage {
+                    let offset = byte.checked_sub(driver.image_start())?;
+                    if !offset.is_multiple_of(8) || offset / 8 >= u32::from(driver.images) {
+                        return None;
+                    }
+                    let shape = match usage.dimension {
+                        3 => ImageShape::D2,
+                        5 => ImageShape::D3,
+                        _ => return None,
+                    };
+                    // Only full surface stores and surface loads. Never use
+                    // an unformatted declaration for an atomic.
+                    if !matches!(
+                        (usage.opcode, usage.access),
+                        (0xb97, super::super::ACCESS_READ) | (0xb9b, super::super::ACCESS_WRITE)
+                    ) {
+                        return None;
+                    }
+                    let row = slots.entry(byte).or_insert_with(|| ImageBinding {
+                        binding: 0,
+                        count: 1,
+                        kind: ImageKind::Storage,
+                        shape,
+                        component: Scalar::Float,
+                        arrayed: false,
+                        multisampled: false,
+                        depth: false,
+                        format: 0,
+                        access: 0,
+                        instructions: Vec::new(),
+                        texel_swizzle: [2, 3, 4, 5],
+                    });
+                    if row.shape != shape {
+                        return None;
+                    }
+                    row.access |= usage.access;
+                    row.instructions.push(usage.instruction);
+                    continue;
+                }
+                let offset = byte.checked_sub(driver.texture_start())?;
+                if !offset.is_multiple_of(8) || offset / 8 >= u32::from(driver.textures) {
+                    return None;
+                }
+            }
             if usage.kind == ImageKind::Storage {
                 let fixed = fixed?;
                 if usage.opcode != fixed.opcode
@@ -280,8 +338,14 @@ impl CanonicalSampledLayout {
                 }
             }
         }
-        if images.is_empty() || (mixed && !images.iter().any(|b| b.component == Scalar::Uint)) {
+        if (images.is_empty() && slots.is_empty())
+            || (mixed && !images.iter().any(|b| b.component == Scalar::Uint))
+        {
             return None;
+        }
+        for mut row in slots.into_values() {
+            row.binding = base + images.len() as u32;
+            images.push(row);
         }
         if let Some(fixed) = fixed {
             // These output passes reach different C0 slots, but each writes
@@ -313,7 +377,7 @@ impl CanonicalSampledLayout {
         Some(Self {
             images,
             sampler,
-            preserve_site_membership: mixed || auxiliary || storage,
+            preserve_site_membership: mixed || auxiliary || storage || slot_images,
         })
     }
 

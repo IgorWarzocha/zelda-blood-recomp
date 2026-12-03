@@ -149,8 +149,17 @@ pub struct ImageBinding {
 impl ImageBinding {
     pub(crate) fn typed_storage_image(&self) -> Option<rspirv2::core::operands::ImageFormat> {
         use rspirv2::core::operands::ImageFormat;
-        if self.kind == ImageKind::Storage
-            && self.shape == ImageShape::D2
+        if self.kind != ImageKind::Storage {
+            return None;
+        }
+        // These formats were already declared even outside the singleton
+        // optimization (notably R32ui surface atomics).
+        match self.format {
+            98 => return Some(ImageFormat::R32ui),
+            99 => return Some(ImageFormat::R32i),
+            _ => {}
+        }
+        if self.shape == ImageShape::D2
             && self.count == 1
             && !self.arrayed
             && !self.multisampled
@@ -163,7 +172,6 @@ impl ImageBinding {
                 (W, Scalar::Float, 64) => Some(ImageFormat::Rgb10A2),
                 (W, Scalar::Float, 122) => Some(ImageFormat::R11fG11fB10f),
                 (W, Scalar::Uint, 81) => Some(ImageFormat::Rg16ui),
-                (_, Scalar::Uint, 98) => Some(ImageFormat::R32ui),
                 _ => None,
             }
         } else {
@@ -171,14 +179,23 @@ impl ImageBinding {
         }
     }
 
+    /// Access directions requiring a formatless SPIR-V declaration. The
+    /// declaration's format is not the selected VkImageView format.
+    pub fn formatless_storage_access(&self) -> u32 {
+        if self.kind == ImageKind::Storage && self.typed_storage_image().is_none() {
+            self.access & (super::ACCESS_READ | super::ACCESS_WRITE)
+        } else {
+            0
+        }
+    }
+
     /// Matches the capability emitted for this storage declaration.
     pub fn requires_extended_storage_formats(&self) -> bool {
         use rspirv2::core::operands::ImageFormat;
-        self.kind == ImageKind::Storage
-            && !matches!(
-                self.typed_storage_image(),
-                Some(ImageFormat::Rgba8 | ImageFormat::R32ui)
-            )
+        matches!(
+            self.typed_storage_image(),
+            Some(ImageFormat::Rgb10A2 | ImageFormat::R11fG11fB10f | ImageFormat::Rg16ui)
+        )
     }
 }
 

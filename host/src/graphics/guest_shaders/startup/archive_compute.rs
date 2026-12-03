@@ -57,10 +57,10 @@ impl State {
                         "source does not own an independent NVN compute ABI",
                     ));
                 }
-                if !analysis.images.is_empty()
-                    && (!driver.caps().graphics_descriptor_heap
-                        || !driver.caps().null_descriptor
-                        || caps.sampled_limit == 0)
+                if (!driver.caps().graphics_descriptor_heap
+                    || !driver.caps().null_descriptor
+                    || caps.sampled_limit == 0)
+                    && analysis.needs_sampled_descriptors()
                 {
                     return Ok(Job::Declined("device lacks canonical sampled compute heap"));
                 }
@@ -83,7 +83,18 @@ impl State {
                 let layout = stage_layout(artifact.stage, &spec).compute_schema(driver.caps());
                 // Live counts are positive; a zero runtime count is issued
                 // only by the compute heap schema. Fixed rows keep count one.
-                if !layout.is_empty() && !layout.iter().any(|row| row.runtime && row.count == 0) {
+                // A storage-only source uses the ordinary exact set ABI, not
+                // a runtime directory. Each used C0 slot owns one binding.
+                let fixed_storage = !spec.images.is_empty()
+                    && spec
+                        .images
+                        .iter()
+                        .all(|b| b.kind == n::ImageKind::Storage && b.format == 0 && b.count == 1)
+                    && n::CanonicalSampledLayout::validates(&analysis, &spec);
+                if !layout.is_empty()
+                    && !layout.iter().any(|row| row.runtime && row.count == 0)
+                    && !fixed_storage
+                {
                     return Ok(Job::Declined(
                         "ordinary executable requires invocation-specific descriptor layouts",
                     ));

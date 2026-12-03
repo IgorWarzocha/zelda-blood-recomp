@@ -1,8 +1,8 @@
 use super::*;
 
 impl BindingLayout {
-    /// Sampled launch counts are not part of the executable. A single fixed
-    /// storage image can share that heap without changing its cardinality.
+    /// Sampled launch counts are not part of the executable. Fixed storage
+    /// slots keep their exact cardinality in both heap schema and material.
     pub(crate) fn compute_heap(rows: &[Self], caps: &crate::GpuCaps) -> bool {
         use vk::DescriptorType as T;
         caps.graphics_descriptor_heap
@@ -17,11 +17,6 @@ impl BindingLayout {
                         _ => false,
                     }
             })
-            && rows
-                .iter()
-                .filter(|row| row.kind == T::STORAGE_IMAGE)
-                .count()
-                <= 1
     }
 
     pub(crate) fn heap_row(self) -> Self {

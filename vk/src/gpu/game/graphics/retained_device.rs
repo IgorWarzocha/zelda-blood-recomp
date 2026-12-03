@@ -474,6 +474,33 @@ impl RetainedDevice {
     ) -> Result<(), &'static str> {
         self.owner.logical.texture_copy_format(format, aspect)
     }
+
+    /// Qualify the actual optimal-tiling view of a formatless storage image.
+    pub fn formatless_storage_view_supported(
+        &self,
+        format: vk::Format,
+        read: bool,
+        write: bool,
+    ) -> Result<(), &'static str> {
+        use vk::FormatFeatureFlags2 as F;
+        let logical = &self.owner.logical;
+        let core = &logical.core_features;
+        if read && core.shader_storage_image_read_without_format == 0 {
+            return Err("storage image read without format is not enabled");
+        }
+        if write && core.shader_storage_image_write_without_format == 0 {
+            return Err("storage image write without format is not enabled");
+        }
+        let flags = logical.formats.optimal_features2(format);
+        if read && !flags.contains(F::STORAGE_READ_WITHOUT_FORMAT) {
+            return Err("optimal view format does not support storage read without format");
+        }
+        if write && !flags.contains(F::STORAGE_WRITE_WITHOUT_FORMAT) {
+            return Err("optimal view format does not support storage write without format");
+        }
+        Ok(())
+    }
+
     /// Submit private texture work on the enabled compute queue, or its
     /// graphics fallback. Queue external synchronization belongs here.
     ///

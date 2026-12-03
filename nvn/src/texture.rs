@@ -183,6 +183,17 @@ impl Device {
 }
 
 impl Preparation {
+    pub fn formatless_storage_view_supported(
+        &self,
+        format: vk::Format,
+        read: bool,
+        write: bool,
+    ) -> Result<(), &'static str> {
+        self.context()
+            .renderer
+            .formatless_storage_view_supported(format, read, write)
+    }
+
     pub fn texture_view(
         &self,
         surface: &Surface,

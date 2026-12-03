@@ -52,12 +52,14 @@ pub(super) fn declare(
             (true, false) => Capability::UniformTexelBufferArrayNonUniformIndexing,
             (true, true) => Capability::StorageTexelBufferArrayNonUniformIndexing,
         });
-        let typed_storage_image = binding.typed_storage_image();
         if binding.requires_extended_storage_formats() {
             module.capability(Capability::StorageImageExtendedFormats);
         }
-        if storage && typed_storage_image.is_none() {
+        let formatless_access = binding.formatless_storage_access();
+        if formatless_access & ACCESS_READ != 0 {
             module.capability(Capability::StorageImageReadWithoutFormat);
+        }
+        if formatless_access & ACCESS_WRITE != 0 {
             module.capability(Capability::StorageImageWriteWithoutFormat);
         }
         if binding.shape == ImageShape::D1 {
@@ -99,15 +101,9 @@ pub(super) fn declare(
             binding.arrayed,
             binding.multisampled,
             storage,
-            if storage {
-                typed_storage_image.unwrap_or(match binding.format {
-                    98 => ImageFormat::R32ui,
-                    99 => ImageFormat::R32i,
-                    _ => ImageFormat::Unknown,
-                })
-            } else {
-                ImageFormat::Unknown
-            },
+            binding
+                .typed_storage_image()
+                .unwrap_or(ImageFormat::Unknown),
         );
         let array = if binding.runtime_array(spec.runtime_sampled_images) {
             module.capability(Capability::RuntimeDescriptorArray); // RuntimeDescriptorArray

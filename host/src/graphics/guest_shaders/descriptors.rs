@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 mod directory_map;
 mod rows;
 mod sampler_uses;
+mod storage_slots;
 pub(super) use directory_map::Directories;
 use directory_map::DirectoryMap;
 use rows::Rows;
@@ -399,9 +400,9 @@ impl Descriptors<CheckedView> {
                     rows,
                 )
             });
-        let align = null_supported
-            && sampled_limit != 0
-            && n::NativeDeviceSpecialization::runtime_sampled_stage(stage);
+        let align = n::NativeDeviceSpecialization::runtime_sampled_stage(stage)
+            && ((null_supported && sampled_limit != 0)
+                || (stage == n::Stage::Compute && !analysis.needs_sampled_descriptors()));
         let domain = align
             .then(|| {
                 use n::{CanonicalSampledDomain as Domain, SamplerNumeric as Numeric};
@@ -454,6 +455,15 @@ impl Descriptors<CheckedView> {
         sampled_limit: u32,
         canonical: n::CanonicalSampledLayout,
     ) {
+        let split = canonical
+            .images
+            .iter()
+            .any(|b| b.kind == n::ImageKind::Storage && b.format == 0);
+        let mut slots: Vec<Option<Group<CheckedView>>> =
+            (0..canonical.images.len()).map(|_| None).collect();
+        if split && !self.storage_slots(analysis, words, &canonical.images, &mut slots) {
+            return;
+        }
         let slot = |g: &Group<CheckedView>| {
             canonical.slot_index(
                 g.declaration.kind,
@@ -465,6 +475,9 @@ impl Descriptors<CheckedView> {
         };
         let images_compatible = self.images.iter().all(|g| {
             let actual = &g.declaration;
+            if split && actual.kind == n::ImageKind::Storage {
+                return true;
+            }
             let Some(expected) = slot(g).map(|i| &canonical.images[i]) else {
                 return false;
             };
@@ -479,7 +492,7 @@ impl Descriptors<CheckedView> {
         }) && canonical
             .images
             .iter()
-            .filter(|decl| decl.kind == n::ImageKind::Storage)
+            .filter(|decl| !split && decl.kind == n::ImageKind::Storage)
             .all(|decl| {
                 self.images
                     .iter()
@@ -502,6 +515,9 @@ impl Descriptors<CheckedView> {
         }
         if canonical.preserve_site_membership
             && self.images.iter().any(|group| {
+                if split && group.declaration.kind == n::ImageKind::Storage {
+                    return false;
+                }
                 let before = &group.declaration.instructions;
                 let after = &canonical.images[slot(group).unwrap()].instructions;
                 before.iter().any(|pc| after.binary_search(pc).is_err())
@@ -531,15 +547,25 @@ impl Descriptors<CheckedView> {
             .filter(|g| g.declaration.kind == n::ImageKind::Sampled)
             .map(|g| u64::from(g.declaration.count))
             .sum::<u64>()
-            + (canonical.images.len() - self.images.len()) as u64;
+            + (canonical
+                .images
+                .iter()
+                .filter(|b| b.kind == n::ImageKind::Sampled)
+                .count()
+                - self
+                    .images
+                    .iter()
+                    .filter(|g| g.declaration.kind == n::ImageKind::Sampled)
+                    .count()) as u64;
         if projected_count > u64::from(sampled_limit) {
             return;
         }
         self.sampler_uses
             .reindex_groups(|index| slot(&self.images[index]).unwrap());
-        let mut slots: Vec<Option<Group<CheckedView>>> =
-            (0..canonical.images.len()).map(|_| None).collect();
         for mut group in self.images.drain(..) {
+            if split && group.declaration.kind == n::ImageKind::Storage {
+                continue;
+            }
             let slot = slot(&group).expect("checked canonical slot");
             let count = group.declaration.count;
             group.declaration.clone_from(&canonical.images[slot]);

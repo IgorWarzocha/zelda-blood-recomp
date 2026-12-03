@@ -174,7 +174,7 @@ pub(super) fn admit(
             if target.sampled_limit == 0
                 && source
                     .analysis()
-                    .is_ok_and(|analysis| analysis.has_typed_images())
+                    .is_ok_and(|analysis| analysis.needs_sampled_descriptors())
             {
                 Some(typed(compiler, &source)?)
             } else {

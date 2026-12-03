@@ -606,7 +606,7 @@ impl Material {
         if let Some(entries) = native.get() {
             return Ok(entries);
         }
-        self.descriptors.qualify_sampler_uses(device)?;
+        self.descriptors.qualify_view_uses(device)?;
         let image_groups = self.descriptors.images.len();
         let mut descriptors = Vec::with_capacity(image_groups.saturating_mul(2).min(64));
         let mut groups = Vec::with_capacity(image_groups);

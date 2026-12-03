@@ -423,6 +423,13 @@ impl Analysis {
     pub fn has_typed_images(&self) -> bool {
         self.images.len() != self.metadata_queries.len()
     }
+
+    pub fn needs_sampled_descriptors(&self) -> bool {
+        self.images.iter().any(|u| {
+            u.kind == ImageKind::Sampled
+                && self.metadata_queries.binary_search(&u.instruction).is_err()
+        })
+    }
 }
 
 /// Output primitive emitted for a mesh shader. Absent for every other stage,
