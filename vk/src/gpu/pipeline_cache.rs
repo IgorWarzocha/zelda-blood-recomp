@@ -1,7 +1,7 @@
 //! Driver compilation data, not pipeline recipes: this speeds later creation,
 //! but cannot make unseen graphics state ready before its first use.
 mod artifact;
-pub use artifact::DeviceArtifacts;
+pub use artifact::{DeviceArtifacts, DomainVerification};
 mod initialization;
 mod mapped;
 mod mirror;
@@ -43,6 +43,8 @@ pub(super) struct PipelineCache {
     worker: Mutex<Option<(mpsc::Sender<()>, JoinHandle<()>)>>,
     artifact_location: Option<(std::path::PathBuf, vk::PhysicalDeviceProperties)>,
     utility: OnceLock<Box<PipelineCache>>,
+    qualification: Option<artifact::Member>,
+    capture_imports: bool,
 }
 
 impl PipelineCache {
@@ -52,7 +54,7 @@ impl PipelineCache {
         device: &ash::Device,
         directory: Option<&Path>,
     ) -> Self {
-        let (name, p) = unsafe { cache_identity(loaded.instance(), adapter.physical) };
+        let (name, p, _) = unsafe { cache_identity(loaded.instance(), adapter.physical) };
         Self::open_path(device, directory.map(|d| d.join(name)), Some(p), true)
     }
 
@@ -140,6 +142,8 @@ impl PipelineCache {
             worker: Mutex::new(worker),
             artifact_location,
             utility: OnceLock::new(),
+            qualification: None,
+            capture_imports: false,
         }
     }
 
@@ -150,27 +154,12 @@ impl PipelineCache {
         trace_id: Option<usize>,
         cache_only: bool,
     ) -> Result<Vec<vk::Pipeline>, (Vec<vk::Pipeline>, vk::Result)> {
-        self.create_graphics_impl(device, infos, trace_id, Some(cache_only))
-    }
-
-    fn create_graphics_impl(
-        &self,
-        device: &ash::Device,
-        infos: &[vk::GraphicsPipelineCreateInfo<'_>],
-        trace_id: Option<usize>,
-        cache_only: Option<bool>,
-    ) -> Result<Vec<vk::Pipeline>, (Vec<vk::Pipeline>, vk::Result)> {
+        if let Some(member) = &self.qualification {
+            member
+                .require_probe(cache_only)
+                .map_err(|error| (Vec::new(), error))?;
+        }
         use platform::frame_trace as trace;
-        let fail_on_compile = vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED;
-        // The retained caller owns the creation policy, including flags2.
-        // Older callers mirror all legacy bits into flags2 and may mix modes.
-        let is_probe = || {
-            cache_only.unwrap_or_else(|| {
-                infos
-                    .iter()
-                    .all(|info| info.flags.contains(fail_on_compile))
-            })
-        };
         let mut feedback = vec![vk::PipelineCreationFeedback::default(); infos.len()];
         let mut feedback_infos: Vec<_> = feedback
             .iter_mut()
@@ -198,6 +187,10 @@ impl PipelineCache {
             result,
             |infos| unsafe { device.create_graphics_pipelines(state.handle, infos, None) },
         );
+        let result = match &self.qualification {
+            Some(member) => member.accept(device, state.handle, &feedback, result),
+            None => result,
+        };
         if let Some((pso, begin_ns)) = trace {
             let end_ns = trace::now_ns();
             let [valid, app_hits] = feedback.iter().fold([0, 0], |[valid, hits], f| {
@@ -210,7 +203,6 @@ impl PipelineCache {
                     hits + u32::from(hit),
                 ]
             });
-            let cache_only = is_probe();
             let error = result.as_ref().err().map(|(_, error)| error.as_raw());
             trace::event(
                 "nvn_graphics_pso",
@@ -219,13 +211,15 @@ impl PipelineCache {
                 ),
             );
         }
-        if result.is_ok() && cache_only != Some(true) {
-            state.generation.fetch_add(
-                cache_updates(&feedback, infos.iter().map(|info| info.flags)),
-                Ordering::Relaxed,
+        if result.is_ok() {
+            self.record_mutation(
+                &state,
+                &feedback,
+                Some(cache_only),
+                infos.iter().map(|info| info.flags),
             );
         }
-        if matches!(&result, Err((_, vk::Result::PIPELINE_COMPILE_REQUIRED))) && is_probe() {
+        if matches!(&result, Err((_, vk::Result::PIPELINE_COMPILE_REQUIRED))) && cache_only {
             call.cache_probe_miss();
         } else {
             call.finish(result.is_ok());
@@ -237,7 +231,13 @@ impl PipelineCache {
         &self,
         device: &ash::Device,
         infos: &[vk::ComputePipelineCreateInfo<'_>],
+        cache_only: Option<bool>,
     ) -> Result<Vec<vk::Pipeline>, (Vec<vk::Pipeline>, vk::Result)> {
+        if let Some(member) = &self.qualification {
+            member
+                .require_probe(cache_only == Some(true))
+                .map_err(|error| (Vec::new(), error))?;
+        }
         let mut feedback = vec![vk::PipelineCreationFeedback::default(); infos.len()];
         let mut feedback_infos: Vec<_> = feedback
             .iter_mut()
@@ -253,7 +253,8 @@ impl PipelineCache {
             .map(|(info, feedback)| info.push_next(feedback))
             .collect();
         let fail_on_compile = vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED;
-        let guard_added = platform::replay_cache_only()
+        let guard_added = cache_only.is_none()
+            && platform::replay_cache_only()
             && infos
                 .iter()
                 .any(|info| !info.flags.contains(fail_on_compile));
@@ -273,10 +274,16 @@ impl PipelineCache {
             result,
             |infos| unsafe { device.create_compute_pipelines(state.handle, infos, None) },
         );
+        let result = match &self.qualification {
+            Some(member) => member.accept(device, state.handle, &feedback, result),
+            None => result,
+        };
         if result.is_ok() && !guard_added {
-            state.generation.fetch_add(
-                cache_updates(&feedback, infos.iter().map(|info| info.flags)),
-                Ordering::Relaxed,
+            self.record_mutation(
+                &state,
+                &feedback,
+                cache_only,
+                infos.iter().map(|info| info.flags),
             );
         }
         if matches!(&result, Err((_, vk::Result::PIPELINE_COMPILE_REQUIRED))) && guard_added {
@@ -288,6 +295,47 @@ impl PipelineCache {
             call.finish(result.is_ok());
         }
         result
+    }
+
+    fn record_mutation(
+        &self,
+        state: &State,
+        feedback: &[vk::PipelineCreationFeedback],
+        cache_only: Option<bool>,
+        flags: impl Iterator<Item = vk::PipelineCreateFlags>,
+    ) {
+        use vk::PipelineCreationFeedbackFlags as F;
+        if self.qualification.is_some() {
+            return;
+        }
+        let hit = F::VALID | F::APPLICATION_PIPELINE_CACHE_HIT;
+        let updates = match cache_only {
+            Some(false) => feedback
+                .iter()
+                .filter(|item| !item.flags.contains(hit))
+                .count(),
+            // A normal probe may import real compiler products from the
+            // driver's private cache. Capture those before verification,
+            // without ever writing from an explicit replay-only check.
+            Some(true) if self.capture_imports && !platform::replay_cache_only() => feedback
+                .iter()
+                .filter(|item| item.flags.contains(F::VALID) && !item.flags.contains(hit))
+                .count(),
+            Some(true) => 0,
+            None => feedback
+                .iter()
+                .zip(flags)
+                .filter(|(item, flags)| {
+                    !flags.contains(vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED)
+                        && !item.flags.contains(hit)
+                })
+                .count(),
+        };
+        if updates != 0 {
+            state
+                .generation
+                .fetch_add(updates as u64, Ordering::Relaxed);
+        }
     }
 
     // Logical owns the physical device; stop/join before destroying it. This
@@ -308,29 +356,10 @@ impl PipelineCache {
     }
 }
 
-// A successful cache hit creates an executable, not new compiler data. Avoid
-// serializing a multi-GiB blob again just for warmed PSO installation. Invalid
-// feedback is deliberately conservative: unseen driver data still gets saved.
-fn cache_updates(
-    feedback: &[vk::PipelineCreationFeedback],
-    flags: impl Iterator<Item = vk::PipelineCreateFlags>,
-) -> u64 {
-    let hit = vk::PipelineCreationFeedbackFlags::VALID
-        | vk::PipelineCreationFeedbackFlags::APPLICATION_PIPELINE_CACHE_HIT;
-    feedback
-        .iter()
-        .zip(flags)
-        .filter(|(item, flags)| {
-            !flags.contains(vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED)
-                && !item.flags.contains(hit)
-        })
-        .count() as u64
-}
-
 unsafe fn cache_identity(
     instance: &ash::Instance,
     physical: vk::PhysicalDevice,
-) -> (String, vk::PhysicalDeviceProperties) {
+) -> (String, vk::PhysicalDeviceProperties, vk::DriverId) {
     let mut id = vk::PhysicalDeviceIDProperties::default();
     let mut driver = vk::PhysicalDeviceDriverProperties::default();
     let mut properties = vk::PhysicalDeviceProperties2::default()
@@ -348,7 +377,7 @@ unsafe fn cache_identity(
         hex(&id.driver_uuid),
         hex(&p.pipeline_cache_uuid)
     );
-    (name, p)
+    (name, p, driver.driver_id)
 }
 
 fn hex(bytes: &[u8]) -> String {

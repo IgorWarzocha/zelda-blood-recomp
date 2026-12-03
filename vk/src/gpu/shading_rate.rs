@@ -3,7 +3,7 @@ use super::{adapter::Adapter, instance::Loaded};
 use crate::Error;
 use ash::vk;
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Capabilities {
     pub primitive: bool,
     pub nontrivial_combiners: bool,

@@ -159,6 +159,12 @@ impl PipelineCompiler {
         &self.0.caps
     }
 
+    /// The persistent Vulkan artifact owner, distinct from installed device
+    /// pipelines. Startup may verify and reuse exact producer domains here.
+    pub fn driver_artifacts(&self) -> Option<&native_vk::graphics::DeviceArtifacts> {
+        self.0.artifacts.get()
+    }
+
     pub(crate) fn install(
         &self,
         bindings: &[BindingLayout],

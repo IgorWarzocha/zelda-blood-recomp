@@ -1,27 +1,69 @@
 use super::*;
-use std::{collections::HashMap, sync::Weak};
+use std::{
+    collections::HashMap,
+    io,
+    sync::{Weak, atomic::AtomicBool},
+};
 
 type Slot = Mutex<Weak<ArtifactCache>>;
 
 /// Only in-flight buckets are resident. Independent fixed states sharing a
 /// shader bucket compile concurrently into the same Vulkan cache.
 pub struct DeviceArtifacts {
-    store: Arc<store::Store>,
+    pub(super) store: Arc<store::Store>,
     active: Mutex<HashMap<[u8; 32], Arc<Slot>>>,
+    verify: AtomicBool,
+    witnesses: Mutex<Option<Arc<Mutex<qualification::Witnesses>>>>,
+    driver: vk::DriverId,
 }
 
 impl DeviceArtifacts {
     /// # Safety
     /// `physical` must belong to `instance`. Use with its logical device.
     pub unsafe fn new(instance: &ash::Instance, physical: vk::PhysicalDevice, dir: &Path) -> Self {
-        let (name, p) = unsafe { cache_identity(instance, physical) };
+        let (name, p, driver) = unsafe { cache_identity(instance, physical) };
         Self {
             store: Arc::new(store::Store::new(
                 dir.join(name).with_extension("artifacts.sqlite3"),
                 p,
             )),
             active: Default::default(),
+            verify: Default::default(),
+            witnesses: Default::default(),
+            driver,
         }
+    }
+
+    pub fn verified_domain(&self, domain: &[u8; 32]) -> io::Result<Option<usize>> {
+        self.store.verified(domain)
+    }
+
+    /// Call before guest execution, between fully drained preparation passes.
+    pub fn begin_verification(&self) -> io::Result<DomainVerification<'_>> {
+        if self.driver != vk::DriverId::MESA_RADV {
+            return Err(io::Error::other(
+                "no self-contained pipeline cache proof for this driver",
+            ));
+        }
+        let mut slot = self.witnesses.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return Err(io::Error::other(
+                "driver domain verification already active",
+            ));
+        }
+        let witnesses = Arc::new(Mutex::new(qualification::Witnesses::default()));
+        *slot = Some(witnesses.clone());
+        self.verify.store(true, Ordering::Release);
+        Ok(DomainVerification {
+            owner: self,
+            witnesses,
+        })
+    }
+
+    pub(super) fn end_verification(&self) {
+        let mut slot = self.witnesses.lock().unwrap_or_else(|e| e.into_inner());
+        self.verify.store(false, Ordering::Release);
+        *slot = None;
     }
 
     pub(in crate::gpu) fn shaders<'a, 's>(
@@ -37,6 +79,22 @@ impl DeviceArtifacts {
         device: &'a ash::Device,
         key: &[u8; 32],
     ) -> Result<Job<'a>, vk::Result> {
+        if self.verify.load(Ordering::Acquire) {
+            let witnesses = self
+                .witnesses
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .ok_or(vk::Result::ERROR_INITIALIZATION_FAILED)?;
+            let shard =
+                ArtifactCache::open(device.clone(), self.store.clone(), *key, Some(witnesses))?;
+            return Ok(Job {
+                owner: self,
+                key: *key,
+                slot: None,
+                shard: Some(Arc::new(shard)),
+            });
+        }
         let slot = {
             let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
             active.entry(*key).or_default().clone()
@@ -63,6 +121,7 @@ impl DeviceArtifacts {
                 device.clone(),
                 self.store.clone(),
                 *key,
+                None,
             )?);
             *guard = Arc::downgrade(&s);
             s
@@ -88,7 +147,9 @@ impl Drop for Job<'_> {
     fn drop(&mut self) {
         // Serialize only seed/retirement for this bucket. Otherwise a new
         // worker could load old data while the last worker publishes.
-        let slot = self.slot.take().unwrap();
+        let Some(slot) = self.slot.take() else {
+            return;
+        };
         let guard = slot.lock().unwrap_or_else(|e| e.into_inner());
         drop(self.shard.take());
         drop(guard);

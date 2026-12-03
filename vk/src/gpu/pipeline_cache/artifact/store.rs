@@ -38,7 +38,28 @@ impl Store {
                  key BLOB PRIMARY KEY NOT NULL CHECK (length(key) = 32),
                  checksum INTEGER NOT NULL,
                  payload BLOB NOT NULL
-             ) WITHOUT ROWID;",
+             ) WITHOUT ROWID;
+             PRAGMA foreign_keys=ON;
+             CREATE TABLE IF NOT EXISTS domain (
+                 key BLOB PRIMARY KEY NOT NULL CHECK (length(key) = 32),
+                 hits INTEGER NOT NULL CHECK (hits > 0)
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS member (
+                 bucket_key BLOB NOT NULL REFERENCES bucket(key),
+                 domain_key BLOB NOT NULL REFERENCES domain(key) ON DELETE CASCADE,
+                 PRIMARY KEY (bucket_key, domain_key)
+             ) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS member_domain ON member (domain_key);
+             CREATE TRIGGER IF NOT EXISTS bucket_replaced BEFORE UPDATE ON bucket BEGIN
+                 DELETE FROM domain WHERE key IN (
+                     SELECT domain_key FROM member WHERE bucket_key = OLD.key
+                 );
+             END;
+             CREATE TRIGGER IF NOT EXISTS bucket_removed BEFORE DELETE ON bucket BEGIN
+                 DELETE FROM domain WHERE key IN (
+                     SELECT domain_key FROM member WHERE bucket_key = OLD.key
+                 );
+             END;",
         )
         .map_err(io::Error::other)?;
         Ok(Mutex::new(db))
@@ -52,7 +73,7 @@ impl Store {
             .map_err(|error| io::Error::other(error.to_string()))
     }
 
-    pub(super) fn load(&self, key: &[u8; 32]) -> io::Result<Option<Vec<u8>>> {
+    pub(super) fn load(&self, key: &[u8; 32]) -> io::Result<Option<(i64, Vec<u8>)>> {
         let row: Option<(i64, Vec<u8>)> = self
             .db()?
             .prepare_cached("SELECT checksum, payload FROM bucket WHERE key = ?1")
@@ -67,12 +88,20 @@ impl Store {
                 || !mapped::device_header(&payload, &self.properties)
                 || fingerprint(&payload) as i64 != checksum
             {
+                // Stop future launches trusting a domain that names this row.
+                // Only delete the generation we actually rejected.
+                self.db()?
+                    .execute(
+                        "DELETE FROM bucket WHERE key = ?1 AND checksum = ?2",
+                        params![key.as_slice(), checksum],
+                    )
+                    .map_err(io::Error::other)?;
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "incompatible or corrupt Vulkan bucket",
                 ));
             }
-            Ok(payload)
+            Ok((checksum, payload))
         })
         .transpose()
     }
@@ -90,23 +119,84 @@ impl Store {
         self.db()?
             .prepare_cached(
                 "INSERT INTO bucket (key, checksum, payload) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(key) DO UPDATE SET checksum=excluded.checksum, payload=excluded.payload",
+                 ON CONFLICT(key) DO UPDATE SET checksum=excluded.checksum, payload=excluded.payload
+                 WHERE bucket.checksum != excluded.checksum OR bucket.payload != excluded.payload",
             )
             .and_then(|mut statement| statement.execute(params![key.as_slice(), checksum, payload]))
             .map_err(io::Error::other)?;
         Ok(())
     }
+
+    pub(super) fn verified(&self, domain: &[u8; 32]) -> io::Result<Option<usize>> {
+        self.db()?
+            .prepare_cached("SELECT hits FROM domain WHERE key = ?1")
+            .and_then(|mut query| {
+                query
+                    .query_row([domain.as_slice()], |row| row.get::<_, i64>(0))
+                    .optional()
+            })
+            .map(|hits| {
+                hits.and_then(|hits| usize::try_from(hits).ok())
+                    .filter(|&hits| hits != 0)
+            })
+            .map_err(io::Error::other)
+    }
+
+    pub(super) fn seal(
+        &self,
+        domain: &[u8; 32],
+        hits: usize,
+        members: impl IntoIterator<Item = ([u8; 32], i64)>,
+    ) -> io::Result<bool> {
+        let mut db = self.db()?;
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(io::Error::other)?;
+        tx.execute("DELETE FROM domain WHERE key = ?1", [domain.as_slice()])
+            .map_err(io::Error::other)?;
+        let hits = i64::try_from(hits).map_err(io::Error::other)?;
+        tx.execute(
+            "INSERT INTO domain VALUES (?1, ?2)",
+            params![domain.as_slice(), hits],
+        )
+        .map_err(io::Error::other)?;
+        {
+            let mut insert = tx
+                .prepare(
+                    "INSERT INTO member (bucket_key, domain_key)
+                 SELECT key, ?1 FROM bucket WHERE key = ?2 AND checksum = ?3",
+                )
+                .map_err(io::Error::other)?;
+            for (key, checksum) in members {
+                let inserted = insert
+                    .execute(params![domain.as_slice(), key.as_slice(), checksum])
+                    .map_err(io::Error::other)?;
+                if inserted != 1 {
+                    // Drop rolls back the entire receipt and its members.
+                    return Ok(false);
+                }
+            }
+        }
+        tx.commit().map_err(io::Error::other)?;
+        Ok(true)
+    }
 }
 
-pub(super) fn snapshot(device: &ash::Device, handle: vk::PipelineCache) -> io::Result<Vec<u8>> {
-    let get = device.fp_v1_0().get_pipeline_cache_data;
+pub(super) fn snapshot_size(device: &ash::Device, handle: vk::PipelineCache) -> io::Result<usize> {
     let mut size = 0;
+    let get = device.fp_v1_0().get_pipeline_cache_data;
     let result = unsafe { get(device.handle(), handle, &mut size, std::ptr::null_mut()) };
     if result != vk::Result::SUCCESS || !(32..=MAX_BUCKET_BYTES).contains(&size) {
         return Err(io::Error::other(format!(
             "Vulkan bucket size query: result={result:?} size={size}"
         )));
     }
+    Ok(size)
+}
+
+pub(super) fn snapshot(device: &ash::Device, handle: vk::PipelineCache) -> io::Result<Vec<u8>> {
+    let get = device.fp_v1_0().get_pipeline_cache_data;
+    let mut size = snapshot_size(device, handle)?;
     let mut data = Vec::<u8>::new();
     data.try_reserve_exact(size).map_err(io::Error::other)?;
     let result = unsafe { get(device.handle(), handle, &mut size, data.as_mut_ptr().cast()) };

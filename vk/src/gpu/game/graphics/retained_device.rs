@@ -22,7 +22,7 @@ pub struct GeneratedCommandsCaps {
 }
 /// Device facts used when choosing an executable shader variant. These are the
 /// enabled features, not a promise based on a vendor or a Vulkan version.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct GpuCaps {
     pub core: vk::PhysicalDeviceFeatures,
     pub limits: vk::PhysicalDeviceLimits,
@@ -52,6 +52,7 @@ pub struct GpuCaps {
     pub samplers: super::SamplerCapabilities,
     pub dynamic_texture_offsets: bool,
     pub pipeline_cache_control: bool,
+    pub driver_pipeline_key: Option<(u32, [u8; 32])>,
     /// The retained graphics ABI can use descriptor heaps instead of sets.
     pub graphics_descriptor_heap: bool,
     pub generated_commands: Option<GeneratedCommandsCaps>,
@@ -141,6 +142,7 @@ impl GameRenderer {
                 samplers: l.samplers.caps,
                 dynamic_texture_offsets: l.dynamic_texture_offsets,
                 pipeline_cache_control: l.pipeline_cache_control,
+                driver_pipeline_key: l.driver_pipeline_key,
                 graphics_descriptor_heap: graphics_heap(l).is_some(),
                 generated_commands: l.generated_commands,
                 dynamic_vertex_input: l.vertex_input.is_some(),

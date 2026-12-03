@@ -4,6 +4,7 @@ mod capabilities;
 mod device;
 pub(in crate::gpu) mod dma_buf;
 use super::maintenance8;
+mod pipeline_key;
 mod policy;
 use ash::vk;
 use capabilities::{depth_copy, float_controls, fma, generated, properties, queues};
@@ -26,6 +27,8 @@ impl Logical {
     ) -> Result<Self, Error> {
         let available = extensions::Available::query(loaded.instance(), adapter.physical)?;
         let has = |name: &std::ffi::CStr| available.has(name);
+        let mut pipeline_key = pipeline_key::enable(loaded, adapter, has(pipeline_key::NAME));
+        let has_pipeline_key = pipeline_key.is_some();
         let mut depth_copy = depth_copy::Features::query(loaded, adapter, has(depth_copy::NAME));
         let maintenance10 = depth_copy.enabled();
         let (mut fsr_requirements, fsr_enabled) = policy::fsr(loaded, adapter)?;
@@ -198,9 +201,7 @@ impl Logical {
             && supported12.buffer_device_address != 0
             && shader_int64
             && super::native_graphics::supported(loaded, adapter);
-        eprintln!(
-            "vk: descriptor-heap capability={native_graphics} (decoupled from GPL)"
-        );
+        eprintln!("vk: descriptor-heap capability={native_graphics} (decoupled from GPL)");
         let mut gpl_props = vk::PhysicalDeviceGraphicsPipelineLibraryPropertiesEXT::default();
         if has_gpl {
             let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut gpl_props);
@@ -294,6 +295,9 @@ impl Logical {
         }
         sampler_features.extensions(&mut extensions);
         fma.extensions(&mut extensions);
+        if has_pipeline_key {
+            extensions.push(pipeline_key::NAME.as_ptr());
+        }
         let mut rendering = policy::v13(&supported13, native_subgroup32);
         let native_bindless = supported12.runtime_descriptor_array != 0
             && supported12.shader_sampled_image_array_non_uniform_indexing != 0;
@@ -340,6 +344,9 @@ impl Logical {
             .push_next(&mut timeline);
         if fsr_enabled {
             features = fsr_requirements.chain(features);
+        }
+        if let Some(key) = &mut pipeline_key {
+            features = features.push_next(key);
         }
         features = sampler_features.enable(features);
         features = fma.enable(features);
@@ -433,6 +440,9 @@ impl Logical {
         let swapchain = ash::khr::swapchain::Device::new(loaded.instance(), &device);
         let pipeline_cache =
             super::pipeline_cache::PipelineCache::open(loaded, adapter, &device, cache_directory);
+        let driver_pipeline_key = has_pipeline_key
+            .then(|| pipeline_key::global(loaded, &device))
+            .flatten();
         let mesh =
             mesh_enabled.then(|| ash::ext::mesh_shader::Device::new(loaded.instance(), &device));
         let native_graphics = if native_graphics {
@@ -525,6 +535,7 @@ impl Logical {
             shading_rate,
             attachment_feedback,
             pipeline_cache,
+            driver_pipeline_key,
             pipeline_capture,
             allocator,
         })

@@ -719,7 +719,11 @@ pub(super) unsafe fn create_device_compute(
     let result = pipeline_result(
         device,
         match cache {
-            Some(cache) => cache.create_compute(device, &[info]),
+            Some(cache) => cache.create_compute(
+                device,
+                &[info],
+                Some(cache_only || platform::replay_cache_only()),
+            ),
             None => unsafe {
                 device.create_compute_pipelines(vk::PipelineCache::null(), &[info], None)
             },

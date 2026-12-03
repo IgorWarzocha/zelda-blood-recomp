@@ -2,8 +2,11 @@
 //! shader's driver IR. Installed pipelines retain their own real native owners.
 use super::*;
 mod active;
+mod qualification;
 mod store;
 pub use active::DeviceArtifacts;
+pub use qualification::DomainVerification;
+pub(super) use qualification::Member;
 
 struct ArtifactCache {
     cache: PipelineCache,
@@ -36,6 +39,7 @@ impl ArtifactCache {
         device: ash::Device,
         store: Arc<store::Store>,
         key: [u8; 32],
+        witnesses: Option<Arc<Mutex<qualification::Witnesses>>>,
     ) -> Result<Self, vk::Result> {
         let source = store.load(&key).unwrap_or_else(|error| {
             eprintln!(
@@ -45,7 +49,9 @@ impl ArtifactCache {
             );
             None
         });
-        let initial = source.as_deref().unwrap_or(&[]);
+        let initial = source
+            .as_ref()
+            .map_or(&[][..], |(_, bytes)| bytes.as_slice());
         let seeded_bytes = initial.len();
         let handle = unsafe {
             device.create_pipeline_cache(
@@ -64,6 +70,13 @@ impl ArtifactCache {
                 worker: Mutex::new(None),
                 artifact_location: None,
                 utility: OnceLock::new(),
+                capture_imports: true,
+                qualification: witnesses.map(|witnesses| Member {
+                    witnesses,
+                    key,
+                    checksum: source.as_ref().map(|(checksum, _)| *checksum),
+                    seeded_bytes,
+                }),
             },
             device,
             store,

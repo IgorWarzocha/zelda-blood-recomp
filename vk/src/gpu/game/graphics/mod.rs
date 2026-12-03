@@ -35,7 +35,7 @@ pub use crate::gpu::logical::dma_buf::{SealedStorage, StorageExporter};
 pub use crate::gpu::logical::dynamic_state3::DynamicState3Caps;
 pub use crate::gpu::logical::samplers::SamplerCapabilities;
 pub use crate::gpu::logical::vertex_input::VertexDivisorCaps;
-pub use crate::gpu::pipeline_cache::DeviceArtifacts;
+pub use crate::gpu::pipeline_cache::{DeviceArtifacts, DomainVerification};
 pub use crate::gpu::shading_rate::Capabilities as FragmentRateCaps;
 pub use device_capture::{DeviceComputeCapture, DeviceGraphicsCapture};
 pub use device_pipeline::{
