@@ -97,7 +97,7 @@ pub(super) struct Store {
 impl Store {
     pub fn capture(root: &Path) -> Result<Self, Error> {
         Ok(Self {
-            originals: Stamp::capture(&root.join("originals"), true)?,
+            originals: Stamp::capture(&root.join(shader::archive::ORIGINAL_STORE), false)?,
             artifacts: Stamp::capture(&root.join("native-artifacts"), true)?,
             eligibility: Stamp::capture(&root.join("native-eligibility"), true)?,
             inventory: Stamp::capture(&root.join("native-programs.inventory"), false)?,

@@ -10,6 +10,7 @@ description = "Original Ampere source discovery and direct native SPIR-V compila
 [dependencies]
 ampere-spirv = { path = "../ampere-spirv" }
 platform = { path = "../platform" }
+rusqlite = { version = "0.43", features = ["limits"] }
 zstd = "0.13"
 
 [build-dependencies]

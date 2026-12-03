@@ -1,12 +1,17 @@
 """Provenance records written by shader/src/{native,ampere,archive}."""
 
+from contextlib import closing
 from hashlib import sha256
 import json
+import sqlite3
 import struct
 
 
 def _checked(path, magic):
-    data = path.read_bytes()
+    return _checked_bytes(path, path.read_bytes(), magic)
+
+
+def _checked_bytes(path, data, magic):
     body, digest = data[:-32], data[-32:]
     if not body.startswith(magic) or sha256(body).digest() != digest:
         raise ValueError(f"{path}: invalid header or checksum")
@@ -35,7 +40,21 @@ def original_source(root, original):
     if len(identity) != 32 or identity.hex() != original:
         raise ValueError(f"invalid original source identity: {original!r}")
     path = root / "originals" / f"{original}.source"
-    data = _checked(path, b"TKNOR001")
+    database = root / "archive-sources.sqlite"
+    row = None
+    if database.is_file():
+        with closing(sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)) as db:
+            row = db.execute(
+                "SELECT CASE WHEN length(payload) BETWEEN 104 AND 67108864 THEN payload END "
+                "FROM originals WHERE digest=?", (identity,)
+            ).fetchone()
+    if row is None:
+        data = _checked(path, b"TKNOR001")
+    else:
+        path = f"{database}:{original}"
+        if not isinstance(row[0], bytes):
+            raise ValueError(f"{path}: invalid original source extent")
+        data = _checked_bytes(path, row[0], b"TKNOR001")
     if len(data) < 72 or data[8:40] != identity:
         raise ValueError(f"{path}: invalid original source header")
     ctl_len, code_len, task_len, task_id = struct.unpack_from("<4Q", data, 40)

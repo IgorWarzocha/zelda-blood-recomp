@@ -325,6 +325,16 @@ impl Compiler {
         specialization: &Specialization,
     ) -> Result<Arc<Artifact>, CompileFailure> {
         self.remember(source)?;
+        self.compile_retained_source(source, specialization)
+    }
+
+    /// Archive admission already retained the exact source and checked its
+    /// producer pairing. Do not manufacture a live native-identity link.
+    pub fn compile_retained_source(
+        &mut self,
+        source: &Source,
+        specialization: &Specialization,
+    ) -> Result<Arc<Artifact>, CompileFailure> {
         self.compile_remembered(source, specialization)
             .map(|(_, artifact)| artifact)
     }

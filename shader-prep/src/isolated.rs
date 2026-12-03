@@ -208,7 +208,9 @@ pub(super) fn asset_candidate(
         if cancel.load(std::sync::atomic::Ordering::Acquire) {
             return Err("native CPU preparation cancelled".into());
         }
-        compiler.compile(&source, spec).map_err(|e| e.to_string())?;
+        compiler
+            .compile_retained_source(&source, spec)
+            .map_err(|e| e.to_string())?;
         return Ok(GraphicsOutcome::Rebuilt);
     }
     let weight = n::cold_source_bytes(&source);

@@ -304,7 +304,7 @@ pub(super) fn compile_one_direct(
     let spec = target.original_specialization(&source)?;
     let result = match eligibility {
         n::ArchiveEligibility::Compute | n::ArchiveEligibility::Graphics => {
-            compiler.compile(&source, &spec)
+            compiler.compile_retained_source(&source, &spec)
         }
         n::ArchiveEligibility::Typed => unreachable!(),
     };

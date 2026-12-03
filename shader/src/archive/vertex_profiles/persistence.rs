@@ -130,17 +130,21 @@ fn load_current(root: &Path, romfs: &Path) -> Result<Inventory, Error> {
 }
 
 fn originals_owner(root: &Path) -> Result<String, Error> {
-    let meta = fs::symlink_metadata(root.join("originals"))
+    let meta = fs::symlink_metadata(root.join(super::super::ORIGINAL_STORE))
         .map_err(|error| failure(format!("originals owner: {error}")))?;
-    if !meta.is_dir() {
-        return Err(failure("originals owner is not a directory"));
+    if !meta.is_file() {
+        return Err(failure("originals owner is not a file"));
     }
-    // No directory mtime or ctime: later immutable source insertions are safe.
+    // A different owner or a changed backing re-enters checked discovery.
     Ok(format!(
-        "{},{},{:?}",
+        "{},{},{},{},{},{},{}",
         meta.dev(),
         meta.ino(),
-        meta.created().ok()
+        meta.len(),
+        meta.mtime(),
+        meta.mtime_nsec(),
+        meta.ctime(),
+        meta.ctime_nsec(),
     ))
 }
 

@@ -1,9 +1,8 @@
 //! Reuse exact archive-owned program groups, never runtime shader readiness.
 use super::*;
-use std::{fs, io::Read, time::Duration};
+use std::{rc::Rc, time::Duration};
 
 const MAGIC: &[u8; 8] = b"TKAIR001";
-const MAX_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct Cache {
@@ -46,6 +45,10 @@ impl Discovery {
         bytes: &[u8],
         pulse: &mut dyn FnMut() -> Result<(), Error>,
     ) -> Result<(), Error> {
+        if self.store.is_none() {
+            self.store = Some(Rc::new(store::writer(&self.root).map_err(Error)?));
+        }
+        let db = Rc::clone(self.store.as_ref().expect("archive source writer"));
         let cache = &mut self.archive_cache;
         let start = Instant::now();
         let mut identity = MAGIC.to_vec();
@@ -57,7 +60,7 @@ impl Discovery {
         let key = crate::sha256::sha256(&identity);
         cache.hash_time += start.elapsed();
         let start = Instant::now();
-        match load(&self.root, name, &key, &self.seen) {
+        match load(&db, name, &key) {
             Ok(Some(receipt)) => {
                 self.restore_archive(receipt, pulse)?;
                 let cache = &mut self.archive_cache;
@@ -77,14 +80,19 @@ impl Discovery {
         let first = self.inventory.programs.len();
         let visited = self.progress.programs;
         let start = Instant::now();
+        let tx = db
+            .unchecked_transaction()
+            .map_err(|error| Error(format!("begin archive source commit: {error}")))?;
         self.scan(name, bytes, 0, pulse)?;
         remember(
-            &self.root,
+            &tx,
             name,
             &key,
             self.progress.programs - visited,
             &self.inventory.programs[first..],
         )?;
+        tx.commit()
+            .map_err(|error| Error(format!("commit archive source: {error}")))?;
         self.archive_cache.rebuild_time += start.elapsed();
         Ok(())
     }
@@ -119,30 +127,11 @@ impl Discovery {
     }
 }
 
-fn path(root: &Path, name: &str) -> PathBuf {
-    // One atomic slot per logical archive; changed contents replace the receipt.
-    root.join("archive-inventory").join(format!(
-        "{}.inventory",
-        crate::identity::hex_encode(&crate::sha256::sha256(name.as_bytes()))
-    ))
-}
-
-fn load(
-    root: &Path,
-    name: &str,
-    key: &[u8; 32],
-    seen: &HashSet<[u8; 32]>,
-) -> Result<Option<Receipt>, Error> {
-    let file = match fs::File::open(path(root, name)) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(Error(format!("open archive receipt: {error}"))),
+fn load(db: &rusqlite::Connection, name: &str, key: &[u8; 32]) -> Result<Option<Receipt>, Error> {
+    let Some(bytes) = store::receipt(db, name, key).map_err(Error)? else {
+        return Ok(None);
     };
-    let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| Error(format!("read archive receipt: {error}")))?;
-    if bytes.len() < 124 || bytes.len() as u64 > MAX_BYTES || &bytes[..8] != MAGIC {
+    if bytes.len() < 124 || &bytes[..8] != MAGIC {
         return Err(Error("archive receipt header/extent".into()));
     }
     let end = bytes.len() - 32;
@@ -158,27 +147,8 @@ fn load(
     if visited_programs < inventory.programs.len() {
         return Err(Error("archive receipt program ownership count".into()));
     }
-    let mut checked = HashSet::new();
-    for stage in inventory
-        .programs
-        .iter()
-        .flat_map(|program| &program.stages)
-    {
-        if seen.contains(&stage.source) || !checked.insert(stage.source) {
-            continue;
-        }
-        let original = ampere::provenance::original_path(root, &stage.source);
-        let metadata = fs::metadata(&original)
-            .map_err(|error| Error(format!("archive original {}: {error}", original.display())))?;
-        // This checks availability only. The consuming compiler still checks
-        // complete original bytes, checksum and normalized producer identity.
-        if !metadata.is_file() || !(104..=64 * 1024 * 1024).contains(&metadata.len()) {
-            return Err(Error(format!(
-                "archive original extent {}",
-                original.display()
-            )));
-        }
-    }
+    // The receipt and every newly introduced original committed together;
+    // this database does not prune originals. Consumption still validates bytes.
     Ok(Some(Receipt {
         visited_programs,
         inventory,
@@ -186,7 +156,7 @@ fn load(
 }
 
 fn remember(
-    root: &Path,
+    db: &rusqlite::Connection,
     name: &str,
     key: &[u8; 32],
     visited_programs: usize,
@@ -197,10 +167,10 @@ fn remember(
     bytes.extend_from_slice(&(visited_programs as u64).to_le_bytes());
     bytes.extend_from_slice(&SourceInventory::encode(programs));
     bytes.extend_from_slice(&crate::sha256::sha256(&bytes));
-    if bytes.len() as u64 > MAX_BYTES {
+    if bytes.len() > store::MAX_RECEIPT as usize {
         return Err(Error(
             "archive inventory receipt exceeds ingestion limit".into(),
         ));
     }
-    ampere::provenance::atomic(&path(root, name), &bytes).map_err(Error)
+    store::publish(db, name, key, &bytes).map_err(Error)
 }

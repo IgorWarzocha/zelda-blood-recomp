@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import sqlite3
 import stat
 import subprocess
 import tarfile
@@ -50,16 +51,41 @@ def receipts(session, command, node, incoming=None):
             process.stdout.close()
 
 
+def archive_input(path, name, *, payload=False):
+    # Only selected original digests enter a parcel; never transmit a source DB.
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+        identity = bytes.fromhex(Path(name).stem)
+        row = db.execute(
+            "SELECT length(payload), "
+            "CASE WHEN ?1 AND length(payload) BETWEEN 104 AND 67108864 THEN payload END "
+            "FROM originals WHERE digest=?2",
+            (payload, identity),
+        ).fetchone()
+        if row is None:
+            return None
+        size, data = row
+        if not 104 <= size <= 64 * 1024**2:
+            raise ValueError("invalid selected archive original extent")
+        if not payload:
+            return size
+        if not isinstance(data, bytes):
+            raise ValueError("invalid selected archive original payload")
+        return data
+
+
 def input_files(source, entries):
     files = {}
     for name in entries:
         if not INPUT.fullmatch(name):
             raise ValueError("selected producer referenced an invalid input")
-        path = safe_destination(source, Path(name))
+        db = safe_destination(source, Path("archive-sources.sqlite"))
+        size = archive_input(db, name) if name.startswith("originals/") and db.is_file() else None
+        path = db if size is not None else safe_destination(source, Path(name))
         meta = path.stat(follow_symlinks=False)
         if not stat.S_ISREG(meta.st_mode):
             raise ValueError(f"selected input is not a regular file: {name}")
-        files[name] = (path, meta.st_size, meta.st_dev, meta.st_ino, meta.st_mtime_ns, meta.st_ctime_ns)
+        files[name] = (path, meta.st_size if size is None else size, meta.st_dev, meta.st_ino,
+                       meta.st_mtime_ns, meta.st_ctime_ns, size is not None)
     return files
 
 
@@ -75,7 +101,23 @@ def packet(request, manifest, files, destination):
             entry = tarfile.TarInfo(name)
             entry.size = len(payload)
             archive.addfile(entry, io.BytesIO(payload))
-        for name, (path, size, dev, inode, modified, changed) in files.items():
+        for name, (path, size, dev, inode, modified, changed, keyed) in files.items():
+            entry = tarfile.TarInfo(name)
+            entry.size = size
+            if keyed:
+                def check_database():
+                    meta = path.stat(follow_symlinks=False)
+                    if not stat.S_ISREG(meta.st_mode) or (
+                        meta.st_dev, meta.st_ino, meta.st_mtime_ns, meta.st_ctime_ns
+                    ) != (dev, inode, modified, changed):
+                        raise ValueError("selected archive source owner changed during export")
+                check_database()
+                payload = archive_input(path, name, payload=True)
+                check_database()
+                if payload is None or len(payload) != size:
+                    raise ValueError("selected original differs from packet admission")
+                archive.addfile(entry, io.BytesIO(payload))
+                continue
             expected = (size, dev, inode, modified, changed)
             def check(stream):
                 meta = os.fstat(stream.fileno())
@@ -83,8 +125,6 @@ def packet(request, manifest, files, destination):
                     raise ValueError("selected input changed during packet admission")
             with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
                 check(stream)
-                entry = tarfile.TarInfo(name)
-                entry.size = size
                 archive.addfile(entry, stream)
                 check(stream)
     destination.seek(0)

@@ -92,7 +92,7 @@ def main():
                "Exit 2 means some requested sources were unavailable.",
     )
     parser.add_argument("receipt", type=Path, help="observed-requests.json for the selected run")
-    parser.add_argument("native_source_root", type=Path, help="cache containing native-direct/ and originals/")
+    parser.add_argument("native_source_root", type=Path, help="native-source cache for the observed requests")
     parser.add_argument("--inventory", type=Path, help="join static candidates from native-programs.inventory")
     args = parser.parse_args()
     try:

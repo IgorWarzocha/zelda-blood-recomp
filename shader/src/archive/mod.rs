@@ -12,8 +12,10 @@ mod inventory;
 mod ndsr;
 mod ndve;
 mod receipt;
+pub(crate) mod store;
 pub mod vertex_profiles;
 pub use inventory::{SourceInventory, SourceProgram, SourceStage};
+pub use store::FILE as ORIGINAL_STORE;
 pub use vertex_profiles::bfsha::{
     ModelShadowAssignment, ModelShadowVariation, model_shadow_variations,
 };
@@ -53,6 +55,7 @@ pub struct Discovery {
     root: PathBuf,
     inventory: SourceInventory,
     archive_cache: receipt::Cache,
+    store: Option<std::rc::Rc<rusqlite::Connection>>,
 }
 
 impl Discovery {
@@ -66,6 +69,7 @@ impl Discovery {
             root: native_source_directory.to_path_buf(),
             inventory: SourceInventory::default(),
             archive_cache: receipt::Cache::default(),
+            store: None,
         }
     }
 
@@ -257,14 +261,23 @@ impl Discovery {
             if !self.seen.insert(digest) {
                 continue;
             }
-            ampere::provenance::remember_original(
-                &self.root,
-                &digest,
-                stage.control,
-                stage.code,
-                pairing,
-            )
-            .map_err(|error| Error(format!("{label}: retain native original: {error}")))?;
+            let result = (|| {
+                let payload = ampere::provenance::encode_original(
+                    &digest,
+                    stage.control,
+                    stage.code,
+                    pairing,
+                )?;
+                store::retain(
+                    self.store.as_deref().expect("active archive source writer"),
+                    &self.root,
+                    &digest,
+                    &payload,
+                )
+            })();
+            result.map_err(|error: String| {
+                Error(format!("{label}: retain native original: {error}"))
+            })?;
             self.progress.unique_stages += 1;
             if stage.stage == crate::Stage::Compute {
                 self.progress.compute_stages += 1;
