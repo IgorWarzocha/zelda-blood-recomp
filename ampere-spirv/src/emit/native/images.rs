@@ -52,11 +52,11 @@ pub(super) fn declare(
             (true, false) => Capability::UniformTexelBufferArrayNonUniformIndexing,
             (true, true) => Capability::StorageTexelBufferArrayNonUniformIndexing,
         });
-        let typed_color_store = binding.typed_color_store();
+        let typed_storage_image = binding.typed_storage_image();
         if binding.requires_extended_storage_formats() {
             module.capability(Capability::StorageImageExtendedFormats);
         }
-        if storage && typed_color_store.is_none() {
+        if storage && typed_storage_image.is_none() {
             module.capability(Capability::StorageImageReadWithoutFormat);
             module.capability(Capability::StorageImageWriteWithoutFormat);
         }
@@ -100,7 +100,7 @@ pub(super) fn declare(
             binding.multisampled,
             storage,
             if storage {
-                typed_color_store.unwrap_or(match binding.format {
+                typed_storage_image.unwrap_or(match binding.format {
                     98 => ImageFormat::R32ui,
                     99 => ImageFormat::R32i,
                     _ => ImageFormat::Unknown,

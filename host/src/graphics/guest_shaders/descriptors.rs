@@ -407,6 +407,11 @@ impl Descriptors<CheckedView> {
                 use n::{CanonicalSampledDomain as Domain, SamplerNumeric as Numeric};
                 match Numeric::for_images(result.images.iter().map(|g| &g.declaration)) {
                     Numeric::Float => Some(Domain::Float),
+                    Numeric::Integer | Numeric::Mixed if stage == n::Stage::Compute => {
+                        // Only an authored compute slot can admit an integer
+                        // TIC. Exact live class and membership are checked below.
+                        Some(Domain::Float)
+                    }
                     Numeric::Mixed => Some(Domain::FloatAndUint2D),
                     _ => None,
                 }

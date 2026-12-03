@@ -121,14 +121,15 @@ fn compile_using(
                 storage8: true,
                 storage16: true,
                 buffer_int64_atomics,
-                storage_image_read_without_format: specialization
-                    .images
-                    .iter()
-                    .any(|i| i.kind == ImageKind::Storage && i.access & ACCESS_READ != 0),
+                storage_image_read_without_format: specialization.images.iter().any(|i| {
+                    i.kind == ImageKind::Storage
+                        && i.access & ACCESS_READ != 0
+                        && i.typed_storage_image().is_none()
+                }),
                 storage_image_write_without_format: specialization.images.iter().any(|i| {
                     i.kind == ImageKind::Storage
                         && i.access & ACCESS_WRITE != 0
-                        && i.typed_color_store().is_none()
+                        && i.typed_storage_image().is_none()
                 }),
                 ..Default::default()
             },

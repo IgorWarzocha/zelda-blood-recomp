@@ -147,21 +147,23 @@ pub struct ImageBinding {
 }
 
 impl ImageBinding {
-    pub(crate) fn typed_color_store(&self) -> Option<rspirv2::core::operands::ImageFormat> {
+    pub(crate) fn typed_storage_image(&self) -> Option<rspirv2::core::operands::ImageFormat> {
         use rspirv2::core::operands::ImageFormat;
         if self.kind == ImageKind::Storage
             && self.shape == ImageShape::D2
-            && self.component == Scalar::Float
-            && self.access == super::ACCESS_WRITE
             && self.count == 1
             && !self.arrayed
             && !self.multisampled
             && !self.depth
             && self.texel_swizzle == [2, 3, 4, 5]
         {
-            match self.format {
-                37 => Some(ImageFormat::Rgba8),
-                64 => Some(ImageFormat::Rgb10A2),
+            use super::ACCESS_WRITE as W;
+            match (self.access, self.component, self.format) {
+                (W, Scalar::Float, 37) => Some(ImageFormat::Rgba8),
+                (W, Scalar::Float, 64) => Some(ImageFormat::Rgb10A2),
+                (W, Scalar::Float, 122) => Some(ImageFormat::R11fG11fB10f),
+                (W, Scalar::Uint, 81) => Some(ImageFormat::Rg16ui),
+                (_, Scalar::Uint, 98) => Some(ImageFormat::R32ui),
                 _ => None,
             }
         } else {
@@ -171,8 +173,12 @@ impl ImageBinding {
 
     /// Matches the capability emitted for this storage declaration.
     pub fn requires_extended_storage_formats(&self) -> bool {
+        use rspirv2::core::operands::ImageFormat;
         self.kind == ImageKind::Storage
-            && self.typed_color_store() != Some(rspirv2::core::operands::ImageFormat::Rgba8)
+            && !matches!(
+                self.typed_storage_image(),
+                Some(ImageFormat::Rgba8 | ImageFormat::R32ui)
+            )
     }
 }
 

@@ -25,10 +25,54 @@ pub enum CanonicalSampledDomain {
     FloatAndUint2D,
 }
 
+#[derive(Clone, Copy)]
+struct FixedComputeImage {
+    float_slots: &'static [u32],
+    uint_slot: Option<u32>,
+    image_slot: u32,
+    component: Scalar,
+    format: u32,
+    opcode: u32,
+    access: u32,
+}
+
+impl FixedComputeImage {
+    const fn output(
+        float_slots: &'static [u32],
+        image_slot: u32,
+        component: Scalar,
+        format: u32,
+    ) -> Self {
+        Self {
+            float_slots,
+            uint_slot: None,
+            image_slot,
+            component,
+            format,
+            opcode: 0xb9b,
+            access: super::super::ACCESS_WRITE,
+        }
+    }
+
+    fn sampled(self, driver: super::super::DriverLayout, usage: ImageUse) -> Option<Scalar> {
+        let ImageHandle::Constant { bank: 0, byte } = usage.handle else {
+            return None;
+        };
+        let slot = byte.checked_sub(driver.texture_start())?;
+        if self.uint_slot == Some(slot) {
+            Some(Scalar::Uint)
+        } else if self.float_slots.contains(&slot) {
+            Some(Scalar::Float)
+        } else {
+            None
+        }
+    }
+}
+
 impl CanonicalSampledLayout {
-    /// Derive the Float sampled descriptor layout from source analysis.
-    /// The NDVE-shaped compute domain may also declare one fixed output.
-    /// Its live view, type and membership are not source facts.
+    /// Derive the default descriptor layout from source analysis. An authored
+    /// compute domain may declare a typed intermediate and one fixed image.
+    /// Live view, type and membership still require qualification.
     pub fn for_analysis(analysis: &Analysis) -> Option<Self> {
         Self::for_domain(analysis, CanonicalSampledDomain::Float)
     }
@@ -77,7 +121,7 @@ impl CanonicalSampledLayout {
         let mut stores = Vec::new();
         let driver = analysis.program.driver;
         // Offsets within the compute texture and image handle tables.
-        let storage_slots: Option<(&[u32], u32, u32)> = match (
+        let fixed = match (
             analysis.program.stage,
             driver.kind,
             driver.uniform_buffers,
@@ -88,11 +132,47 @@ impl CanonicalSampledLayout {
             // Supplemental output, primary intermediate, NDSR output.
             // 37 = R8G8B8A8_UNORM, 64 = A2B10G10R10_UNORM_PACK32.
             (Stage::Compute, super::super::DriverKind::Compute, 0, 0, 3, 1) => {
-                Some((&[8, 16], 0, 37))
+                Some(FixedComputeImage::output(&[8, 16], 0, Scalar::Float, 37))
             }
-            (Stage::Compute, super::super::DriverKind::Compute, 0, 4, 5, 1) => Some((&[32], 0, 64)),
+            (Stage::Compute, super::super::DriverKind::Compute, 0, 4, 5, 1) => {
+                Some(FixedComputeImage::output(&[32], 0, Scalar::Float, 64))
+            }
             (Stage::Compute, super::super::DriverKind::Compute, 0, 3, 4, 2) => {
-                Some((&[0, 24], 8, 37))
+                Some(FixedComputeImage::output(&[0, 24], 8, Scalar::Float, 37))
+            }
+            // AGL NDSR: classifier intermediate, packed output view, and
+            // grouped HDR output. Main+14e3920 / +14e4204 bind the actual
+            // resources; these are executable candidates, not view authority.
+            (Stage::Compute, super::super::DriverKind::Compute, 0, 10, 4, 1)
+                if driver.roots[0] == 29 =>
+            {
+                Some(FixedComputeImage::output(&[24], 0, Scalar::Uint, 81))
+            }
+            // Resolve reads the classifier's unsigned TIC at slot 4 and
+            // NDSR row 0's normalized LUT at slot 6. The destination is the
+            // original R32_UINT alias registered at Main+251d78.
+            (Stage::Compute, super::super::DriverKind::Compute, 11, 9, 7, 2)
+                if driver.roots[0] == 29 =>
+            {
+                Some(FixedComputeImage {
+                    float_slots: &[48],
+                    uint_slot: Some(32),
+                    image_slot: 8,
+                    component: Scalar::Uint,
+                    format: 98,
+                    opcode: 0x59f,
+                    access: super::super::ACCESS_READ | super::super::ACCESS_WRITE,
+                })
+            }
+            (Stage::Compute, super::super::DriverKind::Compute, 0, 0, 6, 3)
+                if driver.roots[0] == 29 =>
+            {
+                Some(FixedComputeImage::output(&[24, 40], 16, Scalar::Uint, 98))
+            }
+            (Stage::Compute, super::super::DriverKind::Compute, 0, 3, 1, 2)
+                if driver.roots[0] == 29 =>
+            {
+                Some(FixedComputeImage::output(&[0], 8, Scalar::Float, 122))
             }
             _ => None,
         };
@@ -100,14 +180,14 @@ impl CanonicalSampledLayout {
         let mut dims: BTreeMap<(u8, bool), (ImageShape, bool, bool)> = BTreeMap::new();
         for usage in typed() {
             if usage.kind == ImageKind::Storage {
-                let (_, image_offset, _) = storage_slots?;
-                if usage.opcode != 0xb9b
-                    || usage.access != super::super::ACCESS_WRITE
+                let fixed = fixed?;
+                if usage.opcode != fixed.opcode
+                    || usage.access != fixed.access
                     || usage.dimension != 3
                     || usage.handle
                         != (ImageHandle::Constant {
                             bank: 0,
-                            byte: driver.image_start() + image_offset,
+                            byte: driver.image_start() + fixed.image_slot,
                         })
                 {
                     return None;
@@ -129,6 +209,18 @@ impl CanonicalSampledLayout {
                 .or_insert((shape, arrayed, !usage.comparison));
         }
 
+        let storage = !stores.is_empty();
+        let fixed = if storage { Some(fixed?) } else { None };
+        if let Some(fixed) = fixed
+            && (dims
+                .keys()
+                .any(|&(shape, arrayed)| shape != shape_order(ImageShape::D2) || arrayed)
+                || typed()
+                    .filter(|u| u.kind == ImageKind::Sampled)
+                    .any(|u| u.comparison || fixed.sampled(driver, u).is_none()))
+        {
+            return None;
+        }
         let base =
             analysis.program.stage.native_index() as u32 * super::super::IMAGE_BINDING_STRIDE;
         let mut images = Vec::new();
@@ -139,10 +231,11 @@ impl CanonicalSampledLayout {
             }
             // Vulkan forbids 3D depth images; all other sampled shapes may bind
             // a physical depth image for both ordinary and Dref sampling.
-            if shape != ImageShape::D3 {
+            let fixed_uint = fixed.is_some_and(|f| f.uint_slot.is_some());
+            if shape != ImageShape::D3 && !fixed_uint {
                 classes.push((Scalar::Float, true));
             }
-            if mixed && shape == ImageShape::D2 && has_non_comparison {
+            if (mixed || fixed_uint) && shape == ImageShape::D2 && has_non_comparison {
                 classes.push((Scalar::Uint, false));
             }
             for (component, depth) in classes {
@@ -165,9 +258,14 @@ impl CanonicalSampledLayout {
                     else {
                         continue;
                     };
+                    let numeric_ok = if let Some(fixed) = fixed {
+                        fixed.sampled(driver, usage) == Some(component)
+                    } else {
+                        component != Scalar::Uint || usage.supports_canonical_uint()
+                    };
                     if u_shape == shape
                         && u_arrayed == arrayed
-                        && (component != Scalar::Uint || usage.supports_canonical_uint())
+                        && numeric_ok
                         && usage.accepts_binding(&binding)
                         && binding.instructions.last() != Some(&usage.instruction)
                     {
@@ -185,20 +283,11 @@ impl CanonicalSampledLayout {
         if images.is_empty() || (mixed && !images.iter().any(|b| b.component == Scalar::Uint)) {
             return None;
         }
-        let storage = !stores.is_empty();
-        if storage {
-            // NDVE's output passes reach different C0 slots, but each writes
+        if let Some(fixed) = fixed {
+            // These output passes reach different C0 slots, but each writes
             // one D2 image. A declared but unused image slot needs no row.
             // The bound output view must still match at live alignment.
-            let (sampled_offsets, _, format) = storage_slots?;
-            if images.len() >= 255
-                || images.iter().any(|b| b.shape != ImageShape::D2 || b.arrayed)
-                || typed().filter(|u| u.kind == ImageKind::Sampled).any(|u| {
-                    u.comparison
-                        || !matches!(u.handle, ImageHandle::Constant { bank: 0, byte }
-                            if sampled_offsets.iter().any(|&slot| driver.texture_start() + slot == byte))
-                })
-            {
+            if images.len() >= 255 {
                 return None;
             }
             images.push(ImageBinding {
@@ -206,12 +295,12 @@ impl CanonicalSampledLayout {
                 count: 1,
                 kind: ImageKind::Storage,
                 shape: ImageShape::D2,
-                component: Scalar::Float,
+                component: fixed.component,
                 arrayed: false,
                 multisampled: false,
                 depth: false,
-                format,
-                access: super::super::ACCESS_WRITE,
+                format: fixed.format,
+                access: fixed.access,
                 instructions: stores,
                 texel_swizzle: [2, 3, 4, 5],
             });
@@ -251,7 +340,12 @@ impl CanonicalSampledLayout {
     }
 
     pub fn validates(analysis: &Analysis, spec: &Specialization) -> bool {
-        let domain = if spec.images.iter().any(|b| b.component == Scalar::Uint) {
+        let domain = if analysis.program.stage != Stage::Compute
+            && spec
+                .images
+                .iter()
+                .any(|b| b.kind == ImageKind::Sampled && b.component == Scalar::Uint)
+        {
             CanonicalSampledDomain::FloatAndUint2D
         } else {
             CanonicalSampledDomain::Float
