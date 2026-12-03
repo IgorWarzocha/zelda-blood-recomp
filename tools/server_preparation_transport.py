@@ -1,9 +1,11 @@
 """Checked, atomic publication of the native preparation producer's files."""
+from contextlib import closing
 import hashlib
 import os
 from pathlib import Path, PurePosixPath
 import re
 import shlex
+import sqlite3
 import stat
 import tempfile
 
@@ -12,12 +14,72 @@ from server_verified_files import Parents, VerifiedFiles, identity
 
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 STAGE_PRODUCT_DIRS = {"originals", "native-artifacts", "native-eligibility"}
+NATIVE_PRODUCTS = "native-products.sqlite"
+PRODUCT_FILE = re.compile(
+    r"(native-artifacts)/([0-9a-f]{64})\.spv-cache\Z|"
+    r"(native-eligibility)/([0-9a-f]{64})\.eligibility\Z"
+)
+
+
+def product_locator(relative):
+    name = PRODUCT_FILE.fullmatch(str(relative))
+    if name is None:
+        return None
+    if name[1] is not None:
+        return 0, bytes.fromhex(name[2]), 64 * 1024**2
+    return 1, bytes.fromhex(name[4]), 4096
+
+
+def product_payload(db, locator):
+    row = db.execute(
+        "SELECT CASE WHEN length(payload)<=?3 THEN payload END "
+        "FROM products WHERE kind=?1 AND digest=?2", locator
+    ).fetchone()
+    if row is None:
+        return None
+    if not isinstance(row[0], bytes):
+        raise ValueError("invalid keyed native product extent")
+    return row[0]
+
+
+def read_product(root, relative):
+    locator = product_locator(relative)
+    db = safe_destination(root, Path(NATIVE_PRODUCTS))
+    if locator is None or not db.is_file():
+        return None
+    with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as connection:
+        return product_payload(connection, locator)
+
+
+def publish_product(root, db, locator, data):
+    kind, key, limit = locator
+    if len(data) > limit:
+        raise ValueError("producer file exceeds keyed native product extent")
+    with closing(sqlite3.connect(db, timeout=30)) as connection:
+        connection.execute("PRAGMA synchronous=NORMAL")
+        with connection:
+            connection.execute("BEGIN IMMEDIATE")
+            same = connection.execute(
+                "SELECT payload=?3 FROM products WHERE kind=?1 AND digest=?2", (kind, key, data)
+            ).fetchone()
+            if same != (1,):
+                if same is not None:
+                    revoke_archive_stage_pass(root)
+                connection.execute("INSERT OR REPLACE INTO products VALUES (?,?,?)", (kind, key, data))
 
 
 def revoke_archive_stage_pass(native_source):
     # Keep in sync with shader::native::ARCHIVE_STAGE_PASS. Caller owns the
     # destination profile lease; revoke before replacing or removing a key.
-    (native_source / "archive-stage-pass.receipt").unlink(missing_ok=True)
+    try:
+        (native_source / "archive-stage-pass.receipt").unlink()
+    except FileNotFoundError:
+        return
+    fd = os.open(native_source, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def atomic_text(path, value):
@@ -107,6 +169,10 @@ def _publish_files(session, records, verified, root, node):
         if target.is_file():
             if verified.digest(target, session._check)["sha256"] == digest:
                 continue
+        else:
+            payload = read_product(root, relative)
+            if payload is not None and hashlib.sha256(payload).hexdigest() == digest:
+                continue
         if node == "desktop" and root == session.source_root:
             raise ValueError(f"desktop producer file checksum mismatch: {relative}")
         checked.append((relative, digest))
@@ -116,27 +182,41 @@ def _publish_files(session, records, verified, root, node):
     for relative, expected in checked:
         session._check()
         target = safe_destination(root, relative)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        # Stream directly beside the final destination and hash in one pass
-        # for atomic visibility without staging copies or per-file fsync.
-        fd, temporary = tempfile.mkstemp(prefix=".transport-", dir=target.parent)
+        db = safe_destination(root, Path(NATIVE_PRODUCTS))
+        locator = product_locator(relative) if db.is_file() and not target.exists() else None
+        directory = root if locator is not None else target.parent
+        directory.mkdir(parents=True, exist_ok=True)
+        # Keep one bounded transfer beside its owner, without per-file fsync.
+        # A compact destination commits the checked bytes, not a loose copy.
+        fd, temporary = tempfile.mkstemp(prefix=".transport-", dir=directory)
         try:
-            with os.fdopen(fd, "wb") as output:
+            with os.fdopen(fd, "w+b") as output:
                 if node == "desktop":
                     local = safe_destination(session.source_root, relative)
-                    digest = hashlib.sha256()
-                    with local.open("rb") as incoming:
-                        while chunk := incoming.read(1024 * 1024):
-                            session._check()
-                            digest.update(chunk)
-                            output.write(chunk)
-                    actual = digest.hexdigest()
+                    payload = None if local.is_file() else read_product(session.source_root, relative)
+                    if payload is not None:
+                        output.write(payload)
+                        actual = hashlib.sha256(payload).hexdigest()
+                    else:
+                        digest = hashlib.sha256()
+                        with local.open("rb") as incoming:
+                            while chunk := incoming.read(1024 * 1024):
+                                session._check()
+                                digest.update(chunk)
+                                output.write(chunk)
+                        actual = digest.hexdigest()
                 else:
-                    actual = session.fetch_file(relative, output)
+                    actual = session.fetch_file(
+                        relative, output, **({"max_bytes": locator[2]} if locator is not None else {})
+                    )
                 output.flush()
+                if actual != expected:
+                    raise ValueError(f"producer file checksum mismatch: {relative}")
+                if locator is not None:
+                    output.seek(0)
+                    publish_product(root, db, locator, output.read(locator[2] + 1))
+                    continue
                 stamp = identity(os.fstat(output.fileno()))
-            if actual != expected:
-                raise ValueError(f"producer file checksum mismatch: {relative}")
             if relative.parts[0] in STAGE_PRODUCT_DIRS and target.exists():
                 revoke_archive_stage_pass(root)
             os.replace(temporary, target)

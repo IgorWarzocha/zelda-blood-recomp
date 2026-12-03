@@ -28,6 +28,7 @@ echo "Shader A/B overlay: $trial/profile (diagnostic only)" >&2
 if [ "$check" = yes ]; then
     exit 0
 fi
+export ZELDA_NATIVE_PRODUCTS_READ_ONLY=1
 exec python3 tools/run-game.py "$@" --profile "$trial/profile"
 """
 

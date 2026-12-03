@@ -12,6 +12,7 @@ pub fn prepare_shader_sources_with_assets(
     let failure = |detail: String| format!("shader archive preparation: {detail}");
     let root = cache.join("native-source");
     if let Some(inventory) = persistence::try_load_current(&root, romfs) {
+        shader::native::initialize_native_products(&root).map_err(failure)?;
         progress(0, 0)?;
         return Ok(inventory);
     }
@@ -125,6 +126,7 @@ pub fn prepare_shader_sources_with_assets(
     let inventory = assets.finish();
     let plan =
         persistence::write_plan(&root, &inventory, romfs, &before).map_err(|err| failure(err.0))?;
+    shader::native::initialize_native_products(&root).map_err(failure)?;
     eprintln!("shader: checked asset discovery plan {}", plan.display());
     Ok(inventory)
 }

@@ -1,6 +1,6 @@
 //! Selectively retain expensive immutable compiler results, never runtime owners.
-use super::{artifact_codec::Codec, *};
-use std::{borrow::Cow, fs, io::Read, path::Path};
+use super::{artifact_codec::Codec, preparation::product_files, *};
+use std::{borrow::Cow, io::Read, path::Path};
 
 const MAGIC: &[u8; 8] = b"TKNSPV03";
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -206,18 +206,9 @@ pub(super) fn load(
     source: &Source,
 ) -> Result<Option<Artifact>, String> {
     let path = path(root, key);
-    let file = match fs::File::open(&path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("read {}: {error}", path.display())),
+    let Some(bytes) = product_files::read(root, &path, product_files::Kind::Artifact, key)? else {
+        return Ok(None);
     };
-    if file.metadata().map_err(|e| e.to_string())?.len() > MAX_BYTES {
-        return Err("native artifact file exceeds ingestion limit".into());
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
     if bytes.len() < 80
         || bytes.len() as u64 > MAX_BYTES
         || &bytes[..8] != MAGIC
@@ -283,5 +274,11 @@ pub(super) fn remember(root: &Path, key: &[u8; 32], artifact: &Artifact) -> Resu
         &zstd::stream::encode_all(payload.as_slice(), 1).map_err(|e| e.to_string())?,
     );
     bytes.extend_from_slice(&crate::sha256::sha256(&bytes));
-    crate::ampere::provenance::publish_stage_product(root, &path(root, key), &bytes)
+    product_files::publish(
+        root,
+        &path(root, key),
+        product_files::Kind::Artifact,
+        key,
+        &bytes,
+    )
 }

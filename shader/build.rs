@@ -93,6 +93,14 @@ fn retention_source_digest(path: &std::path::Path, digest: [u8; 32]) -> [u8; 32]
 }
 
 fn eligibility_source_digest(path: &std::path::Path, digest: [u8; 32]) -> [u8; 32] {
+    if path == std::path::Path::new("src/native/eligibility.rs") {
+        // Loose files and keyed rows retain the same classification codec.
+        return equivalent_digest(
+            digest,
+            "9ecde6db9a5135aab903e7fc0a36b3399f505340f42df7946a8e8563d87b1517",
+            "97aa53c435a88f0e01fdbc08c4666b3ad0b12414bdf212f2dbfa6d29162e438c",
+        );
+    }
     if path == std::path::Path::new("eligibility_identity.rs") {
         // Only delegation to this digest mapping changed in the aggregator.
         return equivalent_digest(

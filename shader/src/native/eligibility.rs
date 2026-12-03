@@ -1,6 +1,6 @@
 //! Successful source analysis reduced to archive preparation eligibility.
-use super::{artifact_codec::Codec, *};
-use std::{fs, io::Read, path::Path};
+use super::{artifact_codec::Codec, preparation::product_files, *};
+use std::path::Path;
 
 const MAGIC: &[u8; 8] = b"TKNELG02";
 const MAX_BYTES: u64 = 4096;
@@ -44,9 +44,7 @@ impl Compiler {
     /// miss to the owning workers rather than analyze the source on the planner.
     pub fn retained_archive_eligibility(&self, source: &Source) -> Option<ArchiveEligibility> {
         let root = self.directory.as_ref()?;
-        load(&path(root, source), &key(source), source)
-            .ok()
-            .flatten()
+        load(root, &key(source), source).ok().flatten()
     }
 
     /// This receipt admits only archive preparation, not compilation, resource
@@ -56,9 +54,8 @@ impl Compiler {
         source: &Source,
     ) -> Result<ArchiveEligibility, CompileFailure> {
         let key = key(source);
-        let path = self.directory.as_ref().map(|root| path(root, source));
-        if let Some(path) = &path {
-            match load(path, &key, source) {
+        if let Some(root) = &self.directory {
+            match load(root, &key, source) {
                 Ok(Some(eligibility)) => {
                     self.archive_progress.cache_hits += 1;
                     return Ok(eligibility);
@@ -78,7 +75,7 @@ impl Compiler {
             }
             _ => ArchiveEligibility::Typed,
         };
-        if let Some((root, path)) = self.directory.as_ref().zip(path) {
+        if let Some(root) = &self.directory {
             let mut bytes = MAGIC.to_vec();
             bytes.extend_from_slice(&key);
             analysis.program.put(&mut bytes);
@@ -88,27 +85,41 @@ impl Compiler {
                 ArchiveEligibility::Graphics => 2,
             });
             bytes.extend_from_slice(&crate::sha256::sha256(&bytes));
-            crate::ampere::provenance::publish_stage_product(root, &path, &bytes)
-                .map_err(CompileFailure::SourcePersistence)?;
+            product_files::publish(
+                root,
+                &path(root, source),
+                product_files::Kind::Eligibility,
+                &key,
+                &bytes,
+            )
+            .map_err(CompileFailure::SourcePersistence)?;
         }
         Ok(eligibility)
     }
 }
 
 pub(super) fn load(
-    path: &Path,
+    root: &Path,
     key: &[u8; 32],
     source: &Source,
 ) -> Result<Option<ArchiveEligibility>, String> {
-    let file = match fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("read {}: {error}", path.display())),
+    let Some(bytes) = product_files::read(
+        root,
+        &path(root, source),
+        product_files::Kind::Eligibility,
+        key,
+    )?
+    else {
+        return Ok(None);
     };
-    let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
+    decode(&bytes, key, source).map(Some)
+}
+
+pub(super) fn decode(
+    bytes: &[u8],
+    key: &[u8; 32],
+    source: &Source,
+) -> Result<ArchiveEligibility, String> {
     if bytes.len() < 73
         || bytes.len() as u64 > MAX_BYTES
         || &bytes[..8] != MAGIC
@@ -126,14 +137,14 @@ pub(super) fn load(
         return Err("native eligibility program mismatch".into());
     }
     match input {
-        [0] => Ok(Some(ArchiveEligibility::Typed)),
-        [1] if program.stage == Stage::Compute => Ok(Some(ArchiveEligibility::Compute)),
+        [0] => Ok(ArchiveEligibility::Typed),
+        [1] if program.stage == Stage::Compute => Ok(ArchiveEligibility::Compute),
         [2] if matches!(
             program.stage,
             Stage::Vertex | Stage::Fragment | Stage::Task | Stage::Mesh
         ) =>
         {
-            Ok(Some(ArchiveEligibility::Graphics))
+            Ok(ArchiveEligibility::Graphics)
         }
         _ => Err("native eligibility classification/trailing bytes mismatch".into()),
     }

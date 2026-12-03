@@ -75,7 +75,8 @@ def compile_delta(out, producer, temporary):
             receipt = out / f'batch-{offset}.jsonl'
             with receipt.open('x') as report:
                 subprocess.run([producer, '--compile-selected', request_file, todo],
-                               stdout=report, stderr=errors, check=True)
+                               stdout=report, stderr=errors, check=True,
+                               env=os.environ | {'ZELDA_NATIVE_PRODUCTS_READ_ONLY': '1'})
             rows = records(receipt)
             if sorted(row['canonical'] for row in rows) != sorted(key for key, _ in batch):
                 raise ValueError(f'incomplete compiler receipt: {receipt}')

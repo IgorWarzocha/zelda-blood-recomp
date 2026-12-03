@@ -8,7 +8,7 @@ const NAME: &str = n::ARCHIVE_STAGE_PASS;
 // Original GPL candidates add at most one digest per archive source.
 const LIMIT: u64 = 16 * 1024 * 1024;
 // Bump when the archive stage/candidate planning or report contract changes.
-const VERSION: u32 = 7;
+const VERSION: u32 = 8;
 
 #[derive(Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct Inputs {
@@ -65,7 +65,7 @@ impl Stamp {
             // not additive product publication. Destructive writers revoke the
             // receipt before mutating a nested key.
             size: if directory { 0 } else { meta.len() },
-            born: if directory { meta.created().ok() } else { None },
+            born: meta.created().ok(),
             mtime: if directory {
                 (0, 0)
             } else {
@@ -78,6 +78,18 @@ impl Stamp {
             },
         }))
     }
+
+    fn product_database(path: &Path) -> Result<Option<Self>, Error> {
+        let Some(mut stamp) = Self::capture(path, false)? else {
+            return Ok(None);
+        };
+        // Appending a product cannot invalidate the pass. Supported repairs
+        // and retirement revoke it before publication; owner replacement does.
+        stamp.size = 0;
+        stamp.mtime = (0, 0);
+        stamp.ctime = (0, 0);
+        Ok(Some(stamp))
+    }
 }
 
 /// Supported producers atomically add immutable keys. Their replacement/repair
@@ -87,6 +99,7 @@ impl Stamp {
 #[derive(Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct Store {
     originals: Option<Stamp>,
+    products: Option<Stamp>,
     artifacts: Option<Stamp>,
     eligibility: Option<Stamp>,
     inventory: Option<Stamp>,
@@ -98,6 +111,7 @@ impl Store {
     pub fn capture(root: &Path) -> Result<Self, Error> {
         Ok(Self {
             originals: Stamp::capture(&root.join(shader::archive::ORIGINAL_STORE), false)?,
+            products: Stamp::product_database(&root.join(n::NATIVE_PRODUCTS))?,
             artifacts: Stamp::capture(&root.join("native-artifacts"), true)?,
             eligibility: Stamp::capture(&root.join("native-eligibility"), true)?,
             inventory: Stamp::capture(&root.join("native-programs.inventory"), false)?,
@@ -153,6 +167,7 @@ impl Receipt {
         if !report.is_accounted()
             || !self.store.has_discovery()
             || (report.products != 0 || report.candidate_products != 0)
+                && self.store.products.is_none()
                 && self.store.artifacts.is_none()
         {
             return Err("archive stage pass did not publish its full work accounting".into());

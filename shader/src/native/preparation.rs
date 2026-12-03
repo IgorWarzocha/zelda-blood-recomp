@@ -7,9 +7,11 @@ use super::*;
 mod cold;
 mod graphics_requests;
 mod image_family;
+pub(super) mod product_files;
 mod source_analysis;
 mod source_owners;
 mod vertex;
+pub use product_files::{NATIVE_PRODUCTS, initialize_native_products, seal_native_products};
 pub use cold::ColdRequest;
 pub use graphics_requests::{GraphicsDeclaration, GraphicsRequest};
 pub use image_family::{

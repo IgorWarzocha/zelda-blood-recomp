@@ -1,7 +1,9 @@
 """Readers for the native shader cache's diagnostic evidence records."""
 
+from contextlib import closing
 import hashlib
 import re
+import sqlite3
 import struct
 import subprocess
 
@@ -17,7 +19,10 @@ def key(text):
 
 
 def checked(path, magic):
-    data = path.read_bytes()
+    return checked_bytes(path, path.read_bytes(), magic)
+
+
+def checked_bytes(path, data, magic):
     if len(data) < 40 or data[:8] != magic or sha(data[:-32]) != data[-32:]:
         raise ValueError(f"{path}: invalid {magic.decode()} record or checksum")
     return data[:-32]
@@ -57,7 +62,19 @@ def command(args, data):
 
 def fragment_artifact(root, canonical):
     path = root / "native-artifacts" / (key(canonical) + ".spv-cache")
-    data = checked(path, b"TKNSPV03")
+    db = root / "native-products.sqlite"
+    raw = None
+    if not path.exists() and db.is_file():
+        with closing(sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)) as source:
+            row = source.execute(
+                "SELECT CASE WHEN length(payload)<=67108864 THEN payload END "
+                "FROM products WHERE kind=0 AND digest=?", (bytes.fromhex(canonical),)
+            ).fetchone()
+            if row is not None:
+                if not isinstance(row[0], bytes):
+                    raise ValueError(f"{db}:{canonical}: invalid artifact extent")
+                raw = row[0]
+    data = checked(path, b"TKNSPV03") if raw is None else checked_bytes(f"{db}:{canonical}", raw, b"TKNSPV03")
     if data[8:40].hex() != canonical:
         raise ValueError(f"{path}: canonical key mismatch")
     size = struct.unpack_from("<Q", data, 40)[0]

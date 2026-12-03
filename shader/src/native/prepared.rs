@@ -1,4 +1,5 @@
 //! Checked publication/ingestion of complete production preparation products.
+use super::preparation::product_files::{self, Kind};
 use super::*;
 
 /// Immutable compiler demand. The live declaration stays exact while its
@@ -221,7 +222,13 @@ impl Compiler {
         let root = self.directory.as_ref().ok_or_else(|| {
             CompileFailure::SourcePersistence("preparation source directory missing".into())
         })?;
-        let mut files = vec![file(root, artifact_store::path(root, &key))?];
+        let path = artifact_store::path(root, &key);
+        let bytes = product_files::read(root, &path, Kind::Artifact, &key)
+            .map_err(CompileFailure::SourcePersistence)?
+            .ok_or_else(|| {
+                CompileFailure::SourcePersistence("prepared artifact missing from its store".into())
+            })?;
+        let mut files = vec![file(root, path, &bytes)?];
         files.extend(self.prepared_eligibility_files(source)?);
         Ok(files)
     }
@@ -234,25 +241,27 @@ impl Compiler {
             CompileFailure::SourcePersistence("preparation source directory missing".into())
         })?;
         let path = eligibility::path(root, source);
-        let receipt = eligibility::load(&path, &eligibility::key(source), source)
-            .map_err(CompileFailure::SourcePersistence)?;
-        if receipt.is_some() {
-            Ok(vec![file(root, path)?])
-        } else {
-            Ok(Vec::new())
-        }
+        let key = eligibility::key(source);
+        let Some(bytes) = product_files::read(root, &path, Kind::Eligibility, &key)
+            .map_err(CompileFailure::SourcePersistence)?
+        else {
+            return Ok(Vec::new());
+        };
+        eligibility::decode(&bytes, &key, source).map_err(CompileFailure::SourcePersistence)?;
+        Ok(vec![file(root, path, &bytes)?])
     }
 }
 
-fn file(root: &std::path::Path, path: PathBuf) -> Result<(PathBuf, [u8; 32]), CompileFailure> {
-    let bytes = std::fs::read(&path).map_err(|error| {
-        CompileFailure::SourcePersistence(format!("prepared file {}: {error}", path.display()))
-    })?;
+fn file(
+    root: &std::path::Path,
+    path: PathBuf,
+    bytes: &[u8],
+) -> Result<(PathBuf, [u8; 32]), CompileFailure> {
     let relative = path
         .strip_prefix(root)
         .map_err(|error| {
             CompileFailure::SourcePersistence(format!("prepared file escaped root: {error}"))
         })?
         .to_owned();
-    Ok((relative, crate::sha256::sha256(&bytes)))
+    Ok((relative, crate::sha256::sha256(bytes)))
 }

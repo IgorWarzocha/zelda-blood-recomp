@@ -488,6 +488,7 @@ fn publish(
     if inputs != receipt::Inputs::capture(romfs, target)? {
         return Err("archive stage pass inputs changed during preparation".into());
     }
+    n::seal_native_products(root)?;
     receipt::Receipt {
         inputs,
         store: receipt::Store::capture(root)?,

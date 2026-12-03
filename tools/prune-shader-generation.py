@@ -2,16 +2,20 @@
 """Dry-run or remove attributed products of an explicitly retired native compiler."""
 import argparse
 from collections import defaultdict
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import stat
 
-from server_preparation_transport import HEX, revoke_archive_stage_pass, safe_destination
+from server_preparation_transport import (
+    HEX, NATIVE_PRODUCTS, product_locator, product_payload, revoke_archive_stage_pass,
+    safe_destination,
+)
 
 
 ARTIFACT = re.compile(r"native-artifacts/([a-f0-9]{64}\.spv-cache)\Z")
@@ -113,6 +117,36 @@ def prune(args):
         prune_locked(args, profile)
 
 
+def compact_artifacts(root, keys, apply):
+    db = safe_destination(root, Path(NATIVE_PRODUCTS))
+    if not db.is_file():
+        return 0
+    count = size = unproved = 0
+    uri = f"{db.as_uri()}?mode={'rw' if apply else 'ro'}"
+    with closing(sqlite3.connect(uri, uri=True, timeout=30)) as connection, connection:
+        if apply:
+            connection.execute("BEGIN IMMEDIATE")
+        for name, digests in keys.items():
+            locator = product_locator(f"native-artifacts/{name}")
+            data = product_payload(connection, locator)
+            if data is None:
+                continue
+            kind, digest, _ = locator
+            if (data[:8] not in ARTIFACT_FORMATS or data[8:40] != digest
+                    or hashlib.sha256(data).hexdigest() not in digests):
+                unproved += 1
+                continue
+            if apply:
+                if count == 0:
+                    revoke_archive_stage_pass(root)
+                connection.execute("DELETE FROM products WHERE kind=? AND digest=?", (kind, digest))
+            count += 1
+            size += len(data)
+    print(f"{'Removed' if apply else 'Would remove'} {count} keyed artifacts; "
+          f"{size:,} payload bytes, without shrinking the database")
+    return unproved
+
+
 def prune_locked(args, profile):
     cache = safe_destination(profile, Path("shader-cache"))
     root = safe_destination(cache, Path("native-source"))
@@ -145,6 +179,7 @@ def prune_locked(args, profile):
         else:
             unproved += 1
     reports = list(coverage(root, args.retired_compiler))
+    unproved += compact_artifacts(root, keys, args.apply)
     if args.apply and artifacts:
         revoke_archive_stage_pass(root)
     for label, files in (("artifacts", artifacts), ("coverage", reports), ("job receipts", journals)):
@@ -168,5 +203,5 @@ if __name__ == "__main__":
     parser.add_argument("--apply", action="store_true", help="delete matched files instead of just reporting them")
     try:
         prune(parser.parse_args())
-    except (OSError, ValueError, KeyError) as error:
+    except (OSError, ValueError, KeyError, sqlite3.Error) as error:
         parser.exit(1, f"prune-shader-generation: {error}\n")
