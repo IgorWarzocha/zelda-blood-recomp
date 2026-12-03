@@ -57,23 +57,24 @@ impl Recorder<'_> {
         &self,
         src: &Surface,
         from: TextureRegion,
+        src_format: Format,
         dst: &Surface,
         to: TextureRegion,
-        format: Format,
+        dst_format: Format,
     ) -> Result<Decode, Error> {
         if src.0.info.format != dst.0.info.format || from.extent != to.extent {
             return Err(Error::Invalid(
                 "ASTC block copy needs matching format and extent",
             ));
         }
-        let origin = Blocks::get(src, format, from)?;
-        let plan = Plan::new(dst, format, to, origin.pitch, origin.slice)?;
-        let upload = plan.capture(dst, format, origin.span)?;
+        let origin = Blocks::get(src, src_format, from)?;
+        let plan = Plan::new(dst, dst_format, to, origin.pitch, origin.slice)?;
+        let upload = plan.capture(dst, dst_format, origin.span)?;
         Ok(Decode {
             image: dst.clone(),
             payload: super::Payload {
                 workspace: self.astc.workspace(dst)?,
-                format,
+                format: dst_format,
                 uploads: vec![upload],
                 layers: Vec::new(),
             },

@@ -5,24 +5,36 @@ mod plan;
 mod record;
 mod transfer;
 mod workspace {
-    //! One descriptorless decoder and bounded pixel strip per native device.
-    use super::{Format, plan::PIXEL_BYTES};
+    //! One descriptorless decoder and bounded pixel/BC7 strips per native device.
+    use super::{
+        Format,
+        plan::{BC7_BYTES, PIXEL_BYTES},
+    };
     use crate::{Error, allocation::Buffer, context::Context, kernel::Kernel};
     use ash::vk;
-    use native_vk::graphics::{ASTC_BLOCK_PLANE_SPIRV, ASTC_TABLES};
+    use native_vk::graphics::{ASTC_BC7_ENCODE_SPIRV, ASTC_BLOCK_PLANE_SPIRV, ASTC_TABLES};
     use std::sync::Arc;
 
     pub(super) struct Workspace {
         pipeline: Kernel,
+        bc7_pipeline: Option<Kernel>,
         pub pixels: Arc<Buffer>,
+        pub bc7_blocks: Option<Arc<Buffer>>,
         tables: Arc<Buffer>,
     }
 
     impl Workspace {
         pub fn new(ctx: &Arc<Context>) -> Result<Self, Error> {
+            let bc7 = ctx.caps.core.texture_compression_bc != 0;
             Ok(Self {
                 pipeline: Kernel::new(ctx, ASTC_BLOCK_PLANE_SPIRV, 64, "nvn.astc_blocks")?,
+                bc7_pipeline: bc7
+                    .then(|| Kernel::new(ctx, ASTC_BC7_ENCODE_SPIRV, 32, "nvn.astc_bc7"))
+                    .transpose()?,
                 pixels: Buffer::new(ctx, PIXEL_BYTES, false)?,
+                bc7_blocks: bc7
+                    .then(|| Buffer::new(ctx, BC7_BYTES, false))
+                    .transpose()?,
                 tables: Buffer::upload(ctx, &ASTC_TABLES)?,
             })
         }
@@ -71,6 +83,39 @@ mod workspace {
                 d.cmd_dispatch(cmd, bx.div_ceil((64 / (bw * bh)).max(1)), by, layers);
             }
         }
+        pub fn dispatch_bc7(&self, cmd: vk::CommandBuffer, [width, height]: [u32; 2], layers: u32) {
+            let pipeline = self
+                .bc7_pipeline
+                .as_ref()
+                .expect("BC7 encoder pipeline required for BC7 ASTC target");
+            let blocks = self
+                .bc7_blocks
+                .as_ref()
+                .expect("BC7 scratch buffer required for BC7 ASTC target");
+            let bx = width.div_ceil(4);
+            let by = height.div_ceil(4);
+            let words = [width, height, bx, by];
+            let addresses = [self.pixels.address, blocks.address];
+            let push: [u8; 32] = std::array::from_fn(|i| {
+                if i < 16 {
+                    words[i / 4].to_le_bytes()[i % 4]
+                } else {
+                    addresses[(i - 16) / 8].to_le_bytes()[i % 8]
+                }
+            });
+            let d = &pipeline.ctx.vk;
+            unsafe {
+                d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipeline.handle);
+                d.cmd_push_constants(
+                    cmd,
+                    pipeline.layout,
+                    vk::ShaderStageFlags::COMPUTE,
+                    0,
+                    &push,
+                );
+                d.cmd_dispatch(cmd, bx.div_ceil(8), by.div_ceil(8), layers);
+            }
+        }
     }
 }
 use crate::{
@@ -83,17 +128,26 @@ use std::sync::{Arc, Mutex};
 pub(crate) use transfer::Read;
 use workspace::Workspace;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Format {
     block: [u32; 2],
     srgb: bool,
+    bc7: bool,
 }
 
 impl Format {
     /// Allocation and pre-realization view qualification must select the same
     /// physical format from the original enabled device features.
     pub fn emulated(format: vk::Format, native_ldr: bool) -> Option<Self> {
-        if native_ldr { None } else { Self::of(format) }
+        Self::emulated_for(format, native_ldr, false)
+    }
+
+    pub fn emulated_for(format: vk::Format, native_ldr: bool, bc7: bool) -> Option<Self> {
+        if native_ldr {
+            None
+        } else {
+            Self::of(format).map(|f| f.with_bc7(bc7))
+        }
     }
 
     pub fn of(format: vk::Format) -> Option<Self> {
@@ -107,14 +161,24 @@ impl Format {
         Some(Self {
             block: [block.width, block.height],
             srgb: i % 2 != 0,
+            bc7: false,
         })
     }
 
+    pub fn with_bc7(self, bc7: bool) -> Self {
+        Self { bc7, ..self }
+    }
+
+    pub fn is_bc7(self) -> bool {
+        self.bc7
+    }
+
     pub fn decoded(self) -> vk::Format {
-        if self.srgb {
-            vk::Format::R8G8B8A8_SRGB
-        } else {
-            vk::Format::R8G8B8A8_UNORM
+        match (self.bc7, self.srgb) {
+            (true, true) => vk::Format::BC7_SRGB_BLOCK,
+            (true, false) => vk::Format::BC7_UNORM_BLOCK,
+            (false, true) => vk::Format::R8G8B8A8_SRGB,
+            (false, false) => vk::Format::R8G8B8A8_UNORM,
         }
     }
 }
@@ -211,6 +275,18 @@ impl Decoder {
         region: TextureRegion,
         blocks: &Blocks,
     ) -> Result<Decode, Error> {
+        let decode_region = plan::bc7_aligned_region(image, format, region);
+        let (region, aligned) = if decode_region == region {
+            (region, None)
+        } else {
+            let plane = image
+                .0
+                .encoded
+                .get()
+                .ok_or(Error::Invalid("ASTC encoded plane missing"))?;
+            (decode_region, Some(plane.blocks(format, decode_region)?))
+        };
+        let blocks = aligned.as_ref().unwrap_or(blocks);
         let plan = plan::Plan::new(image, format, region, blocks.pitch, blocks.slice)?;
         if plan.bytes != blocks.span.len {
             return Err(Error::Invalid("ASTC encoded producer extent"));
@@ -350,7 +426,14 @@ impl Decoder {
         }
         let workspace = Arc::new(Workspace::new(&image.0.ctx)?);
         *cached = Some(workspace.clone());
-        eprintln!("nvn: ASTC LDR GPU decoder selected; guest storage remains compressed");
+        let target = if workspace.bc7_blocks.is_some() {
+            "BC7"
+        } else {
+            "RGBA8"
+        };
+        eprintln!(
+            "nvn: ASTC LDR GPU decoder selected (target={target}); guest storage remains compressed"
+        );
         Ok(workspace)
     }
 }

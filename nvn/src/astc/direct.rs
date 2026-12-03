@@ -10,6 +10,9 @@ pub(crate) const STORAGE_FORMAT: vk::Format = vk::Format::R8G8B8A8_UINT;
 const MIN_BASE_BYTES: u64 = 32 << 20;
 
 pub(crate) fn eligible(ctx: &Context, info: TextureInfo, format: Format) -> bool {
+    if format.is_bc7() {
+        return false;
+    }
     let [w, h, d] = info.extent;
     let [x, y, z] = groups([w, h], format, info.layers);
     let limits = ctx.caps.limits.max_compute_work_group_count;

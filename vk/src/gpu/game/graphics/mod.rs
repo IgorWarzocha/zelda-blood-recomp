@@ -6,6 +6,8 @@ mod astc {
 pub use astc::ASTC_TABLES;
 pub const ASTC_BLOCK_PLANE_SPIRV: &[u8] = include_bytes!("astc/blocks.comp.spv");
 pub const ASTC_DIRECT_IMAGE_SPIRV: &[u8] = include_bytes!("astc/direct.comp.spv");
+pub const ASTC_BC7_ENCODE_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/astc-bc7.comp.spv"));
 pub const TILED_ALIAS_SPIRV: &[u8] = include_bytes!("detile/alias.comp.spv");
 
 pub(super) mod command;

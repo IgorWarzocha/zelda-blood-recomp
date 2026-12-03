@@ -158,11 +158,15 @@ impl Image {
     ) -> Result<Surface, Error> {
         let [width, height, depth] = desc.extent;
         let tiling = vk::ImageTiling::OPTIMAL;
-        let astc = crate::astc::Format::emulated(
+        let mut astc = crate::astc::Format::emulated_for(
             desc.format,
             ctx.caps.core.texture_compression_astc_ldr != 0,
+            ctx.caps.core.texture_compression_bc != 0
+                && !desc.usage.intersects(
+                    vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::COLOR_ATTACHMENT,
+                ),
         );
-        let format = astc.map_or(desc.format, |f| f.decoded());
+        let mut format = astc.map_or(desc.format, |f| f.decoded());
         if astc.is_some()
             && (desc.samples != 1
                 || !(vk::ImageUsageFlags::SAMPLED
@@ -181,9 +185,9 @@ impl Image {
         {
             return Err(Error::Invalid("texture geometry"));
         }
-        let block_views = (vk::Format::BC1_RGB_UNORM_BLOCK.as_raw()
-            ..=vk::Format::BC7_SRGB_BLOCK.as_raw())
-            .contains(&format.as_raw())
+        let block_views = astc.is_none()
+            && (vk::Format::BC1_RGB_UNORM_BLOCK.as_raw()..=vk::Format::BC7_SRGB_BLOCK.as_raw())
+                .contains(&format.as_raw())
             && desc.flags.contains(vk::ImageCreateFlags::MUTABLE_FORMAT);
         let mut formats = Vec::new();
         if block_views {
@@ -217,7 +221,42 @@ impl Image {
         let mut flags = desc.flags;
         let mut usage = desc.usage;
         let mut limits = None;
+        if astc.is_some_and(|f| f.is_bc7()) {
+            let candidate = [vk::Format::BC7_UNORM_BLOCK, vk::Format::BC7_SRGB_BLOCK];
+            let mut bc7_list = vk::ImageFormatListCreateInfo::default().view_formats(&candidate);
+            let mut query = vk::PhysicalDeviceImageFormatInfo2::default()
+                .format(format)
+                .ty(desc.kind)
+                .tiling(tiling)
+                .usage(usage)
+                .flags(flags);
+            if flags.contains(vk::ImageCreateFlags::MUTABLE_FORMAT) {
+                query = query.push_next(&mut bc7_list);
+            }
+            let mut properties = vk::ImageFormatProperties2::default();
+            match unsafe {
+                ctx.instance.get_physical_device_image_format_properties2(
+                    ctx.physical,
+                    &query,
+                    &mut properties,
+                )
+            } {
+                Ok(()) if fits(desc, samples, properties.image_format_properties) => {
+                    limits = Some(properties.image_format_properties);
+                    if flags.contains(vk::ImageCreateFlags::MUTABLE_FORMAT) {
+                        formats.extend(candidate);
+                    }
+                }
+                Ok(()) | Err(vk::Result::ERROR_FORMAT_NOT_SUPPORTED) => {
+                    astc = astc.map(|f| f.with_bc7(false));
+                    format = astc.unwrap().decoded();
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let mut storage_seed = false;
         if initial
+            && limits.is_none()
             && let Some(astc) = astc
             && crate::astc::direct::eligible(ctx, desc, astc)
         {
@@ -243,6 +282,7 @@ impl Image {
             } {
                 Ok(()) if fits(desc, samples, properties.image_format_properties) => {
                     limits = Some(properties.image_format_properties);
+                    storage_seed = true;
                     flags = private_flags;
                     usage = private_usage;
                     formats.extend(candidate);
@@ -253,18 +293,17 @@ impl Image {
                 Err(error) => return Err(error.into()),
             }
         }
-        let storage_seed = limits.is_some();
-        let mut list = vk::ImageFormatListCreateInfo::default().view_formats(&formats);
-        let mut query = vk::PhysicalDeviceImageFormatInfo2::default()
-            .format(format)
-            .ty(desc.kind)
-            .tiling(tiling)
-            .usage(desc.usage)
-            .flags(desc.flags);
-        if block_views {
-            query = query.push_next(&mut list);
-        }
         if limits.is_none() {
+            let mut query_list = vk::ImageFormatListCreateInfo::default().view_formats(&formats);
+            let mut query = vk::PhysicalDeviceImageFormatInfo2::default()
+                .format(format)
+                .ty(desc.kind)
+                .tiling(tiling)
+                .usage(desc.usage)
+                .flags(desc.flags);
+            if !formats.is_empty() {
+                query = query.push_next(&mut query_list);
+            }
             let mut properties = vk::ImageFormatProperties2::default();
             unsafe {
                 ctx.instance.get_physical_device_image_format_properties2(
@@ -282,6 +321,7 @@ impl Image {
             height,
             depth,
         };
+        let mut create_list = vk::ImageFormatListCreateInfo::default().view_formats(&formats);
         let mut info = vk::ImageCreateInfo::default()
             .image_type(desc.kind)
             .format(format)
@@ -293,8 +333,8 @@ impl Image {
             .samples(samples)
             .usage(usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
-        if block_views || storage_seed {
-            info = info.push_next(&mut list);
+        if !formats.is_empty() {
+            info = info.push_next(&mut create_list);
         }
         let handle = unsafe { ctx.vk.create_image(&info, None) }?;
         let request = allocation::Request::image(ctx, handle);

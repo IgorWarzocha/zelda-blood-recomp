@@ -125,7 +125,13 @@ impl Recorder<'_> {
         }
         let a = from.prepare(src)?.copy;
         let b = to.prepare(dst)?.copy;
-        if src.0.format != dst.0.format
+        let astc = src.0.astc.is_some() || dst.0.astc.is_some();
+        let same_format = if astc {
+            src.0.astc.is_some() && dst.0.astc.is_some() && src.0.info.format == dst.0.info.format
+        } else {
+            src.0.format == dst.0.format
+        };
+        if !same_format
             || src.0.info.samples != dst.0.info.samples
             || from.aspects != to.aspects
             || !src.0.info.usage.contains(vk::ImageUsageFlags::TRANSFER_SRC)
@@ -143,8 +149,10 @@ impl Recorder<'_> {
         {
             return Err(Error::Invalid("overlapping image copy"));
         }
-        let command = if let Some(format) = src.0.astc.or(dst.0.astc) {
-            Command::Blocks(Arc::new(self.move_astc(src, from, dst, to, format)?))
+        let command = if let (Some(src_format), Some(dst_format)) = (src.0.astc, dst.0.astc) {
+            Command::Blocks(Arc::new(
+                self.move_astc(src, from, src_format, dst, to, dst_format)?,
+            ))
         } else if from.extent == to.extent {
             Command::Copy(
                 vk::ImageCopy::default()

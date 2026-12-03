@@ -259,19 +259,19 @@ impl Lane {
             0
         };
         let live = need + plan.encoded + padded as u64;
-        if self.busy(live).is_some() {
+        if !self.pending.is_empty() {
             self.retire(timeline, family)?;
-            if let Some(reason) = self.busy(live) {
-                platform::frame_trace::event(
-                    "nvn_texture_lane_decline",
-                    format_args!(
-                        "reason={reason} packed_bytes={bytes} request={live} slots={} live_bytes={}",
-                        self.pending.len(),
-                        self.live_bytes
-                    ),
-                );
-                return Ok(None);
-            }
+        }
+        if let Some(reason) = self.busy(live) {
+            platform::frame_trace::event(
+                "nvn_texture_lane_decline",
+                format_args!(
+                    "reason={reason} packed_bytes={bytes} request={live} slots={} live_bytes={}",
+                    self.pending.len(),
+                    self.live_bytes
+                ),
+            );
+            return Ok(None);
         }
         let ctx = &timeline.ctx;
         let idle_scratch = self.idle_scratch.iter().position(|b| b.size == need);

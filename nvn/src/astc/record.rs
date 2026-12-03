@@ -71,7 +71,15 @@ impl Payload {
                         self.format,
                         [1, 0],
                     );
-                    self.copy_pixels(surface, command, c.decoded, &c.copy);
+                    self.copy_strip(
+                        surface,
+                        command,
+                        c.extent,
+                        1,
+                        c.decoded,
+                        c.bc7_bytes,
+                        &c.copy,
+                    );
                 }
             }
         }
@@ -137,7 +145,15 @@ impl Payload {
                     self.format,
                     [region.layer_count, batch.stride],
                 );
-                self.copy_pixels(surface, command, batch.pixels, &batch.copy);
+                self.copy_strip(
+                    surface,
+                    command,
+                    batch.extent,
+                    region.layer_count,
+                    batch.pixels,
+                    batch.bc7_bytes,
+                    &batch.copy,
+                );
             }
             chunks += u64::from(region.layer_count);
             pixels += batch.pixels;
@@ -154,17 +170,65 @@ impl Payload {
         }
     }
 
-    unsafe fn copy_pixels(
+    unsafe fn copy_strip(
         &self,
         surface: &Surface,
         command: vk::CommandBuffer,
-        size: u64,
+        extent: [u32; 2],
+        layers: u32,
+        pixel_bytes: u64,
+        bc7_bytes: u64,
         copy: &vk::BufferImageCopy,
     ) {
         let image = &surface.0;
         let d = &image.ctx.vk;
         let pixels = self.workspace.pixels.handle;
-        let after = [buffer_range(pixels, 0, size)
+        if self.format.is_bc7() {
+            debug_assert!(copy.image_offset.x % 4 == 0 && copy.image_offset.y % 4 == 0);
+            let bc7 = self
+                .workspace
+                .bc7_blocks
+                .as_ref()
+                .expect("BC7 scratch buffer required for BC7 ASTC target")
+                .handle;
+            let before_bc7 = [
+                buffer_range(pixels, 0, pixel_bytes)
+                    .src_stage_mask(P::COMPUTE_SHADER)
+                    .src_access_mask(A::SHADER_STORAGE_WRITE)
+                    .dst_stage_mask(P::COMPUTE_SHADER)
+                    .dst_access_mask(A::SHADER_STORAGE_READ),
+                buffer_range(bc7, 0, bc7_bytes)
+                    .src_stage_mask(P::COPY | P::COMPUTE_SHADER)
+                    .src_access_mask(A::TRANSFER_READ | A::SHADER_STORAGE_WRITE)
+                    .dst_stage_mask(P::COMPUTE_SHADER)
+                    .dst_access_mask(A::SHADER_STORAGE_WRITE),
+            ];
+            let after_bc7 = [buffer_range(bc7, 0, bc7_bytes)
+                .src_stage_mask(P::COMPUTE_SHADER)
+                .src_access_mask(A::SHADER_STORAGE_WRITE)
+                .dst_stage_mask(P::COPY)
+                .dst_access_mask(A::TRANSFER_READ)];
+            unsafe {
+                d.cmd_pipeline_barrier2(
+                    command,
+                    &vk::DependencyInfo::default().buffer_memory_barriers(&before_bc7),
+                );
+                self.workspace.dispatch_bc7(command, extent, layers);
+                d.cmd_pipeline_barrier2(
+                    command,
+                    &vk::DependencyInfo::default().buffer_memory_barriers(&after_bc7),
+                );
+                d.cmd_copy_buffer_to_image(
+                    command,
+                    bc7,
+                    image.handle,
+                    vk::ImageLayout::GENERAL,
+                    std::slice::from_ref(copy),
+                );
+            }
+            return;
+        }
+        let after = [buffer_range(pixels, 0, pixel_bytes)
             .src_stage_mask(P::COMPUTE_SHADER)
             .src_access_mask(A::SHADER_STORAGE_WRITE)
             .dst_stage_mask(P::COPY)
@@ -188,7 +252,7 @@ impl Payload {
 fn scratch_write(buffer: vk::Buffer, size: u64) -> vk::BufferMemoryBarrier2<'static> {
     buffer_range(buffer, 0, size)
         .src_stage_mask(P::COPY | P::COMPUTE_SHADER)
-        .src_access_mask(A::TRANSFER_READ | A::SHADER_STORAGE_WRITE)
+        .src_access_mask(A::TRANSFER_READ | A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE)
         .dst_stage_mask(P::COMPUTE_SHADER)
         .dst_access_mask(A::SHADER_STORAGE_WRITE)
 }

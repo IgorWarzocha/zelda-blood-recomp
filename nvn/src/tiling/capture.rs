@@ -21,11 +21,12 @@ use std::{
 
 // System memory, not BAR/VRAM. Captures replace existing RAM snapshots;
 // catalogue retention, producer jobs and idle pages share this ceiling.
-const BASE_BYTES: u64 = 512 << 20;
-const MAX_BYTES: u64 = 1 << 30;
+const BASE_BYTES: u64 = 192 << 20;
+const MAX_BYTES: u64 = 256 << 20;
 const SYSTEM_RESERVE: u64 = 4 << 30;
 const PAGES: usize = 768;
 const IDLE_BYTES: u64 = 32 << 20;
+const MAX_IDLE_PAGE_BYTES: u64 = 4 << 20;
 const MAX_LINEAR: u64 = 128 << 20;
 
 /// A private upload slot reserved before the ordered CPU source observation.
@@ -163,8 +164,9 @@ impl Bank {
             return Err("size");
         }
         let capacity = match aligned {
-            0..=65536 => 1 << 20,
-            65537..=2097152 => 4 << 20,
+            0..=65536 => 512 << 10,
+            65537..=524288 => 2 << 20,
+            524289..=2097152 => 4 << 20,
             _ => aligned.checked_next_multiple_of(4096).ok_or("size")?,
         };
         loop {
@@ -173,30 +175,61 @@ impl Bank {
                 if state.unavailable {
                     return Err("memory-type");
                 }
-                for page in &state.pages {
-                    if page.buffer.size >= aligned
+                // Prefer fuller non-empty pages so sparsely-occupied pages drain
+                // to zero and release their GTT backing promptly.
+                let mut best_used: Option<(usize, u64)> = None;
+                let mut best_idle: Option<(usize, u64)> = None;
+                for (i, page) in state.pages.iter().enumerate() {
+                    let used = page.used.load(Ordering::Relaxed);
+                    if page.buffer.size - used < aligned {
+                        continue;
+                    }
+                    if used > 0 {
+                        if best_used.is_none_or(|(_, u)| used > u) {
+                            best_used = Some((i, used));
+                        }
+                    } else if best_idle.is_none_or(|(_, cap)| page.buffer.size < cap) {
+                        best_idle = Some((i, page.buffer.size));
+                    }
+                }
+                if let Some((i, _)) = best_used
+                    && let Some(slot) = state.pages[i].take(&self.0, bytes, aligned)
+                {
+                    return Ok(slot);
+                }
+                for (i, page) in state.pages.iter().enumerate() {
+                    if Some(i) == best_used.map(|(idx, _)| idx) {
+                        continue;
+                    }
+                    if page.used.load(Ordering::Relaxed) > 0
+                        && page.buffer.size >= aligned
                         && let Some(slot) = page.take(&self.0, bytes, aligned)
                     {
                         return Ok(slot);
                     }
                 }
-                if state.reserved + capacity <= MAX_BYTES
+                if let Some((i, _)) = best_idle
+                    && let Some(slot) = state.pages[i].take(&self.0, bytes, aligned)
+                {
+                    return Ok(slot);
+                }
+                let excess = drain_excess_idle(&mut state);
+                if !excess.is_empty() {
+                    excess
+                } else if state.reserved + capacity <= MAX_BYTES
                     && state.pages.len() + state.transitioning < PAGES
                 {
                     state.transitioning += 1;
                     break;
+                } else {
+                    let Some(i) = state.pages.iter().position(|p| Arc::strong_count(p) == 1) else {
+                        return Err(state.decline("capacity", bytes as u64));
+                    };
+                    state.transitioning += 1;
+                    vec![state.pages.swap_remove(i)]
                 }
-                let Some(i) = state.pages.iter().position(|p| Arc::strong_count(p) == 1) else {
-                    return Err(state.decline("capacity", bytes as u64));
-                };
-                state.transitioning += 1;
-                state.pages.swap_remove(i)
             };
-            let returned = retired.buffer.memory.bytes;
-            drop(retired);
-            let mut state = self.0.lock().unwrap();
-            state.reserved -= returned;
-            state.transitioning -= 1;
+            drop_retired(&self.0, retired);
         }
         // Allocation is outside both the pool and the address-space loan.
         // A page being created or returned still consumes physical capacity.
@@ -366,43 +399,56 @@ impl Drop for Slot {
             let mut free = page.free.lock().unwrap();
             free.give(self.range.clone());
             let bytes = self.range.end - self.range.start;
-            page.used.fetch_sub(bytes, Ordering::Relaxed) == bytes
+            page.used.fetch_sub(bytes, Ordering::AcqRel) == bytes
         };
+        // Release our page reference before locking the bank so strong_count
+        // drops to 1 immediately and idle sweeping never misses concurrent drops.
+        drop(page);
         if empty && let Some(bank) = self.bank.upgrade() {
-            release_idle(&bank, page);
+            release_idle(&bank);
         }
     }
 }
 
-fn release_idle(bank: &Mutex<State>, page: Arc<Page>) {
-    let retired = {
-        let Ok(mut state) = bank.try_lock() else {
-            return;
-        };
-        if Arc::strong_count(&page) != 2 {
-            return;
+fn drain_excess_idle(state: &mut State) -> Vec<Arc<Page>> {
+    let mut kept_idle = 0u64;
+    let mut retired = Vec::new();
+    let mut i = 0;
+    while i < state.pages.len() {
+        if Arc::strong_count(&state.pages[i]) == 1 {
+            let bytes = state.pages[i].buffer.memory.bytes;
+            if bytes <= MAX_IDLE_PAGE_BYTES && kept_idle + bytes <= IDLE_BYTES {
+                kept_idle += bytes;
+                i += 1;
+            } else {
+                retired.push(state.pages.swap_remove(i));
+            }
+        } else {
+            i += 1;
         }
-        let Some(index) = state.pages.iter().position(|p| Arc::ptr_eq(p, &page)) else {
-            return;
-        };
-        let idle = state
-            .pages
-            .iter()
-            .filter(|p| Arc::strong_count(p) == 1)
-            .map(|p| p.buffer.memory.bytes)
-            .sum::<u64>();
-        if idle + page.buffer.memory.bytes <= IDLE_BYTES {
-            return;
-        }
-        state.transitioning += 1;
-        state.pages.swap_remove(index)
-    };
-    let bytes = retired.buffer.memory.bytes;
-    drop(page);
+    }
+    state.transitioning += retired.len();
+    retired
+}
+
+fn drop_retired(bank: &Mutex<State>, retired: Vec<Arc<Page>>) {
+    if retired.is_empty() {
+        return;
+    }
+    let count = retired.len();
+    let returned: u64 = retired.iter().map(|p| p.buffer.memory.bytes).sum();
     drop(retired);
-    let mut state = bank.lock().unwrap();
-    state.reserved -= bytes;
-    state.transitioning -= 1;
+    let mut state = bank.lock().unwrap_or_else(|e| e.into_inner());
+    state.reserved -= returned;
+    state.transitioning -= count;
+}
+
+fn release_idle(bank: &Mutex<State>) {
+    let retired = {
+        let mut state = bank.lock().unwrap_or_else(|e| e.into_inner());
+        drain_excess_idle(&mut state)
+    };
+    drop_retired(bank, retired);
 }
 
 impl Packed {
