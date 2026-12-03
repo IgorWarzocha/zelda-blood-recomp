@@ -22,10 +22,10 @@ impl PipelineCompiler {
         }
         let heap = BindingLayout::compute_heap(bindings, self.caps());
         let schema;
-        let bindings = if heap {
+        let bindings = if heap && bindings.iter().any(|row| row.runtime && row.count != 0) {
             schema = bindings
                 .iter()
-                .map(|row| BindingLayout { count: 0, ..*row })
+                .map(|row| row.heap_row())
                 .collect::<Vec<_>>();
             schema.as_slice()
         } else {

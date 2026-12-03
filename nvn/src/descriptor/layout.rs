@@ -27,16 +27,14 @@ pub(super) struct Qualified {
 impl DescriptorLayout {
     /// Live rows keep their counts. Only the executable lookup uses this shape.
     pub fn compute_schema(&self, caps: &crate::GpuCaps) -> Self {
-        if !BindingLayout::compute_heap(self, caps) || self.iter().all(|row| row.count == 0) {
+        if !self.iter().any(|row| row.runtime && row.count != 0)
+            || !BindingLayout::compute_heap(self, caps)
+        {
             return self.clone();
         }
         self.0
             .compute_heap_schema
-            .get_or_init(|| {
-                self.iter()
-                    .map(|row| BindingLayout { count: 0, ..*row })
-                    .collect()
-            })
+            .get_or_init(|| self.iter().map(|row| row.heap_row()).collect())
             .clone()
     }
     pub(crate) fn launch_key(&self) -> u64 {

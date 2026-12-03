@@ -451,6 +451,7 @@ impl Descriptors<CheckedView> {
     ) {
         let slot = |g: &Group<CheckedView>| {
             canonical.slot_index(
+                g.declaration.kind,
                 g.class.shape,
                 g.class.arrayed,
                 g.class.component,
@@ -458,14 +459,27 @@ impl Descriptors<CheckedView> {
             )
         };
         let images_compatible = self.images.iter().all(|g| {
+            let actual = &g.declaration;
+            let Some(expected) = slot(g).map(|i| &canonical.images[i]) else {
+                return false;
+            };
             !g.null
-                && g.declaration.kind == n::ImageKind::Sampled
-                && g.declaration.access == n::ACCESS_READ
-                && g.declaration.format == 0
-                && !g.declaration.multisampled
-                && g.declaration.texel_swizzle == [2, 3, 4, 5]
-                && slot(g).is_some()
-        });
+                && actual.access == expected.access
+                && actual.format == expected.format
+                && actual.multisampled == expected.multisampled
+                && actual.texel_swizzle == expected.texel_swizzle
+                && (actual.kind == n::ImageKind::Sampled
+                    || (actual.count == expected.count
+                        && actual.instructions == expected.instructions))
+        }) && canonical
+            .images
+            .iter()
+            .filter(|decl| decl.kind == n::ImageKind::Storage)
+            .all(|decl| {
+                self.images
+                    .iter()
+                    .any(|g| slot(g).is_some_and(|i| canonical.images[i].binding == decl.binding))
+            });
         let samplers_compatible = self.samplers.as_ref().is_none_or(|(binding, rows)| {
             canonical
                 .sampler
@@ -509,9 +523,10 @@ impl Descriptors<CheckedView> {
         let projected_count = self
             .images
             .iter()
+            .filter(|g| g.declaration.kind == n::ImageKind::Sampled)
             .map(|g| u64::from(g.declaration.count))
             .sum::<u64>()
-            + canonical.images.len().saturating_sub(self.images.len()) as u64;
+            + (canonical.images.len() - self.images.len()) as u64;
         if projected_count > u64::from(sampled_limit) {
             return;
         }
@@ -534,6 +549,7 @@ impl Descriptors<CheckedView> {
                 if let Some(group) = existing {
                     group
                 } else {
+                    debug_assert_eq!(decl.kind, n::ImageKind::Sampled);
                     let class = ImageClass {
                         shape: decl.shape,
                         component: decl.component,

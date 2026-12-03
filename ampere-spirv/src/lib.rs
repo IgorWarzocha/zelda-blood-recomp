@@ -125,10 +125,11 @@ fn compile_using(
                     .images
                     .iter()
                     .any(|i| i.kind == ImageKind::Storage && i.access & ACCESS_READ != 0),
-                storage_image_write_without_format: specialization
-                    .images
-                    .iter()
-                    .any(|i| i.kind == ImageKind::Storage && i.access & ACCESS_WRITE != 0),
+                storage_image_write_without_format: specialization.images.iter().any(|i| {
+                    i.kind == ImageKind::Storage
+                        && i.access & ACCESS_WRITE != 0
+                        && !i.typed_rgba8_store()
+                }),
                 ..Default::default()
             },
         },

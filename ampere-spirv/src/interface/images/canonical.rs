@@ -1,4 +1,5 @@
-//! Source-owned descriptor-array layouts for bounded sampled-image domains.
+//! Source-owned layouts for bounded runtime sampled arrays and a fixed
+//! compute output.
 //!
 //! When `runtime_sampled_images` and `null_descriptor` are enabled on the
 //! execution device, live draws align their sampled descriptor bindings to this
@@ -26,8 +27,8 @@ pub enum CanonicalSampledDomain {
 
 impl CanonicalSampledLayout {
     /// Derive the Float sampled descriptor layout from source analysis.
-    /// Returns `None` if the shader has no typed image uses or
-    /// uses storage, texel buffers, or a sampled type outside the bounded domain.
+    /// The NDVE-shaped compute domain may also declare one fixed RGBA8 output.
+    /// Its live view, type and membership are not source facts.
     pub fn for_analysis(analysis: &Analysis) -> Option<Self> {
         Self::for_domain(analysis, CanonicalSampledDomain::Float)
     }
@@ -73,9 +74,33 @@ impl CanonicalSampledLayout {
         };
         let mut uses_sampler = false;
         let mut auxiliary = false;
+        let mut stores = Vec::new();
+        let driver = analysis.program.driver;
+        let storage_domain = analysis.program.stage == Stage::Compute
+            && driver.kind == super::super::DriverKind::Compute
+            && driver.images == 1
+            && driver.textures == 3
+            && driver.uniform_buffers == 0
+            && driver.storage_buffers == 0;
         // Map (shape_ord, arrayed) -> (shape, arrayed, has_non_comparison)
         let mut dims: BTreeMap<(u8, bool), (ImageShape, bool, bool)> = BTreeMap::new();
         for usage in typed() {
+            if usage.kind == ImageKind::Storage {
+                if !storage_domain
+                    || usage.opcode != 0xb9b
+                    || usage.access != super::super::ACCESS_WRITE
+                    || usage.dimension != 3
+                    || usage.handle
+                        != (ImageHandle::Constant {
+                            bank: 0,
+                            byte: driver.image_start(),
+                        })
+                {
+                    return None;
+                }
+                stores.push(usage.instruction);
+                continue;
+            }
             if usage.kind != ImageKind::Sampled || usage.access != super::super::ACCESS_READ {
                 return None;
             }
@@ -146,6 +171,36 @@ impl CanonicalSampledLayout {
         if images.is_empty() || (mixed && !images.iter().any(|b| b.component == Scalar::Uint)) {
             return None;
         }
+        let storage = !stores.is_empty();
+        if storage {
+            // The producer binds two ordinary D2 textures followed by one
+            // storage image. Other shapes, register handles and depth
+            // comparisons are not part of this independent compute domain.
+            if images.len() >= 255
+                || images.iter().any(|b| b.shape != ImageShape::D2 || b.arrayed)
+                || typed().filter(|u| u.kind == ImageKind::Sampled).any(|u| {
+                    u.comparison
+                        || !matches!(u.handle, ImageHandle::Constant { bank: 0, byte }
+                            if [driver.texture_start() + 8, driver.texture_start() + 16].contains(&byte))
+                })
+            {
+                return None;
+            }
+            images.push(ImageBinding {
+                binding: base + images.len() as u32,
+                count: 1,
+                kind: ImageKind::Storage,
+                shape: ImageShape::D2,
+                component: Scalar::Float,
+                arrayed: false,
+                multisampled: false,
+                depth: false,
+                format: 37, // VK_FORMAT_R8G8B8A8_UNORM (NDVE_Output view)
+                access: super::super::ACCESS_WRITE,
+                instructions: stores,
+                texel_swizzle: [2, 3, 4, 5],
+            });
+        }
         let sampler = uses_sampler.then(|| SamplerBinding {
             binding: base + 255,
             count: 2,
@@ -154,7 +209,7 @@ impl CanonicalSampledLayout {
         Some(Self {
             images,
             sampler,
-            preserve_site_membership: mixed || auxiliary,
+            preserve_site_membership: mixed || auxiliary || storage,
         })
     }
 
@@ -165,13 +220,18 @@ impl CanonicalSampledLayout {
 
     pub fn slot_index(
         &self,
+        kind: ImageKind,
         shape: ImageShape,
         arrayed: bool,
         component: Scalar,
         depth: bool,
     ) -> Option<usize> {
         self.images.iter().position(|b| {
-            b.shape == shape && b.arrayed == arrayed && b.component == component && b.depth == depth
+            b.kind == kind
+                && b.shape == shape
+                && b.arrayed == arrayed
+                && b.component == component
+                && b.depth == depth
         })
     }
 
@@ -193,7 +253,11 @@ impl CanonicalSampledLayout {
             .zip(&expected.images)
             .all(|(actual, want)| {
                 actual.binding == want.binding
-                    && actual.count >= 1
+                    && (if want.kind == ImageKind::Storage {
+                        actual.count == want.count
+                    } else {
+                        actual.count >= 1
+                    })
                     && actual.kind == want.kind
                     && actual.shape == want.shape
                     && actual.component == want.component

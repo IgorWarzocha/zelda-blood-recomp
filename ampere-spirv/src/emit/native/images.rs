@@ -52,7 +52,8 @@ pub(super) fn declare(
             (true, false) => Capability::UniformTexelBufferArrayNonUniformIndexing,
             (true, true) => Capability::StorageTexelBufferArrayNonUniformIndexing,
         });
-        if storage {
+        let typed_rgba8_store = binding.typed_rgba8_store();
+        if storage && !typed_rgba8_store {
             module.capability(Capability::StorageImageExtendedFormats);
             module.capability(Capability::StorageImageReadWithoutFormat);
             module.capability(Capability::StorageImageWriteWithoutFormat);
@@ -97,9 +98,10 @@ pub(super) fn declare(
             binding.multisampled,
             storage,
             if storage {
-                match binding.format {
-                    98 => ImageFormat::R32ui,
-                    99 => ImageFormat::R32i,
+                match (binding.format, typed_rgba8_store) {
+                    (37, true) => ImageFormat::Rgba8,
+                    (98, _) => ImageFormat::R32ui,
+                    (99, _) => ImageFormat::R32i,
                     _ => ImageFormat::Unknown,
                 }
             } else {

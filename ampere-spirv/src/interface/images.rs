@@ -146,6 +146,21 @@ pub struct ImageBinding {
     pub texel_swizzle: [u8; 4],
 }
 
+impl ImageBinding {
+    pub(crate) fn typed_rgba8_store(&self) -> bool {
+        self.kind == ImageKind::Storage
+            && self.shape == ImageShape::D2
+            && self.component == Scalar::Float
+            && self.format == 37 // VK_FORMAT_R8G8B8A8_UNORM
+            && self.access == super::ACCESS_WRITE
+            && self.count == 1
+            && !self.arrayed
+            && !self.multisampled
+            && !self.depth
+            && self.texel_swizzle == [2, 3, 4, 5]
+    }
+}
+
 /// Sampled images and samplers are separate descriptors. A dynamic native
 /// handle selects texture20 and sampler12 independently, never a Cartesian
 /// product of combined descriptors. Binding stage*256+255 is reserved here.

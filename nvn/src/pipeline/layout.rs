@@ -1,18 +1,34 @@
 use super::*;
 
 impl BindingLayout {
-    /// Launch counts are not part of a source-owned sampled compute executable.
+    /// Sampled launch counts are not part of the executable. A single fixed
+    /// storage image can share that heap without changing its cardinality.
     pub(crate) fn compute_heap(rows: &[Self], caps: &crate::GpuCaps) -> bool {
+        use vk::DescriptorType as T;
         caps.graphics_descriptor_heap
-            && !rows.is_empty()
+            && rows
+                .iter()
+                .any(|row| row.runtime && row.kind == T::SAMPLED_IMAGE)
             && rows.iter().all(|row| {
-                row.runtime
-                    && row.stages == vk::ShaderStageFlags::COMPUTE
-                    && matches!(
-                        row.kind,
-                        vk::DescriptorType::SAMPLED_IMAGE | vk::DescriptorType::SAMPLER
-                    )
+                row.stages == vk::ShaderStageFlags::COMPUTE
+                    && match row.kind {
+                        T::SAMPLED_IMAGE | T::SAMPLER => row.runtime,
+                        T::STORAGE_IMAGE => !row.runtime && row.count == 1,
+                        _ => false,
+                    }
             })
+            && rows
+                .iter()
+                .filter(|row| row.kind == T::STORAGE_IMAGE)
+                .count()
+                <= 1
+    }
+
+    pub(crate) fn heap_row(self) -> Self {
+        Self {
+            count: if self.runtime { 0 } else { self.count },
+            ..self
+        }
     }
 
     /// Exactly the executable schema. A heap's base offsets and runtime
@@ -21,7 +37,7 @@ impl BindingLayout {
         let mut rows = rows.to_vec();
         if caps.graphics_descriptor_heap {
             for binding in rows.iter_mut().filter(|binding| binding.runtime) {
-                binding.count = 0;
+                *binding = binding.heap_row();
             }
         } else {
             Self::bucket_arrays(&mut rows, caps);

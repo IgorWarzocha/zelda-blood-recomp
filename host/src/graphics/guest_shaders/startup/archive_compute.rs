@@ -33,8 +33,8 @@ impl State {
         let workers = startup_workers(sources.len());
         let mut template = n::Compiler::default();
         template.set_directory(root);
-        // Both descriptor-free and canonical sampled heap jobs use the
-        // ordinary compute BDA roots. Share only the complete driver schema.
+        // Descriptor-free and source-owned heap jobs use the same ordinary
+        // compute BDA roots. Share only the complete driver schema.
         let claimed = Mutex::new(HashMap::new());
         let mut shared = Vec::new();
         let mut report = ArchiveCompute::default();
@@ -81,7 +81,9 @@ impl State {
                     .ok_or_else(|| fault("checked archive compute artifact no longer available"))?;
                 graphics::qualify(&artifact, driver.caps())?;
                 let layout = stage_layout(artifact.stage, &spec).compute_schema(driver.caps());
-                if layout.iter().any(|row| row.count != 0) {
+                // Live counts are positive; a zero runtime count is issued
+                // only by the compute heap schema. Fixed rows keep count one.
+                if !layout.is_empty() && !layout.iter().any(|row| row.runtime && row.count == 0) {
                     return Ok(Job::Declined(
                         "ordinary executable requires invocation-specific descriptor layouts",
                     ));
