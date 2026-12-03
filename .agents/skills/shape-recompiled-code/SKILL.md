@@ -13,5 +13,7 @@ Cut guest/bridge execution overhead and compiled shader waste based on real `sam
 
 ## Shader translation rules
 - Keep shader changes coarse and semantic (fix the lowering class, not per-shader hacks).
+- **Never rely on SPIR-V `FunctionControl::DontInline` on RADV:** Mesa RADV unconditionally runs `nir_inline_functions` (`mesa/src/amd/vulkan/radv_shader.c`), inlining hot helpers at every call site (hundreds per compute shader). Keep per-access helpers (like `native_page_table_lookup`) branchless and tiny in straight-line SSA (e.g., uniform 2-level table with a shared zero sentinel leaf) so code stays I-cache-friendly and NIR/ACO CSE can hoist repeated loads.
+- **Inspect compiled shader bloat offline before editing `ampere-spirv`:** check `TKNSPV03` artifacts in `native-products.sqlite` (48-byte header + zstd payload + 32-byte sha256) for call/branch counts and `vulkan-pipelines/*.artifacts.sqlite3` for compiled RADV binary sizes. Bump `ampere_spirv::interface::ABI_VERSION` whenever GPU table or root ABI layouts change.
 - Preserve exact floating-point rounding, denormals, NaNs, saturation, barrier scopes, and fault ordering.
 - Verify the loaded `.so` / shader cache identity in run logs so stale artifacts never masquerade as active changes.

@@ -7,6 +7,7 @@ Attack the actual bottleneck holding displayed FPS down, not local micro-metrics
 
 ## 1. Measure frame anatomy first
 - Run `python3 tools/analyze_run.py <run_dir> --cpu --decode-unknown` (or `--compare <baseline> <candidate>`) to extract steady-state untraced FPS (`present.counter`), GPU `drm-engine-gfx` ms/f + GTT/VRAM from `window-*.json`, traced `frame-causal.tsv` spans (`nvn_queue_owner`, `nvn_issue(submit)`, `nvn_issue_aliases`, `nvn_host_park`, `nvn_gpu_park`, `nvn_sdk` stalls), and per-role `cpu-profile-private/samples.txt` leaf + inclusive hotspots (with stripped `[unknown]` DSO offsets decoded via `objdump -t`).
+- Use `nvn_recorded_work_detail` and `nvn_compute_batch` events in `frame-causal.tsv` (zero overhead when `frame_trace` is off) to break down render-pass cuts (`cmd_bar`, `cmd_buf`, `q_fin`, `d_ro`) and identify exact compute shader fingerprints inside slow `rp=0` batches. For VRAM/GTT spikes, run `--gpu-memory-audit` (`ZELDA_GPU_MEMORY_AUDIT=1`) to get 5s per-call-site VMA breakdowns in `game.err`.
 - Attribute CPU by thread role (`nvn-prepare`, `nvn-queue-progr`, `nvn-record-*`, `guest`, `audio`, `page-fault`). Summed worker CPU is not serial latency; check which single thread sits on the critical path or parks waiting for another.
 
 ## 2. Decode stripped `[unknown]` and multiplier buckets
@@ -23,4 +24,5 @@ Attack the actual bottleneck holding displayed FPS down, not local micro-metrics
 - Collapse duplicate helpers, shadow maps and recursive weak-observer graphs when a flat table or atomic flag suffices.
 - Batch 3–4 orthogonal high-impact cuts per validation run.
 - Always verify activation end-to-end: check `readelf -d` / `LD_DEBUG=bindings` for linker interposition, check counters (`vk buffer pool` misses, `nvn_input_plan_prepared`), and diff `perf.data` sample counts before/after.
+- When formatting Rust edits with `rustfmt --edition 2024`, beware that `rustfmt` follows `mod` declarations from parent module files into untouched child files; format leaf files only (or check `git status` and revert untouched submodule diffs before committing).
 - Verify crisp `window-*.webp` output and zero lingering processes, then commit with measured numbers. If a change neither removes real work nor helps FPS, revert or redesign it.
