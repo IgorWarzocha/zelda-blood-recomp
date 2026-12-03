@@ -15,6 +15,7 @@ With no TAKE, --check-route uses the committed Kokiri Forest input. A headless
 
 import argparse
 from contextlib import ExitStack, closing
+from dataclasses import replace
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -325,6 +326,12 @@ def timed_npad(args, out):
     if json.loads((private / "route-readiness.json").read_text())["recording_readiness"] != "verified":
         raise ValueError("source recording was not verified and closed")
     route = plan(take, private)
+    total_checkpoints = len(route.checkpoints)
+    if args.route_stop_after is not None:
+        prefix = args.route_stop_after
+        if not 1 <= prefix <= total_checkpoints:
+            raise ValueError("stop checkpoint is outside the attested route")
+        route = replace(route, legs=route.legs[:prefix], checkpoints=route.checkpoints[:prefix])
     receipt = json.loads((private / "profile-source.json").read_text())
     starting = (private / "profile-start").resolve(strict=True)
     if Path(receipt["initial_profile"]).resolve() != starting or hash_profile(starting) != receipt["copied"]:
@@ -334,16 +341,24 @@ def timed_npad(args, out):
         raise ValueError("replay expected an SDL Gamescope source with matching CPU budget")
     native = source_run["native_code"]
     warm = warm_requirements(source, args.expected_compiler_id)
+    cache_only = not args.route_allow_live_compile
+    host = args.host_executable.resolve(strict=True)
+    if host.name != "host":
+        raise ValueError("retain the timed replay executable as 'host' for PID/receipt binding")
     out.mkdir(mode=0o700, parents=True)
     profile = out / "profile"
     copy_profile(starting, profile)
     if hash_profile(profile) != receipt["copied"]:
         raise ValueError("failed to clone the frozen starting profile")
-    cache = args.prepared_cache.resolve(strict=True)
+    cache = (args.mounted_route_cache or args.prepared_cache).resolve(strict=True)
     if not cache.is_dir():
         raise ValueError("prepared shader cache is not a directory")
     (profile / "shader-cache").symlink_to(cache, target_is_directory=True)
     (out / "profile-source.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    (out / "cache-source.json").write_text(json.dumps(dict(
+        view=str(cache), selected=str(args.prepared_cache.resolve()),
+        shared_readonly_lower=str(args.route_cache_lower.resolve()) if args.mounted_route_cache else None,
+    ), indent=2) + "\n")
     spool = out / "input-replay.txt"
     spool.touch(exist_ok=False)
     env = os.environ.copy()
@@ -352,14 +367,20 @@ def timed_npad(args, out):
             env.pop(prefix + key, None)
     env.update(DKB_INPUT="none", DKB_INPUT_REPLAY=str(spool), DKB_LIVE_INPUT=str(spool),
                DKB_INPUT_REPLAY_OBSERVED="1",
-               ZELDA_NPAD_PUBLICATION=str(out / NPAD_FILENAME), ZELDA_REPLAY_CACHE_ONLY="1")
+               ZELDA_NPAD_PUBLICATION=str(out / NPAD_FILENAME))
+    if cache_only:
+        env["ZELDA_REPLAY_CACHE_ONLY"] = "1"
+    else:
+        env.pop("ZELDA_REPLAY_CACHE_ONLY", None)
     seconds = math.ceil(route.legs[-1][0] / 1e9) + 45
     command = [sys.executable, str(ROOT / "tools/run-game.py"), "performance",
                "--private-display", "--movie-only", "--cpu-limit", str(args.cpu_limit),
                "--profile", str(profile), "--native-code", native["path"], "--seconds", str(seconds),
-               "--host-executable", str(args.host_executable.resolve(strict=True)),
+               "--host-executable", str(host),
                "--expected-compiler-id", warm["compiler"],
                "--observe-after-visual-failure-seconds", str(seconds)]
+    if args.route_gpu_timeline:
+        command += ["--frame-causal-manual", "--frame-causal-whole-seconds", str(args.route_gpu_timeline)]
     if args.route_video:
         # A visual trial, not an FPS run. Start before first recorded movement
         # and continue through the final possible recorded text.
@@ -388,7 +409,8 @@ def timed_npad(args, out):
         game = subprocess.Popen(command, cwd=ROOT, env=env)
         try:
             captures, failure = capture(out, route, private, game, bind_host, spool,
-                                        native_sha=native["sha256"], profile=profile, compiler=warm["compiler"])
+                                        native_sha=native["sha256"], profile=profile, compiler=warm["compiler"],
+                                        cache_only=cache_only)
         finally:
             if game.poll() is None:
                 if host_fd is not None:
@@ -398,13 +420,19 @@ def timed_npad(args, out):
                         pass
                 else:
                     game.send_signal(signal.SIGINT)
-                game.wait()
+                try:
+                    game.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    # The runner owns the scoped process tree and its real
+                    # display-child receipt, even when the host ignores TERM.
+                    game.send_signal(signal.SIGINT)
+                    game.wait(timeout=25)
     runner = out / "owned-run.txt"
     clean_stop, cache_check = False, None
     if runner.is_file():
         run = Path(runner.read_text().strip())
         try:
-            cache_check = check_run(run, warm)
+            cache_check = check_run(run, warm, cache_only=cache_only)
         except (OSError, ValueError, KeyError) as error:
             cache_check = dict(qualified=False, problems=[str(error)])
         if (run / "display-result.json").is_file() and (run / "runner-stop.json").is_file():
@@ -413,13 +441,17 @@ def timed_npad(args, out):
                           and not display["receipt_error"]
                           and not json.loads((run / "runner-stop.json").read_text())["escalated"])
     pending = [c["checkpoint"] for c in captures if c["status"] == "ambiguous" and "operator" not in c]
-    complete = (not failure and clean_stop and cache_check and cache_check["qualified"]
+    complete = (not failure and clean_stop and cache_check and cache_check.get("identity_qualified")
                 and len(captures) == len(route.checkpoints))
     route_match = ("pending review" if pending else "verified") if complete else "unqualified"
     verdict = dict(first_miss=failure, checkpoints=captures, required_checkpoints=len(route.checkpoints),
                    runner_exit=game.returncode, clean_stop=clean_stop, warm=cache_check,
+                   execution_policy="cache-only" if cache_only else "live-compilation-diagnostic",
                    source_display=source_run["display"], replay_display="gamescope-headless",
-                   route_match=route_match, pending_visual_review=pending, glyphs="requires separate review")
+                   route_match=route_match if len(route.checkpoints) == total_checkpoints else "not-run",
+                   full_route_checkpoints=total_checkpoints,
+                   prefix_match=route_match if len(route.checkpoints) < total_checkpoints else None,
+                   pending_visual_review=pending, glyphs="requires separate review")
     (out / "route-readiness.json").write_text(json.dumps(verdict, indent=2) + "\n")
     print(f"Timed replay receipt: {out / 'route-readiness.json'}", flush=True)
     return 0 if route_match == "verified" else 2
@@ -440,9 +472,20 @@ def main():
     parser.add_argument("--reference-images", type=Path, metavar="DIR", help="private source checkpoint PNG directory")
     parser.add_argument("--trial", type=Path, metavar="DIR", help="private replay receipt and PNG directory for --check-route")
     parser.add_argument("--prepared-cache", type=Path, help="prepared private cache for timed replay")
+    parser.add_argument("--route-cache-lower", type=Path,
+                        help="lease this read-only shader cache below the private --prepared-cache delta")
+    parser.add_argument("--route-cache-check", action="store_true",
+                        help="verify the private cache mount without starting the game")
+    parser.add_argument("--mounted-route-cache", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--expected-compiler-id",
                         help="attested candidate compiler for timed replay (default: source compiler)")
     parser.add_argument("--route-video", action="store_true", help="capture the timed route for transient glyph review")
+    parser.add_argument("--route-allow-live-compile", action="store_true",
+                        help="diagnostic only: replay exact controls without claiming a warm route")
+    parser.add_argument("--route-gpu-timeline", type=int, choices=range(1, 121), metavar="SECONDS",
+                        help="record the queue/present timeline starting at first guest present (1–120s)")
+    parser.add_argument("--route-stop-after", type=int, metavar="CHECKPOINT",
+                        help="live-compilation diagnostic: stop after this original neutral checkpoint")
     binary = parser.add_mutually_exclusive_group()
     binary.add_argument("--build", action="store_true", help="rebuild the Rust host before running")
     binary.add_argument("--host-executable", type=Path, help="exact retained host executable to run")
@@ -458,8 +501,15 @@ def main():
         parser.error("replay requires --source-run")
     if args.npad_replay and (args.device or not (args.reference_images and args.host_executable and args.prepared_cache)):
         parser.error("timed replay requires private --reference-images, --host-executable and --prepared-cache")
-    if not args.npad_replay and (args.route_video or args.prepared_cache or args.expected_compiler_id is not None):
-        parser.error("--route-video, --prepared-cache and --expected-compiler-id require --npad-replay")
+    if args.route_stop_after is not None and not args.route_allow_live_compile:
+        parser.error("--route-stop-after requires --route-allow-live-compile")
+    if args.route_cache_lower is None and (args.route_cache_check or args.mounted_route_cache):
+        parser.error("--route-cache-check requires --route-cache-lower")
+    if args.route_cache_lower and not args.npad_replay:
+        parser.error("--route-cache-lower requires --npad-replay")
+    if not args.npad_replay and (args.route_video or args.prepared_cache or args.expected_compiler_id is not None
+                                or args.route_allow_live_compile or args.route_gpu_timeline is not None):
+        parser.error("timed route options require --npad-replay")
     if (args.build or args.host_executable) and args.check_route:
         parser.error("--check-route does not launch a host")
     if args.trial and not args.check_route:
@@ -476,6 +526,13 @@ def main():
             return 2  # These receipts alone cannot qualify checkpoint landmarks or input poll time.
         except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
             parser.exit(2, f"Route check incomplete: {error}\n")
+    if args.route_cache_lower and args.mounted_route_cache is None:
+        from diagnostics._shader_overlay import route_cache
+
+        try:
+            return route_cache(args.route_cache_lower, args.prepared_cache, check=args.route_cache_check)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+            parser.exit(2, f"Route cache incomplete: {error}\n")
     if subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "host"],
                       stdout=subprocess.DEVNULL).returncode == 0:
         parser.error("another host is already running")

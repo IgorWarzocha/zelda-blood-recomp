@@ -26,11 +26,57 @@ mount -t overlay overlay -o "lowerdir=$tags:$base,upperdir=$trial/upper,workdir=
 cmp "$tags/$artifact" "$trial/profile/$artifact"
 echo "Shader A/B overlay: $trial/profile (diagnostic only)" >&2
 if [ "$check" = yes ]; then
+    cd "$delta"
+    find . -type f -exec sh -ec 'base=$1; shift; for file do cmp "$file" "$base/$file"; done' check "$trial/view" {} +
     exit 0
 fi
 export ZELDA_NATIVE_PRODUCTS_READ_ONLY=1
 exec python3 tools/run-game.py "$@" --profile "$trial/profile"
 """
+
+ROUTE_MOUNT = """
+lower=$1
+delta=$2
+trial=$3
+check=$4
+shift 4
+mount --make-rprivate /
+mount -t tmpfs -o size=256m,nr_inodes=16384,mode=0700 tmpfs "$trial/scratch"
+mkdir "$trial/scratch/upper" "$trial/scratch/work"
+mkdir -m 1777 "$trial/scratch/x11"
+mount --bind "$trial/scratch/x11" /tmp/.X11-unix
+test "$(stat -c %u /tmp/.X11-unix)" = 0
+mount -t overlay overlay -o "lowerdir=$delta:$lower,upperdir=$trial/scratch/upper,workdir=$trial/scratch/work,userxattr" "$trial/view"
+test -d "$trial/view/native-source"
+test -d "$trial/view/vulkan-pipelines"
+printf 'Timed route cache: readonly %s + %s, private 256 MiB / 16384 inode upper\n' "$delta" "$lower"
+if [ "$check" = yes ]; then
+    exit 0
+fi
+export ZELDA_NATIVE_PRODUCTS_READ_ONLY=1
+exec "$@" --mounted-route-cache "$trial/view"
+"""
+
+
+def route_cache(lower, delta, *, check):
+    """Replay using an exact staged delta without copying or mutating the base."""
+    lower, delta = lower.resolve(strict=True), delta.resolve(strict=True)
+    if (not lower.is_dir() or delta == DIAGNOSTICS or not delta.is_relative_to(DIAGNOSTICS)
+            or not delta.is_dir() or delta.is_relative_to(lower)):
+        raise ValueError("route delta must be a private directory under build/diagnostics")
+    if any(char in str(path) for path in (lower, delta) for char in ",:\\\n"):
+        raise ValueError("unsupported overlay path characters")
+    with (lower.parent / "native-profile.lock").open("rb") as lease:
+        fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        with tempfile.TemporaryDirectory(prefix=".route-cache-", dir=delta.parent) as directory:
+            trial = Path(directory)
+            (trial / "scratch").mkdir()
+            (trial / "view").mkdir()
+            return subprocess.run(
+                ["unshare", "-Ur", "-m", "/bin/sh", "-ec", ROUTE_MOUNT, "overlay",
+                 lower, delta, trial, "yes" if check else "no", sys.executable, *sys.argv],
+                cwd=REPO,
+            ).returncode
 
 
 def run(args):

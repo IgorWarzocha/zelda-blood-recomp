@@ -52,22 +52,28 @@ def warm_requirements(source_run, expected_compiler=None):
                 historical_guarded=e["guarded"] == e["compiler"] and e["violation_count"] == 0)
 
 
-def check_run(candidate_run, warm):
+def check_run(candidate_run, warm, *, cache_only=True):
     """Check the actual artifact and renderer after owned shutdown."""
     candidate_run = Path(candidate_run)
     candidate = json.loads((candidate_run / "run.json").read_text())
     e = _evidence(candidate_run)
     problems = []
-    if candidate.get("flags", {}).get("ZELDA_REPLAY_CACHE_ONLY") != "1":
-        problems.append("runner did not request cache-only operation")
-    if e["guarded"] != [warm["compiler"]] or e["compiler"] != [warm["compiler"]]:
-        problems.append("live host did not activate the guard with the expected compiler")
+    if e["compiler"] != [warm["compiler"]]:
+        problems.append("live host did not use the expected compiler")
+    guard_requested = candidate.get("flags", {}).get("ZELDA_REPLAY_CACHE_ONLY") == "1"
+    if cache_only:
+        if not guard_requested or e["guarded"] != [warm["compiler"]]:
+            problems.append("live host did not activate the cache-only guard")
+    elif guard_requested or e["guarded"]:
+        problems.append("diagnostic permits live compilation, but cache-only was active")
     if e["driver"] != [warm["driver"]]:
         problems.append("live host used a different Vulkan device/driver cache identity")
     if candidate["native_code"]["sha256"] != warm["guest_sha256"]:
         problems.append("candidate used a different native guest binary")
-    if e["violation_count"]:
+    if cache_only and e["violation_count"]:
         problems.append("cache-only miss or live compilation observed")
-    return dict(qualified=not problems, scope="native_guest", problems=problems, evidence=e,
+    return dict(qualified=cache_only and not problems, identity_qualified=not problems,
+                scope="native_guest", policy="cache-only" if cache_only else "live-compilation-diagnostic",
+                problems=problems, evidence=e,
                 display=dict(source=warm["display"], candidate=candidate["display"],
                              same=warm["display"] == candidate["display"]), requirements=warm)

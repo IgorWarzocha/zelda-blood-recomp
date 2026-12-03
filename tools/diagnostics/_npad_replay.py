@@ -115,7 +115,8 @@ def plan(take, private):
     return Plan(changes, expected, legs, first, errors)
 
 
-def capture(out, route, private, game, locate_host, spool, *, native_sha, profile, compiler):
+def capture(out, route, private, game, locate_host, spool, *, native_sha, profile, compiler,
+            cache_only=True):
     start_timeout = time.monotonic_ns() + 180_000_000_000
     trace_path = out / NPAD_FILENAME
     clock = PublicationClock(trace_path)
@@ -124,7 +125,7 @@ def capture(out, route, private, game, locate_host, spool, *, native_sha, profil
     schedule = [(0, 0, NEUTRAL)] + route.changes
     epoch = None
     completed = 0
-    warm_active = False
+    boot_confirmed = False
     native_tail = ""
     stage = {"checkpoint": 1, "phase": "startup"}
     seen = []
@@ -160,7 +161,7 @@ def capture(out, route, private, game, locate_host, spool, *, native_sha, profil
             notices = files.enter_context(err.open(errors="replace"))
 
             def observe_notices():
-                nonlocal completed, native_tail, warm_active
+                nonlocal completed, native_tail, boot_confirmed
                 text = native_tail + notices.read()
                 if "\n" not in text:
                     native_tail = text
@@ -169,8 +170,12 @@ def capture(out, route, private, game, locate_host, spool, *, native_sha, profil
                 completed = max([completed, *map(int, re.findall(
                     r"^input\.replay: completed leg=(\d+)", text, re.MULTILINE))])
                 for line in text.splitlines():
-                    if line == f"replay.cache_only active scope=native_guest compiler={compiler}":
-                        warm_active = True
+                    if cache_only:
+                        boot_confirmed |= line == f"replay.cache_only active scope=native_guest compiler={compiler}"
+                    else:
+                        if line.startswith("replay.cache_only active "):
+                            raise RuntimeError("unexpected cache-only guard in live-compilation diagnostic")
+                        boot_confirmed |= line.startswith(f"nvn: guest startup native=true compiler={compiler};")
                     if line.startswith(("input.replay FAILED:", "ZELDA_NPAD_PUBLICATION: capture stopped:",
                                         "replay.cache_only miss ", "replay.cache_only unavailable ")):
                         raise RuntimeError(line)
@@ -252,8 +257,8 @@ def capture(out, route, private, game, locate_host, spool, *, native_sha, profil
                         idle(start_timeout)
                 if epoch is None:
                     raise RuntimeError("no first connected FullKey publication")
-                if not warm_active:
-                    raise RuntimeError("native guest cache-only mode not confirmed before input")
+                if not boot_confirmed:
+                    raise RuntimeError("expected native guest execution policy and compiler not confirmed before input")
                 for number, (anchor, (at, states)) in enumerate(zip(route.checkpoints, route.legs), 1):
                     stage.update(checkpoint=number, phase="arm")
                     first = epoch + states[0][0]
