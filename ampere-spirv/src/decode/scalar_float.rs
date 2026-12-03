@@ -129,6 +129,14 @@ pub(super) fn setp(word: Word, floating: bool, guard: Guard, mode: Error) -> Res
         }
     };
     let input = word.bits(87, 4);
+    let ex = (!floating && word.bits(72, 1) != 0).then(|| {
+        let low = word.bits(68, 4);
+        Guard {
+            slot: (low & 7) as u8,
+            negate: low & 8 != 0,
+            uniform: false,
+        }
+    });
     Ok(Inst::SetPred {
         dest: word.bits(81, 3) as u8,
         second: word.bits(84, 3) as u8,
@@ -144,6 +152,7 @@ pub(super) fn setp(word: Word, floating: bool, guard: Guard, mode: Error) -> Res
             negate: input & 8 != 0,
             uniform: false,
         },
+        ex,
         guard,
     })
 }

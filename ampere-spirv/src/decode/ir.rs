@@ -244,6 +244,7 @@ pub(crate) enum Inst {
         signed: bool,
         combine: u8,
         input: Guard,
+        ex: Option<Guard>,
         guard: Guard,
     },
     Sel {
@@ -276,6 +277,7 @@ pub(crate) enum Inst {
     Ipa {
         dest: u8,
         address: u32,
+        index: Option<(u8, bool)>,
         centroid: bool,
         flat: bool,
         guard: Guard,

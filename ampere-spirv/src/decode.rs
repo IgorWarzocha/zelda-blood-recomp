@@ -333,13 +333,7 @@ fn one(index: usize, word: Word, len: usize) -> Result<Inst, Error> {
         0xb97 => surface(word, false, guard),
         0xb9b => surface(word, true, guard),
         0x3c4 => redux(word, guard),
-        0x526 => Ok(Inst::Ipa {
-            dest: word.bits(16, 8) as u8,
-            address: word.bits(64, 8) * 4,
-            centroid: false,
-            flat: word.bits(78, 1) != 0,
-            guard,
-        }),
+        0x526 => ipa(word, guard, mode),
         0x927 => Ok(Inst::Alu {
             dest: Dest::Reg(word.bits(16, 8) as u8),
             op: Alu::IAdd,

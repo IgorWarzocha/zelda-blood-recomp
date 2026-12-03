@@ -79,9 +79,13 @@ impl Prefix {
                 a,
                 b,
                 input,
+                ex,
                 ..
             } => {
-                let same = self.operand(a) && self.operand(b) && self.guard_uniform(input);
+                let same = self.operand(a)
+                    && self.operand(b)
+                    && self.guard_uniform(input)
+                    && ex.is_none_or(|g| self.guard_uniform(g));
                 self.write_pred(uniform, dest, same, guard)
                     && self.write_pred(uniform, second, same, guard)
             }

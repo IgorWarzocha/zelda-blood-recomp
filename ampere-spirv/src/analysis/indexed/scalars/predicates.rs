@@ -121,9 +121,10 @@ impl State {
                 signed,
                 combine,
                 input,
+                ex,
                 ..
             } => {
-                let value = if floating {
+                let value = if floating || ex.is_some() {
                     None
                 } else {
                     match cmp {

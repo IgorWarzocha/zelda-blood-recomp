@@ -167,23 +167,54 @@ impl Gen {
                         )?;
                     }
                 }
-                Inst::Ipa { address, .. } => declare_slot(
-                    module,
-                    &mut inputs,
-                    &mut outputs,
-                    &mut position,
-                    in_float,
-                    out_float,
-                    float_ty,
-                    vec2,
-                    vec4,
-                    uint_ty,
-                    bool_ty,
-                    address,
-                    guest.stage,
-                    true,
-                    specialization,
-                )?,
+                Inst::Ipa { address, index, .. } => {
+                    declare_slot(
+                        module,
+                        &mut inputs,
+                        &mut outputs,
+                        &mut position,
+                        in_float,
+                        out_float,
+                        float_ty,
+                        vec2,
+                        vec4,
+                        uint_ty,
+                        bool_ty,
+                        address,
+                        guest.stage,
+                        true,
+                        specialization,
+                    )?;
+                    if index.is_some() && guest.stage == Stage::Fragment {
+                        for (loc, &modes) in guest.fragment_interpolation.iter().enumerate() {
+                            for comp in 0..4u32 {
+                                if (modes >> (comp * 2)) & 3 == 0 {
+                                    continue;
+                                }
+                                let slot_addr = 0x80 + (loc as u32) * 16 + comp * 4;
+                                if slot_addr >= address {
+                                    declare_slot(
+                                        module,
+                                        &mut inputs,
+                                        &mut outputs,
+                                        &mut position,
+                                        in_float,
+                                        out_float,
+                                        float_ty,
+                                        vec2,
+                                        vec4,
+                                        uint_ty,
+                                        bool_ty,
+                                        slot_addr,
+                                        guest.stage,
+                                        true,
+                                        specialization,
+                                    )?;
+                                }
+                            }
+                        }
+                    }
+                }
                 Inst::AttrStore { address, count, .. } => {
                     for lane in 0..count {
                         declare_slot(
@@ -587,6 +618,7 @@ impl UsedRegisters {
                 a,
                 b,
                 input,
+                ex,
                 guard,
                 ..
             } => {
@@ -596,6 +628,9 @@ impl UsedRegisters {
                 self.operand(a);
                 self.operand(b);
                 self.guard(input);
+                if let Some(ex) = ex {
+                    self.guard(ex);
+                }
             }
             Inst::Sel {
                 dest,
@@ -645,9 +680,14 @@ impl UsedRegisters {
                     self.reg(u32::from(reg));
                 }
             }
-            Inst::Ipa { dest, guard, .. } => {
+            Inst::Ipa {
+                dest, index, guard, ..
+            } => {
                 self.guard(guard);
                 self.reg(u32::from(dest));
+                if let Some((reg, uniform)) = index {
+                    self.reg_or_ur(u32::from(reg), uniform);
+                }
             }
             Inst::AttrLoad {
                 dest, count, guard, ..

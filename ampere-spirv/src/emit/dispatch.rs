@@ -1,7 +1,9 @@
 //! Unknown PCs retain every legal entry without merging every register at each one.
 use super::*;
-use crate::blocks::Plan;
-use rspirv2::operand::{IdRef, LiteralConst};
+use rspirv2::{
+    core::operands::{GroupOperation, Scope},
+    operand::{IdRef, IdScope, LiteralConst},
+};
 use std::collections::BTreeMap;
 
 struct Region<'a> {
@@ -62,9 +64,11 @@ impl Gen {
         finish: Option<usize>,
     ) -> Result<(), Error> {
         let labels: Vec<_> = regions.iter().map(|_| self.module.id()).collect();
-        let direct = Cases::new(regions, plan);
+        let direct = Cases::new(regions, instructions);
         let head = self.module.id();
         let dispatch = self.module.id();
+        let run = self.module.id();
+        let switch_merge = self.module.id();
         let after = self.module.id();
         let missing = self.module.id();
         let cont = self.module.id();
@@ -85,6 +89,34 @@ impl Gen {
         }
         self.module.label_id(dispatch);
         let pc = checked_pc.map_or_else(|| self.load(self.fn_uint, self.pc), |(pc, _)| pc);
+        // Step only active lanes at the lowest scheduling key so divergent
+        // paths reconverge at join points before subgroup collectives,
+        // workgroup barriers, or quad derivatives. High-PC CALL.REL callees
+        // sort ahead of main code so a lane finishes its call before peers
+        // advance past the call site.
+        let key = if let Some(floor) = callee_floor(guest, instructions, regions) {
+            let floor = self.uconst(floor as u32);
+            let in_callee = spv_binary!(self.module, OpUGreaterThanEqual, self.bool_ty, pc, floor);
+            let main_bit = self.uconst(0x8000_0000);
+            let main_key = spv_binary!(self.module, OpBitwiseOr, self.uint_ty, pc, main_bit);
+            self.module.select(self.uint_ty, in_callee, pc, main_key)
+        } else {
+            pc
+        };
+        let scope = self.uconst(Scope::Subgroup as u32);
+        let min_key = spv_result!(
+            self.module,
+            OpGroupNonUniformUMin,
+            self.uint_ty,
+            execution: IdScope::from(scope),
+            operation: GroupOperation::Reduce,
+            value: IdRef::from(key),
+            cluster_size: None
+        );
+        let ready = spv_binary!(self.module, OpIEqual, self.bool_ty, key, min_key);
+        self.module.selection_merge(after);
+        self.module.branch_cond(ready, run, after);
+        self.module.label_id(run);
         // A case-to-case destination must immediately follow its predecessor
         // in OpSwitch's operand order. Preserve every original selectable PC.
         let cases: Vec<_> = direct
@@ -97,7 +129,7 @@ impl Gen {
                     .map(move |index| (LiteralConst::from(index as u32), IdRef::from(label)))
             })
             .collect();
-        self.module.selection_merge(after);
+        self.module.selection_merge(switch_merge);
         self.module.switch_u32(pc, missing, cases)?;
         self.module.label_id(missing);
         if self.native.is_some() {
@@ -123,9 +155,11 @@ impl Gen {
             if let Some(next) = direct.successor[ordinal] {
                 self.module.branch(labels[next]);
             } else {
-                self.term(&region.term, exit, after)?;
+                self.term(&region.term, exit, switch_merge)?;
             }
         }
+        self.module.label_id(switch_merge);
+        self.module.branch(after);
         self.module.label_id(after);
         self.module.branch(cont);
         self.module.label_id(cont);
@@ -332,6 +366,25 @@ impl Region<'_> {
     }
 }
 
+fn callee_floor(guest: &Guest, instructions: &[Inst], regions: &[Region<'_>]) -> Option<usize> {
+    let mut min_target = usize::MAX;
+    let mut max_caller = 0;
+    let mut found = false;
+    for region in regions {
+        for at in region.index..region.body_end {
+            if guest.words[at].opcode() == 0x944
+                && let Inst::Branch { target, .. } = instructions[at]
+                && regions.iter().any(|r| r.index == target)
+            {
+                min_target = min_target.min(target);
+                max_caller = max_caller.max(at);
+                found = true;
+            }
+        }
+    }
+    (found && min_target > max_caller).then_some(min_target)
+}
+
 // Adjacent case chains keep SPIR-V's switch fallthrough rules explicit.
 struct Cases {
     pub order: Vec<usize>,
@@ -339,41 +392,56 @@ struct Cases {
 }
 
 impl Cases {
-    pub fn new(regions: &[Region<'_>], plan: &Plan) -> Self {
+    pub fn new(regions: &[Region<'_>], instructions: &[Inst]) -> Self {
         let entries: BTreeMap<_, _> = regions
             .iter()
             .enumerate()
             .map(|(ordinal, region)| (region.index, ordinal))
             .collect();
-        let mut successor = vec![None; regions.len()];
-        let mut predecessor = vec![None; regions.len()];
-        // Keep existing fallthroughs first. Every case has at most one direct
-        // successor and predecessor, and every direct edge moves forward.
-        for (ordinal, region) in regions.iter().enumerate() {
-            if let Term::Fall(next) = region.term
-                && let Some(&target) = entries.get(&next)
-                && target > ordinal
-                && predecessor[target].is_none()
-            {
-                successor[ordinal] = Some(target);
-                predecessor[target] = Some(ordinal);
+        // Any block that is also a branch/jump/indirect destination is a join
+        // point and must return to the min-PC loop header so divergent lanes
+        // reconverge before entering it.
+        let mut jump_targets = BTreeSet::new();
+        let mut has_indirect = false;
+        for region in regions {
+            match region.term {
+                Term::Jump { target, .. } => {
+                    jump_targets.insert(target);
+                }
+                Term::Indirect { .. } => {
+                    has_indirect = true;
+                }
+                _ => {}
+            }
+            for inst in &instructions[region.index..region.body_end] {
+                match *inst {
+                    Inst::Branch { target, .. } => {
+                        jump_targets.insert(target);
+                    }
+                    Inst::Indirect { .. } => {
+                        has_indirect = true;
+                    }
+                    _ => {}
+                }
             }
         }
-        for (ordinal, region) in regions.iter().enumerate() {
-            if let Term::Jump {
-                target: next,
-                guard,
-                ..
-            } = region.term
-                && guard.is_always()
-                && plan.chains.successor(region.index) == Some(next)
-                && let Some(&target) = entries.get(&next)
-                && target > ordinal
-                && successor[ordinal].is_none()
-                && predecessor[target].is_none()
-            {
-                successor[ordinal] = Some(target);
-                predecessor[target] = Some(ordinal);
+        let mut successor = vec![None; regions.len()];
+        let mut predecessor = vec![None; regions.len()];
+        // Only allow direct fallthrough into an immediately adjacent region
+        // with no other incoming edges (and when no indirect RET could land on
+        // it), so min-PC reconvergence can never be bypassed at a join point.
+        if !has_indirect {
+            for (ordinal, region) in regions.iter().enumerate() {
+                if let Term::Fall(next) = region.term
+                    && next == region.body_end
+                    && !jump_targets.contains(&next)
+                    && let Some(&target) = entries.get(&next)
+                    && target > ordinal
+                    && predecessor[target].is_none()
+                {
+                    successor[ordinal] = Some(target);
+                    predecessor[target] = Some(ordinal);
+                }
             }
         }
         let mut order = Vec::with_capacity(regions.len());

@@ -5,9 +5,22 @@ pub(super) fn ipa(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> 
     if word.bits(32, 8) != 255 || word.bits(76, 2) > 1 || word.bits(79, 1) != 0 {
         return Err(mode);
     }
+    let index = if word.opcode() == 0x526 {
+        let uniform = word.bits(91, 1) != 0;
+        let reg = if uniform {
+            word.bits(24, 6) as u8
+        } else {
+            word.bits(24, 8) as u8
+        };
+        let zero = if uniform { 63 } else { 255 };
+        (reg != zero).then_some((reg, uniform))
+    } else {
+        None
+    };
     Ok(Inst::Ipa {
         dest: word.bits(16, 8) as u8,
         address: word.bits(64, 8) * 4,
+        index,
         centroid: word.bits(76, 2) == 1,
         flat: word.bits(78, 1) != 0,
         guard,

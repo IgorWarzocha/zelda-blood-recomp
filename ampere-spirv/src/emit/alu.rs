@@ -380,6 +380,68 @@ impl Gen {
         })
     }
 
+    pub(super) fn compare_ex(
+        &mut self,
+        signed: bool,
+        cmp: Cmp,
+        a: Operand,
+        b: Operand,
+        low: u32,
+    ) -> Result<u32, Error> {
+        if matches!(cmp, Cmp::False) {
+            return Ok(self.false_id);
+        }
+        if matches!(cmp, Cmp::True) {
+            return Ok(self.true_id);
+        }
+        let left = self.operand(a, false)?;
+        let right = self.operand(b, false)?;
+        let left = if signed {
+            self.bitcast(self.int_ty, left)
+        } else {
+            left
+        };
+        let right = if signed {
+            self.bitcast(self.int_ty, right)
+        } else {
+            right
+        };
+        Ok(match cmp {
+            Cmp::Eq => {
+                let eq = spv_binary!(self.module, OpIEqual, self.bool_ty, left, right);
+                spv_binary!(self.module, OpLogicalAnd, self.bool_ty, eq, low)
+            }
+            Cmp::Ne => {
+                let ne = spv_binary!(self.module, OpINotEqual, self.bool_ty, left, right);
+                spv_binary!(self.module, OpLogicalOr, self.bool_ty, ne, low)
+            }
+            Cmp::Lt | Cmp::Le => {
+                let eq = spv_binary!(self.module, OpIEqual, self.bool_ty, left, right);
+                let lt = if signed {
+                    spv_binary!(self.module, OpSLessThan, self.bool_ty, left, right)
+                } else {
+                    spv_binary!(self.module, OpULessThan, self.bool_ty, left, right)
+                };
+                let tie = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, eq, low);
+                spv_binary!(self.module, OpLogicalOr, self.bool_ty, lt, tie)
+            }
+            Cmp::Gt | Cmp::Ge => {
+                let eq = spv_binary!(self.module, OpIEqual, self.bool_ty, left, right);
+                let gt = if signed {
+                    spv_binary!(self.module, OpSGreaterThan, self.bool_ty, left, right)
+                } else {
+                    spv_binary!(self.module, OpUGreaterThan, self.bool_ty, left, right)
+                };
+                let tie = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, eq, low);
+                spv_binary!(self.module, OpLogicalOr, self.bool_ty, gt, tie)
+            }
+            _ => {
+                let eq = spv_binary!(self.module, OpIEqual, self.bool_ty, left, right);
+                spv_binary!(self.module, OpLogicalAnd, self.bool_ty, eq, low)
+            }
+        })
+    }
+
     pub(super) fn shift(&mut self, left_shift: bool, a: Operand, b: Operand) -> Result<u32, Error> {
         let left = self.operand(a, false)?;
         let amount = self.operand(b, false)?;

@@ -149,6 +149,10 @@ pub(super) fn ucmp(word: Word, opcode: u32, guard: Guard) -> Result<Inst, Error>
     } else {
         reg_or_ur(word, 32, true)
     };
+    let ex = (word.bits(72, 1) != 0).then(|| Guard {
+        uniform: true,
+        ..guard_field(word, 68)
+    });
     Ok(Inst::SetPred {
         dest: word.bits(81, 3) as u8,
         second: word.bits(84, 3) as u8,
@@ -163,6 +167,7 @@ pub(super) fn ucmp(word: Word, opcode: u32, guard: Guard) -> Result<Inst, Error>
             uniform: true,
             ..guard_field(word, 87)
         },
+        ex,
         guard,
     })
 }

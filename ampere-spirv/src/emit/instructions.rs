@@ -92,9 +92,16 @@ impl Gen {
                 signed,
                 combine,
                 input,
+                ex,
                 guard: _,
             } => {
-                let bit = self.compare(floating, signed, cmp, a, b)?;
+                let bit = match ex {
+                    Some(low) => {
+                        let low = self.guard(low);
+                        self.compare_ex(signed, cmp, a, b, low)?
+                    }
+                    None => self.compare(floating, signed, cmp, a, b)?,
+                };
                 let input = self.guard(input);
                 for (target, invert) in [(dest, false), (second, true)] {
                     if target == 7 {
@@ -172,11 +179,16 @@ impl Gen {
             Inst::Ipa {
                 dest,
                 address,
+                index,
                 flat,
                 guard,
                 ..
             } => {
-                let value = self.read_interpolated_attr(stage, address, flat)?;
+                let value = if let Some(index) = index {
+                    self.read_indexed_interpolated_attr(stage, address, index, flat)?
+                } else {
+                    self.read_interpolated_attr(stage, address, flat)?
+                };
                 self.write(Dest::Reg(dest), value, guard);
             }
             Inst::AttrLoad {
