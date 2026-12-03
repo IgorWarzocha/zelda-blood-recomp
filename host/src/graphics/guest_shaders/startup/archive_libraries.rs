@@ -13,6 +13,7 @@ enum Job {
 enum Variant {
     Original(CanonicalSampledDomain),
     GuardedConstants,
+    SplitSampledSlots,
 }
 
 impl Job {
@@ -73,6 +74,7 @@ impl State {
         }
         let mixed = stages.mixed_sampled_candidates();
         let guarded = stages.guarded_constants_candidates();
+        let split = stages.split_sampled_slot_candidates();
         let jobs: Vec<_> = roster
             .candidates()
             .iter()
@@ -86,7 +88,14 @@ impl State {
                     .binary_search(id)
                     .ok()
                     .map(|_| Job::Independent(*id, Variant::GuardedConstants));
-                std::iter::once(base).chain(mixed).chain(guarded)
+                let split = split
+                    .binary_search(id)
+                    .ok()
+                    .map(|_| Job::Independent(*id, Variant::SplitSampledSlots));
+                std::iter::once(base)
+                    .chain(mixed)
+                    .chain(guarded)
+                    .chain(split)
             })
             .chain(roster.paired_candidates().iter().copied().map(Job::Pair))
             .collect();
@@ -113,6 +122,7 @@ impl State {
                     let spec = match variant {
                         Variant::Original(domain) => target.original_domain(source, domain),
                         Variant::GuardedConstants => target.original_guarded_constants(source),
+                        Variant::SplitSampledSlots => target.original_split_sampled_slots(source),
                     }
                     .map_err(fault)?
                     .ok_or_else(|| fault("checked GPL candidate lost its executable domain"))?;
@@ -239,12 +249,16 @@ impl State {
             .iter()
             .filter(|job| matches!(job, Job::Independent(_, Variant::GuardedConstants)))
             .count();
+        let split = jobs
+            .iter()
+            .filter(|job| matches!(job, Job::Independent(_, Variant::SplitSampledSlots)))
+            .count();
         let [report, pair_report] = reports;
         let rss_after = platform::memory::memory_pressure().and_then(|p| p.rss_bytes);
         let device_local_after = device.local_memory_budget();
         device_local_peak = device_local_peak.max(device_local_after.map(|sample| sample[0]));
         eprintln!(
-            "nvn: archive driver GPL sources={all_graphics} base={base} mixed={} guarded_constants={guarded} \
+            "nvn: archive driver GPL sources={all_graphics} base={base} mixed={} guarded_constants={guarded} split_sampled_slots={split} \
              coupled_sources={} independent_rate_exporters={} noncanonical_vertex={} unready={} \
              cache_only_accepted={} created={} declined={} failed={} elapsed_ms={} \
              paired_declared={} paired_distinct_task={} paired_candidates={pairs} \
@@ -253,7 +267,7 @@ impl State {
              device_local_sampled_peak={device_local_peak:?} \
              rss_before={rss_before:?} rss_after={rss_after:?} installed_handles=0 \
              scope=stage-and-pair not_executable_coverage=true",
-            jobs.len() - base - pairs - guarded,
+            jobs.len() - base - pairs - guarded - split,
             roster.coupled,
             roster.exports_rate,
             roster.noncanonical_vertex,

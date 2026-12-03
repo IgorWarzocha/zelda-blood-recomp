@@ -1,8 +1,8 @@
 //! Preparation API and worker ownership; no guest emission or optimizer policy.
-pub use crate::ampere::provenance::ARCHIVE_STAGE_PASS;
 pub use super::cache::ArtifactUse;
 pub use super::optimizer::OptimizerCancellation;
 use super::*;
+pub use crate::ampere::provenance::ARCHIVE_STAGE_PASS;
 
 mod cold;
 mod graphics_requests;
@@ -11,7 +11,6 @@ pub(super) mod product_files;
 mod source_analysis;
 mod source_owners;
 mod vertex;
-pub use product_files::{NATIVE_PRODUCTS, initialize_native_products, seal_native_products};
 pub use cold::ColdRequest;
 pub use graphics_requests::{GraphicsDeclaration, GraphicsRequest};
 pub use image_family::{
@@ -19,6 +18,7 @@ pub use image_family::{
     ImagePreparationProjection, ImagePreparationRejection, image_preparation_family,
     image_preparation_projection,
 };
+pub use product_files::{NATIVE_PRODUCTS, initialize_native_products, seal_native_products};
 pub use source_analysis::{
     KnownComputeSources, PacketSourceObserver, PacketSourceSample, SourceAnalysisFailure,
 };
@@ -57,7 +57,15 @@ pub fn static_constant_policy(analysis: &Analysis) -> (u32, bool) {
             return None;
         }
         match slot {
-            0 => Some((false, 0, if info.stage == Stage::Compute { 0x800 } else { 0x1000 })),
+            0 => Some((
+                false,
+                0,
+                if info.stage == Stage::Compute {
+                    0x800
+                } else {
+                    0x1000
+                },
+            )),
             1 if info.constants_bytes != 0 => Some((
                 true,
                 info.constants_offset as usize,
@@ -154,6 +162,71 @@ pub fn archive_shader_base_for_domain(
     } else if domain != CanonicalSampledDomain::Float {
         return Ok(None);
     }
+    Ok(Some(spec))
+}
+
+pub fn has_vertex_sampled_slot_split(info: ProgramInfo, uses: &[ImageUse]) -> bool {
+    vertex_sampled_slot_split(info, uses).is_some()
+}
+
+fn vertex_sampled_slot_split(info: ProgramInfo, uses: &[ImageUse]) -> Option<[ImageHandle; 2]> {
+    let driver = info.driver;
+    if info.stage != Stage::Vertex || !matches!(driver.kind, DriverKind::Graphics { .. }) {
+        return None;
+    }
+    let first = uses.first()?.handle;
+    let mut second = None;
+    let start = driver.texture_start();
+    let end = driver.image_start();
+    for usage in uses {
+        if usage.opcode != 0xb60
+            || usage.kind != ImageKind::Sampled
+            || usage.access != ACCESS_READ
+            || usage.dimension != 1
+            || usage.comparison
+            || !matches!(usage.handle, ImageHandle::Constant { bank, byte }
+                if bank == driver.handle_bank() && (start..end).contains(&byte)
+                    && (byte - start).is_multiple_of(8))
+        {
+            return None;
+        }
+        if usage.handle != first && *second.get_or_insert(usage.handle) != usage.handle {
+            return None;
+        }
+    }
+    Some([first, second?])
+}
+
+/// One executable for two direct, same-type Vertex texture slots. Either
+/// slot can be the true null: guards and rows are invocation data, while
+/// binding membership and first-use order are known from the original code.
+pub fn archive_vertex_sampled_slot_split(
+    analysis: &Analysis,
+    sampled_limit: u32,
+) -> Result<Option<Specialization>, String> {
+    let Some(slots) = vertex_sampled_slot_split(analysis.program, &analysis.images) else {
+        return Ok(None);
+    };
+    if sampled_limit < 2 {
+        return Ok(None);
+    }
+    let mut spec = archive_shader_base(analysis, sampled_limit)?;
+    // The eligibility check above admits only ordinary noncomparison D2 TEX.
+    let color = &spec.images[0];
+    spec.images = slots
+        .into_iter()
+        .enumerate()
+        .map(|(index, handle)| ImageBinding {
+            binding: color.binding + index as u32,
+            instructions: analysis
+                .images
+                .iter()
+                .filter(|usage| usage.handle == handle)
+                .map(|usage| usage.instruction)
+                .collect(),
+            ..color.clone()
+        })
+        .collect();
     Ok(Some(spec))
 }
 

@@ -42,6 +42,7 @@ pub(super) fn prepare(
                 ids(stages.libraries.candidates());
                 ids(stages.mixed_sampled_candidates());
                 ids(stages.guarded_constants_candidates());
+                ids(stages.split_sampled_slot_candidates());
                 let pairs = stages.libraries.paired_candidates();
                 bytes.extend_from_slice(&(pairs.len() as u64).to_le_bytes());
                 for pair in pairs {

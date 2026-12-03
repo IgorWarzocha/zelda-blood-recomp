@@ -1,5 +1,6 @@
 //! Local startup publishes CPU products into the ordinary live compiler store.
 use super::*;
+use candidates::OriginalVariant;
 use serde::{Deserialize, Serialize};
 mod libraries;
 mod receipt;
@@ -25,6 +26,7 @@ pub struct ArchiveStageReport {
     compute_candidates: Vec<[u8; 32]>,
     mixed_sampled: VariantRoster,
     guarded_constants: VariantRoster,
+    split_sampled_slots: VariantRoster,
     typed_sources: Vec<String>,
     source_failures: Vec<Issue>,
     candidate_failures: Vec<Issue>,
@@ -74,7 +76,17 @@ impl ArchiveStageReport {
         &self.guarded_constants.ready
     }
 
+    /// Original-owned slot partitions, without authorizing any live null row.
+    pub fn split_sampled_slot_candidates(&self) -> &[[u8; 32]] {
+        &self.split_sampled_slots.ready
+    }
+
     fn is_accounted(&self) -> bool {
+        let variants = [
+            &self.mixed_sampled,
+            &self.guarded_constants,
+            &self.split_sampled_slots,
+        ];
         self.sources != 0
             && self.completed == self.sources
             && self.requires_runtime_specialization == self.typed_sources.len()
@@ -95,13 +107,12 @@ impl ArchiveStageReport {
                 .compute_candidates
                 .windows(2)
                 .all(|pair| pair[0] < pair[1])
-            && self.mixed_sampled.is_accounted(self.products)
-            && self.guarded_constants.is_accounted(self.products)
-            && self
-                .mixed_sampled
-                .ready
-                .len()
-                .checked_add(self.guarded_constants.ready.len())
+            && variants
+                .iter()
+                .all(|roster| roster.is_accounted(self.products))
+            && variants
+                .iter()
+                .try_fold(0usize, |n, roster| n.checked_add(roster.ready.len()))
                 .is_some_and(|ready| ready <= self.candidate_products)
             && self
                 .candidate_products
@@ -326,6 +337,15 @@ fn prepare_originals(
                             ) {
                                 report.guarded_constants.sources.push(digests[index]);
                             }
+                            if target.canonical_vertex_inputs
+                                && target.sampled_limit >= 2
+                                && n::has_vertex_sampled_slot_split(
+                                    artifact.program,
+                                    &artifact.interface.image_uses,
+                                )
+                            {
+                                report.split_sampled_slots.sources.push(digests[index]);
+                            }
                             if artifact.stage != n::Stage::Compute {
                                 report.libraries.original(
                                     digests[index],
@@ -371,6 +391,7 @@ fn prepare_originals(
         .qualify_pairs(declared_pairs, &ready_pair_members);
     report.mixed_sampled.sources.sort_unstable();
     report.guarded_constants.sources.sort_unstable();
+    report.split_sampled_slots.sources.sort_unstable();
     Ok(report)
 }
 
@@ -391,20 +412,27 @@ fn prepare_candidates(
         Some((target.graphics_subgroups, target.sampled_limit)),
         |done, total| progress(VERTEX_INPUTS, done, total),
     )?;
-    const MIXED_LAYOUTS: &str = "Planning archive sampled layouts";
-    candidates.append_mixed_sampled(
-        root,
-        &report.mixed_sampled.sources,
-        target,
-        |done, total| progress(MIXED_LAYOUTS, done, total),
-    )?;
-    const GUARDED_CONSTANTS: &str = "Planning guarded vertex constant banks";
-    candidates.append_guarded_constants(
-        root,
-        &report.guarded_constants.sources,
-        target,
-        |done, total| progress(GUARDED_CONSTANTS, done, total),
-    )?;
+    for (kind, roster, label) in [
+        (
+            OriginalVariant::MixedSampled,
+            &report.mixed_sampled,
+            "Planning archive sampled layouts",
+        ),
+        (
+            OriginalVariant::GuardedConstants,
+            &report.guarded_constants,
+            "Planning guarded vertex constant banks",
+        ),
+        (
+            OriginalVariant::SplitSampledSlots,
+            &report.split_sampled_slots,
+            "Planning split vertex sampled slots",
+        ),
+    ] {
+        candidates.append_originals(root, &roster.sources, target, kind, |done, total| {
+            progress(label, done, total)
+        })?;
+    }
     const CANDIDATES: &str = "Preparing archive shader variants";
     let assigned: Vec<_> = if retry {
         if report.candidate_jobs != candidates.len()
@@ -436,11 +464,14 @@ fn prepare_candidates(
             match event {
                 Some(candidates::Event::Ready { index, .. }) => {
                     report.candidate_products += 1;
-                    if let Some(original) = candidates.mixed_sampled_original(index) {
-                        report.mixed_sampled.ready.push(original);
-                    }
-                    if let Some(original) = candidates.guarded_constants_original(index) {
-                        report.guarded_constants.ready.push(original);
+                    if let Some((kind, original)) = candidates.original_variant(index) {
+                        match kind {
+                            OriginalVariant::MixedSampled => &mut report.mixed_sampled,
+                            OriginalVariant::GuardedConstants => &mut report.guarded_constants,
+                            OriginalVariant::SplitSampledSlots => &mut report.split_sampled_slots,
+                        }
+                        .ready
+                        .push(original);
                     }
                 }
                 Some(candidates::Event::Unavailable {
@@ -475,6 +506,7 @@ fn prepare_candidates(
         .sort_unstable_by_key(|issue| issue.index);
     report.mixed_sampled.ready.sort_unstable();
     report.guarded_constants.ready.sort_unstable();
+    report.split_sampled_slots.ready.sort_unstable();
     Ok(true)
 }
 

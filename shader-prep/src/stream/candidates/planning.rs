@@ -61,42 +61,9 @@ pub(super) fn input_groups(profiles: &[VertexProfile]) -> (Vec<InputGroup>, Vec<
 }
 
 impl Candidates {
-    /// Add at most one independently addressable mixed sampled artifact per
-    /// source nominated by the same archive stage pass. These jobs borrow
-    /// the ordinary candidate compiler and never imply live row membership.
-    pub fn append_mixed_sampled(
-        &mut self,
-        root: &Path,
-        originals: &[[u8; 32]],
-        target: CpuPreparationTarget,
-        progress: impl FnMut(usize, usize) -> Result<(), Error>,
-    ) -> Result<(), Error> {
-        self.append_originals(
-            root,
-            originals,
-            target,
-            OriginalVariant::MixedSampled,
-            progress,
-        )
-    }
-
-    pub fn append_guarded_constants(
-        &mut self,
-        root: &Path,
-        originals: &[[u8; 32]],
-        target: CpuPreparationTarget,
-        progress: impl FnMut(usize, usize) -> Result<(), Error>,
-    ) -> Result<(), Error> {
-        self.append_originals(
-            root,
-            originals,
-            target,
-            OriginalVariant::GuardedConstants,
-            progress,
-        )
-    }
-
-    fn append_originals(
+    /// At most one artifact per nominated original and companion kind; the
+    /// ordinary candidate compiler never grants live resource membership.
+    pub(in crate::stream) fn append_originals(
         &mut self,
         root: &Path,
         originals: &[[u8; 32]],
@@ -116,6 +83,9 @@ impl Candidates {
                         .ok_or("nominated archive stage has no mixed sampled domain")?,
                 ),
                 OriginalVariant::GuardedConstants => target.original_guarded_constants(&source)?,
+                OriginalVariant::SplitSampledSlots => {
+                    target.original_split_sampled_slots(&source)?
+                }
             };
             let Some(spec) = spec else { continue };
             if !spec.images.is_empty() && !spec.runtime_sampled_images {

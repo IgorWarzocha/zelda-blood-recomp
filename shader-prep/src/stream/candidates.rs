@@ -31,6 +31,7 @@ struct Job {
 pub(super) enum OriginalVariant {
     MixedSampled,
     GuardedConstants,
+    SplitSampledSlots,
 }
 
 #[derive(Default)]
@@ -74,17 +75,9 @@ impl Candidates {
         self.jobs.get(index).map(|job| job.identity)
     }
 
-    pub fn mixed_sampled_original(&self, index: usize) -> Option<[u8; 32]> {
-        self.original_for(index, OriginalVariant::MixedSampled)
-    }
-
-    pub fn guarded_constants_original(&self, index: usize) -> Option<[u8; 32]> {
-        self.original_for(index, OriginalVariant::GuardedConstants)
-    }
-
-    fn original_for(&self, index: usize, kind: OriginalVariant) -> Option<[u8; 32]> {
+    pub fn original_variant(&self, index: usize) -> Option<(OriginalVariant, [u8; 32])> {
         let job = self.jobs.get(index)?;
-        (job.original_variant == Some(kind)).then(|| job.variants[0].original)
+        Some((job.original_variant?, job.variants[0].original))
     }
 
     pub fn metadata(&self) -> String {

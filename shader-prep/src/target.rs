@@ -67,6 +67,24 @@ impl CpuPreparationTarget {
             .ok_or_else(|| "source image uses are not eligible for canonical sampled layout".into())
     }
 
+    /// The same healthy constant domain as the original, with the two
+    /// Float D2 bindings that exist when exactly one direct slot is null.
+    pub fn original_split_sampled_slots(
+        self,
+        source: &n::Source,
+    ) -> Result<Option<n::Specialization>, String> {
+        if !self.canonical_vertex_inputs || source.task().is_some() {
+            return Ok(None);
+        }
+        let analysis = source.analysis().map_err(|e| e.to_string())?;
+        let Some(spec) = n::archive_vertex_sampled_slot_split(&analysis, self.sampled_limit)?
+        else {
+            return Ok(None);
+        };
+        self.project_original(source, analysis.program, spec)
+            .map(Some)
+    }
+
     pub fn original_domain(
         self,
         source: &n::Source,
@@ -74,6 +92,19 @@ impl CpuPreparationTarget {
     ) -> Result<Option<n::Specialization>, String> {
         let info = source.info().map_err(|e| e.to_string())?;
         let analysis = source.analysis().map_err(|e| e.to_string())?;
+        let Some(spec) = n::archive_shader_base_for_domain(&analysis, self.sampled_limit, domain)?
+        else {
+            return Ok(None);
+        };
+        self.project_original(source, info, spec).map(Some)
+    }
+
+    fn project_original(
+        self,
+        source: &n::Source,
+        info: n::ProgramInfo,
+        spec: n::Specialization,
+    ) -> Result<n::Specialization, String> {
         let subgroup = match info.stage {
             n::Stage::Compute => self.compute_program_subgroup(info.local_size),
             n::Stage::Task | n::Stage::Mesh => self.subgroup_for(
@@ -88,12 +119,7 @@ impl CpuPreparationTarget {
                 info.stage
             ));
         }
-        let Some(spec) = n::archive_shader_base_for_domain(&analysis, self.sampled_limit, domain)?
-        else {
-            return Ok(None);
-        };
         self.project_native(source, spec, subgroup, self.sampled_limit)
-            .map(Some)
     }
 
     /// Size used when a compute workgroup can be pinned to 32 lanes, otherwise
