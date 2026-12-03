@@ -70,7 +70,7 @@ impl ArtifactCache {
                 worker: Mutex::new(None),
                 artifact_location: None,
                 utility: OnceLock::new(),
-                capture_imports: true,
+                capture_imports: !store.read_only,
                 qualification: witnesses.map(|witnesses| Member {
                     witnesses,
                     key,
@@ -98,7 +98,7 @@ impl Drop for ArtifactCache {
                 .expect("artifact cache has no worker")
                 .get_mut()
                 .unwrap_or_else(|e| e.into_inner());
-            (state.generation.load(Ordering::Relaxed) != 0)
+            (!self.store.read_only && state.generation.load(Ordering::Relaxed) != 0)
                 .then(|| store::snapshot(&self.device, state.handle))
         };
         let saved_bytes = snapshot.and_then(|snapshot| {
@@ -121,7 +121,8 @@ impl Drop for ArtifactCache {
         self.cache.destroy(&self.device);
         if sample {
             eprintln!(
-                "vk.pipeline_cache artifact_retired storage=sqlite jobs={count} seeded_bytes={} saved_bytes={saved_bytes:?} rss_before={:?} rss_after={:?}; driver cache destroyed, executable lifetime independent",
+                "vk.pipeline_cache artifact_retired storage=sqlite read_only={} jobs={count} seeded_bytes={} saved_bytes={saved_bytes:?} rss_before={:?} rss_after={:?}; driver cache destroyed, executable lifetime independent",
+                self.store.read_only,
                 self.seeded_bytes,
                 before.and_then(|p| p.rss_bytes),
                 platform::memory::memory_pressure().and_then(|p| p.rss_bytes),

@@ -1,5 +1,5 @@
 use super::*;
-use rusqlite::{Connection, OptionalExtension, limits::Limit, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, limits::Limit, params};
 use std::{fs, io, path::PathBuf};
 
 // Per shader bucket, not an archive-size limit. The selected real Graphics
@@ -9,6 +9,7 @@ const MAX_BUCKET_BYTES: usize = 64 * 1024 * 1024;
 
 pub(super) struct Store {
     pub(super) path: PathBuf,
+    pub(super) read_only: bool,
     properties: vk::PhysicalDeviceProperties,
     connection: OnceLock<io::Result<Mutex<Connection>>>,
 }
@@ -17,20 +18,31 @@ impl Store {
     pub(super) fn new(path: PathBuf, properties: vk::PhysicalDeviceProperties) -> Self {
         Self {
             path,
+            read_only: platform::native_products_read_only(),
             properties,
             connection: OnceLock::new(),
         }
     }
 
     fn open(&self) -> io::Result<Mutex<Connection>> {
-        if let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            fs::create_dir_all(parent)?;
+        let db = if self.read_only {
+            // Opening the merged path RW would copy the lower DB into the upper.
+            fs::metadata(&self.path)?;
+            Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        } else {
+            if let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                fs::create_dir_all(parent)?;
+            }
+            Connection::open(&self.path)
         }
-        let db = Connection::open(&self.path).map_err(io::Error::other)?;
+        .map_err(io::Error::other)?;
         db.busy_timeout(Duration::from_secs(5))
             .map_err(io::Error::other)?;
         db.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_BUCKET_BYTES as i32 + 4096)
             .map_err(io::Error::other)?;
+        if self.read_only {
+            return Ok(Mutex::new(db));
+        }
         db.execute_batch(
             "PRAGMA journal_mode=WAL;
              PRAGMA synchronous=FULL;
@@ -70,12 +82,17 @@ impl Store {
             .get_or_init(|| self.open())
             .as_ref()
             .map(|db| db.lock().unwrap_or_else(|e| e.into_inner()))
-            .map_err(|error| io::Error::other(error.to_string()))
+            .map_err(|error| io::Error::new(error.kind(), error.to_string()))
     }
 
     pub(super) fn load(&self, key: &[u8; 32]) -> io::Result<Option<(i64, Vec<u8>)>> {
-        let row: Option<(i64, Vec<u8>)> = self
-            .db()?
+        let db = match self.db() {
+            Err(error) if self.read_only && error.kind() == io::ErrorKind::NotFound => {
+                return Ok(None);
+            }
+            db => db?,
+        };
+        let row: Option<(i64, Vec<u8>)> = db
             .prepare_cached("SELECT checksum, payload FROM bucket WHERE key = ?1")
             .and_then(|mut query| {
                 query
@@ -83,6 +100,7 @@ impl Store {
                     .optional()
             })
             .map_err(io::Error::other)?;
+        drop(db);
         row.map(|(checksum, payload)| {
             if payload.len() > MAX_BUCKET_BYTES
                 || !mapped::device_header(&payload, &self.properties)
@@ -90,12 +108,14 @@ impl Store {
             {
                 // Stop future launches trusting a domain that names this row.
                 // Only delete the generation we actually rejected.
-                self.db()?
-                    .execute(
-                        "DELETE FROM bucket WHERE key = ?1 AND checksum = ?2",
-                        params![key.as_slice(), checksum],
-                    )
-                    .map_err(io::Error::other)?;
+                if !self.read_only {
+                    self.db()?
+                        .execute(
+                            "DELETE FROM bucket WHERE key = ?1 AND checksum = ?2",
+                            params![key.as_slice(), checksum],
+                        )
+                        .map_err(io::Error::other)?;
+                }
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "incompatible or corrupt Vulkan bucket",

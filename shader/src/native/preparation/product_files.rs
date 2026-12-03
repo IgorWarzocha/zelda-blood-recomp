@@ -15,14 +15,8 @@ use std::{
 pub const NATIVE_PRODUCTS: &str = "native-products.sqlite";
 type Owner = (u64, u64);
 
-fn read_only() -> bool {
-    // Overlay diagnostics lease their canonical lower read-only. Put changed
-    // records in the small private upper, not a copy-up of the whole database.
-    static READ_ONLY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *READ_ONLY.get_or_init(|| {
-        std::env::var_os("ZELDA_NATIVE_PRODUCTS_READ_ONLY").as_deref() == Some("1".as_ref())
-    })
-}
+// Keep changed diagnostic records loose in the private upper.
+use platform::native_products_read_only as read_only;
 
 #[derive(Clone, Copy)]
 pub(in crate::native) enum Kind {

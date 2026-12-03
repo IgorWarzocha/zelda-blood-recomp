@@ -26,6 +26,14 @@ pub fn replay_cache_only() -> bool {
     *ENABLED.get_or_init(|| std::env::var_os("ZELDA_REPLAY_CACHE_ONLY").is_some_and(|v| v == "1"))
 }
 
+/// Diagnostic overlay: loose shader overrides may shadow the leased product databases.
+pub fn native_products_read_only() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var_os("ZELDA_NATIVE_PRODUCTS_READ_ONLY").is_some_and(|v| v == "1")
+    })
+}
+
 /// Default thread stack, reserved up front. The same size on every host.
 pub const STACK_DEFAULT: usize = 16 << 20;
 

@@ -13,7 +13,10 @@ pub(super) fn prepare(
 ) -> Result<bool, BootFault> {
     let driver = guest.device.pipeline_compiler();
     let caps = driver.caps();
-    let diagnostic = platform::replay_cache_only()
+    // Source IDs stay the same when a loose A/B product shadows the CPU DB.
+    // Only the actual shader-keyed bucket may carry across that boundary.
+    let diagnostic = platform::native_products_read_only()
+        || platform::replay_cache_only()
         || std::env::var_os("ZELDA_NATIVE_PIPELINE_CAPTURE").is_some()
         || std::env::var_os("ZELDA_RGP_PIPELINE_MAP").is_some();
     let identity =

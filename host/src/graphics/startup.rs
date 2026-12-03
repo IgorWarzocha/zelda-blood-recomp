@@ -43,10 +43,10 @@ pub(super) fn prepare_selected_originals(
             stages.candidate_unavailable,
             started.elapsed().as_millis(),
         );
-        let durable =
+        let ready =
             driver_domains::prepare(guest, root, target, &stages, &mut screen, "selected")?;
         Ok::<_, BootFault>(
-            durable
+            ready
                 && stages.libraries.candidates().len()
                     + stages.libraries.paired_candidate_sources()
                     == stages.sources - stages.compute_sources
@@ -85,7 +85,7 @@ pub(super) fn prepare(
                     .map_err(|error| error.to_string())
             })
             .map_err(fault)?;
-        let durable =
+        let ready =
             driver_domains::prepare(guest, root, target, &stages, &mut screen, "archive")?;
         // The durable archive domains don't authorize numeric outputs or any
         // first-encode parts on a new device.
@@ -99,16 +99,16 @@ pub(super) fn prepare(
         } else {
             "not-requested"
         };
-        Ok::<_, BootFault>((stages, durable, authored_shading_rate))
+        Ok::<_, BootFault>((stages, ready, authored_shading_rate))
     })();
     let finished = screen.finish(&mut guest.renderer);
-    let (stages, durable, authored_shading_rate) = result?;
+    let (stages, ready, authored_shading_rate) = result?;
     finished?;
     eprintln!(
         "nvn: pipeline preparation INCOMPLETE native=true compiler={compiler} scope={scope} \
          programs={} declarations={} sources={} completed={} products={} \
          runtime_specialization={} unavailable={} candidate_products={} candidate_unavailable={} \
-         stage_pass_reused={} nominated_driver_domains_durable={durable} \
+         stage_pass_reused={} nominated_driver_domains_ready={ready} \
          authored_r8_uint_keep={authored_shading_rate} \
          uncovered=runtime-specializations,driver-graphics-executables,driver-other-compute",
         stages.declared_programs,
