@@ -216,13 +216,8 @@ impl Plan {
         let (writes_mapping, alias_meta) = if has_tex_writes || needs_alias_entries {
             let mut entries = images.entries()?;
             let writes_mapping = if has_tex_writes {
-                entries.append_writes(
-                    pools.index,
-                    program,
-                    &mut plan.images,
-                    &mut plan.pools,
-                    &mut image_writes,
-                )?
+                entries.collect_writer_pools(program, &mut plan.pools)?;
+                entries.append_writes(pools.index, program, &mut plan.images, &mut image_writes)?
             } else {
                 residency::MappingProof::default()
             };

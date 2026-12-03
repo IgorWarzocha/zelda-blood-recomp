@@ -14,6 +14,10 @@ pub(in crate::graphics::guest_memory) struct WordLoan<'a> {
 }
 
 impl<'a> WordLoan<'a> {
+    pub fn owner(&self) -> Option<&'a SharedSpace> {
+        self.owner
+    }
+
     pub fn new(
         owner: Option<&'a SharedSpace>,
         guard: Option<MutexGuard<'a, memory::AddressSpace>>,

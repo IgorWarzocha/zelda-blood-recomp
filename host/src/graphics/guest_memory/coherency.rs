@@ -4,6 +4,8 @@ mod authority;
 pub(super) use authority::Authority;
 use authority::{PendingWrites, State};
 mod capture;
+mod direct_flush;
+pub(super) use direct_flush::{DirectFlush, PendingDirectFlushes};
 mod events;
 pub(in crate::graphics) use events::EventValue;
 mod fault_cut;
@@ -25,43 +27,35 @@ mod image_seed {
         ) -> Result<(), BootFault> {
             let physical = pool.cpu_slice(start, size)?.address();
             let gaps = aliases.unowned(physical..add(physical, size)?);
+            let direct = pool.is_direct_coherent();
             let mut staged = Staging::new(device);
             if !gaps.is_empty() {
                 let mut memory = locked_space(space)?;
                 let mut observation = memory.cpu_write_observation();
-                for gap in gaps {
+                for gap in &gaps {
                     let range = start + (gap.start - physical)..start + (gap.end - physical);
                     if !memory.readable(GuestAddr::new(range.start), range.end - range.start) {
                         return Err(fault(("unreadable NVN image seed", range)));
                     }
-                    let pages = (range.start & !(PAGE_SIZE - 1))..range.end;
-                    let conflict = {
-                        let state = self.authority.lock()?;
-                        state.raw.overlaps(range.clone()).next().is_some()
-                            || state.images.range(pages).any(|(_, images)| {
-                                images.iter().any(|i| {
-                                    i.parts.iter().any(|part| {
-                                        part.cpu.start < range.end && part.cpu.end > range.start
-                                    })
-                                })
-                            })
-                    };
-                    if conflict {
+                    if self.authority.lock()?.image_import_conflicts(&range, direct) {
                         return Err(fault(
                             "guarded image backing has a GPU producer missing from its physical alias ledger",
                         ));
                     }
-                    if pool.is_direct_coherent() {
-                        continue;
+                    if !direct {
+                        self.capture(
+                            &mut memory,
+                            pool,
+                            range,
+                            true,
+                            &mut observation,
+                            &mut staged,
+                        )?;
                     }
-                    self.capture(
-                        &mut memory,
-                        pool,
-                        range,
-                        true,
-                        &mut observation,
-                        &mut staged,
-                    )?;
+                }
+                if direct {
+                    aliases.apply_direct_cpu_seeds(gaps);
+                    return Ok(());
                 }
             }
             if let Some(seed) = self.seed(device, space, staged)? {
@@ -212,48 +206,15 @@ impl Coherence {
         start: u64,
         size: u64,
     ) -> Result<(), BootFault> {
-        let _flush =
-            platform::frame_trace::Span::begin("nvn_mapped_flush", format_args!("bytes={size}"));
-        if pool.is_direct_coherent() {
-            // Vulkan §7.9 guarantees host writes to HOST_COHERENT memory before
-            // vkQueueSubmit2 are visible to GPU automatically. Only invalidate
-            // CPU-owned gaps that overlap live optimal VkImage replicas/planes
-            // or prior GPU raw-write shadows, never touching GPU-owned image pages.
-            let end = add(start, size)?;
-            let gaps: Vec<_> = {
-                let mut state = self.authority.lock()?;
-                let mut gaps: Vec<_> = state.raw.gaps(start..end);
-                let first_page = start & !(PAGE_SIZE - 1);
-                if state.images.range(first_page..end).next().is_some() {
-                    let mut converted = residency::Intervals::default();
-                    for (_, images) in state.images.range(first_page..end) {
-                        for image in images {
-                            for part in &*image.parts {
-                                converted.set(part.cpu.clone(), ());
-                            }
-                        }
-                    }
-                    gaps = gaps
-                        .into_iter()
-                        .flat_map(|gap| converted.gaps(gap))
-                        .collect();
-                }
-                for gap in &gaps {
-                    state.direct_writes.remove(gap.clone());
-                }
-                gaps
-            };
-            let base = pool.cpu_slice(start, size)?.address();
-            for gap in gaps {
-                let phys_start = base + (gap.start - start);
-                let phys_range = phys_start..phys_start + (gap.end - gap.start);
-                raw_words::clear_direct_shadows(&phys_range);
-                if aliases.may_have_image(&phys_range)
-                    || aliases.replicas_overlap(None, &phys_range)
-                {
-                    aliases.retire(phys_range);
-                }
-            }
+        let direct = pool.is_direct_coherent();
+        let _flush = platform::frame_trace::Span::begin(
+            "nvn_mapped_flush",
+            format_args!("bytes={size} direct={direct}"),
+        );
+        if direct {
+            // The imported raw backing shares canonical bytes. Queue submit
+            // makes these host writes visible; only alias authority changes.
+            DirectFlush::new(pool, start, size)?.apply(&*self.authority.lock()?, aliases);
             return Ok(());
         }
         let space = shared_space();

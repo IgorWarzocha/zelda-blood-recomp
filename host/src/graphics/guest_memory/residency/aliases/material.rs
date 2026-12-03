@@ -254,16 +254,29 @@ impl Entries {
             self.materials.effects.maybe_prune();
         }
         let mut accesses = Vec::new();
+        let mut cpu_inputs: Vec<rows::CpuInput> = Vec::new();
         let mut mappings = Vec::new();
         let mut mapped = false;
         let mut missing = false;
         let mut missing_writer = false;
         let mut missing_surfaces = Vec::new();
         for access in source.iter().filter(|a| !writers_only || a.write) {
+            let first = accesses.len();
             match self.collect_existing(pools.index, access, &mut accesses)? {
                 Some((virtual_owner, mapping)) => {
                     mapped |= virtual_owner;
                     mappings.push(mapping);
+                    if let Some(read) = accesses.get(first).filter(|a| a.read)
+                        && let Some(input) = &self.owners[&read.image.surface.identity()].linear
+                        && !cpu_inputs.iter().any(|r| Arc::ptr_eq(&r.input, input))
+                    {
+                        let start = read.image.geometry.backing.address();
+                        cpu_inputs.push(rows::CpuInput {
+                            surface: read.image.surface.clone(),
+                            input: input.clone(),
+                            physical: start..start + read.image.geometry.backing.size(),
+                        });
+                    }
                 }
                 None => {
                     missing = true;
@@ -275,7 +288,9 @@ impl Entries {
         missing_surfaces.sort_unstable();
         missing_surfaces.dedup();
         let mapping = MappingProof::join(mappings);
-        let effect = Arc::new(Effect::new(accesses));
+        let mut effect = Effect::new(accesses);
+        effect.cpu_inputs = cpu_inputs.into_boxed_slice();
+        let effect = Arc::new(effect);
         let charge = size_of::<((usize, bool), Resolved)>()
             + 3 * size_of::<usize>()
             + effect.bytes()

@@ -212,6 +212,9 @@ impl Resources {
             format_args!("conditional_admission=1"),
         );
         let program = source.program();
+        if preparation.aliases.is_none() {
+            self.drain_pending_alias_retires();
+        }
         if self.has_pending_image_import(program) {
             if !preparation.is_empty() {
                 return Err("guarded-image-import");
@@ -268,6 +271,11 @@ impl Resources {
                 &mut capture_loan,
             );
         let chosen = chosen.map_err(|_| "selected-material")??;
+        if chosen.uses_cpu_images(input.0.aliases()) {
+            // A required CPU snapshot may fault. Keep that fault with the
+            // original CPU condition, not an optional body that might skip.
+            return Err("selected-cpu-image");
+        }
         let draw = source.select_deferred(chosen.launches())?;
         Ok(GateCandidate {
             draw,
@@ -408,6 +416,7 @@ impl Resources {
         let mut link_images =
             LinkImages::with_cache(&self.images, &self.pools, &mut preparation.link_cache);
         let (_, report_demands) = input.alias_input();
+        let space = loan.owner();
         aliases.append_plan(
             &mut self.aliases,
             device,
@@ -417,6 +426,11 @@ impl Resources {
             &mut loan,
             chosen,
             report_demands,
+            preparation.inputs.image_capture(
+                &self.coherence.authority,
+                space,
+                &mut preparation.observation,
+            ),
         )?;
         preparation.inputs.admit_body(input);
         Ok(())

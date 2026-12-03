@@ -104,7 +104,14 @@ impl CpuSeed {
                 }
             }
         };
-        owner.install_surface(&surface, false)?;
+        let linear = residency::LinearInput::from_cpu_seed(
+            &owner.owner.pool,
+            owner.desc,
+            owner.layout,
+            owner.storage,
+            self.stamp.as_ref(),
+        );
+        owner.install_surface(&surface, false, linear)?;
         platform::frame_trace::event(
             "nvn_image_seed_realized",
             format_args!(

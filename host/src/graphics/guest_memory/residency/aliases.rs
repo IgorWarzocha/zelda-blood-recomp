@@ -412,6 +412,12 @@ mod writes {
     pub(super) struct Journal(platform::fast_hash::FastHashMap<usize, Arc<AliasGeometry>>);
 
     impl Journal {
+        pub(super) fn overlaps(&self, range: &Range<u64>) -> bool {
+            self.0
+                .values()
+                .any(|geometry| replicas::geometry_intersects(geometry, range))
+        }
+
         pub(super) fn record(&mut self, geometry: &Arc<AliasGeometry>) {
             self.0
                 .entry(Arc::as_ptr(geometry) as usize)
@@ -434,6 +440,10 @@ mod writes {
     pub(super) struct RawJournal(Vec<Range<u64>>);
 
     impl RawJournal {
+        pub(super) fn overlaps(&self, range: &Range<u64>) -> bool {
+            self.0.iter().any(|r| overlap(r, range))
+        }
+
         pub(super) fn record(&mut self, range: Range<u64>) {
             if let Some(last) = self.0.last_mut()
                 && last.start <= range.end
@@ -773,7 +783,7 @@ impl Aliases {
         self.words.commit(pending.words, receipt);
     }
 
-    pub fn retire(&mut self, range: Range<u64>) {
+    pub fn retire_pool(&mut self, range: Range<u64>) {
         self.host_visible.lock().ranges.remove(range.clone());
         self.words.retire(range.clone());
         self.replicas.retire(&range);
@@ -798,6 +808,23 @@ impl Aliases {
         for seed in seeds {
             self.write_raw_plane(seed.range.clone(), OwnerPlane::CpuSeed);
             self.words.seed(seed);
+        }
+        self.current.maybe_refresh_image_extents(&self.pool_index);
+    }
+
+    /// Host-coherent raw bytes already reside at these exact physical
+    /// addresses. There is no upload or retained immutable word payload.
+    pub(in crate::graphics::guest_memory) fn apply_direct_cpu_seeds(
+        &mut self,
+        ranges: impl IntoIterator<Item = Range<u64>>,
+    ) {
+        let mut visible = self.host_visible.lock();
+        for range in ranges {
+            visible.ranges.remove(range.clone());
+            self.words.retire(range.clone());
+            raw_words::clear_direct_image_shadows(&range);
+            self.replicas.invalidate(&range, None);
+            self.current.set(range, OwnerPlane::CpuSeed, &self.pool_index);
         }
         self.current.maybe_refresh_image_extents(&self.pool_index);
     }
@@ -833,6 +860,7 @@ impl Aliases {
                 &mut loan,
                 None,
                 Vec::new(),
+                |_, _, _, _| Ok(false),
             )?;
             loan.finish_operation();
         }

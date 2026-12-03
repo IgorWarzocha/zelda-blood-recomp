@@ -40,7 +40,7 @@ impl Resources {
         pending: &IssueInputs,
         plan: Arc<Plan>,
         gated: Option<(&AliasPrefix, bool)>,
-        observation: Option<&mut memory::CpuWriteObservation>,
+        mut observation: Option<&mut memory::CpuWriteObservation>,
     ) -> Result<(OperationInput, WordLoan<'a>, Option<PreservedInput>), InputFailure> {
         let mut staged = Staging::new(device);
         let reads = &plan.buffers.reads;
@@ -147,7 +147,7 @@ impl Resources {
                     &mut holes,
                     &mut staged,
                     pending,
-                    observation,
+                    observation.as_deref_mut(),
                 )?;
             }
             Ok(preserved)
@@ -190,6 +190,66 @@ impl Resources {
             WordLoan::new(Some(space), memory),
             preserved,
         ))
+    }
+}
+
+impl IssueInputs {
+    pub(in crate::graphics::guest_memory::coherency::plan) fn image_capture<'a>(
+        &'a mut self,
+        authority: &'a super::super::authority::Authority,
+        space: Option<&'a SharedSpace>,
+        observation: &'a mut CpuWriteObservation,
+    ) -> impl FnMut(
+        &nvn::Device,
+        &nvn::Surface,
+        &Arc<residency::LinearInput>,
+        &mut Vec<(nvn::Surface, residency::Refresh)>,
+    ) -> Result<bool, BootFault>
+    + 'a {
+        move |device, image, input, uploads| {
+            let Some(space) = space else { return Ok(false) };
+            let key = Arc::as_ptr(input) as usize;
+            let mut memory = locked_space(space)?;
+            let range = &input.range;
+            let size = range.end - range.start;
+            if memory
+                .cpu_guard()
+                .is_some_and(|g| g.overlaps(range.start, size))
+                || self.writers.overlaps(range.clone())
+                || self
+                    .admitted
+                    .direct_writes
+                    .iter()
+                    .any(|w| w.range.start < range.end && range.start < w.range.end)
+            {
+                return Ok(false);
+            }
+            let state = authority.lock()?;
+            if state.image_import_conflicts(range, true) {
+                return Ok(false);
+            }
+            drop(state);
+            let Some(source) = memory
+                .cpu_source_observe(range.clone(), observation)
+                .map_err(mem)?
+            else {
+                return Ok(false);
+            };
+            let prior = self
+                .admitted
+                .image_sources
+                .get(&key)
+                .map(|(_, stamp)| stamp.as_ref());
+            let stamp = input.capture(device, source, prior, |row| {
+                uploads.push((image.clone(), row));
+            })?;
+            if let Some(stamp) = stamp {
+                self.admitted
+                    .image_sources
+                    .insert(key, (input.clone(), stamp));
+            }
+            Ok(true)
+        }
     }
 }
 

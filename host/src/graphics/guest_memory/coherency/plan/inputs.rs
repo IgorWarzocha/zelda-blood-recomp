@@ -24,6 +24,7 @@ pub(super) struct CapturedInputs {
 #[derive(Default)]
 struct AdmittedInputs {
     images: ImageWrites,
+    image_sources: ImageSources,
     direct_writes: Vec<CpuSpan>,
     sources: sources::Sources,
     operations: usize,
@@ -67,6 +68,9 @@ pub(in crate::graphics) struct OperationInput {
     report_demands: Vec<nvn::PhysicalSlice>,
     counts: Option<InputCounts>,
 }
+
+type ImageSources =
+    platform::fast_hash::FastHashMap<usize, (Arc<residency::LinearInput>, Arc<CpuSourceStamp>)>;
 
 impl OperationInput {
     pub(in crate::graphics::guest_memory) fn aliases(&self) -> &residency::AliasPoints {
@@ -337,6 +341,7 @@ impl Resources {
             admitted:
                 AdmittedInputs {
                     images,
+                    image_sources,
                     direct_writes,
                     sources,
                     operations,
@@ -472,6 +477,9 @@ impl Resources {
         }
         self.aliases.sync_pools(&self.pools);
         self.aliases.commit(aliases, &receipt, &releases);
+        for (_, (input, stamp)) in image_sources {
+            input.publish(stamp)?;
+        }
         self.coherence.sources.commit(sources);
         if authority_pending {
             self.coherence

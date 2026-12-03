@@ -31,6 +31,16 @@ impl Choices {
     pub(in crate::graphics::guest_memory) fn launches(&self) -> &[nvn::LaunchMaterials] {
         &self.launches
     }
+
+    pub(in crate::graphics::guest_memory) fn uses_cpu_images(&self, points: &AliasPoints) -> bool {
+        points.iter().zip(&self.points).any(|(point, selected)| {
+            let mut used = false;
+            point.visit_groups(selected.as_ref(), |group| {
+                used |= !group.effect.cpu_inputs.is_empty();
+            });
+            used
+        })
+    }
 }
 
 impl Aliases {
@@ -290,6 +300,12 @@ impl AliasPrefix {
         loan: &mut WordLoan<'_>,
         chosen: Option<Choices>,
         report_demands: Vec<nvn::PhysicalSlice>,
+        mut refresh: impl FnMut(
+            &nvn::Device,
+            &nvn::Surface,
+            &Arc<super::super::LinearInput>,
+            &mut Vec<(nvn::Surface, super::super::Refresh)>,
+        ) -> Result<bool, BootFault>,
     ) -> Result<(), BootFault> {
         let summary = points.raw_summary();
         let points: &[AliasPoint] = points;
@@ -334,6 +350,8 @@ impl AliasPrefix {
                 }
             }
         };
+        let mut uploads = Vec::new();
+        let mut observed = smallvec::SmallVec::<[(u64, bool); 2]>::new();
         let result: Result<Step, BootFault> = (|| {
             let (mut prepared, mut launches) = match chosen {
                 Some(chosen) => (Some(chosen.points.into_iter()), chosen.launches),
@@ -409,6 +427,17 @@ impl AliasPrefix {
                     point.writers.as_ref(),
                     Some(&mut self.written_geometries),
                     &mut program_raw_clean,
+                    |cpu| {
+                        let id = cpu.surface.identity();
+                        if let Some(&(_, current)) = observed.iter().find(|&&(old, _)| old == id) {
+                            return Ok(current);
+                        }
+                        // The cut has excluded prior GPU producers before
+                        // allowing the CPU snapshot at the programme prefix.
+                        let current = refresh(device, &cpu.surface, &cpu.input, &mut uploads)?;
+                        observed.push((id, current));
+                        Ok(current)
+                    },
                 )?;
                 if let Some(selected) = &mut selected
                     && !selected.bindings.is_empty()
@@ -437,7 +466,19 @@ impl AliasPrefix {
                 report_demands,
             })
         })();
-        self.encoding.append(device, program, result?);
+        let step = result?;
+        if !uploads.is_empty() {
+            let upload = device
+                .compile_linkable(|r| {
+                    for (image, row) in &uploads {
+                        r.copy_buffer_to_texture(&row.pixels, image, row.region, row.pitch, 0)?;
+                    }
+                    Ok(())
+                })
+                .map_err(fault)?;
+            self.encoding.seed(upload);
+        }
+        self.encoding.append(device, program, step);
         Ok(())
     }
 

@@ -27,7 +27,7 @@ impl Resources {
                     if let Some(range) = self.pools.get(obj)?.physical_range() {
                         // A native program can retain the old allocation
                         // after SDK retirement. A reused BDA starts clean.
-                        self.aliases.retire(range);
+                        self.aliases.retire_pool(range);
                     }
                 }
                 Some(installed as u64)
@@ -53,7 +53,7 @@ impl Resources {
                     }
                     self.images.retire_imports(p.serial)?;
                     if let Some(range) = p.physical_range() {
-                        self.aliases.retire(range);
+                        self.aliases.retire_pool(range);
                     }
                 }
                 None

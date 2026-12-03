@@ -169,10 +169,10 @@ impl DirectWriteLog {
         });
     }
 
-    pub(super) fn overlaps(
+    fn overlapping_pools(
         &self,
         range: Range<u64>,
-    ) -> impl Iterator<Item = (&WriteReceipt, &Arc<Pool>)> + '_ {
+    ) -> impl Iterator<Item = (&WriteReceipt, &DirectWritePool)> + '_ {
         self.batches.iter().rev().flat_map(move |batch| {
             let live = !batch.receipt.0.is_known_complete()
                 && range.end > batch.min_start
@@ -183,9 +183,17 @@ impl DirectWriteLog {
                 (query.end > entry.min_start
                     && query.start < entry.max_end
                     && overlaps_sorted(&entry.ranges, &query))
-                .then_some((&batch.receipt, &entry.pool))
+                    .then_some((&batch.receipt, entry))
             })
         })
+    }
+
+    pub(super) fn overlaps(
+        &self,
+        range: Range<u64>,
+    ) -> impl Iterator<Item = (&WriteReceipt, &Arc<Pool>)> + '_ {
+        self.overlapping_pools(range)
+            .map(|(receipt, entry)| (receipt, &entry.pool))
     }
 }
 
@@ -218,7 +226,7 @@ impl PendingWrites {
         }
     }
 
-    fn overlaps(&self, range: Range<u64>) -> bool {
+    pub(super) fn overlaps(&self, range: Range<u64>) -> bool {
         self.raw.any_overlap(range.clone()) || self.converted.any_overlap(range)
     }
 }
@@ -240,34 +248,6 @@ impl PendingHoles<'_> {
 }
 
 impl Authority {
-    pub(in crate::graphics::guest_memory) fn direct_coherent_flush_gaps(
-        &self,
-        start: u64,
-        end: u64,
-    ) -> Result<Vec<Range<u64>>, BootFault> {
-        let mut state = self.lock()?;
-        let mut gaps: Vec<_> = state.raw.gaps(start..end);
-        let first_page = start & !(PAGE_SIZE - 1);
-        if state.images.range(first_page..end).next().is_some() {
-            let mut converted = residency::Intervals::default();
-            for (_, images) in state.images.range(first_page..end) {
-                for image in images {
-                    for part in &*image.parts {
-                        converted.set(part.cpu.clone(), ());
-                    }
-                }
-            }
-            gaps = gaps
-                .into_iter()
-                .flat_map(|gap| converted.gaps(gap))
-                .collect();
-        }
-        for gap in &gaps {
-            state.direct_writes.remove(gap.clone());
-        }
-        Ok(gaps)
-    }
-
     pub(super) fn lock(&self) -> Result<MutexGuard<'_, State>, BootFault> {
         super::super::read_owner::lock(&self.0, "cpu_authority")
     }
@@ -510,5 +490,64 @@ impl State {
                     .any(|part| part.cpu.start < range.end && range.start < part.cpu.end)
             })
         })
+    }
+
+    fn image_parts(&self, range: &Range<u64>) -> impl Iterator<Item = &Range<u64>> {
+        let first_page = range.start & !(PAGE_SIZE - 1);
+        self.images
+            .range(first_page..range.end)
+            .flat_map(|(_, row)| row)
+            .flat_map(|image| image.parts.iter())
+            .map(|part| &part.cpu)
+    }
+
+    pub(super) fn image_import_conflicts(&self, range: &Range<u64>, direct: bool) -> bool {
+        self.raw.any_overlap(range.clone())
+            || self.unpublished_operand(range.clone())
+            || self
+                .image_parts(range)
+                .any(|part| part.start < range.end && range.start < part.end)
+            || direct && self.direct_writes.overlaps(range.clone()).next().is_some()
+    }
+
+    pub(super) fn direct_flush_gaps(
+        &self,
+        range: Range<u64>,
+    ) -> smallvec::SmallVec<[Range<u64>; 2]> {
+        let mut excluded = residency::Intervals::default();
+        for part in self.image_parts(&range) {
+            excluded.set(part.clone(), ());
+        }
+        if let Some(pending) = &self.pending {
+            for (part, _) in pending.raw.overlaps(range.clone()) {
+                excluded.set(part, ());
+            }
+            for (part, _) in pending.converted.overlaps(range.clone()) {
+                excluded.set(part, ());
+            }
+        }
+        for (part, _) in self.preserving.overlaps(range.clone()) {
+            excluded.set(part, ());
+        }
+        // A flush is not a host observation of a GPU write. Keep every
+        // unresolved receipt intact rather than polling its fault verdict.
+        for (_, entry) in self.direct_writes.overlapping_pools(range.clone()) {
+            let first = entry.ranges.partition_point(|r| r.end <= range.start);
+            for part in entry.ranges[first..]
+                .iter()
+                .take_while(|r| r.start < range.end)
+            {
+                excluded.set(part.clone(), ());
+            }
+        }
+        let mut gaps = smallvec::SmallVec::new();
+        if excluded.any() {
+            for gap in self.raw.holes(&range) {
+                gaps.extend(excluded.holes(&gap));
+            }
+        } else {
+            gaps.extend(self.raw.holes(&range));
+        }
+        gaps
     }
 }
