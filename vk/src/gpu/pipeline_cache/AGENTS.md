@@ -1,3 +1,3 @@
-- Never truncate or rewrite an inode a reader may have mapped, including MAP_PRIVATE. Publish snapshots by atomic rename. On failure keep the old cache. Do file I/O without a live merge lease.
-- Preserve Vulkan cache synchronisation. EXTERNALLY_SYNCHRONIZED_BIT requires full owning synchronisation. Treat CACHE_ONLY or PIPELINE_COMPILE_REQUIRED as a miss, not permission to compile in that call. Flags2 replaces info.flags.
-- RADV disk shader cache is distinct from Vulkan pipeline snapshots. Respect an explicit MESA_SHADER_CACHE_MAX_SIZE.
+- Never truncate an inode a reader may have mapped, including MAP_PRIVATE. Publish mapped utility snapshots by atomic rename; update shader buckets and invalidate dependent domains in one SQLite transaction. Do file I/O outside live merge leases.
+- EXTERNALLY_SYNCHRONIZED_BIT requires owning synchronisation. Never compile in a cache-only call, including on PIPELINE_COMPILE_REQUIRED. Flags2 replaces info.flags.
+- Cache-only success can come from Mesa's private disk cache. Certify a durable domain from independent committed application seeds after all producer requests pass. The receipt never grants installed handles, first encode, or graphics links. Respect an explicit MESA_SHADER_CACHE_MAX_SIZE.
