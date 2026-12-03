@@ -515,10 +515,13 @@ impl Device {
             );
             let begin = trace::event_enabled("nvn_retirement").then(trace::now_ns);
             let mut returns = crate::program::tapes::Returns::default();
+            let timeline = self.timeline.trace_id;
             let completed = self
                 .pending
                 .drain(..count)
-                .map(|(_, program)| program.retire_physical(value, &mut returns))
+                .map(|(receipt, program)| {
+                    program.retire_physical((timeline, receipt), value, &mut returns)
+                })
                 .collect::<Vec<_>>();
             let detached = begin.map(|_| trace::now_ns());
             let discarded = returns.publish();

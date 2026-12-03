@@ -8,6 +8,7 @@ mod compare_batch;
 mod dependencies;
 mod encode;
 mod encodings;
+mod execution_bytes;
 mod fusion;
 mod images;
 mod observation;
@@ -137,9 +138,15 @@ impl Program {
     /// the opaque retired wrapper and may return its private tape immediately.
     pub(crate) fn retire_physical(
         mut self,
+        receipt: (u64, u64),
         completed: u64,
         returns: &mut tapes::Returns,
     ) -> RetiredProgram {
+        if let Product::Ready(encoding) = &self.0.product
+            && let Some(captures) = &encoding.execution_bytes
+        {
+            captures.retire(receipt);
+        }
         if let Some(compiled) = Arc::get_mut(&mut self.0) {
             if let Product::Ready(encoding) = &mut compiled.product {
                 for tape in &mut encoding._tapes {
@@ -530,6 +537,7 @@ pub(crate) struct Encoding {
     last_query_use: AtomicU64,
     queries_dirty: AtomicBool,
     _reports: Vec<outputs::ReportBatch>,
+    pub(crate) execution_bytes: Option<execution_bytes::Captures>,
     pub(crate) report_cuts: Vec<observation::ReportCut>,
     pub has_shaders: bool,
     scene: Vec<Arc<crate::scene::SceneOp>>,
@@ -602,8 +610,11 @@ impl Encoding {
         Ok(())
     }
 
-    pub fn accepted(&self, receipt: &crate::Submission) {
+    pub fn accepted(&self, receipt: &crate::Submission, index: usize) {
         let value = receipt.value();
+        if let Some(captures) = &self.execution_bytes {
+            captures.accept(value, index);
+        }
         if !self.generated_commands.is_empty() {
             self.last_generated_use.store(value, Ordering::Release);
         }

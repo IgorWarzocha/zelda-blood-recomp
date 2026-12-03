@@ -85,7 +85,7 @@ enum Boundary {
 }
 
 fn record_prepared<'a>(
-    ctx: &Context,
+    ctx: &Arc<Context>,
     _streams: impl Iterator<Item = Stream<'a>> + Clone,
     chain: &mut Chain<'_>,
     timestamps: &Batches,
@@ -107,6 +107,7 @@ fn record_prepared<'a>(
     let mut reader_releases = 0;
     let mut has_shaders = false;
     let mut scene = Vec::new();
+    let mut execution_bytes = Vec::new();
     let mut at = 0;
     let mut retained = native.iter().peekable();
     let mut buffers = BufferScope::default();
@@ -472,6 +473,7 @@ fn record_prepared<'a>(
                             policy,
                             host_reset,
                             entry.gate,
+                            &mut execution_bytes,
                             || {},
                         )?;
                     }
@@ -586,6 +588,7 @@ fn record_prepared<'a>(
     let samples = Arc::new(samples.finish()?);
     Ok(Recorded {
         samples,
+        execution_bytes,
         tapes: leases,
         generated_work,
         generated_refusals: refusals,

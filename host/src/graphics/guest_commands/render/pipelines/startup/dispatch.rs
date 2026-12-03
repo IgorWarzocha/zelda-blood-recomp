@@ -467,6 +467,11 @@ impl Job {
         };
         if platform::replay_cache_only() {
             let (pipeline, mut job) = self.key.defer(device, executable)?;
+            if std::env::var_os("ZELDA_RGP_EXECUTION_STAGES").is_some()
+                && let Some(identity) = self.key.diagnostic(Some(self.record.identity))
+            {
+                pipeline.retain_graphics_identity(identity);
+            }
             if !job.try_cached().map_err(InstallError::Device)? {
                 return Err(InstallError::Device(
                     vk::Result::PIPELINE_COMPILE_REQUIRED.into(),

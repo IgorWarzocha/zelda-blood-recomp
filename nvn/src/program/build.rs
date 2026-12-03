@@ -164,6 +164,7 @@ impl Compiled {
                 last_query_use: AtomicU64::new(0),
                 queries_dirty: AtomicBool::new(false),
                 _reports: recorded.reports,
+                execution_bytes: execution_bytes::Captures::new(recorded.execution_bytes),
                 report_cuts: recorded.report_cuts,
                 has_shaders: recorded.has_shaders || !recorded.scene.is_empty(),
                 scene: recorded.scene,

@@ -460,10 +460,25 @@ impl PipelineCompiler {
             )?;
             (linked.executable, Some(linked.libraries))
         } else {
-            (unsafe {
-                create_device_graphics(&self.0.vk, recipe, stages, &options, self.0.artifacts.get())
-            }?, None)
+            (
+                unsafe {
+                    create_device_graphics(
+                        &self.0.vk,
+                        recipe,
+                        stages,
+                        &options,
+                        self.0.artifacts.get(),
+                    )
+                }?,
+                None,
+            )
         };
+        let route = if parts.is_some() {
+            "gpl_fast_link"
+        } else {
+            "monolithic"
+        };
+        pipeline.trace_execution_create(result, route, cache_only);
         pipeline.0.executable.set(Ok(result)).unwrap();
         Ok((pipeline, parts))
     }

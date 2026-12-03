@@ -1,6 +1,7 @@
 //! Encode ordered native Vulkan commands and their in-list dependencies.
 use super::{
     buffers,
+    execution_bytes::Capture,
     images::Images,
     rendering::{Command, Cut, Rendering},
     stream::SamplePolicy,
@@ -9,9 +10,10 @@ use crate::{
     Error, commands::Op, context::Context, execute::DrawScope, hazards::Hazards, surface::Transfer,
 };
 use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
+use std::sync::Arc;
 
 pub(super) fn record_op<'a>(
-    ctx: &Context,
+    ctx: &Arc<Context>,
     cmd: vk::CommandBuffer,
     op: &'a Op,
     seen: &mut Hazards,
@@ -23,6 +25,7 @@ pub(super) fn record_op<'a>(
     sample_policy: SamplePolicy,
     coalesce_queries: bool,
     gate: Option<&crate::predicate::Gate>,
+    captures: &mut Vec<Capture>,
     before_execute: impl FnOnce(),
 ) -> Result<(), Error> {
     let visit = |visit: &mut dyn FnMut(&crate::allocation::Span, crate::hazards::Scope)| {
@@ -36,7 +39,17 @@ pub(super) fn record_op<'a>(
     } else {
         seen.access(visit)
     };
-    let continuation = if let Op::Launch(launch) = op
+    let mut probe = match op {
+        Op::Launch(launch) => launch.prepare_execution_probe(cmd),
+        _ => None,
+    };
+    let capture = match (op, &mut probe) {
+        (Op::Launch(launch), Some(probe)) => Capture::prepare(ctx, launch, probe, gate.is_some()),
+        _ => None,
+    };
+    let continuation = if capture.is_some() {
+        Err(Cut::Command(Command::ImageTransfer))
+    } else if let Op::Launch(launch) = op
         && launch.draw().is_some()
     {
         if dependencies.is_empty() {
@@ -73,7 +86,10 @@ pub(super) fn record_op<'a>(
         // This proof ends with the rendering instance, which excludes every
         // graphics helper and any dependency requiring an intervening command.
         let prior = rendering.prior_draw().filter(|_| continue_rendering);
-        let reused = l.encode(cmd, scope, same_heap, prior, gate, || {
+        if let Some(capture) = &capture {
+            capture.before(ctx, cmd);
+        }
+        let reused = l.encode(cmd, scope, same_heap, prior, gate, probe.as_ref(), || {
             if coalesce_queries {
                 let (owner, precise) = match sample_policy {
                     SamplePolicy::Skip => (None, false),
@@ -94,6 +110,12 @@ pub(super) fn record_op<'a>(
         }
         if l.draw().is_some() {
             rendering.accept(l, scope, heap);
+        }
+        if let Some(capture) = capture {
+            samples.end_draw(cmd);
+            rendering.end(ctx, cmd, Cut::Command(Command::ImageTransfer));
+            capture.after(ctx, cmd, images);
+            captures.push(capture);
         }
         return Ok(());
     }

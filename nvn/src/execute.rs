@@ -69,6 +69,8 @@ mod dispatch {
         }
     }
 }
+mod diagnostic;
+pub(crate) use diagnostic::{ExecutionProbe, ExecutionStatistics};
 mod encode;
 pub(crate) use dispatch::DispatchIdentity;
 mod generated;
@@ -328,6 +330,36 @@ impl Launch {
     }
     pub(crate) fn attachment_stores(&self) -> crate::output::AttachmentStores {
         self.resources.attachment_stores()
+    }
+
+    /// Only actual admitted image descriptors and effective attachment roles,
+    /// not the merged whole-surface dependency summary.
+    pub(crate) fn execution_outputs(
+        &self,
+        mut visit: impl FnMut(&crate::TextureView, Option<crate::output::AttachmentSlot>, String),
+    ) {
+        if let Some(draw) = self.draw()
+            && let Some(output) = &self.pipeline.0.output
+        {
+            use crate::output::AttachmentSlot::*;
+            output.attachment_slots(draw, |slot, view, writes| {
+                if writes {
+                    let role = match slot {
+                        Color(n) => format!("color-{n}"),
+                        Depth => "depth".to_owned(),
+                        Stencil => "stencil".to_owned(),
+                    };
+                    visit(view, Some(slot), role)
+                }
+            });
+        }
+        for (stage, material) in self.packet.materials.iter().enumerate() {
+            if let Some(material) = material {
+                for (binding, element, view) in material.written_texture_descriptors() {
+                    visit(view, None, format!("storage-{stage}-{binding}-{element}"));
+                }
+            }
+        }
     }
 
     pub(crate) fn diagnostic_sources(&self) -> &[[u8; 32]] {

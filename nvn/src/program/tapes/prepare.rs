@@ -4,13 +4,20 @@ use super::super::stream::{Entry, Prepared};
 use super::*;
 use crate::{commands::Op, context::Context};
 
+fn capture_execution_bytes(ctx: &Context) -> bool {
+    ctx.renderer.execution_labels().is_some()
+        && super::super::execution_bytes::directory().is_some()
+}
+
 pub(in crate::program) fn draw_count(ctx: &Context, entries: &[Entry<'_>]) -> usize {
+    let capture = capture_execution_bytes(ctx);
     entries
         .iter()
         .take_while(|entry| {
             !entry.report_cut
                 && matches!(entry.op, Op::Launch(launch)
-                if (crate::execute::NativeDrawIdentity::eligible(launch) || ctx.generated.is_some() && launch.generated_identity().is_some())
+                if (!capture || !launch.execution_selected())
+                && (crate::execute::NativeDrawIdentity::eligible(launch) || ctx.generated.is_some() && launch.generated_identity().is_some())
                 && launch.readonly_storage())
         })
         .count()
@@ -46,6 +53,19 @@ impl Cache {
             return Ok(Preparation::Ordinary(prepared));
         }
         if !prepared.report_cuts.is_empty() {
+            work[6 + identity::Decline::Operation as usize] = 1;
+            return Ok(Preparation::Ordinary(prepared));
+        }
+        // Keep only selected actions at the primary recording boundary where
+        // their statistics, bytes and completion can be captured together.
+        // An exact hit above was admitted here on this device and cannot
+        // contain a selected action: the filter is fixed for the process.
+        if capture_execution_bytes(ctx)
+            && prepared
+                .entries
+                .iter()
+                .any(|entry| matches!(entry.op, Op::Launch(launch) if launch.execution_selected()))
+        {
             work[6 + identity::Decline::Operation as usize] = 1;
             return Ok(Preparation::Ordinary(prepared));
         }
@@ -123,8 +143,7 @@ impl Cache {
                             (Some(old), Some(now)) => Arc::ptr_eq(old, now),
                             (None, None) => true,
                             _ => false,
-                        }
-                    {
+                        } {
                         row.identity.difference(entries, &sources, &gates)
                     } else {
                         Some(20)

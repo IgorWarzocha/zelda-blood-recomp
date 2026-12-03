@@ -417,8 +417,8 @@ impl Device {
                 .into_iter()
                 .map(|p| (receipt.value, p)),
         );
-        for p in lists {
-            p.0.encoding().unwrap().accepted(&receipt);
+        for (index, p) in lists.iter().enumerate() {
+            p.0.encoding().unwrap().accepted(&receipt, index);
         }
         self.ctx
             .work

@@ -126,6 +126,7 @@ impl Launch {
         continue_rendering: bool,
         same_resident_heap: bool,
     ) -> Result<(), Error> {
+        self.decline_generated_execution_probe();
         let p = &self.pipeline.0;
         let draw = self
             .draw()

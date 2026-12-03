@@ -9,6 +9,7 @@ impl Launch {
         same_resident_heap: bool,
         prior: Option<&Self>,
         gate: Option<&crate::predicate::Gate>,
+        probe: Option<&super::diagnostic::ExecutionProbe<'_>>,
         before_draw: impl FnOnce() -> Result<(), Error>,
     ) -> Result<[u64; 6], Error> {
         let continue_rendering = scope.continued();
@@ -74,10 +75,10 @@ impl Launch {
             }
             match &self.action {
                 Action::Dispatch([x, y, z], _) => {
-                    execute(gate, cmd, || vk.cmd_dispatch(cmd, *x, *y, *z));
+                    execute(gate, cmd, probe, || vk.cmd_dispatch(cmd, *x, *y, *z));
                 }
                 Action::Indirect(s, _) => {
-                    execute(gate, cmd, || {
+                    execute(gate, cmd, probe, || {
                         vk.cmd_dispatch_indirect(cmd, s.span.buffer.handle, s.span.offset)
                     });
                 }
@@ -105,7 +106,7 @@ impl Launch {
                             prior,
                         ))
                     };
-                    execute(gate, cmd, draw);
+                    execute(gate, cmd, probe, draw);
                 }
             }
         }
@@ -113,7 +114,16 @@ impl Launch {
     }
 }
 
-fn execute(gate: Option<&crate::predicate::Gate>, cmd: vk::CommandBuffer, action: impl FnOnce()) {
+fn execute(
+    gate: Option<&crate::predicate::Gate>,
+    cmd: vk::CommandBuffer,
+    probe: Option<&super::diagnostic::ExecutionProbe<'_>>,
+    action: impl FnOnce(),
+) {
+    let action = || match probe {
+        Some(probe) => probe.around(action),
+        None => action(),
+    };
     if let Some(gate) = gate {
         gate.execute(cmd, action);
     } else {

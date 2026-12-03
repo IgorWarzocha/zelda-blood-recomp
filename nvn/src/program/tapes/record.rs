@@ -211,7 +211,16 @@ pub(super) fn record(
                 let [published, acquires, _] = images.launch(cmd, launch.image_uses(), false);
                 published_reads += published;
                 rendering.work[2] += acquires;
-                launch.encode(cmd, DrawScope::Open, false, None, None, || Ok(()))?;
+                let probe = launch.prepare_execution_probe(cmd);
+                launch.encode(
+                    cmd,
+                    DrawScope::Open,
+                    false,
+                    None,
+                    None,
+                    probe.as_ref(),
+                    || Ok(()),
+                )?;
                 helper_wrote |= scope.scope.write || *flush;
                 dependencies.record(op);
             }

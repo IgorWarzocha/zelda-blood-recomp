@@ -14,6 +14,14 @@ pub struct DeviceGraphicsCapture<'a> {
 }
 
 impl RetainedDevice {
+    pub fn execution_labels(&self) -> Option<&ash::ext::debug_utils::Device> {
+        self.owner.logical.execution_labels.as_ref()
+    }
+
+    pub fn pipeline_statistics_query(&self) -> bool {
+        self.owner.logical.core_features.pipeline_statistics_query != 0
+    }
+
     pub fn graphics_capture<'a>(
         &'a self,
         recipe: &'a [u8; 32],

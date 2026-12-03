@@ -15,7 +15,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 SAVED = re.compile(r"RGP capture saved to '([^']+\.rgp)'")
 PREFIXES = ("MESA_VK_TRACE", "RADV_THREAD_TRACE", "RADV_CACHE_COUNTERS",
-            "RADV_SPM_", "ZELDA_RGP_PIPELINE_MAP")
+            "RADV_SPM_", "ZELDA_RGP_PIPELINE_MAP", "ZELDA_RGP_EXECUTION_ARM")
 
 
 def buffer_mib(value):
@@ -174,8 +174,15 @@ def main():
     env = {key: value for key, value in os.environ.items() if not key.startswith(PREFIXES)}
     env.pop("VK_INSTANCE_LAYERS", None)
     env.pop("VK_LOADER_LAYERS_ENABLE", None)
-    env.update(MESA_VK_TRACE="rgp", MESA_VK_TRACE_TRIGGER=str(trigger),
-               ZELDA_RGP_PIPELINE_MAP=str(out / "pipeline-map"))
+    env.update(MESA_VK_TRACE="rgp", MESA_VK_TRACE_TRIGGER=str(trigger))
+    # Stage-selected user regions join directly to the bound GPU executable.
+    # The older statistics map changes pipeline creation and cannot coexist.
+    if "ZELDA_RGP_EXECUTION_STAGES" not in env:
+        env["ZELDA_RGP_PIPELINE_MAP"] = str(out / "pipeline-map")
+        execution_arm = None
+    else:
+        execution_arm = out / "execution-arm"
+        env["ZELDA_RGP_EXECUTION_ARM"] = str(execution_arm)
     env.update(trace_controls)
     display = "--private-display" if args.private_display else "--visible-gamescope"
     command = ["python3", "tools/run-game.py", "performance", display,
@@ -255,6 +262,10 @@ def main():
                             event("causal-request", after_input_seconds=elapsed)
                         if (requested < args.captures and len(retained) >= requested
                                 and now >= capture_due and now - last_request >= args.spacing):
+                            if execution_arm is not None and requested == 0:
+                                execution_arm.touch(exist_ok=False)
+                                event("execution-attribution-armed",
+                                      boundary="Only subsequently recorded actions can acquire markers.")
                             trigger.touch(exist_ok=False)
                             requested += 1
                             last_request = now

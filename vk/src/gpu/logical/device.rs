@@ -72,6 +72,7 @@ pub(in crate::gpu) struct Logical {
     pub(in crate::gpu) pipeline_cache: super::super::pipeline_cache::PipelineCache,
     pub(in crate::gpu) driver_pipeline_key: Option<(u32, [u8; 32])>,
     pub(in crate::gpu) pipeline_capture: Option<super::super::pipeline_capture::Capture>,
+    pub(in crate::gpu) execution_labels: Option<ash::ext::debug_utils::Device>,
     pub(in crate::gpu) allocator: super::super::memory::DeviceAllocator,
 }
 

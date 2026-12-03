@@ -20,6 +20,42 @@ impl GraphicsIdentity {
             recipe,
         }
     }
+
+    pub fn execution_selected(fingerprint: &[u8; 32]) -> bool {
+        execution_stages().contains(fingerprint)
+    }
+}
+
+/// Exact adapter-qualified fingerprints, not source hashes or trace IDs.
+fn execution_stages() -> &'static [[u8; 32]] {
+    static STAGES: OnceLock<Vec<[u8; 32]>> = OnceLock::new();
+    STAGES.get_or_init(|| {
+        let Some(raw) = std::env::var_os("ZELDA_RGP_EXECUTION_STAGES") else {
+            return Vec::new();
+        };
+        let parsed = raw.to_str().and_then(|s| {
+            s.split(',')
+                .take(33)
+                .map(|hex| {
+                    if hex.len() != 64 || !hex.is_ascii() {
+                        return None;
+                    }
+                    let mut hash = [0; 32];
+                    for (i, byte) in hash.iter_mut().enumerate() {
+                        *byte = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+                    }
+                    Some(hash)
+                })
+                .collect::<Option<Vec<_>>>()
+                .filter(|keys| (1..=32).contains(&keys.len()))
+        });
+        parsed.unwrap_or_else(|| {
+            eprintln!(
+                "nvn.rgp_execution disabled=invalid_stage_filter expected=1..32_hex_fingerprints"
+            );
+            Vec::new()
+        })
+    })
 }
 
 pub(super) struct Identities {
@@ -61,6 +97,13 @@ impl Pipeline {
     }
 
     pub(crate) fn append_shader_identities(&self, output: &mut String) {
+        if let Some(fingerprint) = &self.0.compute_fingerprint {
+            output.push_str(" stages=compute:");
+            for byte in fingerprint {
+                let _ = write!(output, "{byte:02x}");
+            }
+            return;
+        }
         let Some(identities) = self.0.shader_identities.get() else {
             return;
         };
@@ -87,5 +130,61 @@ impl Pipeline {
                 let _ = write!(output, "{byte:02x}");
             }
         }
+    }
+
+    pub(crate) fn execution_stage(&self) -> Option<(usize, vk::ShaderStageFlags)> {
+        let mut matches = self.execution_matches();
+        let stage = matches.next()?;
+        // One probe represents exactly one queried shader stage.
+        matches.next().is_none().then_some(stage)
+    }
+
+    fn execution_matches(&self) -> impl Iterator<Item = (usize, vk::ShaderStageFlags)> + '_ {
+        let keys = execution_stages();
+        self.0
+            .shader_identities
+            .get()
+            .into_iter()
+            .flat_map(|ids| ids.stages.iter().map(|(stage, fp)| (*stage, fp)))
+            .chain(
+                self.0
+                    .compute_fingerprint
+                    .iter()
+                    .map(|fp| (vk::ShaderStageFlags::COMPUTE, fp)),
+            )
+            .filter_map(move |(stage, fp)| {
+                keys.iter().position(|key| key == fp).map(|id| (id, stage))
+            })
+    }
+
+    pub(super) fn trace_execution_create(
+        &self,
+        handle: vk::Pipeline,
+        route: &str,
+        cache_only: bool,
+    ) {
+        use ash::vk::Handle;
+        if self.0.ctx.renderer.execution_labels().is_none() {
+            return;
+        }
+        let mut matches = self.execution_matches();
+        if matches.next().is_none() {
+            return;
+        }
+        let mut ids = String::new();
+        self.append_shader_identities(&mut ids);
+        if matches.next().is_some() {
+            eprintln!(
+                "nvn.rgp_execution phase=declined reason=multiple_selected_stages pso={} pipeline=0x{:x}{ids}",
+                self.identity(),
+                handle.as_raw()
+            );
+            return;
+        }
+        eprintln!(
+            "nvn.rgp_execution phase=create pso={} pipeline=0x{:x} route={route} cache_only={cache_only}{ids}",
+            self.identity(),
+            handle.as_raw()
+        );
     }
 }

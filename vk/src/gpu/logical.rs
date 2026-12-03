@@ -455,6 +455,9 @@ impl Logical {
         let pipeline_capture = capture_request
             .map(|request| super::pipeline_capture::Capture::new(request, loaded, &device))
             .transpose()?;
+        let execution_labels = loaded
+            .execution_labels
+            .then(|| ash::ext::debug_utils::Device::new(loaded.instance(), &device));
         let bda = timeline.buffer_device_address != 0 && supported.shader_int64 != 0;
         let host_import_alignment =
             dma_buf::qualify_host_import(loaded, adapter, dma_buf_extensions, bda);
@@ -537,6 +540,7 @@ impl Logical {
             pipeline_cache,
             driver_pipeline_key,
             pipeline_capture,
+            execution_labels,
             allocator,
         })
     }

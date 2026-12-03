@@ -54,6 +54,17 @@ enum HitKind {
     Compiled,
 }
 
+impl HitKind {
+    fn evidence(self) -> &'static str {
+        match self {
+            Self::Memory => "retained_library",
+            Self::Disk => "cache_only_accepted",
+            // A create permitting compilation isn't itself a compiler event.
+            Self::Compiled => "create_allowed_compile",
+        }
+    }
+}
+
 impl<K: Eq + std::hash::Hash> PartCache<K> {
     fn get_or_create(
         &self,
@@ -442,9 +453,24 @@ impl GplCache {
             self.fo_built.fetch_add(1, Ordering::Relaxed);
         }
 
-        let link = |libs: &[vk::Pipeline]| {
+        let link = |libs: &[vk::Pipeline], vi_hit: Option<HitKind>| {
             let executable =
                 unsafe { link_device_graphics_libraries(&ctx.vk, libs, true, cache_only) }?;
+            if ctx.renderer.execution_labels().is_some()
+                && fingerprints
+                    .iter()
+                    .any(super::GraphicsIdentity::execution_selected)
+            {
+                eprintln!(
+                    "nvn.rgp_execution phase=link_parts pso={} pipeline=0x{:x} pre={} fs={} fo={} vi={}",
+                    std::ptr::from_ref(pipeline) as usize,
+                    executable.as_raw(),
+                    pre_hit.evidence(),
+                    fs_hit.evidence(),
+                    fo_hit.evidence(),
+                    vi_hit.map_or("-", HitKind::evidence),
+                );
+            }
             self.fast_links.fetch_add(1, Ordering::Relaxed);
             if cache_only {
                 self.cache_only_links.fetch_add(1, Ordering::Relaxed);
@@ -458,7 +484,7 @@ impl GplCache {
             })
         };
         if mesh {
-            return link(&[pre_lib, fs_lib, fo_lib]);
+            return link(&[pre_lib, fs_lib, fo_lib], None);
         }
 
         let vi_key = ViKey {
@@ -521,7 +547,7 @@ impl GplCache {
             self.vi_built.fetch_add(1, Ordering::Relaxed);
         }
 
-        link(&[vi_lib, pre_lib, fs_lib, fo_lib])
+        link(&[vi_lib, pre_lib, fs_lib, fo_lib], Some(vi_hit))
     }
 
     pub(crate) fn prewarm_stage(

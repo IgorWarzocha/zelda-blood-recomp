@@ -359,6 +359,7 @@ pub(super) struct Stream<'a> {
 
 pub(super) struct Recorded {
     pub samples: Arc<crate::samples::Effects>,
+    pub execution_bytes: Vec<super::execution_bytes::Capture>,
     pub tapes: Vec<tapes::Lease>,
     pub generated_work: [u64; 10],
     pub generated_refusals: [u64; 9],

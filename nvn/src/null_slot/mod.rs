@@ -108,6 +108,15 @@ impl Preparation {
     }
 }
 impl NullCheck {
+    /// Original TIC input and device-written lookup word, in that order.
+    pub(crate) fn diagnostic_operands(&self) -> (&PhysicalSlice, &PhysicalSlice) {
+        let mut operands = self.packet.uses.iter();
+        (
+            &operands.next().unwrap().range,
+            &operands.next().unwrap().range,
+        )
+    }
+
     pub fn mapping_witnesses(&self) -> impl Iterator<Item = crate::MapWitness> + '_ {
         self.packet
             .uses

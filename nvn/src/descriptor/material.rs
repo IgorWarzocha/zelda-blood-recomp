@@ -332,6 +332,20 @@ impl DescriptorMaterial {
         &self.0.descriptors
     }
 
+    /// Storage outputs are concrete even when sampled rows still carry ordered
+    /// groups. This visitor doesn't realize or walk those unrelated inputs.
+    pub(crate) fn written_texture_descriptors(
+        &self,
+    ) -> impl Iterator<Item = (u32, u32, &crate::TextureView)> {
+        self.0.descriptors.iter().filter_map(|row| {
+            let super::DescriptorValue::Texture(view) = &row.value else {
+                return None;
+            };
+            (row.write && view.info().usage.contains(ash::vk::ImageUsageFlags::STORAGE))
+                .then_some((row.binding, row.element, view))
+        })
+    }
+
     pub fn sampler_groups(&self) -> &[SamplerGroup] {
         &self.0.samplers
     }

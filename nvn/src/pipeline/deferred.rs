@@ -146,7 +146,11 @@ impl<S: AsRef<[u32]>> GraphicsJob<S> {
             .iter()
             .map(GraphicsStage::borrow)
             .collect::<Vec<_>>();
-        let fingerprints = self.stages.iter().map(|s| s.fingerprint).collect::<Vec<_>>();
+        let fingerprints = self
+            .stages
+            .iter()
+            .map(|s| s.fingerprint)
+            .collect::<Vec<_>>();
         let ctx = &self.pipeline.0.ctx;
         if gpl::GplCache::eligible(ctx, &self.pipeline.0, &stages, &fingerprints, &options) {
             ctx.gpl
@@ -159,11 +163,22 @@ impl<S: AsRef<[u32]>> GraphicsJob<S> {
                     &options,
                     cache_only,
                 )
-                .map(|linked| linked.executable)
+                .map(|linked| {
+                    self.pipeline.trace_execution_create(
+                        linked.executable,
+                        "gpl_fast_link",
+                        cache_only,
+                    );
+                    linked.executable
+                })
         } else {
             unsafe {
                 create_device_graphics(&ctx.vk, &recipe, &stages, &options, ctx.artifacts.get())
             }
+            .inspect(|&handle| {
+                self.pipeline
+                    .trace_execution_create(handle, "monolithic", cache_only)
+            })
         }
     }
 

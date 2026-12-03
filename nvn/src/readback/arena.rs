@@ -75,10 +75,22 @@ impl Slice {
     /// execution can write this slice while the caller owns the CPU view.
     pub(super) unsafe fn bytes_completed(&self) -> &[u8] {
         let span = self.span();
+        unsafe { self.range_completed(0, span.len) }
+    }
+
+    /// Only the requested bytes need to have been initialized by a copy.
+    /// The same completion and exclusivity contract applies.
+    pub(crate) unsafe fn range_completed(&self, offset: u64, len: u64) -> &[u8] {
+        let span = self.span();
+        assert!(offset <= span.len && len <= span.len - offset);
         unsafe {
             std::slice::from_raw_parts(
-                self.0.page.data.as_ptr().add(span.offset as usize),
-                span.len as usize,
+                self.0
+                    .page
+                    .data
+                    .as_ptr()
+                    .add((span.offset + offset) as usize),
+                len as usize,
             )
         }
     }

@@ -140,6 +140,7 @@ fn publish(publication: Publication, program: &Program) -> Result<(), Error> {
     if let Some((source, key)) = publication {
         let encoding = program.0.encoding()?;
         if encoding.generated_use().is_none()
+            && encoding.execution_bytes.is_none()
             && encoding.samples.has_no_trailing()
             && let crate::program::Product::Linking(Some(cache)) = &source.0.product
         {

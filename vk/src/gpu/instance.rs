@@ -9,6 +9,7 @@ use ash::vk;
 use crate::error::Error;
 
 pub(super) const API_VERSION: u32 = vk::make_api_version(0, 1, 4, 0);
+pub(super) const EXECUTION_STAGES: &str = "ZELDA_RGP_EXECUTION_STAGES";
 
 /// RADV's on-disk shader cache defaults to about 1 GB and evicts past that,
 /// so a full cache drops compiled stages and the game builds them again.
@@ -52,6 +53,7 @@ pub(super) struct Loaded {
     entry: ash::Entry,
     instance: ash::Instance,
     pub(super) surface: ash::khr::surface::Instance,
+    pub(super) execution_labels: bool,
 }
 
 impl Loaded {
@@ -70,6 +72,26 @@ impl Loaded {
             return Err(Error::Surface);
         }
         let mut names = vec![ash::khr::surface::NAME.as_ptr()];
+        let execution_labels = std::env::var_os(EXECUTION_STAGES).is_some();
+        if execution_labels {
+            if [
+                "ZELDA_RGP_PIPELINE_MAP",
+                "ZELDA_NATIVE_PIPELINE_CAPTURE",
+                "ZELDA_NATIVE_PIPELINE_CAPTURE_IDS",
+                "ZELDA_NATIVE_PIPELINE_CAPTURE_RECIPES",
+            ]
+            .into_iter()
+            .any(|name| std::env::var_os(name).is_some())
+            {
+                eprintln!("vk: execution attribution cannot use pipeline creation capture");
+                return Err(Error::Unsupported);
+            }
+            if !has(&supported, ash::ext::debug_utils::NAME) {
+                eprintln!("vk: selected execution attribution requires VK_EXT_debug_utils");
+                return Err(Error::Unsupported);
+            }
+            names.push(ash::ext::debug_utils::NAME.as_ptr());
+        }
         if has(&supported, ash::khr::wayland_surface::NAME) {
             names.push(ash::khr::wayland_surface::NAME.as_ptr());
         }
@@ -110,6 +132,7 @@ impl Loaded {
             entry,
             instance,
             surface,
+            execution_labels,
         })
     }
 

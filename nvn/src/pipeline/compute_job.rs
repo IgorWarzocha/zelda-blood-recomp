@@ -124,6 +124,10 @@ impl<S: AsRef<[u32]>> ComputeJob<S> {
                     .compute_capture(Some(fingerprint), "nvn.native_compute"),
             )
         }
+        .inspect(|&handle| {
+            self.pipeline
+                .trace_execution_create(handle, "compute", cache_only)
+        })
     }
 
     fn publish(&self, result: Result<vk::Pipeline, Error>) {

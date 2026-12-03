@@ -245,7 +245,12 @@ impl Key {
         if !*ENABLED.get_or_init(|| {
             std::env::var_os("ZELDA_NATIVE_PIPELINE_CAPTURE_RECIPES").is_some()
                 || std::env::var_os("ZELDA_RGP_PIPELINE_MAP").is_some()
-        }) {
+        }) && !self
+            .stages
+            .iter()
+            .flatten()
+            .any(nvn::GraphicsIdentity::execution_selected)
+        {
             return None;
         }
         let stages = [

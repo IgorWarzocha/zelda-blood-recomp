@@ -86,6 +86,7 @@ mod facts {
             native[8] = self.samples.slots.len() as u64;
             Recorded {
                 samples: self.samples.clone(),
+                execution_bytes: Vec::new(),
                 tapes: Vec::new(),
                 generated_work: [
                     draws,

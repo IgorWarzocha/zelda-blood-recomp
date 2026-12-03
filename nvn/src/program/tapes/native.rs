@@ -101,12 +101,14 @@ pub(super) fn record<'a>(
     let continued = query.prepare(ctx, cmd, entries, rendering, images, published_reads);
     let heap = launch.resident_heap_identity();
     let conditional = ash::ext::conditional_rendering::Device::new(&ctx.instance, &ctx.vk);
+    let probe = launch.prepare_execution_probe(cmd);
     launch.encode(
         cmd,
         DrawScope::from_continued(continued),
         continued && rendering.same_heap(heap),
         rendering.prior_draw(),
         None,
+        probe.as_ref(),
         || {
             if sample_policy != crate::program::stream::SamplePolicy::Skip {
                 query.begin(
