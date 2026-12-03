@@ -34,6 +34,7 @@ const PTE_PERM_MASK: u64 = PTE_READ | PTE_WRITE;
 pub struct PageTable {
     ctx: Arc<Context>,
     l1_buffer: Arc<Buffer>,
+    zero_leaf: Arc<Buffer>,
     l1_ptr: NonNull<AtomicU64>,
     l1_entries: u32,
     state: RwLock<State>,
@@ -132,7 +133,23 @@ impl PageTable {
     }
 
     fn with_entries(ctx: &Arc<Context>, l1_entries: u32) -> Result<Arc<Self>, Error> {
-        let bytes = u64::from(l1_entries) * 8;
+        // Shared all-zero 32 KiB L2 leaf for unmapped slots and the OOB sentinel.
+        let zero_bytes = (L2_ENTRIES as u64) * 8;
+        let zero_leaf = Buffer::page_table(ctx, zero_bytes)?;
+        assert_eq!(
+            zero_leaf.address & 0xFFF,
+            0,
+            "Zero L2 page table BDA must be 4 KiB aligned: {:#x}",
+            zero_leaf.address
+        );
+        let zero_mapped = zero_leaf.memory.mapped()?;
+        unsafe {
+            std::ptr::write_bytes(zero_mapped.as_ptr(), 0, zero_bytes as usize);
+        }
+        // Allocate `l1_entries + 1` slots so the branchless shader clamps OOB
+        // indices onto the sentinel slot pointing to `zero_leaf`.
+        let slots = u64::from(l1_entries) + 1;
+        let bytes = slots * 8;
         let l1_buffer = Buffer::page_table(ctx, bytes)?;
         assert_eq!(
             l1_buffer.address & 0xFFF,
@@ -145,14 +162,19 @@ impl PageTable {
             (mapped.as_ptr() as usize) % std::mem::align_of::<AtomicU64>(),
             0
         );
-        unsafe {
-            std::ptr::write_bytes(mapped.as_ptr(), 0, bytes as usize);
+        let l1_ptr = mapped.cast::<AtomicU64>();
+        for i in 0..(slots as usize) {
+            // SAFETY: `i < l1_entries + 1`, `l1_ptr` points to `slots` aligned `u64`s.
+            unsafe {
+                (&*l1_ptr.as_ptr().add(i)).store(zero_leaf.address, Ordering::Relaxed);
+            }
         }
         flush_wc_writes();
         Ok(Arc::new(Self {
             ctx: ctx.clone(),
             l1_buffer,
-            l1_ptr: mapped.cast::<AtomicU64>(),
+            zero_leaf,
+            l1_ptr,
             l1_entries,
             state: RwLock::new(State {
                 l1_shadow: vec![0u64; l1_entries as usize].into_boxed_slice(),
@@ -169,23 +191,25 @@ impl PageTable {
         self.l1_entries
     }
 
-    /// Retain the L1 and any L2 backing buffers as private read-only uses for
-    /// short-lived private page tables (`SceneCompaction`).
+    /// Retain the L1, zero sentinel leaf, and all L2 backing buffers as private
+    /// read-only uses for short-lived private page tables (`SceneCompaction`).
     pub fn physical_uses(&self) -> Vec<PhysicalUse> {
         let state = self.state.read().unwrap();
-        let mut uses = Vec::with_capacity(1 + state.l2_leaves.len());
-        uses.push(PhysicalUse {
-            range: PhysicalSlice::private(
-                Span {
-                    buffer: self.l1_buffer.clone(),
-                    offset: 0,
-                    len: self.l1_buffer.size,
-                },
-                false,
-            ),
-            write: false,
-            read_role: PhysicalReadRole::Private,
-        });
+        let mut uses = Vec::with_capacity(2 + state.l2_leaves.len());
+        for buffer in [&self.l1_buffer, &self.zero_leaf] {
+            uses.push(PhysicalUse {
+                range: PhysicalSlice::private(
+                    Span {
+                        buffer: buffer.clone(),
+                        offset: 0,
+                        len: buffer.size,
+                    },
+                    false,
+                ),
+                write: false,
+                read_role: PhysicalReadRole::Private,
+            });
+        }
         for leaf in state.l2_leaves.values() {
             uses.push(PhysicalUse {
                 range: PhysicalSlice::private(
@@ -204,11 +228,15 @@ impl PageTable {
     }
 
     #[inline]
-    fn write_l1(&self, state: &mut State, l1_idx: usize, pte: u64) {
-        state.l1_shadow[l1_idx] = pte;
-        // SAFETY: `l1_idx < self.l1_entries`, `l1_ptr` points to `l1_entries` aligned `u64`s.
+    fn write_l1(&self, state: &mut State, l1_idx: usize, leaf_bda: Option<u64>) {
+        let (shadow, gpu) = match leaf_bda {
+            Some(bda) => (bda | PTE_VALID, bda),
+            None => (0, self.zero_leaf.address),
+        };
+        state.l1_shadow[l1_idx] = shadow;
+        // SAFETY: `l1_idx < self.l1_entries`, `l1_ptr` points to `l1_entries + 1` aligned `u64`s.
         unsafe {
-            (&*self.l1_ptr.as_ptr().add(l1_idx)).store(pte, Ordering::Release);
+            (&*self.l1_ptr.as_ptr().add(l1_idx)).store(gpu, Ordering::Release);
         }
     }
 
@@ -239,39 +267,10 @@ impl PageTable {
         while rem > 0 {
             let l1_idx = (va >> 24) as usize;
             let offset_in_l1 = va & (LARGE_PAGE_SIZE - 1);
-            if offset_in_l1 == 0 && rem >= LARGE_PAGE_SIZE {
-                let pte = host | PTE_VALID | PTE_LARGE_16M | perm;
-                self.write_l1(&mut state, l1_idx, pte);
-                state.l2_leaves.remove(&l1_idx);
-                va += LARGE_PAGE_SIZE;
-                host += LARGE_PAGE_SIZE;
-                rem -= LARGE_PAGE_SIZE;
-                continue;
-            }
             let chunk = rem.min(LARGE_PAGE_SIZE - offset_in_l1);
             let start_l2 = (offset_in_l1 >> 12) as usize;
             let count_l2 = (chunk >> 12) as usize;
-            let existing = state.l1_shadow[l1_idx];
-            if existing & PTE_VALID != 0 && existing & PTE_LARGE_16M != 0 {
-                // Split existing 16 MiB large entry cleanly into an L2 leaf before
-                // overwriting the requested subrange.
-                let mut leaf = L2Leaf::new(&self.ctx)?;
-                let old_base = existing & PTE_ADDR_MASK;
-                let old_perm = existing & PTE_PERM_MASK;
-                for i in 0..L2_ENTRIES {
-                    leaf.write_pte(i, (old_base + (i as u64) * PAGE_SIZE) | PTE_VALID | old_perm);
-                }
-                for k in 0..count_l2 {
-                    leaf.write_pte(
-                        start_l2 + k,
-                        (host + (k as u64) * PAGE_SIZE) | PTE_VALID | perm,
-                    );
-                }
-                flush_wc_writes();
-                let l1_pte = leaf.buffer.address | PTE_VALID;
-                self.write_l1(&mut state, l1_idx, l1_pte);
-                state.l2_leaves.insert(l1_idx, leaf);
-            } else if let Some(leaf) = state.l2_leaves.get_mut(&l1_idx) {
+            if let Some(leaf) = state.l2_leaves.get_mut(&l1_idx) {
                 for k in 0..count_l2 {
                     leaf.write_pte(
                         start_l2 + k,
@@ -287,8 +286,8 @@ impl PageTable {
                     );
                 }
                 flush_wc_writes();
-                let l1_pte = leaf.buffer.address | PTE_VALID;
-                self.write_l1(&mut state, l1_idx, l1_pte);
+                let leaf_bda = leaf.buffer.address;
+                self.write_l1(&mut state, l1_idx, Some(leaf_bda));
                 state.l2_leaves.insert(l1_idx, leaf);
             }
             va += chunk;
@@ -321,60 +320,17 @@ impl PageTable {
             let l1_idx = (va >> 24) as usize;
             let offset_in_l1 = va & (LARGE_PAGE_SIZE - 1);
             let chunk = rem.min(LARGE_PAGE_SIZE - offset_in_l1);
-            let existing = state.l1_shadow[l1_idx];
-            if existing & PTE_VALID == 0 {
-                va += chunk;
-                rem -= chunk;
-                continue;
-            }
-            if existing & PTE_LARGE_16M != 0 {
-                if offset_in_l1 == 0 && chunk == LARGE_PAGE_SIZE {
-                    self.write_l1(&mut state, l1_idx, 0);
-                } else {
-                    // Partial unmap of a 16 MiB block: split to an L2 leaf leaving the
-                    // unmapped range zeroed.
-                    let start_l2 = (offset_in_l1 >> 12) as usize;
-                    let end_l2 = start_l2 + (chunk >> 12) as usize;
-                    match L2Leaf::new(&self.ctx) {
-                        Ok(mut leaf) => {
-                            let old_base = existing & PTE_ADDR_MASK;
-                            let old_perm = existing & PTE_PERM_MASK;
-                            for i in 0..L2_ENTRIES {
-                                if i < start_l2 || i >= end_l2 {
-                                    leaf.write_pte(
-                                        i,
-                                        (old_base + (i as u64) * PAGE_SIZE) | PTE_VALID | old_perm,
-                                    );
-                                }
-                            }
-                            if leaf.live_entries == 0 {
-                                self.write_l1(&mut state, l1_idx, 0);
-                            } else {
-                                flush_wc_writes();
-                                let l1_pte = leaf.buffer.address | PTE_VALID;
-                                self.write_l1(&mut state, l1_idx, l1_pte);
-                                state.l2_leaves.insert(l1_idx, leaf);
-                            }
-                        }
-                        Err(_) => {
-                            // Fail closed rather than leave a stale PTE mapped.
-                            self.write_l1(&mut state, l1_idx, 0);
-                        }
-                    }
-                }
-            } else if let Some(leaf) = state.l2_leaves.get_mut(&l1_idx) {
+            if let Some(leaf) = state.l2_leaves.get_mut(&l1_idx) {
                 let start_l2 = (offset_in_l1 >> 12) as usize;
                 let count_l2 = (chunk >> 12) as usize;
                 for k in 0..count_l2 {
                     leaf.write_pte(start_l2 + k, 0);
                 }
                 if leaf.live_entries == 0 {
-                    self.write_l1(&mut state, l1_idx, 0);
+                    self.write_l1(&mut state, l1_idx, None);
                     flush_wc_writes();
                     state.l2_leaves.remove(&l1_idx);
                 }
-            } else {
-                self.write_l1(&mut state, l1_idx, 0);
             }
             va += chunk;
             rem -= chunk;
@@ -394,19 +350,8 @@ impl PageTable {
             return None;
         }
         let state = self.state.read().unwrap();
-        let l1 = state.l1_shadow[l1_idx];
-        if l1 & PTE_VALID == 0 {
+        if state.l1_shadow[l1_idx] & PTE_VALID == 0 {
             return None;
-        }
-        if l1 & PTE_LARGE_16M != 0 {
-            let off = guest & (LARGE_PAGE_SIZE - 1);
-            if off.checked_add(bytes)? > LARGE_PAGE_SIZE {
-                return None;
-            }
-            if (((l1 as u32) >> 2) & access) != access {
-                return None;
-            }
-            return (l1 & PTE_ADDR_MASK).checked_add(off);
         }
         let leaf = state.l2_leaves.get(&l1_idx)?;
         let l2_idx = ((guest >> 12) & 0xFFF) as usize;
@@ -439,28 +384,18 @@ impl PageTable {
             if l1_idx >= self.l1_entries as usize {
                 return None;
             }
-            let l1 = state.l1_shadow[l1_idx];
-            if l1 & PTE_VALID == 0 {
+            if state.l1_shadow[l1_idx] & PTE_VALID == 0 {
                 return None;
             }
-            let (phys, span) = if l1 & PTE_LARGE_16M != 0 {
-                if (((l1 as u32) >> 2) & access) != access {
-                    return None;
-                }
-                let off = cursor & (LARGE_PAGE_SIZE - 1);
-                let phys = (l1 & PTE_ADDR_MASK).checked_add(off)?;
-                (phys, (LARGE_PAGE_SIZE - off).min(end - cursor))
-            } else {
-                let leaf = state.l2_leaves.get(&l1_idx)?;
-                let l2_idx = ((cursor >> 12) & 0xFFF) as usize;
-                let l2 = leaf.shadow[l2_idx];
-                if l2 & PTE_VALID == 0 || (((l2 as u32) >> 2) & access) != access {
-                    return None;
-                }
-                let off = cursor & (PAGE_SIZE - 1);
-                let phys = (l2 & PTE_ADDR_MASK).checked_add(off)?;
-                (phys, (PAGE_SIZE - off).min(end - cursor))
-            };
+            let leaf = state.l2_leaves.get(&l1_idx)?;
+            let l2_idx = ((cursor >> 12) & 0xFFF) as usize;
+            let l2 = leaf.shadow[l2_idx];
+            if l2 & PTE_VALID == 0 || (((l2 as u32) >> 2) & access) != access {
+                return None;
+            }
+            let off = cursor & (PAGE_SIZE - 1);
+            let phys = (l2 & PTE_ADDR_MASK).checked_add(off)?;
+            let span = (PAGE_SIZE - off).min(end - cursor);
             match base {
                 None => base = Some(phys),
                 Some(first) => {

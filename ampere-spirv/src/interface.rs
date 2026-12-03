@@ -10,7 +10,7 @@
 
 use crate::program::Stage;
 
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
 pub const PTE_VALID: u64 = 0x1;
 pub const PTE_LARGE_16M: u64 = 0x2;
 pub const PTE_READ: u64 = 0x4;
