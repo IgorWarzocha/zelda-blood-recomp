@@ -23,16 +23,11 @@ Always check after each run:
 4. `cpu-profile-private/samples.txt` per-role leaf and inclusive breakdown.
 
 ## Current live critical path (update as walls fall)
-Batch 5 baseline (~6.25 FPS untraced / ~5.25 FPS traced, frame ~160 ms untraced):
-1. **`nvn-prepare` (~139 ms/f serial on 1 core while 12 `nvn-record-*` workers remain mostly idle):**
-   - `StageSite::capture_geometry`, `Captured::capture`, `State::capture_template`, `Selections::select`, `CapturedBanks::capture`.
-   - Root structural driver: `ExecutionPlan` compiles frequently per frame, resetting `DrawTemplate` / `StageSite` cold on rebuilt lists; parallelization uses tiny per-draw jobs instead of coarse parallel draw batches.
-2. **`nvn-queue-progr` (~128 ms/f active + `nvn_host_park`):**
-   - `AliasPrefix::append` / `Aliases::commit` / `Planes` / `Cut::depth_repair`.
-   - `capture_planned_input` / `capture_gap` / `Sources::visit`.
-   - Vulkan descriptor/sync & driver submission overhead (`libvulkan_radeon` / `libdrm_amdgpu`) and `Bound::drop_slow`.
-3. **`nvn_native_page_admit` & `nvn_host_park`:** stalling queue/guest overlap (`word=false` waiting on guest vs `word=true` waiting on queue/fault progress).
-4. **`guest` & host/guest dispatch/lock wakeups:** remaining `Mutex::lock_contended` (`BufferObjects` / `Shared::remove_from`), remaining `clock_gettime` probes, and NVN callback dispatch overhead.
-5. **`nvn-record-*` workers (spread across 12 threads):** `StageSite::packet`, `Binding::bind`.
+Post-visual-fix baseline (~29–33 FPS steady state in Kokiri Forest, ~30–34 ms/f):
+1. **Wave 5 CPU wall (~30–34 ms/f → target <16.6 ms/f for playable 60 FPS):**
+   - Profile the fresh steady-state `perf.data` + `frame-causal.tsv` with `python3 tools/analyze_run.py <run_dir> --cpu --decode-unknown` before choosing cuts.
+   - Focus on serial `nvn-prepare` / `nvn-queue-progr` critical-path spans, `nvn_host_park` / `nvn_native_page_admit` overlap stalls, Vulkan submission/descriptor churn (`libvulkan_radeon` / `libdrm_amdgpu`), and remaining guest/bridge dispatch overhead.
+2. **VRAM / GTT residency:** monitor `VRAM` in HUD / `window-*.json` (~10–12 GiB on 16 GiB RX 9070 XT) and avoid spilling into GTT.
+3. **Visual regression guard:** verify crisp Switch 2-faithful Kokiri Forest lighting, solid static geometry, and zero white grass across camera pans (`--pan-360` or recorded route) before accepting performance batches.
 
 Keep existing correctness contracts intact: real guest faults, exact byte visibility, original failure precedence, and physical retirement before storage reuse.
