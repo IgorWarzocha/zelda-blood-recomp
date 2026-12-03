@@ -54,7 +54,7 @@ pub(crate) const ROWS: &[SettingMeta] = &[
     SettingMeta {
         key: "FSR411_PRESET",
         default_value: crate::FsrPreset::DEFAULT.name(),
-        values: Some("off|quality|balanced|performance"),
+        values: Some("off|native|quality|balanced|performance"),
         apply: Apply::Restart,
     },
     SettingMeta {

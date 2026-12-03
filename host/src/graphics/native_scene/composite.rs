@@ -10,6 +10,7 @@ pub(super) struct Composite {
     pub shaders: ShaderPacket,
     pub original_target: Surface,
     pub private_target: Surface,
+    pub in_place: bool,
 }
 
 #[derive(Default)]
@@ -161,6 +162,19 @@ pub(super) fn plan(
         });
         promoted
     };
+    let mut shaders = shader.clone();
+    shaders.materials = materials;
+    shaders.qualifiers = Default::default();
+    if input == output {
+        let target = original.surface().clone();
+        return Ok(Some(Composite {
+            draw: draw.clone(),
+            shaders,
+            original_target: target.clone(),
+            private_target: target,
+            in_place: true,
+        }));
+    }
     let shape =
         TargetKey {
             color: Shape::of(original),
@@ -190,15 +204,13 @@ pub(super) fn plan(
         height: (output[1] as f32).copysign(vp.height),
         ..vp
     };
-    let mut shaders = shader.clone();
-    shaders.materials = materials;
-    shaders.qualifiers = Default::default();
     let private_target = targets.colors[0].as_ref().unwrap().surface().clone();
     Ok(Some(Composite {
         draw: promoted,
         shaders,
         original_target: original.surface().clone(),
         private_target,
+        in_place: false,
     }))
 }
 

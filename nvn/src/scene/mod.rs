@@ -113,10 +113,8 @@ impl Scene {
         input: [u32; 2],
         capture_color: bool,
     ) -> Result<Self, Error> {
-        if input[0] >= settings.output_width || input[1] >= settings.output_height {
-            return Err(Error::Invalid(
-                "FSR scene must be smaller than its output canvas",
-            ));
+        if input[0] > settings.output_width || input[1] > settings.output_height {
+            return Err(Error::Invalid("FSR scene exceeds its output canvas"));
         }
         let context = device.context().clone();
         let enabled = context

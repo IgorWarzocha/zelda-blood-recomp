@@ -3,6 +3,7 @@ use crate::{Error, Extent, Result, Settings};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FsrPreset {
     Off,
+    Native,
     Quality,
     Balanced,
     Performance,
@@ -19,6 +20,7 @@ impl FsrPreset {
         let preset = match configured.as_deref() {
             None => Self::DEFAULT,
             Some("off") => Self::Off,
+            Some("native" | "native_aa" | "native-aa") => Self::Native,
             Some("quality") => Self::Quality,
             Some("balanced") => Self::Balanced,
             Some("performance") => Self::Performance,
@@ -52,6 +54,7 @@ impl FsrPreset {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Off => "off",
+            Self::Native => "native",
             Self::Quality => "quality",
             Self::Balanced => "balanced",
             Self::Performance => "performance",
@@ -60,7 +63,7 @@ impl FsrPreset {
 
     pub const fn scene(self) -> Extent {
         let (width, height) = match self {
-            Self::Off => (1920, 1080),
+            Self::Off | Self::Native => (1920, 1080),
             Self::Quality => (1280, 720),
             Self::Balanced => (1130, 636),
             Self::Performance => (960, 540),

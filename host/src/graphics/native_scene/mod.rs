@@ -113,6 +113,7 @@ pub(crate) struct Composite {
     draw: Draw,
     shaders: ShaderPacket,
     output: ImageBinding,
+    pub(crate) in_place: bool,
 }
 
 impl Composite {
@@ -215,6 +216,7 @@ impl State {
                 original: companion.original_target,
                 private: companion.private_target,
             },
+            in_place: companion.in_place,
         }))
     }
 
@@ -229,6 +231,10 @@ impl State {
             .ok_or_else(|| fault("FSR composite lost its origin"))?;
         if !matches!(branch.phase, Phase::Composite) {
             return Err(fault("FSR composite proof used outside its epoch"));
+        }
+        if proof.in_place {
+            branch.phase = Phase::AwaitCanvas(proof.output.original);
+            return Ok(());
         }
         let key = image_key(&proof.output.original)?;
         self.lineages[branch.frame.slot()].composite(key, proof.output.private)?;
@@ -259,6 +265,9 @@ impl State {
         let Some(branch) = &self.branch else {
             return Ok(None);
         };
+        if matches!(branch.phase, Phase::Accepted { .. }) {
+            return Ok(None);
+        }
         let Phase::Compute(next) = &branch.phase else {
             self.abandon_branch("FSR compute did not follow a qualified composite")?;
             return Ok(None);

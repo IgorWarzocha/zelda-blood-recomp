@@ -105,6 +105,7 @@ impl Marker {
                 let Some(companion) = scene.compose(device, draw, shaders, *effects)? else {
                     return Ok(Materialize::Unrelated);
                 };
+                let publishes_canvas = companion.in_place;
                 let mut recording = device.begin_recording();
                 companion.encode(device, &mut recording, pipeline)?;
                 let program = device.finish(recording).map_err(fault)?;
@@ -113,7 +114,7 @@ impl Marker {
                         .scene_image_key(original)?
                         .ok_or_else(|| fault("FSR original composite has no exact backing"))
                 })?;
-                (program, false)
+                (program, publishes_canvas)
             }
             Self::Compute {
                 stage,

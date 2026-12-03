@@ -39,7 +39,7 @@ impl fmt::Display for Error {
             Self::ImageConflict { address } => write!(f, "loaded image conflicts at {address:#x}"),
             Self::OutputRes => f.write_str("OoT output resolution is not game or 1920x1080"),
             Self::NoPatchPage => f.write_str("patch sets need a page address"),
-            Self::FsrPreset => f.write_str("FSR411_PRESET must be off, quality, balanced or performance; legacy FSR411 must be 0 or 1"),
+            Self::FsrPreset => f.write_str("FSR411_PRESET must be off, native, quality, balanced or performance; legacy FSR411 must be 0 or 1"),
             Self::FsrConflict => f.write_str("FSR411 conflicts with FSR411_PRESET; remove the legacy setting"),
             Self::FsrOutput => f.write_str("FSR presets require 1920x1080 output"),
         }
