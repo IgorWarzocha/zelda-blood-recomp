@@ -78,6 +78,11 @@ pub(super) struct Present {
     images: Vec<vk::Image>,
     initialized: Vec<bool>,
     ready: Vec<vk::Semaphore>,
+    /// Last blit/overlay submission that wrote each swapchain image and signaled
+    /// its per-image `ready` semaphore. Under MAILBOX + explicit sync, the
+    /// compositor can drop an unpresented image and signal its release fence
+    /// before that submission completes on the GPU.
+    image_submitted: Vec<Option<super::Submitted>>,
     slots: Vec<PresentSlot>,
     next_slot: usize,
     /// Signaled by the presentation engine when the acquired image may be used.
@@ -217,6 +222,27 @@ impl GameRenderer {
         // before present consumes it poisons the renderer: that image cannot be
         // acquired again on this swapchain.
         let blit = (|| {
+            let previous = self
+                .graphics
+                .present
+                .as_ref()
+                .ok_or(Error::Surface)?
+                .image_submitted[index as usize];
+            if let Some(ticket) = previous {
+                let completed = self.poll_completed()?;
+                if !completed.covers(ticket) {
+                    let _wait = platform::frame_trace::Span::begin(
+                        "present_image_wait",
+                        format_args!("index={index} ticket={ticket:?}"),
+                    );
+                    self.wait_submitted(ticket)?;
+                }
+                self.graphics
+                    .present
+                    .as_mut()
+                    .ok_or(Error::Surface)?
+                    .image_submitted[index as usize] = None;
+            }
             if let Some(overlay) = overlay {
                 let format = self.graphics.present.as_ref().ok_or(Error::Surface)?.format;
                 self.prepare_overlay(slot, overlay, format)?;
@@ -236,6 +262,7 @@ impl GameRenderer {
             .submitted();
         let present = self.graphics.present.as_mut().ok_or(Error::Surface)?;
         present.slots[slot].submitted = Some(submitted);
+        present.image_submitted[index as usize] = Some(submitted);
         present.next_slot = (slot + 1) % present.slots.len();
         let present_start = Instant::now();
         let present = self.graphics.present.as_ref().ok_or(Error::Surface)?;
@@ -243,8 +270,9 @@ impl GameRenderer {
         let indices = [index];
         let waits = [present.ready[index as usize]];
         // A present semaphore belongs to the swapchain image, not to a CPU
-        // frame slot. Acquiring that same image proves its previous present
-        // consumed the semaphore before we signal it again.
+        // frame slot. Both release-fence acquisition and retirement of
+        // `image_submitted[index]` above ensure the previous submission and
+        // present wait on `ready[index]` have completed before we signal it again.
         let info = vk::PresentInfoKHR::default()
             .swapchains(&handles)
             .image_indices(&indices)

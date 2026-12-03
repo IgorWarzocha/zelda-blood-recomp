@@ -313,6 +313,7 @@ impl GameRenderer {
             handle,
             initialized: vec![false; images.len()],
             ready,
+            image_submitted: vec![None; images.len()],
             slots: Vec::with_capacity(PRESENT_SLOTS),
             next_slot: 0,
             image_fence,
