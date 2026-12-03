@@ -110,6 +110,8 @@ mod facts {
                 reports: Vec::new(),
                 report_cuts: Vec::new(),
                 dependency_work: self.dependencies,
+                sample_policy_work: [0; 3],
+                op_work: [0; 7],
                 copy_work: self.copies,
                 detile_work: Default::default(),
                 depth_route_ids: Box::default(),

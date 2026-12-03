@@ -35,7 +35,7 @@ impl Fragment {
                 .iter()
                 .flat_map(|(_, ops)| ops.iter())
                 .map(|op| match op {
-                    Op::TileTransfer(_) => 64,
+                    Op::TileTransfer(_) => 4,
                     Op::CopyImage(_) => 4,
                     _ => 1,
                 })
@@ -84,10 +84,7 @@ impl FragmentSpec {
                     .len()
                     .saturating_sub(d.program.0.gate.skipped_count())
                     + d.program.0.gate.prelude_count()
-                    + d.transfers
-                        .iter()
-                        .map(|t| if t.replica.is_some() { 4 } else { 64 })
-                        .sum::<usize>()
+                    + d.transfers.len() * 4
             }
         }
     }
@@ -306,8 +303,8 @@ impl OrderedBatch {
         let capacity = CommandCapacity::current();
         let (max_fragments, max_operations) = if self.pool.is_some() {
             (
-                capacity.group_fragments.clamp(6, 8),
-                capacity.group_operations.min(192),
+                capacity.group_fragments.clamp(24, 32),
+                capacity.group_operations.max(1024),
             )
         } else {
             (

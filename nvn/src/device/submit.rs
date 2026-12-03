@@ -85,7 +85,9 @@ impl Device {
         raw: &[crate::PhysicalSlice],
         blocked: usize,
     ) -> Result<Submission, Error> {
-        self.submit_after_releasing_with_tail_release(lists, producer, interior, raw, blocked, false)
+        self.submit_after_releasing_with_tail_release(
+            lists, producer, interior, raw, blocked, false,
+        )
     }
 
     pub(crate) fn submit_after_releasing_with_tail_release(
@@ -409,6 +411,63 @@ impl Device {
                     work.native_reused,
                 ),
             );
+            platform::frame_trace::event(
+                "nvn_recorded_work_detail",
+                format_args!(
+                    "batch={} cmd_cmp={} cmd_gate={} cmd_disp={} cmd_buf={} cmd_img={} cmd_bar={} cmd_isl={} cmd_obs={} cmd_oth={} q_cmp={} q_gate={} q_draw={} q_disp={} q_xfer={} q_op={} q_obs={} q_bar={} q_fin={} d_guest={} d_prim={} d_frag={} d_ind={} d_cache={} d_def={} d_end={} d_tiled={} d_tflush={} d_ro={} sp_skip={} sp_bin={} sp_prec={} c_disp={} c_ind={} c_tile={} c_astc={} c_copy={} c_clear={} c_scene={}",
+                    receipt.value,
+                    work.cmd_cuts[0],
+                    work.cmd_cuts[1],
+                    work.cmd_cuts[2],
+                    work.cmd_cuts[3],
+                    work.cmd_cuts[4],
+                    work.cmd_cuts[5],
+                    work.cmd_cuts[6] + work.cmd_cuts[7],
+                    work.cmd_cuts[8],
+                    work.cmd_cuts[9],
+                    work.query_causes[0],
+                    work.query_causes[1],
+                    work.query_causes[2],
+                    work.query_causes[3],
+                    work.query_causes[4],
+                    work.query_causes[5],
+                    work.query_causes[6],
+                    work.query_causes[7],
+                    work.query_causes[8],
+                    work.dep_detail[0],
+                    work.dep_detail[1],
+                    work.dep_detail[2],
+                    work.dep_detail[3],
+                    work.dep_detail[4],
+                    work.dep_detail[5],
+                    work.dep_detail[7],
+                    work.dep_detail[9],
+                    work.dep_detail[10],
+                    work.dep_detail[11],
+                    work.sample_policies[0],
+                    work.sample_policies[1],
+                    work.sample_policies[2],
+                    work.op_work[0],
+                    work.op_work[1],
+                    work.op_work[2],
+                    work.op_work[3],
+                    work.op_work[4],
+                    work.op_work[5],
+                    work.op_work[6],
+                ),
+            );
+            if work.rendering_instances == 0 && (work.op_work[0] + work.op_work[1]) > 0 {
+                let mut desc = String::new();
+                for p in &samples.programs {
+                    p.append_compute_trace(&mut desc);
+                }
+                if !desc.is_empty() {
+                    platform::frame_trace::event(
+                        "nvn_compute_batch",
+                        format_args!("batch={} dispatches={desc}", receipt.value),
+                    );
+                }
+            }
         }
         self.new_images.clear();
         self.pending.extend(

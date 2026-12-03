@@ -270,15 +270,15 @@ impl TextureBinding {
         if let Some(surface) = &state.surface {
             return Ok(surface.clone());
         }
-        let key =
+        let key_witnesses =
             if self.owner.pool.source.is_none() && !complete_overwrite && state.initial.is_none() {
                 self.share_key(&device.preparation())?
             } else {
                 None
             };
-        if let Some(key) = key
+        if let Some((key, _)) = &key_witnesses
             && let Some(sharing::Shared::Surface(hit)) =
-                self.owner.shared.lock().map_err(fault)?.reuse(key, None)
+                self.owner.shared.lock().map_err(fault)?.reuse(*key, None)
         {
             state.surface = Some(hit.clone());
             return Ok(hit);
@@ -297,12 +297,12 @@ impl TextureBinding {
             self.install_surface(&surface, guarded, None)?;
             surface
         };
-        if let Some(key) = key {
+        if let Some((key, witnesses)) = key_witnesses {
             self.owner
                 .shared
                 .lock()
                 .map_err(fault)?
-                .install_device(key, &surface);
+                .install_device(key, witnesses, &surface);
         }
         state.initial = None;
         state.captured = None;

@@ -10,57 +10,52 @@ pub(super) struct Key {
     pool: u64,
     storage: u64,
     desc: TexDesc,
-    mapping: u64,
 }
 
 impl TextureBinding {
-    pub(super) fn share_key(&self, device: &nvn::Preparation) -> Result<Option<Key>, BootFault> {
+    pub(super) fn share_key(
+        &self,
+        device: &nvn::Preparation,
+    ) -> Result<Option<(Key, Box<[nvn::WeakMapWitness]>)>, BootFault> {
         let pool = &self.owner.pool;
-        let mapping = if pool.is_virtual() {
+        let witnesses = if pool.is_virtual() {
             match device.binding(self.storage, self.layout.size) {
-                Ok(_) => device.mapping_cut().0,
+                Ok(slice) => slice.weak_mapping_witnesses(),
                 Err(nvn::Error::Address(_) | nvn::Error::DiscontiguousBinding) => return Ok(None),
                 Err(e) => return Err(fault(e)),
             }
         } else {
-            0
+            Box::new([])
         };
-        Ok(Some(self.storage_key(mapping)))
+        Ok(Some((self.storage_key(), witnesses)))
     }
 
     /// The admitted preparation lease keeps this original pool and external
     /// initializer epoch fixed. This lends storage, never current byte authority.
     pub(super) fn lend_device_surface(
         &self,
-        device: &nvn::Preparation,
+        _device: &nvn::Preparation,
     ) -> Result<Option<nvn::Surface>, BootFault> {
         if self.owner.pool.source.is_some() {
             return Ok(None);
         }
-        let virtual_pool = self.owner.pool.is_virtual();
         // A matching virtual entry was published only after share_key proved
-        // the complete canonical binding. New mappings cannot replace those
-        // rows; removal advances this original epoch. The admitted metadata
-        // lease excludes removal until the detached readers finish.
-        let mapping = if virtual_pool {
-            device.mapping_revision()
-        } else {
-            0
-        };
+        // the complete canonical binding and retained per-page weak witnesses.
+        // Unrelated virtual remaps leave this entry current; removing any of
+        // its own pages invalidates its witness immediately.
         Ok(self
             .owner
             .shared
             .lock()
             .map_err(fault)?
-            .lend_device(self.storage_key(mapping)))
+            .lend_device(self.storage_key()))
     }
 
-    fn storage_key(&self, mapping: u64) -> Key {
+    fn storage_key(&self) -> Key {
         Key {
             pool: self.owner.pool.serial,
             storage: self.storage,
             desc: self.desc,
-            mapping,
         }
     }
 }
@@ -89,6 +84,13 @@ enum Owner {
 struct Entry {
     owner: Owner,
     external: u64,
+    witnesses: Box<[nvn::WeakMapWitness]>,
+}
+
+impl Entry {
+    fn witnesses_current(&self) -> bool {
+        self.witnesses.iter().all(nvn::WeakMapWitness::current)
+    }
 }
 
 #[derive(Default)]
@@ -103,6 +105,7 @@ impl Cache {
     pub fn has_cpu_candidate(&self, key: Key) -> bool {
         self.entries.get(&key).is_some_and(|entry| {
             entry.external == self.external
+                && entry.witnesses_current()
                 && match &entry.owner {
                     Owner::Packed(seed) => seed.strong_count() != 0,
                     Owner::Surface {
@@ -128,7 +131,7 @@ impl Cache {
         cpu: Option<(CpuSourceBytes<'_>, Range<u64>)>,
     ) -> Option<Shared> {
         let e = self.entries.get(&key)?;
-        if self.external != e.external {
+        if self.external != e.external || !e.witnesses_current() {
             return None;
         }
         let unchanged = |source: CpuSourceBytes<'_>, range, stamp: &CpuSourceStamp| {
@@ -175,8 +178,13 @@ impl Cache {
         }
     }
 
-    pub fn enroll_cpu(&mut self, key: Key, seed: &Arc<image::CpuSeed>) {
-        self.insert(key, Owner::Packed(Arc::downgrade(seed)));
+    pub fn enroll_cpu(
+        &mut self,
+        key: Key,
+        witnesses: Box<[nvn::WeakMapWitness]>,
+        seed: &Arc<image::CpuSeed>,
+    ) {
+        self.insert(key, witnesses, Owner::Packed(Arc::downgrade(seed)));
     }
 
     pub fn publish_cpu(&mut self, key: Key, seed: &Arc<image::CpuSeed>, surface: &nvn::Surface) {
@@ -186,6 +194,9 @@ impl Cache {
         let Some(entry) = self.entries.get_mut(&key) else {
             return;
         };
+        if !entry.witnesses_current() {
+            return;
+        }
         if matches!(&entry.owner, Owner::Packed(current) if current.as_ptr() == Arc::as_ptr(seed)) {
             entry.owner = Owner::Surface {
                 surface: surface.downgrade(),
@@ -195,9 +206,15 @@ impl Cache {
         }
     }
 
-    pub fn install_device(&mut self, key: Key, surface: &nvn::Surface) {
+    pub fn install_device(
+        &mut self,
+        key: Key,
+        witnesses: Box<[nvn::WeakMapWitness]>,
+        surface: &nvn::Surface,
+    ) {
         self.insert(
             key,
+            witnesses,
             Owner::Surface {
                 surface: surface.downgrade(),
                 seed: Seed::Device,
@@ -206,12 +223,15 @@ impl Cache {
         );
     }
 
-    fn insert(&mut self, key: Key, owner: Owner) {
+    fn insert(&mut self, key: Key, witnesses: Box<[nvn::WeakMapWitness]>, owner: Owner) {
         self.installs += 1;
         if self.installs % 256 == 0 {
-            self.entries.retain(|_, e| match &e.owner {
-                Owner::Packed(seed) => seed.strong_count() != 0,
-                Owner::Surface { surface, .. } => surface.is_live(),
+            self.entries.retain(|_, e| {
+                e.witnesses_current()
+                    && match &e.owner {
+                        Owner::Packed(seed) => seed.strong_count() != 0,
+                        Owner::Surface { surface, .. } => surface.is_live(),
+                    }
             });
         }
         self.entries.insert(
@@ -219,6 +239,7 @@ impl Cache {
             Entry {
                 owner,
                 external: self.external,
+                witnesses,
             },
         );
     }

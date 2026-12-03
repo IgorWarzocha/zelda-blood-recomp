@@ -319,6 +319,20 @@ impl Launch {
     pub(crate) fn readonly_storage(&self) -> bool {
         !self.buffer_scope.scope.write && !self.buffer_writes && !self.resources.shader_writes()
     }
+    #[inline]
+    pub(crate) fn is_indirect_compute(&self) -> bool {
+        matches!(self.action, Action::Indirect(..))
+    }
+    #[inline]
+    pub(crate) fn compute_trace_info(&self) -> Option<(Option<[u8; 32]>, Option<[u32; 3]>)> {
+        match &self.action {
+            Action::Dispatch(groups, _) => {
+                Some((self.pipeline.0.compute_fingerprint, Some(*groups)))
+            }
+            Action::Indirect(_, _) => Some((self.pipeline.0.compute_fingerprint, None)),
+            Action::Draw(_) => None,
+        }
+    }
     pub(crate) fn physical_accesses(self: &Arc<Self>) -> crate::PhysicalAccesses {
         crate::PhysicalAccesses::launch(self)
     }

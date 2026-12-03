@@ -54,6 +54,9 @@ impl Footprint {
 
     pub(crate) fn remember_group(&mut self, group: &Arc<InputGroup>) -> usize {
         let key = Arc::as_ptr(group) as usize;
+        if self.groups.is_empty() {
+            self.groups.reserve(64);
+        }
         self.groups.insert(key, Arc::downgrade(group));
         key
     }
@@ -102,7 +105,10 @@ impl Footprint {
         freeze_ranges(self.input, self.writes)
     }
 
-    pub(crate) fn seal(mut self, mappings: &[Arc<crate::map::Mapping>]) -> (crate::CpuInputs, usize) {
+    pub(crate) fn seal(
+        mut self,
+        mappings: &[Arc<crate::map::Mapping>],
+    ) -> (crate::CpuInputs, usize) {
         coalesce(&mut self.input);
         coalesce(&mut self.writes);
         let mut writers = 0;
@@ -115,7 +121,10 @@ impl Footprint {
         (cpu, writers)
     }
 
-    fn accesses(input: Vec<(u64, u64)>, writes: Vec<(u64, u64)>) -> impl Iterator<Item = BufferAccess> {
+    fn accesses(
+        input: Vec<(u64, u64)>,
+        writes: Vec<(u64, u64)>,
+    ) -> impl Iterator<Item = BufferAccess> {
         let mut reads = input.into_iter().flat_map(|(a, b)| [a, b]).peekable();
         let mut writes = writes.into_iter().flat_map(|(a, b)| [a, b]).peekable();
         let mut last = 0u64;

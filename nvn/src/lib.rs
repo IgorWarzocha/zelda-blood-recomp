@@ -256,7 +256,7 @@ pub use predicate::{OpPredicate, PredicateDraw, PredicateLineage, PredicateOpera
 pub use preparation::{BindingCoverage, Preparation, Sealing};
 pub use publication::{DataPublication, DormantInputs, DormantReceipt, ImmutableRoot, SparseData};
 mod upload_arena;
-pub use map::{BindingSpan, MapVacancy, MapWitness};
+pub use map::{BindingSpan, MapVacancy, MapWitness, WeakMapWitness};
 pub use physical::{
     AllocationWitness, PhysicalInputs, PhysicalReadRole, PhysicalSlice, PhysicalUse, ShaderInputs,
 };

@@ -101,6 +101,7 @@ fn record_prepared<'a>(
     } = prepared;
     let mut planned = planned.into_iter().peekable();
     let mut copy_work = [0; 5];
+    let mut op_work = [0u64; 7];
     let mut detile_work = crate::tiling::DetileWork::default();
     let mut buffer_work = [0; 4];
     let mut published_reads = 0;
@@ -115,6 +116,14 @@ fn record_prepared<'a>(
     let mut host_write_access = vk::AccessFlags2::empty();
     let host_reset = crate::timestamp::host_query_reset(ctx);
     let sample_policies = super::sample_policies(&entries);
+    let mut sample_policy_work = [0u64; 3];
+    for &p in &sample_policies {
+        match p {
+            super::SamplePolicy::Skip => sample_policy_work[0] += 1,
+            super::SamplePolicy::Binary => sample_policy_work[1] += 1,
+            super::SamplePolicy::Precise => sample_policy_work[2] += 1,
+        }
+    }
     let query_owners = std::iter::from_fn(|| {
         while at < entries.len() {
             if let Some((range, product)) = retained.next_if(|(range, _)| range.start == at) {
@@ -142,11 +151,26 @@ fn record_prepared<'a>(
                         host_write_stages |= crate::texture::shader_stages(&ctx.caps);
                         host_write_access |= vk::AccessFlags2::SHADER_STORAGE_WRITE;
                     }
+                    if launch.draw().is_none() {
+                        op_work[usize::from(launch.is_indirect_compute())] += 1;
+                    }
                 }
-                Op::Scene(op) => scene.push(op.clone()),
-                Op::Copy { origin, .. } => copy_work[origin.stat_index()] += 1,
+                Op::TileTransfer(_) => op_work[2] += 1,
+                Op::Astc(_) => op_work[3] += 1,
+                Op::Copy { origin, .. } => {
+                    copy_work[origin.stat_index()] += 1;
+                    op_work[4] += 1;
+                }
                 Op::CopyRegions(_) => {
-                    copy_work[crate::commands::CopyOrigin::Helper.stat_index()] += 1
+                    copy_work[crate::commands::CopyOrigin::Helper.stat_index()] += 1;
+                    op_work[4] += 1;
+                }
+                Op::Clear(_) | Op::ClearTexture(_) | Op::ColorMask(_) | Op::StencilMask(_) => {
+                    op_work[5] += 1;
+                }
+                Op::Scene(op) => {
+                    scene.push(op.clone());
+                    op_work[6] += 1;
                 }
                 _ => {}
             }
@@ -154,8 +178,7 @@ fn record_prepared<'a>(
             if buffers::scope(entry.op, entry.gate).scope.write {
                 buffers::visit_execution(entry.op, entry.gate, |span, scope| {
                     if scope.write
-                        && (span.buffer.raw_host.is_some()
-                            || span.buffer.memory.is_host_imported())
+                        && (span.buffer.raw_host.is_some() || span.buffer.memory.is_host_imported())
                     {
                         host_write_stages |= scope.stages;
                         host_write_access |= scope.access
@@ -601,6 +624,8 @@ fn record_prepared<'a>(
         reports: outputs.reports,
         report_cuts,
         dependency_work: dependencies.work,
+        sample_policy_work,
+        op_work,
         copy_work,
         detile_work,
         depth_route_ids: Box::default(),

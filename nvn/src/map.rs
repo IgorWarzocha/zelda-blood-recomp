@@ -93,6 +93,17 @@ impl MapWitness {
     }
 }
 
+/// Weak read-only lifetime of one admitted guest mapping incarnation. Holds no
+/// buffer or pool lease; becomes dead the moment that mapping row is removed.
+#[derive(Clone)]
+pub struct WeakMapWitness(pub(crate) std::sync::Weak<Mapping>);
+
+impl WeakMapWitness {
+    pub fn current(&self) -> bool {
+        self.0.upgrade().is_some_and(|mapping| mapping.current())
+    }
+}
+
 /// Observing a mapping generation grants no address lookup or mutation.
 /// Removed owners become dead before their new generation is published.
 #[derive(Clone, Default)]

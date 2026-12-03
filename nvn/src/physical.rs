@@ -84,6 +84,16 @@ impl PhysicalSlice {
             .map(|mapping| crate::MapWitness(Arc::clone(mapping)))
     }
 
+    /// Weak per-page witnesses for caches that must invalidate only when this
+    /// slice's own mappings are removed, without retaining backing buffers.
+    pub fn weak_mapping_witnesses(&self) -> Box<[crate::WeakMapWitness]> {
+        self.origin
+            .mappings()
+            .iter()
+            .map(|mapping| crate::WeakMapWitness(Arc::downgrade(mapping)))
+            .collect()
+    }
+
     pub(crate) fn guest_mapped(&self) -> bool {
         !self.origin.mappings().is_empty()
     }

@@ -178,7 +178,7 @@ impl TextureBinding {
         let size = self.layout.size;
         let end = add(base, size)?;
         let addr = GuestAddr::new(base);
-        let key = self
+        let (key, _) = self
             .share_key(device)?
             .expect("physical CPU-backed texture key");
         let (existing, budget) = {

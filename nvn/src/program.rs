@@ -367,6 +367,35 @@ impl Program {
     pub fn op_is_predicated(&self, op_index: usize) -> bool {
         self.0.gate.is_predicated(op_index)
     }
+
+    pub(crate) fn append_compute_trace(&self, desc: &mut String) {
+        use std::fmt::Write as _;
+        let sources = std::iter::once(&self.0.source).chain(self.0.tail.iter().map(|f| &f.source));
+        for src in sources {
+            for op in &src.ops {
+                if let crate::commands::Op::Launch(launch) = op
+                    && let Some((fp, groups)) = launch.compute_trace_info()
+                {
+                    if !desc.is_empty() {
+                        desc.push(',');
+                    }
+                    if let Some(fp) = fp {
+                        for b in &fp[..8] {
+                            let _ = write!(desc, "{b:02x}");
+                        }
+                    } else {
+                        desc.push_str("none");
+                    }
+                    match groups {
+                        Some([x, y, z]) => {
+                            let _ = write!(desc, "({x}x{y}x{z})");
+                        }
+                        None => desc.push_str("(ind)"),
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -471,10 +500,19 @@ pub(crate) struct WorkSummary {
     pub image_releases: u64,
     pub native_cold: u64,
     pub native_reused: u64,
+    pub cmd_cuts: [u64; 10],
+    pub query_causes: [u64; 9],
+    pub dep_detail: [u64; 12],
+    pub sample_policies: [u64; 3],
+    pub op_work: [u64; 7],
 }
 
 impl WorkSummary {
     fn from_recorded(r: &stream::Recorded) -> Self {
+        let mut cmd_cuts = [0u64; 10];
+        cmd_cuts.copy_from_slice(&r.rendering_cuts[7..17]);
+        let mut query_causes = [0u64; 9];
+        query_causes.copy_from_slice(&r.query_work[5..14]);
         Self {
             rendering_instances: r.rendering_work[0],
             rendering_continued: r.rendering_work[1],
@@ -499,6 +537,11 @@ impl WorkSummary {
             image_releases: r.reader_releases,
             native_cold: r.native_work[0],
             native_reused: r.native_work[1],
+            cmd_cuts,
+            query_causes,
+            dep_detail: r.dependency_work,
+            sample_policies: r.sample_policy_work,
+            op_work: r.op_work,
         }
     }
 
@@ -526,6 +569,21 @@ impl WorkSummary {
         self.image_releases += other.image_releases;
         self.native_cold += other.native_cold;
         self.native_reused += other.native_reused;
+        for (a, b) in self.cmd_cuts.iter_mut().zip(other.cmd_cuts) {
+            *a += b;
+        }
+        for (a, b) in self.query_causes.iter_mut().zip(other.query_causes) {
+            *a += b;
+        }
+        for (a, b) in self.dep_detail.iter_mut().zip(other.dep_detail) {
+            *a += b;
+        }
+        for (a, b) in self.sample_policies.iter_mut().zip(other.sample_policies) {
+            *a += b;
+        }
+        for (a, b) in self.op_work.iter_mut().zip(other.op_work) {
+            *a += b;
+        }
     }
 }
 

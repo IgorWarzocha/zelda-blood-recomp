@@ -89,243 +89,87 @@ pub(in crate::program) enum SamplePolicy {
     Precise,
 }
 
-/// Strictly prove per-entry occlusion query requirements in a single O(N) reverse pass:
-/// - `Skip` when a counter is unconditionally reset before any report.
-/// - `Binary` when a report's 8-byte count is consumed ONLY by `== 0`/`!= 0`
-///   `Op::Compare`, the counter is reset after the report, and the destination
-///   is overwritten before stream exit with no host/unknown readers.
-/// - `Precise` for all exact-count or unknown/external consumers.
+/// Single O(N) reverse pass proving when an occlusion-query counter is
+/// unconditionally reset before any report in this stream (`Skip`).
 pub(in crate::program) fn sample_policies(entries: &[Entry<'_>]) -> Vec<SamplePolicy> {
-    #[derive(Clone, Copy)]
-    enum DstUse {
-        /// Overwritten before any reader; no binary compare seen yet.
-        Overwritten,
-        /// Consumed ONLY by `== 0`/`!= 0` `Op::Compare` and overwritten before exit.
-        BinaryThenOverwritten,
-    }
-
     let has_samples = entries
         .iter()
         .any(|e| matches!(e.op, Op::Launch(l) if l.samples.is_some()));
     if !has_samples {
         return Vec::new();
     }
-    let mut policies = vec![SamplePolicy::Precise; entries.len()];
-    let mut counter_state = platform::fast_hash::FastHashMap::<usize, SamplePolicy>::default();
-    let mut dst_state = platform::fast_hash::FastHashMap::<u64, DstUse>::default();
-    let mut min_addr = u64::MAX;
-    let mut max_end = 0u64;
-
-    let record_overwrite =
-        |addr: u64,
-         dst_state: &mut platform::fast_hash::FastHashMap<u64, DstUse>,
-         min_addr: &mut u64,
-         max_end: &mut u64| {
-            dst_state.insert(addr, DstUse::Overwritten);
-            *min_addr = (*min_addr).min(addr);
-            *max_end = (*max_end).max(addr.saturating_add(8));
-        };
-
-    let invalidate_span =
-        |lo: u64,
-         hi: u64,
-         dst_state: &mut platform::fast_hash::FastHashMap<u64, DstUse>,
-         min_addr: u64,
-         max_end: u64| {
-            if dst_state.is_empty() || hi <= min_addr || lo >= max_end {
+    let mut policies = vec![SamplePolicy::Skip; entries.len()];
+    // Typically 1-2 counter owners exist per stream; keep an inline list to avoid HashMap overhead.
+    let mut skip_inline = [0usize; 8];
+    let mut skip_len = 0usize;
+    let mut skip_overflow: Vec<usize> = Vec::new();
+    let contains_skip = |id: usize, inline: &[usize; 8], len: usize, overflow: &[usize]| {
+        inline[..len].contains(&id) || overflow.contains(&id)
+    };
+    let insert_skip =
+        |id: usize, inline: &mut [usize; 8], len: &mut usize, overflow: &mut Vec<usize>| {
+            if inline[..*len].contains(&id) || overflow.contains(&id) {
                 return;
             }
-            dst_state.retain(|&addr, _| hi <= addr || lo >= addr.saturating_add(8));
+            if *len < inline.len() {
+                inline[*len] = id;
+                *len += 1;
+            } else {
+                overflow.push(id);
+            }
         };
-
+    let remove_skip =
+        |id: usize, inline: &mut [usize; 8], len: &mut usize, overflow: &mut Vec<usize>| {
+            if let Some(pos) = inline[..*len].iter().position(|&x| x == id) {
+                *len -= 1;
+                inline[pos] = inline[*len];
+            } else if let Some(pos) = overflow.iter().position(|&x| x == id) {
+                overflow.swap_remove(pos);
+            }
+        };
     for i in (0..entries.len()).rev() {
-        let entry = entries[i];
-        if entry.report_cut {
-            dst_state.clear();
-            min_addr = u64::MAX;
-            max_end = 0;
-        }
-        match entry.op {
+        match entries[i].op {
             Op::SampleBoundary(owner, crate::samples::Boundary::Reset) => {
-                counter_state.insert(owner.identity(), SamplePolicy::Skip);
+                insert_skip(
+                    owner.identity(),
+                    &mut skip_inline,
+                    &mut skip_len,
+                    &mut skip_overflow,
+                );
+            }
+            Op::SampleReport(owner, _) => {
+                remove_skip(
+                    owner.identity(),
+                    &mut skip_inline,
+                    &mut skip_len,
+                    &mut skip_overflow,
+                );
             }
             Op::SampleReduce(queries) => {
                 if let Some(q) = queries.first() {
-                    counter_state.insert(q.owner().identity(), SamplePolicy::Precise);
-                }
-            }
-            Op::SampleReport(owner, report) => {
-                let id = owner.identity();
-                let addr = report.dst.buffer.address + report.dst.offset;
-                let counter_reset_after =
-                    matches!(counter_state.get(&id), Some(SamplePolicy::Skip));
-                let policy = if counter_reset_after
-                    && !entry.report_cut
-                    && matches!(dst_state.get(&addr), Some(DstUse::BinaryThenOverwritten))
-                {
-                    SamplePolicy::Binary
-                } else {
-                    SamplePolicy::Precise
-                };
-                counter_state.insert(id, policy);
-                // Overwrites [addr, addr + 16); invalidate any partial overlap then mark count overwritten.
-                invalidate_span(
-                    addr,
-                    addr.saturating_add(report.dst.len),
-                    &mut dst_state,
-                    min_addr,
-                    max_end,
-                );
-                if entry.gate.is_none() && report.dst.len >= 8 {
-                    record_overwrite(addr, &mut dst_state, &mut min_addr, &mut max_end);
-                }
-            }
-            Op::Timestamp(report) => {
-                let addr = report.dst.buffer.address + report.dst.offset;
-                invalidate_span(
-                    addr,
-                    addr.saturating_add(report.dst.len),
-                    &mut dst_state,
-                    min_addr,
-                    max_end,
-                );
-                if entry.gate.is_none() && report.dst.len >= 8 {
-                    record_overwrite(addr, &mut dst_state, &mut min_addr, &mut max_end);
-                }
-            }
-            Op::Compare(cmp) => {
-                if !dst_state.is_empty() {
-                    let res = cmp.result();
-                    let res_lo = res.buffer.address + res.offset;
-                    invalidate_span(
-                        res_lo,
-                        res_lo.saturating_add(res.len),
-                        &mut dst_state,
-                        min_addr,
-                        max_end,
+                    remove_skip(
+                        q.owner().identity(),
+                        &mut skip_inline,
+                        &mut skip_len,
+                        &mut skip_overflow,
                     );
-                    let [mask, first, second, _] = *cmp.operands();
-                    for span in cmp.reads() {
-                        let lo = span.buffer.address + span.offset;
-                        let hi = lo.saturating_add(span.len);
-                        if hi <= min_addr || lo >= max_end {
-                            continue;
-                        }
-                        let is_zero_pred = span.len == 8
-                            && (((mask & 3) == 1 && first == lo && second == 0)
-                                || ((mask & 3) == 2 && second == lo && first == 0));
-                        if is_zero_pred {
-                            if let Some(st @ DstUse::Overwritten) = dst_state.get_mut(&lo) {
-                                *st = DstUse::BinaryThenOverwritten;
-                            }
-                            // Invalidate any other tracked key that partially overlaps [lo, hi).
-                            dst_state.retain(|&addr, _| {
-                                addr == lo || hi <= addr || lo >= addr.saturating_add(8)
-                            });
-                        } else {
-                            invalidate_span(lo, hi, &mut dst_state, min_addr, max_end);
-                        }
-                    }
                 }
             }
             Op::Launch(launch) => {
                 if let Some(owner) = &launch.samples {
-                    policies[i] = counter_state
-                        .get(&owner.identity())
-                        .copied()
-                        .unwrap_or(SamplePolicy::Precise);
-                } else {
-                    policies[i] = SamplePolicy::Skip;
-                }
-                if !dst_state.is_empty() {
-                    if launch.shader_storage_writes() {
-                        dst_state.clear();
-                        min_addr = u64::MAX;
-                        max_end = 0;
+                    policies[i] = if contains_skip(
+                        owner.identity(),
+                        &skip_inline,
+                        skip_len,
+                        &skip_overflow,
+                    ) {
+                        SamplePolicy::Skip
                     } else {
-                        launch.visit_buffer_uses(|u| {
-                            let lo = u.span.buffer.address + u.span.offset;
-                            invalidate_span(
-                                lo,
-                                lo.saturating_add(u.span.len),
-                                &mut dst_state,
-                                min_addr,
-                                max_end,
-                            );
-                        });
-                    }
+                        SamplePolicy::Precise
+                    };
                 }
             }
-            Op::Fill { dst, .. } => {
-                let lo = dst.buffer.address + dst.offset;
-                let hi = lo.saturating_add(dst.len);
-                if !dst_state.is_empty() && hi > min_addr && lo < max_end {
-                    if entry.gate.is_none() {
-                        dst_state.retain(|&addr, st| {
-                            if addr >= lo && addr.saturating_add(8) <= hi {
-                                *st = DstUse::Overwritten;
-                                true
-                            } else {
-                                hi <= addr || lo >= addr.saturating_add(8)
-                            }
-                        });
-                    } else {
-                        invalidate_span(lo, hi, &mut dst_state, min_addr, max_end);
-                    }
-                }
-            }
-            Op::Copy { src, dst, .. } => {
-                if !dst_state.is_empty() {
-                    let s_lo = src.buffer.address + src.offset;
-                    let s_hi = s_lo.saturating_add(src.len);
-                    let d_lo = dst.buffer.address + dst.offset;
-                    let d_hi = d_lo.saturating_add(dst.len);
-                    if entry.gate.is_none() && d_hi > min_addr && d_lo < max_end {
-                        dst_state.retain(|&addr, st| {
-                            if addr >= d_lo && addr.saturating_add(8) <= d_hi {
-                                *st = DstUse::Overwritten;
-                                true
-                            } else {
-                                d_hi <= addr || d_lo >= addr.saturating_add(8)
-                            }
-                        });
-                    } else {
-                        invalidate_span(d_lo, d_hi, &mut dst_state, min_addr, max_end);
-                    }
-                    invalidate_span(s_lo, s_hi, &mut dst_state, min_addr, max_end);
-                }
-            }
-            Op::HostRead(_) | Op::HostRaw(_) | Op::EventSignal(_) | Op::Scene(_) => {
-                dst_state.clear();
-                min_addr = u64::MAX;
-                max_end = 0;
-            }
-            other => {
-                if !dst_state.is_empty() {
-                    super::buffers::visit(other, |span, _| {
-                        let lo = span.buffer.address + span.offset;
-                        invalidate_span(
-                            lo,
-                            lo.saturating_add(span.len),
-                            &mut dst_state,
-                            min_addr,
-                            max_end,
-                        );
-                    });
-                }
-            }
-        }
-        if !dst_state.is_empty()
-            && let Some(read) = entry.gate.and_then(|gate| gate.read_for(entry.op))
-        {
-            let lo = read.span.buffer.address + read.span.offset;
-            invalidate_span(
-                lo,
-                lo.saturating_add(read.span.len),
-                &mut dst_state,
-                min_addr,
-                max_end,
-            );
+            _ => {}
         }
     }
     policies
@@ -372,6 +216,8 @@ pub(super) struct Recorded {
     pub reports: Vec<outputs::ReportBatch>,
     pub report_cuts: Vec<super::observation::ReportCut>,
     pub dependency_work: [u64; 12],
+    pub sample_policy_work: [u64; 3],
+    pub op_work: [u64; 7],
     pub copy_work: [u64; 5],
     pub detile_work: crate::tiling::DetileWork,
     pub depth_route_ids: Box<[u64]>,

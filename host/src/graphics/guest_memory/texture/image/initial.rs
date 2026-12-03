@@ -194,7 +194,8 @@ impl TextureBinding {
         if memory.cpu_guard().is_some_and(|g| g.overlaps(base, size)) {
             return Ok(false);
         }
-        let key = self.share_key(device)?;
+        let key_witnesses = self.share_key(device)?;
+        let key = key_witnesses.as_ref().map(|(key, _)| *key);
         let addr = GuestAddr::new(base);
         let len = length(size)?;
         let mut bytes = Vec::new();
@@ -278,14 +279,14 @@ impl TextureBinding {
                 Arc::as_ptr(&seed)
             ),
         );
-        if let Some(key) = key
+        if let Some((key, witnesses)) = key_witnesses
             && seed.stamp.is_some()
         {
             self.owner
                 .shared
                 .lock()
                 .map_err(fault)?
-                .enroll_cpu(key, &seed);
+                .enroll_cpu(key, witnesses, &seed);
         }
         state.captured = Some(seed);
         drop(memory);

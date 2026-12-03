@@ -234,21 +234,10 @@ fn merge_holes(
 #[inline]
 fn combine_uses(
     static_uses: &nvn::PhysicalInputs,
-    dynamic_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 16]>,
+    mut dynamic_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 8]>,
     transient_slices: &[PhysicalSlice],
 ) -> nvn::PhysicalInputs {
-    if dynamic_uses.is_empty() {
-        nvn::PhysicalInputs::with_private_slices(static_uses, transient_slices)
-    } else if dynamic_uses.len() == 1 && static_uses.is_empty() {
-        nvn::PhysicalInputs::with_private_slices(&dynamic_uses[0], transient_slices)
-    } else {
-        let combined = if static_uses.is_empty() {
-            nvn::PhysicalInputs::join(dynamic_uses)
-        } else {
-            nvn::PhysicalInputs::join(std::iter::once(static_uses.clone()).chain(dynamic_uses))
-        };
-        nvn::PhysicalInputs::with_private_slices(&combined, transient_slices)
-    }
+    nvn::PhysicalInputs::join_with_private_slices(static_uses, &mut dynamic_uses, transient_slices)
 }
 
 #[inline]
@@ -564,7 +553,7 @@ impl CachedPacket {
         state.first_mesh_group = input.words.first_mesh_group;
         let mut transient_slices: smallvec::SmallVec<[PhysicalSlice; 4]> =
             smallvec::SmallVec::new();
-        let mut dynamic_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 16]> =
+        let mut dynamic_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 8]> =
             smallvec::SmallVec::new();
         if self.borrow_material_lookup {
             let lookup_uses = input
@@ -954,7 +943,7 @@ impl Publication {
             bank_holes.extend(bank.holes.iter().cloned());
             indirect_driver = indirect_driver.or(bank.indirect);
         }
-        let mut dynamic_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 16]> =
+        let mut dynamic_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 8]> =
             smallvec::SmallVec::new();
         let (scene_windows, window_holes) = if can_cache {
             let window_holes = windows::resolve_dynamic(

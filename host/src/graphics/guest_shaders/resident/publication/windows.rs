@@ -60,7 +60,7 @@ const MAX_CACHED_ROWS: usize = 64;
 const THREAD_SINGLE_SETS: usize = 256;
 const THREAD_SINGLE_WAYS: usize = 2;
 const THREAD_SINGLE_LEN: usize = THREAD_SINGLE_SETS * THREAD_SINGLE_WAYS;
-const THREAD_MULTI_SETS: usize = 64;
+const THREAD_MULTI_SETS: usize = 256;
 const THREAD_MULTI_WAYS: usize = 2;
 const THREAD_MULTI_LEN: usize = THREAD_MULTI_SETS * THREAD_MULTI_WAYS;
 const THREAD_SPARSE_CAP: usize = 8;
@@ -152,8 +152,8 @@ impl ThreadWindows {
         &mut self,
         device: &Device,
         revision: u64,
-        dropped_uses: &mut smallvec::SmallVec<[nvn::PhysicalInputs; 8]>,
-        dropped_resolved: &mut smallvec::SmallVec<[Arc<Resolved>; 4]>,
+        dropped_uses: &mut Vec<nvn::PhysicalInputs>,
+        dropped_resolved: &mut Vec<Arc<Resolved>>,
     ) {
         for slot in &mut self.single {
             if let Some(entry) = slot {
@@ -199,7 +199,7 @@ impl ThreadWindows {
         &mut self,
         base: usize,
         entry: SingleWindowEntry,
-        dropped_uses: &mut smallvec::SmallVec<[nvn::PhysicalInputs; 8]>,
+        dropped_uses: &mut Vec<nvn::PhysicalInputs>,
     ) {
         let old_mru = self.single[base].replace(entry);
         if let Some(evicted) = std::mem::replace(&mut self.single[base + 1], old_mru) {
@@ -211,7 +211,7 @@ impl ThreadWindows {
         &mut self,
         base: usize,
         entry: DenseMultiEntry,
-        dropped_uses: &mut smallvec::SmallVec<[nvn::PhysicalInputs; 8]>,
+        dropped_uses: &mut Vec<nvn::PhysicalInputs>,
     ) {
         if self.dense_multi.is_empty() {
             self.dense_multi.resize_with(THREAD_MULTI_LEN, || None);
@@ -226,7 +226,7 @@ impl ThreadWindows {
         &mut self,
         input: &Arc<[roots::Window]>,
         device: &Device,
-        dropped_resolved: &mut smallvec::SmallVec<[Arc<Resolved>; 4]>,
+        dropped_resolved: &mut Vec<Arc<Resolved>>,
     ) -> Option<Arc<Resolved>> {
         let mut i = 0;
         while i < self.sparse.len() {
@@ -268,7 +268,7 @@ impl ThreadWindows {
         key: u64,
         resolved: Arc<Resolved>,
         proof: MappingProof,
-        dropped_resolved: &mut smallvec::SmallVec<[Arc<Resolved>; 4]>,
+        dropped_resolved: &mut Vec<Arc<Resolved>>,
     ) {
         if let Some(pos) = self.sparse.iter().position(|e| {
             e.key == key
@@ -300,7 +300,7 @@ impl ThreadWindows {
         device: &Device,
         mut prefetched: Option<(Range, mappings::WindowMapping)>,
         work: &mut Work<'_>,
-        dropped_resolved: &mut smallvec::SmallVec<[Arc<Resolved>; 4]>,
+        dropped_resolved: &mut Vec<Arc<Resolved>>,
     ) -> Result<Arc<Resolved>, BootFault> {
         let key = SharedWindows::key(input);
         let mut i = 0;
@@ -423,7 +423,7 @@ pub(super) fn resolve_dynamic(
     input: &Arc<[roots::Window]>,
     shared: Option<&SharedWindows>,
     device: &Device,
-    out_uses: &mut smallvec::SmallVec<[nvn::PhysicalInputs; 16]>,
+    out_uses: &mut smallvec::SmallVec<[nvn::PhysicalInputs; 8]>,
 ) -> Result<Arc<[nvn::MapVacancy]>, BootFault> {
     if input.is_empty() {
         return Ok(super::empty_holes());
@@ -437,8 +437,8 @@ pub(super) fn resolve_dynamic(
     } else {
         0
     };
-    let mut dropped_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 8]> = smallvec::SmallVec::new();
-    let mut dropped_resolved: smallvec::SmallVec<[Arc<Resolved>; 4]> = smallvec::SmallVec::new();
+    let mut dropped_uses: Vec<nvn::PhysicalInputs> = Vec::new();
+    let mut dropped_resolved: Vec<Arc<Resolved>> = Vec::new();
     let result = THREAD_WINDOWS.with(|cell| {
         let mut tl = cell.borrow_mut();
         if tl.swept_revision != revision {
