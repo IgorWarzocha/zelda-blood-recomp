@@ -226,7 +226,7 @@ impl Budget {
         headroom: u64,
     ) -> Reservation {
         if self.cohort.is_none() {
-            let start = pressure.and_then(|p| p.cgroup_charge);
+            let start = observed_charge(pressure);
             self.cohort = Some(Cohort {
                 class: work.class(),
                 issued: 0,
@@ -337,9 +337,13 @@ impl Budget {
     }
 }
 
+fn observed_charge(pressure: Option<super::super::MemoryPressure>) -> Option<u64> {
+    pressure.and_then(|p| p.cgroup_charge.or(p.rss_bytes))
+}
+
 impl Cohort {
     fn observe(&mut self, pressure: Option<super::super::MemoryPressure>) {
-        if let Some(charge) = pressure.and_then(|p| p.cgroup_charge) {
+        if let Some(charge) = observed_charge(pressure) {
             self.peak = self.peak.max(charge);
         } else {
             self.measured = false;

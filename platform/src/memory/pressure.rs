@@ -55,6 +55,7 @@ pub fn memory_headroom() -> Option<MemoryPressure> {
         "MemAvailable:",
     )?;
     let cgroup = super::cgroup::limiting_group();
+    let rss_bytes = cgroup.is_none().then(resident_bytes).flatten();
     Some(MemoryPressure {
         available_bytes: cgroup.as_ref().map_or(host_available_bytes, |group| {
             host_available_bytes.min(group.headroom())
@@ -62,7 +63,7 @@ pub fn memory_headroom() -> Option<MemoryPressure> {
         host_available_bytes,
         cgroup_limit: cgroup.as_ref().map(|v| v.limit),
         cgroup_charge: cgroup.map(|v| v.charge),
-        rss_bytes: None,
+        rss_bytes,
         heap: None,
     })
 }

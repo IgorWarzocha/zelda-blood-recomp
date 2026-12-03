@@ -71,38 +71,127 @@ impl Candidates {
         kind: OriginalVariant,
         mut progress: impl FnMut(usize, usize) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        for (index, &original) in originals.iter().enumerate() {
-            if index % 32 == 0 {
-                progress(index, originals.len())?;
-            }
-            let source = n::Source::load_original(root, &original)?;
-            let spec = match kind {
-                OriginalVariant::MixedSampled => Some(
-                    target
-                        .original_domain(&source, n::CanonicalSampledDomain::FloatAndUint2D)?
-                        .ok_or("nominated archive stage has no mixed sampled domain")?,
-                ),
-                OriginalVariant::GuardedConstants => target.original_guarded_constants(&source)?,
-                OriginalVariant::SplitSampledSlots => {
-                    target.original_split_sampled_slots(&source)?
-                }
-            };
-            let Some(spec) = spec else { continue };
-            if !spec.images.is_empty() && !spec.runtime_sampled_images {
-                continue;
-            }
-            let identity = n::compilation_identity(&source, &spec).map_err(|e| e.to_string())?;
-            self.jobs.push(Job {
-                identity,
-                variants: vec![Variant {
-                    original,
-                    spec,
-                    profiles: Vec::new(),
-                }],
-                original_variant: Some(kind),
-            });
+        let total = originals.len();
+        if total == 0 {
+            return progress(0, 0);
         }
-        progress(originals.len(), originals.len())
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .clamp(1, 32)
+            .min(total);
+        let next = AtomicUsize::new(0);
+        let cancel = AtomicBool::new(false);
+        let (tx, rx) = mpsc::sync_channel::<(usize, Result<Option<Job>, Error>)>(workers * 4);
+        let mut slots: Vec<Option<Job>> = (0..total).map(|_| None).collect();
+        let mut first_error: Option<(usize, Error)> = None;
+        let mut cancel_error: Option<Error> = None;
+        let mut done = 0usize;
+        progress(0, total)?;
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(workers);
+            for _ in 0..workers {
+                let tx = tx.clone();
+                let (next, cancel) = (&next, &cancel);
+                handles.push(scope.spawn(move || {
+                    while !cancel.load(Ordering::Acquire) {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(&original) = originals.get(index) else {
+                            break;
+                        };
+                        let outcome = (|| -> Result<Option<Job>, Error> {
+                            let source = n::Source::load_original(root, &original)?;
+                            let spec = match kind {
+                                OriginalVariant::MixedSampled => Some(
+                                    target
+                                        .original_domain(
+                                            &source,
+                                            n::CanonicalSampledDomain::FloatAndUint2D,
+                                        )?
+                                        .ok_or("nominated archive stage has no mixed sampled domain")?,
+                                ),
+                                OriginalVariant::GuardedConstants => {
+                                    target.original_guarded_constants(&source)?
+                                }
+                                OriginalVariant::SplitSampledSlots => {
+                                    target.original_split_sampled_slots(&source)?
+                                }
+                            };
+                            let Some(spec) = spec else {
+                                return Ok(None);
+                            };
+                            if !spec.images.is_empty() && !spec.runtime_sampled_images {
+                                return Ok(None);
+                            }
+                            let identity = n::compilation_identity(&source, &spec)
+                                .map_err(|e| e.to_string())?;
+                            Ok(Some(Job {
+                                identity,
+                                variants: vec![Variant {
+                                    original,
+                                    spec,
+                                    profiles: Vec::new(),
+                                }],
+                                original_variant: Some(kind),
+                            }))
+                        })();
+                        if outcome.is_err() {
+                            cancel.store(true, Ordering::Release);
+                        }
+                        if tx.send((index, outcome)).is_err() {
+                            break;
+                        }
+                    }
+                }));
+            }
+            drop(tx);
+            loop {
+                match rx.recv_timeout(Duration::from_millis(100)) {
+                    Ok((index, Ok(job))) => {
+                        slots[index] = job;
+                        done += 1;
+                        if done % 32 == 0 && cancel_error.is_none() {
+                            if let Err(error) = progress(done, total) {
+                                cancel.store(true, Ordering::Release);
+                                cancel_error = Some(error);
+                            }
+                        }
+                    }
+                    Ok((index, Err(error))) => {
+                        cancel.store(true, Ordering::Release);
+                        if first_error
+                            .as_ref()
+                            .is_none_or(|(prev, _)| index < *prev)
+                        {
+                            first_error = Some((index, error));
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if cancel_error.is_none() {
+                            if let Err(error) = progress(done, total) {
+                                cancel.store(true, Ordering::Release);
+                                cancel_error = Some(error);
+                            }
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            for handle in handles {
+                if handle.join().is_err() && cancel_error.is_none() {
+                    cancel_error = Some(super::super::stream::failure(
+                        "original variant planner worker panicked",
+                    ));
+                }
+            }
+        });
+        if let Some(error) = cancel_error {
+            return Err(error);
+        }
+        if let Some((_, error)) = first_error {
+            return Err(error);
+        }
+        self.jobs.extend(slots.into_iter().flatten());
+        progress(total, total)
     }
 
     pub fn new(
@@ -137,143 +226,257 @@ impl Candidates {
                 sources.entry(*original).or_default().push(id);
             }
         }
-        let total = sources.len();
+        let work: Vec<([u8; 32], Vec<usize>)> = sources.into_iter().collect();
+        let total = work.len();
         result.metadata.counts.unique_sources = total;
-        result.metadata.counts.source_group_pairs = sources.values().map(Vec::len).sum();
-        let mut jobs: BTreeMap<[u8; 32], Job> = BTreeMap::new();
-        for (index, (original, groups)) in sources.into_iter().enumerate() {
-            if index % 32 == 0 {
-                progress(index, total)?;
+        result.metadata.counts.source_group_pairs = work.iter().map(|(_, g)| g.len()).sum();
+
+        enum Planned {
+            LoadError(String),
+            AnalysisError(String),
+            Analyzed {
+                input_analyses: usize,
+                rejected_input_signatures: usize,
+                admitted: Vec<usize>,
+                variants: BTreeMap<[u8; 32], Variant>,
+                rejections: BTreeMap<String, Vec<usize>>,
+            },
+        }
+
+        let mut slots: Vec<Option<Planned>> = (0..total).map(|_| None).collect();
+        if total > 0 {
+            let workers = std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .clamp(1, 32)
+                .min(total);
+            let next = AtomicUsize::new(0);
+            let cancel = AtomicBool::new(false);
+            let (tx, rx) = mpsc::sync_channel::<(usize, Planned)>(workers * 4);
+            let mut cancel_error: Option<Error> = None;
+            let mut done = 0usize;
+            progress(0, total)?;
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(workers);
+                for _ in 0..workers {
+                    let tx = tx.clone();
+                    let (work, input_groups, next, cancel) = (&work, &input_groups, &next, &cancel);
+                    handles.push(scope.spawn(move || {
+                        while !cancel.load(Ordering::Acquire) {
+                            let index = next.fetch_add(1, Ordering::Relaxed);
+                            let Some((original, groups)) = work.get(index) else {
+                                break;
+                            };
+                            let original = *original;
+                            let planned = match n::Source::load_original(root, &original) {
+                                Err(error) => Planned::LoadError(error),
+                                Ok(source) => match n::AssetVertexSource::new(&source) {
+                                    Err(error) => Planned::AnalysisError(error.to_string()),
+                                    Ok(prepared) => {
+                                        let mut signatures: BTreeMap<&[u8], Vec<usize>> =
+                                            BTreeMap::new();
+                                        for &id in groups {
+                                            signatures
+                                                .entry(&input_groups[id].signature)
+                                                .or_default()
+                                                .push(id);
+                                        }
+                                        let mut variants: BTreeMap<[u8; 32], Variant> =
+                                            BTreeMap::new();
+                                        let mut rejections: BTreeMap<String, Vec<usize>> =
+                                            BTreeMap::new();
+                                        let mut admitted = Vec::new();
+                                        let mut common = None;
+                                        let mut common_groups = Vec::new();
+                                        let mut input_analyses = 0usize;
+                                        let mut rejected_input_signatures = 0usize;
+                                        let project = |types| -> Result<_, String> {
+                                            let (widths, sampled_limit) = device
+                                                .ok_or("missing execution-device vertex subgroup")?;
+                                            let subgroup_size = widths[0];
+                                            let spec = prepared
+                                                .specialization(
+                                                    types,
+                                                    n::VertexDevice {
+                                                        subgroup_size,
+                                                        dynamic_texture_offsets: target
+                                                            .dynamic_texture_offsets,
+                                                        cooperative_matrix: target
+                                                            .cooperative_matrix,
+                                                        preserved_float16: target.preserved_float16,
+                                                        shader_fma: target.shader_fma,
+                                                        denorm_flush_32: target.denorm_flush_32,
+                                                    },
+                                                )
+                                                .map_err(|e| e.to_string())?;
+                                            if !spec.images.is_empty() && sampled_limit == 0 {
+                                                return Err(
+                                                    "image-using vertex candidate requires runtime sampled descriptor arrays"
+                                                        .into(),
+                                                );
+                                            }
+                                            let spec = target.project_native(
+                                                &source,
+                                                spec,
+                                                subgroup_size,
+                                                sampled_limit,
+                                            )?;
+                                            let key = n::compilation_identity(&source, &spec)
+                                                .map_err(|e| e.to_string())?;
+                                            Ok((spec, key))
+                                        };
+                                        for groups in signatures.into_values() {
+                                            if cancel.load(Ordering::Acquire) {
+                                                break;
+                                            }
+                                            let inputs = &input_groups[groups[0]].inputs;
+                                            input_analyses += 1;
+                                            let candidate = (|| -> Result<_, String> {
+                                                let types = prepared
+                                                    .check_inputs(inputs)
+                                                    .map_err(|e| e.to_string())?;
+                                                if target.canonical_vertex_inputs {
+                                                    common
+                                                        .get_or_insert_with(|| project([None; 32]))
+                                                        .as_ref()
+                                                        .map_err(Clone::clone)?;
+                                                    Ok(None)
+                                                } else {
+                                                    project(types).map(Some)
+                                                }
+                                            })();
+                                            match candidate {
+                                                Ok(Some((spec, key))) => {
+                                                    admitted.extend(&groups);
+                                                    variants
+                                                        .entry(key)
+                                                        .or_insert_with(|| Variant {
+                                                            original,
+                                                            spec,
+                                                            profiles: Vec::new(),
+                                                        })
+                                                        .profiles
+                                                        .extend(groups);
+                                                }
+                                                Ok(None) => {
+                                                    admitted.extend(&groups);
+                                                    common_groups.extend(groups);
+                                                }
+                                                Err(detail) => {
+                                                    rejected_input_signatures += 1;
+                                                    rejections
+                                                        .entry(detail)
+                                                        .or_default()
+                                                        .extend(groups);
+                                                }
+                                            }
+                                        }
+                                        if let Some(Ok((spec, key))) = common {
+                                            variants.insert(
+                                                key,
+                                                Variant {
+                                                    original,
+                                                    spec,
+                                                    profiles: common_groups,
+                                                },
+                                            );
+                                        }
+                                        Planned::Analyzed {
+                                            input_analyses,
+                                            rejected_input_signatures,
+                                            admitted,
+                                            variants,
+                                            rejections,
+                                        }
+                                    }
+                                },
+                            };
+                            if tx.send((index, planned)).is_err() {
+                                break;
+                            }
+                        }
+                    }));
+                }
+                drop(tx);
+                loop {
+                    match rx.recv_timeout(Duration::from_millis(100)) {
+                        Ok((index, planned)) => {
+                            slots[index] = Some(planned);
+                            done += 1;
+                            if done % 32 == 0 && cancel_error.is_none() {
+                                if let Err(error) = progress(done, total) {
+                                    cancel.store(true, Ordering::Release);
+                                    cancel_error = Some(error);
+                                }
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            if cancel_error.is_none() {
+                                if let Err(error) = progress(done, total) {
+                                    cancel.store(true, Ordering::Release);
+                                    cancel_error = Some(error);
+                                }
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+                for handle in handles {
+                    if handle.join().is_err() && cancel_error.is_none() {
+                        cancel_error = Some(super::super::stream::failure(
+                            "asset vertex planner worker panicked",
+                        ));
+                    }
+                }
+            });
+            if let Some(error) = cancel_error {
+                return Err(error);
             }
+        }
+
+        let mut jobs: BTreeMap<[u8; 32], Job> = BTreeMap::new();
+        for ((original, groups), planned) in work.into_iter().zip(slots) {
             result.metadata.counts.source_loads += 1;
-            let source = match n::Source::load_original(root, &original) {
-                Ok(source) => source,
-                Err(error) => {
+            match planned.expect("every planned source completed") {
+                Planned::LoadError(error) => {
                     result
                         .metadata
                         .skip(Some(original), &groups, "source-load", &error);
-                    continue;
                 }
-            };
-            result.metadata.counts.source_analyses += 1;
-            let prepared = match n::AssetVertexSource::new(&source) {
-                Ok(prepared) => prepared,
-                Err(error) => {
-                    result.metadata.skip(
-                        Some(original),
-                        &groups,
-                        "source-analysis",
-                        &error.to_string(),
-                    );
-                    continue;
+                Planned::AnalysisError(error) => {
+                    result.metadata.counts.source_analyses += 1;
+                    result
+                        .metadata
+                        .skip(Some(original), &groups, "source-analysis", &error);
                 }
-            };
-            let mut signatures: BTreeMap<&[u8], Vec<usize>> = BTreeMap::new();
-            for id in groups {
-                signatures
-                    .entry(&input_groups[id].signature)
-                    .or_default()
-                    .push(id);
-            }
-            let mut variants: BTreeMap<[u8; 32], Variant> = BTreeMap::new();
-            let mut rejections: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-            let mut common = None;
-            let mut common_groups = Vec::new();
-            let project = |types| -> Result<_, String> {
-                let (widths, sampled_limit) =
-                    device.ok_or("missing execution-device vertex subgroup")?;
-                let subgroup_size = widths[0];
-                let spec = prepared
-                    .specialization(
-                        types,
-                        n::VertexDevice {
-                            subgroup_size,
-                            dynamic_texture_offsets: target.dynamic_texture_offsets,
-                            cooperative_matrix: target.cooperative_matrix,
-                            preserved_float16: target.preserved_float16,
-                            shader_fma: target.shader_fma,
-                            denorm_flush_32: target.denorm_flush_32,
-                        },
-                    )
-                    .map_err(|e| e.to_string())?;
-                if !spec.images.is_empty() && sampled_limit == 0 {
-                    return Err(
-                        "image-using vertex candidate requires runtime sampled descriptor arrays"
-                            .into(),
-                    );
-                }
-                let spec = target.project_native(&source, spec, subgroup_size, sampled_limit)?;
-                let key = n::compilation_identity(&source, &spec).map_err(|e| e.to_string())?;
-                Ok((spec, key))
-            };
-            for (signature, groups) in signatures.into_values().enumerate() {
-                if signature != 0 && signature % 128 == 0 {
-                    progress(index, total)?;
-                }
-                let inputs = &input_groups[groups[0]].inputs;
-                result.metadata.counts.input_analyses += 1;
-                let candidate = (|| -> Result<_, String> {
-                    let types = prepared.check_inputs(inputs).map_err(|e| e.to_string())?;
-                    if target.canonical_vertex_inputs {
-                        // The execution device removes all typed input rows.
-                        // Every admitted profile shares this exact source key;
-                        // its asset coverage still requires the check above.
-                        common
-                            .get_or_insert_with(|| project([None; 32]))
-                            .as_ref()
-                            .map_err(Clone::clone)?;
-                        Ok(None)
-                    } else {
-                        project(types).map(Some)
+                Planned::Analyzed {
+                    input_analyses,
+                    rejected_input_signatures,
+                    admitted,
+                    variants,
+                    rejections,
+                } => {
+                    result.metadata.counts.source_analyses += 1;
+                    result.metadata.counts.input_analyses += input_analyses;
+                    result.metadata.counts.rejected_input_signatures += rejected_input_signatures;
+                    if !admitted.is_empty() {
+                        result.metadata.admit(&admitted);
                     }
-                })();
-                match candidate {
-                    Ok(Some((spec, key))) => {
-                        result.metadata.admit(&groups);
-                        variants
-                            .entry(key)
-                            .or_insert_with(|| Variant {
-                                original,
-                                spec,
-                                profiles: Vec::new(),
+                    for (detail, groups) in rejections {
+                        result
+                            .metadata
+                            .skip(Some(original), &groups, "input-analysis", &detail);
+                    }
+                    for (identity, variant) in variants {
+                        jobs.entry(identity)
+                            .or_insert_with(|| Job {
+                                identity,
+                                variants: Vec::new(),
+                                original_variant: None,
                             })
-                            .profiles
-                            .extend(groups);
-                    }
-                    Ok(None) => {
-                        result.metadata.admit(&groups);
-                        common_groups.extend(groups);
-                    }
-                    Err(detail) => {
-                        result.metadata.counts.rejected_input_signatures += 1;
-                        rejections.entry(detail).or_default().extend(groups);
+                            .variants
+                            .push(variant);
                     }
                 }
-            }
-            if let Some(Ok((spec, key))) = common {
-                variants.insert(
-                    key,
-                    Variant {
-                        original,
-                        spec,
-                        profiles: common_groups,
-                    },
-                );
-            }
-            for (detail, groups) in rejections {
-                result
-                    .metadata
-                    .skip(Some(original), &groups, "input-analysis", &detail);
-            }
-            for (identity, variant) in variants {
-                jobs.entry(identity)
-                    .or_insert_with(|| Job {
-                        identity,
-                        variants: Vec::new(),
-                        original_variant: None,
-                    })
-                    .variants
-                    .push(variant);
             }
         }
         progress(total, total)?;
