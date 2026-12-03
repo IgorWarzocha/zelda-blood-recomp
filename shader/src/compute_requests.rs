@@ -7,7 +7,8 @@ use std::{
     time::SystemTime,
 };
 
-const MAGIC: &[u8; 8] = b"NVNCOMP2";
+const MAGIC: &[u8; 8] = b"NVNCOMP3";
+const V2_MAGIC: &[u8; 8] = b"NVNCOMP2";
 const LEGACY_MAGIC: &[u8; 8] = b"NVNCOMP1";
 const MAX_BYTES: u64 = 1024 * 1024;
 
@@ -58,15 +59,22 @@ pub fn load(path: &Path) -> Result<Recipe, String> {
     fs::File::open(path)
         .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
         .map_err(|error| format!("{}: {error}", path.display()))?;
-    if bytes.len() < 16
-        || bytes.len() as u64 > MAX_BYTES
-        || (&bytes[..8] != MAGIC && &bytes[..8] != LEGACY_MAGIC)
-        || u64::from_le_bytes(bytes[8..16].try_into().unwrap()) != fingerprint(&bytes[16..])
-    {
+    if bytes.len() < 16 || bytes.len() as u64 > MAX_BYTES {
         return Err(format!("invalid native compute request {}", path.display()));
     }
-    decode_schema(&bytes[16..], &bytes[..8] == MAGIC)
-        .map_err(|error| format!("{}: {error}", path.display()))
+    let schema = if &bytes[..8] == MAGIC {
+        3
+    } else if &bytes[..8] == V2_MAGIC {
+        2
+    } else if &bytes[..8] == LEGACY_MAGIC {
+        1
+    } else {
+        return Err(format!("invalid native compute request {}", path.display()));
+    };
+    if u64::from_le_bytes(bytes[8..16].try_into().unwrap()) != fingerprint(&bytes[16..]) {
+        return Err(format!("invalid native compute request {}", path.display()));
+    }
+    decode_schema(&bytes[16..], schema).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 pub fn record(root: &Path, identity: [u8; 32], spec: &n::Specialization) -> Result<u64, String> {
@@ -94,7 +102,6 @@ pub fn encode(identity: [u8; 32], spec: &n::Specialization) -> Result<Vec<u8>, &
         || spec.geometry_input.is_some()
         || spec.patch_vertices != 0
         || spec.tess_eval.is_some()
-        || spec.qualified_constant_domain
     {
         return Err("non-compute facts in native compute recipe");
     }
@@ -144,15 +151,16 @@ pub fn encode(identity: [u8; 32], spec: &n::Specialization) -> Result<Vec<u8>, &
         }
     }
     w.word(spec.readonly_constant_banks);
+    w.word(u32::from(spec.qualified_constant_domain));
     Ok(w.0)
 }
 
 /// Decode the current schema; legacy records are selected by their file header.
 pub fn decode(bytes: &[u8]) -> Result<Recipe, &'static str> {
-    decode_schema(bytes, true)
+    decode_schema(bytes, 3)
 }
 
-fn decode_schema(bytes: &[u8], readonly_banks: bool) -> Result<Recipe, &'static str> {
+fn decode_schema(bytes: &[u8], schema: u8) -> Result<Recipe, &'static str> {
     let (identity, payload) = bytes
         .split_at_checked(32)
         .ok_or("invalid native compute recipe field")?;
@@ -225,8 +233,10 @@ fn decode_schema(bytes: &[u8], readonly_banks: bool) -> Result<Recipe, &'static 
             address_modes,
         });
     }
-    // NVNCOMP1 did not observe this fact. Never infer it from later products.
-    spec.readonly_constant_banks = if readonly_banks { r.word()? } else { 0 };
+    // NVNCOMP1 did not observe readonly_constant_banks; NVNCOMP1/2 did not
+    // observe qualified_constant_domain. Never infer them from later products.
+    spec.readonly_constant_banks = if schema >= 2 { r.word()? } else { 0 };
+    spec.qualified_constant_domain = if schema >= 3 { r.boolean()? } else { false };
     if !r.0.is_empty() {
         return Err("invalid native compute recipe field");
     }

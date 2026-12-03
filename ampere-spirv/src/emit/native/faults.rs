@@ -47,9 +47,10 @@ impl Gen {
             .and_then(|r| r.latch)
     }
 
-    /// Cold-branched first-fault latch into packed function-scope variables.
-    /// Keeps all fault-payload stores off hot paths (avoiding ACO if-conversion
-    /// into unconditional `v_cndmask_b32` chains and cutting live latch VGPRs).
+    /// Branchless first-fault latch inside an already-cold fault block.
+    /// Avoids emitting a nested `OpBranchConditional` (`s_and_saveexec_b32` +
+    /// two basic blocks) at every fault site while keeping all latch updates
+    /// off the non-faulting hot path.
     pub(super) fn native_fault_latch_into(
         &mut self,
         latch: Latch,
@@ -58,27 +59,32 @@ impl Gen {
         access: u32,
         site: u32,
     ) {
+        let ty64 = self.native.as_ref().unwrap().uint64;
+        let meta = if let Some(access_lit) = self.uint_literal(access) {
+            let hi32 = access_lit | (bytes << 16);
+            self.native_u64(u64::from(site) | (u64::from(hi32) << 32))
+        } else {
+            let bytes_val = self.uconst(bytes);
+            let site_val = self.uconst(site);
+            let shift16 = self.uconst(16);
+            let bytes_hi = spv_shift!(
+                self.module,
+                OpShiftLeftLogical,
+                self.uint_ty,
+                bytes_val,
+                shift16
+            );
+            let hi32 = spv_binary!(self.module, OpBitwiseOr, self.uint_ty, access, bytes_hi);
+            self.native_pair(site_val, hi32)
+        };
         let already = self.module.load(self.bool_ty, latch.hit);
-        let write = self.module.id();
-        let done = self.module.id();
-        self.module.selection_merge(done);
-        self.module.branch_cond(already, done, write);
-        self.module.label_id(write);
-        let shift16 = self.uconst(16);
-        let bytes_hi = spv_shift!(
-            self.module,
-            OpShiftLeftLogical,
-            self.uint_ty,
-            bytes,
-            shift16
-        );
-        let hi32 = spv_binary!(self.module, OpBitwiseOr, self.uint_ty, access, bytes_hi);
-        let meta = self.native_pair(site, hi32);
-        self.module.store(latch.guest, guest);
-        self.module.store(latch.meta, meta);
+        let old_guest = self.module.load(ty64, latch.guest);
+        let old_meta = self.module.load(ty64, latch.meta);
+        let new_guest = self.module.select(ty64, already, old_guest, guest);
+        let new_meta = self.module.select(ty64, already, old_meta, meta);
+        self.module.store(latch.guest, new_guest);
+        self.module.store(latch.meta, new_meta);
         self.module.store(latch.hit, self.true_id);
-        self.module.branch(done);
-        self.module.label_id(done);
     }
 
     /// Emit the single cold epilogue report if this invocation latched a fault.
@@ -155,9 +161,7 @@ impl Gen {
     /// `access` is an emitted uint value. Bytes and site remain literal fields.
     pub(super) fn native_fault_access(&mut self, guest: u32, bytes: u32, access: u32, site: u32) {
         if let Some(latch) = self.native_fault_latch() {
-            let site_val = self.uconst(site);
-            let bytes_val = self.uconst(bytes);
-            self.native_fault_latch_into(latch, guest, bytes_val, access, site_val);
+            self.native_fault_latch_into(latch, guest, bytes, access, site);
             // Terminal execute faults (`site == u32::MAX`) immediately return
             // via bare `OpReturn` without passing through `native_return`.
             if site == u32::MAX {

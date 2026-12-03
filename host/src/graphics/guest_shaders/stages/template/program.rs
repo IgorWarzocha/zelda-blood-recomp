@@ -80,10 +80,9 @@ impl Program {
         ];
         let scene_origin_reader = analysis.program.stage == n::Stage::Fragment
             && source.original_identity().map_err(fault)? == scene::ORIGIN_SOURCE;
-        let user_cbuf_end: u8 = match (analysis.program.driver.kind, analysis.program.stage) {
-            (n::DriverKind::Graphics { .. }, n::Stage::Geometry) => 18,
-            (n::DriverKind::Graphics { .. }, _) => 17,
-            _ => 3,
+        let user_cbuf_end: u8 = match analysis.program.stage {
+            n::Stage::Geometry => 18,
+            _ => 17,
         };
         let mut user_cbuf_extents = smallvec::SmallVec::new();
         for used in &analysis.native_constants {

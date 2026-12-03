@@ -76,10 +76,9 @@ pub fn static_constant_policy(analysis: &Analysis) -> (u32, bool) {
             _ => None,
         }
     };
-    let user_cbuf_end: usize = match (info.driver.kind, info.stage) {
-        (ampere_spirv::interface::DriverKind::Graphics { .. }, Stage::Geometry) => 18,
-        (ampere_spirv::interface::DriverKind::Graphics { .. }, _) => 17,
-        _ => 3,
+    let user_cbuf_end: usize = match info.stage {
+        Stage::Geometry => 18,
+        _ => 17,
     };
     let domain = if let Some(bytes) = analysis.qualified_constant_bytes {
         let mut domain = matches!(storage(1), Some((true, offset, len))
@@ -90,7 +89,7 @@ pub fn static_constant_policy(analysis: &Analysis) -> (u32, bool) {
         for used in &analysis.native_constants {
             let slot = usize::from(used.bank);
             let covers = if slot >= 3 && slot < user_cbuf_end {
-                // Host verifies aligned user-bank extent per draw before selecting `domain = true`.
+                // Host verifies aligned user-bank extent per draw/dispatch before selecting `domain = true`.
                 true
             } else {
                 match storage(slot) {
@@ -104,18 +103,17 @@ pub fn static_constant_policy(analysis: &Analysis) -> (u32, bool) {
             domain &= used.minimum_bytes == 0 || covers;
         }
         domain
-    } else if info.stage != Stage::Compute {
-        // Non-compute structured/dispatch shaders: host guarantees 4-byte-aligned
-        // static ABI storage for driver/source banks (C0, C1, C2, C17) and
-        // verifies aligned user-bank extents (`C3..user_cbuf_end`) per draw.
+    } else {
+        // Structured/dispatch graphics and compute shaders: host guarantees
+        // 4-byte-aligned static ABI storage for driver/source banks (C0, C1,
+        // C2 for graphics, C17 for non-Geometry) and verifies aligned
+        // user-bank extents (`C3..user_cbuf_end`) per draw/dispatch.
         analysis.native_constants.iter().any(|used| {
             let slot = usize::from(used.bank);
             (slot >= 3 && slot < user_cbuf_end && used.minimum_bytes != 0)
                 || matches!(storage(slot), Some((true, offset, len)) if offset.is_multiple_of(4) && len != 0)
                 || matches!(storage(slot), Some((false, _, len)) if len != 0)
         })
-    } else {
-        false
     };
     // On Ampere/NVN, all 18 constant banks are read-only for the invocation's
     // lifetime (host orders producer writes via PhysicalReadRole::Uniform

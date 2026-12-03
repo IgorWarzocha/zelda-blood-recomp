@@ -76,7 +76,10 @@ impl Gen {
         if !native.qualified_constant_domain {
             return;
         }
-        let user_cbuf_end = native.user_cbuf_end as usize;
+        let user_cbuf_end = match guest.stage {
+            Stage::Geometry => 18,
+            _ => 17,
+        };
         let mut extents = [0u32; CBUF_COUNT];
         for usage in constants {
             let bank = usize::from(usage.bank);
