@@ -104,7 +104,7 @@ impl CanonicalSampledLayout {
             } else if !mixed
                 && matches!(
                     analysis.program.stage,
-                    Stage::Vertex | Stage::Fragment | Stage::Compute
+                    Stage::Vertex | Stage::Fragment | Stage::Mesh | Stage::Compute
                 )
             {
                 let dimensions = &analysis.sampled_aux_dimensions;
