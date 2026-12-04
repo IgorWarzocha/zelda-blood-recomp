@@ -132,12 +132,7 @@ impl Backing {
         }
     }
 
-    pub(super) fn refresh_stamp(
-        &self,
-        target: &mut BackingStamp,
-        class_mask: u16,
-        bucket: usize,
-    ) {
+    pub(super) fn refresh_stamp(&self, target: &mut BackingStamp, class_mask: u16, bucket: usize) {
         target.all = self.all.stamp();
         if class_mask != 0 {
             let classes = Arc::make_mut(&mut target.classes);
@@ -192,7 +187,7 @@ pub(super) struct BackingStamp {
 
 pub(in crate::graphics::guest_memory) struct Book {
     pub(super) slots: Slots,
-    pub(super) physical: BTreeMap<u64, BackingStamp>,
+    pub(super) physical: platform::fast_hash::FastHashMap<u64, BackingStamp>,
     pub(super) virtual_slots: BackingStamp,
     scope: std::sync::Mutex<std::sync::Weak<cache::Scope>>,
 }
@@ -225,7 +220,7 @@ impl Book {
     pub(super) fn new(virtual_slots: BackingStamp) -> Self {
         Self {
             slots: Slots::default(),
-            physical: BTreeMap::new(),
+            physical: Default::default(),
             virtual_slots,
             scope: Default::default(),
         }

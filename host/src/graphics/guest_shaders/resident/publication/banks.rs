@@ -33,6 +33,7 @@ struct ThreadGuestInputsEntry {
     fixed_len: usize,
     slice_address: u64,
     slice_size: u64,
+    checked_revision: u64,
     uses: nvn::PhysicalInputs,
 }
 
@@ -274,31 +275,42 @@ pub(super) fn dynamic_guest_inputs(
     let (hit, cleared) = THREAD_GUEST_INPUTS.with(|cell| {
         let mut cache = cell.borrow_mut();
         let mut cleared = Vec::new();
-        if cache.rev != mapping_revision {
+        if !cache.populated {
             cache.rev = mapping_revision;
-            if cache.populated {
-                for slot in &mut cache.entries {
-                    if let Some(entry) = slot.take() {
-                        cleared.push(entry);
-                    }
-                }
-                cache.populated = false;
-            }
             return (None, cleared);
         }
-        if !cache.populated {
-            return (None, cleared);
+        if mapping_revision.wrapping_sub(cache.rev) >= 64 {
+            cache.rev = mapping_revision;
+            for slot in &mut cache.entries {
+                if let Some(entry) = slot {
+                    if entry.uses.iter().all(|u| u.range.mappings_current()) {
+                        entry.checked_revision = mapping_revision;
+                    } else if let Some(evicted) = slot.take() {
+                        cleared.push(evicted);
+                    }
+                }
+            }
         }
         for way in 0..THREAD_GUEST_INPUTS_WAYS {
             let idx = base + way;
-            if let Some(e) = &cache.entries[idx]
+            let mut stale = false;
+            if let Some(e) = &mut cache.entries[idx]
                 && matches(e)
             {
-                let hit = e.uses.clone();
-                if way > 0 {
-                    cache.entries[base..=idx].rotate_right(1);
+                if e.checked_revision == mapping_revision
+                    || e.uses.iter().all(|u| u.range.mappings_current())
+                {
+                    e.checked_revision = mapping_revision;
+                    let hit = e.uses.clone();
+                    if way > 0 {
+                        cache.entries[base..=idx].rotate_right(1);
+                    }
+                    return (Some(hit), cleared);
                 }
-                return (Some(hit), cleared);
+                stale = true;
+            }
+            if stale && let Some(evicted) = cache.entries[idx].take() {
+                cleared.push(evicted);
             }
         }
         (None, cleared)
@@ -339,6 +351,7 @@ pub(super) fn dynamic_guest_inputs(
             fixed_len,
             slice_address,
             slice_size,
+            checked_revision: mapping_revision,
             uses: uses.clone(),
         };
         let evicted = cache.entries[base + THREAD_GUEST_INPUTS_WAYS - 1].take();

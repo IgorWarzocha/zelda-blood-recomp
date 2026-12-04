@@ -441,7 +441,7 @@ pub(super) fn resolve_dynamic(
     let mut dropped_resolved: Vec<Arc<Resolved>> = Vec::new();
     let result = THREAD_WINDOWS.with(|cell| {
         let mut tl = cell.borrow_mut();
-        if tl.swept_revision != revision {
+        if revision.wrapping_sub(tl.swept_revision) >= 64 {
             tl.sweep(device, revision, &mut dropped_uses, &mut dropped_resolved);
         }
         if multi && !tl.dense_multi.is_empty() {

@@ -337,6 +337,17 @@ impl Group {
         }
     }
 
+    #[inline]
+    fn pools_clean(&self, pool_counts: Option<&[u32]>) -> bool {
+        let Some(counts) = pool_counts else {
+            return false;
+        };
+        self.guest_pools_complete
+            && self.guest_pools[..usize::from(self.guest_pools_len)]
+                .iter()
+                .all(|&serial| counts.get(serial as usize).copied().unwrap_or(0) == 0)
+    }
+
     /// An envelope can prove there is no representation bridge, never that
     /// bytes are covered or that a guest pool is still registered.
     pub(crate) fn visit_alias_rows(
@@ -344,6 +355,8 @@ impl Group {
         accepted_gen: u64,
         accepted_buckets: [u64; 4],
         pending_buckets: [u64; 4],
+        accepted_pools: Option<&[u32]>,
+        pending_pools: Option<&[u32]>,
         accepted_may_bridge: &mut impl FnMut(Range<u64>) -> bool,
         pending_may_bridge: &mut impl FnMut(Range<u64>) -> bool,
         mut visit: impl FnMut(&crate::allocation::Span, bool, bool),
@@ -358,14 +371,16 @@ impl Group {
             }
             let read_only = !plan.guest_writes;
             let mut accepted_clean = accepted_gen == 0
-                || (read_only && self.clean_image_gen.load(Ordering::Relaxed) == accepted_gen);
+                || (read_only && self.clean_image_gen.load(Ordering::Relaxed) == accepted_gen)
+                || self.pools_clean(accepted_pools);
             if !accepted_clean && !buckets_intersect(self.guest_buckets, accepted_buckets) {
                 if read_only {
                     self.clean_image_gen.store(accepted_gen, Ordering::Relaxed);
                 }
                 accepted_clean = true;
             }
-            let pending_clean = !buckets_intersect(self.guest_buckets, pending_buckets);
+            let pending_clean = !buckets_intersect(self.guest_buckets, pending_buckets)
+                || self.pools_clean(pending_pools);
             if accepted_clean && pending_clean {
                 if !read_only {
                     for effect in &plan.effects {
@@ -481,14 +496,16 @@ impl Group {
             if let Some((span, write)) = &self.guest_span {
                 let read_only = !*write;
                 let mut accepted_clean = accepted_gen == 0
-                    || (read_only && self.clean_image_gen.load(Ordering::Relaxed) == accepted_gen);
+                    || (read_only && self.clean_image_gen.load(Ordering::Relaxed) == accepted_gen)
+                    || self.pools_clean(accepted_pools);
                 if !accepted_clean && !buckets_intersect(self.guest_buckets, accepted_buckets) {
                     if read_only {
                         self.clean_image_gen.store(accepted_gen, Ordering::Relaxed);
                     }
                     accepted_clean = true;
                 }
-                let pending_clean = !buckets_intersect(self.guest_buckets, pending_buckets);
+                let pending_clean = !buckets_intersect(self.guest_buckets, pending_buckets)
+                    || self.pools_clean(pending_pools);
                 let accepted_hit = !accepted_clean && accepted_may_bridge(span.clone());
                 if !accepted_clean && !accepted_hit && read_only {
                     self.clean_image_gen.store(accepted_gen, Ordering::Relaxed);

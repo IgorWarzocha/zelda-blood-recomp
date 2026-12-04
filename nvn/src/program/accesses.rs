@@ -226,6 +226,8 @@ impl PhysicalAccesses {
         accepted_gen: u64,
         accepted_buckets: [u64; 4],
         pending_buckets: [u64; 4],
+        accepted_pools: Option<&[u32]>,
+        pending_pools: Option<&[u32]>,
         mut accepted_may_bridge: impl FnMut(Range<u64>) -> bool,
         mut pending_may_bridge: impl FnMut(Range<u64>) -> bool,
         mut visit: impl FnMut(PhysicalAccess, bool),
@@ -275,6 +277,8 @@ impl PhysicalAccesses {
                     launch_accepted_gen,
                     launch_accepted_buckets,
                     launch_pending_buckets,
+                    accepted_pools,
+                    pending_pools,
                     &mut accepted_may_bridge,
                     &mut pending_may_bridge,
                     &mut live,
@@ -284,19 +288,34 @@ impl PhysicalAccesses {
             let has_accepted = launch_accepted_gen != 0;
             for operand in launch.buffer_operands() {
                 if let Some(origin) = operand.span.buffer.guest_origin.get() {
-                    let value = launch_access(&operand.span, operand.scope.write);
+                    let write = operand.scope.write;
+                    let pool_serial = origin.pool_serial();
+                    let operand_pending = has_pending
+                        && pending_pools.is_none_or(|counts| {
+                            pool_serial
+                                .is_none_or(|s| counts.get(s as usize).copied().unwrap_or(0) != 0)
+                        });
+                    let operand_accepted = has_accepted
+                        && accepted_pools.is_none_or(|counts| {
+                            pool_serial
+                                .is_none_or(|s| counts.get(s as usize).copied().unwrap_or(0) != 0)
+                        });
+                    if !write && !operand_pending && !operand_accepted {
+                        continue;
+                    }
+                    let value = launch_access(&operand.span, write);
                     if origin.contains(value.address, value.size) {
                         let end = value.address + value.size;
-                        let bridge = if has_accepted || has_pending {
+                        let bridge = if operand_accepted || operand_pending {
                             let op_buckets =
                                 crate::physical::inputs::range_buckets(value.address, end);
-                            (has_pending
+                            (operand_pending
                                 && crate::physical::inputs::buckets_intersect(
                                     op_buckets,
                                     launch_pending_buckets,
                                 )
                                 && pending_may_bridge(value.address..end))
-                                || (has_accepted
+                                || (operand_accepted
                                     && crate::physical::inputs::buckets_intersect(
                                         op_buckets,
                                         launch_accepted_buckets,
@@ -316,14 +335,26 @@ impl PhysicalAccesses {
             let has_accepted = accepted_gen != 0;
             for row in self.rows() {
                 let value = row.access;
-                if row
-                    .origin
-                    .as_ref()
-                    .is_some_and(|origin| origin.contains(value.address, value.size))
+                if let Some(origin) = row.origin.as_ref()
+                    && origin.contains(value.address, value.size)
                 {
+                    let pool_serial = origin.pool_serial();
+                    let row_pending = has_pending
+                        && pending_pools.is_none_or(|counts| {
+                            pool_serial
+                                .is_none_or(|s| counts.get(s as usize).copied().unwrap_or(0) != 0)
+                        });
+                    let row_accepted = has_accepted
+                        && accepted_pools.is_none_or(|counts| {
+                            pool_serial
+                                .is_none_or(|s| counts.get(s as usize).copied().unwrap_or(0) != 0)
+                        });
+                    if !value.write && !row_pending && !row_accepted {
+                        continue;
+                    }
                     let end = value.address + value.size;
-                    let bridge = (has_pending && pending_may_bridge(value.address..end))
-                        || (has_accepted && accepted_may_bridge(value.address..end));
+                    let bridge = (row_pending && pending_may_bridge(value.address..end))
+                        || (row_accepted && accepted_may_bridge(value.address..end));
                     if bridge || value.write {
                         visit(value, bridge);
                     }

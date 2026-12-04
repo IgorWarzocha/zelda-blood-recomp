@@ -224,6 +224,11 @@ impl Planes {
     }
 
     #[inline]
+    pub(super) fn exact_pool_live_images(&self) -> Option<&[u32]> {
+        (!self.has_unmapped_images()).then_some(self.pool_live_images.as_slice())
+    }
+
+    #[inline]
     pub(super) fn pool_image_epoch(&self, serial: u64) -> u64 {
         self.pool_image_epochs
             .get(serial as usize)

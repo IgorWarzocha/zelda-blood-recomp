@@ -17,6 +17,8 @@ impl Raw<'_> {
         accepted_gen: u64,
         accepted_buckets: [u64; 4],
         pending_buckets: [u64; 4],
+        accepted_pools: Option<&[u32]>,
+        pending_pools: Option<&[u32]>,
         accepted_may_bridge: impl FnMut(Range<u64>) -> bool,
         pending_may_bridge: impl FnMut(Range<u64>) -> bool,
         mut visit: impl FnMut(nvn::PhysicalAccess, bool),
@@ -26,6 +28,8 @@ impl Raw<'_> {
                 accepted_gen,
                 accepted_buckets,
                 pending_buckets,
+                accepted_pools,
+                pending_pools,
                 accepted_may_bridge,
                 pending_may_bridge,
                 visit,
@@ -237,10 +241,22 @@ impl Cut<'_> {
                 }
                 let pending_gap_mru = &mut state.pending_gap_mru;
                 let accepted_gap_mru = &mut state.accepted_gap_mru;
+                let accepted_pools = if accepted_has_images {
+                    accepted_current.exact_pool_live_images()
+                } else {
+                    Some(&[][..])
+                };
+                let pending_pools = if pending_has_images {
+                    pending_current.exact_pool_live_images()
+                } else {
+                    Some(&[][..])
+                };
                 raw.visit(
                     accepted_gen,
                     accepted_buckets,
                     pending_buckets,
+                    accepted_pools,
+                    pending_pools,
                     |bounds| {
                         if !accepted_has_images {
                             return false;

@@ -64,27 +64,25 @@ pub(super) struct Qualification {
 
 fn current_indices(
     key: [u64; 3],
-    backing: u64,
+    backing_serial: u64,
     kind: WitnessKind,
     virtual_pool: bool,
     indices: &[Option<Weak<cache::Index>>; 3],
     book: &Book,
     mapping: &GenerationStamp,
 ) -> bool {
-    let Some(backing) = book.physical.get(&backing) else {
+    let Some(backing) = book.physical.get(&backing_serial) else {
         return false;
     };
     if key[2] != if virtual_pool { mapping.number } else { 0 } {
         return false;
     }
-    let same = |at: usize, expected: Option<&Weak<cache::Index>>| match (
-        indices[at].as_ref(),
-        expected,
-    ) {
-        (Some(actual), Some(expected)) => Weak::ptr_eq(actual, expected),
-        (None, None) => true,
-        _ => false,
-    };
+    let same =
+        |at: usize, expected: Option<&Weak<cache::Index>>| match (indices[at].as_ref(), expected) {
+            (Some(actual), Some(expected)) => Weak::ptr_eq(actual, expected),
+            (None, None) => true,
+            _ => false,
+        };
     if !same(2, virtual_pool.then_some(&mapping.index)) {
         return false;
     }
@@ -101,8 +99,13 @@ fn current_indices(
                 && same(1, virtual_pool.then_some(&backing.all.index))
         }
         WitnessKind::SlotBucket { phys, bucket } => {
-            let Some(phys) = book.physical.get(&phys) else {
-                return false;
+            let phys = if phys == backing_serial {
+                backing
+            } else {
+                let Some(phys) = book.physical.get(&phys) else {
+                    return false;
+                };
+                phys
             };
             let stamp = &phys.buckets[usize::from(bucket)];
             stamp.number == key[1]
