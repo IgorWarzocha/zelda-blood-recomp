@@ -25,7 +25,7 @@ pub(in crate::graphics) struct StageInvocation(Values);
 struct Values {
     template: Arc<StageTemplate>,
     executable: Selection,
-    constant_policy: (u32, bool),
+    constant_policy: (u32, u32),
     material: MaterialLease,
     operands: resident::Operands,
     // Ordered image admission errors cannot overtake the executable this occurrence requested first.
@@ -71,7 +71,7 @@ impl StageInvocation {
     pub(super) fn new(
         template: Arc<StageTemplate>,
         executable: Selection,
-        constant_policy: (u32, bool),
+        constant_policy: (u32, u32),
         selected: materials::Selected,
         scope: Arc<DescriptorScope>,
         operands: resident::Operands,

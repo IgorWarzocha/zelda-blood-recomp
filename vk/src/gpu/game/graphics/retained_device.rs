@@ -427,6 +427,18 @@ impl RetainedDevice {
         let _lock = self.queue_lock();
         unsafe { self.device().queue_submit2(self.queue(), infos, fence) }
     }
+    /// # Safety
+    /// Sparse bind operands, memory and fence must belong to this device and
+    /// stay alive until `fence` signals.
+    pub unsafe fn bind_sparse(
+        &self,
+        infos: &[vk::BindSparseInfo<'_>],
+        fence: vk::Fence,
+    ) -> Result<(), vk::Result> {
+        self.check().map_err(|_| vk::Result::ERROR_DEVICE_LOST)?;
+        let _lock = self.queue_lock();
+        unsafe { self.device().queue_bind_sparse(self.queue(), infos, fence) }
+    }
     /// Matches this loan to its renderer calibration and native queue events.
     pub fn trace_owner(&self) -> u64 {
         self.owner.owner

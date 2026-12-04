@@ -294,7 +294,7 @@ impl super::Gen {
             .and_then(ConstantTargets::qualified)
             .ok_or(crate::error::Error::Code)?;
         let proof = self.native_constant_domain(qualified.bytes, constants, targets.loads());
-        if self.native.as_ref().unwrap().qualified_constant_domain {
+        if proof.all_static {
             self.native_constant_domain_enter(proof);
             self.qualified_forward_flow(guest, instructions, dispatch, qualified)?;
             self.native_constant_domain_leave();

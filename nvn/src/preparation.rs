@@ -148,8 +148,8 @@ impl Preparation {
         self.0.page_table.address()
     }
 
-    pub fn page_table_l1_entries(&self) -> u32 {
-        self.0.page_table.l1_entries()
+    pub fn page_table_entries(&self) -> u32 {
+        self.0.page_table.page_count()
     }
 
     pub fn page_table(&self) -> &Arc<crate::PageTable> {

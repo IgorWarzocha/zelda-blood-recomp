@@ -9,17 +9,17 @@ mod policy {
 
     pub(in crate::graphics::guest_shaders) struct Policy {
         readonly: u32,
-        domain: bool,
+        qualified: u32,
         first_instance_constant: bool,
         mesh_group_reads: u8,
     }
 
     impl Policy {
         pub(super) fn new(analysis: &n::Analysis) -> Self {
-            let (readonly, domain) = n::static_constant_policy(analysis);
+            let (readonly, qualified) = n::static_constant_policy(analysis);
             Self {
                 readonly,
-                domain,
+                qualified,
                 first_instance_constant: analysis.first_instance_constant,
                 mesh_group_reads: analysis.mesh_group_reads,
             }
@@ -31,11 +31,11 @@ mod policy {
                 .max(caps.limits.min_storage_buffer_offset_alignment)
         }
 
-        pub fn project(&self, launch: Launch, caps: &nvn::GpuCaps) -> (u32, bool) {
+        pub fn project(&self, launch: Launch, caps: &nvn::GpuCaps) -> (u32, u32) {
             self.project_aligned(launch, Self::binding_alignment(caps))
         }
 
-        pub fn project_aligned(&self, launch: Launch, alignment: u64) -> (u32, bool) {
+        pub fn project_aligned(&self, launch: Launch, alignment: u64) -> (u32, u32) {
             // Data buffers honour the device's storage/uniform alignments. The
             // ordered compute argument copy is private to its eventual reader.
             let mutable_c0 = match launch {
@@ -50,9 +50,10 @@ mod policy {
                 }
                 _ => false,
             };
+            let aligned = alignment >= 4 && alignment.is_multiple_of(4);
             (
                 self.readonly & !u32::from(mutable_c0),
-                self.domain && alignment >= 4 && alignment.is_multiple_of(4),
+                if aligned { self.qualified } else { 0 },
             )
         }
     }
@@ -63,8 +64,8 @@ mod read;
 mod tables;
 pub(super) use payload::Payload;
 pub(in crate::graphics) use read::{BindingRead, BufferOwners, BufferProof};
-pub(in crate::graphics) use tables::{BindingTable, DeferredHandles, TableSources};
 use std::sync::atomic::{AtomicU64, Ordering};
+pub(in crate::graphics) use tables::{BindingTable, DeferredHandles, TableSources};
 
 static NEXT_TABLE_VERSION: AtomicU64 = AtomicU64::new(1);
 

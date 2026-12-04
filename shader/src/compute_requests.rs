@@ -7,7 +7,8 @@ use std::{
     time::SystemTime,
 };
 
-const MAGIC: &[u8; 8] = b"NVNCOMP3";
+const MAGIC: &[u8; 8] = b"NVNCOMP4";
+const V3_MAGIC: &[u8; 8] = b"NVNCOMP3";
 const V2_MAGIC: &[u8; 8] = b"NVNCOMP2";
 const LEGACY_MAGIC: &[u8; 8] = b"NVNCOMP1";
 const MAX_BYTES: u64 = 1024 * 1024;
@@ -63,6 +64,8 @@ pub fn load(path: &Path) -> Result<Recipe, String> {
         return Err(format!("invalid native compute request {}", path.display()));
     }
     let schema = if &bytes[..8] == MAGIC {
+        4
+    } else if &bytes[..8] == V3_MAGIC {
         3
     } else if &bytes[..8] == V2_MAGIC {
         2
@@ -88,6 +91,13 @@ pub fn record(root: &Path, identity: [u8; 32], spec: &n::Specialization) -> Resu
     bytes.extend_from_slice(&payload);
     match fs::read(&path) {
         Ok(existing) if existing == bytes => return Ok(checksum),
+        Ok(existing)
+            if existing.len() == bytes.len()
+                && existing[8..] == bytes[8..]
+                && matches!(&existing[..8], m if m == V3_MAGIC || m == V2_MAGIC || m == LEGACY_MAGIC) =>
+        {
+            // Upgrade legacy schema file whose identical payload hashed to the same path.
+        }
         Ok(_) => return Err(format!("compute request collision {}", path.display())),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.to_string()),
@@ -151,13 +161,13 @@ pub fn encode(identity: [u8; 32], spec: &n::Specialization) -> Result<Vec<u8>, &
         }
     }
     w.word(spec.readonly_constant_banks);
-    w.word(u32::from(spec.qualified_constant_domain));
+    w.word(spec.qualified_constant_banks);
     Ok(w.0)
 }
 
 /// Decode the current schema; legacy records are selected by their file header.
 pub fn decode(bytes: &[u8]) -> Result<Recipe, &'static str> {
-    decode_schema(bytes, 3)
+    decode_schema(bytes, 4)
 }
 
 fn decode_schema(bytes: &[u8], schema: u8) -> Result<Recipe, &'static str> {
@@ -233,10 +243,16 @@ fn decode_schema(bytes: &[u8], schema: u8) -> Result<Recipe, &'static str> {
             address_modes,
         });
     }
-    // NVNCOMP1 did not observe readonly_constant_banks; NVNCOMP1/2 did not
-    // observe qualified_constant_domain. Never infer them from later products.
+    // NVNCOMP1..3 did not observe the per-bank qualified_constant_banks mask.
     spec.readonly_constant_banks = if schema >= 2 { r.word()? } else { 0 };
-    spec.qualified_constant_domain = if schema >= 3 { r.boolean()? } else { false };
+    spec.qualified_constant_banks = if schema >= 4 {
+        r.word()?
+    } else if schema == 3 {
+        let _legacy_bool = r.boolean()?;
+        0
+    } else {
+        0
+    };
     if !r.0.is_empty() {
         return Err("invalid native compute recipe field");
     }

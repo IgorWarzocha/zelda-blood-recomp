@@ -150,7 +150,49 @@ impl Gen {
         self.module.label_id(alive);
     }
 
+    /// Wrap `main`'s body in a single-iteration structured loop whose merge
+    /// block owns the one shared `native_return_inline()` epilogue, preventing
+    /// RADV from duplicating fault-flush atomics and fragment exports at every
+    /// `Node::Exit`.
+    pub(in crate::emit) fn open_return_epilogue(&mut self) -> Option<(u32, u32, u32)> {
+        if self.native.is_none() || self.native_fault_latch().is_none() {
+            return None;
+        }
+        let header = self.module.id();
+        let body = self.module.id();
+        let continued = self.module.id();
+        let epilogue = self.module.id();
+        self.module.branch(header);
+        self.module.label_id(header);
+        self.module.loop_merge(epilogue, continued);
+        self.module.branch(body);
+        self.module.label_id(body);
+        self.return_epilogue = Some(epilogue);
+        Some((header, continued, epilogue))
+    }
+
+    pub(in crate::emit) fn close_return_epilogue(&mut self, epilogue: Option<(u32, u32, u32)>) {
+        let Some((header, continued, merge)) = epilogue else {
+            return;
+        };
+        self.return_epilogue = None;
+        self.module.label_id(continued);
+        self.module.branch(header);
+        self.module.label_id(merge);
+        self.native_return_inline();
+    }
+
     pub(in crate::emit) fn native_return(&mut self) {
+        if self.loop_depth == 0
+            && let Some(epilogue) = self.return_epilogue
+        {
+            self.module.branch(epilogue);
+            return;
+        }
+        self.native_return_inline();
+    }
+
+    fn native_return_inline(&mut self) {
         // Flush any latched fault before alpha test (which may OpKill) or return.
         self.native_fault_flush();
         if self

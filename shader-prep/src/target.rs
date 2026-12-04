@@ -53,12 +53,17 @@ impl CpuPreparationTarget {
         let Some(mut spec) = self.original_domain(source, n::CanonicalSampledDomain::Float)? else {
             return Ok(None);
         };
-        if !spec.qualified_constant_domain
+        let user_cbuf_end = match analysis.program.stage {
+            n::Stage::Geometry => 18u32,
+            _ => 17u32,
+        };
+        let user_mask = ((1u32 << user_cbuf_end) - 1) & !0b111u32;
+        if (spec.qualified_constant_banks & user_mask) == 0
             || (!spec.images.is_empty() && !spec.runtime_sampled_images)
         {
             return Ok(None);
         }
-        spec.qualified_constant_domain = false;
+        spec.qualified_constant_banks &= !user_mask;
         Ok(Some(spec))
     }
 

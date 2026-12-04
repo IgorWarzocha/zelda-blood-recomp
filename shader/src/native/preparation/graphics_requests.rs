@@ -3,7 +3,8 @@ use super::*;
 use crate::native::artifact_codec::Codec;
 use std::{fs, io::Read, path::Path, sync::OnceLock};
 
-const MAGIC: &[u8; 8] = b"TKNGFX08";
+const MAGIC: &[u8; 8] = b"TKNGFX09";
+const SCHEMA8_MAGIC: &[u8; 8] = b"TKNGFX08";
 const SCHEMA7_MAGIC: &[u8; 8] = b"TKNGFX07";
 const SCHEMA6_MAGIC: &[u8; 8] = b"TKNGFX06";
 const SCHEMA5_MAGIC: &[u8; 8] = b"TKNGFX05";
@@ -103,6 +104,7 @@ impl GraphicsRequest {
         if bytes.len() < 44
             || bytes.len() as u64 > MAX_BYTES
             || (&bytes[..8] != MAGIC
+                && &bytes[..8] != SCHEMA8_MAGIC
                 && &bytes[..8] != SCHEMA7_MAGIC
                 && &bytes[..8] != SCHEMA6_MAGIC
                 && &bytes[..8] != SCHEMA5_MAGIC
@@ -125,7 +127,9 @@ impl GraphicsRequest {
         let specialization = if &bytes[..8] == MAGIC {
             Specialization::get(&mut input).map_err(str::to_owned)?
         } else {
-            let schema = if &bytes[..8] == SCHEMA7_MAGIC {
+            let schema = if &bytes[..8] == SCHEMA8_MAGIC {
+                8
+            } else if &bytes[..8] == SCHEMA7_MAGIC {
                 7
             } else if &bytes[..8] == SCHEMA6_MAGIC {
                 6

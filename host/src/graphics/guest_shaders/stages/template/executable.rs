@@ -15,7 +15,7 @@ use std::{
 struct Signature {
     images: Vec<n::ImageBinding>,
     samplers: Vec<n::SamplerBinding>,
-    constant_policy: (u32, bool),
+    constant_policy: (u32, u32),
 }
 
 struct Variant {
@@ -76,7 +76,7 @@ impl StageTemplate {
         material: &resident::Material,
         compilation: &Mutex<Compilation>,
         touch_epoch: &AtomicU64,
-        constant_policy: (u32, bool),
+        constant_policy: (u32, u32),
         caps: &nvn::GpuCaps,
     ) -> Result<Selection, BootFault> {
         let (readonly, qualified) = constant_policy;
@@ -127,7 +127,7 @@ impl StageTemplate {
         } else {
             let mut spec = n::Specialization {
                 readonly_constant_banks: readonly,
-                qualified_constant_domain: qualified,
+                qualified_constant_banks: qualified,
                 ..Default::default()
             };
             if let Some(graphics) = &self.graphics {
@@ -173,7 +173,7 @@ impl StageTemplate {
     pub(super) fn remember_material(
         &self,
         material: &resident::Material,
-        (readonly, qualified): (u32, bool),
+        (readonly, qualified): (u32, u32),
         caps: &nvn::GpuCaps,
         artifact: &Arc<n::Artifact>,
         link: &Arc<StageLink>,
@@ -199,7 +199,7 @@ impl Executables {
         &self,
         template: &StageTemplate,
         material: &resident::Material,
-        constant_policy: (u32, bool),
+        constant_policy: (u32, u32),
         caps: startup::ShaderCaps,
         touch_epoch: u64,
     ) -> Option<(usize, Selection, bool)> {
@@ -225,7 +225,7 @@ impl Executables {
     fn promote_index(
         &mut self,
         material: &resident::Material,
-        constant_policy: (u32, bool),
+        constant_policy: (u32, u32),
         caps: startup::ShaderCaps,
     ) {
         if let Some(index) = self.entries.iter().position(|entry| {
@@ -297,11 +297,7 @@ impl Executables {
 }
 
 impl Signature {
-    fn matches(
-        &self,
-        descriptors: &Descriptors<CheckedView>,
-        constant_policy: (u32, bool),
-    ) -> bool {
+    fn matches(&self, descriptors: &Descriptors<CheckedView>, constant_policy: (u32, u32)) -> bool {
         self.constant_policy == constant_policy
             && self.images.len() == descriptors.images.len()
             && self

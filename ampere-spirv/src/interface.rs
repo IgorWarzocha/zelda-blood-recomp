@@ -10,7 +10,7 @@
 
 use crate::program::Stage;
 
-pub const ABI_VERSION: u32 = 3;
+pub const ABI_VERSION: u32 = 4;
 pub const PTE_VALID: u64 = 0x1;
 pub const PTE_LARGE_16M: u64 = 0x2;
 pub const PTE_READ: u64 = 0x4;
@@ -536,9 +536,10 @@ pub struct Specialization {
     /// Bit i selects bank i; zero retains the conservative mutable path.
     /// This does not remove reached guest bounds or fault checks.
     pub readonly_constant_banks: u32,
-    /// The host admits present, word-aligned descriptors covering native-use
-    /// extents and qualified C1 bytes for this invocation; default keeps guards.
-    pub qualified_constant_domain: bool,
+    /// Host-qualified constant-bank bitmask for this invocation: bit `b` guarantees
+    /// a present, 4-byte-aligned descriptor covering native-use extents (and
+    /// qualified C1 bytes when `b == 1`). Unset bits retain runtime guards.
+    pub qualified_constant_banks: u32,
     pub images: Vec<ImageBinding>,
     pub samplers: Vec<SamplerBinding>,
     pub inputs: Vec<Io>,

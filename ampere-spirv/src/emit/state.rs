@@ -358,6 +358,8 @@ impl Gen {
             guard_region: None,
             fragment_uniform_entry: false,
             vulkan_memory_model,
+            return_epilogue: None,
+            loop_depth: 0,
         };
         generator.configure_interpolation(insts);
         Ok(generator)

@@ -1,4 +1,4 @@
-//! 2-level GPU page table walk (`16 MiB` L1 large fast-path, `4 KiB` L2 leaves).
+//! 1-level sparse flat GPU page table walk (`4 KiB` leaves, single memory load).
 use super::*;
 use rspirv2::core::inst::OpReturnValue;
 use rspirv2::core::operands::FunctionControl;
@@ -38,8 +38,8 @@ pub(super) fn declare(module: &mut Module, uint: u32, uint64: u32) -> Lookup {
 
 impl Gen {
     pub(super) fn native_page_table_resolve(&mut self, guest: u32, bytes: u32, access: u32) -> u32 {
-        let l1_bda = self.native_root64(ROOT_MEMORY_WORD);
-        let l1_count = self.native_root32(1);
+        let pt_bda = self.native_root64(ROOT_MEMORY_WORD);
+        let page_count = self.native_root32(1);
         let bytes = self.uconst(bytes);
         let access = self.uconst(access);
         let n = self.native.as_ref().unwrap();
@@ -48,10 +48,10 @@ impl Gen {
             self.module.call(
                 ty,
                 lookup.function,
-                &[l1_bda, l1_count, guest, bytes, access],
+                &[pt_bda, page_count, guest, bytes, access],
             )
         } else {
-            self.native_page_table_lookup(l1_bda, l1_count, guest, bytes, access)
+            self.native_page_table_lookup(pt_bda, page_count, guest, bytes, access)
         }
     }
 
@@ -72,34 +72,34 @@ impl Gen {
             lookup.signature,
             FunctionControl::DontInline,
         );
-        let l1_bda = self.module.parameter(ty);
-        let l1_count = self.module.parameter(self.uint_ty);
+        let pt_bda = self.module.parameter(ty);
+        let page_count = self.module.parameter(self.uint_ty);
         let guest = self.module.parameter(ty);
         let bytes = self.module.parameter(self.uint_ty);
         let access = self.module.parameter(self.uint_ty);
         self.module.label();
-        let result = self.native_page_table_lookup(l1_bda, l1_count, guest, bytes, access);
+        let result = self.native_page_table_lookup(pt_bda, page_count, guest, bytes, access);
         self.module.emit(OpReturnValue {
             value: IdRef::from(result),
         });
         self.module.function_end();
     }
 
-    /// Branchless pure-SSA uniform 2-level page-table walk.
-    /// Every L1 slot (plus one sentinel slot at `l1_count`) holds a valid
-    /// 4 KiB-aligned L2 leaf BDA; unmapped/OOB slots point to a shared zeroed
-    /// L2 leaf so zero control-flow diamonds are needed per memory access.
+    /// Branchless pure-SSA 1-level flat page-table lookup.
+    /// Every slot in `[0 .. page_count]` (including the sentinel at `page_count`)
+    /// is backed by real physical memory (`zero_slab` for unmapped ranges), so
+    /// one read resolves the 4 KiB PTE with zero dependent L1->L2 stalls.
     pub(super) fn native_page_table_lookup(
         &mut self,
-        l1_bda: u32,
-        l1_count: u32,
+        pt_bda: u32,
+        page_count: u32,
         guest: u32,
         bytes: u32,
         access: u32,
     ) -> u32 {
         let ty = self.native.as_ref().unwrap().uint64;
         let zero64 = self.native_u64(0);
-        let shift_24 = self.native_u64(24);
+        let shift_12 = self.native_u64(12);
         let shift_3 = self.native_u64(3);
         let addr_mask = self.native_u64(!0xFFFu64);
         let literal_bytes = self.uint_literal(bytes);
@@ -118,45 +118,30 @@ impl Gen {
             spv_binary!(self.module, OpBitwiseOr, self.uint_ty, shifted, valid32)
         };
 
-        // 1. l1_idx = min(guest >> 24, u64(l1_count)); OOB clamps to sentinel slot -> zero leaf.
-        let l1_raw = spv_shift!(self.module, OpShiftRightLogical, ty, guest, shift_24);
-        let l1_limit = self.native_widen(l1_count);
-        let in_range = spv_binary!(self.module, OpULessThan, self.bool_ty, l1_raw, l1_limit);
-        let l1_idx = self.module.select(ty, in_range, l1_raw, l1_limit);
+        // 1. page_idx = min(guest >> 12, u64(page_count)); OOB clamps to zero sentinel.
+        let page_raw = spv_shift!(self.module, OpShiftRightLogical, ty, guest, shift_12);
+        let page_limit = self.native_widen(page_count);
+        let in_range = spv_binary!(self.module, OpULessThan, self.bool_ty, page_raw, page_limit);
+        let page_idx = self.module.select(ty, in_range, page_raw, page_limit);
 
-        // 2. Always-valid L1 load -> 4 KiB-aligned L2 leaf BDA.
-        let l1_byte_off = spv_shift!(self.module, OpShiftLeftLogical, ty, l1_idx, shift_3);
-        let l1_entry_addr = self.native_add(l1_bda, l1_byte_off);
-        let l2_bda = self.native_metadata64(l1_entry_addr);
+        // 2. Single 4 KiB PTE load from flat sparse page table.
+        let byte_off = spv_shift!(self.module, OpShiftLeftLogical, ty, page_idx, shift_3);
+        let entry_addr = self.native_add(pt_bda, byte_off);
+        let pte = self.native_metadata64(entry_addr);
 
-        // 3. Always-valid L2 4 KiB leaf load: ((guest >> 12) & 0xfff) << 3 == (guest_lo32 >> 9) & 0x7ff8.
-        let guest_lo32 =
-            spv_result!(self.module, OpUConvert, self.uint_ty, unsigned_value: IdRef::from(guest));
-        let shift_9 = self.uconst(9);
-        let l2_shifted = spv_shift!(
-            self.module,
-            OpShiftRightLogical,
-            self.uint_ty,
-            guest_lo32,
-            shift_9
-        );
-        let l2_off_mask = self.uconst(0x7FF8);
-        let l2_byte_off_32 = spv_binary!(
+        // 3. Combined PTE_VALID + permission + intra-page fit check.
+        let pte_lo32 =
+            spv_result!(self.module, OpUConvert, self.uint_ty, unsigned_value: IdRef::from(pte));
+        let pte_flags = spv_binary!(
             self.module,
             OpBitwiseAnd,
             self.uint_ty,
-            l2_shifted,
-            l2_off_mask
+            pte_lo32,
+            need_flags
         );
-        let l2_byte_off = self.native_widen(l2_byte_off_32);
-        let l2_entry_addr = self.native_add(l2_bda, l2_byte_off);
-        let l2 = self.native_metadata64(l2_entry_addr);
-
-        // 4. Combined PTE_VALID + permission + intra-page fit check.
-        let l2_lo32 =
-            spv_result!(self.module, OpUConvert, self.uint_ty, unsigned_value: IdRef::from(l2));
-        let l2_flags = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, l2_lo32, need_flags);
-        let perm_4k = spv_binary!(self.module, OpIEqual, self.bool_ty, l2_flags, need_flags);
+        let perm_4k = spv_binary!(self.module, OpIEqual, self.bool_ty, pte_flags, need_flags);
+        let guest_lo32 =
+            spv_result!(self.module, OpUConvert, self.uint_ty, unsigned_value: IdRef::from(guest));
         let mask_4k = self.uconst(0xFFF);
         let off_4k_32 = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, guest_lo32, mask_4k);
         let ok_4k = match literal_bytes {
@@ -189,8 +174,8 @@ impl Gen {
                 spv_binary!(self.module, OpLogicalAnd, self.bool_ty, fits, perm_4k)
             }
         };
-        // L2 base is 4 KiB aligned (low 12 bits clear), so bitwise OR avoids 64-bit carry.
-        let base_4k = spv_binary!(self.module, OpBitwiseAnd, ty, l2, addr_mask);
+        // PTE base is 4 KiB aligned (low 12 bits clear), so bitwise OR avoids 64-bit carry.
+        let base_4k = spv_binary!(self.module, OpBitwiseAnd, ty, pte, addr_mask);
         let off_4k = self.native_widen(off_4k_32);
         let phys_4k = spv_binary!(self.module, OpBitwiseOr, ty, base_4k, off_4k);
         self.module.select(ty, ok_4k, phys_4k, zero64)

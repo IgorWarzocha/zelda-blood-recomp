@@ -152,7 +152,7 @@ impl Specialization {
             dynamic_texture_offsets,
             runtime_sampled_images,
             readonly_constant_banks,
-            qualified_constant_domain,
+            qualified_constant_banks,
             images,
             samplers,
             inputs,
@@ -171,7 +171,7 @@ impl Specialization {
             && *dynamic_texture_offsets == other.dynamic_texture_offsets
             && *runtime_sampled_images == other.runtime_sampled_images
             && *readonly_constant_banks == other.readonly_constant_banks
-            && *qualified_constant_domain == other.qualified_constant_domain
+            && *qualified_constant_banks == other.qualified_constant_banks
             && images.len() == other.images.len()
             && images
                 .iter()

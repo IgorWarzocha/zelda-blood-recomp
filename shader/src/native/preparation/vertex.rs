@@ -45,7 +45,7 @@ impl std::fmt::Display for VertexCandidateError {
 /// matching material profiles. No profile or queued resource facts live here.
 pub struct AssetVertexSource {
     required_inputs: Vec<(u32, u8)>,
-    constant_policy: (u32, bool),
+    constant_policy: (u32, u32),
     canonical_images: Option<CanonicalSampledLayout>,
 }
 
@@ -120,7 +120,7 @@ impl AssetVertexSource {
         if !matches!(device.subgroup_size, 32 | 64 | 128) {
             return Err(InvalidSubgroup(device.subgroup_size));
         }
-        let (readonly_constant_banks, qualified_constant_domain) = self.constant_policy;
+        let (readonly_constant_banks, qualified_constant_banks) = self.constant_policy;
         let mut specialization = Specialization {
             subgroup_size: device.subgroup_size,
             dynamic_texture_offsets: device.dynamic_texture_offsets,
@@ -129,7 +129,7 @@ impl AssetVertexSource {
             shader_fma: device.shader_fma,
             denorm_flush_32: device.denorm_flush_32,
             readonly_constant_banks,
-            qualified_constant_domain,
+            qualified_constant_banks,
             // A real vertex format determines the scalar class of all four Vulkan
             // input components, including its specified zero/one padding. This does
             // not infer a type for an absent attribute location.

@@ -68,7 +68,8 @@ impl State {
                 // Its indirect launch changes C0 bytes 4..16 in private storage,
                 // which the shared bank policy leaves read-only at the consumer.
                 let spec = n::archive_shader_base(&analysis, caps.sampled_limit).map_err(fault)?;
-                if spec.qualified_constant_domain && (alignment < 4 || !alignment.is_multiple_of(4))
+                if spec.qualified_constant_banks != 0
+                    && (alignment < 4 || !alignment.is_multiple_of(4))
                 {
                     return Ok(Job::Declined(
                         "device can't qualify source constant-bank alignment",

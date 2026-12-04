@@ -87,6 +87,11 @@ struct Gen {
     /// accesses are then private, and barriers without availability do not
     /// publish them.
     vulkan_memory_model: bool,
+    /// Shared function epilogue (`OpLoopMerge` merge block) when fault-latch
+    /// flushing is active, deduplicating `native_fault_flush` across exits.
+    return_epilogue: Option<u32>,
+    /// Nesting depth of inner `OpLoopMerge` constructs inside `main`.
+    loop_depth: usize,
 }
 
 pub(crate) fn native_module(
@@ -145,8 +150,22 @@ fn module_inner(
     )?;
     let forward = &prepared.flow.0;
     let dispatch = &prepared.dispatch;
-    let admitted_forward = prepared.flow.2.is_some()
-        && specialization.is_some_and(|spec| spec.qualified_constant_domain);
+    let admitted_forward = prepared.flow.2.as_ref().is_some_and(|qualified| {
+        specialization.is_some_and(|spec| {
+            let mut required = 0u32;
+            for usage in &analysis.native_constants {
+                if usage.minimum_bytes != 0
+                    && usize::from(usage.bank) < crate::interface::CBUF_COUNT
+                {
+                    required |= 1u32 << usage.bank;
+                }
+            }
+            if analysis.qualified_constant_bytes.is_some_and(|b| b != 0) {
+                required |= 1u32 << 1;
+            }
+            (spec.qualified_constant_banks & required) == required
+        })
+    });
     let control_flow = if (forward.is_some() && prepared.flow.1.is_empty()) || admitted_forward {
         crate::interface::ControlFlow::Structured
     } else if dispatch.instruction_dispatch {
@@ -155,6 +174,7 @@ fn module_inner(
         crate::interface::ControlFlow::BlockDispatch
     };
     code.open_function(function, guest);
+    let epilogue = code.open_return_epilogue();
     if let Some((nodes, falls)) = forward {
         code.native_static_constant_domain_enter(guest, &analysis.native_constants);
         code.forward_flow(guest, insts, dispatch, nodes)?;
@@ -178,6 +198,7 @@ fn module_inner(
         code.dispatch_flow(guest, insts, dispatch, &prepared.flow.1)?;
         code.native_constant_domain_leave();
     }
+    code.close_return_epilogue(epilogue);
     code.module.function_end();
     code.native_page_table_emit();
     code.native_image_flat_fallback_emit();

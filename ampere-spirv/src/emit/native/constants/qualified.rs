@@ -3,6 +3,7 @@ use super::*;
 
 pub(in crate::emit) struct Qualified {
     pub valid: u32,
+    pub all_static: bool,
     domain: Domain,
 }
 
@@ -29,20 +30,20 @@ impl Gen {
             extents,
             source_loads: source_loads.to_vec(),
         };
-        if self.native.as_ref().unwrap().qualified_constant_domain {
-            return Qualified {
-                valid: self.true_id,
-                domain,
-            };
-        }
+        let qualified_mask = self.native.as_ref().unwrap().qualified_constant_banks;
         let zero = self.native_u64(0);
         let mask = self.native_u64(3);
         let address_ty = self.native.as_ref().unwrap().uint64;
         let mut valid = self.true_id;
+        let mut all_static = true;
         for (bank, &bytes) in domain.extents.iter().enumerate() {
             if bytes == 0 {
                 continue;
             }
+            if (qualified_mask & (1u32 << bank)) != 0 {
+                continue;
+            }
+            all_static = false;
             let bank = self.uconst(bank as u32);
             let (physical, size) = self.native_cbuf_descriptor(bank);
             let bytes = self.uconst(bytes);
@@ -54,7 +55,11 @@ impl Gen {
         }
         // Only descriptor snapshots are inspected. Failure neither reads guest
         // bytes nor reports a fault; the original source arm still owns both.
-        Qualified { valid, domain }
+        Qualified {
+            valid,
+            all_static,
+            domain,
+        }
     }
 
     /// Called only in the true branch of this proof's draw-uniform guard.
@@ -64,7 +69,8 @@ impl Gen {
 
     /// Enter the host-qualified static extent domain for structured and
     /// dispatch flows (`C0`, aligned `C1`, `C2`, non-Geometry `C17`, plus
-    /// host-verified user banks `C3..user_cbuf_end`).
+    /// host-verified user banks `C3..user_cbuf_end`) gated per-bank by
+    /// `qualified_constant_banks`.
     pub(in crate::emit) fn native_static_constant_domain_enter(
         &mut self,
         guest: &Guest,
@@ -73,7 +79,8 @@ impl Gen {
         let Some(native) = self.native.as_ref() else {
             return;
         };
-        if !native.qualified_constant_domain {
+        let qualified_mask = native.qualified_constant_banks;
+        if qualified_mask == 0 {
             return;
         }
         let user_cbuf_end = match guest.stage {
@@ -83,6 +90,9 @@ impl Gen {
         let mut extents = [0u32; CBUF_COUNT];
         for usage in constants {
             let bank = usize::from(usage.bank);
+            if bank >= CBUF_COUNT || (qualified_mask & (1u32 << bank)) == 0 {
+                continue;
+            }
             let bytes = match bank {
                 0 => {
                     if guest.stage == Stage::Compute {

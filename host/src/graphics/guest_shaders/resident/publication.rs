@@ -516,7 +516,7 @@ impl CachedPacket {
             || self.emit_immutable_root
                 != (device.generated_commands_enabled() && input.graphics_request.is_some())
             || self.base_state.memory_address != device.page_table_bda()
-            || self.base_state.memory_count != device.page_table_l1_entries()
+            || self.base_state.memory_count != device.page_table_entries()
         {
             return false;
         }
@@ -964,7 +964,7 @@ impl Publication {
         };
         let (image, query, lookup_uses, null_checks) = self.lookup.bind(input, cache, device)?;
         groups[n::CBUF_COUNT + 1] = lookup_uses;
-        let memory = (device.page_table_bda(), device.page_table_l1_entries());
+        let memory = (device.page_table_bda(), device.page_table_entries());
         let state = roots::state(constants, memory, image, query, facts.fault, input.words);
         let root_words = state.words();
         let emit_immutable_root =

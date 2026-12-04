@@ -63,7 +63,7 @@ mod source_recipe {
                 _ => return None,
             };
             let policy = banks::program::Program::new(&analysis).ok()?.policy;
-            (spec.readonly_constant_banks, spec.qualified_constant_domain) =
+            (spec.readonly_constant_banks, spec.qualified_constant_banks) =
                 policy.project_aligned(launch, constant_binding_alignment);
             Some(spec)
         }

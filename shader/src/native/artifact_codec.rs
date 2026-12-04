@@ -321,37 +321,61 @@ record!(Specialization {
     runtime_sampled_images,
     vulkan_memory_model,
     readonly_constant_banks,
-    qualified_constant_domain,
+    qualified_constant_banks,
     shader_fma
 });
 
 /// Read each historical schema's actual fields. Earlier requests do not
-/// establish the newly admitted constant domain; schemas before 6 lack a mask.
+/// establish the newly admitted per-bank mask; schemas before 6 lack a mask.
 pub(super) fn graphics_specialization_legacy(
     input: &mut &[u8],
     schema: u8,
 ) -> ReadResult<Specialization> {
-    if !(1..=7).contains(&schema) {
+    if !(1..=8).contains(&schema) {
         return Err("legacy graphics request schema");
     }
+    let fault_capture = Codec::get(input)?;
+    let cooperative_matrix = Codec::get(input)?;
+    let dynamic_texture_offsets = Codec::get(input)?;
+    let images = Codec::get(input)?;
+    let samplers = Codec::get(input)?;
+    let inputs = Codec::get(input)?;
+    let fragment_outputs = Codec::get(input)?;
+    let subgroup_size = Codec::get(input)?;
+    let geometry_input = Codec::get(input)?;
+    let patch_vertices = Codec::get(input)?;
+    let tess_eval = Codec::get(input)?;
+    let preserved_float16 = schema >= 2 && bool::get(input)?;
+    let denorm_flush_32 = schema >= 3 && bool::get(input)?;
+    let runtime_sampled_images = schema >= 4 && bool::get(input)?;
+    let vulkan_memory_model = schema >= 5 && bool::get(input)?;
+    let readonly_constant_banks = if schema >= 6 { u32::get(input)? } else { 0 };
+    if schema >= 7 {
+        let _legacy_domain = bool::get(input)?;
+    }
+    let shader_fma = if schema >= 8 {
+        FmaFeatures::get(input)?
+    } else {
+        FmaFeatures::default()
+    };
     Ok(Specialization {
-        fault_capture: Codec::get(input)?,
-        cooperative_matrix: Codec::get(input)?,
-        dynamic_texture_offsets: Codec::get(input)?,
-        images: Codec::get(input)?,
-        samplers: Codec::get(input)?,
-        inputs: Codec::get(input)?,
-        fragment_outputs: Codec::get(input)?,
-        subgroup_size: Codec::get(input)?,
-        geometry_input: Codec::get(input)?,
-        patch_vertices: Codec::get(input)?,
-        tess_eval: Codec::get(input)?,
-        preserved_float16: schema >= 2 && bool::get(input)?,
-        denorm_flush_32: schema >= 3 && bool::get(input)?,
-        runtime_sampled_images: schema >= 4 && bool::get(input)?,
-        vulkan_memory_model: schema >= 5 && bool::get(input)?,
-        readonly_constant_banks: if schema >= 6 { u32::get(input)? } else { 0 },
-        qualified_constant_domain: schema >= 7 && bool::get(input)?,
-        shader_fma: FmaFeatures::default(),
+        fault_capture,
+        cooperative_matrix,
+        dynamic_texture_offsets,
+        images,
+        samplers,
+        inputs,
+        fragment_outputs,
+        subgroup_size,
+        geometry_input,
+        patch_vertices,
+        tess_eval,
+        preserved_float16,
+        denorm_flush_32,
+        runtime_sampled_images,
+        vulkan_memory_model,
+        readonly_constant_banks,
+        qualified_constant_banks: 0,
+        shader_fma,
     })
 }

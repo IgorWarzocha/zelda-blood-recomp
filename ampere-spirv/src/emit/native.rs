@@ -85,7 +85,7 @@ pub(super) struct State {
     global_access: bool,
     global_writes: bool,
     readonly_constant_banks: u32,
-    pub(super) qualified_constant_domain: bool,
+    pub(super) qualified_constant_banks: u32,
     constant_domain: Option<constants::Domain>,
     matrix_loads: [Option<matrix_load::Load>; 2],
     page_table_lookup: Option<page_table::Lookup>,
@@ -212,8 +212,8 @@ impl State {
             module.extension("SPV_KHR_fragment_shading_rate");
             module.capability(Capability::FragmentShadingRateKHR);
         }
-        let page_table_lookup = page_table::should_outline(guest)
-            .then(|| page_table::declare(module, uint, uint64));
+        let page_table_lookup =
+            page_table::should_outline(guest).then(|| page_table::declare(module, uint, uint64));
         Ok(Self {
             push,
             uint64,
@@ -252,7 +252,7 @@ impl State {
             global_access: analysis.global_access != 0,
             global_writes: analysis.global_access & ACCESS_WRITE != 0,
             readonly_constant_banks: spec.readonly_constant_banks,
-            qualified_constant_domain: spec.qualified_constant_domain,
+            qualified_constant_banks: spec.qualified_constant_banks,
             constant_domain: None,
             matrix_loads: [None; 2],
             page_table_lookup,

@@ -84,11 +84,11 @@ mod fragment_lead {
             ) else {
                 return;
             };
-            let (readonly_constant_banks, qualified_constant_domain) =
+            let (readonly_constant_banks, qualified_constant_banks) =
                 program.banks.policy.project(launch, gpu);
             let mut spec = n::Specialization {
                 readonly_constant_banks,
-                qualified_constant_domain,
+                qualified_constant_banks,
                 ..Default::default()
             };
             if let Some(interface) = &template.graphics {
@@ -211,10 +211,18 @@ impl State {
             template.materials.remember(&selected, scope, &words);
             selected
         };
-        let (readonly, domain) = program.banks.policy.project(input.launch, device.caps());
-        let domain =
-            domain && resident::user_banks_qualified(&banks, &program.user_cbuf_extents, device);
-        let constant_policy = (readonly, domain);
+        let (readonly, base_qualified) = program.banks.policy.project(input.launch, device.caps());
+        let user_mask = program
+            .user_cbuf_extents
+            .iter()
+            .fold(0u32, |m, &(slot, _)| m | (1u32 << slot));
+        let valid_users = if base_qualified & user_mask != 0 {
+            resident::user_banks_qualified(&banks, &program.user_cbuf_extents, device)
+        } else {
+            0
+        };
+        let qualified = (base_qualified & !user_mask) | (base_qualified & valid_users);
+        let constant_policy = (readonly, qualified);
         let executable = template.executable(
             &selected.material,
             &self.compilation,

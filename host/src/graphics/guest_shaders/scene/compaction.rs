@@ -23,9 +23,10 @@ impl SceneCompaction {
         list: &PhysicalSlice,
         counter: &PhysicalSlice,
     ) -> Result<Self, BootFault> {
-        if ![list, counter].into_iter().all(|span| {
-            span.is_private_data() && span.address() & 0xFFF == 0 && span.size() != 0
-        }) || list.size() & 0xFFF != 0
+        if ![list, counter]
+            .into_iter()
+            .all(|span| span.is_private_data() && span.address() & 0xFFF == 0 && span.size() != 0)
+            || list.size() & 0xFFF != 0
             || list.size() > u64::from(u32::MAX)
             || counter.size() != 8
             || (list.address() < counter.address().saturating_add(PAGE_SIZE)
@@ -86,7 +87,7 @@ impl SceneCompaction {
                 .copy_from_slice(&token.to_le_bytes());
         }
         root.memory_address = directory.table.address();
-        root.memory_count = directory.table.l1_entries();
+        root.memory_count = directory.table.page_count();
         root.hint_address = 0;
         root.hint_count = 0;
         uses.extend(

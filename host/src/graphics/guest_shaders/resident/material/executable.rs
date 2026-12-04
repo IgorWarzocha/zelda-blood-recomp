@@ -14,7 +14,7 @@ struct Executable {
     graphics: Option<Arc<GraphicsInterface>>,
     caps: startup::ShaderCaps,
     readonly_constant_banks: u32,
-    qualified_constant_domain: bool,
+    qualified_constant_banks: u32,
     artifact: Weak<n::Artifact>,
     artifact_use: Option<n::ArtifactUse>,
     touched_epoch: AtomicU64,
@@ -28,12 +28,12 @@ impl Executable {
         graphics: Option<&Arc<GraphicsInterface>>,
         stage: n::Stage,
         readonly_constant_banks: u32,
-        qualified_constant_domain: bool,
+        qualified_constant_banks: u32,
         caps: startup::ShaderCaps,
     ) -> bool {
         self.caps == caps
             && self.readonly_constant_banks == readonly_constant_banks
-            && self.qualified_constant_domain == qualified_constant_domain
+            && self.qualified_constant_banks == qualified_constant_banks
             && Arc::ptr_eq(&self.source, source)
             && match (&self.graphics, graphics) {
                 (None, None) => true,
@@ -51,7 +51,7 @@ impl Material {
         source: &Arc<n::Source>,
         graphics: Option<&Arc<GraphicsInterface>>,
         readonly_constant_banks: u32,
-        qualified_constant_domain: bool,
+        qualified_constant_banks: u32,
         caps: &nvn::GpuCaps,
         touch_epoch: u64,
     ) -> Result<Option<(Arc<n::Artifact>, Arc<StageLink>, Option<n::ArtifactUse>)>, BootFault> {
@@ -66,7 +66,7 @@ impl Material {
                         graphics,
                         stage,
                         readonly_constant_banks,
-                        qualified_constant_domain,
+                        qualified_constant_banks,
                         caps,
                     )
                     .then(|| {
@@ -93,7 +93,7 @@ impl Material {
                     graphics,
                     stage,
                     readonly_constant_banks,
-                    qualified_constant_domain,
+                    qualified_constant_banks,
                     caps,
                 )
             })
@@ -112,7 +112,7 @@ impl Material {
         source: &Arc<n::Source>,
         graphics: Option<&Arc<GraphicsInterface>>,
         readonly_constant_banks: u32,
-        qualified_constant_domain: bool,
+        qualified_constant_banks: u32,
         caps: &nvn::GpuCaps,
         artifact: &Arc<n::Artifact>,
         link: &Arc<StageLink>,
@@ -129,7 +129,7 @@ impl Material {
                 graphics,
                 stage,
                 readonly_constant_banks,
-                qualified_constant_domain,
+                qualified_constant_banks,
                 caps,
             )
         }) {
@@ -145,7 +145,7 @@ impl Material {
             graphics: graphics.cloned(),
             caps,
             readonly_constant_banks,
-            qualified_constant_domain,
+            qualified_constant_banks,
             artifact: Arc::downgrade(artifact),
             artifact_use,
             touched_epoch: AtomicU64::new(touch_epoch),

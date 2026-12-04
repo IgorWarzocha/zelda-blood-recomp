@@ -157,25 +157,23 @@ fn check_thread_span(device: &Device, range: Range, min_bytes: u64) -> Option<bo
     })
 }
 
-/// Verify that every statically accessed user constant bank (`C3..user_cbuf_end`)
-/// is backed by a dense, 4-byte-aligned mapping covering at least `min_bytes`.
+/// Return the bitmask of statically accessed user constant banks (`C3..user_cbuf_end`)
+/// backed by a dense, 4-byte-aligned mapping covering at least `min_bytes`.
 /// Hits the thread-local span cache on steady draws and pre-warms it on misses.
 pub(in crate::graphics::guest_shaders) fn user_banks_qualified(
     banks: &Banks,
     extents: &[(u8, u32)],
     device: &mut Device,
-) -> bool {
+) -> u32 {
+    let mut mask = 0u32;
     for &(slot, min_bytes) in extents {
         let min = u64::from(min_bytes);
-        match &banks.banks[usize::from(slot)] {
+        let ok = match &banks.banks[usize::from(slot)] {
             Bank::Guest(range) => {
                 if range.size < min || !range.address.is_multiple_of(4) {
-                    return false;
-                }
-                if let Some(ok) = check_thread_span(device, *range, min) {
-                    if !ok {
-                        return false;
-                    }
+                    false
+                } else if let Some(ok) = check_thread_span(device, *range, min) {
+                    ok
                 } else {
                     let mut holes = Vec::new();
                     match device.binding_coverage(range.address, range.size, &mut holes) {
@@ -188,25 +186,21 @@ pub(in crate::graphics::guest_shaders) fn user_banks_qualified(
                             if let Some(span) = slice.binding_span() {
                                 remember_thread_span(span);
                             }
+                            true
                         }
-                        _ => return false,
+                        _ => false,
                     }
                 }
             }
-            Bank::Bytes(payload) => {
-                if payload.len() < min_bytes as usize {
-                    return false;
-                }
-            }
-            Bank::Source { len, .. } => {
-                if *len < min_bytes as usize {
-                    return false;
-                }
-            }
-            Bank::Empty => return false,
+            Bank::Bytes(payload) => payload.len() >= min_bytes as usize,
+            Bank::Source { len, .. } => *len >= min_bytes as usize,
+            Bank::Empty => false,
+        };
+        if ok {
+            mask |= 1u32 << slot;
         }
     }
-    true
+    mask
 }
 
 pub(super) fn bind_thread_span(

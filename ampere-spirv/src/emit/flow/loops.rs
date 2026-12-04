@@ -48,7 +48,10 @@ impl Gen {
         self.module.branch(run);
         self.module.label_id(run);
         let mut exits = LoopExits::scope(merge);
-        self.forward_nodes(flow, body, Some(&mut exits))?;
+        self.loop_depth += 1;
+        let res = self.forward_nodes(flow, body, Some(&mut exits));
+        self.loop_depth -= 1;
+        res?;
         if falls {
             self.module.branch(merge);
         }
@@ -84,7 +87,10 @@ impl Gen {
             selection: select_tail.then(ZeroOrMore::new),
             epilogue,
         };
-        self.forward_nodes(flow, body, Some(&mut exits))?;
+        self.loop_depth += 1;
+        let res = self.forward_nodes(flow, body, Some(&mut exits));
+        self.loop_depth -= 1;
+        res?;
         if falls {
             self.module.branch(continue_target);
         }
@@ -134,7 +140,10 @@ impl Gen {
         };
         // Each original backedge evaluates its own predicate and barrier in
         // the body. An early continue must not execute the final guest latch.
-        self.forward_nodes(flow, body, Some(&mut exits))?;
+        self.loop_depth += 1;
+        let res = self.forward_nodes(flow, body, Some(&mut exits));
+        self.loop_depth -= 1;
+        res?;
         if falls {
             let fall = self.module.id();
             self.module.branch(fall);

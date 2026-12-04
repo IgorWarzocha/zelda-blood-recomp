@@ -140,6 +140,18 @@ impl Gen {
                 spv_result!(self.module, OpBitFieldUExtract, self.uint_ty, base: IdRef::from(bits), offset: IdRef::from(offset), count: IdRef::from(width))
             };
         }
+        // Standard F32 round-to-nearest-even matches hardware OpConvertSToF /
+        // OpConvertUToF (`v_cvt_f32_i32` / `v_cvt_f32_u32`) bit-for-bit across
+        // all 32-bit signed and unsigned inputs.
+        if !format.half && matches!(format.rounding, ConversionRound::NearestEven) {
+            let value = if format.signed {
+                let signed = self.bitcast(self.int_ty, bits);
+                spv_result!(self.module, OpConvertSToF, self.float_ty, signed_value: IdRef::from(signed))
+            } else {
+                spv_result!(self.module, OpConvertUToF, self.float_ty, unsigned_value: IdRef::from(bits))
+            };
+            return Ok(self.bitcast(self.uint_ty, value));
+        }
         let sign_bit = self.uconst(0x8000_0000);
         let sign = if format.signed {
             spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, bits, sign_bit)

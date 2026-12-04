@@ -88,6 +88,7 @@ impl Gen {
             self.module.branch(dispatch);
         }
         self.module.label_id(dispatch);
+        self.loop_depth += 1;
         let pc = checked_pc.map_or_else(|| self.load(self.fn_uint, self.pc), |(pc, _)| pc);
         // Step only active lanes at the lowest scheduling key so divergent
         // paths reconverge at join points before subgroup collectives,
@@ -165,6 +166,7 @@ impl Gen {
         self.module.label_id(cont);
         self.module.branch(head);
         self.module.label_id(exit);
+        self.loop_depth -= 1;
         if finish.is_none() {
             self.native_return();
         }
