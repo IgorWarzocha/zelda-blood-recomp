@@ -50,8 +50,8 @@ def link(args):
     ):
         raise ValueError('use a new guest .so output with no adjacent hot-RX companion')
     rust = subprocess.check_output([args.rustc, '--version'], text=True).split()
-    if rust[:2] != ['rustc', '1.100.0']:
-        raise ValueError(f'guest dispatch needs Rust 1.100.0, got {" ".join(rust)}')
+    if rust[:2] not in (['rustc', '1.100.0'], ['rustc', '1.100.1']):
+        raise ValueError(f'guest dispatch needs Rust 1.100.x, got {" ".join(rust)}')
     work = out.parent / (out.stem + '-objects')
     work.mkdir(mode=0o700, parents=True)
     manifest_sha = digest(args.manifest)

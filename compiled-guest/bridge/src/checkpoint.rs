@@ -11,7 +11,7 @@ use std::mem::{MaybeUninit, take};
 const MAX_GRANT: u64 = 250_000;
 /// Stride between fresh `clock_gettime` probes on fast non-blocking host calls
 /// while comfortably inside the 250 µs grant.
-const HOST_CLOCK_STRIDE: u32 = 16;
+const HOST_CLOCK_STRIDE: u32 = 64;
 /// Safety margin before deadline expiry where every call samples exact `monotonic_ns()`.
 const CLOCK_SAFETY_MARGIN_NS: u64 = 24_000;
 
@@ -43,7 +43,7 @@ unsafe extern "C" fn cg_native_leaf_admit(pc: u64) -> i32 {
     }
     let req = (*frame).counters.requested;
     (*frame).counters.requested = req + 1;
-    if (req & 63) == 0 {
+    if (req & 255) == 0 {
         let Some(now) = monotonic_ns() else {
             (*frame).leaf_clock_failed = true;
             return 0;
@@ -137,7 +137,7 @@ pub unsafe fn checkpoint(cpu: *mut Cpu) -> Step<bool> {
     let frame = current();
     let req = (*frame).counters.requested;
     (*frame).counters.requested = req + 1;
-    if !(*frame).leaf_clock_failed && (*frame).checkpoint_after_ns != 0 && (req & 31) != 0 {
+    if !(*frame).leaf_clock_failed && (*frame).checkpoint_after_ns != 0 && (req & 127) != 0 {
         return Ok(false);
     }
     if (*frame).leaf_clock_failed {

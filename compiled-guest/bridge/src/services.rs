@@ -60,10 +60,9 @@ pub unsafe fn callback(c: *mut Cpu, tag: u32, a: u64, b: u64) -> Step<u64> {
     };
     let mut reply = Reply::EMPTY;
     let guest_fp = fp::Env::capture();
-    fp::host();
+    fp::host_from(guest_fp.raw());
     invoke((*call).context, c, tag, a, b, &mut reply);
-    guest_fp.restore();
-    fp::sync(c);
+    guest_fp.restore_and_sync(c);
 
     let dispatched = if tag == 9 {
         let dispatch = a as *const Dispatch;

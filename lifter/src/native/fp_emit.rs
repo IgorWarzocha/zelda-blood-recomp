@@ -55,17 +55,14 @@ impl Emitter<'_, '_> {
                 return self.fp_exact(fallback, fpcr, recipe, &[value]);
             }
         };
-        let multiply = matches!(op, Fop::Mul | Fop::Mulx | Fop::Nmul);
-        // For add/sub/absolute difference, a value near the smallest
-        // normal is exact: same-sign additions are above it, and close
-        // nonzero magnitudes cancel exactly. Sqrt of any nonzero input
-        // is above that boundary. The bridge installs DAZ and FTZ, which
-        // handle signed zero inputs and outputs for these operations.
-        // RECPS can cancel around 2, but its exact product has at most
-        // 2*p bits there. The closest nonzero difference is still normal.
-        let admit_fz =
-            multiply || matches!(op, Fop::Add | Fop::Sub | Fop::Abd | Fop::Sqrt | Fop::Recps);
-        let mode_mask = cpu::FPCR_RM | if admit_fz { 0 } else { cpu::FPCR_FZ };
+        // The bridge installs x86 MXCSR FTZ+DAZ whenever FPCR.FZ=1, matching
+        // ARM64 subnormal input flushing identically. For Add/Sub/Abd/Sqrt/Recps
+        // and normal-input Max/Min/Maxnm/Minnm, x86 output flushing also matches
+        // bit-for-bit. For Mul/Mulx/Nmul/Madd/Div/Rsqrts, the sole discrepancy
+        // between ARM pre-rounding FZ and x86 post-rounding FTZ occurs when an
+        // exact subnormal rounds up to `min_normal`; a 3-instruction post-check
+        // on `|v| == min_normal` routes that boundary to `slow`.
+        let mode_mask = cpu::FPCR_RM;
         let mode = self.b.ins().band_imm_u(fpcr, mode_mask as i64);
         let bad_mode = self.b.ins().icmp_imm_u(IntCC::NotEqual, mode, 0);
         let lanes = usize::from(plan.lanes);
@@ -88,8 +85,8 @@ impl Emitter<'_, '_> {
             };
             let value = self.fp_operand(operand, plan, i, pad);
             if matches!(op, Fop::Max | Fop::Min | Fop::Maxnm | Fop::Minnm) {
-                // Also leave host-flag behaviour for subnormal comparisons
-                // to the owning helper; no speculative min/max on these.
+                // Leave host-flag / signed-zero subnormal comparison behaviour
+                // to the owning helper; normal finite inputs never underflow.
                 let magnitude = self.fp_mask(iv, !sign);
                 let magnitude = self.b.ins().band(value, magnitude);
                 let min_normal = self.fp_mask(iv, if plan.wide { 1 << 52 } else { 1 << 23 });
@@ -103,7 +100,7 @@ impl Emitter<'_, '_> {
                 bad_lanes = Some(self.merge_fp_reject(bad_lanes, denormal));
             }
             let exponent = self.b.ins().band(value, exp_mask);
-            if multiply || op == Fop::Rsqrts {
+            if op == Fop::Rsqrts {
                 product_exp[index] = Some(exponent);
             }
             let nonfinite = self.b.ins().icmp(IntCC::Equal, exponent, exp_mask);
@@ -122,11 +119,6 @@ impl Emitter<'_, '_> {
             let zero = self.fp_mask(iv, 0);
             let invalid = self.b.ins().icmp(IntCC::SignedLessThan, args[0], zero);
             bad_lanes = Some(self.merge_fp_reject(bad_lanes, invalid));
-        }
-        if multiply {
-            let [ea, eb] = product_exp.map(Option::unwrap);
-            let small_fz = self.fp_product_boundary(ea, eb, fpcr, iv);
-            bad_lanes = Some(self.merge_fp_reject(bad_lanes, small_fz));
         }
         if op == Fop::Rsqrts {
             // The gradual nearest path first forms a*b+3. Admit only a
@@ -210,6 +202,24 @@ impl Emitter<'_, '_> {
                 self.b.ins().bitcast(fv, MemFlagsData::new(), v)
             }
         };
+        if matches!(
+            op,
+            Fop::Mul | Fop::Mulx | Fop::Nmul | Fop::Madd | Fop::Div | Fop::Rsqrts
+        ) {
+            let v_bits = self.b.ins().bitcast(iv, MemFlagsData::new(), v);
+            let mag_mask = self.fp_mask(iv, !sign);
+            let mag = self.b.ins().band(v_bits, mag_mask);
+            let min_norm = self.fp_mask(iv, if plan.wide { 1i64 << 52 } else { 1i64 << 23 });
+            let at_boundary = self.b.ins().icmp(IntCC::Equal, mag, min_norm);
+            let any_boundary = if scalar {
+                at_boundary
+            } else {
+                self.b.ins().vany_true(at_boundary)
+            };
+            let ok_block = self.b.create_block();
+            self.b.ins().brif(any_boundary, slow, &[], ok_block, &[]);
+            self.b.switch_to_block(ok_block);
+        }
         let packed = if scalar {
             let lo = self.b.ins().bitcast(i, MemFlagsData::new(), v);
             let lo = if plan.wide { lo } else { self.z64(lo) };
@@ -333,34 +343,6 @@ impl Emitter<'_, '_> {
         let y = to_float(self, b);
         let ordered = self.b.ins().fcmp(relation, x, y);
         self.b.ins().band_not(ordered, unordered)
-    }
-
-    fn fp_product_boundary(&mut self, a: Value, b: Value, fpcr: Value, ty: Type) -> Value {
-        // The sum of the unbiased exponents bounds the exact product
-        // below: mantissas of normal inputs are >= 1. Exponent zero is
-        // signed zero under DAZ. Infinity/NaN are covered by the old guard.
-        let cutoff = self.b.ins().band_imm_u(fpcr, cpu::FPCR_FZ as i64);
-        // At the smallest normal product the biased sum is 128 for f32
-        // or 1024 for f64. Shift FPCR.FZ into that single exponent bit;
-        // zero is a trivially satisfied lower bound in gradual mode.
-        let shift = if ty.lane_type() == I32 { 6 } else { 38 };
-        let cutoff = self.b.ins().ishl_imm_u(cutoff, shift);
-        let cutoff = if ty.lane_type() == I32 {
-            self.r32(cutoff)
-        } else {
-            cutoff
-        };
-        let cutoff = if ty.is_vector() {
-            self.b.ins().splat(ty, cutoff)
-        } else {
-            cutoff
-        };
-        let sum = self.b.ins().iadd(a, b);
-        let near = self.b.ins().icmp(IntCC::UnsignedLessThan, sum, cutoff);
-        let min = self.b.ins().umin(a, b);
-        let zero = self.fp_mask(ty, 0);
-        let normal = self.b.ins().icmp(IntCC::NotEqual, min, zero);
-        self.b.ins().band(near, normal)
     }
 
     fn fp_mask(&mut self, ty: Type, bits: i64) -> Value {

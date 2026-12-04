@@ -19,7 +19,7 @@ pub(super) fn read_prefixes(uses: &[n::ConstantUse]) -> [usize; n::CBUF_COUNT] {
 
 const SPAN_CACHE_LEN: usize = 8;
 const THREAD_SPAN_CACHE_LEN: usize = 64;
-const THREAD_GUEST_INPUTS_SETS: usize = 256;
+const THREAD_GUEST_INPUTS_SETS: usize = 1024;
 const THREAD_GUEST_INPUTS_WAYS: usize = 4;
 const THREAD_GUEST_INPUTS_LEN: usize = THREAD_GUEST_INPUTS_SETS * THREAD_GUEST_INPUTS_WAYS;
 const MAPPED_CACHE_LEN: usize = 16;
@@ -159,45 +159,86 @@ fn check_thread_span(device: &Device, range: Range, min_bytes: u64) -> Option<bo
 
 /// Return the bitmask of statically accessed user constant banks (`C3..user_cbuf_end`)
 /// backed by a dense, 4-byte-aligned mapping covering at least `min_bytes`.
-/// Hits the thread-local span cache on steady draws and pre-warms it on misses.
+/// Batches all guest-bank lookups into one thread-local span borrow per draw.
 pub(in crate::graphics::guest_shaders) fn user_banks_qualified(
     banks: &Banks,
     extents: &[(u8, u32)],
     device: &mut Device,
 ) -> u32 {
+    if extents.is_empty() {
+        return 0;
+    }
     let mut mask = 0u32;
-    for &(slot, min_bytes) in extents {
-        let min = u64::from(min_bytes);
-        let ok = match &banks.banks[usize::from(slot)] {
-            Bank::Guest(range) => {
-                if range.size < min || !range.address.is_multiple_of(4) {
-                    false
-                } else if let Some(ok) = check_thread_span(device, *range, min) {
-                    ok
-                } else {
-                    let mut holes = Vec::new();
-                    match device.binding_coverage(range.address, range.size, &mut holes) {
-                        Ok(nvn::BindingCoverage::Dense((guest, slice)))
-                            if holes.is_empty()
-                                && guest == range.address
-                                && slice.size() >= min
-                                && slice.address().is_multiple_of(4) =>
-                        {
-                            if let Some(span) = slice.binding_span() {
-                                remember_thread_span(span);
-                            }
-                            true
+    let mut misses: smallvec::SmallVec<[(u8, Range, u64); 8]> = smallvec::SmallVec::new();
+    THREAD_SPANS.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        for &(slot, min_bytes) in extents {
+            let min = u64::from(min_bytes);
+            match &banks.banks[usize::from(slot)] {
+                Bank::Guest(range) => {
+                    if range.size < min || !range.address.is_multiple_of(4) {
+                        continue;
+                    }
+                    let Some(end) = range.address.checked_add(range.size) else {
+                        continue;
+                    };
+                    let mut found = None;
+                    let len = cache.len;
+                    for i in 0..len {
+                        let matches = cache.spans[i]
+                            .as_ref()
+                            .is_some_and(|span| range.address >= span.start() && end <= span.end());
+                        if !matches {
+                            continue;
                         }
-                        _ => false,
+                        let span = cache.spans[i].as_ref().unwrap();
+                        if let Some(slice) = span.bind(device, range.address, range.size) {
+                            let ok = slice.size() >= min && slice.address().is_multiple_of(4);
+                            cache.promote(i);
+                            found = Some(ok);
+                            break;
+                        }
+                        cache.spans[i] = None;
+                        if i + 1 == cache.len {
+                            cache.compact_tail();
+                        }
+                    }
+                    match found {
+                        Some(true) => mask |= 1u32 << slot,
+                        Some(false) => {}
+                        None => misses.push((slot, *range, min)),
                     }
                 }
+                Bank::Bytes(payload) => {
+                    if payload.len() >= min_bytes as usize {
+                        mask |= 1u32 << slot;
+                    }
+                }
+                Bank::Source { len, .. } => {
+                    if *len >= min_bytes as usize {
+                        mask |= 1u32 << slot;
+                    }
+                }
+                Bank::Empty => {}
             }
-            Bank::Bytes(payload) => payload.len() >= min_bytes as usize,
-            Bank::Source { len, .. } => *len >= min_bytes as usize,
-            Bank::Empty => false,
-        };
-        if ok {
-            mask |= 1u32 << slot;
+        }
+    });
+    if !misses.is_empty() {
+        let mut holes = Vec::new();
+        for (slot, range, min) in misses {
+            holes.clear();
+            if let Ok(nvn::BindingCoverage::Dense((guest, slice))) =
+                device.binding_coverage(range.address, range.size, &mut holes)
+                && holes.is_empty()
+                && guest == range.address
+                && slice.size() >= min
+                && slice.address().is_multiple_of(4)
+            {
+                if let Some(span) = slice.binding_span() {
+                    remember_thread_span(span);
+                }
+                mask |= 1u32 << slot;
+            }
         }
     }
     mask
@@ -273,7 +314,7 @@ pub(super) fn dynamic_guest_inputs(
             cache.rev = mapping_revision;
             return (None, cleared);
         }
-        if mapping_revision.wrapping_sub(cache.rev) >= 64 {
+        if mapping_revision.wrapping_sub(cache.rev) >= 256 {
             cache.rev = mapping_revision;
             for slot in &mut cache.entries {
                 if let Some(entry) = slot {
