@@ -24,6 +24,7 @@ from run_evidence import (
 import run_capture
 import run_gamescope
 import run_host_build
+import run_prewarm
 import run_resources
 from run_input_route import CameraPan, InputRoute, button
 from run_video_capture import VideoCapture
@@ -64,10 +65,160 @@ def resident_vram_kib(snapshot):
     return sum(int(value[1]) for value in values)
 
 
+def run_play(args, host_executable, profile, native_code, native_identity):
+    """Launch an unlimited interactive desktop session with zero-knob defaults.
+
+    Always builds if missing (or `--build`), sets `radv_cooperative_matrix2_nv=true`,
+    and unconditionally ensures full archive + retained prewarm is current.
+    Without `--log`, stdout/stderr go to `/dev/null` for zero logging overhead.
+    With `--log`, captures continuous `game.out`/`game.err` + memory audit with no cutoff.
+    """
+    env = environment(os.environ, gpu_memory_audit=args.log)
+    env.setdefault("radv_cooperative_matrix2_nv", "true")
+    env.pop("ZELDA_RUN_LIMIT_MS", None)
+
+    out = None
+    if args.log:
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+        out = ROOT / "build/diagnostics" / f"{stamp}-play"
+        out.mkdir(parents=True)
+        run_resources.register_evidence(out)
+        prune(out.parent, active=out)
+        env["ZELDA_FRAME_CAUSAL_TRACE"] = str(out / "frame-causal.tsv")
+        env["ZELDA_FRAME_CAUSAL_TRIGGER"] = str(out / "frame-causal-now")
+        print(f"Play logs: {out}", flush=True)
+
+    need_build = args.build or (args.host_executable is None and not host_executable.is_file())
+    if need_build:
+        budget = run_resources.settings(args.cpu_limit)
+        jobs = max(1, int(budget["available_cpus"] * min(args.cpu_limit, 75) / 100))
+        build_out = out
+        if build_out is None:
+            stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+            build_out = ROOT / "build/diagnostics" / f"{stamp}-play-build"
+            build_out.mkdir(parents=True)
+        print("Building target/release/host...", flush=True)
+        build_code = run_host_build.build(build_out, env, jobs)
+        if build_code:
+            print(f"Build failed (exit {build_code}); game not started; build log: {build_out}", flush=True)
+            return build_code
+
+    executable_info = binary_identity(host_executable, args.expected_compiler_id, env)
+    if args.expected_compiler_id and not executable_info["compiler_id_verified"]:
+        print("Compiler identity mismatch; game not started.", file=sys.stderr, flush=True)
+        return 1
+
+    try:
+        prewarm_result = run_prewarm.ensure_ready(
+            executable=host_executable,
+            profile=profile,
+            game_root=args.game_root,
+            env=env,
+            evidence_dir=out,
+            lock_dir=out,
+        )
+    except (OSError, RuntimeError, ValueError) as error:
+        print(f"Prewarm failed; game not started: {error}", file=sys.stderr, flush=True)
+        return 1
+
+    compiler_id = prewarm_result["host"]["compiler"]
+    command = [
+        str(host_executable),
+        str(args.game_root / "oot-update/exefs"),
+        str(args.game_root / "oot-update/romfs"),
+        str(args.game_root / "fsr-sdk"),
+        "--profile", str(profile) if args.profile is not None else "build/profile-rust",
+        "--native-code", str(native_code),
+    ]
+    if args.visible_gamescope:
+        if out is None:
+            stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+            out = ROOT / "build/diagnostics" / f"{stamp}-play"
+            out.mkdir(parents=True)
+            run_resources.register_evidence(out)
+        command = run_gamescope.wrap(command, env, out, visible=True, debugger=False)
+
+    scoped = ["systemd-run", "--user", "--scope", "--slice=" + run_resources.current_slice()]
+    if args.memory_gib is not None:
+        scoped += ["-p", f"MemoryMax={args.memory_gib}G", "-p", "MemorySwapMax=0"]
+    scoped += command
+
+    if out is not None and args.log:
+        manifest = dict(
+            mode="play",
+            unlimited=True,
+            profile=str(profile),
+            display="gamescope-sdl" if args.visible_gamescope else "desktop",
+            executable=executable_info,
+            compiler_id=compiler_id,
+            native_code=native_identity,
+            prewarm=dict(status=prewarm_result["status"], reused=prewarm_result["reused"]),
+            radv_cooperative_matrix2_nv=env["radv_cooperative_matrix2_nv"],
+            revision=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+            dirty=subprocess.check_output(["git", "status", "--short"], text=True),
+            command=command,
+            flags={k: v for k, v in env.items() if k.startswith("ZELDA_")},
+        )
+        (out / "run.json").write_text(json.dumps(manifest, indent=2))
+
+    print(
+        f"Launching Zelda (play): host={host_executable.name} compiler={compiler_id[:12]} "
+        f"guest={native_code.name} radv_coop_mat2={env['radv_cooperative_matrix2_nv']} "
+        f"logging={'on -> ' + str(out) if args.log else 'off (zero overhead)'}",
+        flush=True,
+    )
+
+    proc = None
+    stopping = False
+    old_handlers = {}
+
+    def forward_stop(signum, _frame):
+        nonlocal stopping
+        if stopping or proc is None or proc.poll() is not None:
+            return
+        stopping = True
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        old_handlers[signum] = signal.signal(signum, forward_stop)
+
+    try:
+        with ExitStack() as stack:
+            if args.log and out is not None:
+                stdout_dest = stack.enter_context((out / "game.out").open("wb"))
+                stderr_dest = stack.enter_context((out / "game.err").open("wb"))
+            else:
+                stdout_dest = subprocess.DEVNULL
+                stderr_dest = subprocess.DEVNULL
+            proc = subprocess.Popen(
+                scoped,
+                env=env,
+                stdout=stdout_dest,
+                stderr=stderr_dest,
+                start_new_session=True,
+            )
+            returncode = proc.wait()
+    finally:
+        for signum, handler in old_handlers.items():
+            signal.signal(signum, handler)
+
+    if args.log and out is not None:
+        (out / "exit.txt").write_text(f"{returncode}\n")
+        print(f"Play session ended (exit {returncode}); logs: {out}", flush=True)
+    else:
+        print(f"Play session ended (exit {returncode}).", flush=True)
+    return 0 if returncode in (0, -15, 143) else returncode
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("performance", "load"))
+    parser.add_argument("mode", choices=("performance", "load", "play"))
     parser.add_argument("--build", action="store_true")
+    parser.add_argument("--log", action="store_true",
+                        help="play mode: record continuous game.out/game.err + GPU memory audit to build/diagnostics/")
     parser.add_argument("--host-executable", type=Path,
                         help="run an exact retained host executable instead of the workspace release binary")
     display = parser.add_mutually_exclusive_group()
@@ -132,6 +283,10 @@ def main():
     parser.add_argument("--profile", type=Path, help="existing private game profile directory (default: build/profile-rust)")
     args = parser.parse_args()
     run_capture.validate(parser, args)
+    if args.log and args.mode != "play":
+        parser.error("--log applies only to play mode")
+    if args.mode == "play" and args.private_display:
+        parser.error("play mode uses the desktop display (or --visible-gamescope), not --private-display")
     if args.expected_compiler_id and not re.fullmatch("[0-9a-f]{64}", args.expected_compiler_id):
         parser.error("--expected-compiler-id must be a lowercase SHA256 identity")
     host_executable = ROOT / "target/release/host"
@@ -194,6 +349,8 @@ def main():
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         parser.error(str(error))
     os.umask(0o077)
+    if args.mode == "play":
+        return run_play(args, host_executable, profile, native_code, native_identity)
     if (args.report_to or args.checkpoint_to) and not shutil.which("hc"):
         parser.error("report delivery requires hc")
     if len(set(args.report_to)) != len(args.report_to):
@@ -283,6 +440,26 @@ def main():
         publish(out, args.report_to, "build")
         print(f"Compiler identity mismatch; game not started; artifacts: {out}", flush=True)
         return 1
+    gate.checkpoint("prewarm-check-started", 0)
+    try:
+        prewarm_result = run_prewarm.ensure_ready(
+            executable=host_executable,
+            profile=profile,
+            game_root=args.game_root,
+            env=env,
+            evidence_dir=out,
+            lock_dir=out,
+        )
+    except (OSError, RuntimeError, ValueError) as error:
+        gate.checkpoint("prewarm-failed", 0, error=str(error))
+        (out / "result.json").write_text(json.dumps(dict(
+            status="prewarm-failed", outcome=f"shader/pipeline prewarm failed: {error}")))
+        verification(out)
+        publish(out, args.report_to, "build")
+        print(f"Prewarm failed; game not started: {error}; artifacts: {out}", flush=True)
+        return 1
+    manifest["prewarm"] = dict(status=prewarm_result["status"], reused=prewarm_result["reused"])
+    gate.checkpoint("prewarm-ready", 0, status=prewarm_result["status"], reused=prewarm_result["reused"])
     command = [str(host_executable), str(args.game_root / "oot-update/exefs"),
                str(args.game_root / "oot-update/romfs"), str(args.game_root / "fsr-sdk"),
                "--profile", str(profile) if args.profile is not None else "build/profile-rust",

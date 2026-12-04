@@ -550,6 +550,19 @@ impl GplCache {
         link(&[vi_lib, pre_lib, fs_lib, fo_lib], Some(vi_hit))
     }
 
+    pub(crate) fn probe_stage_cache(
+        &self,
+        ctx: &Context,
+        stages: &[DeviceShaderStage<'_>],
+        bindings: &[BindingLayout],
+        rate_op: Option<vk::FragmentShadingRateCombinerOpKHR>,
+    ) -> Result<Option<StageLibrary>, Error> {
+        if !ctx.caps.pipeline_cache_control {
+            return Ok(None);
+        }
+        self.prewarm_stage_inner(ctx, stages, None, bindings, rate_op, false)
+    }
+
     pub(crate) fn prewarm_stage(
         &self,
         ctx: &Context,
@@ -558,8 +571,22 @@ impl GplCache {
         bindings: &[BindingLayout],
         rate_op: Option<vk::FragmentShadingRateCombinerOpKHR>,
     ) -> Result<StageLibrary, Error> {
+        Ok(self
+            .prewarm_stage_inner(ctx, stages, retain_for, bindings, rate_op, true)?
+            .expect("allow_compile=true always returns Some"))
+    }
+
+    fn prewarm_stage_inner(
+        &self,
+        ctx: &Context,
+        stages: &[DeviceShaderStage<'_>],
+        retain_for: Option<[u8; 32]>,
+        bindings: &[BindingLayout],
+        rate_op: Option<vk::FragmentShadingRateCombinerOpKHR>,
+        allow_compile: bool,
+    ) -> Result<Option<StageLibrary>, Error> {
         if !ctx.caps.graphics_pipeline_library || !ctx.caps.graphics_descriptor_heap {
-            return Ok(StageLibrary::Skipped);
+            return Ok(Some(StageLibrary::Skipped));
         }
         use vk::ShaderStageFlags as S;
         let (part, enabled_stages) = match stages {
@@ -578,7 +605,7 @@ impl GplCache {
             {
                 (GraphicsLibraryPart::PreRaster, S::TASK_EXT | S::MESH_EXT)
             }
-            _ => return Ok(StageLibrary::Skipped),
+            _ => return Ok(Some(StageLibrary::Skipped)),
         };
         use vk::FragmentShadingRateCombinerOpKHR as Op;
         if rate_op.is_some_and(|op| {
@@ -587,7 +614,7 @@ impl GplCache {
                     && (!rates.nontrivial_combiners || !matches!(op, Op::MIN | Op::MAX))
             })
         }) {
-            return Ok(StageLibrary::Skipped);
+            return Ok(Some(StageLibrary::Skipped));
         }
         let mut slots = BTreeMap::new();
         for &b in bindings {
@@ -596,12 +623,12 @@ impl GplCache {
                 || b.stages.as_raw().count_ones() != 1
                 || slots.insert(b.binding, b).is_some()
             {
-                return Ok(StageLibrary::Skipped);
+                return Ok(Some(StageLibrary::Skipped));
             }
         }
         let plan = ctx.heap_plans.get(ctx, &slots)?;
         if !plan.vk.uses_stage_windows() {
-            return Ok(StageLibrary::Skipped);
+            return Ok(Some(StageLibrary::Skipped));
         }
         let mesh = enabled_stages.contains(S::MESH_EXT);
         let dynamic_vertex_input = !mesh && ctx.caps.dynamic_vertex_input;
@@ -709,18 +736,25 @@ impl GplCache {
             match probe(true) {
                 Ok(hit) => {
                     self.record_stage_hit(hit);
-                    return Ok(StageLibrary::Cached);
+                    return Ok(Some(StageLibrary::Cached));
                 }
-                Err(vk::Result::PIPELINE_COMPILE_REQUIRED) => {}
+                Err(vk::Result::PIPELINE_COMPILE_REQUIRED) => {
+                    if !allow_compile {
+                        return Ok(None);
+                    }
+                }
                 Err(error) => return Err(error.into()),
             }
         }
+        if !allow_compile {
+            return Ok(None);
+        }
         let hit = probe(false)?;
         self.record_stage_hit(hit);
-        Ok(match hit {
+        Ok(Some(match hit {
             HitKind::Compiled => StageLibrary::Compiled,
             _ => StageLibrary::Cached,
-        })
+        }))
     }
 
     fn record_stage_hit(&self, hit: HitKind) {

@@ -342,6 +342,20 @@ impl PipelineCompiler {
         self.0.artifacts.get().is_some() && self.0.caps.pipeline_cache_control
     }
 
+    /// Probe whether a stage library is already cached without compiling.
+    /// Returns `Ok(Some(Cached | Skipped))` if no driver compile is needed,
+    /// or `Ok(None)` when a real compile is required.
+    pub fn probe_graphics_stage_cache(
+        &self,
+        stages: &[DeviceShaderStage<'_>],
+        bindings: &[BindingLayout],
+        rate_op: Option<vk::FragmentShadingRateCombinerOpKHR>,
+    ) -> Result<Option<gpl::StageLibrary>, Error> {
+        self.0
+            .gpl
+            .probe_stage_cache(&self.0, stages, bindings, rate_op)
+    }
+
     /// Prepare one independent stage or exact Task+Mesh pre-raster library
     /// without installing a device-lifetime handle.
     pub fn prepare_graphics_stage_cache(

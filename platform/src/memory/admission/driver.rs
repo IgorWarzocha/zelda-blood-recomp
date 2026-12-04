@@ -167,7 +167,13 @@ impl Budget {
     pub fn eligible(&self, work: Work, headroom: u64, ticket: Option<Ticket>) -> bool {
         let limit = if let Some(cohort) = &self.cohort {
             let limit = cohort.limit.min(work.ceiling.max(1));
-            if cohort.class != work.class() || cohort.closed || cohort.issued >= limit {
+            let trained = self.classes[cohort.class].trained;
+            let max_issued = if trained {
+                limit.saturating_mul(8)
+            } else {
+                limit
+            };
+            if cohort.class != work.class() || cohort.closed || cohort.issued >= max_issued {
                 return false;
             }
             limit
@@ -276,9 +282,12 @@ impl Budget {
         debug_assert_eq!(cohort.class, job.class);
         cohort.observe(pressure);
         cohort.successful &= job.successful;
-        // No replacement joins after the first return. A long driver call
-        // cannot keep an open cohort alive through hundreds of shorter calls.
-        cohort.closed = true;
+        // Untrained classes and pressured cohorts drain cleanly before admitting
+        // replacements. Trained classes under healthy headroom slide up to
+        // `limit * 8` members so 15 workers don't idle behind one slow compile.
+        if !self.classes[cohort.class].trained || cohort.pressure {
+            cohort.closed = true;
+        }
         self.active -= 1;
         if self.active != 0 {
             return;

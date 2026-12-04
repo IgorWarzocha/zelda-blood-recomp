@@ -31,8 +31,13 @@ def forest_launch_command(extra, *, causal=True):
     if extra and (Path(extra[0]).name in ("python", "python3", "env", "run-game.py")
                   or extra[0] == sys.executable):
         return extra
+    static_only = "--static" in extra
+    if static_only:
+        extra = [arg for arg in extra if arg != "--static"]
     command = [sys.executable, str(Path(__file__).with_name("run-game.py")),
                "performance", "--build", "--private-display", "--seconds", "125"]
+    if not static_only and "--pan-360" not in extra:
+        command.append("--pan-360")
     if causal:
         command.append("--frame-causal-manual")
     if "--seconds" in extra or any(arg.startswith("--seconds=") for arg in extra):
@@ -93,8 +98,8 @@ def launch(command, *, causal=True):
     # Trigger flags retain the runner's published spelling, including a linked
     # diagnostics directory. Resolving that alias here changes the PID key.
     run = published[0].absolute()
-    # A source build is not a missing host. Start PID discovery after Cargo
-    # finishes rather than burning its watchdog while the linker still runs.
+    # A source build or automatic prewarm is not a missing host. Start PID
+    # discovery after Cargo and prewarm finish rather than burning the watchdog.
     if "--build" in command:
         built = run / "build-result.json"
         while not built.is_file():
@@ -102,10 +107,15 @@ def launch(command, *, causal=True):
                 raise RuntimeError(f"runner exited during host build: {run}")
             time.sleep(.2)
         deadline = time.monotonic() + 120
+    prewarm_lock = run / "prewarm.lock"
     expected = (f"ZELDA_FRAME_CAUSAL_TRIGGER={run / 'frame-causal-now'}" if causal
                 else f"DKB_LIVE_INPUT={run / 'live-input.txt'}").encode()
     executable = None
     while time.monotonic() < deadline and child.poll() is None:
+        if prewarm_lock.exists():
+            deadline = time.monotonic() + 120
+            time.sleep(0.2)
+            continue
         if executable is None:
             try:
                 manifest = json.loads((run / "run.json").read_text())
@@ -162,7 +172,7 @@ def main():
     parser.add_argument("--guest-ips-only", action="store_true",
                         help="sample direct IPs with no stacks; qualify only the admitted Rust guest ELF")
     parser.add_argument("--forest", action="store_true",
-                        help="shortcut: --after-load 60 --sample-seconds 10 launching run-game.py performance --build --private-display --seconds 125 --frame-causal-manual; pass extra runner flags after -- or --launch")
+                        help="full Forest benchmark: auto-prewarmed, 360-degree camera pan + steady-state perf & causal capture + unified summary (pass extra runner flags after -- or --launch)")
     parser.add_argument("--launch", nargs=argparse.REMAINDER,
                         help="exact unprivileged run-game command (or extra run-game flags with --forest); needs --frame-causal-manual unless --no-causal-trigger")
     raw_argv = sys.argv[1:]
@@ -483,6 +493,16 @@ def main():
                     evidence.update(export_status="export attempted; inspect per-recording results",
                                     export_end_ns=time.monotonic_ns())
                     save()
+    if runner is not None:
+        try:
+            import analyze_run
+            print("\n" + "=" * 72, flush=True)
+            summary = analyze_run.summarize(run)
+            analyze_run.print_single(summary)
+            analyze_run.analyze_cpu(run, summary["tid_names"], decode_unknown=False)
+            print("=" * 72, flush=True)
+        except Exception as error:
+            print(f"Benchmark summary unavailable: {error}", file=sys.stderr, flush=True)
     print(metadata, flush=True)
     if runner is not None:
         raise SystemExit(runner_returncode)

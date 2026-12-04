@@ -25,10 +25,18 @@ impl Job {
     }
 }
 
+/// Offline archive prewarm ceiling for a single graphics GPL SPIR-V module.
+/// Every real gameplay shader in the archive is <= 348k words; the only shaders
+/// above 400k words are Nintendo's dev-only `tera_develop.sharcb` `bc_encode`
+/// offline terrain encoders (584k-733k words), which blow up Mesa RADV/ACO to
+/// >12 GiB RAM and >11 min compile time for a single unused shader.
+const MAX_OFFLINE_GPL_SPIRV_WORDS: usize = 400_000;
+
 #[derive(Default)]
 struct Report {
     restored: usize,
     created: usize,
+    deferred_oversized: usize,
     declined: usize,
     failed: usize,
 }
@@ -151,15 +159,58 @@ impl State {
                     Job::Pair(_) => false,
                 };
                 if !compatible {
-                    return Ok((Skipped, Vec::<RateResult>::new()));
+                    return Ok((Some(Skipped), Vec::<RateResult>::new()));
                 }
                 let schema = BindingLayout::graphics_schema(&layout, caps);
                 let stages: Vec<_> = pair_or_solo
                     .iter()
                     .map(|artifact| device_stage(artifact, caps))
                     .collect();
+                let total_words: usize = stages.iter().map(|stage| stage.spirv.len()).sum();
+                if total_words > MAX_OFFLINE_GPL_SPIRV_WORDS {
+                    eprintln!(
+                        "nvn: archive driver GPL deferred oversized {} words={total_words} (limit={MAX_OFFLINE_GPL_SPIRV_WORDS}); live compilation remains available if ever drawn",
+                        job.identity(),
+                    );
+                    return Ok((None, Vec::new()));
+                }
+                let rate_ops: Vec<Op> = if let Job::Independent(..) = job
+                    && let [artifact] = pair_or_solo.as_slice()
+                    && artifact.interface.writes_shading_rate
+                    && let Some(caps) = &caps.fragment_rates
+                {
+                    let selector = super::super::rate_selector(artifact);
+                    nvn::graphics::rate_palette::attachment_combiners(
+                        selector,
+                        caps.nontrivial_combiners,
+                    )
+                    .to_vec()
+                } else {
+                    Vec::new()
+                };
+                // Fast lock-free disk-cache probe before entering memory admission:
+                // already-cached stages allocate negligible RAM and bypass cohort waits.
+                if let Ok(Some(base)) = driver.probe_graphics_stage_cache(&stages, &schema, None) {
+                    if base == Skipped || rate_ops.is_empty() {
+                        return Ok((Some(base), Vec::new()));
+                    }
+                    let mut cached_rates = Vec::with_capacity(rate_ops.len());
+                    let mut all_rates_cached = true;
+                    for &op in &rate_ops {
+                        match driver.probe_graphics_stage_cache(&stages, &schema, Some(op)) {
+                            Ok(Some(hit)) => cached_rates.push((op, Ok(hit))),
+                            _ => {
+                                all_rates_cached = false;
+                                break;
+                            }
+                        }
+                    }
+                    if all_rates_cached {
+                        return Ok((Some(base), cached_rates));
+                    }
+                }
                 let mut request = DriverAdmissionRequest::for_pipeline(
-                    stages.iter().map(|stage| stage.spirv.len()).sum(),
+                    total_words,
                     DriverKind::Graphics,
                     workers,
                     true,
@@ -170,27 +221,18 @@ impl State {
                         DriverAdmission::Waiting(wait) if wait.active != 0 || !wait.ordered => {
                             request.wait_for_change(cancel).map_err(fault)?;
                         }
-                        DriverAdmission::Waiting(_) => return Ok((Skipped, Vec::new())),
+                        DriverAdmission::Waiting(_) => return Ok((Some(Skipped), Vec::new())),
                     }
                 };
                 let create = |op| driver.prepare_graphics_stage_cache(&stages, &schema, op);
                 let result = create(None).map(|base| {
                     let mut active = Vec::new();
-                    if base != Skipped
-                        && let Job::Independent(..) = job
-                        && let [artifact] = pair_or_solo.as_slice()
-                        && artifact.interface.writes_shading_rate
-                        && let Some(caps) = &caps.fragment_rates
-                    {
-                        let selector = super::super::rate_selector(artifact);
-                        for &op in nvn::graphics::rate_palette::attachment_combiners(
-                            selector,
-                            caps.nontrivial_combiners,
-                        ) {
+                    if base != Skipped {
+                        for &op in &rate_ops {
                             active.push((op, create(Some(op))));
                         }
                     }
-                    (base, active)
+                    (Some(base), active)
                 });
                 permit.driver_completed();
                 result.map_err(fault)
@@ -207,7 +249,10 @@ impl State {
                     let report = &mut reports[usize::from(matches!(job, Job::Pair(_)))];
                     done += 1;
                     match result {
-                        Ok((base, active)) => {
+                        Ok((None, _)) => {
+                            report.deferred_oversized += 1;
+                        }
+                        Ok((Some(base), active)) => {
                             report.tally(base);
                             for (op, result) in active {
                                 let rate = &mut rates[match op {
@@ -260,7 +305,7 @@ impl State {
         eprintln!(
             "nvn: archive driver GPL sources={all_graphics} base={base} mixed={} guarded_constants={guarded} split_sampled_slots={split} \
              coupled_sources={} independent_rate_exporters={} noncanonical_vertex={} unready={} \
-             cache_only_accepted={} created={} declined={} failed={} elapsed_ms={} \
+             cache_only_accepted={} created={} deferred_oversized={} declined={} failed={} elapsed_ms={} \
              paired_declared={} paired_distinct_task={} paired_candidates={pairs} \
              paired_cache_only_accepted={} paired_created={} paired_declined={} paired_failed={} \
              device_local_before={device_local_before:?} device_local_after={device_local_after:?} \
@@ -274,6 +319,7 @@ impl State {
             all_graphics - base - roster.coupled - roster.noncanonical_vertex,
             report.restored,
             report.created,
+            report.deferred_oversized,
             report.declined,
             report.failed,
             started.elapsed().as_millis(),

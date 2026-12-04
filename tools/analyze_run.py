@@ -92,7 +92,11 @@ def parse_game_err(run_dir: pathlib.Path) -> dict:
     host_imports: list[str] = []
     gpl_stats: list[str] = []
     event_waits = 0
-    with err_path.open() as f:
+    live_graphics_pso = 0
+    artifact_compiles = 0
+    artifact_compile_ms = 0.0
+    compiler_driver = 0
+    with err_path.open(errors="replace") as f:
         for line in f:
             if "present.counter:" in line:
                 m = re.search(r"present\.counter: frames=(\d+) last_present_ns=(\d+)", line)
@@ -104,6 +108,15 @@ def parse_game_err(run_dir: pathlib.Path) -> dict:
                 gpl_stats.append(line.strip())
             elif "nvn.event_wait" in line:
                 event_waits += 1
+            elif "native.live_graphics_pso" in line:
+                live_graphics_pso += 1
+            elif "native.artifact_compile" in line:
+                artifact_compiles += 1
+                m = re.search(r"elapsed_ms=(\d+(?:\.\d+)?)", line)
+                if m:
+                    artifact_compile_ms += float(m.group(1))
+            elif "compiler.driver" in line:
+                compiler_driver += 1
 
     avg60 = 0.0
     last10 = 0.0
@@ -125,6 +138,31 @@ def parse_game_err(run_dir: pathlib.Path) -> dict:
         if buckets:
             last10 = buckets[-1]
 
+    pan = None
+    input_log = run_dir / "input.log"
+    if input_log.exists():
+        pan_start = pan_end = pan_frames = None
+        for line in input_log.read_text(errors="replace").splitlines():
+            if not line.startswith("{"):
+                continue
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if ev.get("action") == "camera-pan-360":
+                if ev.get("phase") == "start":
+                    pan_start = ev.get("monotonic_ns")
+                elif ev.get("phase") == "end":
+                    pan_end = ev.get("monotonic_ns")
+                    pan_frames = ev.get("frames")
+        if pan_start is not None and pan_end is not None and pan_end > pan_start:
+            dt = (pan_end - pan_start) / 1e9
+            if isinstance(pan_frames, int) and pan_frames > 0 and dt > 0:
+                pan = dict(fps=pan_frames / dt, frames=pan_frames, seconds=dt)
+
+    last_gpl = gpl_stats[-1] if gpl_stats else ""
+    gpl_fields = {k: int(v) for k, v in re.findall(r"\b([a-z_]+)=(\d+)", last_gpl)}
+
     last_bo = ""
     for line in reversed(host_imports):
         m = re.search(r"live_dmabuf_bos=(\S+)", line)
@@ -132,14 +170,29 @@ def parse_game_err(run_dir: pathlib.Path) -> dict:
             last_bo = m.group(1)
             break
 
+    windows = sorted(
+        run_dir.glob("window-*.webp"),
+        key=lambda p: int(re.search(r"window-(\d+)\.webp$", p.name).group(1)),
+    )
+
     return {
         "avg60_fps": avg60,
         "last10_fps": last10,
         "buckets": buckets,
-        "gpl_stats": gpl_stats[-1] if gpl_stats else "",
+        "pan": pan,
+        "gpl_stats": last_gpl,
+        "gpl_stage_compiles": gpl_fields.get("stage_compiles"),
+        "gpl_cache_only_links": gpl_fields.get("cache_only_links"),
+        "gpl_fast_links": gpl_fields.get("fast_links"),
+        "gpl_stage_disk_hits": gpl_fields.get("stage_disk_hits"),
+        "live_graphics_pso": live_graphics_pso,
+        "artifact_compiles": artifact_compiles,
+        "artifact_compile_ms": artifact_compile_ms,
+        "compiler_driver": compiler_driver,
         "event_waits": event_waits,
         "live_dmabuf_bos": last_bo,
         "host_import_cap_hit": any("BO cap (" in l for l in host_imports),
+        "latest_window": str(windows[-1]) if windows else "",
     }
 
 
@@ -255,9 +308,16 @@ def parse_causal(run_dir: pathlib.Path, tid_names: dict[str, str]) -> dict:
 
     q_ms: collections.Counter[str] = collections.Counter()
     q_cnt: collections.Counter[str] = collections.Counter()
+    prep_ms: collections.Counter[str] = collections.Counter()
+    prep_cnt: collections.Counter[str] = collections.Counter()
     for tn, k, s, e, kv in spans:
         cs, ce = max(s, t0), min(e, t1)
-        if ce <= cs or tn != "nvn-queue-progr":
+        if ce <= cs:
+            continue
+        if k in ("nvn_parallel_preparation_job", "nvn_input_plan_projection"):
+            prep_ms[k] += (ce - cs) / 1e6 / n_f
+            prep_cnt[k] += 1
+        if tn != "nvn-queue-progr":
             continue
         if k == "nvn_host_park":
             key = "nvn_host_park(word=false)" if "word=false" in kv else "nvn_host_park(word=true)"
@@ -328,6 +388,8 @@ def parse_causal(run_dir: pathlib.Path, tid_names: dict[str, str]) -> dict:
         "first_write_mb_f": first_write / (n_f * 1e6),
         "queue_ms": dict(q_ms),
         "queue_cnt_f": {k: v / n_f for k, v in q_cnt.items()},
+        "prep_ms": dict(prep_ms),
+        "prep_cnt_f": {k: v / n_f for k, v in prep_cnt.items()},
         "sdk_top": [(k, v / 1e6 / n_f, sdk_cnt[k] / n_f) for k, v in sdk_ns.most_common(8)],
         "reg_delta": reg_delta,
         "gpu_batches": gpu_batch_summary,
@@ -462,9 +524,26 @@ def print_single(s: dict) -> None:
     print(f"=== {s['dir']} ===")
     if err:
         print(f"Untraced FPS : 60s avg={err['avg60_fps']:.2f}, last-10s={err['last10_fps']:.2f}, buckets={err['buckets']}")
+        if err.get("pan"):
+            pan = err["pan"]
+            print(f"360° Pan FPS : {pan['fps']:.2f} FPS ({pan['frames']} frames in {pan['seconds']:.2f}s)")
+        stage_c = err.get("gpl_stage_compiles")
+        live_pso = err.get("live_graphics_pso", 0)
+        art_c = err.get("artifact_compiles", 0)
+        drv_c = err.get("compiler_driver", 0)
+        zero_live = (stage_c in (0, None)) and live_pso == 0 and art_c == 0 and drv_c == 0
+        status = "OK (zero live compiles)" if zero_live else "WARNING: LIVE COMPILES DETECTED"
+        print(
+            f"Live Compiles: {status} | stage_compiles={stage_c} live_pso={live_pso} "
+            f"artifact={art_c} ({err.get('artifact_compile_ms', 0.0):.0f}ms) driver={drv_c} | "
+            f"cache_links={err.get('gpl_cache_only_links')} fast_links={err.get('gpl_fast_links')} "
+            f"disk_hits={err.get('gpl_stage_disk_hits')}"
+        )
         print(f"DMA-BUF BOs  : {err['live_dmabuf_bos'] or '?'} (cap_hit={err['host_import_cap_hit']}) | event_wait={err['event_waits']}")
         if err["gpl_stats"]:
             print(f"GPL stats    : {err['gpl_stats']}")
+        if err.get("latest_window"):
+            print(f"Latest Screen: {err['latest_window']}")
     if gpu:
         ms_f = gpu.get("ms_f", 0.0)
         print(f"GPU fdinfo   : {gpu['from']}->{gpu['to']} ({gpu['elapsed_s']:.1f}s) util={100*gpu['gfx_util']:.1f}% (~{ms_f:.2f} ms/f) | vram={gpu['vram']} | gtt={gpu['gtt']} (shared={gpu['shared_gtt']})")
@@ -473,6 +552,11 @@ def print_single(s: dict) -> None:
         print(f"Submits/Evts : submits={c['submits_f']:.1f}/f | event_points collapsed={c['ep_collapsed']} split={c['ep_split']} | copies={c['copies']} copied={c['copied_mb_f']:.3f}MB/f fw={c['first_write_mb_f']:.2f}MB/f")
         if c["reg_delta"]:
             print(f"Recorders    : registry_calls={c['reg_delta'][0]:.1f}/f, registry_waits={c['reg_delta'][1]:.1f}/f")
+        if c.get("prep_ms"):
+            print("Parallel prep (aggregate across workers, ms/f):")
+            for k in ("nvn_parallel_preparation_job", "nvn_input_plan_projection"):
+                if k in c["prep_ms"]:
+                    print(f"  {k:28s}: {c['prep_ms'][k]:6.2f} ms/f  (cnt={c['prep_cnt_f'][k]:5.1f}/f)")
         print("nvn-queue-progr (ms/f):")
         for k in (
             "nvn_queue_owner",
