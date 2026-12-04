@@ -6,7 +6,7 @@ description: "Read before investigating Zelda runtime performance or integrating
 Goal: recognisable, playable **60 FPS Kokiri Forest** (and 60 FPS intro movies) on Igor's desktop (`Ryzen 7 5800X3D`, `RX 9070 XT` RDNA 4, `Mesa RADV`).
 
 ## Standard Forest validation command (Herdr only)
-Launch builds and runs via Herdr (`hc run --bg`, `hc wait`, `hc read`, `hc get`, `hc ls`), never shell waits or polling. Check `pgrep -af "target/release/host|gamescope"` is clean after any interrupted run. Batch `ampere-spirv` edits into dedicated compiler waves (bumping `ABI_VERSION` on ABI changes) so local shader/pipeline prep runs once per wave.
+Launch builds and runs via Herdr (`hc run --bg`, `hc wait`, `hc read`, `hc get`, `hc ls`), never shell waits or polling. Check `pgrep -af "target/release/host|gamescope"` is clean after any interrupted run. Batch `ampere-spirv` edits into dedicated compiler waves (bumping `ABI_VERSION` on ABI changes) so local shader/pipeline prep runs once per wave. Always format and commit `ampere-spirv` **before** running offline shader/pipeline prep (`ZELDA_DIRECT_COMPILER_ID` hashes `ampere-spirv` source bytes, so formatting afterward changes the ID); read the active ID from `build/profile-rust/shader-cache/native-preparation-target.tsv`.
 
 `tools/run-game.py` now defaults to `radv_cooperative_matrix2_nv=true` and uncapped gameplay CPU (`--cpu-limit 100`), and `tools/profile_causal.py` defaults to unprivileged sampling with auto-detected `~/.local/bin/perf-zelda-unwind` (`libunwind`). Standard Forest launch:
 
@@ -23,11 +23,14 @@ Always check after each run:
 4. `cpu-profile-private/samples.txt` per-role leaf and inclusive breakdown.
 
 ## Current live critical path (update as walls fall)
-Post-Wave-6C baseline (~22.3 FPS untraced / ~23.3 FPS peak bucket, `6.63 GiB` VRAM, CPU parking `~22.4 ms/f`):
-1. **GPU wall (`drm-engine-gfx ~31.4 ms/f`, `GPU batch busy ~33.9 ms/f` → target `<16.6 ms/f`):**
-   - **12-shader indirect compute batch (`~11.1 ms/f`, `1.93 MB` RADV ISA, up to `345 KB` per shader):** inspect SPIR-V bloat (`native-products.sqlite`) and RADV binary sizes (`vulkan-pipelines/*.artifacts.sqlite3`) and isolate top dispatches.
-   - **GPU inter-batch bubbles (`~16.1 ms/f`) and render-pass cuts (`~177/f`):** `cmd_bar ~70/f` and mid-pass `cmd_buf ~32.5/f` (`nvnCommandBufferUpdateUniformBuffer` `Op::Copy`).
-2. **VRAM / GTT residency (`~6.6 GiB` VRAM / `~6.0 GiB` GTT):** use `--gpu-memory-audit` (`ZELDA_GPU_MEMORY_AUDIT=1`) immediately if VRAM climbs during movement/camera pans instead of guessing.
+Post-Wave-10 baseline (`94977ea59`: ~24.9 FPS peak / ~19.9 FPS traced, `~5.5 GiB` VRAM, `stage_compiles=0`):
+1. **GPU wall (`GPU batch busy ~28.3–30.0 ms/f` → target `<16.6 ms/f`):**
+   - **12-shader indirect compute batch (`~7.5 ms` down from `10.4–14.9 ms` after 1-level sparse flat PT + unified fault epilogue + HW RNE `I2F`):** remaining cost is per-`LDG`/`STG` PTE load + `s_and_saveexec_b32` fault diamond → **Host-Qualified SSBO Direct BDA** (`c[0]` contiguous spans via `PageTable::translate_host_contiguous`).
+   - **Remaining RP/barrier cuts:** `0x10`/`0x20` barriers still carry `ALL_SHADERS`, blocking `VK_KHR_dynamic_rendering_local_read` in-RP `BY_REGION` merges (`cmd_bar ~67/f`).
+2. **GPU idle / CPU serialization wall (`~18.4 ms/f` = 38% GPU idle):**
+   - Serial `nvn_issue ~31 ms/f` on `nvn-queue-progr` (`AliasPrefix::append_plan`, `CachedPacket::materialize`, `Selections::select`, per-draw `PhysicalInputs` allocs) and parallel `nvn-record-*` (`~141 ms/f` across 8 workers).
+   - Re-link `oot-rust-native.so` with a fresh `--layout-profile` hot-RX ordering pass after guest `lifter`/`bridge` changes.
+3. **VRAM / GTT residency (`~5.5 GiB` VRAM):** use `--gpu-memory-audit` (`ZELDA_GPU_MEMORY_AUDIT=1`) immediately if VRAM climbs during movement/camera pans instead of guessing.
 3. **Visual regression guard:** verify crisp Switch 2-faithful Kokiri Forest lighting, solid static geometry, zero 64×64 swapchain checkerboard tiles, and zero white grass before accepting batches. Verify unusual fog/haze (like Kokiri Forest's authored drifting ground mist) against Switch 2 reference footage before blaming texture transcoding.
 
 Keep existing correctness contracts intact: real guest faults, exact byte visibility, original failure precedence, and physical retirement before storage reuse.
