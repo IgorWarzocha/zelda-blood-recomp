@@ -58,10 +58,14 @@ impl HostMap {
         mapping.set_dirty(first, count, true);
         mapping.change_cpu_topology();
         mapping.note_source_receipt(start, end);
+        mapping.has_watched_pages = true;
         self.has_cpu_source_receipts = true;
         history
             .sync
             .subscribe_source_ranges(vec![(start, end)], &valid);
+        guard.mark_watched_range(start, end);
+        guard.set_has_cpu_source_receipts(true);
+        guard.sync_fast_readers();
         let source = CpuSourceBytes {
             mapping,
             start: range.start,

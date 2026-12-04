@@ -285,29 +285,17 @@ impl CpuGuard {
     }
 
     pub(super) fn set_fast_region(&self, region: FastRegion) {
-        let mut fast = self
-            .0
-            .fast_map
-            .write()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut fast = self.0.fast_map.write().unwrap_or_else(|e| e.into_inner());
         fast.set_region(region);
     }
 
     pub(super) fn remove_fast_region(&self, start: u64, end: u64) {
-        let mut fast = self
-            .0
-            .fast_map
-            .write()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut fast = self.0.fast_map.write().unwrap_or_else(|e| e.into_inner());
         fast.remove_region(start, end);
     }
 
     pub(super) fn clear_fast_regions(&self) {
-        let mut fast = self
-            .0
-            .fast_map
-            .write()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut fast = self.0.fast_map.write().unwrap_or_else(|e| e.into_inner());
         fast.regions.clear();
     }
 
@@ -316,20 +304,12 @@ impl CpuGuard {
             return;
         }
         {
-            let fast = self
-                .0
-                .fast_map
-                .read()
-                .unwrap_or_else(|e| e.into_inner());
+            let fast = self.0.fast_map.read().unwrap_or_else(|e| e.into_inner());
             if FastMap::covers_sorted(&fast.watched, start, end) {
                 return;
             }
         }
-        let mut fast = self
-            .0
-            .fast_map
-            .write()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut fast = self.0.fast_map.write().unwrap_or_else(|e| e.into_inner());
         fast.insert_watched(start, end);
     }
 
@@ -337,11 +317,7 @@ impl CpuGuard {
     pub(super) fn publish_bounds(&self, pages: &pages::GuardedPages) {
         let (min, max) = pages.bounds();
         let buckets = {
-            let mut fast = self
-                .0
-                .fast_map
-                .write()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut fast = self.0.fast_map.write().unwrap_or_else(|e| e.into_inner());
             pages.copy_coalesced_runs(&mut fast.guarded)
         };
         let seq = self.0.bounds_seq.load(Ordering::Relaxed);
@@ -612,7 +588,7 @@ impl CpuGuard {
         if data.is_empty() {
             return true;
         }
-        if self.has_pending_generations() || self.has_cpu_source_receipts() {
+        if self.has_pending_generations() {
             return false;
         }
         let size = data.len() as u64;
@@ -622,7 +598,7 @@ impl CpuGuard {
         let Ok(fast) = self.0.fast_map.read() else {
             return false;
         };
-        if self.has_pending_generations() || self.has_cpu_source_receipts() {
+        if self.has_pending_generations() {
             return false;
         }
         let Ok((page_start, page_end)) = span(address, size) else {
@@ -637,7 +613,7 @@ impl CpuGuard {
         if !region.writable {
             return false;
         }
-        if (region.native || region.watch) && fast.overlaps_watched(page_start, page_end) {
+        if fast.overlaps_watched(page_start, page_end) {
             return false;
         }
         let dst = if region.native {
