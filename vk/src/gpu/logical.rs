@@ -82,6 +82,9 @@ impl Logical {
         let has_gpl =
             has(ash::khr::pipeline_library::NAME) && has(ash::ext::graphics_pipeline_library::NAME);
         let mut gpl_query = vk::PhysicalDeviceGraphicsPipelineLibraryFeaturesEXT::default();
+        let has_local_read = has(ash::khr::dynamic_rendering_local_read::NAME);
+        let mut local_read_query =
+            vk::PhysicalDeviceDynamicRenderingLocalReadFeaturesKHR::default();
         let mut query = vk::PhysicalDeviceFeatures2::default()
             .push_next(&mut supported11)
             .push_next(&mut supported12)
@@ -108,6 +111,7 @@ impl Logical {
         query = policy::select(query, has_conditional, &mut conditional_query);
         query = policy::select(query, has_eds2, &mut eds2_query);
         query = policy::select(query, has_gpl, &mut gpl_query);
+        query = policy::select(query, has_local_read, &mut local_read_query);
         unsafe {
             loaded
                 .instance()
@@ -286,6 +290,8 @@ impl Logical {
             extended_dynamic_state3: dynamic_state3.enabled(),
             pipeline_library: graphics_pipeline_library,
             graphics_pipeline_library,
+            dynamic_rendering_local_read: has_local_read
+                && local_read_query.dynamic_rendering_local_read != 0,
             shading_rate: shading_rate.is_some(),
             generated_commands: generated_commands.is_some(),
         }
@@ -357,10 +363,21 @@ impl Logical {
         let mut eds2_features = vk::PhysicalDeviceExtendedDynamicState2FeaturesEXT::default()
             .extended_dynamic_state2(dynamic_logic_op)
             .extended_dynamic_state2_logic_op(dynamic_logic_op);
+        let dynamic_rendering_local_read =
+            has_local_read && local_read_query.dynamic_rendering_local_read != 0;
+        eprintln!("vk: VK_KHR_dynamic_rendering_local_read enabled={dynamic_rendering_local_read}");
+        let mut local_read_features =
+            vk::PhysicalDeviceDynamicRenderingLocalReadFeaturesKHR::default()
+                .dynamic_rendering_local_read(dynamic_rendering_local_read);
         let mut gpl_features = vk::PhysicalDeviceGraphicsPipelineLibraryFeaturesEXT::default()
             .graphics_pipeline_library(graphics_pipeline_library);
         features = policy::select(features, dynamic_logic_op, &mut eds2_features);
         features = policy::select(features, graphics_pipeline_library, &mut gpl_features);
+        features = policy::select(
+            features,
+            dynamic_rendering_local_read,
+            &mut local_read_features,
+        );
         features = policy::select(features, fault_reporting, &mut fault_features);
         features = policy::select(features, capture_request.is_some(), &mut capture_features);
         features = policy::select(features, conditional_rendering, &mut conditional);
@@ -494,6 +511,7 @@ impl Logical {
             }),
             dynamic_state3: dynamic_state3_caps,
             graphics_pipeline_library,
+            dynamic_rendering_local_read,
             validation_layers,
             pipeline_cache_control: supported13.pipeline_creation_cache_control != 0,
             buffer_int64_atomics: supported12.shader_buffer_int64_atomics != 0,

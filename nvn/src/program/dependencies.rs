@@ -26,7 +26,16 @@ pub(super) const WORK_NAMES: [&str; 12] = [
 
 const ALL_ORDER_BITS: u32 = 7 | 0x08 | 0x10 | 0x20;
 const DOMAINS: [u32; 5] = [0x01, 0x06, 0x08, 0x10, 0x20];
-const ATTACHMENT_DOMAIN_INDICES: [usize; 3] = [0, 1, 3]; // 0x01, 0x06, 0x10
+// Attachment writes are already ordered per-image by `Images` for texture/shader
+// reads (0x10) and do not write vertex/index buffers (0x01). Only fragment-order
+// domains (0x06) stay attachment-dirty for in-RP / attachment feedback barriers.
+const ATTACHMENT_DOMAIN_INDICES: [usize; 1] = [1]; // 0x06
+const FRAMEBUFFER_STAGES: P = P::from_raw(
+    P::FRAGMENT_SHADER.as_raw()
+        | P::EARLY_FRAGMENT_TESTS.as_raw()
+        | P::LATE_FRAGMENT_TESTS.as_raw()
+        | P::COLOR_ATTACHMENT_OUTPUT.as_raw(),
+);
 
 const GRAPHICS_SHADERS: P = P::from_raw(
     P::VERTEX_SHADER.as_raw()
@@ -100,7 +109,7 @@ fn canonical_bits(bits: u32) -> u32 {
     out
 }
 
-fn dst_masks(bits: u32, caps: &crate::GpuCaps) -> (P, A) {
+fn dst_masks(bits: u32, prim_may_write_index: bool, caps: &crate::GpuCaps) -> (P, A) {
     let shaders = crate::texture::shader_stages(caps);
     let has_prim = bits & 0x01 != 0;
     let has_frag = bits & 0x06 != 0;
@@ -111,8 +120,12 @@ fn dst_masks(bits: u32, caps: &crate::GpuCaps) -> (P, A) {
     let mut dst = P::empty();
     let mut dst_access = A::empty();
     if has_prim {
-        dst |= shaders | P::VERTEX_ATTRIBUTE_INPUT | P::INDEX_INPUT;
-        dst_access |= A::SHADER_READ | A::SHADER_WRITE | A::VERTEX_ATTRIBUTE_READ | A::INDEX_READ;
+        dst |= shaders | P::VERTEX_ATTRIBUTE_INPUT;
+        dst_access |= A::SHADER_READ | A::SHADER_WRITE | A::VERTEX_ATTRIBUTE_READ;
+        if prim_may_write_index {
+            dst |= P::INDEX_INPUT;
+            dst_access |= A::INDEX_READ;
+        }
     }
     if has_frag {
         dst |= P::FRAGMENT_SHADER
@@ -170,9 +183,10 @@ impl Pending {
         if stages.is_empty() {
             return;
         }
-        // Attachment writes invalidate attachment/texture domains (0x01, 0x06, 0x10)
-        // even for readonly draws that later sample the rendered attachment.
-        self.storage_dirty_bits |= 0x01 | 0x06 | 0x10;
+        // `Images` already emits exact per-image barriers for attachment->texture
+        // reads (0x10), and attachment writes never modify vertex/index buffers
+        // (0x01). Dirty only fragment-order domain (0x06) for framebuffer feedback.
+        self.storage_dirty_bits |= 0x06;
         for i in ATTACHMENT_DOMAIN_INDICES {
             self.dirty[i].add(stages, access);
         }
@@ -231,7 +245,9 @@ impl Pending {
         }
         let (src, src_access) = self.src_masks(bits, &ctx.caps);
         if !src.is_empty() {
-            let (dst, mut dst_access) = dst_masks(bits, &ctx.caps);
+            let prim_may_write_index =
+                (self.storage_dirty_bits & 0x01) != 0 || (0x01 & !self.external_ordered) != 0;
+            let (dst, mut dst_access) = dst_masks(bits, prim_may_write_index, &ctx.caps);
             // Pure WAR execution dependency: no writes occurred since the last
             // barrier for these domains, so omit destination cache invalidations.
             if src_access.is_empty() {
@@ -458,18 +474,28 @@ impl Pending {
         dst_access: A,
     ) {
         self.work[6] += 1;
-        self.work[7] += u64::from(rendering.active());
-        rendering.end(ctx, cmd, Cut::Command(Command::Barrier));
+        // With VK_KHR_dynamic_rendering_local_read, pure framebuffer-space
+        // BY_REGION memory barriers are legal inside vkCmdBeginRendering
+        // (VUID-vkCmdPipelineBarrier2-dependencyFlags-07891 / 09556).
+        let in_rp_local = rendering.active()
+            && ctx.caps.dynamic_rendering_local_read
+            && FRAMEBUFFER_STAGES.contains(src)
+            && FRAMEBUFFER_STAGES.contains(dst);
+        if !in_rp_local {
+            self.work[7] += u64::from(rendering.active());
+            rendering.end(ctx, cmd, Cut::Command(Command::Barrier));
+        }
         let memory = [vk::MemoryBarrier2::default()
             .src_stage_mask(src)
             .dst_stage_mask(dst)
             .src_access_mask(src_access)
             .dst_access_mask(dst_access)];
+        let mut dep = vk::DependencyInfo::default().memory_barriers(&memory);
+        if in_rp_local {
+            dep = dep.dependency_flags(vk::DependencyFlags::BY_REGION);
+        }
         unsafe {
-            ctx.vk.cmd_pipeline_barrier2(
-                cmd,
-                &vk::DependencyInfo::default().memory_barriers(&memory),
-            );
+            ctx.vk.cmd_pipeline_barrier2(cmd, &dep);
         }
     }
 }

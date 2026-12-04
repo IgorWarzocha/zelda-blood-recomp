@@ -81,11 +81,9 @@ pub(in crate::graphics::guest_commands) struct Retirement {
 }
 impl Drop for Retirement {
     fn drop(&mut self) {
-        // Return revoked index credits before arming the replacement.
+        // Return revoked index credits; StageSite::nominate is retired (no-op).
         drop(std::mem::take(&mut self.retired));
-        if let Some((product, generation, receipt)) = self.arm.take() {
-            product.nominate_inputs(generation, receipt);
-        }
+        self.arm = None;
     }
 }
 

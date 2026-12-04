@@ -56,6 +56,123 @@ fn take_tail_host_raw_release() -> bool {
     })
 }
 
+fn spans_overlap(list: &[(vk::Buffer, u64, u64)], buf: vk::Buffer, start: u64, end: u64) -> bool {
+    list.iter()
+        .any(|&(b, s, e)| b == buf && start < e && s < end)
+}
+
+fn same_draw_target(a: &crate::draw::Draw, b: &crate::draw::Draw) -> bool {
+    let same_view = |x: &Option<crate::TextureView>, y: &Option<crate::TextureView>| {
+        x.as_ref().map(|v| v.0.handle) == y.as_ref().map(|v| v.0.handle)
+    };
+    let same_rate = match (&a.rate, &b.rate) {
+        (None, None) => true,
+        (Some(x), Some(y)) => x.same_plan(y),
+        _ => false,
+    };
+    same_rate
+        && a.area == b.area
+        && a.colors.same_slots_by(&b.colors, same_view)
+        && same_view(&a.depth, &b.depth)
+        && same_view(&a.stencil, &b.stencil)
+}
+
+/// Scan forward from the first draw of a new render pass and collect indices of
+/// unpredicated `Op::Copy` transfers (such as `UpdateUniformBuffer` or
+/// `patch_draw_operand`) that have zero buffer hazard with earlier draws in the
+/// same-target run, so they can execute once right before `vkCmdBeginRendering`.
+fn plan_rp_copy_hoists(
+    entries: &[super::Entry<'_>],
+    head_index: usize,
+    stop: usize,
+    outputs: &outputs::Pending,
+    hoisted: &mut std::collections::VecDeque<usize>,
+) {
+    let Op::Launch(head_launch) = entries[head_index].op else {
+        return;
+    };
+    let Some(head_draw) = head_launch.draw() else {
+        return;
+    };
+    let mut prior_reads: smallvec::SmallVec<[(vk::Buffer, u64, u64); 32]> =
+        smallvec::SmallVec::new();
+    let mut prior_writes: smallvec::SmallVec<[(vk::Buffer, u64, u64); 16]> =
+        smallvec::SmallVec::new();
+    fn record_entry_uses(
+        entry: super::Entry<'_>,
+        prior_reads: &mut smallvec::SmallVec<[(vk::Buffer, u64, u64); 32]>,
+        prior_writes: &mut smallvec::SmallVec<[(vk::Buffer, u64, u64); 16]>,
+    ) {
+        buffers::visit_execution(
+            entry.op,
+            entry.gate,
+            &mut |span: &crate::allocation::Span, scope: crate::hazards::Scope| {
+                let item = (span.buffer.handle, span.offset, span.offset + span.len);
+                if scope.write {
+                    prior_writes.push(item);
+                } else {
+                    prior_reads.push(item);
+                }
+            },
+        );
+        if let Some(use_) = entry.gate.and_then(|g| g.read_for(entry.op)) {
+            let s = &use_.span;
+            prior_reads.push((s.buffer.handle, s.offset, s.offset + s.len));
+        }
+    }
+    record_entry_uses(entries[head_index], &mut prior_reads, &mut prior_writes);
+    for idx in (head_index + 1)..stop {
+        let next = entries[idx];
+        if next.report_cut {
+            break;
+        }
+        match next.op {
+            Op::Launch(launch) => {
+                if outputs.before(next.op, next.gate).is_some() {
+                    break;
+                }
+                let Some(draw) = launch.draw() else {
+                    break;
+                };
+                if launch.shader_storage_writes() || !same_draw_target(head_draw, draw) {
+                    break;
+                }
+                if prior_reads.len() >= 256 || prior_writes.len() >= 64 {
+                    break;
+                }
+                record_entry_uses(next, &mut prior_reads, &mut prior_writes);
+            }
+            Op::Copy { src, dst, .. } => {
+                if next.gate.is_some()
+                    || src.len == 0
+                    || dst.len == 0
+                    || outputs.before(next.op, next.gate).is_some()
+                {
+                    break;
+                }
+                let src_start = src.offset;
+                let src_end = src.offset + src.len;
+                let dst_start = dst.offset;
+                let dst_end = dst.offset + dst.len;
+                if spans_overlap(&prior_writes, src.buffer.handle, src_start, src_end)
+                    || spans_overlap(&prior_reads, dst.buffer.handle, dst_start, dst_end)
+                    || spans_overlap(&prior_writes, dst.buffer.handle, dst_start, dst_end)
+                {
+                    break;
+                }
+                hoisted.push_back(idx);
+                prior_reads.push((src.buffer.handle, src_start, src_end));
+                prior_writes.push((dst.buffer.handle, dst_start, dst_end));
+            }
+            Op::Clear(c)
+                if next.gate.is_none()
+                    && c.layers == 1
+                    && outputs.before(next.op, next.gate).is_none() => {}
+            _ => break,
+        }
+    }
+}
+
 pub(in crate::program) fn record_owned<'a>(
     ctx: &Arc<Context>,
     streams: impl Iterator<Item = Stream<'a>> + Clone,
@@ -216,6 +333,7 @@ fn record_prepared<'a>(
     let batches = compare_batch::Batch::plan(&entries);
     let mut batches = batches.iter().peekable();
     let mut emitted = None;
+    let mut hoisted = std::collections::VecDeque::<usize>::new();
     let mut report_cuts = Vec::new();
     let mut entry_index = 0;
     let mut first_segment = true;
@@ -402,6 +520,10 @@ fn record_prepared<'a>(
                     dependencies.record(op);
                     continue;
                 }
+                if hoisted.front() == Some(&cur_index) {
+                    hoisted.pop_front();
+                    continue;
+                }
                 let mut ops = entries[entry_index..]
                     .iter()
                     .take_while(|next| next.source == entry.source && !next.report_cut)
@@ -479,6 +601,72 @@ fn record_prepared<'a>(
                             None,
                         )?;
                     } else {
+                        if !rendering.active()
+                            && !entry.report_cut
+                            && hoisted.is_empty()
+                            && let Op::Launch(head_launch) = op
+                            && head_launch.draw().is_some()
+                            && !head_launch.shader_storage_writes()
+                        {
+                            let mut stop = entries.len().min(cur_index + 64);
+                            if let Some((r, _)) = native.peek() {
+                                stop = stop.min(r.start);
+                            }
+                            if let Some(b) = batches.peek() {
+                                stop = stop.min(b.head);
+                            }
+                            plan_rp_copy_hoists(&entries, cur_index, stop, &outputs, &mut hoisted);
+                            if !hoisted.is_empty() {
+                                for &copy_idx in &hoisted {
+                                    let copy_entry = entries[copy_idx];
+                                    record_op(
+                                        ctx,
+                                        cmd,
+                                        copy_entry.op,
+                                        &mut seen,
+                                        &mut images,
+                                        &mut rendering,
+                                        &mut published_reads,
+                                        &mut buffer_work,
+                                        &mut samples,
+                                        super::SamplePolicy::Skip,
+                                        host_reset,
+                                        None,
+                                        &mut execution_bytes,
+                                        || {},
+                                    )?;
+                                    dependencies.record(copy_entry.op);
+                                }
+                                // Make all hoisted copy destinations visible to the upcoming
+                                // render pass in ONE coalesced barrier before vkCmdBeginRendering,
+                                // preventing mid-pass Cut::BufferDependency splits.
+                                let read_scope = crate::hazards::Scope::new(
+                                    crate::texture::shader_stages(&ctx.caps)
+                                        | vk::PipelineStageFlags2::VERTEX_ATTRIBUTE_INPUT
+                                        | vk::PipelineStageFlags2::INDEX_INPUT
+                                        | vk::PipelineStageFlags2::DRAW_INDIRECT,
+                                    vk::AccessFlags2::SHADER_READ
+                                        | vk::AccessFlags2::UNIFORM_READ
+                                        | vk::AccessFlags2::VERTEX_ATTRIBUTE_READ
+                                        | vk::AccessFlags2::INDEX_READ
+                                        | vk::AccessFlags2::INDIRECT_COMMAND_READ,
+                                    false,
+                                );
+                                let deps = seen.read_only(|visit| {
+                                    for &copy_idx in &hoisted {
+                                        if let Op::Copy { dst, .. } = entries[copy_idx].op {
+                                            visit(dst, read_scope);
+                                        }
+                                    }
+                                });
+                                super::super::encode::synchronize_buffers(
+                                    ctx,
+                                    cmd,
+                                    &deps,
+                                    &mut buffer_work,
+                                );
+                            }
+                        }
                         let policy = sample_policies
                             .get(cur_index)
                             .copied()

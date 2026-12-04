@@ -47,8 +47,18 @@ pub(super) fn record_op<'a>(
         (Op::Launch(launch), Some(probe)) => Capture::prepare(ctx, launch, probe, gate.is_some()),
         _ => None,
     };
+    let inline_clear = if capture.is_none() && dependencies.is_empty() {
+        match op {
+            Op::Clear(c) => rendering.inline_clear(c),
+            _ => None,
+        }
+    } else {
+        None
+    };
     let continuation = if capture.is_some() {
         Err(Cut::Command(Command::ImageTransfer))
+    } else if inline_clear.is_some() {
+        Ok(())
     } else if let Op::Launch(launch) = op
         && launch.draw().is_some()
     {
@@ -173,8 +183,33 @@ pub(super) fn record_op<'a>(
         Op::Clear(c) => {
             let s = c.view.surface();
             let (stages, access) = c.destination(gate.is_some());
-            images.acquire_write(cmd, s, stages, access);
-            c.encode(cmd, gate);
+            if let Some(attachment) = inline_clear {
+                let bounds = [vk::ClearRect::default()
+                    .rect(c.area)
+                    .base_array_layer(0)
+                    .layer_count(c.layers)];
+                if let Some(gate) = gate {
+                    gate.execute(cmd, || unsafe {
+                        ctx.vk.cmd_clear_attachments(
+                            cmd,
+                            std::slice::from_ref(&attachment),
+                            &bounds,
+                        );
+                    });
+                } else {
+                    unsafe {
+                        ctx.vk.cmd_clear_attachments(
+                            cmd,
+                            std::slice::from_ref(&attachment),
+                            &bounds,
+                        );
+                    }
+                }
+                images.record_inline_attachment_write(s, stages, access);
+            } else {
+                images.acquire_write(cmd, s, stages, access);
+                c.encode(cmd, gate);
+            }
         }
         Op::ClearTexture(c) => {
             c.encode(cmd);

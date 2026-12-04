@@ -46,12 +46,15 @@ mod direct_coherent {
     #[derive(Default)]
     struct Registry {
         pools: BTreeMap<u64, DirectPool>,
+        /// CPU guest_start -> (guest_end, phys_start) for O(log P) CPU-address queries.
+        cpu_pools: BTreeMap<u64, (u64, u64)>,
         image_shadows: Intervals<()>,
         in_flight: Vec<InFlightShadow>,
     }
 
     static POOL_COUNT: AtomicUsize = AtomicUsize::new(0);
     static SHADOW_COUNT: AtomicUsize = AtomicUsize::new(0);
+    static IN_FLIGHT_COUNT: AtomicUsize = AtomicUsize::new(0);
     static REGISTRY: OnceLock<RwLock<Registry>> = OnceLock::new();
 
     fn registry() -> &'static RwLock<Registry> {
@@ -92,8 +95,10 @@ mod direct_coherent {
     impl Registry {
         #[inline]
         fn sync_shadow_count(&self) {
+            let has_in_flight = !self.in_flight.is_empty();
+            IN_FLIGHT_COUNT.store(usize::from(has_in_flight), Ordering::Release);
             SHADOW_COUNT.store(
-                usize::from(self.image_shadows.any() || !self.in_flight.is_empty()),
+                usize::from(self.image_shadows.any() || has_in_flight),
                 Ordering::Release,
             );
         }
@@ -169,23 +174,24 @@ mod direct_coherent {
         guest_start: u64,
         view: memory::CanonicalView,
     ) {
-        let phys_end = phys_start.saturating_add(view.size());
+        let size = view.size();
+        let phys_end = phys_start.saturating_add(size);
+        let guest_end = guest_start.saturating_add(size);
         let mut guard = registry().write().unwrap_or_else(|e| e.into_inner());
         guard.remove_range(&(phys_start..phys_end));
-        let inserted = guard
-            .pools
-            .insert(
-                phys_start,
-                DirectPool {
-                    phys_end,
-                    guest_start,
-                    view,
-                },
-            )
-            .is_none();
-        if inserted {
+        if let Some(old) = guard.pools.insert(
+            phys_start,
+            DirectPool {
+                phys_end,
+                guest_start,
+                view,
+            },
+        ) {
+            guard.cpu_pools.remove(&old.guest_start);
+        } else {
             POOL_COUNT.fetch_add(1, Ordering::Release);
         }
+        guard.cpu_pools.insert(guest_start, (guest_end, phys_start));
     }
 
     pub(in crate::graphics::guest_memory) fn unregister_direct_pool(phys_range: Range<u64>) {
@@ -194,7 +200,8 @@ mod direct_coherent {
         }
         let mut guard = registry().write().unwrap_or_else(|e| e.into_inner());
         guard.remove_range(&phys_range);
-        if guard.pools.remove(&phys_range.start).is_some() {
+        if let Some(old) = guard.pools.remove(&phys_range.start) {
+            guard.cpu_pools.remove(&old.guest_start);
             POOL_COUNT.fetch_sub(1, Ordering::Release);
         }
     }
@@ -268,15 +275,19 @@ mod direct_coherent {
         }
         let mut guard = registry().write().unwrap_or_else(|e| e.into_inner());
         let mut to_clear = Vec::new();
-        for (&phys_start, pool) in &guard.pools {
-            let guest_end = pool.guest_start + (pool.phys_end - phys_start);
-            let lo = cpu_range.start.max(pool.guest_start);
+        // Check at most one entry starting before `cpu_range.start` plus entries starting inside.
+        let mut check = |guest_start: u64, guest_end: u64, phys_start: u64| {
+            let lo = cpu_range.start.max(guest_start);
             let hi = cpu_range.end.min(guest_end);
             if lo < hi {
-                to_clear.push(
-                    (phys_start + (lo - pool.guest_start))..(phys_start + (hi - pool.guest_start)),
-                );
+                to_clear.push((phys_start + (lo - guest_start))..(phys_start + (hi - guest_start)));
             }
+        };
+        if let Some((&gs, &(ge, ps))) = guard.cpu_pools.range(..cpu_range.start).next_back() {
+            check(gs, ge, ps);
+        }
+        for (&gs, &(ge, ps)) in guard.cpu_pools.range(cpu_range.start..cpu_range.end) {
+            check(gs, ge, ps);
         }
         for range in &to_clear {
             guard.remove_range(range);
@@ -300,7 +311,7 @@ mod direct_coherent {
 
     pub(in crate::graphics) fn has_in_flight_direct_cpu_write(address: u64, size: u64) -> bool {
         if POOL_COUNT.load(Ordering::Acquire) == 0
-            || SHADOW_COUNT.load(Ordering::Acquire) == 0
+            || IN_FLIGHT_COUNT.load(Ordering::Acquire) == 0
             || size == 0
         {
             return false;
@@ -312,32 +323,42 @@ mod direct_coherent {
         let in_flight = {
             let guard = registry().read().unwrap_or_else(|e| e.into_inner());
             let mut found = false;
-            for (&phys_start, pool) in &guard.pools {
-                let guest_end = pool.guest_start + (pool.phys_end - phys_start);
-                let lo = address.max(pool.guest_start);
+            let mut probe = |guest_start: u64, guest_end: u64, phys_start: u64| -> bool {
+                let lo = address.max(guest_start);
                 let hi = end.min(guest_end);
-                if lo < hi {
-                    let phys_lo = phys_start + (lo - pool.guest_start);
-                    let phys_hi = phys_start + (hi - pool.guest_start);
-                    let query = phys_lo..phys_hi;
-                    for batch in guard.in_flight.iter().rev() {
-                        if batch.receipt.is_known_complete() {
+                if lo >= hi {
+                    return false;
+                }
+                let phys_lo = phys_start + (lo - guest_start);
+                let phys_hi = phys_start + (hi - guest_start);
+                let query = phys_lo..phys_hi;
+                for batch in guard.in_flight.iter().rev() {
+                    if batch.receipt.is_known_complete() {
+                        saw_completed = true;
+                        continue;
+                    }
+                    if query.end > batch.min_start
+                        && query.start < batch.max_end
+                        && overlaps_sorted(&batch.ranges, &query)
+                    {
+                        if batch.receipt.completed().unwrap_or(false) {
                             saw_completed = true;
-                            continue;
-                        }
-                        if query.end > batch.min_start
-                            && query.start < batch.max_end
-                            && overlaps_sorted(&batch.ranges, &query)
-                        {
-                            if batch.receipt.completed().unwrap_or(false) {
-                                saw_completed = true;
-                            } else {
-                                found = true;
-                                break;
-                            }
+                        } else {
+                            return true;
                         }
                     }
-                    if found {
+                }
+                false
+            };
+            if let Some((&gs, &(ge, ps))) = guard.cpu_pools.range(..address).next_back()
+                && probe(gs, ge, ps)
+            {
+                found = true;
+            }
+            if !found {
+                for (&gs, &(ge, ps)) in guard.cpu_pools.range(address..end) {
+                    if probe(gs, ge, ps) {
+                        found = true;
                         break;
                     }
                 }
@@ -447,7 +468,10 @@ mod direct_coherent {
         let Some(last_off) = (count - 1).checked_mul(u64::from(step)) else {
             return false;
         };
-        let Some(end) = physical.checked_add(last_off).and_then(|v| v.checked_add(4)) else {
+        let Some(end) = physical
+            .checked_add(last_off)
+            .and_then(|v| v.checked_add(4))
+        else {
             return false;
         };
         let mut saw_completed = false;
@@ -904,8 +928,9 @@ impl View {
             Source::Snapshot(bytes) => {
                 let start = usize::try_from(offset).ok();
                 if let Some(start) = start
-                    && let Some(slice) =
-                        start.checked_add(out.len()).and_then(|end| bytes.get(start..end))
+                    && let Some(slice) = start
+                        .checked_add(out.len())
+                        .and_then(|end| bytes.get(start..end))
                 {
                     out.copy_from_slice(slice);
                     Ok(())

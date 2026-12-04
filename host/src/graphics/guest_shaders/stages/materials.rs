@@ -268,12 +268,13 @@ const SHARDS: usize = 16;
 // Byte bounds affect optional ownership only, never required realization.
 // Keep the retained material working set bounded so evicted materials release
 // their `HeapPlan` snapshots and upload-arena pages during exploration.
-const MAX_ENTRIES: usize = 4096;
+const MAX_ENTRIES: usize = 8192;
 const SHARD_MAX_ENTRIES: usize = MAX_ENTRIES / SHARDS;
 const SHARD_METADATA_BYTES: usize = retention::METADATA_BYTES / SHARDS;
-// Upload-arena backing buffers are shared across shards; keep per-shard storage
-// tight so stale directory slices release back to upload_arena promptly.
-const SHARD_STORAGE_BYTES: u64 = retention::STORAGE_BYTES / 2;
+// Upload-arena backing slabs are shared across all shards and freed via
+// stale-witness sweeps; keep per-shard storage cap large enough that shared
+// arena slabs never cause live Forest material thrashing.
+const SHARD_STORAGE_BYTES: u64 = retention::STORAGE_BYTES;
 
 #[derive(Default)]
 struct Shard {
@@ -425,7 +426,7 @@ impl Selections {
                 dropped.push(revoked.material);
             }
             shard.maintenance_ticks = shard.maintenance_ticks.wrapping_add(1);
-            let sweep_stale = shard.maintenance_ticks.is_multiple_of(64);
+            let sweep_stale = shard.maintenance_ticks.is_multiple_of(1024);
             if sweep_stale || shard.entries.len() > SHARD_MAX_ENTRIES {
                 shard.trim(scope, &mut dropped, sweep_stale);
             }

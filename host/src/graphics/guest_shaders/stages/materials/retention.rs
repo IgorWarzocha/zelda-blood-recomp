@@ -11,8 +11,8 @@ use std::{
 
 // Optional metadata ownership spans the measured multi-frame key reuse window.
 // Physical backing remains independently bounded; neither limit grants reuse.
-pub(super) const METADATA_BYTES: usize = 128 * 1024 * 1024;
-pub(super) const STORAGE_BYTES: u64 = 16 * 1024 * 1024;
+pub(super) const METADATA_BYTES: usize = 256 * 1024 * 1024;
+pub(super) const STORAGE_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct FastUsizeHash(u64);

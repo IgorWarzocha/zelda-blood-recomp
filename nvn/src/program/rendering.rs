@@ -99,7 +99,6 @@ impl<'a> Rendering<'a> {
         let (Some(prior), Some(next)) = (self.current, launch.draw()) else {
             return Err(Cut::Target);
         };
-        let stores = prior.attachment_stores();
         let prior = prior.draw().unwrap();
         let same_rate = match (&prior.rate, &next.rate) {
             (None, None) => true,
@@ -114,11 +113,6 @@ impl<'a> Rendering<'a> {
         {
             return Err(Cut::Target);
         }
-        // NONE promises that the entire instance leaves that attachment unwritten.
-        // A changed writer policy ends it before the next pipeline or material acts.
-        if stores != launch.attachment_stores() {
-            return Err(Cut::StorePolicy);
-        }
         // Descriptor writes and attachment feedback keep their outside-rendering
         // acquire. The rate source is a shader reader too. These proofs preserve
         // its converted pixels only while this rendering instance stays open.
@@ -131,6 +125,56 @@ impl<'a> Rendering<'a> {
         } else {
             Err(Cut::ImageDependency)
         }
+    }
+
+    /// Return a `vk::ClearAttachment` if `clear` targets an attachment of the
+    /// currently open dynamic rendering instance within its render area.
+    pub(super) fn inline_clear(&self, clear: &crate::clear::Clear) -> Option<vk::ClearAttachment> {
+        let draw = self.current?.draw()?;
+        if clear.layers != 1 {
+            return None;
+        }
+        let ca = clear.area;
+        let da = draw.area;
+        if ca.offset.x < da.offset.x
+            || ca.offset.y < da.offset.y
+            || ca.offset.x.checked_add(ca.extent.width as i32)?
+                > da.offset.x.checked_add(da.extent.width as i32)?
+            || ca.offset.y.checked_add(ca.extent.height as i32)?
+                > da.offset.y.checked_add(da.extent.height as i32)?
+        {
+            return None;
+        }
+        let target = clear.view.0.handle;
+        if clear.aspects == vk::ImageAspectFlags::COLOR {
+            let slot = draw
+                .colors
+                .iter()
+                .position(|v| v.as_ref().is_some_and(|v| v.0.handle == target))?;
+            return Some(
+                vk::ClearAttachment::default()
+                    .aspect_mask(vk::ImageAspectFlags::COLOR)
+                    .color_attachment(slot as u32)
+                    .clear_value(clear.value),
+            );
+        }
+        let need_depth = clear.aspects.contains(vk::ImageAspectFlags::DEPTH);
+        let need_stencil = clear.aspects.contains(vk::ImageAspectFlags::STENCIL);
+        if !need_depth && !need_stencil {
+            return None;
+        }
+        if need_depth && draw.depth.as_ref().is_none_or(|v| v.0.handle != target) {
+            return None;
+        }
+        if need_stencil && draw.stencil.as_ref().is_none_or(|v| v.0.handle != target) {
+            return None;
+        }
+        Some(
+            vk::ClearAttachment::default()
+                .aspect_mask(clear.aspects)
+                .color_attachment(0)
+                .clear_value(clear.value),
+        )
     }
 
     pub(super) fn same_heap(&self, heap: Option<usize>) -> bool {

@@ -45,6 +45,42 @@ impl Images {
             .is_some_and(|s| s.written_in_stream && s.visible_to.is_empty())
     }
 
+    pub(super) fn record_inline_attachment_write(
+        &mut self,
+        surface: &Surface,
+        stages: P,
+        access: A,
+    ) {
+        self.seed(surface);
+        self.publish(surface);
+        let write_access = write_access_only(access);
+        match self.state.entry(surface.0.handle) {
+            Entry::Occupied(mut slot) => {
+                let s = slot.get_mut();
+                let lw = s.last_write.get_or_insert(LastWrite {
+                    stages: P::empty(),
+                    access: A::empty(),
+                });
+                lw.stages |= stages;
+                lw.access |= write_access;
+                s.readers = P::empty();
+                s.visible_to = P::empty();
+                s.written_in_stream = true;
+            }
+            Entry::Vacant(slot) => {
+                slot.insert(ImageState {
+                    last_write: Some(LastWrite {
+                        stages,
+                        access: write_access,
+                    }),
+                    readers: P::empty(),
+                    visible_to: P::empty(),
+                    written_in_stream: true,
+                });
+            }
+        }
+    }
+
     pub(super) fn reader_ready(&self, use_: &ImageUse) -> bool {
         match self.state.get(&use_.surface.0.handle) {
             None => use_.shader_read,

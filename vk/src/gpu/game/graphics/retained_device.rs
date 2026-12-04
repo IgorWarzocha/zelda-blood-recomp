@@ -2,8 +2,8 @@
 //! sole owner of queue synchronisation, device destruction and the SDL surface.
 use super::super::{GameRenderer, submission::DeviceLifetime};
 use super::retained_heap::NATIVE_HEAP_END;
-use crate::gpu::{buffer, descriptor_heap::Heap, logical::Logical};
 pub use crate::gpu::memory::HostImportedMemory;
+use crate::gpu::{buffer, descriptor_heap::Heap, logical::Logical};
 use ash::vk;
 use std::any::Any;
 use std::ptr::NonNull;
@@ -60,6 +60,7 @@ pub struct GpuCaps {
     pub vertex_divisors: super::VertexDivisorCaps,
     pub dynamic_state3: super::DynamicState3Caps,
     pub graphics_pipeline_library: bool,
+    pub dynamic_rendering_local_read: bool,
     pub validation_layers: bool,
     pub cooperative_matrix: bool,
     pub vulkan_memory_model: bool,
@@ -149,6 +150,7 @@ impl GameRenderer {
                 vertex_divisors: l.vertex_divisors,
                 dynamic_state3: l.dynamic_state3,
                 graphics_pipeline_library: l.graphics_pipeline_library,
+                dynamic_rendering_local_read: l.dynamic_rendering_local_read,
                 validation_layers: l.validation_layers,
                 cooperative_matrix: l.cooperative_matrix,
                 vulkan_memory_model: l.vulkan_memory_model,

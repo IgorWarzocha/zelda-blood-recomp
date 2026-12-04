@@ -192,6 +192,7 @@ pub(super) mod extensions {
         pub extended_dynamic_state3: bool,
         pub pipeline_library: bool,
         pub graphics_pipeline_library: bool,
+        pub dynamic_rendering_local_read: bool,
         pub shading_rate: bool,
         pub generated_commands: bool,
     }
@@ -252,6 +253,10 @@ pub(super) mod extensions {
                 (
                     self.graphics_pipeline_library,
                     ash::ext::graphics_pipeline_library::NAME,
+                ),
+                (
+                    self.dynamic_rendering_local_read,
+                    ash::khr::dynamic_rendering_local_read::NAME,
                 ),
                 (self.shading_rate, ash::khr::fragment_shading_rate::NAME),
                 (self.generated_commands, super::super::generated::NAME),
@@ -324,7 +329,10 @@ pub(in crate::gpu) mod formats {
             })
         }
 
-        pub(in crate::gpu) fn optimal_features2(&self, format: vk::Format) -> vk::FormatFeatureFlags2 {
+        pub(in crate::gpu) fn optimal_features2(
+            &self,
+            format: vk::Format,
+        ) -> vk::FormatFeatureFlags2 {
             let mut cache = self.optimal2.lock().unwrap_or_else(|p| p.into_inner());
             *cache.entry(format).or_insert_with(|| {
                 let mut features = vk::FormatProperties3::default();

@@ -169,15 +169,15 @@ impl Draw {
         &self,
         ctx: &crate::context::Context,
         cmd: vk::CommandBuffer,
-        stores: AttachmentStores,
+        _stores: AttachmentStores,
     ) {
         let device = &ctx.vk;
-        let attachment = |v: &TextureView, slot| {
+        let attachment = |v: &TextureView, _slot| {
             vk::RenderingAttachmentInfo::default()
                 .image_view(v.0.handle)
                 .image_layout(vk::ImageLayout::GENERAL)
                 .load_op(vk::AttachmentLoadOp::LOAD)
-                .store_op(stores.op(slot))
+                .store_op(vk::AttachmentStoreOp::STORE)
         };
         let colors = self
             .colors

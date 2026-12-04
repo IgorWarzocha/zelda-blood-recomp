@@ -79,10 +79,10 @@ impl TextureClear {
 
 pub(crate) struct Clear {
     pub view: TextureView,
-    area: vk::Rect2D,
-    layers: u32,
-    aspects: vk::ImageAspectFlags,
-    value: vk::ClearValue,
+    pub(crate) area: vk::Rect2D,
+    pub(crate) layers: u32,
+    pub(crate) aspects: vk::ImageAspectFlags,
+    pub(crate) value: vk::ClearValue,
 }
 impl Recorder<'_> {
     /// Transfer clear on the image's native format; view reinterpretation and
