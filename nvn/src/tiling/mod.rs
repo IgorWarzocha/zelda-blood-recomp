@@ -188,6 +188,22 @@ impl Transfer {
         !self.reverse
     }
 
+    pub(crate) fn dense_bytes(&self) -> u64 {
+        self.chunks.iter().map(|c| u64::from(c.size)).sum()
+    }
+
+    pub(crate) fn timing_label(&self) -> String {
+        let dir = if self.reverse { "from_img" } else { "to_img" };
+        let mode = if self.image.0.astc.is_some() {
+            "astc"
+        } else if self.chunks.iter().any(|c| c.masked) {
+            "tile_masked"
+        } else {
+            "tile"
+        };
+        format!("{dir}:{}B:{mode}", self.dense_bytes())
+    }
+
     pub(crate) fn diagnostic(&self) -> String {
         let image = &self.image.0;
         let first = self.chunks[0].region;

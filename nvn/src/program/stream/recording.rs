@@ -9,8 +9,8 @@ use crate::{
         buffers, compare_batch, dependencies,
         encode::{FusedClears, record_op},
         images::Images,
-        outputs,
-        rendering::{Command, Cut, Rendering},
+        outputs, pass_timing,
+        rendering::{Command, Cut, Rendering, same_attachment_view},
         timestamps::Batches,
     },
 };
@@ -141,12 +141,11 @@ fn plan_rp_open_stores(
                 }
             }
             Op::Clear(c) if c.layers == 1 => {
-                let target = c.view.0.handle;
                 if c.aspects == vk::ImageAspectFlags::COLOR {
                     if let Some(slot) = head_draw
                         .colors
                         .iter()
-                        .position(|v| v.as_ref().is_some_and(|v| v.0.handle == target))
+                        .position(|v| v.as_ref().is_some_and(|v| same_attachment_view(v, &c.view)))
                     {
                         stores.clear_slot(crate::output::AttachmentSlot::Color(slot));
                     }
@@ -155,7 +154,7 @@ fn plan_rp_open_stores(
                         && head_draw
                             .depth
                             .as_ref()
-                            .is_some_and(|v| v.0.handle == target)
+                            .is_some_and(|v| same_attachment_view(v, &c.view))
                     {
                         stores.clear_slot(crate::output::AttachmentSlot::Depth);
                     }
@@ -163,7 +162,34 @@ fn plan_rp_open_stores(
                         && head_draw
                             .stencil
                             .as_ref()
-                            .is_some_and(|v| v.0.handle == target)
+                            .is_some_and(|v| same_attachment_view(v, &c.view))
+                    {
+                        stores.clear_slot(crate::output::AttachmentSlot::Stencil);
+                    }
+                }
+            }
+            Op::ClearTexture(c) => {
+                if c.region.aspects == vk::ImageAspectFlags::COLOR {
+                    if let Some(slot) = head_draw.colors.iter().position(|v| {
+                        v.as_ref()
+                            .is_some_and(|v| c.matches_attachment_view(v, head_draw.area))
+                    }) {
+                        stores.clear_slot(crate::output::AttachmentSlot::Color(slot));
+                    }
+                } else {
+                    if c.region.aspects.contains(vk::ImageAspectFlags::DEPTH)
+                        && head_draw
+                            .depth
+                            .as_ref()
+                            .is_some_and(|v| c.matches_attachment_view(v, head_draw.area))
+                    {
+                        stores.clear_slot(crate::output::AttachmentSlot::Depth);
+                    }
+                    if c.region.aspects.contains(vk::ImageAspectFlags::STENCIL)
+                        && head_draw
+                            .stencil
+                            .as_ref()
+                            .is_some_and(|v| c.matches_attachment_view(v, head_draw.area))
                     {
                         stores.clear_slot(crate::output::AttachmentSlot::Stencil);
                     }
@@ -292,6 +318,69 @@ fn plan_rp_copy_hoists(
     run_end
 }
 
+/// Scan forward across the upcoming same-target readonly draw run to collect
+/// non-global barrier domains that would otherwise break `in_rp_local` mid-RP.
+fn plan_rp_pre_barriers(
+    entries: &[super::Entry<'_>],
+    head_index: usize,
+    stop: usize,
+    outputs: &outputs::Pending,
+    hoisted: &std::collections::VecDeque<usize>,
+) -> u32 {
+    let Op::Launch(head_launch) = entries[head_index].op else {
+        return 0;
+    };
+    let Some(head_draw) = head_launch.draw() else {
+        return 0;
+    };
+    let mut pre_bits = 0u32;
+    for idx in (head_index + 1)..stop {
+        let next = entries[idx];
+        if next.report_cut {
+            break;
+        }
+        match next.op {
+            Op::Barrier(barrier) => {
+                if barrier.global_scope() {
+                    break;
+                }
+                if let Some(bits) = barrier.guest_bits() {
+                    pre_bits |= bits;
+                } else if barrier.tiled_action().is_some_and(|a| (2..=4).contains(&a)) {
+                    pre_bits |= 0x06 | 0x10;
+                }
+            }
+            Op::SampleBoundary(..) | Op::SampleReport(..) | Op::Timestamp(_) => {}
+            Op::Launch(launch) => {
+                if outputs.before(next.op, next.gate).is_some() {
+                    break;
+                }
+                let Some(draw) = launch.draw() else {
+                    break;
+                };
+                if launch.shader_storage_writes() || !same_draw_target(head_draw, draw) {
+                    break;
+                }
+            }
+            Op::Clear(c)
+                if next.gate.is_none()
+                    && c.layers == 1
+                    && outputs.before(next.op, next.gate).is_none() => {}
+            Op::ClearTexture(_)
+                if next.gate.is_none() && outputs.before(next.op, next.gate).is_none() => {}
+            Op::Copy { .. } if hoisted.contains(&idx) => {}
+            _ => break,
+        }
+    }
+    pre_bits
+}
+
+#[derive(Clone, Copy)]
+enum PendingClear<'a> {
+    Attachment(&'a crate::clear::Clear),
+    Texture(&'a crate::clear::TextureClear),
+}
+
 struct FusedClearPlan<'a> {
     target_draw: usize,
     skip_clears: smallvec::SmallVec<[usize; 8]>,
@@ -299,19 +388,17 @@ struct FusedClearPlan<'a> {
     clears: FusedClears<'a>,
 }
 
-/// Scan forward from an unpredicated single-layer `Op::Clear` outside an open
-/// render pass to fold consecutive matching attachment clears into the first
-/// upcoming draw's `vkCmdBeginRendering(LOAD_OP_CLEAR)`.
+/// Scan forward from an unpredicated single-layer `Op::Clear` or `Op::ClearTexture`
+/// to fold consecutive matching attachment clears into the first upcoming draw's
+/// `vkCmdBeginRendering(LOAD_OP_CLEAR)`.
 fn plan_rp_clear_fusion<'a>(
     entries: &[super::Entry<'a>],
     head_index: usize,
     stop: usize,
-    first_clear: &'a crate::clear::Clear,
+    first_clear: PendingClear<'a>,
     outputs: &outputs::Pending,
-    dependencies: &dependencies::Pending,
 ) -> Option<FusedClearPlan<'a>> {
-    let mut pending: smallvec::SmallVec<[(usize, &'a crate::clear::Clear); 8]> =
-        smallvec::SmallVec::new();
+    let mut pending: smallvec::SmallVec<[(usize, PendingClear<'a>); 8]> = smallvec::SmallVec::new();
     pending.push((head_index, first_clear));
     for idx in (head_index + 1)..stop {
         let next = entries[idx];
@@ -323,24 +410,28 @@ fn plan_rp_clear_fusion<'a>(
         match next.op {
             Op::Timestamp(_) | Op::SampleReport(..) | Op::SampleBoundary(..) => continue,
             Op::Barrier(barrier) => {
-                if barrier.global_scope() || dependencies.will_emit(next.op) {
+                if barrier.global_scope() {
                     return None;
                 }
                 continue;
             }
-            _ => {}
-        }
-        if outputs.before(next.op, next.gate).is_some() || dependencies.will_emit(next.op) {
-            return None;
-        }
-        match next.op {
             Op::Clear(c) if next.gate.is_none() && c.layers == 1 => {
-                if pending.len() >= 16 {
+                if outputs.before(next.op, next.gate).is_some() || pending.len() >= 16 {
                     return None;
                 }
-                pending.push((idx, c));
+                pending.push((idx, PendingClear::Attachment(c)));
             }
-            Op::Copy { .. } if next.gate.is_none() => {}
+            Op::ClearTexture(c) if next.gate.is_none() => {
+                if outputs.before(next.op, next.gate).is_some() || pending.len() >= 16 {
+                    return None;
+                }
+                pending.push((idx, PendingClear::Texture(c)));
+            }
+            Op::Copy { .. } if next.gate.is_none() => {
+                if outputs.before(next.op, next.gate).is_some() {
+                    return None;
+                }
+            }
             Op::Launch(head_launch) => {
                 let head_draw = head_launch.draw()?;
                 let mut attachment = crate::draw::AttachmentClears::default();
@@ -351,48 +442,91 @@ fn plan_rp_clear_fusion<'a>(
                         vk::AccessFlags2,
                     ); 4],
                 > = smallvec::SmallVec::new();
-                for &(_, c) in &pending {
-                    if c.area != head_draw.area {
-                        return None;
-                    }
-                    let target = c.view.0.handle;
-                    if c.aspects == vk::ImageAspectFlags::COLOR {
-                        let slot = head_draw
-                            .colors
-                            .iter()
-                            .position(|v| v.as_ref().is_some_and(|v| v.0.handle == target))?;
-                        if slot >= attachment.colors.len() {
-                            return None;
-                        }
-                        attachment.colors[slot] = Some(c.value);
-                    } else {
-                        let ds_mask = vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL;
-                        if c.aspects.is_empty() || !(c.aspects & !ds_mask).is_empty() {
-                            return None;
-                        }
-                        if c.aspects.contains(vk::ImageAspectFlags::DEPTH) {
-                            if head_draw
-                                .depth
-                                .as_ref()
-                                .is_none_or(|v| v.0.handle != target)
-                            {
+                for &(_, item) in &pending {
+                    let (surface, stages, access) = match item {
+                        PendingClear::Attachment(c) => {
+                            if c.area != head_draw.area {
                                 return None;
                             }
-                            attachment.depth = Some(unsafe { c.value.depth_stencil.depth });
-                        }
-                        if c.aspects.contains(vk::ImageAspectFlags::STENCIL) {
-                            if head_draw
-                                .stencil
-                                .as_ref()
-                                .is_none_or(|v| v.0.handle != target)
-                            {
-                                return None;
+                            if c.aspects == vk::ImageAspectFlags::COLOR {
+                                let slot = head_draw.colors.iter().position(|v| {
+                                    v.as_ref().is_some_and(|v| same_attachment_view(v, &c.view))
+                                })?;
+                                if slot >= attachment.colors.len() {
+                                    return None;
+                                }
+                                attachment.colors[slot] = Some(c.value);
+                            } else {
+                                let ds_mask =
+                                    vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL;
+                                if c.aspects.is_empty() || !(c.aspects & !ds_mask).is_empty() {
+                                    return None;
+                                }
+                                if c.aspects.contains(vk::ImageAspectFlags::DEPTH) {
+                                    if head_draw
+                                        .depth
+                                        .as_ref()
+                                        .is_none_or(|v| !same_attachment_view(v, &c.view))
+                                    {
+                                        return None;
+                                    }
+                                    attachment.depth = Some(unsafe { c.value.depth_stencil.depth });
+                                }
+                                if c.aspects.contains(vk::ImageAspectFlags::STENCIL) {
+                                    if head_draw
+                                        .stencil
+                                        .as_ref()
+                                        .is_none_or(|v| !same_attachment_view(v, &c.view))
+                                    {
+                                        return None;
+                                    }
+                                    attachment.stencil =
+                                        Some(unsafe { c.value.depth_stencil.stencil });
+                                }
                             }
-                            attachment.stencil = Some(unsafe { c.value.depth_stencil.stencil });
+                            let (stages, access) = c.destination(false);
+                            (c.view.surface(), stages, access)
                         }
-                    }
-                    let surface = c.view.surface();
-                    let (stages, access) = c.destination(false);
+                        PendingClear::Texture(c) => {
+                            let aspects = c.region.aspects;
+                            if aspects == vk::ImageAspectFlags::COLOR {
+                                let slot = head_draw.colors.iter().position(|v| {
+                                    v.as_ref().is_some_and(|v| {
+                                        c.matches_attachment_view(v, head_draw.area)
+                                    })
+                                })?;
+                                if slot >= attachment.colors.len() {
+                                    return None;
+                                }
+                                attachment.colors[slot] = Some(c.value);
+                            } else {
+                                let ds_mask =
+                                    vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL;
+                                if aspects.is_empty() || !(aspects & !ds_mask).is_empty() {
+                                    return None;
+                                }
+                                if aspects.contains(vk::ImageAspectFlags::DEPTH) {
+                                    if head_draw.depth.as_ref().is_none_or(|v| {
+                                        !c.matches_attachment_view(v, head_draw.area)
+                                    }) {
+                                        return None;
+                                    }
+                                    attachment.depth = Some(unsafe { c.value.depth_stencil.depth });
+                                }
+                                if aspects.contains(vk::ImageAspectFlags::STENCIL) {
+                                    if head_draw.stencil.as_ref().is_none_or(|v| {
+                                        !c.matches_attachment_view(v, head_draw.area)
+                                    }) {
+                                        return None;
+                                    }
+                                    attachment.stencil =
+                                        Some(unsafe { c.value.depth_stencil.stencil });
+                                }
+                            }
+                            let (stages, access) = c.attachment_destination();
+                            (&c.surface, stages, access)
+                        }
+                    };
                     if let Some((_, s_stages, s_access)) = surfaces
                         .iter_mut()
                         .find(|(s, _, _)| s.0.handle == surface.0.handle)
@@ -441,7 +575,7 @@ pub(in crate::program) fn record_owned<'a>(
     }
     let flags = if prepared.one_time {
         vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT
-    } else if prepared.native.is_empty() {
+    } else if prepared.native.is_empty() && !pass_timing::enabled() {
         vk::CommandBufferUsageFlags::SIMULTANEOUS_USE
     } else {
         vk::CommandBufferUsageFlags::empty()
@@ -599,6 +733,18 @@ fn record_prepared<'a>(
     let mut seen = Hazards::scratch();
     let mut images = Images::default();
     let mut rendering = Rendering::ordinary(true);
+    if pass_timing::enabled()
+        && (!native.peek().is_none()
+            || entries.iter().any(|e| {
+                matches!(
+                    e.op,
+                    Op::Launch(_) | Op::TileTransfer(_) | Op::CopyImage(_) | Op::Scene(_)
+                )
+            }))
+        && let Some(recorder) = pass_timing::PassTimingRecorder::new(ctx)?
+    {
+        rendering.install_pass_timing(recorder);
+    }
     let batches = compare_batch::Batch::plan(&entries);
     let mut batches = batches.iter().peekable();
     let mut emitted = None;
@@ -642,6 +788,7 @@ fn record_prepared<'a>(
                 }
                 timestamps.begin(cmd);
                 samples.reset(cmd);
+                rendering.reset_pass_timing(ctx, cmd);
                 first_segment = false;
             }
             while entry_index < entries.len() {
@@ -712,7 +859,30 @@ fn record_prepared<'a>(
                             );
                         }
                         let (_, product) = native.next().unwrap();
+                        let island_timing = rendering.begin_op_timing(ctx, cmd);
                         unsafe { ctx.vk.cmd_execute_commands(cmd, &[product.command]) };
+                        if let Some(start_q) = island_timing {
+                            let label = draws
+                                .first()
+                                .and_then(|e| match e.op {
+                                    Op::Launch(l) => l.draw().map(|d| {
+                                        let mut s = pass_timing::format_draw_target(d);
+                                        s.push(':');
+                                        pass_timing::append_hex8(&mut s, l.graphics_fingerprint());
+                                        s
+                                    }),
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| "island".to_owned());
+                            rendering.end_op_timing(
+                                ctx,
+                                cmd,
+                                start_q,
+                                "rp_island",
+                                label,
+                                draws.len() as u32,
+                            );
+                        }
                         executed_secondaries.push(product.command);
                         let recorded = product.recorded;
                         samples.adopt(&recorded.samples)?;
@@ -873,7 +1043,15 @@ fn record_prepared<'a>(
                         samples.end_draw(cmd);
                         rendering.end(ctx, cmd, Cut::Command(Command::ImageTransfer));
                         entry_index += run.len() - 1;
+                        let run_timing = rendering.begin_op_timing(ctx, cmd);
+                        let run_label = run_timing.map(|_| {
+                            let bytes: u64 = run.transfers().map(|(t, _)| t.dense_bytes()).sum();
+                            format!("to_img:{bytes}B:tile({}x)", run.len())
+                        });
                         tiling::record(run, cmd, &mut seen, &mut images, &mut detile_work);
+                        if let (Some(start_q), Some(label)) = (run_timing, run_label) {
+                            rendering.end_op_timing(ctx, cmd, start_q, "tile", label, 0);
+                        }
                         rendering.invalidate_heap();
                         dependencies.record(op);
                         continue;
@@ -893,13 +1071,28 @@ fn record_prepared<'a>(
                             None,
                         )?;
                     } else {
-                        if !rendering.active()
-                            && !entry.report_cut
-                            && entry.gate.is_none()
-                            && fused_clear.is_none()
-                            && let Op::Clear(first_clear) = op
-                            && first_clear.layers == 1
-                        {
+                        let first_fusable_clear =
+                            if !entry.report_cut && entry.gate.is_none() && fused_clear.is_none() {
+                                match op {
+                                    Op::Clear(c)
+                                        if c.layers == 1
+                                            && (!rendering.active()
+                                                || rendering.inline_clear(c).is_none()) =>
+                                    {
+                                        Some(PendingClear::Attachment(c))
+                                    }
+                                    Op::ClearTexture(c)
+                                        if !rendering.active()
+                                            || rendering.inline_clear_texture(c).is_none() =>
+                                    {
+                                        Some(PendingClear::Texture(c))
+                                    }
+                                    _ => None,
+                                }
+                            } else {
+                                None
+                            };
+                        if let Some(first_clear) = first_fusable_clear {
                             let mut stop = entries.len().min(cur_index + 64);
                             if let Some((r, _)) = native.peek() {
                                 stop = stop.min(r.start);
@@ -913,8 +1106,11 @@ fn record_prepared<'a>(
                                 stop,
                                 first_clear,
                                 &outputs,
-                                &dependencies,
                             ) {
+                                if rendering.active() {
+                                    samples.end_draw(cmd);
+                                    rendering.end(ctx, cmd, Cut::Target);
+                                }
                                 fused_clear = Some(plan);
                                 continue;
                             }
@@ -1029,6 +1225,15 @@ fn record_prepared<'a>(
                                         &mut buffer_work,
                                     );
                                 }
+                            }
+                            // Pre-flush non-framebuffer dependency domains once before
+                            // vkCmdBeginRendering when an upcoming non-global barrier in this
+                            // same-target readonly run would otherwise force an out-of-RP cut.
+                            let pre_bits =
+                                plan_rp_pre_barriers(&entries, cur_index, stop, &outputs, &hoisted);
+                            let flush_bits = dependencies.pre_rp_flush_needed(pre_bits);
+                            if flush_bits != 0 {
+                                dependencies.pre_rp_flush(flush_bits, ctx, cmd, &mut rendering);
                             }
                         }
                         let load_clears = if fused_clear
@@ -1192,8 +1397,10 @@ fn record_prepared<'a>(
     }
     let (writes, seed_images) = images.finish();
     let samples = Arc::new(samples.finish()?);
+    let pass_timing = rendering.finish_pass_timing();
     Ok(Recorded {
         samples,
+        pass_timing,
         execution_bytes,
         tapes: leases,
         generated_work,

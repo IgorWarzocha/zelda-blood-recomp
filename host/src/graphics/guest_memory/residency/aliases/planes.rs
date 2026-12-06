@@ -284,10 +284,12 @@ pub(super) struct Planes {
     unmapped_image_count: u32,
     stale_removes: u32,
     image_insert_gen: u64,
-    // Conservative bounding envelope and 16 MiB bucket mask of all entries in `all`,
-    // allowing `Planes::commit` to skip `live_images.remove_overlaps` when disjoint.
+    // Conservative bounding envelope, 16 MiB bucket mask, and 2 MiB chunk map of all
+    // entries in `all`, allowing `Planes::commit` and `write_raw_plane_inner` to skip
+    // `live_images.remove_overlaps` and `BTreeMap` probes when disjoint.
     all_bounds: Option<Range<u64>>,
     all_buckets: [u64; 4],
+    all_chunks: ImageChunkMap,
     // Conservative bounding envelope, bucket mask, and small exact list of non-Raw
     // entries (`Image`/`CpuSeed`/`Mirrored`) in `all`, letting `Planes::commit`
     // skip `overlay.all.overlaps` scans against `self.pool_raw_span`.
@@ -317,6 +319,7 @@ impl Default for Planes {
             image_insert_gen: next_image_gen(),
             all_bounds: None,
             all_buckets: [0; 4],
+            all_chunks: ImageChunkMap::default(),
             non_raw_bounds: None,
             non_raw_buckets: [0; 4],
             non_raw_ranges: smallvec::SmallVec::new(),
@@ -376,6 +379,23 @@ const MERGE_GAP: u64 = 4096;
 const STALE_REFRESH_THRESHOLD: u32 = 512;
 
 impl Planes {
+    #[inline]
+    pub fn any_overlap_fast(&self, range: &Range<u64>) -> bool {
+        let Some(bounds) = &self.all_bounds else {
+            return false;
+        };
+        if range.end <= bounds.start || range.start >= bounds.end {
+            return false;
+        }
+        if !buckets_intersect(self.all_buckets, range_buckets(range.start, range.end)) {
+            return false;
+        }
+        if !self.all_chunks.may_overlap_range(range.start, range.end) {
+            return false;
+        }
+        self.all.any_overlap(range.clone())
+    }
+
     #[inline]
     pub fn has_any_images(&self) -> bool {
         !self.image_extents.is_empty()
@@ -548,13 +568,41 @@ impl Planes {
         }
     }
 
+    fn trim_raw_spans(spans: &mut smallvec::SmallVec<[Range<u64>; 16]>, range: &Range<u64>) {
+        let mut i = 0;
+        let mut extra: smallvec::SmallVec<[Range<u64>; 4]> = smallvec::SmallVec::new();
+        while i < spans.len() {
+            let existing = &mut spans[i];
+            if existing.end <= range.start || range.end <= existing.start {
+                i += 1;
+                continue;
+            }
+            if existing.start < range.start && range.end < existing.end {
+                let tail = range.end..existing.end;
+                existing.end = range.start;
+                extra.push(tail);
+                i += 1;
+            } else if existing.start < range.start {
+                existing.end = range.start;
+                i += 1;
+            } else if range.end < existing.end {
+                existing.start = range.end;
+                i += 1;
+            } else {
+                spans.swap_remove(i);
+            }
+        }
+        for tail in extra {
+            Self::push_raw_span(spans, &tail);
+        }
+    }
+
     fn clear_pool_raw(&mut self, serial: Option<u64>, range: &Range<u64>) {
         if let Some(s) = serial {
             let idx = s as usize;
             let mut empty = false;
             if let Some(Some(spans)) = self.pool_raw_span.get_mut(idx) {
-                spans
-                    .retain(|existing| !(existing.start < range.end && range.start < existing.end));
+                Self::trim_raw_spans(spans, range);
                 empty = spans.is_empty();
             }
             if empty {
@@ -566,7 +614,7 @@ impl Planes {
                 let idx = self.raw_span_pools[i] as usize;
                 let mut empty = true;
                 if let Some(spans) = self.pool_raw_span[idx].as_mut() {
-                    spans.retain(|s| !(s.start < range.end && range.start < s.end));
+                    Self::trim_raw_spans(spans, range);
                     empty = spans.is_empty();
                 }
                 if empty {
@@ -792,6 +840,7 @@ impl Planes {
             None => self.all_bounds = Some(range.clone()),
         }
         self.all_buckets = buckets_or(self.all_buckets, range_buckets(range.start, range.end));
+        self.all_chunks.mark_range(range.start, range.end);
     }
 
     pub fn set(&mut self, range: Range<u64>, value: OwnerPlane, pool_index: &PoolIndex) {
@@ -926,6 +975,7 @@ impl Planes {
         if !self.all.any() {
             self.all_bounds = None;
             self.all_buckets = [0; 4];
+            self.all_chunks.clear();
             self.non_raw_bounds = None;
             self.non_raw_buckets = [0; 4];
             self.non_raw_ranges.clear();
@@ -1024,6 +1074,7 @@ impl Planes {
         let may_overlap_live_images = had_live_images
             && overlay.all_bounds.as_ref().is_some_and(|bounds| {
                 buckets_intersect(self.image_buckets, overlay.all_buckets)
+                    && self.image_chunks.intersects(&overlay.all_chunks)
                     && self.may_have_image(bounds)
             });
         if may_overlap_live_images {
@@ -1043,6 +1094,7 @@ impl Planes {
             }
         }
         self.all_buckets = buckets_or(self.all_buckets, overlay.all_buckets);
+        self.all_chunks.union_from(&overlay.all_chunks);
         if let Some(bounds) = overlay.non_raw_bounds {
             match &mut self.non_raw_bounds {
                 Some(cur) => {

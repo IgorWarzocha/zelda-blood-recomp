@@ -148,6 +148,7 @@ impl Compiled {
             product: Product::Ready(Encoding {
                 work,
                 samples: Arc::default(),
+                pass_timing: None,
                 _tapes: Vec::new(),
                 last_generated_use: AtomicU64::new(0),
                 has_host_reset_queries: false,
@@ -247,6 +248,7 @@ impl Compiled {
             product: Product::Ready(Encoding {
                 work: WorkSummary::from_recorded(&recorded),
                 samples: recorded.samples,
+                pass_timing: recorded.pass_timing,
                 _tapes: recorded.tapes,
                 last_generated_use: AtomicU64::new(0),
                 has_host_reset_queries,
@@ -297,6 +299,7 @@ impl Compiled {
             product: Product::Ready(Encoding {
                 work,
                 samples: Arc::default(),
+                pass_timing: None,
                 _tapes: Vec::new(),
                 last_generated_use: AtomicU64::new(0),
                 has_host_reset_queries: false,

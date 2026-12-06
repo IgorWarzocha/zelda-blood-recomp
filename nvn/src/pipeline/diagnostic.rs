@@ -96,6 +96,27 @@ impl Pipeline {
         }
     }
 
+    pub(crate) fn primary_graphics_fingerprint(&self) -> Option<[u8; 8]> {
+        let ids = self.0.shader_identities.get()?;
+        let fp = ids
+            .stages
+            .iter()
+            .find(|(s, _)| *s == vk::ShaderStageFlags::FRAGMENT)
+            .or_else(|| {
+                ids.stages
+                    .iter()
+                    .find(|(s, _)| *s == vk::ShaderStageFlags::MESH_EXT)
+            })
+            .or_else(|| {
+                ids.stages
+                    .iter()
+                    .find(|(s, _)| *s == vk::ShaderStageFlags::VERTEX)
+            })
+            .or_else(|| ids.stages.first())?
+            .1;
+        Some(fp[..8].try_into().unwrap())
+    }
+
     pub(crate) fn append_shader_identities(&self, output: &mut String) {
         if let Some(fingerprint) = &self.0.compute_fingerprint {
             output.push_str(" stages=compute:");

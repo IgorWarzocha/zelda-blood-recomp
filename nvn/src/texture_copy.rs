@@ -357,6 +357,22 @@ impl ImageCopy {
         matches!(self.command, Command::Replica(_))
     }
 
+    pub(crate) fn timing_label(&self) -> String {
+        let mode = match self.command {
+            Command::Replica(_) => "replica",
+            Command::Copy(_) => "direct",
+            Command::Blit(_) => "blit",
+            Command::Blocks(_) => "blocks",
+        };
+        let [w, h, d] = self.to.extent;
+        let bytes = crate::texture::block_geometry(self.dst.0.format, self.to.aspects)
+            .map(|(block, bw, bh)| {
+                u64::from(w.div_ceil(bw)) * u64::from(h.div_ceil(bh)) * u64::from(d) * block
+            })
+            .unwrap_or(0);
+        format!("{mode}:{w}x{h}:{:?}:{bytes}B", self.dst.0.format)
+    }
+
     pub fn record(&self, cmd: vk::CommandBuffer) {
         let stage = match self.command {
             Command::Blocks(ref blocks) => return blocks.record(cmd),

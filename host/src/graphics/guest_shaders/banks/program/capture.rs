@@ -2,10 +2,93 @@
 //! owns run order and destinations. The submitting projection owns live words.
 use super::super::tables::TableProof;
 use super::*;
+use std::hash::Hasher;
+
+const THREAD_SPARSE_CACHE_SETS: usize = 128;
+const THREAD_SPARSE_CACHE_WAYS: usize = 2;
+const THREAD_SPARSE_CACHE_LEN: usize = THREAD_SPARSE_CACHE_SETS * THREAD_SPARSE_CACHE_WAYS;
+
+struct SparseCacheEntry {
+    hash: u64,
+    data: nvn::SparseData,
+}
+
+struct ThreadSparseCache {
+    entries: Vec<Option<SparseCacheEntry>>,
+}
+
+impl ThreadSparseCache {
+    const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn ensure_init(&mut self) {
+        if self.entries.is_empty() {
+            self.entries.resize_with(THREAD_SPARSE_CACHE_LEN, || None);
+        }
+    }
+}
 
 thread_local! {
     static THREAD_SPARSE_SCRATCH: std::cell::RefCell<Vec<(u16, u32)>> =
         std::cell::RefCell::new(Vec::with_capacity(256));
+    static THREAD_SPARSE_CACHE: std::cell::RefCell<ThreadSparseCache> =
+        const { std::cell::RefCell::new(ThreadSparseCache::new()) };
+}
+
+#[inline]
+fn sparse_words_hash(len: usize, words: &[(u16, u32)]) -> u64 {
+    let mut h = platform::fast_hash::FastHasher::default();
+    h.write_usize(len);
+    h.write_usize(words.len());
+    for &(at, word) in words {
+        h.write_u64((u64::from(at) << 32) | u64::from(word));
+    }
+    h.finish()
+}
+
+fn intern_sparse_data(len: usize, words: &[(u16, u32)]) -> nvn::SparseData {
+    let hash = sparse_words_hash(len, words);
+    let base = ((hash as usize) & (THREAD_SPARSE_CACHE_SETS - 1)) * THREAD_SPARSE_CACHE_WAYS;
+    let hit = THREAD_SPARSE_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if cache.entries.is_empty() {
+            return None;
+        }
+        for way in 0..THREAD_SPARSE_CACHE_WAYS {
+            let idx = base + way;
+            if let Some(entry) = &cache.entries[idx]
+                && entry.hash == hash
+                && entry.data.len() == len
+                && entry.data.words() == words
+            {
+                let data = entry.data.clone();
+                if way != 0 {
+                    cache.entries.swap(base, idx);
+                }
+                return Some(data);
+            }
+        }
+        None
+    });
+    if let Some(data) = hit {
+        return data;
+    }
+    let data = nvn::SparseData::new_prevalidated_sorted(len, words.to_vec());
+    let evicted = THREAD_SPARSE_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        cache.ensure_init();
+        let old = cache.entries[base].replace(SparseCacheEntry {
+            hash,
+            data: data.clone(),
+        });
+        std::mem::replace(&mut cache.entries[base + 1], old)
+    });
+    drop(evicted);
+    data
 }
 
 #[inline]
@@ -101,7 +184,7 @@ impl CapturedBanks {
                     };
                     let (current, rest) = proofs.split_at_mut(bytes.runs.len());
                     proofs = rest;
-                    let (bank, _data_changed) = bytes.capture(
+                    let (bank, _data_changed, checked_diff) = bytes.capture(
                         input,
                         current,
                         old,
@@ -109,14 +192,13 @@ impl CapturedBanks {
                         *slot != 0 || self.driver == driver,
                         &mut sparse,
                     )?;
-                    let bank = bank.map(Bank::Bytes);
-                    let new = bank
-                        .as_ref()
-                        .is_some_and(|bank| old.is_none_or(|old| !old.same_value(bank)));
-                    if !new {
+                    let Some(bank) = bank.map(Bank::Bytes) else {
+                        continue;
+                    };
+                    if !checked_diff && old.is_some_and(|old| old.same_value(&bank)) {
                         continue;
                     }
-                    bank.unwrap()
+                    bank
                 }
             };
             changed_slots |= 1 << slot;
@@ -148,7 +230,7 @@ impl Bytes {
         launch: [u32; 6],
         same_launch: bool,
         stats: &mut SparseWrites,
-    ) -> Result<(Option<Payload>, bool), BootFault> {
+    ) -> Result<(Option<Payload>, bool, bool), BootFault> {
         let sparse = self.sparse && input.sparse_tables();
         let prior = match previous {
             Some(Bank::Bytes(Payload::Sparse(prior))) if sparse => Some(prior.words()),
@@ -223,7 +305,7 @@ impl Bytes {
         }
         let data_changed = previous.is_none() || changed != 0;
         let Some(mut out) = out else {
-            return Ok((None, false));
+            return Ok((None, false, false));
         };
         if sparse {
             emit_before(
@@ -243,21 +325,16 @@ impl Bytes {
         if let Output::Sparse(words) = out {
             if prior == Some(words.as_slice()) {
                 return_sparse_scratch(words);
-                return Ok((None, false));
+                return Ok((None, false, false));
             }
             stats.banks += 1;
             stats.dense_bytes += self.len as u64;
             stats.words += words.len() as u64;
-            let exact = words.to_vec();
+            let data = intern_sparse_data(self.len, &words);
             return_sparse_scratch(words);
-            return Ok((
-                Some(Payload::Sparse(nvn::SparseData::new_prevalidated_sorted(
-                    self.len, exact,
-                ))),
-                data_changed,
-            ));
+            return Ok((Some(Payload::Sparse(data)), data_changed, prior.is_some()));
         }
-        Ok((Some(out.finish(self.len)), data_changed))
+        Ok((Some(out.finish(self.len)), data_changed, false))
     }
 }
 

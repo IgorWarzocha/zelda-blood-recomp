@@ -209,12 +209,65 @@ impl Pending {
         if self.order == 0 {
             return false;
         }
-        if matches!(op, Op::Clear(_)) {
+        if matches!(op, Op::Clear(_) | Op::ClearTexture(_)) {
             return self.order & 0x06 != 0;
         }
         let readonly_draw = matches!(op, Op::Launch(l)
             if l.draw().is_some() && !l.shader_storage_writes());
         !(readonly_draw && (self.order & (self.storage_dirty_bits | !self.external_ordered)) == 0)
+    }
+
+    /// Return the subset of `bits` that currently have dirty/unordered producers
+    /// which would force an out-of-RP barrier (`in_rp_local == false`) if flushed
+    /// later inside an active render pass.
+    pub fn pre_rp_flush_needed(&self, bits: u32) -> u32 {
+        let bits = canonical_bits(bits) & (self.storage_dirty_bits | !self.external_ordered);
+        if bits == 0 {
+            return 0;
+        }
+        let active = self.active_domains(bits);
+        if active == 0 {
+            return 0;
+        }
+        let breaks_rp = (active & !0x06) != 0
+            || (active & 0x06 != 0
+                && ((0x06 & !self.external_ordered) != 0
+                    || !FRAMEBUFFER_STAGES.contains(self.dirty[1].stages)));
+        if breaks_rp { active } else { 0 }
+    }
+
+    /// Pre-flush non-framebuffer domains once before `vkCmdBeginRendering` so
+    /// upcoming barriers inside the same-target readonly run stay `in_rp_local`
+    /// (or become no-ops) instead of splitting the render pass.
+    pub fn pre_rp_flush(
+        &mut self,
+        bits: u32,
+        ctx: &Context,
+        cmd: vk::CommandBuffer,
+        rendering: &mut Rendering<'_>,
+    ) {
+        debug_assert!(!rendering.active());
+        if bits != 0 {
+            self.flush_bits(bits, ctx, cmd, rendering);
+        }
+    }
+
+    fn active_domains(&self, bits: u32) -> u32 {
+        let mut active = 0u32;
+        for (i, &domain) in DOMAINS.iter().enumerate() {
+            if bits & domain == 0 {
+                continue;
+            }
+            let needs_intra = if domain == 0x10 {
+                !self.dirty[i].access.is_empty()
+            } else {
+                !self.dirty[i].stages.is_empty()
+            };
+            if (domain & !self.external_ordered) != 0 || needs_intra {
+                active |= domain;
+            }
+        }
+        active
     }
 
     #[inline]
@@ -242,6 +295,7 @@ impl Pending {
     }
 
     fn clear_domains(&mut self, bits: u32) {
+        self.order &= !bits;
         self.storage_dirty_bits &= !bits;
         self.external_ordered |= bits;
         for (i, &domain) in DOMAINS.iter().enumerate() {
@@ -288,7 +342,7 @@ impl Pending {
         cmd: vk::CommandBuffer,
         rendering: &mut Rendering<'_>,
     ) {
-        let bits = canonical_bits(bits);
+        let bits = self.active_domains(canonical_bits(bits));
         if bits == 0 {
             return;
         }
@@ -407,22 +461,7 @@ impl Pending {
             return;
         }
         let bits = barrier.guest_bits().unwrap();
-        let relevant = canonical_bits(bits);
-        // Only queue domains that still need cross-CB ordering or have
-        // dirty intra-CB producers since the last barrier covering them.
-        // Texture-invalidate (`0x10`, index 3) invalidates a read-only cache
-        // and carries no WAR semantics without dirty writes.
-        let mut active = 0u32;
-        for (i, &domain) in DOMAINS.iter().enumerate() {
-            let needs_intra = if domain == 0x10 {
-                !self.dirty[i].access.is_empty()
-            } else {
-                !self.dirty[i].stages.is_empty()
-            };
-            if relevant & domain != 0 && ((domain & !self.external_ordered) != 0 || needs_intra) {
-                active |= domain;
-            }
-        }
+        let active = self.active_domains(canonical_bits(bits));
         self.order |= active;
         self.work[5] += u64::from(active != 0);
         // Texture descriptors are immutable and Vulkan owns depth-cache metadata.
@@ -442,10 +481,10 @@ impl Pending {
         if self.order == 0 {
             return;
         }
-        // Attachment clears (`vkCmdClearAttachments` / `Op::Clear`) only touch
-        // framebuffer attachments (`0x06`), never shader/vertex/index storage.
+        // Attachment clears (`vkCmdClearAttachments` / `Op::Clear` / `Op::ClearTexture`)
+        // only touch framebuffer attachments (`0x06`), never shader/vertex/index storage.
         // Flushing only `0x06` keeps inline clears inside the open render pass.
-        if matches!(op, Op::Clear(_)) {
+        if matches!(op, Op::Clear(_) | Op::ClearTexture(_)) {
             let flush = self.order & 0x06;
             if flush != 0 {
                 self.order &= !flush;
@@ -588,7 +627,13 @@ impl Pending {
                 self.dirty_all(P::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE);
             }
             Op::Astc(_) => {
-                self.dirty_attachment_domains(P::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE);
+                // ASTC decode writes only a Vulkan image already tracked per-image
+                // by `Images`. Keep WAR on the raw buffer read without poisoning `0x06`.
+                for (i, slot) in self.dirty.iter_mut().enumerate() {
+                    if i != 1 && i != 3 {
+                        slot.add(P::COMPUTE_SHADER, A::empty());
+                    }
+                }
             }
             Op::ReadBlocks(_) => {
                 self.storage_dirty_bits = ALL_ORDER_BITS;
@@ -599,7 +644,13 @@ impl Pending {
                     self.storage_dirty_bits = ALL_ORDER_BITS;
                     self.dirty_all(P::COPY, A::TRANSFER_WRITE);
                 } else {
-                    self.dirty_attachment_domains(P::COPY, A::TRANSFER_WRITE);
+                    // Buffer->image upload writes only a Vulkan image already tracked
+                    // per-image by `Images`. Keep WAR on the raw read without poisoning `0x06`.
+                    for (i, slot) in self.dirty.iter_mut().enumerate() {
+                        if i != 1 && i != 3 {
+                            slot.add(P::COPY, A::empty());
+                        }
+                    }
                 }
             }
             Op::Image(copy) => {
@@ -607,7 +658,11 @@ impl Pending {
                     self.storage_dirty_bits = ALL_ORDER_BITS;
                     self.dirty_all(P::COPY, A::TRANSFER_WRITE);
                 } else {
-                    self.dirty_attachment_domains(P::COPY, A::TRANSFER_WRITE);
+                    for (i, slot) in self.dirty.iter_mut().enumerate() {
+                        if i != 1 && i != 3 {
+                            slot.add(P::COPY, A::empty());
+                        }
+                    }
                 }
             }
             Op::Scene(_) => {

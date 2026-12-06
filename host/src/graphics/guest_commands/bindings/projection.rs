@@ -147,6 +147,7 @@ impl BindingRead for BindingProjection<'_> {
 pub(in crate::graphics::guest_commands) struct OutputBindings {
     local: Arc<Registers>,
     writes: Box<[(usize, Slot)]>,
+    has_deferred: bool,
 }
 
 impl OutputBindings {
@@ -161,7 +162,12 @@ impl OutputBindings {
                     .flat_map(move |mask| mask.slots().map(move |slot| (stage, slot)))
             })
             .collect();
-        Self { local, writes }
+        let has_deferred = local.stages.iter().any(|stage| stage.deferred_tables != 0);
+        Self {
+            local,
+            writes,
+            has_deferred,
+        }
     }
 
     pub(in crate::graphics::guest_commands) fn apply(
@@ -169,7 +175,12 @@ impl OutputBindings {
         incoming: &Arc<Registers>,
         values: &BTreeMap<u64, u64>,
     ) -> Result<Arc<Registers>, BootFault> {
-        let mut out = incoming.clone();
+        if !self.has_deferred
+            && (Arc::ptr_eq(&self.local, incoming) || incoming.covers(&self.local))
+        {
+            return Ok(incoming.clone());
+        }
+        let mut out: Option<Registers> = None;
         for &(stage, slot) in &self.writes {
             let value = match self.local.stages[stage].value(slot) {
                 Value::Deferred(address) => Value::Handle(
@@ -179,11 +190,12 @@ impl OutputBindings {
                 ),
                 value => value,
             };
-            let written = out.patch.writes[stage]
+            let written = incoming.patch.writes[stage]
                 .as_ref()
                 .is_some_and(|mask| mask.contains(slot));
-            if !written || out.stages[stage].value(slot) != value {
-                Arc::make_mut(&mut out).set(stage, slot, value);
+            if !written || !slot_matches(&incoming.stages[stage], slot, &value) {
+                out.get_or_insert_with(|| (**incoming).clone())
+                    .set(stage, slot, value);
             }
         }
         if let Some(pool) = &self.local.patch.texture_pool
@@ -193,7 +205,9 @@ impl OutputBindings {
                 .as_ref()
                 .is_none_or(|current| current.identity() != pool.identity())
         {
-            Arc::make_mut(&mut out).patch.texture_pool = Some(pool.clone());
+            out.get_or_insert_with(|| (**incoming).clone())
+                .patch
+                .texture_pool = Some(pool.clone());
         }
         if let Some(pool) = &self.local.patch.sampler_pool
             && incoming
@@ -202,8 +216,36 @@ impl OutputBindings {
                 .as_ref()
                 .is_none_or(|current| current.identity() != pool.identity())
         {
-            Arc::make_mut(&mut out).patch.sampler_pool = Some(pool.clone());
+            out.get_or_insert_with(|| (**incoming).clone())
+                .patch
+                .sampler_pool = Some(pool.clone());
         }
-        Ok(out)
+        Ok(out.map(Arc::new).unwrap_or_else(|| incoming.clone()))
+    }
+}
+
+#[inline]
+fn slot_matches(stage: &Stage, slot: Slot, value: &Value) -> bool {
+    if stage.deferred_tables & Stage::table_bit(slot) != 0
+        && stage
+            .deferred
+            .as_ref()
+            .is_some_and(|s| s.contains_key(&slot))
+    {
+        return false;
+    }
+    match (slot, value) {
+        (Slot::Program, Value::Program(want)) => match (&stage.source, want) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        },
+        (Slot::Uniform(i), Value::Buffer(want)) => stage.bindings.ubo[i] == *want,
+        (Slot::Storage(i), Value::Buffer(want)) => stage.bindings.ssbo[i] == *want,
+        (Slot::Image(i), Value::Handle(want)) => stage.bindings.images[i] == *want,
+        (Slot::Texture(i), Value::Handle(want)) => stage.bindings.textures[i] == *want,
+        (Slot::Sampler(i), Value::Handle(want)) => stage.bindings.samplers[i] == *want,
+        (Slot::Constant(bank, i), Value::Word(want)) => stage.bindings.roots[bank][i] == *want,
+        _ => false,
     }
 }

@@ -2,15 +2,127 @@
 mod stages;
 use super::*;
 use crate::graphics::{
-    guest_commands::list::{LaunchOperands, OwnedGraphicsProjection, Realization},
+    guest_commands::{
+        graphics::Targets,
+        list::{LaunchOperands, LocalOwners, OwnedGraphicsProjection, Realization},
+    },
     guest_memory::DescriptorPool,
     guest_shaders::{
         BindingRead, StageInvocation, StageInvocationRequest, StageProcedure, StageProcedures,
+        StageTemplate,
     },
 };
 use shader::native::Source;
 pub(in crate::graphics::guest_commands) use stages::DrawSources;
 use std::sync::Mutex;
+
+const CHUNK_TEMPLATE_CACHE_LEN: usize = 64;
+
+struct CachedStageTemplate {
+    source: Arc<Source>,
+    interface: Arc<GraphicsInterface>,
+    template: Arc<StageTemplate>,
+}
+
+struct LastLocalDraw {
+    local: Arc<LocalOwners>,
+    mesh: bool,
+    attachments: Arc<Attachments>,
+    area: vk::Rect2D,
+    extent: [u32; 2],
+    inputs: Arc<VertexLayout>,
+    alpha_flags: u32,
+    alpha_reference: u32,
+    frag_interface: Arc<GraphicsInterface>,
+}
+
+struct ChunkCaptureState {
+    active: bool,
+    last_local: Option<LastLocalDraw>,
+    last_targets: Option<(Arc<Targets>, Arc<Attachments>)>,
+    last_vertex_layout: Option<Arc<VertexLayout>>,
+    templates: [Option<CachedStageTemplate>; CHUNK_TEMPLATE_CACHE_LEN],
+}
+
+impl ChunkCaptureState {
+    const fn new() -> Self {
+        Self {
+            active: false,
+            last_local: None,
+            last_targets: None,
+            last_vertex_layout: None,
+            templates: [const { None }; CHUNK_TEMPLATE_CACHE_LEN],
+        }
+    }
+
+    fn clear(&mut self) {
+        self.active = false;
+        self.last_local = None;
+        self.last_targets = None;
+        self.last_vertex_layout = None;
+        for slot in &mut self.templates {
+            *slot = None;
+        }
+    }
+
+    #[inline]
+    fn template_slot(source: &Arc<Source>, interface: &Arc<GraphicsInterface>) -> usize {
+        let mut h = (Arc::as_ptr(source) as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+        h ^= (Arc::as_ptr(interface) as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        ((h ^ (h >> 32)) as usize) & (CHUNK_TEMPLATE_CACHE_LEN - 1)
+    }
+
+    #[inline]
+    fn peek_template(
+        &self,
+        source: &Arc<Source>,
+        interface: &Arc<GraphicsInterface>,
+    ) -> Option<Arc<StageTemplate>> {
+        if !self.active {
+            return None;
+        }
+        let slot = Self::template_slot(source, interface);
+        self.templates[slot].as_ref().and_then(|entry| {
+            (Arc::ptr_eq(&entry.source, source) && Arc::ptr_eq(&entry.interface, interface))
+                .then(|| entry.template.clone())
+        })
+    }
+
+    #[inline]
+    fn remember_template(
+        &mut self,
+        source: &Arc<Source>,
+        interface: &Arc<GraphicsInterface>,
+        template: &Arc<StageTemplate>,
+    ) {
+        if !self.active {
+            return;
+        }
+        let slot = Self::template_slot(source, interface);
+        self.templates[slot] = Some(CachedStageTemplate {
+            source: source.clone(),
+            interface: interface.clone(),
+            template: template.clone(),
+        });
+    }
+}
+
+thread_local! {
+    static THREAD_CHUNK_CAPTURE: std::cell::RefCell<ChunkCaptureState> =
+        const { std::cell::RefCell::new(ChunkCaptureState::new()) };
+}
+
+pub(in crate::graphics::guest_commands) struct ChunkCaptureGuard {
+    prev_active: bool,
+}
+
+impl Drop for ChunkCaptureGuard {
+    fn drop(&mut self) {
+        if !self.prev_active {
+            THREAD_CHUNK_CAPTURE.with(|cell| cell.borrow_mut().clear());
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(in crate::graphics::guest_commands) struct DrawTemplate {
@@ -236,91 +348,298 @@ impl DrawTemplate {
         }))
     }
 
+    pub(in crate::graphics::guest_commands) fn begin_chunk_capture() -> ChunkCaptureGuard {
+        let prev_active = THREAD_CHUNK_CAPTURE.with(|cell| {
+            let mut state = cell.borrow_mut();
+            let prev = state.active;
+            if !prev {
+                state.clear();
+                state.active = true;
+            }
+            prev
+        });
+        ChunkCaptureGuard { prev_active }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::graphics::guest_commands) fn capture_invocation_inline(
         &self,
         sources: DrawSources<'_>,
         operands: &LaunchOperands<'_>,
+        local: Option<&Arc<LocalOwners>>,
         device: &mut Device,
         resources: &Resources,
         render: &Cache,
         shaders: &guest_shaders::State,
         recording_pool: &nvn::RecordingPool,
     ) -> Result<Option<DrawInvocation>, BootFault> {
-        let graphics = operands.graphics();
         if !sources.active {
             return Ok(None);
         }
         let next = sources.draw;
         let mesh = next.topology.is_none();
-        if !mesh && (2..5).any(|slot| operands.source(slot).is_some()) {
-            return Err(fault(
-                "geometry/tessellation stage interface is not qualified for native NVN",
-            ));
-        }
         let topology = next
             .topology
             .unwrap_or(vk::PrimitiveTopology::TRIANGLE_LIST);
-        let targets = graphics
-            .targets()
-            .ok_or_else(|| fault("NVN draw has no attachments in its resolved queue state"))?;
-        let attachments = Attachments::get(device, targets)?;
-        let area = attachments.area(graphics, device.caps())?;
-        let extent = [area.extent.width, area.extent.height];
-        let key = Cache::vertex_key(mesh, graphics);
+
+        // Fast path: consecutive draws in the same chunk sharing an identical
+        // `LocalOwners` (with immutable chunk `incoming`) reuse attachments,
+        // area, vertex layout, alpha state, and fragment interface directly.
+        let cached_local = local.and_then(|local_arc| {
+            THREAD_CHUNK_CAPTURE.with(|cell| {
+                let state = cell.borrow();
+                if !state.active {
+                    return None;
+                }
+                let prev = state.last_local.as_ref()?;
+                if prev.mesh == mesh && Arc::ptr_eq(&prev.local, local_arc) {
+                    Some((
+                        prev.attachments.clone(),
+                        prev.area,
+                        prev.extent,
+                        prev.inputs.clone(),
+                        prev.alpha_flags,
+                        prev.alpha_reference,
+                        prev.frag_interface.clone(),
+                    ))
+                } else {
+                    None
+                }
+            })
+        });
+
+        let (
+            attachments,
+            area,
+            extent,
+            alpha_flags,
+            alpha_reference,
+            frag_interface,
+            pre_inputs,
+            key_if_missing,
+            record_local,
+        ) = if let Some((
+            attachments,
+            area,
+            extent,
+            inputs,
+            alpha_flags,
+            alpha_reference,
+            frag_interface,
+        )) = cached_local
+        {
+            (
+                attachments,
+                area,
+                extent,
+                alpha_flags,
+                alpha_reference,
+                frag_interface,
+                Some(inputs),
+                None,
+                false,
+            )
+        } else {
+            let graphics = operands.graphics();
+            if !mesh && (2..5).any(|slot| operands.source(slot).is_some()) {
+                return Err(fault(
+                    "geometry/tessellation stage interface is not qualified for native NVN",
+                ));
+            }
+            let targets = graphics
+                .targets()
+                .ok_or_else(|| fault("NVN draw has no attachments in its resolved queue state"))?;
+            let attachments = THREAD_CHUNK_CAPTURE
+                .with(|cell| {
+                    let state = cell.borrow();
+                    state.active.then(|| {
+                        state.last_targets.as_ref().and_then(|(prev_t, prev_a)| {
+                            Arc::ptr_eq(prev_t, targets).then(|| prev_a.clone())
+                        })
+                    })?
+                })
+                .map_or_else(
+                    || {
+                        let a = Attachments::get(device, targets)?;
+                        THREAD_CHUNK_CAPTURE.with(|cell| {
+                            let mut state = cell.borrow_mut();
+                            if state.active {
+                                state.last_targets = Some((targets.clone(), a.clone()));
+                            }
+                        });
+                        Ok::<_, BootFault>(a)
+                    },
+                    Ok,
+                )?;
+            let area = attachments.area(graphics, device.caps())?;
+            let extent = [area.extent.width, area.extent.height];
+            let alpha_flags = (graphics.color().unwrap_or(COLOR) >> 12) & 15;
+            let alpha_test = !matches!(alpha_flags, 0 | 8);
+            let alpha_reference = graphics.alpha_ref().unwrap_or_default().to_bits();
+            let frag_interface = render.fragment_interface(&attachments, alpha_test).clone();
+            let key = Cache::vertex_key(mesh, graphics);
+            let pre_inputs = THREAD_CHUNK_CAPTURE.with(|cell| {
+                let state = cell.borrow();
+                state.active.then(|| {
+                    state
+                        .last_vertex_layout
+                        .as_ref()
+                        .filter(|l| l.key == key)
+                        .cloned()
+                })?
+            });
+            (
+                attachments,
+                area,
+                extent,
+                alpha_flags,
+                alpha_reference,
+                frag_interface,
+                pre_inputs,
+                Some(key),
+                local.is_some(),
+            )
+        };
+
         let mut mesh_words = None;
         let (args, index) = arguments::physical_args(device, next.command, &mut mesh_words)?;
         let raw_inputs = stages::inputs(sources, shaders);
-        let alpha_flags = (graphics.color().unwrap_or(COLOR) >> 12) & 15;
-        let alpha_test = !matches!(alpha_flags, 0 | 8);
-        let frag_interface = render.fragment_interface(&attachments, alpha_test);
         let mut lent: [Option<Arc<StageProcedure>>; 4] = Default::default();
-        // Single lock on `self.state` for the warm path: match or populate
-        // `inputs` from the thread-local vertex layout cache and lend all
-        // stage procedures together.
+        let mut missing_mask = 0u8;
+
+        // Single lock on `self.state` for both warm hits and cold draws whose
+        // StageTemplates are already in the chunk-local cache.
         let inputs = {
+            let mut retired = [None, None, None, None];
             let mut state = self.state.lock().unwrap();
-            let hit = if let Some(existing) = state.inputs.as_ref().filter(|i| i.key == key) {
-                Some(existing.clone())
-            } else if let Some(tls_hit) = geometry::thread_vertex_layout(&key) {
-                state.inputs = Some(tls_hit.clone());
-                Some(tls_hit)
-            } else {
-                None
-            };
-            if let Some(inputs) = hit {
-                for item in raw_inputs.iter().flatten() {
-                    let Ok(input) = item else {
-                        break;
-                    };
-                    let interface = if input.output == 1 {
-                        frag_interface
-                    } else {
-                        &inputs.interface
-                    };
-                    lent[input.output] =
-                        state.stages[input.output].lend(&input.source, Some(interface));
+            let hit = if let Some(inputs) = pre_inputs {
+                if state
+                    .inputs
+                    .as_ref()
+                    .is_none_or(|prev| !Arc::ptr_eq(prev, &inputs))
+                {
+                    state.inputs = Some(inputs.clone());
                 }
+                Some(inputs)
+            } else {
+                let key = key_if_missing.unwrap();
+                if let Some(existing) = state.inputs.as_ref().filter(|i| i.key == key) {
+                    Some(existing.clone())
+                } else if let Some(tls_hit) = geometry::thread_vertex_layout(&key) {
+                    state.inputs = Some(tls_hit.clone());
+                    Some(tls_hit)
+                } else {
+                    None
+                }
+            };
+            let resolved = if let Some(inputs) = hit {
                 inputs
             } else {
                 drop(state);
-                let resolved = render.resolve_vertex_layout(key, device)?;
-                let mut state = self.state.lock().unwrap();
+                let resolved = render.resolve_vertex_layout(key_if_missing.unwrap(), device)?;
+                state = self.state.lock().unwrap();
                 state.inputs = Some(resolved.clone());
+                resolved
+            };
+            THREAD_CHUNK_CAPTURE.with(|cell| {
+                let mut chunk = cell.borrow_mut();
                 for item in raw_inputs.iter().flatten() {
                     let Ok(input) = item else {
                         break;
                     };
                     let interface = if input.output == 1 {
-                        frag_interface
+                        &frag_interface
                     } else {
                         &resolved.interface
                     };
-                    lent[input.output] =
-                        state.stages[input.output].lend(&input.source, Some(interface));
+                    if let Some(procedure) =
+                        state.stages[input.output].lend(&input.source, Some(interface))
+                    {
+                        lent[input.output] = Some(procedure);
+                    } else if let Some(tmpl) = chunk.peek_template(&input.source, interface) {
+                        let (owner, ret) = state.stages[input.output].install(tmpl, shaders);
+                        lent[input.output] = Some(owner);
+                        retired[input.output] = Some(ret);
+                    } else {
+                        missing_mask |= 1u8 << input.output;
+                    }
                 }
-                resolved
-            }
+                if chunk.active {
+                    if chunk
+                        .last_vertex_layout
+                        .as_ref()
+                        .is_none_or(|prev| !Arc::ptr_eq(prev, &resolved))
+                    {
+                        chunk.last_vertex_layout = Some(resolved.clone());
+                    }
+                    if record_local && let Some(local_arc) = local {
+                        chunk.last_local = Some(LastLocalDraw {
+                            local: local_arc.clone(),
+                            mesh,
+                            attachments: attachments.clone(),
+                            area,
+                            extent,
+                            inputs: resolved.clone(),
+                            alpha_flags,
+                            alpha_reference,
+                            frag_interface: frag_interface.clone(),
+                        });
+                    }
+                }
+            });
+            drop(state);
+            drop(retired);
+            resolved
         };
+
+        // Batch-resolve and install any StageTemplates that missed both
+        // `self.state` and the chunk cache under at most one extra lock.
+        let mut stage_errors: [Option<BootFault>; 4] = Default::default();
+        if missing_mask != 0 {
+            let mut resolved_templates: [Option<Arc<StageTemplate>>; 4] = Default::default();
+            let mut any_resolved = false;
+            for item in raw_inputs.iter().flatten() {
+                let Ok(input) = item else {
+                    break;
+                };
+                if missing_mask & (1u8 << input.output) == 0 {
+                    continue;
+                }
+                let interface = if input.output == 1 {
+                    &frag_interface
+                } else {
+                    &inputs.interface
+                };
+                match shaders.stage_template(input.source.clone(), Some(interface.clone())) {
+                    Ok(tmpl) => {
+                        THREAD_CHUNK_CAPTURE.with(|cell| {
+                            cell.borrow_mut()
+                                .remember_template(&input.source, interface, &tmpl);
+                        });
+                        resolved_templates[input.output] = Some(tmpl);
+                        any_resolved = true;
+                    }
+                    Err(error) => {
+                        stage_errors[input.output] = Some(error);
+                    }
+                }
+            }
+            if any_resolved {
+                let mut retired = [None, None, None, None];
+                {
+                    let mut state = self.state.lock().unwrap();
+                    for output in 0..4 {
+                        if let Some(tmpl) = resolved_templates[output].take() {
+                            let (owner, ret) = state.stages[output].install(tmpl, shaders);
+                            lent[output] = Some(owner);
+                            retired[output] = Some(ret);
+                        }
+                    }
+                }
+                drop(retired);
+            }
+        }
+
         let geometry = Geometry {
             next,
             topology,
@@ -332,6 +651,8 @@ impl DrawTemplate {
             index,
             mesh_words,
         };
+        let textures = operands.textures();
+        let samplers = operands.samplers();
         let mut stages: [Option<StageInvocation>; 4] = Default::default();
         let mut origin = None;
         let capture: Result<(), BootFault> = (|| {
@@ -340,8 +661,11 @@ impl DrawTemplate {
                 let procedure = match lent[input.output].take() {
                     Some(procedure) => procedure,
                     None => {
+                        if let Some(error) = stage_errors[input.output].take() {
+                            return Err(error);
+                        }
                         let interface = if input.output == 1 {
-                            render.fragment_interface(&geometry.attachments, alpha_test)
+                            &frag_interface
                         } else {
                             &geometry.inputs.interface
                         };
@@ -359,11 +683,11 @@ impl DrawTemplate {
                         site: &procedure.site,
                         words: RootWords {
                             flags: alpha_flags,
-                            alpha_reference: graphics.alpha_ref().unwrap_or_default().to_bits(),
+                            alpha_reference,
                             first_mesh_group: input.first_mesh_group,
                         },
-                        textures: operands.textures(),
-                        samplers: operands.samplers(),
+                        textures,
+                        samplers,
                     },
                     recording_pool,
                 )?;
@@ -373,7 +697,7 @@ impl DrawTemplate {
                     origin = Some(Origin {
                         texture: bindings.texture(10)?,
                         camera: bindings.uniform(0)?,
-                        directory: operands.textures().cloned(),
+                        directory: textures.cloned(),
                     });
                 }
             }

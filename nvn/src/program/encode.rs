@@ -65,6 +65,7 @@ pub(super) fn record_op<'a>(
     let inline_clear = if capture.is_none() && dependencies.is_empty() {
         match op {
             Op::Clear(c) => rendering.inline_clear(c),
+            Op::ClearTexture(c) if gate.is_none() => rendering.inline_clear_texture(c),
             _ => None,
         }
     } else {
@@ -135,6 +136,14 @@ pub(super) fn record_op<'a>(
         if let Some(clears) = load_clears {
             clears.attachment.apply_to_stores(&mut stores);
         }
+        let compute_timing = if is_draw {
+            if !continue_rendering && let Some(draw) = l.draw() {
+                rendering.begin_rp_timing(ctx, cmd, draw);
+            }
+            None
+        } else {
+            rendering.begin_op_timing(ctx, cmd)
+        };
         let reused = l.encode(
             cmd,
             scope,
@@ -158,6 +167,16 @@ pub(super) fn record_op<'a>(
                 }
             },
         )?;
+        if let Some(start_q) = compute_timing {
+            rendering.end_op_timing(
+                ctx,
+                cmd,
+                start_q,
+                "compute",
+                super::pass_timing::format_compute_label(l),
+                0,
+            );
+        }
         for (sum, value) in rendering.draw_commands_removed.iter_mut().zip(reused) {
             *sum += value;
         }
@@ -193,7 +212,18 @@ pub(super) fn record_op<'a>(
         Op::Timestamp(_) => unreachable!("timestamp already encoded"),
         Op::Launch(_) => unreachable!("launch already encoded"),
         Op::Scene(scene) => {
+            let timing = rendering.begin_op_timing(ctx, cmd);
             scene.record(cmd)?;
+            if let Some(start_q) = timing {
+                rendering.end_op_timing(
+                    ctx,
+                    cmd,
+                    start_q,
+                    "scene",
+                    scene.phase_name().to_owned(),
+                    0,
+                );
+            }
             rendering.invalidate_draw_state();
             scene.images(|surface, _, write| {
                 if write {
@@ -204,7 +234,11 @@ pub(super) fn record_op<'a>(
             });
         }
         Op::TileTransfer(t) => {
+            let timing = rendering.begin_op_timing(ctx, cmd);
             t.record(cmd);
+            if let Some(start_q) = timing {
+                rendering.end_op_timing(ctx, cmd, start_q, "tile", t.timing_label(), 0);
+            }
             rendering.invalidate_heap();
             if t.to_image() {
                 images.write_with(t.image(), P::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE);
@@ -223,7 +257,11 @@ pub(super) fn record_op<'a>(
             images.write_with(d.image(), P::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE);
         }
         Op::CopyImage(c) => {
+            let timing = rendering.begin_op_timing(ctx, cmd);
             c.record(cmd);
+            if let Some(start_q) = timing {
+                rendering.end_op_timing(ctx, cmd, start_q, "img_copy", c.timing_label(), 0);
+            }
             images.read_with(&c.src, P::COPY);
             images.write_with(&c.dst, P::COPY, A::TRANSFER_WRITE);
         }
@@ -267,8 +305,27 @@ pub(super) fn record_op<'a>(
             }
         }
         Op::ClearTexture(c) => {
-            c.encode(cmd);
-            images.write_with(&c.surface, P::CLEAR, A::TRANSFER_WRITE);
+            if let Some(attachment) = inline_clear {
+                let bounds = [vk::ClearRect::default()
+                    .rect(vk::Rect2D {
+                        offset: vk::Offset2D { x: 0, y: 0 },
+                        extent: vk::Extent2D {
+                            width: c.region.extent[0],
+                            height: c.region.extent[1],
+                        },
+                    })
+                    .base_array_layer(0)
+                    .layer_count(1)];
+                unsafe {
+                    ctx.vk
+                        .cmd_clear_attachments(cmd, std::slice::from_ref(&attachment), &bounds);
+                }
+                let (stages, access) = c.attachment_destination();
+                images.record_inline_attachment_write(&c.surface, stages, access);
+            } else {
+                c.encode(cmd);
+                images.write_with(&c.surface, P::CLEAR, A::TRANSFER_WRITE);
+            }
         }
         Op::ColorMask(c) => {
             let s = c.view.surface();

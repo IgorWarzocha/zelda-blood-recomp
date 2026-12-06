@@ -60,7 +60,7 @@ impl Cut<'_> {
         }
     }
 
-    fn write_raw_plane(&mut self, range: Range<u64>, plane: OwnerPlane) {
+    pub(super) fn write_raw_plane(&mut self, range: Range<u64>, plane: OwnerPlane) {
         self.write_raw_plane_inner(range, plane, true);
     }
 
@@ -79,8 +79,20 @@ impl Cut<'_> {
             .serial_for_range(range.start, range.end);
         // This is positive authority for every byte, not absence of a writer.
         // The accepted ledger stays borrowed for the entire cut. Any pending
-        // overlap keeps the ordered overlay path, including Image producers.
-        let retained = if !self.state.pending.current.any_overlap(range.clone()) {
+        // overlap keeps the ordered overlay path, including Image producers,
+        // unless `pending.current` already covers the exact range with `plane`.
+        let pending_overlap = self.state.pending.current.any_overlap_fast(&range);
+        let already_in_pending = pending_overlap
+            && if matches!(plane, OwnerPlane::Raw) {
+                pool_serial.is_some_and(|s| self.state.pending.current.pool_covers_raw(s, &range))
+                    || matches!(
+                        self.state.pending.current.at_covering(&range),
+                        Some((_, OwnerPlane::Raw))
+                    )
+            } else {
+                self.state.pending.current.covers(&range, &plane)
+            };
+        let retained = if !pending_overlap {
             if matches!(plane, OwnerPlane::Raw) {
                 if pool_serial.is_some_and(|s| self.accepted.current.pool_covers_raw(s, &range)) {
                     true
@@ -123,6 +135,11 @@ impl Cut<'_> {
             .is_none_or(|serial| self.state.replicas.pool_may_have_replicas(serial, &range))
         {
             self.state.replicas.invalidate(&range, None);
+        }
+        if already_in_pending {
+            // `pending.current` already covers every byte with `plane`, so both
+            // `host_visible` revocation and `accepted.current` commit already cover it.
+            return;
         }
         if retained {
             // Equal ownership does not establish equal content. Keep the write

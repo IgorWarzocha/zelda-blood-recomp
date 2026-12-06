@@ -14,6 +14,7 @@ mod images;
 mod observation;
 mod ordered;
 mod outputs;
+pub(crate) mod pass_timing;
 mod predicate;
 mod preparation;
 mod raw {
@@ -208,6 +209,17 @@ impl Program {
         self.0.source.metadata().publication.raw_writers.ranges()
     }
 
+    /// The sealed source's exact, coalesced may-write footprint, or `None` if
+    /// the source has not finished sealing yet.
+    pub fn raw_write_ranges_if_sealed(
+        &self,
+    ) -> Option<impl Iterator<Item = std::ops::Range<u64>> + '_> {
+        self.0
+            .source
+            .sealed_metadata()
+            .map(|meta| meta.publication.raw_writers.ranges())
+    }
+
     pub(crate) fn imported_readonly_storage(
         &self,
     ) -> impl Iterator<Item = &crate::PhysicalSlice> + '_ {
@@ -326,7 +338,10 @@ impl Program {
     }
 
     pub fn has_ordered_launches(&self) -> bool {
-        !self.0.source.metadata().late_launches.is_empty()
+        self.0
+            .source
+            .sealed_metadata()
+            .map_or(true, |meta| !meta.late_launches.is_empty())
     }
 
     pub fn bound_launch_count(&self) -> usize {
@@ -609,6 +624,7 @@ impl WorkSummary {
 
 pub(crate) struct Encoding {
     pub(crate) samples: Arc<crate::samples::Effects>,
+    pub(crate) pass_timing: Option<Arc<pass_timing::PassTimings>>,
     _tapes: Vec<tapes::Lease>,
     last_generated_use: AtomicU64,
     has_host_reset_queries: bool,
@@ -680,6 +696,13 @@ impl Encoding {
             .then(|| self.last_query_use.load(Ordering::Acquire))
     }
 
+    pub(crate) fn pending_pass_timing_use(&self) -> Option<u64> {
+        self.pass_timing
+            .as_ref()
+            .map(|pt| pt.last_use())
+            .filter(|&v| v != 0)
+    }
+
     pub(crate) fn retire_host_reset_queries(&self, completed: u64) {
         if !self.has_host_reset_queries || !self.queries_dirty.load(Ordering::Acquire) {
             return;
@@ -714,6 +737,9 @@ impl Encoding {
         if self.has_host_reset_queries {
             self.last_query_use.store(value, Ordering::Release);
             self.queries_dirty.store(true, Ordering::Release);
+        }
+        if let Some(pt) = &self.pass_timing {
+            pt.mark_submitted(value);
         }
         for scene in &self.scene {
             scene.accepted(receipt);

@@ -76,6 +76,8 @@ struct FastMap {
     guarded: Vec<(u64, u64)>,
     /// Sorted, coalesced page runs observed by CPU write/source stamps.
     watched: Vec<(u64, u64)>,
+    /// Conservative sorted, coalesced page runs covered by live COW generations.
+    pending_generations: Vec<(u64, u64)>,
 }
 
 impl FastMap {
@@ -108,33 +110,42 @@ impl FastMap {
         Self::overlaps_sorted(&self.watched, start, end)
     }
 
+    #[inline]
+    fn overlaps_pending_generations(&self, start: u64, end: u64) -> bool {
+        Self::overlaps_sorted(&self.pending_generations, start, end)
+    }
+
     fn find_region(&self, start: u64, end: u64) -> Option<FastRegion> {
         let idx = self.regions.partition_point(|r| r.end <= start);
         let region = *self.regions.get(idx)?;
         (region.start <= start && end <= region.end).then_some(region)
     }
 
-    fn insert_watched(&mut self, start: u64, end: u64) {
+    fn insert_run(runs: &mut Vec<(u64, u64)>, start: u64, end: u64) {
         if start >= end {
             return;
         }
-        let idx = self.watched.partition_point(|&(_, hi)| hi < start);
-        if let Some(slot) = self.watched.get_mut(idx)
+        let idx = runs.partition_point(|&(_, hi)| hi < start);
+        if let Some(slot) = runs.get_mut(idx)
             && end >= slot.0
         {
             slot.0 = slot.0.min(start);
             slot.1 = slot.1.max(end);
             let mut next = idx + 1;
-            while next < self.watched.len() && self.watched[next].0 <= self.watched[idx].1 {
-                self.watched[idx].1 = self.watched[idx].1.max(self.watched[next].1);
+            while next < runs.len() && runs[next].0 <= runs[idx].1 {
+                runs[idx].1 = runs[idx].1.max(runs[next].1);
                 next += 1;
             }
             if next > idx + 1 {
-                self.watched.drain(idx + 1..next);
+                runs.drain(idx + 1..next);
             }
         } else {
-            self.watched.insert(idx, (start, end));
+            runs.insert(idx, (start, end));
         }
+    }
+
+    fn insert_watched(&mut self, start: u64, end: u64) {
+        Self::insert_run(&mut self.watched, start, end);
     }
 
     fn remove_region(&mut self, start: u64, end: u64) {
@@ -311,6 +322,40 @@ impl CpuGuard {
         }
         let mut fast = self.0.fast_map.write().unwrap_or_else(|e| e.into_inner());
         fast.insert_watched(start, end);
+    }
+
+    /// Publish page ranges belonging to newly captured COW generations.
+    /// Acquiring `fast_map.write()` also drains any in-flight `try_fast_write`
+    /// readers, establishing the linearizability cut before capture returns.
+    pub(super) fn publish_pending_generations(&self, ranges: &[(u64, u64)], reset: bool) {
+        let mut fast = self.0.fast_map.write().unwrap_or_else(|e| e.into_inner());
+        if reset {
+            fast.pending_generations.clear();
+        }
+        for &(lo, hi) in ranges {
+            FastMap::insert_run(&mut fast.pending_generations, lo, hi);
+        }
+        self.set_has_pending_generations(!fast.pending_generations.is_empty());
+    }
+
+    pub(super) fn clear_pending_generations(&self) {
+        let mut fast = self.0.fast_map.write().unwrap_or_else(|e| e.into_inner());
+        fast.pending_generations.clear();
+        self.set_has_pending_generations(false);
+    }
+
+    #[inline]
+    pub(super) fn overlaps_pending_generations_fast(&self, address: u64, size: u64) -> bool {
+        if size == 0 || !self.has_pending_generations() {
+            return false;
+        }
+        let Ok((page_start, page_end)) = span(address, size) else {
+            return true;
+        };
+        let Ok(fast) = self.0.fast_map.read() else {
+            return true;
+        };
+        fast.overlaps_pending_generations(page_start, page_end)
     }
 
     #[inline]
@@ -581,39 +626,33 @@ impl CpuGuard {
     }
 
     /// Lock-free / concurrent-RwLock direct canonical guest write bypassing `SharedSpace`
-    /// and `record_write_pages` when unguarded and outside watched stamp ranges.
+    /// and `record_write_pages` when unguarded and outside watched / pending-generation ranges.
     /// Returns `true` if the full write completed safely, or `false` to fall back to `AddressSpace`.
     #[inline]
     pub fn try_fast_write(&self, address: u64, data: &[u8]) -> bool {
         if data.is_empty() {
             return true;
         }
-        if self.has_pending_generations() {
-            return false;
-        }
         let size = data.len() as u64;
         let Some(end) = address.checked_add(size) else {
+            return false;
+        };
+        let Ok((page_start, page_end)) = span(address, size) else {
             return false;
         };
         let Ok(fast) = self.0.fast_map.read() else {
             return false;
         };
-        if self.has_pending_generations() {
-            return false;
-        }
-        let Ok((page_start, page_end)) = span(address, size) else {
-            return false;
-        };
-        if fast.overlaps_guarded(page_start, page_end) {
+        if fast.overlaps_guarded(page_start, page_end)
+            || fast.overlaps_pending_generations(page_start, page_end)
+            || fast.overlaps_watched(page_start, page_end)
+        {
             return false;
         }
         let Some(region) = fast.find_region(address, end) else {
             return false;
         };
         if !region.writable {
-            return false;
-        }
-        if fast.overlaps_watched(page_start, page_end) {
             return false;
         }
         let dst = if region.native {
@@ -699,6 +738,9 @@ impl CpuGuard {
             ));
         }
         state.sync.before_write(self.fd(true), address, size)?;
+        if self.has_pending_generations() && state.sync.generations_empty() {
+            self.clear_pending_generations();
+        }
         for page in (start..end).step_by(PAGE_SIZE as usize) {
             if let Some(view) = state
                 .views

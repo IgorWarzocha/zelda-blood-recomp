@@ -100,7 +100,7 @@ pub(in crate::graphics::native_backend) const fn classify(owner: Owner, name: &s
         b"nvnBufferInitialize" => {
             return S::InitPair {
                 read_bytes: 32,
-                write_bytes: 32,
+                write_bytes: 40,
             };
         }
         b"nvnTextureInitialize" => {

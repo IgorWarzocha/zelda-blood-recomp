@@ -28,24 +28,35 @@ mod abi {
                 None
             }
             "nvnMemoryPoolBuilderSetStorage" | "nvnBufferBuilderSetStorage" => {
-                let n = if name.starts_with("nvnBuffer") { 4 } else { 3 };
-                let bytes: Vec<_> = x[1..n].iter().flat_map(|v| v.to_le_bytes()).collect();
-                call.write(add(obj, 8)?, &bytes)?;
+                let count = if name.starts_with("nvnBuffer") { 3 } else { 2 };
+                let mut bytes = [0u8; 24];
+                for i in 0..count {
+                    put64(&mut bytes, i * 8, x[1 + i]);
+                }
+                call.write(add(obj, 8)?, &bytes[..count * 8])?;
                 None
             }
             "nvnMemoryPoolBuilderGetDevice" | "nvnBufferBuilderGetDevice" => {
-                Some(u64_at(&call.read(obj, 8)?, 0))
+                Some(u64::from_le_bytes(call.read_array::<8>(obj)?))
             }
             "nvnMemoryPoolBuilderGetMemory"
             | "nvnBufferBuilderGetMemoryPool"
-            | "nvnMemoryPoolGetBufferAddress" => Some(u64_at(&call.read(add(obj, 8)?, 8)?, 0)),
+            | "nvnMemoryPoolGetBufferAddress" => {
+                Some(u64::from_le_bytes(call.read_array::<8>(add(obj, 8)?)?))
+            }
             "nvnMemoryPoolBuilderGetSize"
             | "nvnBufferBuilderGetMemoryOffset"
-            | "nvnMemoryPoolGetSize" => Some(u64_at(&call.read(add(obj, 16)?, 8)?, 0)),
-            "nvnBufferBuilderGetSize" => Some(u64_at(&call.read(add(obj, 24)?, 8)?, 0)),
+            | "nvnMemoryPoolGetSize" => {
+                Some(u64::from_le_bytes(call.read_array::<8>(add(obj, 16)?)?))
+            }
+            "nvnBufferBuilderGetSize" => {
+                Some(u64::from_le_bytes(call.read_array::<8>(add(obj, 24)?)?))
+            }
             "nvnMemoryPoolBuilderGetFlags" | "nvnMemoryPoolGetFlags" => {
                 let offset = if name.contains("Builder") { 24 } else { 4 };
-                Some(u64::from(u32_at(&call.read(add(obj, offset)?, 4)?, 0)))
+                Some(u64::from(u32::from_le_bytes(
+                    call.read_array::<4>(add(obj, offset)?)?,
+                )))
             }
 
             _ => return Ok(false),
@@ -156,18 +167,18 @@ pub(in crate::graphics) use coherency::{
     BoundGate, EventValue, FaultCutLoan, IssuePlan, IssuePreparation, NativeRawPage,
     NativeRawPublication, PagePublication, PlanProjection, PreparedIssue, Sample,
 };
+pub(in crate::graphics) use descriptor::Descriptors;
 pub(super) use descriptor::{
     Cached as DescriptorCached, DescriptorIdentity, DescriptorObjects, DescriptorPool,
     DescriptorStamp, DescriptorTexture, DescriptorWitness, Scope as DescriptorScope, TexturePage,
     TexturePageKey, TexturePageSource, lookup_descriptor_pool,
 };
-pub(in crate::graphics) use descriptor::Descriptors;
 pub(super) use pool::EventWord;
 pub(in crate::graphics) use pool::{BufferDirectory, BufferObjects, PoolObjects};
 pub(in crate::graphics) use raw_words::has_in_flight_direct_cpu_write;
 pub(super) use residency::SceneImageKey;
-pub(in crate::graphics) use texture::{TextureObjects, UnpackagedTexture};
 pub(super) use texture::{ClearRegion, PreparedTextureView, TextureBinding, TextureUsage};
+pub(in crate::graphics) use texture::{TextureObjects, UnpackagedTexture};
 
 pub(super) fn invoke(
     guest: &mut GuestDevice,

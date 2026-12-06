@@ -64,15 +64,15 @@ pub(super) fn material(mut effects: Vec<Arc<Effect>>) -> Arc<[Arc<Effect>]> {
     effects.into()
 }
 
-pub(super) fn visit_selected<'a>(
+pub(super) fn visit_selected_arcs<'a>(
     effects: &'a [Arc<Effect>],
     surfaces: Option<&[u64]>,
-    mut visit: impl FnMut(Group<'a>),
+    mut visit: impl FnMut(&'a Arc<Effect>),
 ) {
     match surfaces {
         None => {
             for effect in effects {
-                visit(Group::new(effect));
+                visit(effect);
             }
         }
         Some(surfaces) => {
@@ -81,7 +81,7 @@ pub(super) fn visit_selected<'a>(
                 let tail = &effects[first..];
                 let count = tail.partition_point(|effect| effect.surface() == id);
                 for effect in &tail[..count] {
-                    visit(Group { effect });
+                    visit(effect);
                 }
             }
         }

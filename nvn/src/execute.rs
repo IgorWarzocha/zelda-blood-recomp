@@ -324,6 +324,10 @@ impl Launch {
         matches!(self.action, Action::Indirect(..))
     }
     #[inline]
+    pub(crate) fn graphics_fingerprint(&self) -> Option<[u8; 8]> {
+        self.pipeline.primary_graphics_fingerprint()
+    }
+    #[inline]
     pub(crate) fn compute_trace_info(&self) -> Option<(Option<[u8; 32]>, Option<[u32; 3]>)> {
         match &self.action {
             Action::Dispatch(groups, _) => {

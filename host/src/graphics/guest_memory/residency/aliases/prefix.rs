@@ -25,6 +25,7 @@ pub(in crate::graphics::guest_memory) struct Choices {
     source: u64,
     points: Vec<Option<Prepared>>,
     launches: Vec<nvn::LaunchMaterials>,
+    from_preselected: bool,
 }
 
 impl Choices {
@@ -33,6 +34,9 @@ impl Choices {
     }
 
     pub(in crate::graphics::guest_memory) fn uses_cpu_images(&self, points: &AliasPoints) -> bool {
+        if self.from_preselected {
+            return points.raw_summary().has_cpu_image_inputs;
+        }
         points.iter().zip(&self.points).any(|(point, selected)| {
             let mut used = false;
             point.visit_groups(selected.as_ref(), |group| {
@@ -155,26 +159,49 @@ impl AliasPrefix {
     pub(in crate::graphics::guest_memory) fn preserves_gated_writes(
         &self,
         accepted: &Aliases,
-        points: &[AliasPoint],
+        points: &AliasPoints,
     ) -> bool {
+        let summary = points.raw_summary();
+        if !summary.all_writers_proved {
+            return false;
+        }
+        if summary.unique_write_geometries.is_empty() {
+            return true;
+        }
+        let epoch = accepted.coverage_epoch.0;
+        if summary.all_writers_covered_epoch.load(Ordering::Relaxed) == epoch {
+            return true;
+        }
+        if summary
+            .unique_write_geometries
+            .iter()
+            .all(|geom| geom.committed_coverage.load(Ordering::Relaxed) == epoch)
+        {
+            summary
+                .all_writers_covered_epoch
+                .store(epoch, Ordering::Relaxed);
+            return true;
+        }
         let replicas = if self.initialized {
             &self.state.replicas
         } else {
             &accepted.replicas
         };
-        points.iter().all(|point| {
+        let mut all_committed = true;
+        let ok = points.iter().all(|point| {
             let Some(writers) = &point.writers else {
                 return false;
             };
             writers.images.iter().all(|image| {
                 let coverage = &image.geometry.committed_coverage;
-                let epoch = accepted.coverage_epoch.0;
                 if coverage.load(Ordering::Relaxed) == epoch {
                     return true;
                 }
                 if replicas.owns(image) {
                     if !self.initialized {
                         coverage.store(epoch, Ordering::Relaxed);
+                    } else {
+                        all_committed = false;
                     }
                     return true;
                 }
@@ -189,10 +216,18 @@ impl AliasPrefix {
                 }
                 if committed {
                     coverage.store(epoch, Ordering::Relaxed);
+                } else {
+                    all_committed = false;
                 }
                 true
             })
-        })
+        });
+        if ok && all_committed {
+            summary
+                .all_writers_covered_epoch
+                .store(epoch, Ordering::Relaxed);
+        }
+        ok
     }
 
     /// Optional selection is read-only with respect to the ordered body effects.
@@ -207,12 +242,53 @@ impl AliasPrefix {
         images: &mut LinkImages<'_>,
         loan: &mut WordLoan<'_>,
     ) -> Result<Result<Choices, &'static str>, BootFault> {
+        let summary = points.raw_summary();
         let mut chosen = Choices {
             source: program.lifetime_key().0,
             points: Vec::with_capacity(points.len()),
             launches: Vec::new(),
+            from_preselected: false,
         };
+        if !summary.has_any_selection {
+            loan.finish_operation();
+            chosen.points.resize_with(points.len(), || None);
+            chosen.from_preselected = true;
+            return Ok(Ok(chosen));
+        }
         let mut cut = Cut::new(accepted, &mut self.state);
+        // Whole-chunk O(1) preselected fast path: validate deduplicated selector
+        // words and strided ranges once across the entire program.
+        if summary.all_selections_preselected
+            && cut.validate_summary_preselected(summary, images, loan)
+        {
+            let mut fast_points: Vec<Option<Prepared>> = Vec::with_capacity(points.len());
+            let mut fast_launches: Vec<nvn::LaunchMaterials> =
+                Vec::with_capacity(summary.preselected_binding_points.len());
+            let mut ok = true;
+            for point in points.iter() {
+                if !point.selection {
+                    fast_points.push(None);
+                } else if let Some(mut pre) = point.take_preselected_prepared(images) {
+                    if !pre.bindings.is_empty() {
+                        fast_launches.push(nvn::LaunchMaterials {
+                            at: point.index,
+                            bindings: std::mem::take(&mut pre.bindings),
+                        });
+                    }
+                    fast_points.push(Some(pre));
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok {
+                loan.finish_operation();
+                chosen.points = fast_points;
+                chosen.launches = fast_launches;
+                chosen.from_preselected = true;
+                return Ok(Ok(chosen));
+            }
+        }
         self.word_cache.clear();
         self.strided_cache.clear();
         // Fast path: reuse worker-preselected static CPU selectors when every
@@ -244,6 +320,7 @@ impl AliasPrefix {
                 }
                 chosen.points.push(prepared);
             }
+            chosen.from_preselected = summary.all_selections_preselected;
             return Ok(Ok(chosen));
         }
         // The gate has not executed the body and denies every selector
@@ -260,6 +337,7 @@ impl AliasPrefix {
                     program.writes_raw(start, end)
                         || points.image_writers().blocks_range(start, end)
                 },
+                &mut self.word_cache,
                 &mut self.strided_cache,
             )
         };
@@ -404,23 +482,34 @@ impl AliasPrefix {
                 }
             }
         };
+        let mut chosen = chosen;
         // Whole-chunk O(1) alias-clean + steady-target fast path:
-        // When the entire chunk has no dynamic selection, no raw writes, no raw
-        // producers, no CPU image inputs, all writers proved, raw accesses disjoint
-        // from all live images (accepted + pending + intra-chunk), write-vs-read
+        // Fires when selections are absent, already chosen from preselected, or
+        // all `whole_program_safe` worker-preselected; raw writes are absent or
+        // coalesced into `raw_write_spans` disjoint from all live & chunk images;
+        // no raw producers, no CPU image inputs, all writers proved, write-vs-read
         // image geometries disjoint, all unique read effects ready, and all unique
-        // write effects exclusive-ready, bypass the per-AliasPoint loop completely.
-        if chosen.is_none()
-            && !program.predicates_image_writes()
-            && !summary.has_any_selection
-            && !summary.has_raw_writes
+        // write effects exclusive-ready. Bypasses the per-AliasPoint loop completely.
+        let has_skipped_ops = program.predicates_image_writes()
+            && points.iter().any(|p| program.op_is_skipped(p.index));
+        let selection_eligible = match &chosen {
+            Some(c) => c.from_preselected && !has_skipped_ops,
+            None => {
+                !program.predicates_image_writes()
+                    && summary.all_selections_preselected
+                    && (!program.has_ordered_launches()
+                        || !summary.preselected_binding_points.is_empty())
+            }
+        };
+        let raw_writes_eligible = !summary.has_raw_writes || summary.raw_write_spans_complete;
+        if selection_eligible
+            && raw_writes_eligible
             && !summary.has_cpu_image_inputs
             && !summary.has_raw_producers
             && summary.all_writers_proved
             && program_raw_clean
             && summary.intra_raw_image_disjoint
             && summary.intra_write_read_image_disjoint
-            && !program.has_ordered_launches()
         {
             use std::sync::atomic::Ordering;
             let reads_ready = if summary.unique_read_effects.is_empty() {
@@ -458,24 +547,62 @@ impl AliasPrefix {
                         .group_exclusive_ready(rows::Group::new(eff))
                 })
             {
-                for geom in &summary.unique_write_geometries {
-                    let geom_id = Arc::as_ptr(geom) as usize;
-                    if !self.written_geometries.contains(&geom_id) {
-                        self.written_geometries.push(geom_id);
-                        cut.state.pending.image_writes.record(geom);
+                let fast_launches = if let Some(c) = chosen.as_mut() {
+                    Some(std::mem::take(&mut c.launches))
+                } else if !summary.has_any_selection {
+                    Some(Vec::new())
+                } else if cut.validate_summary_preselected(summary, images, loan) {
+                    if summary.preselected_binding_points.is_empty() {
+                        Some(Vec::new())
+                    } else {
+                        let mut launches =
+                            Vec::with_capacity(summary.preselected_binding_points.len());
+                        let mut ok = true;
+                        for &pt_idx in &summary.preselected_binding_points {
+                            let point = &points[pt_idx];
+                            if let Some(bindings) = point.take_preselected_bindings(images) {
+                                if !bindings.is_empty() {
+                                    launches.push(nvn::LaunchMaterials {
+                                        at: point.index,
+                                        bindings,
+                                    });
+                                }
+                            } else {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        ok.then_some(launches)
                     }
+                } else {
+                    None
+                };
+                if let Some(launches) = fast_launches {
+                    if summary.has_raw_writes && !summary.raw_write_spans.is_empty() {
+                        for range in &summary.raw_write_spans {
+                            cut.write_raw_plane(range.clone(), OwnerPlane::Raw);
+                        }
+                        cut.state.words_gen = cut.state.words_gen.wrapping_add(1);
+                    }
+                    for geom in &summary.unique_write_geometries {
+                        let geom_id = Arc::as_ptr(geom) as usize;
+                        if !self.written_geometries.contains(&geom_id) {
+                            self.written_geometries.push(geom_id);
+                            cut.state.pending.image_writes.record(geom);
+                        }
+                    }
+                    loan.finish_operation();
+                    self.encoding.append(
+                        device,
+                        program,
+                        Step {
+                            bridges: Vec::new(),
+                            launches,
+                            report_demands,
+                        },
+                    );
+                    return Ok(());
                 }
-                loan.finish_operation();
-                self.encoding.append(
-                    device,
-                    program,
-                    Step {
-                        bridges: Vec::new(),
-                        launches: Vec::new(),
-                        report_demands,
-                    },
-                );
-                return Ok(());
             }
         }
         let mut uploads = Vec::new();

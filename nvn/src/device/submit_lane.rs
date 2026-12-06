@@ -131,6 +131,7 @@ impl SubmitLane {
                     samples: SampleLedger::default(),
                     faults: Faults::default(),
                     batch_timestamps: BatchTimestamps::default(),
+                    pending_pass_timings: None,
                     host_points: crate::host_observation::Points::new(&ctx),
                     timestamps: None,
                     host_raw_program: None,
@@ -257,6 +258,7 @@ pub(in crate::device) struct SubmitWorker {
     samples: SampleLedger,
     pub(in crate::device) faults: Faults,
     batch_timestamps: BatchTimestamps,
+    pending_pass_timings: Option<Vec<Arc<crate::program::pass_timing::PassTimings>>>,
     pub(in crate::device) host_points: crate::host_observation::Points,
     timestamps: Option<Clock>,
     host_raw_program: Option<Program>,
@@ -450,6 +452,21 @@ impl SubmitWorker {
                 }
                 encoding.retire_host_reset_queries(u64::MAX);
             }
+            if let Some(prior) = encoding.pending_pass_timing_use() {
+                let progress = match completed {
+                    Some(value) => value,
+                    None => {
+                        let value = self.timeline.completed()?;
+                        completed = Some(value);
+                        value
+                    }
+                };
+                if prior > progress {
+                    self.timeline.wait_value(prior)?;
+                    completed = Some(prior);
+                }
+                self.batch_timestamps.retire(completed.unwrap());
+            }
             shaders |= encoding.has_shaders;
             timestamps |= encoding.has_timestamps();
             scene |= encoding.has_scene();
@@ -580,6 +597,14 @@ impl SubmitWorker {
             let _ = job.host_points_slot.set(host_points.clone());
         }
         let value = job.reserved_tail;
+        if crate::program::pass_timing::enabled() {
+            let timings: Vec<_> = samples
+                .programs
+                .iter()
+                .filter_map(|p| p.0.encoding().ok()?.pass_timing.clone())
+                .collect();
+            self.pending_pass_timings = (!timings.is_empty()).then_some(timings);
+        }
         let result = self.enqueue_seed_consumer(
             buffers,
             seed_acquire,
@@ -593,6 +618,7 @@ impl SubmitWorker {
             value,
             &job.verdict_slot,
         );
+        self.pending_pass_timings = None;
         let trace_accepted_ns = match result {
             Ok(ns) => ns,
             Err(error) => {
@@ -729,7 +755,9 @@ impl SubmitWorker {
                     work.op_work[6],
                 ),
             );
-            if work.rendering_instances == 0 && (work.op_work[0] + work.op_work[1]) > 0 {
+            if (work.op_work[0] + work.op_work[1]) > 0
+                && platform::frame_trace::event_enabled("nvn_compute_batch")
+            {
                 let mut desc = String::new();
                 for p in &samples.programs {
                     p.append_compute_trace(&mut desc);
@@ -1032,20 +1060,22 @@ impl SubmitWorker {
         } else {
             None
         };
-        let gpu_timing = if platform::frame_trace::active() && body_cbs != 0 {
-            if let Some(slot) = self.batch_timestamps.prepare(&self.ctx)? {
-                let insert_at = usize::from(epoch.is_some());
-                buffers.to_mut().insert(
-                    insert_at,
-                    vk::CommandBufferSubmitInfo::default().command_buffer(slot.begin_cmd),
-                );
-                Some(slot)
+        let pass_timings = self.pending_pass_timings.take();
+        let gpu_timing =
+            if (platform::frame_trace::active() || pass_timings.is_some()) && body_cbs != 0 {
+                if let Some(slot) = self.batch_timestamps.prepare(&self.ctx)? {
+                    let insert_at = usize::from(epoch.is_some());
+                    buffers.to_mut().insert(
+                        insert_at,
+                        vk::CommandBufferSubmitInfo::default().command_buffer(slot.begin_cmd),
+                    );
+                    Some(slot)
+                } else {
+                    None
+                }
             } else {
                 None
-            }
-        } else {
-            None
-        };
+            };
         let signals = [vk::SemaphoreSubmitInfo::default()
             .semaphore(self.timeline.semaphore)
             .value(value)
@@ -1164,6 +1194,7 @@ impl SubmitWorker {
                 body_cbs,
                 trace_accepted_ns,
                 self.timeline.trace_id,
+                pass_timings,
             );
         }
         if let Some(slot) = epoch {

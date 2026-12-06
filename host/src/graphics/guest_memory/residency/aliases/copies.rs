@@ -214,6 +214,10 @@ impl Copies {
         partial: bool,
         qualify: impl FnOnce(&mut SourceRuns<'_>) -> Option<(Arc<Image>, nvn::ImageReplica)>,
     ) {
+        let key = Arc::as_ptr(&image.geometry) as usize;
+        if self.targets.contains_key(&key) {
+            return;
+        }
         let mut source = SourceRuns {
             to_raw: &mut self.to_raw,
             to_image: Runs::default(),
@@ -230,9 +234,7 @@ impl Copies {
         } else {
             Target::Raw(image.clone(), source.to_image, partial)
         };
-        self.targets
-            .entry(Arc::as_ptr(&image.geometry) as usize)
-            .or_insert(target);
+        self.targets.insert(key, target);
     }
 
     pub fn seal(mut self, cut: &Cut<'_>) -> SealedCopies {
@@ -308,18 +310,29 @@ impl Copies {
     }
 }
 
+type SubresourceKey = (u64, (u32, u32));
+
 #[derive(Default)]
 struct DirectConflicts {
-    ordinary: FastHashSet<u64>,
-    destinations: FastHashSet<u64>,
-    counts: FastHashMap<(u64, (u32, u32)), usize>,
+    ordinary: FastHashSet<SubresourceKey>,
+    whole_ordinary: FastHashSet<u64>,
+    destinations: FastHashSet<SubresourceKey>,
+    whole_destinations: FastHashSet<u64>,
+    counts: FastHashMap<SubresourceKey, usize>,
 }
 
 impl DirectConflicts {
-    fn key(entry: &Direct) -> (u64, (u32, u32)) {
+    fn dst_key(entry: &Direct) -> SubresourceKey {
         (
             entry.dst.surface.identity(),
             entry.dst.geometry.region.as_ref().unwrap().subresource(),
+        )
+    }
+
+    fn src_key(entry: &Direct) -> SubresourceKey {
+        (
+            entry.src.surface.identity(),
+            entry.src.geometry.region.as_ref().unwrap().subresource(),
         )
     }
 
@@ -328,12 +341,19 @@ impl DirectConflicts {
         for target in targets.values() {
             match target {
                 Target::Raw(image, _, _) => {
-                    conflicts.ordinary.insert(image.surface.identity());
-                    conflicts.destinations.insert(image.surface.identity());
+                    let surface = image.surface.identity();
+                    if let Ok(region) = &image.geometry.region {
+                        let key = (surface, region.subresource());
+                        conflicts.ordinary.insert(key);
+                        conflicts.destinations.insert(key);
+                    } else {
+                        conflicts.whole_ordinary.insert(surface);
+                        conflicts.whole_destinations.insert(surface);
+                    }
                 }
                 Target::Direct(entry) => {
-                    let key = Self::key(entry);
-                    conflicts.destinations.insert(key.0);
+                    let key = Self::dst_key(entry);
+                    conflicts.destinations.insert(key);
                     *conflicts.counts.entry(key).or_default() += 1;
                 }
             }
@@ -342,10 +362,13 @@ impl DirectConflicts {
     }
 
     fn allows(&self, entry: &Direct) -> bool {
-        let key = Self::key(entry);
-        !self.destinations.contains(&entry.src.surface.identity())
-            && !self.ordinary.contains(&key.0)
-            && self.counts[&key] == 1
+        let src = Self::src_key(entry);
+        let dst = Self::dst_key(entry);
+        !self.destinations.contains(&src)
+            && !self.whole_destinations.contains(&src.0)
+            && !self.ordinary.contains(&dst)
+            && !self.whole_ordinary.contains(&dst.0)
+            && self.counts[&dst] == 1
     }
 }
 

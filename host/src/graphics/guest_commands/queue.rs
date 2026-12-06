@@ -111,7 +111,9 @@ impl PresentInbox {
             .remove(&address);
     }
 
-    fn take(&self) -> Result<Vec<(u64, super::super::native_window::PresentJob, Issue)>, BootFault> {
+    fn take(
+        &self,
+    ) -> Result<Vec<(u64, super::super::native_window::PresentJob, Issue)>, BootFault> {
         let mut entries = self
             .entries
             .lock()
@@ -513,11 +515,11 @@ fn builder(state: &State, call: &mut Call<'_>, name: &str) -> Result<bool, BootF
 }
 
 pub(in crate::graphics) struct Prepared {
-    lists: Vec<Arc<List>>,
+    lists: smallvec::SmallVec<[Arc<List>; 8]>,
     values: std::collections::BTreeMap<u64, u64>,
 }
 
-pub(in crate::graphics) struct SelectedLists(Vec<Arc<List>>);
+pub(in crate::graphics) struct SelectedLists(smallvec::SmallVec<[Arc<List>; 8]>);
 
 /// A capacity decline preserves the original captured input without reserving
 /// queue position, synchronisation or native resource owners.

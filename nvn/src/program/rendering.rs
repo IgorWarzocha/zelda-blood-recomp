@@ -1,6 +1,6 @@
 //! Attachment order belongs to one rendering instance. End it only when a
 //! changed target or a real dependency requires a command outside rendering.
-use super::images::Images;
+use super::{images::Images, pass_timing::PassTimingRecorder};
 use crate::{
     TextureView,
     commands::Op,
@@ -8,6 +8,7 @@ use crate::{
     execute::{DrawScope, Launch},
 };
 use ash::vk;
+use std::sync::Arc;
 
 pub(crate) const WORK: usize = 10;
 
@@ -68,6 +69,7 @@ pub(super) struct Rendering<'a> {
     heap: Option<usize>,
     state: crate::draw::DynamicStateCache<'a>,
     rate_reopens: bool,
+    pass_timing: Option<Box<PassTimingRecorder>>,
     // Instances, continued draws, scoped acquires, removed attachment acquires,
     // rate conversions/reuse, color/depth/stencil NONE stores, reused reopens.
     pub(crate) work: [u64; WORK],
@@ -77,6 +79,21 @@ pub(super) struct Rendering<'a> {
 
 fn view(a: &Option<TextureView>, b: &Option<TextureView>) -> bool {
     a.as_ref().map(|v| v.0.handle) == b.as_ref().map(|v| v.0.handle)
+}
+
+/// True when two views address the exact same attachment subresource, format,
+/// and swizzle (even if created with different usage/aspect handle flags).
+pub(super) fn same_attachment_view(a: &TextureView, b: &TextureView) -> bool {
+    if a.0.handle == b.0.handle {
+        return true;
+    }
+    let ai = a.info();
+    let bi = b.info();
+    a.surface().0.handle == b.surface().0.handle
+        && ai.format == bi.format
+        && ai.levels == bi.levels
+        && ai.layers == bi.layers
+        && ai.swizzle == bi.swizzle
 }
 
 impl<'a> Rendering<'a> {
@@ -89,6 +106,49 @@ impl<'a> Rendering<'a> {
 
     pub(super) fn active(&self) -> bool {
         self.current.is_some()
+    }
+
+    pub(super) fn install_pass_timing(&mut self, recorder: PassTimingRecorder) {
+        self.pass_timing = Some(Box::new(recorder));
+    }
+
+    pub(super) fn reset_pass_timing(&self, ctx: &Context, cmd: vk::CommandBuffer) {
+        if let Some(pt) = self.pass_timing.as_deref() {
+            pt.reset(ctx, cmd);
+        }
+    }
+
+    pub(super) fn begin_rp_timing(
+        &mut self,
+        ctx: &Context,
+        cmd: vk::CommandBuffer,
+        draw: &crate::draw::Draw,
+    ) {
+        if let Some(pt) = self.pass_timing.as_deref_mut() {
+            pt.begin_rp(ctx, cmd, draw);
+        }
+    }
+
+    pub(super) fn begin_op_timing(&mut self, ctx: &Context, cmd: vk::CommandBuffer) -> Option<u32> {
+        self.pass_timing.as_deref_mut()?.begin_op(ctx, cmd)
+    }
+
+    pub(super) fn end_op_timing(
+        &mut self,
+        ctx: &Context,
+        cmd: vk::CommandBuffer,
+        start_q: u32,
+        kind: &'static str,
+        label: String,
+        draws: u32,
+    ) {
+        if let Some(pt) = self.pass_timing.as_deref_mut() {
+            pt.end_op(ctx, cmd, start_q, kind, label, draws);
+        }
+    }
+
+    pub(super) fn finish_pass_timing(&mut self) -> Option<Arc<super::pass_timing::PassTimings>> {
+        self.pass_timing.take().and_then(|pt| pt.finish())
     }
 
     pub(super) fn compare_preamble(&mut self, count: u64) {
@@ -152,12 +212,11 @@ impl<'a> Rendering<'a> {
         {
             return None;
         }
-        let target = clear.view.0.handle;
         if clear.aspects == vk::ImageAspectFlags::COLOR {
-            let slot = draw
-                .colors
-                .iter()
-                .position(|v| v.as_ref().is_some_and(|v| v.0.handle == target))?;
+            let slot = draw.colors.iter().position(|v| {
+                v.as_ref()
+                    .is_some_and(|v| same_attachment_view(v, &clear.view))
+            })?;
             if self
                 .open_stores
                 .op(crate::output::AttachmentSlot::Color(slot))
@@ -178,14 +237,20 @@ impl<'a> Rendering<'a> {
             return None;
         }
         if need_depth
-            && (draw.depth.as_ref().is_none_or(|v| v.0.handle != target)
+            && (draw
+                .depth
+                .as_ref()
+                .is_none_or(|v| !same_attachment_view(v, &clear.view))
                 || self.open_stores.op(crate::output::AttachmentSlot::Depth)
                     != vk::AttachmentStoreOp::STORE)
         {
             return None;
         }
         if need_stencil
-            && (draw.stencil.as_ref().is_none_or(|v| v.0.handle != target)
+            && (draw
+                .stencil
+                .as_ref()
+                .is_none_or(|v| !same_attachment_view(v, &clear.view))
                 || self.open_stores.op(crate::output::AttachmentSlot::Stencil)
                     != vk::AttachmentStoreOp::STORE)
         {
@@ -194,6 +259,66 @@ impl<'a> Rendering<'a> {
         Some(
             vk::ClearAttachment::default()
                 .aspect_mask(clear.aspects)
+                .color_attachment(0)
+                .clear_value(clear.value),
+        )
+    }
+
+    /// Return a `vk::ClearAttachment` if `clear` (`Op::ClearTexture`) targets a
+    /// full single-layer attachment of the currently open dynamic rendering instance.
+    pub(super) fn inline_clear_texture(
+        &self,
+        clear: &crate::clear::TextureClear,
+    ) -> Option<vk::ClearAttachment> {
+        let draw = self.current?.draw()?;
+        let aspects = clear.region.aspects;
+        if aspects == vk::ImageAspectFlags::COLOR {
+            let slot = draw.colors.iter().position(|v| {
+                v.as_ref()
+                    .is_some_and(|v| clear.matches_attachment_view(v, draw.area))
+            })?;
+            if self
+                .open_stores
+                .op(crate::output::AttachmentSlot::Color(slot))
+                != vk::AttachmentStoreOp::STORE
+            {
+                return None;
+            }
+            return Some(
+                vk::ClearAttachment::default()
+                    .aspect_mask(vk::ImageAspectFlags::COLOR)
+                    .color_attachment(slot as u32)
+                    .clear_value(clear.value),
+            );
+        }
+        let need_depth = aspects.contains(vk::ImageAspectFlags::DEPTH);
+        let need_stencil = aspects.contains(vk::ImageAspectFlags::STENCIL);
+        if !need_depth && !need_stencil {
+            return None;
+        }
+        if need_depth
+            && (draw
+                .depth
+                .as_ref()
+                .is_none_or(|v| !clear.matches_attachment_view(v, draw.area))
+                || self.open_stores.op(crate::output::AttachmentSlot::Depth)
+                    != vk::AttachmentStoreOp::STORE)
+        {
+            return None;
+        }
+        if need_stencil
+            && (draw
+                .stencil
+                .as_ref()
+                .is_none_or(|v| !clear.matches_attachment_view(v, draw.area))
+                || self.open_stores.op(crate::output::AttachmentSlot::Stencil)
+                    != vk::AttachmentStoreOp::STORE)
+        {
+            return None;
+        }
+        Some(
+            vk::ClearAttachment::default()
+                .aspect_mask(aspects)
                 .color_attachment(0)
                 .clear_value(clear.value),
         )
@@ -261,6 +386,9 @@ impl<'a> Rendering<'a> {
                 *sum += count;
             }
         }
+        if let Some(pt) = self.pass_timing.as_deref_mut() {
+            pt.record_rp_draw(launch);
+        }
     }
 
     /// The separate retained primary or executed secondary CB invalidates
@@ -304,6 +432,9 @@ impl<'a> Rendering<'a> {
         if self.current.take().is_some() {
             self.count_cut(cut);
             unsafe { ctx.vk.cmd_end_rendering(cmd) };
+            if let Some(pt) = self.pass_timing.as_deref_mut() {
+                pt.end_rp(ctx, cmd);
+            }
         }
     }
 }

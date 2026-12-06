@@ -285,6 +285,7 @@ impl<'a> ChunkPrefetch<'a> {
                     let capture = site.capture_invocation_inline(
                         sources,
                         &operands,
+                        Some(local),
                         owner.device,
                         owner.resources,
                         owner.render,
@@ -357,12 +358,13 @@ impl Window {
         owner: &mut Realize<'_>,
         cancelled: &std::sync::atomic::AtomicBool,
     ) -> Result<(), BootFault> {
+        let _chunk_capture = render::DrawTemplate::begin_chunk_capture();
+        let capacity = nvn::CommandCapacity::current().source_operations;
         let mut prefetch = ChunkPrefetch::new(owner.shaders);
         for (idx, step) in steps.iter().enumerate() {
             if cancelled.load(std::sync::atomic::Ordering::Acquire) {
                 break;
             }
-            let capacity = nvn::CommandCapacity::current().source_operations;
             if self
                 .pending
                 .as_ref()
@@ -392,6 +394,7 @@ impl Window {
                             site,
                             sources,
                             &operands,
+                            local,
                             test,
                             owner,
                             prefetched,
@@ -404,6 +407,7 @@ impl Window {
                             site,
                             sources,
                             &operands,
+                            local,
                             owner,
                             prefetched,
                             |owner| {
@@ -584,11 +588,13 @@ impl Window {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn execute_draw_inline(
         &mut self,
         site: &render::DrawTemplate,
         sources: render::DrawSources<'_>,
         operands: &LaunchOperands<'_>,
+        local: &Arc<LocalOwners>,
         owner: &mut Realize<'_>,
         prefetched: Option<Result<Option<render::DrawInvocation>, BootFault>>,
         warm_suffix: impl FnOnce(&mut Realize<'_>),
@@ -606,6 +612,7 @@ impl Window {
             None => site.capture_invocation_inline(
                 sources,
                 operands,
+                Some(local),
                 owner.device,
                 owner.resources,
                 owner.render,
@@ -659,39 +666,32 @@ impl Window {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn execute_conditional_draw_inline(
         &mut self,
         site: &render::DrawTemplate,
         sources: render::DrawSources<'_>,
         operands: &LaunchOperands<'_>,
+        local: &Arc<LocalOwners>,
         test: Condition,
         owner: &mut Realize<'_>,
         prefetched: Option<Result<Option<render::DrawInvocation>, BootFault>>,
         warm_suffix: impl FnOnce(&mut Realize<'_>),
     ) -> Result<(), BootFault> {
-        let mut body = Native::default();
-        body.requirements.contextual();
-        let capture = match body.requirements.modes(owner.modes) {
-            Err(error) => {
-                if let Some(Ok(Some(mut invocation))) = prefetched {
-                    let inputs = std::mem::take(&mut invocation.stages);
-                    owner.shaders.discard_invocations(inputs);
-                }
-                Err(error)
-            }
-            Ok(()) => match prefetched {
-                Some(capture) => capture,
-                None => site.capture_invocation_inline(
-                    sources,
-                    operands,
-                    owner.device,
-                    owner.resources,
-                    owner.render,
-                    owner.shaders,
-                    owner.recording_pool,
-                ),
-            },
+        let capture = match prefetched {
+            Some(capture) => capture,
+            None => site.capture_invocation_inline(
+                sources,
+                operands,
+                Some(local),
+                owner.device,
+                owner.resources,
+                owner.render,
+                owner.shaders,
+                owner.recording_pool,
+            ),
         };
+        let mut failed_body: Option<Native> = None;
         let (invocation, stages) = match capture {
             Ok(Some(mut invocation)) => {
                 let inputs = std::mem::take(&mut invocation.stages);
@@ -707,14 +707,14 @@ impl Window {
                 {
                     Ok(stages) => (Some(invocation), Some(stages)),
                     Err(error) => {
-                        body = failure(error);
+                        failed_body = Some(failure(error));
                         (None, None)
                     }
                 }
             }
             Ok(None) => (None, None),
             Err(error) => {
-                body = failure(error);
+                failed_body = Some(failure(error));
                 (None, None)
             }
         };
@@ -724,8 +724,6 @@ impl Window {
         if let (Some(invocation), Some(stages)) = (invocation, stages) {
             self.admitted += 1;
             if owner.device.caps().conditional_rendering
-                && body.span.programs.is_empty()
-                && body.span.points.is_empty()
                 && invocation.can_inline_conditional(&stages, owner.scene_enabled)
             {
                 let recording = self
@@ -749,9 +747,12 @@ impl Window {
                         let end = recording.native_commands();
                         if end > start {
                             recording.cut_predicate_piece();
+                            if self.pending_gates.is_empty() {
+                                self.pending_gates.reserve(16);
+                            }
                             self.pending_gates.push((start..end, test));
                         }
-                        self.native.requirements.include(&body.requirements)?;
+                        self.native.requirements.modes(owner.modes)?;
                         self.native.requirements.contextual();
                         self.recorded += 1;
                         return Ok(());
@@ -760,9 +761,12 @@ impl Window {
                         let end = recording.native_commands();
                         if end > start {
                             recording.cut_predicate_piece();
+                            if self.pending_gates.is_empty() {
+                                self.pending_gates.reserve(16);
+                            }
                             self.pending_gates.push((start..end, test));
                         }
-                        self.native.requirements.include(&body.requirements)?;
+                        self.native.requirements.modes(owner.modes)?;
                         self.native.requirements.contextual();
                         self.flush_pending_with(owner)?;
                         self.native
@@ -771,6 +775,9 @@ impl Window {
                         return Ok(());
                     }
                     Ok(Some(scene)) => {
+                        let mut body = Native::default();
+                        body.requirements.contextual();
+                        let _ = body.requirements.modes(owner.modes);
                         let mut local_pending = None;
                         let result = body
                             .after_draw(Some(scene), owner, &mut local_pending)
@@ -801,7 +808,7 @@ impl Window {
                         return Ok(());
                     }
                     Err(error) => {
-                        body = failure(error);
+                        let body = failure(error);
                         self.flush_pending_with(owner)?;
                         let conditional = Conditional {
                             test,
@@ -820,6 +827,9 @@ impl Window {
                     }
                 }
             }
+            let mut body = Native::default();
+            body.requirements.contextual();
+            let _ = body.requirements.modes(owner.modes);
             self.flush_pending_with(owner)?;
             let conditional = Conditional {
                 test,
@@ -839,6 +849,12 @@ impl Window {
             self.recorded += usize::from(recorded);
             return Ok(());
         }
+        let body = failed_body.unwrap_or_else(|| {
+            let mut body = Native::default();
+            body.requirements.contextual();
+            let _ = body.requirements.modes(owner.modes);
+            body
+        });
         self.flush_pending_with(owner)?;
         let conditional = Conditional {
             test,

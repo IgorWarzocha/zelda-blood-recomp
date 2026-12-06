@@ -582,13 +582,42 @@ pub(in crate::graphics) fn validate_handles(
     state: &Recorders,
     call: &Call<'_>,
 ) -> Result<(), BootFault> {
-    handles_from_map(&state.lists, call).map(|_| ())
+    with_handle_ids(call, |ids| {
+        let map = state.lists.0.read().unwrap();
+        for &handle in ids {
+            if !map.contains_key(&handle) {
+                return Err(fault(("invalid NVN command handle", handle)));
+            }
+        }
+        Ok(())
+    })
 }
 
-pub(super) fn handles_from_map(lists: &ListMap, call: &Call<'_>) -> Result<Vec<Arc<List>>, BootFault> {
+fn handles_from_map(
+    lists: &ListMap,
+    call: &Call<'_>,
+) -> Result<smallvec::SmallVec<[Arc<List>; 8]>, BootFault> {
+    with_handle_ids(call, |ids| {
+        let map = lists.0.read().unwrap();
+        let mut out = smallvec::SmallVec::with_capacity(ids.len());
+        for &handle in ids {
+            let list = map
+                .get(&handle)
+                .cloned()
+                .ok_or_else(|| fault(("invalid NVN command handle", handle)))?;
+            out.push(list);
+        }
+        Ok(out)
+    })
+}
+
+fn with_handle_ids<T>(
+    call: &Call<'_>,
+    body: impl FnOnce(&[u64]) -> Result<T, BootFault>,
+) -> Result<T, BootFault> {
     let n = count(call.cpu.x[1], 65536)?;
     if n == 0 {
-        return Ok(Vec::new());
+        return body(&[]);
     }
     let mut stack = [0u64; 8];
     let heap;
@@ -607,16 +636,7 @@ pub(super) fn handles_from_map(lists: &ListMap, call: &Call<'_>) -> Result<Vec<A
             .collect::<Vec<_>>();
         &heap
     };
-    let map = lists.0.read().unwrap();
-    let mut out = Vec::with_capacity(n);
-    for &handle in ids {
-        let list = map
-            .get(&handle)
-            .cloned()
-            .ok_or_else(|| fault(("invalid NVN command handle", handle)))?;
-        out.push(list);
-    }
-    Ok(out)
+    body(ids)
 }
 
 fn add(address: u64, offset: u64) -> Result<u64, BootFault> {

@@ -47,7 +47,6 @@ impl Entries {
 #[derive(Clone)]
 pub(in crate::graphics) struct BufferObjects {
     pools: Entries,
-    buffers: buffers::Shared,
     pending_direct_flushes: super::super::coherency::PendingDirectFlushes,
 }
 
@@ -87,12 +86,12 @@ impl BufferObjects {
         let obj = x[0];
         let buffer = name.starts_with("nvnBuffer");
         let (pool, offset, size) = if buffer {
-            let (object, pool_serial, offset, size) = self.buffers.lookup(Some(call.cpu), obj)?;
-            let live = self.pools.require(object)?;
-            if live.serial != pool_serial {
+            let buf = Buffer::read(call, obj)?;
+            let live = self.pools.require(buf.object)?;
+            if live.serial != buf.pool_serial {
                 return Err(fault(("NVN buffer backing has been replaced", obj)));
             }
-            (live, offset, size)
+            (live, buf.offset, buf.size)
         } else {
             let p = self.pools.require(obj)?;
             let size = p.size;
@@ -122,7 +121,9 @@ impl BufferObjects {
             format_args!("bytes={} direct=true", x[2]),
         );
         self.pending_direct_flushes
-            .push(super::super::coherency::DirectFlush::new(&pool, start, x[2])?);
+            .push(super::super::coherency::DirectFlush::new(
+                &pool, start, x[2],
+            )?);
         Ok(true)
     }
 
@@ -144,22 +145,18 @@ impl BufferObjects {
                 let offset = u64_at(&b, 16);
                 let size = u64_at(&b, 24);
                 pool.range(offset, size)?;
-                let mut bytes = [0; 32];
-                bytes[..4].copy_from_slice(b"BUF\0");
-                bytes[8..].copy_from_slice(&b[8..]);
-                call.write(obj, &bytes)?;
-                let buffer = Buffer {
-                    pool,
+                let bytes = Buffer {
                     object,
+                    pool_serial: pool.serial,
                     offset,
                     size,
-                };
-                self.buffers.install(call.cpu, obj, buffer)?;
+                }
+                .encode();
+                call.write(obj, &bytes)?;
                 call.cpu.x[0] = 1;
             }
             "nvnBufferFinalize" => {
                 call.write(obj, &[0; 4])?;
-                self.buffers.remove(call.cpu, obj)?;
             }
             "nvnBufferGetAddress"
             | "nvnBufferMap"
@@ -167,19 +164,18 @@ impl BufferObjects {
             | "nvnBufferGetMemoryPool"
             | "nvnBufferGetMemoryOffset"
             | "nvnBufferGetDebugID" => {
-                let (object, pool_serial, offset, size) =
-                    self.buffers.lookup(Some(call.cpu), obj)?;
-                let live = self.pools.require(object)?;
-                if live.serial != pool_serial {
+                let buf = Buffer::read(call, obj)?;
+                let live = self.pools.require(buf.object)?;
+                if live.serial != buf.pool_serial {
                     return Err(fault(("NVN buffer backing has been replaced", obj)));
                 }
                 call.cpu.x[0] = match name {
-                    "nvnBufferGetAddress" => live.range(offset, size)?,
-                    "nvnBufferGetSize" => size,
-                    "nvnBufferGetMemoryPool" => object,
-                    "nvnBufferGetMemoryOffset" => offset,
+                    "nvnBufferGetAddress" => live.range(buf.offset, buf.size)?,
+                    "nvnBufferGetSize" => buf.size,
+                    "nvnBufferGetMemoryPool" => buf.object,
+                    "nvnBufferGetMemoryOffset" => buf.offset,
                     "nvnBufferGetDebugID" => obj,
-                    "nvnBufferMap" => live.cpu().map_or(0, |a| a + offset),
+                    "nvnBufferMap" => live.cpu().map_or(0, |a| a + buf.offset),
                     _ => unreachable!(),
                 };
             }
@@ -194,7 +190,6 @@ impl Resources {
     pub(in crate::graphics) fn buffer_objects(&self) -> BufferObjects {
         BufferObjects {
             pools: self.pools.entries.clone(),
-            buffers: self.pools.buffers.clone(),
             pending_direct_flushes: self.pending_direct_flushes.clone(),
         }
     }

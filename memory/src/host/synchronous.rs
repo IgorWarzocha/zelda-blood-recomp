@@ -33,6 +33,10 @@ impl Synchronous {
         (self.promoted_bytes, self.copied_generation_bytes)
     }
 
+    pub(super) fn generations_empty(&mut self) -> bool {
+        self.generations.is_empty()
+    }
+
     pub(super) fn before_write(&mut self, fd: i32, addr: u64, size: u64) -> io::Result<()> {
         // Only an admitted native/host CPU write removes WP. The pending
         // record is what the next observation re-arms.
@@ -197,13 +201,13 @@ impl CpuGuard {
     }
 
     pub(super) fn preserve_generations(&self, addr: u64, size: u64) -> io::Result<()> {
-        if !self.has_pending_generations() {
+        if size == 0 || !self.overlaps_pending_generations_fast(addr, size) {
             return Ok(());
         }
         let mut state = self.state()?;
         let result = state.sync.preserve(addr, size);
         if state.sync.generations.is_empty() {
-            self.set_has_pending_generations(false);
+            self.clear_pending_generations();
         }
         result
     }
@@ -221,6 +225,9 @@ impl CpuGuard {
         )?;
         let mut state = self.state()?;
         state.sync.preserve(addr, size)?;
+        if self.has_pending_generations() && state.sync.generations.is_empty() {
+            self.clear_pending_generations();
+        }
         let mut protected = Vec::new();
         let start = addr & !(PAGE_SIZE - 1);
         let first = state.sync.ranges.partition_point(|&(_, hi)| hi <= start);
@@ -339,10 +346,12 @@ impl CpuGuard {
                 return Err(error);
             }
         }
+        let was_empty = sync.generations.is_empty();
         let generation = sync.generations.capture(mappings, all);
         if !all.is_empty() {
-            self.set_has_pending_generations(true);
-            self.sync_fast_readers();
+            self.publish_pending_generations(all, was_empty);
+        } else if was_empty && self.has_pending_generations() {
+            self.clear_pending_generations();
         }
         Ok((generation, promoted))
     }

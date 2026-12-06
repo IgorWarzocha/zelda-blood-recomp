@@ -11,6 +11,7 @@ struct PendingBatchTiming {
     body_cbs: usize,
     submitted_ns: u64,
     timeline_id: u64,
+    pass_timings: Option<Vec<Arc<crate::program::pass_timing::PassTimings>>>,
 }
 
 pub(in crate::device) struct PreparedBatchTiming {
@@ -210,6 +211,7 @@ impl BatchTimestamps {
         body_cbs: usize,
         submitted_ns: u64,
         timeline_id: u64,
+        pass_timings: Option<Vec<Arc<crate::program::pass_timing::PassTimings>>>,
     ) {
         if let Some(ring) = &mut self.ring {
             ring.pending.push_back(PendingBatchTiming {
@@ -218,6 +220,7 @@ impl BatchTimestamps {
                 body_cbs,
                 submitted_ns,
                 timeline_id,
+                pass_timings,
             });
         }
     }
@@ -249,6 +252,9 @@ impl BatchTimestamps {
                     ((t1.wrapping_sub(origin) & ring.mask) as f64 * ring.period).round() as u64;
                 let gpu_ns =
                     ((t1.wrapping_sub(t0) & ring.mask) as f64 * ring.period).round() as u64;
+                if let Some(timings) = &entry.pass_timings {
+                    crate::program::pass_timing::maybe_report_batch(entry.value, gpu_ns, timings);
+                }
                 platform::frame_trace::event(
                     "nvn_gpu_batch",
                     format_args!(

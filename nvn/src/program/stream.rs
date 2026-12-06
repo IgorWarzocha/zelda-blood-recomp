@@ -203,6 +203,7 @@ pub(super) struct Stream<'a> {
 
 pub(super) struct Recorded {
     pub samples: Arc<crate::samples::Effects>,
+    pub pass_timing: Option<Arc<super::pass_timing::PassTimings>>,
     pub execution_bytes: Vec<super::execution_bytes::Capture>,
     pub tapes: Vec<tapes::Lease>,
     pub generated_work: [u64; 10],

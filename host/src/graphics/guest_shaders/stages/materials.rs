@@ -264,7 +264,7 @@ impl std::hash::Hasher for FastHash {
 }
 type FastMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FastHash>>;
 
-const SHARDS: usize = 16;
+const SHARDS: usize = 32;
 // Byte bounds affect optional ownership only, never required realization.
 // Keep the retained material working set bounded so evicted materials release
 // their `HeapPlan` snapshots and upload-arena pages during exploration.
@@ -275,6 +275,140 @@ const SHARD_METADATA_BYTES: usize = retention::METADATA_BYTES / SHARDS;
 // stale-witness sweeps; keep per-shard storage cap large enough that shared
 // arena slabs never cause live Forest material thrashing.
 const SHARD_STORAGE_BYTES: u64 = retention::STORAGE_BYTES;
+
+const THREAD_SELECTION_SETS: usize = 512;
+const THREAD_SELECTION_WAYS: usize = 2;
+const THREAD_SELECTION_LEN: usize = THREAD_SELECTION_SETS * THREAD_SELECTION_WAYS;
+
+struct ThreadSelectionEntry {
+    selections_ptr: usize,
+    hash: u64,
+    product: std::sync::Weak<Product>,
+    scope: std::sync::Weak<DescriptorScope>,
+    exact: bool,
+}
+
+struct ThreadSelections {
+    entries: Vec<Option<ThreadSelectionEntry>>,
+}
+
+impl ThreadSelections {
+    const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn ensure_init(&mut self) {
+        if self.entries.is_empty() {
+            self.entries.resize_with(THREAD_SELECTION_LEN, || None);
+        }
+    }
+}
+
+thread_local! {
+    static THREAD_SELECTIONS: std::cell::RefCell<ThreadSelections> =
+        const { std::cell::RefCell::new(ThreadSelections::new()) };
+}
+
+fn try_thread_selection(
+    selections_ptr: usize,
+    key: &Key,
+    scope: &Arc<DescriptorScope>,
+) -> Option<Selected> {
+    let base = ((key.hash as usize) & (THREAD_SELECTION_SETS - 1)) * THREAD_SELECTION_WAYS;
+    let scope_ptr = Arc::as_ptr(scope);
+    THREAD_SELECTIONS.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if cache.entries.is_empty() {
+            return None;
+        }
+        for way in 0..THREAD_SELECTION_WAYS {
+            let idx = base + way;
+            let mut clear = false;
+            if let Some(entry) = &mut cache.entries[idx]
+                && entry.hash == key.hash
+                && entry.selections_ptr == selections_ptr
+            {
+                if let Some(product) = entry.product.upgrade() {
+                    if *product.cache_key == *key {
+                        let valid =
+                            if product.witnesses.is_empty() || entry.scope.as_ptr() == scope_ptr {
+                                true
+                            } else if scope.qualifies_witnesses(&product.witnesses) {
+                                entry.scope = Arc::downgrade(scope);
+                                true
+                            } else {
+                                clear = true;
+                                false
+                            };
+                        if valid {
+                            let exact = entry.exact;
+                            if way != 0 {
+                                cache.entries.swap(base, idx);
+                            }
+                            product.touch();
+                            return Some(Selected {
+                                product,
+                                exact,
+                                _retirement: None,
+                            });
+                        }
+                    }
+                } else {
+                    clear = true;
+                }
+            }
+            if clear {
+                cache.entries[idx] = None;
+            }
+        }
+        None
+    })
+}
+
+fn remember_thread_selection(
+    selections_ptr: usize,
+    hash: u64,
+    selected: &Selected,
+    scope: &Arc<DescriptorScope>,
+) {
+    let base = ((hash as usize) & (THREAD_SELECTION_SETS - 1)) * THREAD_SELECTION_WAYS;
+    let fresh = ThreadSelectionEntry {
+        selections_ptr,
+        hash,
+        product: Arc::downgrade(&selected.product),
+        scope: Arc::downgrade(scope),
+        exact: selected.exact,
+    };
+    THREAD_SELECTIONS.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        cache.ensure_init();
+        for way in 0..THREAD_SELECTION_WAYS {
+            let idx = base + way;
+            if let Some(entry) = &cache.entries[idx]
+                && entry.product.as_ptr() == fresh.product.as_ptr()
+                && entry.selections_ptr == selections_ptr
+            {
+                cache.entries[idx] = Some(fresh);
+                if way != 0 {
+                    cache.entries.swap(base, idx);
+                }
+                return;
+            }
+        }
+        if cache.entries[base]
+            .as_ref()
+            .is_none_or(|e| e.product.strong_count() == 0)
+        {
+            cache.entries[base] = Some(fresh);
+        } else {
+            let prev_mru = cache.entries[base].replace(fresh);
+            cache.entries[base + 1] = prev_mru;
+        }
+    });
+}
 
 #[derive(Default)]
 struct Shard {
@@ -296,6 +430,9 @@ struct Shard {
 
 pub(super) struct Selections {
     shards: Box<[std::sync::RwLock<Shard>; SHARDS]>,
+    tls_hits: std::sync::atomic::AtomicU64,
+    tls_exact_hits: std::sync::atomic::AtomicU64,
+    tls_directory_hits: std::sync::atomic::AtomicU64,
 }
 
 impl Default for Selections {
@@ -304,6 +441,9 @@ impl Default for Selections {
             shards: Box::new(std::array::from_fn(|_| {
                 std::sync::RwLock::new(Shard::default())
             })),
+            tls_hits: std::sync::atomic::AtomicU64::new(0),
+            tls_exact_hits: std::sync::atomic::AtomicU64::new(0),
+            tls_directory_hits: std::sync::atomic::AtomicU64::new(0),
         }
     }
 }
@@ -312,12 +452,27 @@ impl Selections {
     pub fn select(
         &self,
         key: Key,
-        scope: &DescriptorScope,
+        scope: &Arc<DescriptorScope>,
         build: impl FnOnce(
             &[Option<u32>],
         ) -> Result<(resident::Material, Vec<DescriptorWitness>), BootFault>,
     ) -> Result<Selected, BootFault> {
         use std::sync::atomic::Ordering::Relaxed;
+        let self_ptr = self as *const Self as usize;
+        let key_hash = key.hash;
+        if let Some(hit) = try_thread_selection(self_ptr, &key, scope) {
+            if platform::frame_trace::configured() {
+                self.tls_hits.fetch_add(1, Relaxed);
+                if !hit.witnesses.is_empty() {
+                    if hit.exact {
+                        self.tls_exact_hits.fetch_add(1, Relaxed);
+                    } else {
+                        self.tls_directory_hits.fetch_add(1, Relaxed);
+                    }
+                }
+            }
+            return Ok(hit);
+        }
         let shard_lock = &self.shards[key.shard()];
         {
             let shard = shard_lock.read().unwrap();
@@ -335,6 +490,8 @@ impl Selections {
                         }
                     }
                 }
+                drop(shard);
+                remember_thread_selection(self_ptr, key_hash, &hit, scope);
                 return Ok(hit);
             }
         }
@@ -377,6 +534,8 @@ impl Selections {
                         }
                     }
                 }
+                drop(shard);
+                remember_thread_selection(self_ptr, key_hash, &hit, scope);
                 return Ok(hit);
             }
             if exact {
@@ -420,6 +579,9 @@ impl Selections {
                 charge,
                 position: position.unwrap_or_else(|| shard.place(key.clone())),
             };
+            if shard.entries.is_empty() {
+                shard.entries.reserve(64);
+            }
             shard.retained.retain(&entry.charge);
             if let Some(revoked) = shard.entries.insert(key, entry) {
                 shard.retained.release(&revoked.charge);
@@ -431,6 +593,7 @@ impl Selections {
                 shard.trim(scope, &mut dropped, sweep_stale);
             }
             drop(shard);
+            remember_thread_selection(self_ptr, key_hash, &selected, scope);
             if !dropped.is_empty() {
                 crate::graphics::guest_commands::offload_drop(dropped);
             }
@@ -452,7 +615,7 @@ impl Selections {
 
     pub fn totals(&self) -> (u64, u64, u64) {
         use std::sync::atomic::Ordering::Relaxed;
-        let (mut hits, mut builds, mut rows) = (0, 0, 0);
+        let (mut hits, mut builds, mut rows) = (self.tls_hits.load(Relaxed), 0, 0);
         for shard_lock in self.shards.iter() {
             let shard = shard_lock.read().unwrap();
             hits += shard.hits.load(Relaxed);
@@ -464,7 +627,12 @@ impl Selections {
 
     pub fn receipt_totals(&self) -> (u64, u64, u64, u64) {
         use std::sync::atomic::Ordering::Relaxed;
-        let (mut slot, mut dir, mut exact, mut dir_hits) = (0, 0, 0, 0);
+        let (mut slot, mut dir, mut exact, mut dir_hits) = (
+            0,
+            0,
+            self.tls_exact_hits.load(Relaxed),
+            self.tls_directory_hits.load(Relaxed),
+        );
         for shard_lock in self.shards.iter() {
             let shard = shard_lock.read().unwrap();
             slot += shard.slot_receipts;

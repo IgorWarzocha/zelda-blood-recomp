@@ -19,6 +19,71 @@ const MAX_WORK_JOBS: usize = 2048;
 // Keep small fragments unencoded so `OrderedBatch` continues to fuse them into
 // shared command buffers, render passes, entry barriers and query flushes.
 const MIN_PREENCODE_OPS: usize = 32;
+
+/// Returns true if an op participates in occlusion queries, timestamps, or
+/// predicate comparisons. Pre-encoding such a chunk in isolation would flush
+/// queries early (`q_fin` / `cut_query`) and block cross-chunk `sample_policies`
+/// and `OrderedBatch` deferred-output coalescing.
+fn op_has_query_or_compare(op: &crate::commands::Op) -> bool {
+    use crate::commands::Op;
+    match op {
+        Op::SampleReport(..)
+        | Op::SampleBoundary(..)
+        | Op::SampleReduce(_)
+        | Op::Timestamp(_)
+        | Op::Compare(_) => true,
+        Op::Launch(launch) => launch.samples.is_some(),
+        _ => false,
+    }
+}
+
+/// Returns true if `op` unconditionally executes outside any render pass and
+/// closes any open render pass without fusing into adjacent draws (no draw,
+/// attachment clear, hoistable buffer copy/fill, or in-RP barrier).
+fn is_rp_boundary_op(op: &crate::commands::Op) -> bool {
+    use crate::commands::Op;
+    match op {
+        Op::Launch(launch) => launch.draw().is_none(),
+        Op::Barrier(barrier) => barrier.global_scope(),
+        Op::TileTransfer(_)
+        | Op::Astc(_)
+        | Op::ReadBlocks(_)
+        | Op::CopyImage(_)
+        | Op::Regions(_)
+        | Op::ColorMask(_)
+        | Op::StencilMask(_)
+        | Op::Image(_)
+        | Op::InitializeImage(_)
+        | Op::EventSignal(_)
+        | Op::Scene(_)
+        | Op::HostRead(_)
+        | Op::HostRaw(_) => true,
+        Op::Clear(_)
+        | Op::ClearTexture(_)
+        | Op::Copy { .. }
+        | Op::CopyRegions(_)
+        | Op::Fill { .. }
+        | Op::Compare(_)
+        | Op::Timestamp(_)
+        | Op::SampleBoundary(..)
+        | Op::SampleReport(..)
+        | Op::SampleReduce(_) => false,
+    }
+}
+
+/// Pre-encode a standalone chunk inline only when doing so cannot fragment a
+/// render pass at entry or exit, break cross-chunk clear/copy fusion, or flush
+/// queries/reports prematurely. All other chunks still seal and project inline,
+/// then fuse cleanly in `OrderedBatch` across up to 24-32 fragments / 1024 ops.
+fn chunk_can_preencode(source: &Source) -> bool {
+    let (Some(first), Some(last)) = (source.ops.first(), source.ops.last()) else {
+        return false;
+    };
+    is_rp_boundary_op(first)
+        && is_rp_boundary_op(last)
+        && !source.ops.iter().any(op_has_query_or_compare)
+}
+
 pub use owned::PreparedMetadata;
 
 type Notify = Arc<dyn Fn() + Send + Sync>;
@@ -345,6 +410,7 @@ impl Preparation {
             && source.ops.len() >= MIN_PREENCODE_OPS
             && source.metadata().late_launches.is_empty()
             && source.can_group()
+            && chunk_can_preencode(&source)
             && source.uploads_ready()?;
         let program = if eligible {
             let tapes = ctx.tape_retirement.get().and_then(Weak::upgrade);

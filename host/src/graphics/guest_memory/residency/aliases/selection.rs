@@ -104,12 +104,40 @@ pub(super) struct Bound {
 /// Worker-prepared static CPU-authored selector result, validated on
 /// `nvn-queue-progr` via O(1) writer-disjointness + word checks.
 pub(super) struct Preselected {
-    words: smallvec::SmallVec<[(u64, u32); 8]>,
-    strided: smallvec::SmallVec<[(u64, u32, u64); 2]>,
-    whole_program_safe: bool,
-    mapping_revision: u64,
-    image_epoch: u64,
-    prepared: Prepared,
+    pub(super) words: smallvec::SmallVec<[(u64, u32); 8]>,
+    pub(super) strided: smallvec::SmallVec<[(u64, u32, u64); 2]>,
+    pub(super) whole_program_safe: bool,
+    pub(super) mapping_revision: u64,
+    pub(super) image_epoch: u64,
+    pub(super) groups: Arc<[Operands]>,
+    bindings: Vec<nvn::MaterialBinding>,
+    /// `(material_index, chosen_slots)` for every group with `ordered_count() != 0`,
+    /// letting cached programs reuse `Preselected` across frames via O(1)
+    /// `DescriptorMaterial::resolve_ready` after initial `bindings` are moved.
+    pub(super) ordered_slots: Box<[(usize, Option<Box<[usize]>>)]>,
+}
+
+impl Preselected {
+    fn take_or_resolve_bindings(
+        &mut self,
+        materials: &[Bound],
+    ) -> Option<Vec<nvn::MaterialBinding>> {
+        if self.ordered_slots.is_empty() {
+            return Some(Vec::new());
+        }
+        if !self.bindings.is_empty() {
+            return Some(std::mem::take(&mut self.bindings));
+        }
+        let mut out = Vec::with_capacity(self.ordered_slots.len());
+        for (mat_idx, slots) in &self.ordered_slots {
+            let binding = materials[*mat_idx]
+                .material
+                .resolve_ready(slots.as_deref())
+                .ok()??;
+            out.push(binding);
+        }
+        Some(out)
+    }
 }
 
 pub(in crate::graphics::guest_memory) struct AliasPoint {
@@ -289,7 +317,7 @@ pub(super) struct Prepared {
     pub bindings: Vec<nvn::MaterialBinding>,
 }
 
-enum Operands {
+pub(super) enum Operands {
     Ordered {
         replacement: Arc<[Arc<Effect>]>,
         // Predicate admission moves the native bindings into LaunchMaterials
@@ -540,9 +568,10 @@ impl AliasPoint {
         // completely lock-free; acquire `images.try_entries()` only if an ordered material
         // actually requires `effect_only`, aborting without blocking if contended.
         let mut bindings = Vec::new();
+        let mut ordered_slots = Vec::new();
         let mut groups = Vec::with_capacity(selected.len());
         let mut entries_guard: Option<std::sync::MutexGuard<'_, Entries>> = None;
-        for (group, chosen) in self.materials.iter().zip(selected) {
+        for (mat_idx, (group, chosen)) in self.materials.iter().zip(selected).enumerate() {
             if group.qualifier.is_some() && chosen.is_none() {
                 all_ok = false;
                 break;
@@ -552,6 +581,7 @@ impl AliasPoint {
                     all_ok = false;
                     break;
                 };
+                ordered_slots.push((mat_idx, chosen.map(Vec::into_boxed_slice)));
                 let surfaces = binding.selected_surfaces();
                 let writers_only = binding.material().ordered_count() != 0;
                 let mut matched = Vec::new();
@@ -622,10 +652,9 @@ impl AliasPoint {
                 whole_program_safe: whole_program_safe.get(),
                 mapping_revision: pools.revision,
                 image_epoch,
-                prepared: Prepared {
-                    groups: groups.into(),
-                    bindings,
-                },
+                groups: groups.into(),
+                bindings,
+                ordered_slots: ordered_slots.into_boxed_slice(),
             });
         }
     }
@@ -808,8 +837,18 @@ impl AliasPoint {
         selected: Option<&'a Prepared>,
         mut visit: impl FnMut(Group<'a>),
     ) {
+        self.visit_effect_arcs(selected.map(|p| p.groups.as_ref()), |effect| {
+            visit(Group::new(effect));
+        });
+    }
+
+    pub(super) fn visit_effect_arcs<'a>(
+        &'a self,
+        selected_groups: Option<&'a [Operands]>,
+        mut visit: impl FnMut(&'a Arc<Effect>),
+    ) {
         for (index, group) in self.materials.iter().enumerate() {
-            let (effects, surfaces) = match selected.map(|p| &p.groups[index]) {
+            let (effects, surfaces) = match selected_groups.map(|g| &g[index]) {
                 Some(Operands::Ordered {
                     replacement,
                     surfaces,
@@ -817,11 +856,45 @@ impl AliasPoint {
                 Some(Operands::Existing(surfaces)) => (group.effects.as_ref(), surfaces.as_deref()),
                 None => (group.effects.as_ref(), None),
             };
-            rows::visit_selected(effects, surfaces, &mut visit);
+            rows::visit_selected_arcs(effects, surfaces, &mut visit);
         }
         if let Some(effect) = &self.images {
-            visit(Group::new(effect));
+            visit(effect);
         }
+    }
+
+    /// Borrow/resolve a previously validated `Preselected` without repeating
+    /// word checks (caller already validated `ProgramRawSummary`'s deduplicated
+    /// selector words and strided ranges across the whole chunk).
+    pub(super) fn take_preselected_prepared(&self, images: &LinkImages<'_>) -> Option<Prepared> {
+        let mut guard = self.preselected.lock().ok()?;
+        let pre = guard.as_mut()?;
+        if pre.mapping_revision != images.pools.descriptor_map_revision()
+            || pre.image_epoch != images.registry.install_epoch()
+        {
+            *guard = None;
+            return None;
+        }
+        let bindings = pre.take_or_resolve_bindings(&self.materials)?;
+        Some(Prepared {
+            groups: pre.groups.clone(),
+            bindings,
+        })
+    }
+
+    pub(super) fn take_preselected_bindings(
+        &self,
+        images: &LinkImages<'_>,
+    ) -> Option<Vec<nvn::MaterialBinding>> {
+        let mut guard = self.preselected.lock().ok()?;
+        let pre = guard.as_mut()?;
+        if pre.mapping_revision != images.pools.descriptor_map_revision()
+            || pre.image_epoch != images.registry.install_epoch()
+        {
+            *guard = None;
+            return None;
+        }
+        pre.take_or_resolve_bindings(&self.materials)
     }
 }
 
@@ -911,6 +984,37 @@ impl Cut<'_> {
             && pre.image_epoch == images.registry.install_epoch()
     }
 
+    /// Validate a whole-chunk `ProgramRawSummary`'s deduplicated preselected
+    /// epochs, strided ranges, and selector words in one pass.
+    pub(super) fn validate_summary_preselected(
+        &self,
+        summary: &points::ProgramRawSummary,
+        images: &LinkImages<'_>,
+        loan: &mut WordLoan<'_>,
+    ) -> bool {
+        if summary.preselected_mapping_revision != images.pools.descriptor_map_revision()
+            || summary.preselected_image_epoch != images.registry.install_epoch()
+        {
+            return false;
+        }
+        let accepted_words = &self.accepted.words;
+        let pending_words = &self.state.pending.words;
+        for &(phys, step, count) in &summary.preselected_strided {
+            if !accepted_words.visit_direct_strided(pending_words, phys, step, count, None) {
+                return false;
+            }
+        }
+        for &(bda, expected) in &summary.preselected_words {
+            let Ok((actual, _)) = accepted_words.read_checked(pending_words, loan, bda) else {
+                return false;
+            };
+            if actual != expected {
+                return false;
+            }
+        }
+        true
+    }
+
     pub(super) fn try_take_preselected(
         &mut self,
         point: &AliasPoint,
@@ -923,7 +1027,7 @@ impl Cut<'_> {
             return None;
         }
         let mut guard = point.preselected.lock().ok()?;
-        let pre = guard.as_ref()?;
+        let pre = guard.as_mut()?;
         if require_whole_program && !pre.whole_program_safe {
             return None;
         }
@@ -952,16 +1056,11 @@ impl Cut<'_> {
                 return None;
             }
         }
-        // Only consume (take) when `bindings` is non-empty (MaterialBinding is not Clone).
-        // When `bindings` is empty, share `Arc<[Operands]>` in O(1) without heap allocs.
-        if pre.prepared.bindings.is_empty() {
-            Some(Prepared {
-                groups: pre.prepared.groups.clone(),
-                bindings: Vec::new(),
-            })
-        } else {
-            guard.take().map(|p| p.prepared)
-        }
+        let bindings = pre.take_or_resolve_bindings(&point.materials)?;
+        Some(Prepared {
+            groups: pre.groups.clone(),
+            bindings,
+        })
     }
 
     pub(super) fn select_into(
@@ -1017,6 +1116,7 @@ impl Cut<'_> {
         point: &AliasPoint,
         loan: &mut WordLoan<'_>,
         blocked: impl Fn(u64, u64) -> bool,
+        cache: &mut WordCache,
         strided_cache: &mut StridedCache,
     ) -> Option<Vec<Option<Vec<usize>>>> {
         let accepted_words = &self.accepted.words;
@@ -1025,10 +1125,15 @@ impl Cut<'_> {
         point.selected(
             blocked,
             |input| {
-                accepted_words
+                if let Some(word) = cache.get(input.physical) {
+                    return Some(word);
+                }
+                let word = accepted_words
                     .read_checked(pending_words, loan, input.physical)
                     .ok()
-                    .map(|(word, _)| word)
+                    .map(|(word, _)| word)?;
+                cache.insert(input.physical, word);
+                Some(word)
             },
             |physical, step, count, key_range, accept| {
                 visit_strided_cached(
