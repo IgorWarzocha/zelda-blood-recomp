@@ -1,12 +1,10 @@
 use crate::{
     Error, Pool, Preparation, Program, Recorder, Recording, Submission, context::Context,
-    fault::Faults, map::Maps, retirement::Debt, timeline::Timeline,
+    map::Maps, retirement::Debt, timeline::Timeline,
 };
 use ash::vk;
 use std::{
-    borrow::Cow,
-    collections::VecDeque,
-    sync::{Arc, atomic::Ordering},
+    sync::{Arc, OnceLock, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -97,7 +95,7 @@ mod host_timestamps {
     use std::sync::{Arc, Weak};
 
     #[derive(Default)]
-    pub(super) struct Demand(Vec<(Weak<Buffer>, u64)>);
+    pub(crate) struct Demand(Vec<(Weak<Buffer>, u64)>);
 
     impl Demand {
         pub(super) fn observed(&mut self, slice: &PhysicalSlice) {
@@ -111,7 +109,7 @@ mod host_timestamps {
             }
         }
 
-        pub(super) fn destinations<'a>(&self, programs: &'a [Program]) -> Vec<&'a Span> {
+        pub(crate) fn destinations<'a>(&self, programs: &'a [Program]) -> Vec<&'a Span> {
             let mut spans: Vec<&Span> = Vec::new();
             if self.0.is_empty() {
                 return spans;
@@ -127,36 +125,41 @@ mod host_timestamps {
             spans
         }
 
-        fn contains(&self, span: &Span) -> bool {
+        pub(crate) fn contains(&self, span: &Span) -> bool {
             self.0.iter().any(|(allocation, offset)| {
                 allocation.as_ptr() == Arc::as_ptr(&span.buffer) && *offset == span.offset
             })
         }
+
+        pub(crate) fn is_empty(&self) -> bool {
+            self.0.is_empty()
+        }
     }
 }
+pub(crate) use host_timestamps::Demand as HostTimestampDemand;
 mod mapped_uploads;
+use mapped_uploads::MappedUploads;
 mod raw_host_release;
 pub(crate) use raw_host_release::trace as trace_raw_host_release;
 mod submit;
+use submit::BatchTimestamps;
+pub(crate) use submit::writes_host_imported_ops;
+mod submit_lane;
 mod texture_lane;
 pub(crate) mod texture_producer;
 
 pub struct Device {
-    samples: crate::samples::Ledger,
     pub(crate) native_tapes: Arc<crate::program::tapes::Cache>,
     last_tape_budget: Option<Instant>,
-    retirement: crate::retirement::Retirement,
     pub(crate) preparation: Preparation,
     pub(crate) page_table: Arc<crate::PageTable>,
-    pub(crate) timestamps: Option<crate::timestamp::Clock>,
+    pub(crate) timestamp_engine: Option<Arc<crate::timestamp::Engine>>,
     pub(crate) report_executor: Option<Arc<crate::timestamp::Engine>>,
     ctx: Arc<Context>,
     timeline: Arc<Timeline>,
     pub(crate) maps: Maps,
     pub(crate) readbacks: crate::readback::Arena,
-    faults: Faults,
-    batch_timestamps: submit::BatchTimestamps,
-    host_points: crate::host_observation::Points,
+    host_points_supported: bool,
     pub(crate) predicates: crate::predicate::Admission,
     pub(crate) events: Option<Arc<crate::event::Engine>>,
     host_timestamps: host_timestamps::Demand,
@@ -164,10 +167,12 @@ pub struct Device {
     host_raw_cut: Option<Submission>,
     submitted: u64,
     deferred_graphics_wait: Option<u64>,
-    mapped_uploads: mapped_uploads::MappedUploads,
-    pending: VecDeque<(u64, Program)>,
-    texture_consumers: texture_lane::Consumers,
+    mapped_uploads: MappedUploads,
     pub(crate) new_images: Vec<std::sync::Weak<crate::surface::Image>>,
+    // Field drop order: drop submit_lane BEFORE retirement so the submit
+    // worker finishes and joins while retirement is still running.
+    submit_lane: submit_lane::SubmitLane,
+    retirement: crate::retirement::Retirement,
 }
 
 impl Device {
@@ -213,18 +218,22 @@ impl Device {
         let _ = ctx
             .owner_retirement
             .set(Arc::downgrade(&retirement.progress));
+        let host_points_supported = crate::host_observation::Points::new(&ctx).supported;
+        let submit_lane = submit_lane::SubmitLane::start(
+            ctx.clone(),
+            timeline.clone(),
+            maps.clone(),
+            preparation.clone(),
+            retirement.progress.clone(),
+        )?;
         Ok(Self {
-            samples: Default::default(),
             native_tapes,
             last_tape_budget: None,
-            retirement,
             preparation,
             page_table,
-            timestamps: None,
+            timestamp_engine: None,
             report_executor: None,
-            faults: Default::default(),
-            batch_timestamps: Default::default(),
-            host_points: crate::host_observation::Points::new(&ctx),
+            host_points_supported,
             predicates: Default::default(),
             events: None,
             host_timestamps: Default::default(),
@@ -237,9 +246,59 @@ impl Device {
             submitted: 0,
             deferred_graphics_wait: None,
             mapped_uploads: Default::default(),
-            pending: VecDeque::new(),
-            texture_consumers: Default::default(),
             new_images: Vec::new(),
+            submit_lane,
+            retirement,
+        })
+    }
+
+    pub(crate) fn install_timestamp_clock(
+        &mut self,
+        clock: crate::timestamp::Clock,
+    ) -> Result<(), Error> {
+        self.timestamp_engine = Some(clock.engine.clone());
+        self.submit_lane.install_timestamp_clock(clock)
+    }
+
+    pub(in crate::device) fn reserve_timeline(&mut self, stride: u64) -> Result<u64, Error> {
+        let value = self
+            .submitted
+            .checked_add(stride)
+            .ok_or(Error::Invalid("timeline exhausted"))?;
+        self.submitted = value;
+        Ok(value)
+    }
+
+    pub(in crate::device) fn enqueue_empty(
+        &mut self,
+        waits: &[(usize, vk::SemaphoreSubmitInfo<'static>)],
+    ) -> Result<Submission, Error> {
+        self.timeline.check_alive()?;
+        let reserved_tail = self.reserve_timeline(1)?;
+        let trace_accepted_ns = if self.timeline.trace_id != 0 {
+            platform::frame_trace::now_ns()
+        } else {
+            0
+        };
+        let verdict_slot = Arc::new(OnceLock::new());
+        let mapped_uploads = std::mem::take(&mut self.mapped_uploads);
+        let deferred_graphics_wait = self.deferred_graphics_wait.take();
+        let job = submit_lane::EnqueueJob {
+            waits: waits.to_vec(),
+            mapped_uploads,
+            deferred_graphics_wait,
+            reserved_tail,
+            verdict_slot: verdict_slot.clone(),
+        };
+        self.submit_lane.send_enqueue(job)?;
+        Ok(Submission {
+            timeline: self.timeline.clone(),
+            value: reserved_tail,
+            trace_accepted_ns,
+            verdict: Some(crate::timeline::VerdictSlot::Deferred(verdict_slot)),
+            released_timestamps: None,
+            event_points: None,
+            host_points: None,
         })
     }
 
@@ -286,9 +345,10 @@ impl Device {
     }
     pub fn unmap(&mut self, start: u64) -> Result<(), Error> {
         let end = self.maps.mapping_end(start)?;
+        self.submit_lane.flush()?;
         if self.submitted > self.timeline.completed()? {
             self.timeline.wait_value(self.submitted)?;
-            self.release(self.submitted)?;
+            self.submit_lane.release_through(self.submitted)?;
         }
         self.page_table.unmap(start, end - start);
         self.maps.unmap(start)
@@ -369,7 +429,7 @@ impl Device {
     /// Order future accesses after this producer without parking the submitting CPU.
     pub fn queue_wait(&mut self, s: &Submission) -> Result<Submission, Error> {
         let wait = self.queue_wait_info(s)?;
-        self.enqueue(Cow::Borrowed(&[]), &[(0, wait)], false, false, Vec::new())
+        self.enqueue_empty(&[(0, wait)])
     }
 
     /// An idle wait has no new native commands. Keep its original producer
@@ -393,30 +453,30 @@ impl Device {
         // A pending mapped CPU flush still needs its original transfer and
         // completion. Keep the established wider receipt for that real work.
         let uploads = !self.mapped_uploads.is_empty();
-        self.drain_mapped_uploads()?;
+        let drained = if uploads {
+            Some(self.enqueue_empty(&[])?)
+        } else {
+            None
+        };
         self.timeline.check_alive()?;
-        self.faults.status()?;
         let wait = self.deferred_graphics_wait.get_or_insert(0);
         *wait = (*wait).max(producer.value);
-        if !uploads {
-            return Ok(exact.clone());
+        if let Some(receipt) = drained {
+            return Ok(receipt);
         }
-        Ok(Submission {
-            timeline: self.timeline.clone(),
-            value: self.submitted,
-            trace_accepted_ns: 0,
-            verdict: self.faults.last.clone(),
-            released_timestamps: None,
-            event_points: None,
-            host_points: None,
-        })
+        Ok(exact.clone())
     }
 
     pub(crate) fn flush_graphics_wait(&mut self) -> Result<(), Error> {
         if self.deferred_graphics_wait.is_some() || !self.mapped_uploads.is_empty() {
-            self.enqueue(Cow::Borrowed(&[]), &[], false, false, Vec::new())?;
+            self.enqueue_empty(&[])?;
         }
         Ok(())
+    }
+
+    /// Wait for every queued submission on `nvn-submit` to reach `vkQueueSubmit2`.
+    pub(crate) fn flush_submit_lane(&self) -> Result<(), Error> {
+        self.submit_lane.flush()
     }
 
     pub(super) fn queue_wait_info(
@@ -443,17 +503,17 @@ impl Device {
     pub(crate) fn after_external_copy(&mut self) -> Result<Submission, Error> {
         // The original renderer has submitted the guest image read on this exact
         // queue. Fence that prefix for guest texture reuse, not compositor WSI.
-        self.enqueue(Cow::Borrowed(&[]), &[], false, false, Vec::new())
+        self.enqueue_empty(&[])
     }
     /// Capture the last shader verdict ordered before this WSI blit. Keep this
     /// receipt with the frame; a later lookup would include unrelated producers.
     pub fn present_fault_dependency(&self) -> Option<Submission> {
-        let last = self.faults.last.as_ref()?;
+        let last = self.submit_lane.last_verdict()?;
         Some(Submission {
             timeline: self.timeline.clone(),
             value: last.value,
             trace_accepted_ns: 0,
-            verdict: Some(last.clone()),
+            verdict: Some(crate::timeline::VerdictSlot::Ready(last)),
             released_timestamps: None,
             event_points: None,
             host_points: None,
@@ -465,9 +525,8 @@ impl Device {
     /// Ordered linking needs completed physical slots before selecting a new
     /// executable. Poll once for the whole issue cut, never once per draw.
     pub(crate) fn retire_for_linking(&mut self) -> Result<(), Error> {
-        if !self.pending.is_empty() {
-            self.retire()?;
-        }
+        let _ = self.timeline.completed()?;
+        self.submit_lane.retire_async();
         let launch_cache = &self.preparation.0.launch_cache;
         if self
             .last_tape_budget
@@ -492,61 +551,7 @@ impl Device {
     }
 
     pub fn retire(&mut self) -> Result<u64, Error> {
-        let completed = self.timeline.completed()?;
-        self.release(completed)?;
-        Ok(completed)
-    }
-    fn release(&mut self, value: u64) -> Result<(), Error> {
-        let initials = self.texture_consumers.retire(value);
-        if !initials.is_empty() {
-            let count = initials.len();
-            self.retirement
-                .release("image-initial", count, value, Debt::new(count, 0), initials);
-        }
-        self.timeline.track(self.preparation.0.seeds.retire())?;
-        if let Some(clock) = &mut self.timestamps {
-            clock.retire(value);
-        }
-        let count = self.pending.partition_point(|p| p.0 <= value);
-        if count != 0 {
-            use platform::frame_trace as trace;
-            trace::event(
-                "nvn_graphics_transfer_retirement",
-                format_args!(
-                    "completed={value} physical_owners={count} timeline={}",
-                    self.timeline.trace_id
-                ),
-            );
-            let begin = trace::event_enabled("nvn_retirement").then(trace::now_ns);
-            let mut returns = crate::program::tapes::Returns::default();
-            let timeline = self.timeline.trace_id;
-            let completed = self
-                .pending
-                .drain(..count)
-                .map(|(receipt, program)| {
-                    program.retire_physical((timeline, receipt), value, &mut returns)
-                })
-                .collect::<Vec<_>>();
-            let detached = begin.map(|_| trace::now_ns());
-            let discarded = returns.publish();
-            if let Some((begin, detached)) = begin.zip(detached) {
-                trace::event(
-                    "nvn_retirement",
-                    format_args!(
-                        "kind=physical-prepare route=issuer programs={count} completed={value} detached_ns={detached} begin_ns={begin} end_ns={} discarded_tapes={} tape_bytes={}",
-                        trace::now_ns(),
-                        discarded.owners,
-                        discarded.tape_bytes,
-                    ),
-                );
-            }
-            let debt = Debt::new(count + discarded.owners, discarded.tape_bytes);
-            self.retirement
-                .release("physical", count, value, debt, (discarded, completed));
-        }
-        self.host_points.retire(value);
-        self.batch_timestamps.retire(value);
-        self.timeline.track(self.faults.retire(value))
+        self.submit_lane.retire_sync()
     }
 
     /// Relinquish issued host list owners. Physical submissions have their
@@ -562,7 +567,7 @@ impl Device {
         if !s.wait_physical(u64::MAX)? {
             return Err(vk::Result::TIMEOUT.into());
         }
-        self.release(s.value)
+        self.submit_lane.release_through(s.value)
     }
 
     /// An explicit CPU reader gets a private copy after the copy's own receipt.
@@ -610,6 +615,7 @@ impl Drop for Device {
         if let Err(error) = self.drain_mapped_uploads() {
             eprintln!("nvn: mapped upload shutdown: {error:?}");
         }
+        self.submit_lane.shutdown();
         self.preparation.0.seeds.close();
         unsafe {
             let _queue = self.ctx.renderer.queue_lock();

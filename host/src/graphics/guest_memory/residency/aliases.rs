@@ -32,9 +32,8 @@ mod diag {
 
     #[inline]
     pub(super) fn active() -> bool {
-        let enabled = *ENABLED.get_or_init(|| {
-            std::env::var_os("ZELDA_LOG_ALIAS_BRIDGES").is_some_and(|v| v == "1")
-        });
+        let enabled = *ENABLED
+            .get_or_init(|| std::env::var_os("ZELDA_LOG_ALIAS_BRIDGES").is_some_and(|v| v == "1"));
         enabled && LOG_COUNT.load(Ordering::Relaxed) < MAX_LOGS
     }
 
@@ -95,8 +94,12 @@ mod diag {
         pub formats: Vec<(nvn::abi::Format, usize)>,
         pub miss_samples: Vec<(usize, &'static str, usize, usize, usize)>,
         pub op_bridges: Vec<(usize, bool, usize, usize, Option<nvn::abi::Format>, usize)>,
-        pub direct_reject_pairs:
-            Vec<(Option<nvn::abi::Format>, Option<nvn::abi::Format>, &'static str, usize)>,
+        pub direct_reject_pairs: Vec<(
+            Option<nvn::abi::Format>,
+            Option<nvn::abi::Format>,
+            &'static str,
+            usize,
+        )>,
     }
 
     impl BridgeDiag {
@@ -554,6 +557,57 @@ impl AliasBatch<nvn::BatchRecording> {
             diag: self.diag,
         })
     }
+
+    pub(in crate::graphics::guest_memory) fn submit_recording_after_releasing_seeded(
+        self,
+        aliases: &Aliases,
+        device: &mut nvn::Device,
+        producer: Option<&nvn::Submission>,
+        raw: &[nvn::PhysicalSlice],
+        blocked: usize,
+        leading_seed: Option<nvn::Program>,
+    ) -> Result<(AliasBatch<()>, nvn::Submission), BootFault> {
+        let Self {
+            programs,
+            pending,
+            replicas,
+            bridges,
+            bytes,
+            direct,
+            diag,
+        } = self;
+        aliases.revoke_writers(&pending);
+        let receipt = programs
+            .submit_after_releasing_seeded(device, producer, raw, blocked, leading_seed)
+            .map_err(fault)?;
+        if direct != 0 {
+            platform::frame_trace::event(
+                "nvn_alias_image_replica",
+                format_args!("batch={} copies={direct}", receipt.value()),
+            );
+        }
+        if bridges != 0 {
+            platform::frame_trace::event(
+                "nvn_alias_transfers_accepted",
+                format_args!(
+                    "batch={} transfers={bridges} direct={direct} exact_bytes={bytes}",
+                    receipt.value(),
+                ),
+            );
+        }
+        Ok((
+            AliasBatch {
+                programs: (),
+                pending,
+                replicas,
+                bridges,
+                bytes,
+                direct,
+                diag,
+            },
+            receipt,
+        ))
+    }
 }
 
 impl AliasBatch {
@@ -612,13 +666,7 @@ impl Resources {
     ) -> Result<(), BootFault> {
         self.import_guarded_images(device, work.texture_surfaces())?;
         self.aliases.sync_pools(&self.pools);
-        let plan = AliasPoints::build(
-            self.pools.geometry(),
-            &self.images,
-            &work,
-            0,
-            false,
-        )?;
+        let plan = AliasPoints::build(self.pools.geometry(), &self.images, &work, 0, false)?;
         let programs = [work];
         let batch = self.aliases.prepare(
             device,
@@ -650,9 +698,9 @@ impl Aliases {
         }
     }
 
-    pub fn commit(
+    pub fn commit<P>(
         &mut self,
-        batch: AliasBatch,
+        batch: AliasBatch<P>,
         receipt: &nvn::Submission,
         fault_releases: &[nvn::PhysicalSlice],
     ) {
@@ -759,7 +807,10 @@ impl Aliases {
         }
     }
 
-    pub(in crate::graphics::guest_memory) fn sync_pools(&mut self, pools: &super::super::pool::Index) {
+    pub(in crate::graphics::guest_memory) fn sync_pools(
+        &mut self,
+        pools: &super::super::pool::Index,
+    ) {
         let rev = pools.physical_ranges_rev();
         if self.pool_index_rev == rev {
             return;
@@ -824,7 +875,8 @@ impl Aliases {
             self.words.retire(range.clone());
             raw_words::clear_direct_image_shadows(&range);
             self.replicas.invalidate(&range, None);
-            self.current.set(range, OwnerPlane::CpuSeed, &self.pool_index);
+            self.current
+                .set(range, OwnerPlane::CpuSeed, &self.pool_index);
         }
         self.current.maybe_refresh_image_extents(&self.pool_index);
     }

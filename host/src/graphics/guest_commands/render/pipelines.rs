@@ -198,6 +198,77 @@ struct Installed {
     prepared: AtomicBool,
 }
 
+const THREAD_PIPELINE_SETS: usize = 256;
+const THREAD_PIPELINE_WAYS: usize = 2;
+const THREAD_PIPELINE_LEN: usize = THREAD_PIPELINE_SETS * THREAD_PIPELINE_WAYS;
+
+struct ThreadPipelineEntry {
+    cache_ptr: usize,
+    hash: u64,
+    key: Key,
+    pipeline: Pipeline,
+}
+
+struct ThreadPipelines {
+    entries: Vec<Option<ThreadPipelineEntry>>,
+}
+
+impl ThreadPipelines {
+    const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn ensure_init(&mut self) {
+        if self.entries.is_empty() {
+            self.entries.resize_with(THREAD_PIPELINE_LEN, || None);
+        }
+    }
+}
+
+thread_local! {
+    static THREAD_PIPELINES: std::cell::RefCell<ThreadPipelines> =
+        const { std::cell::RefCell::new(ThreadPipelines::new()) };
+}
+
+#[inline]
+fn pipeline_key_hash(
+    cache_ptr: usize,
+    stages: &StageSet<[u8; 32]>,
+    descriptors: &[BindingLayout],
+    fetch: Option<&Fetch>,
+    colors: &[vk::Format],
+    fixed: &Fixed,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = platform::fast_hash::FastHasher::default();
+    cache_ptr.hash(&mut h);
+    stages.hash(&mut h);
+    descriptors.hash(&mut h);
+    fetch.hash(&mut h);
+    colors.hash(&mut h);
+    fixed.hash(&mut h);
+    h.finish()
+}
+
+#[inline]
+fn normalize_fixed(fixed: &mut Fixed, colors_len: usize) {
+    if fixed.color == 0 && fixed.channel_mask == 0 && fixed.blend == [0; 8] {
+        return;
+    }
+    for (slot, blend) in fixed.blend.iter_mut().enumerate() {
+        if slot >= colors_len {
+            *blend = 0;
+            fixed.color &= !(1 << slot);
+            fixed.channel_mask &= !(15 << (4 * slot));
+        } else {
+            *blend = raster::blend_equation(fixed.color & (1 << slot) != 0, *blend);
+        }
+    }
+}
+
 /// A draw procedure retains its original installed executable directly.
 #[derive(Default)]
 pub(super) struct Retained {
@@ -205,14 +276,21 @@ pub(super) struct Retained {
 }
 
 impl Retained {
-    fn get(&self, key: &Key) -> Option<&Pipeline> {
+    #[inline]
+    fn matches_borrowed(
+        &self,
+        stages: &StageSet<[u8; 32]>,
+        descriptors: &Arc<[BindingLayout]>,
+        fetch: Option<&Arc<Fetch>>,
+        colors: &Arc<[vk::Format]>,
+        fixed: &Fixed,
+    ) -> Option<&Pipeline> {
         let (old, pipeline) = self.last.as_ref()?;
-        (old.stages == key.stages
-            && old.fixed == key.fixed
-            && (Arc::ptr_eq(&old.descriptors, &key.descriptors)
-                || old.descriptors == key.descriptors)
-            && (Arc::ptr_eq(&old.colors, &key.colors) || old.colors == key.colors)
-            && match (&old.fetch, &key.fetch) {
+        (old.stages == *stages
+            && old.fixed == *fixed
+            && (Arc::ptr_eq(&old.descriptors, descriptors) || old.descriptors == *descriptors)
+            && (Arc::ptr_eq(&old.colors, colors) || old.colors == *colors)
+            && match (&old.fetch, fetch) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
                 (None, None) => true,
                 _ => false,
@@ -288,15 +366,7 @@ impl Key {
         colors: Arc<[vk::Format]>,
         mut fixed: Fixed,
     ) -> Self {
-        for (slot, blend) in fixed.blend.iter_mut().enumerate() {
-            if slot >= colors.len() {
-                *blend = 0;
-                fixed.color &= !(1 << slot);
-                fixed.channel_mask &= !(15 << (4 * slot));
-            } else {
-                *blend = raster::blend_equation(fixed.color & (1 << slot) != 0, *blend);
-            }
-        }
+        normalize_fixed(&mut fixed, colors.len());
         Self {
             stages: artifacts.map(|stage| stage.map(|a| a.fingerprint)),
             descriptors,
@@ -465,43 +535,116 @@ impl Cache {
         assembly: &Assembly,
         scene_enabled: bool,
         rate: vk::FragmentShadingRateCombinerOpKHR,
-        retained: Option<&mut Retained>,
+        template_state: Option<&std::sync::Mutex<super::template::State>>,
     ) -> Result<DrawPipeline, BootFault> {
         let artifacts = assembly
             .stages
             .each_ref()
             .map(|s| s.as_ref().map(|s| &s.artifact));
-        let key = Key::new(
-            artifacts.map(|stage| stage.map(Arc::as_ref)),
-            assembly.schema.clone(),
-            (!device.caps().dynamic_vertex_input && artifacts[0].is_some())
-                .then(|| inputs.fetch().clone()),
-            attachments.formats.clone(),
-            Fixed {
-                rate,
-                ..Fixed::key(
-                    graphics,
-                    topology,
-                    restart,
-                    attachments.samples,
-                    attachments.depth_format,
-                    attachments.stencil_format,
-                    modes.negative_one_to_one,
-                    device.caps(),
-                    artifacts[3].is_some(),
-                )
-            },
-        );
+        let stages = artifacts.map(|stage| stage.map(|a| a.fingerprint));
+        let fetch =
+            (!device.caps().dynamic_vertex_input && artifacts[0].is_some()).then(|| inputs.fetch());
+        let mut fixed = Fixed {
+            rate,
+            ..Fixed::key(
+                graphics,
+                topology,
+                restart,
+                attachments.samples,
+                attachments.depth_format,
+                attachments.stencil_format,
+                modes.negative_one_to_one,
+                device.caps(),
+                artifacts[3].is_some(),
+            )
+        };
+        normalize_fixed(&mut fixed, attachments.formats.len());
         let composite = scene_enabled
             && assembly.stages[1].as_ref().and_then(|s| s.scene_stage())
                 == Some(n::ScenePostprocessStage::Composite);
-        if let Some(pipeline) = retained.as_deref().and_then(|slot| slot.get(&key)) {
+        let cache_ptr = self as *const Self as usize;
+        let hash = pipeline_key_hash(
+            cache_ptr,
+            &stages,
+            &assembly.schema,
+            fetch.map(Arc::as_ref),
+            &attachments.formats,
+            &fixed,
+        );
+        let base = ((hash as usize) & (THREAD_PIPELINE_SETS - 1)) * THREAD_PIPELINE_WAYS;
+        let tls_hit = THREAD_PIPELINES.with(|cell| {
+            let mut cache = cell.borrow_mut();
+            if cache.entries.is_empty() {
+                return None;
+            }
+            for way in 0..THREAD_PIPELINE_WAYS {
+                let idx = base + way;
+                if let Some(entry) = &cache.entries[idx]
+                    && entry.cache_ptr == cache_ptr
+                    && entry.hash == hash
+                    && entry.key.stages == stages
+                    && entry.key.fixed == fixed
+                    && (Arc::ptr_eq(&entry.key.descriptors, &assembly.schema)
+                        || entry.key.descriptors == assembly.schema)
+                    && (Arc::ptr_eq(&entry.key.colors, &attachments.formats)
+                        || entry.key.colors == attachments.formats)
+                    && match (&entry.key.fetch, fetch) {
+                        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+                        (None, None) => true,
+                        _ => false,
+                    }
+                {
+                    let hit = entry.pipeline.clone();
+                    if way != 0 {
+                        cache.entries.swap(base, idx);
+                    }
+                    return Some(hit);
+                }
+            }
+            None
+        });
+        if let Some(pipeline) = tls_hit {
             return Ok(DrawPipeline {
-                original: pipeline.clone(),
+                original: pipeline,
                 composite,
             });
         }
-        let retain_key = retained.is_some().then(|| key.clone());
+        if let Some(state_lock) = template_state {
+            let guard = state_lock.lock().unwrap();
+            if let Some(pipeline) = guard.pipeline.matches_borrowed(
+                &stages,
+                &assembly.schema,
+                fetch,
+                &attachments.formats,
+                &fixed,
+            ) {
+                let hit = pipeline.clone();
+                let key = guard.pipeline.last.as_ref().unwrap().0.clone();
+                drop(guard);
+                THREAD_PIPELINES.with(|cell| {
+                    let mut cache = cell.borrow_mut();
+                    cache.ensure_init();
+                    let old = cache.entries[base].replace(ThreadPipelineEntry {
+                        cache_ptr,
+                        hash,
+                        key,
+                        pipeline: hit.clone(),
+                    });
+                    cache.entries[base + 1] = old;
+                });
+                return Ok(DrawPipeline {
+                    original: hit,
+                    composite,
+                });
+            }
+        }
+        let key = Key {
+            stages,
+            descriptors: assembly.schema.clone(),
+            fetch: fetch.cloned(),
+            colors: attachments.formats.clone(),
+            fixed,
+        };
         let hit = {
             let guard = self.installed.read().unwrap();
             guard.get(&key).map(|installed| {
@@ -521,7 +664,7 @@ impl Cache {
             hit
         } else {
             let mut guard = self.installed.write().unwrap();
-            let installed = match guard.entry(key) {
+            let installed = match guard.entry(key.clone()) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => {
                     let key = e.key();
@@ -573,9 +716,24 @@ impl Cache {
             }
             installed.pipeline.clone()
         };
-        if let (Some(slot), Some(key)) = (retained, retain_key) {
-            slot.install(key, pipeline.clone());
+        if let Some(state_lock) = template_state {
+            state_lock
+                .lock()
+                .unwrap()
+                .pipeline
+                .install(key.clone(), pipeline.clone());
         }
+        THREAD_PIPELINES.with(|cell| {
+            let mut cache = cell.borrow_mut();
+            cache.ensure_init();
+            let old = cache.entries[base].replace(ThreadPipelineEntry {
+                cache_ptr,
+                hash,
+                key,
+                pipeline: pipeline.clone(),
+            });
+            cache.entries[base + 1] = old;
+        });
 
         Ok(DrawPipeline {
             original: pipeline,

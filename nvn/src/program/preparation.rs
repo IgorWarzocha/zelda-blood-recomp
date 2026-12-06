@@ -16,6 +16,9 @@ use work_queue::WorkQueue;
 // Shared admission for independent metadata and immutable upload jobs.
 // Exhaustion retains the original deferred-inline path, never a false receipt.
 const MAX_WORK_JOBS: usize = 2048;
+// Keep small fragments unencoded so `OrderedBatch` continues to fuse them into
+// shared command buffers, render passes, entry barriers and query flushes.
+const MIN_PREENCODE_OPS: usize = 32;
 pub use owned::PreparedMetadata;
 
 type Notify = Arc<dyn Fn() + Send + Sync>;
@@ -148,7 +151,7 @@ impl RecordingPool {
         notify: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, Error> {
         let cpus = thread::available_parallelism().map_or(1, usize::from);
-        let default_count = (cpus / 2).clamp(4, 8);
+        let default_count = cpus.saturating_sub(4).clamp(4, 12);
         let count = std::env::var("ZELDA_NVN_RECORD_WORKERS")
             .ok()
             .and_then(|value| value.parse::<usize>().ok())
@@ -312,6 +315,60 @@ impl Preparation {
             Some(PendingJob::Deferred(Arc::downgrade(queue), job))
         };
         drop(progress);
+        ctx.work.ops.fetch_add(ops, Ordering::Relaxed);
+        Ok(program)
+    }
+
+    /// Seal an unconditional chunk inline on the calling worker (skipping the
+    /// second `Work::Program` queue hop), run any structural client projection
+    /// inline, and pre-encode eligible chunks directly into `Product::Ready`
+    /// using thread-sharded `Context::program_storage()`.
+    pub fn finish_chunk_inline(
+        &self,
+        mut recording: Recording,
+        retain: bool,
+        project: Option<Box<dyn FnOnce(&Program) + Send>>,
+    ) -> Result<Program, Error> {
+        let admission = recording.validate(self.context(), &self.0.mappings);
+        let ready = matches!(recording.pipelines_ready(), Ok(true));
+        let admission_error = if ready {
+            admission?;
+            None
+        } else {
+            admission.err()
+        };
+        let ops = recording.native_commands() as u64;
+        let (source, footprint, ctx, revision) =
+            Source::detach(recording, self.window_extent(), ready, admission_error);
+        source.seal(footprint);
+        let eligible = ready
+            && source.ops.len() >= MIN_PREENCODE_OPS
+            && source.metadata().late_launches.is_empty()
+            && source.can_group()
+            && source.uploads_ready()?;
+        let program = if eligible {
+            let tapes = ctx.tape_retirement.get().and_then(Weak::upgrade);
+            Compiled::build_chunk_ready(
+                &ctx,
+                source,
+                revision,
+                self.0.clock.get(),
+                tapes.as_ref(),
+                !retain,
+            )?
+        } else {
+            Compiled::unencoded(
+                source,
+                ctx.clone(),
+                revision,
+                Product::Linking(Some(Box::default())),
+            )
+        };
+        if let Some(project) = project
+            && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| project(&program))).is_err()
+        {
+            eprintln!("nvn: inline input projection panicked; use ordered admission");
+        }
         ctx.work.ops.fetch_add(ops, Ordering::Relaxed);
         Ok(program)
     }

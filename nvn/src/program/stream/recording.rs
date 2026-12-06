@@ -7,7 +7,7 @@ use crate::{
     hazards::{BufferScope, Hazards},
     program::{
         buffers, compare_batch, dependencies,
-        encode::record_op,
+        encode::{FusedClears, record_op},
         images::Images,
         outputs,
         rendering::{Command, Cut, Rendering},
@@ -292,6 +292,142 @@ fn plan_rp_copy_hoists(
     run_end
 }
 
+struct FusedClearPlan<'a> {
+    target_draw: usize,
+    skip_clears: smallvec::SmallVec<[usize; 8]>,
+    skip_pos: usize,
+    clears: FusedClears<'a>,
+}
+
+/// Scan forward from an unpredicated single-layer `Op::Clear` outside an open
+/// render pass to fold consecutive matching attachment clears into the first
+/// upcoming draw's `vkCmdBeginRendering(LOAD_OP_CLEAR)`.
+fn plan_rp_clear_fusion<'a>(
+    entries: &[super::Entry<'a>],
+    head_index: usize,
+    stop: usize,
+    first_clear: &'a crate::clear::Clear,
+    outputs: &outputs::Pending,
+    dependencies: &dependencies::Pending,
+) -> Option<FusedClearPlan<'a>> {
+    let mut pending: smallvec::SmallVec<[(usize, &'a crate::clear::Clear); 8]> =
+        smallvec::SmallVec::new();
+    pending.push((head_index, first_clear));
+    for idx in (head_index + 1)..stop {
+        let next = entries[idx];
+        if next.report_cut {
+            return None;
+        }
+        // CRITICAL: filter semantic outputs before calling `outputs.before`,
+        // which panics with `unreachable!` on Timestamp/SampleReport/SampleBoundary.
+        match next.op {
+            Op::Timestamp(_) | Op::SampleReport(..) | Op::SampleBoundary(..) => continue,
+            Op::Barrier(barrier) => {
+                if barrier.global_scope() || dependencies.will_emit(next.op) {
+                    return None;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        if outputs.before(next.op, next.gate).is_some() || dependencies.will_emit(next.op) {
+            return None;
+        }
+        match next.op {
+            Op::Clear(c) if next.gate.is_none() && c.layers == 1 => {
+                if pending.len() >= 16 {
+                    return None;
+                }
+                pending.push((idx, c));
+            }
+            Op::Copy { .. } if next.gate.is_none() => {}
+            Op::Launch(head_launch) => {
+                let head_draw = head_launch.draw()?;
+                let mut attachment = crate::draw::AttachmentClears::default();
+                let mut surfaces: smallvec::SmallVec<
+                    [(
+                        &'a crate::Surface,
+                        vk::PipelineStageFlags2,
+                        vk::AccessFlags2,
+                    ); 4],
+                > = smallvec::SmallVec::new();
+                for &(_, c) in &pending {
+                    if c.area != head_draw.area {
+                        return None;
+                    }
+                    let target = c.view.0.handle;
+                    if c.aspects == vk::ImageAspectFlags::COLOR {
+                        let slot = head_draw
+                            .colors
+                            .iter()
+                            .position(|v| v.as_ref().is_some_and(|v| v.0.handle == target))?;
+                        if slot >= attachment.colors.len() {
+                            return None;
+                        }
+                        attachment.colors[slot] = Some(c.value);
+                    } else {
+                        let ds_mask = vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL;
+                        if c.aspects.is_empty() || !(c.aspects & !ds_mask).is_empty() {
+                            return None;
+                        }
+                        if c.aspects.contains(vk::ImageAspectFlags::DEPTH) {
+                            if head_draw
+                                .depth
+                                .as_ref()
+                                .is_none_or(|v| v.0.handle != target)
+                            {
+                                return None;
+                            }
+                            attachment.depth = Some(unsafe { c.value.depth_stencil.depth });
+                        }
+                        if c.aspects.contains(vk::ImageAspectFlags::STENCIL) {
+                            if head_draw
+                                .stencil
+                                .as_ref()
+                                .is_none_or(|v| v.0.handle != target)
+                            {
+                                return None;
+                            }
+                            attachment.stencil = Some(unsafe { c.value.depth_stencil.stencil });
+                        }
+                    }
+                    let surface = c.view.surface();
+                    let (stages, access) = c.destination(false);
+                    if let Some((_, s_stages, s_access)) = surfaces
+                        .iter_mut()
+                        .find(|(s, _, _)| s.0.handle == surface.0.handle)
+                    {
+                        *s_stages |= stages;
+                        *s_access |= access;
+                    } else {
+                        surfaces.push((surface, stages, access));
+                    }
+                }
+                if head_launch.image_uses().iter().any(|u| {
+                    !u.attachment_only
+                        && surfaces
+                            .iter()
+                            .any(|(s, _, _)| s.0.handle == u.surface.0.handle)
+                }) {
+                    return None;
+                }
+                let skip_clears = pending[1..].iter().map(|&(i, _)| i).collect();
+                return Some(FusedClearPlan {
+                    target_draw: idx,
+                    skip_clears,
+                    skip_pos: 0,
+                    clears: FusedClears {
+                        attachment,
+                        surfaces,
+                    },
+                });
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 pub(in crate::program) fn record_owned<'a>(
     ctx: &Arc<Context>,
     streams: impl Iterator<Item = Stream<'a>> + Clone,
@@ -467,6 +603,7 @@ fn record_prepared<'a>(
     let mut batches = batches.iter().peekable();
     let mut emitted = None;
     let mut hoisted = std::collections::VecDeque::<usize>::new();
+    let mut fused_clear: Option<FusedClearPlan<'a>> = None;
     let mut report_cuts = Vec::new();
     let mut entry_index = 0;
     let mut first_segment = true;
@@ -492,6 +629,7 @@ fn record_prepared<'a>(
     let mut deferred_outputs = None;
     loop {
         let boundary = chain.segment(|cmd| {
+            rendering.reset_command_buffer();
             if first_segment {
                 if let Some(barrier) = &entry_barrier {
                     unsafe {
@@ -654,6 +792,7 @@ fn record_prepared<'a>(
                         &mut seen,
                         &mut buffer_work,
                     )?);
+                    rendering.invalidate_heap();
                     rendering.compare_preamble(batch.rows.len() as u64);
                     emitted = Some(batch.rows.iter().copied().peekable());
                 }
@@ -668,6 +807,12 @@ fn record_prepared<'a>(
                 }
                 if hoisted.front() == Some(&cur_index) {
                     hoisted.pop_front();
+                    continue;
+                }
+                if let Some(plan) = &mut fused_clear
+                    && plan.skip_clears.get(plan.skip_pos) == Some(&cur_index)
+                {
+                    plan.skip_pos += 1;
                     continue;
                 }
                 let mut ops = entries[entry_index..]
@@ -729,6 +874,7 @@ fn record_prepared<'a>(
                         rendering.end(ctx, cmd, Cut::Command(Command::ImageTransfer));
                         entry_index += run.len() - 1;
                         tiling::record(run, cmd, &mut seen, &mut images, &mut detile_work);
+                        rendering.invalidate_heap();
                         dependencies.record(op);
                         continue;
                     }
@@ -747,6 +893,32 @@ fn record_prepared<'a>(
                             None,
                         )?;
                     } else {
+                        if !rendering.active()
+                            && !entry.report_cut
+                            && entry.gate.is_none()
+                            && fused_clear.is_none()
+                            && let Op::Clear(first_clear) = op
+                            && first_clear.layers == 1
+                        {
+                            let mut stop = entries.len().min(cur_index + 64);
+                            if let Some((r, _)) = native.peek() {
+                                stop = stop.min(r.start);
+                            }
+                            if let Some(b) = batches.peek() {
+                                stop = stop.min(b.head);
+                            }
+                            if let Some(plan) = plan_rp_clear_fusion(
+                                &entries,
+                                cur_index,
+                                stop,
+                                first_clear,
+                                &outputs,
+                                &dependencies,
+                            ) {
+                                fused_clear = Some(plan);
+                                continue;
+                            }
+                        }
                         if !rendering.active()
                             && !entry.report_cut
                             && hoisted.is_empty()
@@ -783,6 +955,7 @@ fn record_prepared<'a>(
                                         &mut samples,
                                         super::SamplePolicy::Skip,
                                         host_reset,
+                                        None,
                                         None,
                                         None,
                                         &mut execution_bytes,
@@ -858,7 +1031,15 @@ fn record_prepared<'a>(
                                 }
                             }
                         }
-                        let open_stores = if !rendering.active()
+                        let load_clears = if fused_clear
+                            .as_ref()
+                            .is_some_and(|plan| plan.target_draw == cur_index)
+                        {
+                            fused_clear.take()
+                        } else {
+                            None
+                        };
+                        let mut open_stores = if !rendering.active()
                             && matches!(op, Op::Launch(l) if l.draw().is_some())
                         {
                             let mut stop = entries.len().min(cur_index + 256);
@@ -872,6 +1053,9 @@ fn record_prepared<'a>(
                         } else {
                             None
                         };
+                        if let (Some(stores), Some(plan)) = (&mut open_stores, &load_clears) {
+                            plan.clears.attachment.apply_to_stores(stores);
+                        }
                         let policy = sample_policies
                             .get(cur_index)
                             .copied()
@@ -890,6 +1074,7 @@ fn record_prepared<'a>(
                             host_reset,
                             entry.gate,
                             open_stores,
+                            load_clears.as_ref().map(|plan| &plan.clears),
                             &mut execution_bytes,
                             || {},
                         )?;

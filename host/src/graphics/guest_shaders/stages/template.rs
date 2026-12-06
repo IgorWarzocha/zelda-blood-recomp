@@ -170,26 +170,41 @@ impl State {
         let source = &template.source;
         self.recipes.requested(&self.stable)?;
         let program = &template.program;
-        let geometry::Capture {
-            banks,
-            words,
-            sparse,
-            windows,
-            bound_loan,
-        } = input
-            .site
-            .capture_geometry(source, program, input.bindings, input.launch)?;
         let directory = Pools::new(resources, input.textures, input.samplers, records);
         let scope = resources.descriptor_scope();
         let dir_ids = directory.identities(program.descriptors);
-        let selected = if let Some(selected) = input
-            .site
-            .lend(&words, dir_ids, device.caps().null_descriptor, scope)
-            .or_else(|| {
+        let (
+            geometry::Capture {
+                banks,
+                words,
+                sparse,
+                windows,
+                bound_loan,
+            },
+            site_hit,
+        ) = input.site.capture_and_lend(
+            source,
+            program,
+            input.bindings,
+            input.launch,
+            dir_ids,
+            device.caps().null_descriptor,
+            scope,
+        )?;
+        let selected = if let Some(selected) = site_hit {
+            if platform::frame_trace::configured() {
                 template
-                    .materials
-                    .lend(&words, dir_ids, device.caps().null_descriptor, scope)
-            }) {
+                    .counts
+                    .indexed_material_lends
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            selected
+        } else if let Some(selected) =
+            template
+                .materials
+                .lend(&words, dir_ids, device.caps().null_descriptor, scope)
+        {
+            input.site.remember(&selected, scope, &words);
             if platform::frame_trace::configured() {
                 template
                     .counts

@@ -86,7 +86,10 @@ mod materials {
                 });
                 groups.push(Operands::Existing(surfaces));
             }
-            Ok(Some(Prepared { groups, bindings }))
+            Ok(Some(Prepared {
+                groups: groups.into(),
+                bindings,
+            }))
         }
     }
 }
@@ -282,7 +285,7 @@ impl<'a> LinkImages<'a> {
 }
 
 pub(super) struct Prepared {
-    groups: Vec<Operands>,
+    groups: Arc<[Operands]>,
     pub bindings: Vec<nvn::MaterialBinding>,
 }
 
@@ -619,7 +622,10 @@ impl AliasPoint {
                 whole_program_safe: whole_program_safe.get(),
                 mapping_revision: pools.revision,
                 image_epoch,
-                prepared: Prepared { groups, bindings },
+                prepared: Prepared {
+                    groups: groups.into(),
+                    bindings,
+                },
             });
         }
     }
@@ -886,6 +892,25 @@ impl Cut<'_> {
         loan.finish_projection();
     }
 
+    #[inline]
+    pub(super) fn has_valid_preselected(
+        &self,
+        point: &AliasPoint,
+        images: &LinkImages<'_>,
+    ) -> bool {
+        if !point.selection {
+            return true;
+        }
+        let Ok(guard) = point.preselected.lock() else {
+            return false;
+        };
+        let Some(pre) = guard.as_ref() else {
+            return false;
+        };
+        pre.mapping_revision == images.pools.descriptor_map_revision()
+            && pre.image_epoch == images.registry.install_epoch()
+    }
+
     pub(super) fn try_take_preselected(
         &mut self,
         point: &AliasPoint,
@@ -928,26 +953,10 @@ impl Cut<'_> {
             }
         }
         // Only consume (take) when `bindings` is non-empty (MaterialBinding is not Clone).
-        // When `bindings` is empty, clone the lightweight `Operands::Existing` groups so
-        // repeated executions of the same Program continue hitting O(1)!
+        // When `bindings` is empty, share `Arc<[Operands]>` in O(1) without heap allocs.
         if pre.prepared.bindings.is_empty() {
-            let groups = pre
-                .prepared
-                .groups
-                .iter()
-                .map(|g| match g {
-                    Operands::Ordered {
-                        replacement,
-                        surfaces,
-                    } => Operands::Ordered {
-                        replacement: replacement.clone(),
-                        surfaces: surfaces.clone(),
-                    },
-                    Operands::Existing(s) => Operands::Existing(s.clone()),
-                })
-                .collect();
             Some(Prepared {
-                groups,
+                groups: pre.prepared.groups.clone(),
                 bindings: Vec::new(),
             })
         } else {

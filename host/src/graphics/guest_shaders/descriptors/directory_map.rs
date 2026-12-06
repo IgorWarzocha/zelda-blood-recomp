@@ -209,7 +209,9 @@ impl SliceCache {
             .iter()
             .find(|e| e.tag == tag && e.bytes.as_ref() == key_bytes)?;
         if device.owns_physical(&entry.slice) {
-            entry.referenced.store(true, Ordering::Relaxed);
+            if !entry.referenced.load(Ordering::Relaxed) {
+                entry.referenced.store(true, Ordering::Relaxed);
+            }
             return Some(entry.slice.clone());
         }
         None
@@ -244,7 +246,9 @@ impl SliceCache {
                 .position(|e| e.tag == tag && e.bytes.as_ref() == key_bytes)
         {
             if device.owns_physical(&bucket[pos].slice) {
-                bucket[pos].referenced.store(true, Ordering::Relaxed);
+                if !bucket[pos].referenced.load(Ordering::Relaxed) {
+                    bucket[pos].referenced.store(true, Ordering::Relaxed);
+                }
                 return Ok((bucket[pos].slice.clone(), true));
             }
             let old = bucket.swap_remove(pos);
@@ -335,7 +339,9 @@ impl WideReadCache {
                 || rows.same_content(&entry.keys, entry.policies.as_ref())
         })?;
         if device.owns_physical(&entry.slice) {
-            entry.referenced.store(true, Ordering::Relaxed);
+            if !entry.referenced.load(Ordering::Relaxed) {
+                entry.referenced.store(true, Ordering::Relaxed);
+            }
             return Some((entry.direct_range, entry.slice.clone()));
         }
         None

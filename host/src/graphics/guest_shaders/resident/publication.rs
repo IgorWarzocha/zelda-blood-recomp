@@ -113,15 +113,16 @@ mod proof {
                 return false;
             }
             let revision = device.mapping_revision();
-            if (self
+            let prev = self
                 .checked_revision
-                .load(std::sync::atomic::Ordering::Relaxed)
-                == revision
-                || mappings_current())
+                .load(std::sync::atomic::Ordering::Relaxed);
+            if (prev == revision || mappings_current())
                 && holes.iter().all(nvn::MapVacancy::current)
             {
-                self.checked_revision
-                    .store(revision, std::sync::atomic::Ordering::Relaxed);
+                if prev != revision {
+                    self.checked_revision
+                        .store(revision, std::sync::atomic::Ordering::Relaxed);
+                }
                 true
             } else {
                 false
@@ -234,10 +235,10 @@ fn merge_holes(
 #[inline]
 fn combine_uses(
     static_uses: &nvn::PhysicalInputs,
-    mut dynamic_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 16]>,
+    dynamic_uses: &mut [nvn::PhysicalInputs],
     transient_slices: &[PhysicalSlice],
 ) -> nvn::PhysicalInputs {
-    nvn::PhysicalInputs::join_with_private_slices(static_uses, &mut dynamic_uses, transient_slices)
+    nvn::PhysicalInputs::join_with_private_slices(static_uses, dynamic_uses, transient_slices)
 }
 
 /// Pack pre-validated host-qualified contiguous physical spans for
@@ -310,6 +311,34 @@ pub(in crate::graphics::guest_shaders) struct TemplateCache {
     entries: std::sync::RwLock<TemplateTable>,
 }
 
+const THREAD_PACKET_SETS: usize = 256;
+const THREAD_PACKET_WAYS: usize = 2;
+const THREAD_PACKET_LEN: usize = THREAD_PACKET_SETS * THREAD_PACKET_WAYS;
+
+struct ThreadPackets {
+    entries: Vec<Option<Arc<CachedPacket>>>,
+}
+
+impl ThreadPackets {
+    const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn ensure_init(&mut self) {
+        if self.entries.is_empty() {
+            self.entries.resize_with(THREAD_PACKET_LEN, || None);
+        }
+    }
+}
+
+thread_local! {
+    static THREAD_CACHED_PACKETS: std::cell::RefCell<ThreadPackets> =
+        const { std::cell::RefCell::new(ThreadPackets::new()) };
+}
+
 impl TemplateCache {
     pub(in crate::graphics::guest_shaders) fn try_materialize(
         &self,
@@ -327,6 +356,26 @@ impl TemplateCache {
             active_slots,
             input.runtime_directory,
         );
+        let base = ((key as usize) & (THREAD_PACKET_SETS - 1)) * THREAD_PACKET_WAYS;
+        let tls_result = THREAD_CACHED_PACKETS.with(|cell| {
+            let tl = cell.borrow();
+            if tl.entries.is_empty() {
+                return None;
+            }
+            for way in 0..THREAD_PACKET_WAYS {
+                if let Some(entry) = &tl.entries[base + way]
+                    && entry.template_key == key
+                    && entry.matches_inputs(input, active_slots, device)
+                    && entry.mappings_current(device)
+                {
+                    return Some(entry.materialize(input, cache.map(|c| &c.windows), device, None));
+                }
+            }
+            None
+        });
+        if let Some(packet) = tls_result {
+            return packet;
+        }
         let matched = {
             let table = self.entries.read().ok()?;
             let bucket = table.buckets.get(&key)?;
@@ -341,6 +390,13 @@ impl TemplateCache {
             }
             found?
         };
+        let evicted = THREAD_CACHED_PACKETS.with(|cell| {
+            let mut tl = cell.borrow_mut();
+            tl.ensure_init();
+            let old = tl.entries[base].replace(matched.clone());
+            std::mem::replace(&mut tl.entries[base + 1], old)
+        });
+        drop(evicted);
         matched.materialize(input, cache.map(|c| &c.windows), device, None)
     }
 
@@ -585,8 +641,7 @@ impl CachedPacket {
         let mut qualifier_constants = self.qualifier_recheck.then_some(self.base_state.constants);
         let mut transient_slices: smallvec::SmallVec<[PhysicalSlice; 4]> =
             smallvec::SmallVec::new();
-        let mut dynamic_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 16]> =
-            smallvec::SmallVec::new();
+        let mut dynamic_uses: windows::DynamicUses = smallvec::SmallVec::new();
         if self.borrow_material_lookup {
             let lookup_uses = input
                 .material
@@ -754,7 +809,7 @@ impl CachedPacket {
         } else {
             self.qualifier.clone()
         };
-        let uses = combine_uses(&self.static_uses, dynamic_uses, &transient_slices);
+        let uses = combine_uses(&self.static_uses, &mut dynamic_uses, &transient_slices);
         let holes = merge_holes(&self.holes, window_holes);
         let material_native = input
             .material
@@ -1028,8 +1083,7 @@ impl Publication {
             bank_holes.extend(bank.holes.iter().cloned());
             indirect_driver = indirect_driver.or(bank.indirect);
         }
-        let mut dynamic_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 16]> =
-            smallvec::SmallVec::new();
+        let mut dynamic_uses: windows::DynamicUses = smallvec::SmallVec::new();
         let wants_ssbo_hints =
             !facts.tagged && facts.scene.is_none() && !input.analysis.ssbo_hint_slots.is_empty();
         let mut hint_buf = [std::mem::MaybeUninit::<u32>::uninit(); 16 * n::MEMORY_SPAN_WORDS];
@@ -1187,7 +1241,7 @@ impl Publication {
                 }
             }
             transient_slices.push(root);
-            let uses = combine_uses(&static_uses, dynamic_uses, &transient_slices);
+            let uses = combine_uses(&static_uses, &mut dynamic_uses, &transient_slices);
             (Some(static_uses), uses)
         } else {
             groups[n::CBUF_COUNT + 2] = nvn::PhysicalInputs::single(PhysicalUse {
@@ -1197,7 +1251,7 @@ impl Publication {
             });
             let mut combined = nvn::PhysicalInputs::join(groups);
             if !dynamic_uses.is_empty() || !transient_slices.is_empty() {
-                combined = combine_uses(&combined, dynamic_uses, &transient_slices);
+                combined = combine_uses(&combined, &mut dynamic_uses, &transient_slices);
             }
             (None, combined)
         };

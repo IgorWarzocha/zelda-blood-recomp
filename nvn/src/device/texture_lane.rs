@@ -12,10 +12,18 @@ pub(super) struct Acquire {
 }
 
 impl Acquire {
-    fn commands(&self) -> impl Iterator<Item = vk::CommandBuffer> + '_ {
+    pub(in crate::device) fn commands(&self) -> impl Iterator<Item = vk::CommandBuffer> + '_ {
         self.command
             .into_iter()
             .chain(self.initial.iter().map(Surface::initial_command))
+    }
+
+    pub(in crate::device) fn command_count(&self) -> usize {
+        self.initial.len() + usize::from(self.command.is_some())
+    }
+
+    pub(in crate::device) fn wait(&self) -> Option<vk::SemaphoreSubmitInfo<'static>> {
+        self.wait
     }
 }
 
@@ -40,15 +48,36 @@ impl Inputs {
 }
 
 pub(super) struct AcquirePlan {
-    entries: Vec<(usize, Acquire)>,
-    counts: Option<AcquireCounts>,
+    pub(in crate::device) entries: Vec<(usize, Acquire)>,
+    pub(in crate::device) counts: Option<AcquireCounts>,
 }
 
-struct AcquireCounts {
+impl AcquirePlan {
+    pub(in crate::device) fn single(acquire: Acquire) -> Self {
+        Self {
+            entries: vec![(0, acquire)],
+            counts: None,
+        }
+    }
+}
+
+pub(in crate::device) struct AcquireCounts {
     completed: u64,
     ready_images: usize,
     original_acquires: usize,
     recorded_acquires: usize,
+}
+
+impl AcquireCounts {
+    pub(in crate::device) fn trace(&self, batch: u64) {
+        platform::frame_trace::event(
+            "nvn_texture_acquire_plan",
+            format_args!(
+                "batch={batch} completed={} ready_images={} original_acquires={} recorded_acquires={}",
+                self.completed, self.ready_images, self.original_acquires, self.recorded_acquires,
+            ),
+        );
+    }
 }
 
 #[derive(Default)]
@@ -213,15 +242,12 @@ impl Consumers {
             self.graphics_commands.as_mut().unwrap().recycle(cmd);
         }
     }
-}
 
-impl Device {
-    pub(super) fn seed_acquires<'a>(
+    pub(in crate::device) fn seed_acquires<'a>(
         &mut self,
+        seeds: &super::texture_producer::Seeds,
         groups: impl Iterator<Item = (usize, &'a [Surface])>,
     ) -> Result<AcquirePlan, Error> {
-        let lane = &mut self.texture_consumers;
-        let seeds = &self.preparation.0.seeds;
         // A physical observation proves these waits cannot hold up the
         // earlier cut. The wait itself and the matching acquire barriers
         // still establish Vulkan memory visibility and queue ownership.
@@ -264,12 +290,12 @@ impl Device {
         }
         let mut result = Vec::new();
         for (before, inputs) in plan {
-            match lane.encode(seeds, inputs) {
+            match self.encode(seeds, inputs) {
                 Ok(Some(acquire)) => result.push((before, acquire)),
                 Ok(None) => {}
                 Err(error) => {
                     for (_, acquire) in result {
-                        lane.cancel(acquire, false);
+                        self.cancel(acquire, false);
                     }
                     return Err(error);
                 }
@@ -286,122 +312,18 @@ impl Device {
             counts,
         })
     }
+}
 
-    pub(super) fn enqueue_seed_consumer(
-        &mut self,
-        buffers: Vec<vk::CommandBufferSubmitInfo<'static>>,
-        AcquirePlan {
-            entries: acquires,
-            counts,
-        }: AcquirePlan,
-        mut event_cuts: super::submit::event_points::Cuts,
-        graphics_waits: Vec<(usize, vk::SemaphoreSubmitInfo<'static>)>,
-        shaders: bool,
-        timestamps: bool,
-        diagnostics: Vec<crate::predicate::diagnostic::Item>,
-    ) -> Result<crate::Submission, Error> {
-        if acquires.is_empty() {
-            return self.enqueue_with_points(
-                std::borrow::Cow::Owned(buffers),
-                &graphics_waits,
-                event_cuts,
-                shaders,
-                timestamps,
-                diagnostics,
-            );
-        }
-        let commands_added = acquires
-            .iter()
-            .map(|(_, acquire)| acquire.initial.len() + usize::from(acquire.command.is_some()))
-            .sum::<usize>();
-        let mut commands = Vec::with_capacity(buffers.len() + commands_added);
-        let mut waits = Vec::with_capacity(acquires.len() + graphics_waits.len());
-        let mut graphics = graphics_waits.into_iter().peekable();
-        let mut inserted = 0;
-        let mut previous = 0;
-        let mut point_cursor = 0;
-        let mut src = buffers.into_iter();
-        for (before, acquire) in &acquires {
-            commands.extend(src.by_ref().take(*before - previous));
-            // A point after the preceding command is before the initializer
-            // for the next program at this very same boundary.
-            event_cuts.shift_through(&mut point_cursor, *before, inserted);
-            // If both dependencies start here, the graphics wait also guards
-            // the exact image acquire/initializer before the consuming body.
-            while let Some((at, wait)) = graphics.next_if(|(at, _)| at <= before) {
-                waits.push((at + inserted, wait));
-            }
-            if let Some(wait) = acquire.wait {
-                waits.push((commands.len(), wait));
-            }
-            commands.extend(
-                acquire
-                    .commands()
-                    .map(|cmd| vk::CommandBufferSubmitInfo::default().command_buffer(cmd)),
-            );
-            inserted = commands.len() - *before;
-            previous = *before;
-        }
-        commands.extend(src);
-        waits.extend(graphics.map(|(at, wait)| (at + inserted, wait)));
-        event_cuts.shift_through(&mut point_cursor, usize::MAX, inserted);
-        let result = self.enqueue_with_points(
-            std::borrow::Cow::Owned(commands),
-            &waits,
-            event_cuts,
-            shaders,
-            timestamps,
-            diagnostics,
-        );
-        if let (Ok(receipt), Some(c)) = (&result, counts) {
-            platform::frame_trace::event(
-                "nvn_texture_acquire_plan",
-                format_args!(
-                    "batch={} completed={} ready_images={} original_acquires={} recorded_acquires={}",
-                    receipt.value(),
-                    c.completed,
-                    c.ready_images,
-                    c.original_acquires,
-                    c.recorded_acquires,
-                ),
-            );
-        }
-        let lane = &mut self.texture_consumers;
-        for (_, acquire) in acquires {
-            match &result {
-                Ok(receipt) => lane.accept(acquire, receipt.value()),
-                Err(e) => lane.cancel(
-                    acquire,
-                    matches!(e, Error::Vulkan(vk::Result::ERROR_DEVICE_LOST)),
-                ),
-            }
-        }
-        result
-    }
-
+impl Device {
     /// Present is recorded by the retained renderer outside NVN Programs.
     /// Order this image's initializer or cross-family acquire before its
     /// same-queue snapshot, just as a native Program would.
     pub(crate) fn acquire_present_seed(&mut self, surface: &Surface) -> Result<(), Error> {
-        if surface.pending_seed().is_some()
-            && let Some(acquire) = self.texture_consumers.acquire(
-                &self.preparation.0.seeds,
-                std::iter::once(surface),
-                &mut Default::default(),
-            )?
-        {
-            self.enqueue_seed_consumer(
-                Vec::new(),
-                AcquirePlan {
-                    entries: vec![(0, acquire)],
-                    counts: None,
-                },
-                Default::default(),
-                Vec::new(),
-                false,
-                false,
-                Vec::new(),
-            )?;
+        if surface.pending_seed().is_some() {
+            let reserved_tail = self.reserve_timeline(1)?;
+            let verdict_slot = std::sync::Arc::new(std::sync::OnceLock::new());
+            self.submit_lane
+                .acquire_present_seed(surface.clone(), reserved_tail, verdict_slot)?;
         }
         Ok(())
     }

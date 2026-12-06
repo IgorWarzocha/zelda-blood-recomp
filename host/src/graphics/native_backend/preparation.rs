@@ -49,19 +49,19 @@ impl Preparation {
         Ok((program, plan))
     }
 
-    /// Publish an immutable structural input plan alongside the worker-sealed
-    /// ordinary source result so queue issue skips synchronous `Plan::build`.
-    pub(in crate::graphics) fn finish_retained_planned(
+    /// Seal and project an unconditional chunk inline on the calling worker,
+    /// pre-encoding eligible chunks directly into `Product::Ready`.
+    pub(in crate::graphics) fn finish_chunk_inline(
         &self,
         recording: nvn::Recording,
-        workers: &nvn::RecordingPool,
         resources: &crate::graphics::guest_memory::ReadResources,
+        retain: bool,
     ) -> Result<nvn::Program, nvn::Error> {
         let owner = std::sync::Arc::downgrade(&self.owner);
         let projection = resources.issue_plan();
-        self.native.finish_retained_projecting(
+        self.native.finish_chunk_inline(
             recording,
-            workers,
+            retain,
             Some(Box::new(move |program| {
                 let Some(owner) = owner.upgrade() else { return };
                 let Ok(Some(_metadata)) = owner.metadata.try_read() else {
@@ -70,6 +70,19 @@ impl Preparation {
                 projection.finish_retained(program);
             })),
         )
+    }
+
+    /// Publish an immutable structural input plan alongside the worker-sealed
+    /// ordinary source result so queue issue skips synchronous `Plan::build`.
+    /// Routed inline on the calling worker (`retain = true` so reusable lists
+    /// keep self-contained tail outputs).
+    pub(in crate::graphics) fn finish_retained_planned(
+        &self,
+        recording: nvn::Recording,
+        _workers: &nvn::RecordingPool,
+        resources: &crate::graphics::guest_memory::ReadResources,
+    ) -> Result<nvn::Program, nvn::Error> {
+        self.finish_chunk_inline(recording, resources, true)
     }
 
     pub(in crate::graphics) fn new(owner: SharedDevice, native: nvn::Preparation) -> Self {

@@ -49,18 +49,22 @@ impl MappedUploads {
         Ok(true)
     }
 
-    pub fn encode(&self, device: &Device) -> Result<Option<Program>, Error> {
+    pub fn encode_with(
+        &self,
+        preparation: &crate::Preparation,
+        maps: &crate::map::Maps,
+    ) -> Result<Option<Program>, Error> {
         if self.is_empty() {
             return Ok(None);
         }
-        device
-            .compile(|r| {
-                for (src, dst) in &self.copies {
-                    r.copy_physical(src, dst, src.size())?;
-                }
-                Ok(())
-            })
-            .map(Some)
+        let mut owned = preparation.begin_recording();
+        preparation.record_mapped(&mut owned, Some(maps), |r| {
+            for (src, dst) in &self.copies {
+                r.copy_physical(src, dst, src.size())?;
+            }
+            Ok(())
+        })?;
+        preparation.finish(owned).map(Some)
     }
 
     pub fn accepted(&mut self, batch: u64, commands: usize, alongside_body: bool) {
@@ -88,13 +92,12 @@ impl Device {
         copies: &[(PhysicalSlice, PhysicalSlice)],
     ) -> Result<bool, Error> {
         self.timeline.check_alive()?;
-        self.faults.status()?;
         self.mapped_uploads.admit(&self.ctx, copies)
     }
 
     pub fn drain_mapped_uploads(&mut self) -> Result<(), Error> {
         if !self.mapped_uploads.is_empty() {
-            self.enqueue(Cow::Borrowed(&[]), &[], false, false, Vec::new())?;
+            self.enqueue_empty(&[])?;
         }
         Ok(())
     }

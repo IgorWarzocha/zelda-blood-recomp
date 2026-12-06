@@ -65,6 +65,24 @@ pub(super) enum FragmentSpec {
     Deferred(DeferredLink),
 }
 
+fn op_readonly_buffers(op: &Op) -> bool {
+    match op {
+        Op::Launch(l) => l.draw().is_some() && !l.shader_storage_writes(),
+        Op::Clear(_)
+        | Op::ColorMask(_)
+        | Op::StencilMask(_)
+        | Op::ClearTexture(_)
+        | Op::CopyImage(_)
+        | Op::InitializeImage(_) => true,
+        Op::Barrier(b) => !b.global_scope(),
+        _ => false,
+    }
+}
+
+pub(super) fn source_is_readonly_buffers(source: &Source) -> bool {
+    source.metadata().buffer_writers == 0 && source.ops.iter().all(op_readonly_buffers)
+}
+
 impl FragmentSpec {
     pub(super) fn source(&self) -> &Source {
         match self {
@@ -90,34 +108,19 @@ impl FragmentSpec {
     }
 
     pub(super) fn is_readonly_buffers(&self) -> bool {
-        fn op_readonly(op: &Op) -> bool {
-            match op {
-                Op::Launch(l) => l.draw().is_some() && !l.shader_storage_writes(),
-                Op::Clear(_)
-                | Op::ColorMask(_)
-                | Op::StencilMask(_)
-                | Op::ClearTexture(_)
-                | Op::CopyImage(_)
-                | Op::InitializeImage(_) => true,
-                Op::Barrier(b) => !b.global_scope(),
-                _ => false,
-            }
-        }
         match self {
             Self::Ready(f) => {
                 f.bridges.is_empty()
                     && f.report_cuts.is_empty()
                     && !f.gate.is_some()
-                    && f.source.metadata().buffer_writers == 0
-                    && f.source.ops.iter().all(op_readonly)
-                    && f.launches.iter().all(op_readonly)
+                    && source_is_readonly_buffers(&f.source)
+                    && f.launches.iter().all(op_readonly_buffers)
             }
             Self::Deferred(d) => {
                 d.transfers.is_empty()
                     && d.report_cuts.is_empty()
                     && !d.program.0.gate.is_some()
-                    && d.program.0.source.metadata().buffer_writers == 0
-                    && d.program.0.source.ops.iter().all(op_readonly)
+                    && source_is_readonly_buffers(&d.program.0.source)
             }
         }
     }
@@ -158,7 +161,9 @@ pub struct OrderedBatch {
     cut: Option<u64>,
     waits: Vec<(usize, Submission)>,
     readonly_entry_published: bool,
+    readonly_entry_barrier: Option<Program>,
     failed: bool,
+    summary: LogicalSummary,
 }
 
 impl OrderedBatch {
@@ -175,7 +180,9 @@ impl OrderedBatch {
             cut: None,
             waits: Vec::new(),
             readonly_entry_published: false,
+            readonly_entry_barrier: None,
             failed: false,
+            summary: LogicalSummary::default(),
         })
     }
 
@@ -266,6 +273,50 @@ impl OrderedBatch {
         }
     }
 
+    /// Lend an already-encoded `Program` directly without re-encoding.
+    /// Publishes a single `PublishReadonly` entry barrier before the first
+    /// `SkipReadonly` pre-encoded chunk in a readonly run, and resets tracking
+    /// after any non-readonly program.
+    pub fn lend_preencoded(&mut self, device: &Device, original: &Program) -> Result<(), Error> {
+        self.check_cut(device)?;
+        self.flush(device, false)?;
+        let readonly = original.0._bridges.is_empty()
+            && original.0._launches.is_empty()
+            && original.0.tail.is_empty()
+            && !original.0.gate.is_some()
+            && !original.0.source.ops.is_empty()
+            && source_is_readonly_buffers(&original.0.source);
+        let skipped_entry = readonly
+            && original
+                .0
+                .encoding()
+                .ok()
+                .is_some_and(|enc| enc.work.entry_barriers == 0);
+        if skipped_entry {
+            if !self.readonly_entry_published {
+                let barrier = match &self.readonly_entry_barrier {
+                    Some(program) => program.clone(),
+                    None => {
+                        let program = super::Compiled::readonly_entry_barrier(
+                            &self.context,
+                            device.maps.revision(),
+                        )?;
+                        self.readonly_entry_barrier = Some(program.clone());
+                        program
+                    }
+                };
+                self.recording.lend(barrier);
+                self.readonly_entry_published = true;
+            }
+        } else if !readonly {
+            self.readonly_entry_published = false;
+        }
+        self.logical += 1;
+        self.summary.observe_program(original);
+        self.recording.lend(original.clone());
+        Ok(())
+    }
+
     fn append_inner_owned(
         &mut self,
         device: &Device,
@@ -275,11 +326,14 @@ impl OrderedBatch {
         report_demands: &[crate::PhysicalSlice],
     ) -> Result<bool, Error> {
         self.check_cut(device)?;
-        if transfers.is_empty() && !original.needs_linking() {
-            self.flush(device, false)?;
-            self.readonly_entry_published = false;
-            self.logical += 1;
-            self.recording.lend(original.clone());
+        if transfers.is_empty()
+            && launches.is_empty()
+            && matches!(original.0.product, super::Product::Ready(_))
+            && (report_demands.is_empty()
+                || !original.has_observation_writes()
+                || super::observation::report_nominations(&original.0, report_demands).is_empty())
+        {
+            self.lend_preencoded(device, original)?;
             return Ok(false);
         }
         let prepared =
@@ -290,6 +344,7 @@ impl OrderedBatch {
                 self.flush(device, false)?;
                 self.readonly_entry_published = false;
                 self.logical += 1;
+                self.summary.observe_program(&program);
                 self.recording.lend(program);
                 Ok(true)
             }
@@ -309,11 +364,14 @@ impl OrderedBatch {
         report_demands: &[crate::PhysicalSlice],
     ) -> Result<bool, Error> {
         self.check_cut(device)?;
-        if transfers.is_empty() && !original.needs_linking() {
-            self.flush(device, false)?;
-            self.readonly_entry_published = false;
-            self.logical += 1;
-            self.recording.lend(original.clone());
+        if transfers.is_empty()
+            && launches.is_empty()
+            && matches!(original.0.product, super::Product::Ready(_))
+            && (report_demands.is_empty()
+                || !original.has_observation_writes()
+                || super::observation::report_nominations(&original.0, report_demands).is_empty())
+        {
+            self.lend_preencoded(device, original)?;
             return Ok(false);
         }
         let linked = device.link_ordered(original, transfers, launches, report_demands)?;
@@ -323,6 +381,7 @@ impl OrderedBatch {
                 self.flush(device, false)?;
                 self.readonly_entry_published = false;
                 self.logical += 1;
+                self.summary.observe_program(&program);
                 self.recording.lend(program);
                 Ok(true)
             }
@@ -363,6 +422,7 @@ impl OrderedBatch {
             self.first_cache = key.map(|key| (original.clone(), key));
         }
         self.pending_ops += count;
+        self.summary.observe_program(original);
         self.pending.push(spec);
         self.logical += 1;
         if standalone {
@@ -455,17 +515,125 @@ impl OrderedBatch {
             return Err(error);
         }
         self.flush(device, true)?;
-        Ok(BatchRecording(self))
+        let logical_summary = std::mem::take(&mut self.summary);
+        Ok(BatchRecording {
+            batch: self,
+            logical_summary,
+        })
     }
+}
+
+/// Logical metadata accumulated on `nvn-queue-progr` while building an
+/// `OrderedBatch`, so `BatchRecording` can be handed to `nvn-submit` without
+/// draining `ordered_encoding` jobs on the queue thread.
+#[derive(Default)]
+struct LogicalSummary {
+    event_addresses: Vec<u64>,
+    write_surfaces: Vec<crate::Surface>,
+    timestamp_spans: Vec<crate::allocation::Span>,
+    writes_host_imported: bool,
+    has_scene: bool,
+}
+
+impl LogicalSummary {
+    fn observe_program(&mut self, program: &Program) {
+        if let Some(addr) = program.event_signal_address() {
+            self.event_addresses.push(addr);
+        }
+        for access in program.texture_writes() {
+            self.write_surfaces.push(access.surface.clone());
+        }
+        for span in program.timestamp_destinations() {
+            self.timestamp_spans.push(span.clone());
+        }
+        if !self.writes_host_imported && crate::device::writes_host_imported_ops(program.0.ops()) {
+            self.writes_host_imported = true;
+        }
+        self.has_scene |= program.has_scene_ops();
+    }
+}
+
+pub(crate) struct RecordingSummary {
+    pub empty: bool,
+    pub event_addresses: Vec<u64>,
+    pub write_surfaces: Vec<crate::Surface>,
+    pub released_timestamps: Vec<u64>,
+    pub writes_host_imported: bool,
+    pub has_scene: bool,
+    pub tail_host_raw_released: bool,
 }
 
 /// Owns the original groups, recording pool and ordered cache publications.
 #[must_use]
-pub struct BatchRecording(OrderedBatch);
+pub struct BatchRecording {
+    batch: OrderedBatch,
+    logical_summary: LogicalSummary,
+}
 
 impl BatchRecording {
+    pub(crate) fn waits(&self) -> &[(usize, Submission)] {
+        &self.batch.waits
+    }
+
+    pub(crate) fn summary(
+        &self,
+        host_timestamps: &crate::device::HostTimestampDemand,
+        leading_seed: Option<&Program>,
+    ) -> RecordingSummary {
+        let mut released_timestamps = Vec::new();
+        if !host_timestamps.is_empty() {
+            let mut spans: Vec<&crate::allocation::Span> = Vec::new();
+            for span in leading_seed
+                .into_iter()
+                .flat_map(Program::timestamp_destinations)
+                .chain(self.logical_summary.timestamp_spans.iter())
+            {
+                if span.len == 16
+                    && host_timestamps.contains(span)
+                    && !spans.iter().any(|prior| prior.overlaps(span))
+                {
+                    spans.push(span);
+                    released_timestamps.push(span.buffer.address + span.offset);
+                }
+            }
+        }
+        let mut event_addresses = self.logical_summary.event_addresses.clone();
+        if let Some(seed) = leading_seed
+            && let Some(addr) = seed.event_signal_address()
+        {
+            event_addresses.insert(0, addr);
+        }
+        let writes_host_imported = self.logical_summary.writes_host_imported
+            || leading_seed.is_some_and(|s| crate::device::writes_host_imported_ops(s.0.ops()));
+        let has_scene =
+            self.logical_summary.has_scene || leading_seed.is_some_and(Program::has_scene_ops);
+        let empty = self.batch.recording.len() == 0 && leading_seed.is_none();
+        RecordingSummary {
+            empty,
+            event_addresses,
+            write_surfaces: self.logical_summary.write_surfaces.clone(),
+            released_timestamps,
+            writes_host_imported,
+            has_scene,
+            tail_host_raw_released: self.batch.recording.tail_host_raw_released && !empty,
+        }
+    }
+
+    /// Hand this sealed recording directly to `nvn-submit` so `drain()` +
+    /// `compile_deferred()` + `vkQueueSubmit2` all run off `nvn-queue-progr`.
+    pub fn submit_after_releasing_seeded(
+        self,
+        device: &mut Device,
+        producer: Option<&Submission>,
+        raw: &[crate::PhysicalSlice],
+        blocked: usize,
+        leading_seed: Option<Program>,
+    ) -> Result<Submission, Error> {
+        device.submit_recording_after_releasing_seeded(self, producer, raw, blocked, leading_seed)
+    }
+
     pub fn finish(self) -> Result<LinkedBatch, Error> {
-        let mut batch = self.0;
+        let mut batch = self.batch;
         batch.recording.drain()?;
         let has_deferred = batch.recording.programs.iter().any(|program| {
             program
@@ -557,9 +725,9 @@ impl BatchRecording {
 
 /// The linked product cannot escape as a guest-addressable logical program.
 pub struct LinkedBatch {
-    programs: Vec<Program>,
-    waits: Vec<(usize, Submission)>,
-    tail_host_raw_released: bool,
+    pub(crate) programs: Vec<Program>,
+    pub(crate) waits: Vec<(usize, Submission)>,
+    pub(crate) tail_host_raw_released: bool,
 }
 
 impl LinkedBatch {

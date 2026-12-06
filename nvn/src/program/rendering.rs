@@ -66,7 +66,7 @@ pub(super) struct Rendering<'a> {
     open_stores: crate::output::AttachmentStores,
     rate_draw: Option<&'a Launch>,
     heap: Option<usize>,
-    native_state: bool,
+    state: crate::draw::DynamicStateCache<'a>,
     rate_reopens: bool,
     // Instances, continued draws, scoped acquires, removed attachment acquires,
     // rate conversions/reuse, color/depth/stencil NONE stores, reused reopens.
@@ -200,11 +200,11 @@ impl<'a> Rendering<'a> {
     }
 
     pub(super) fn same_heap(&self, heap: Option<usize>) -> bool {
-        self.native_state && heap.is_some() && self.heap == heap
+        heap.is_some() && self.heap == heap
     }
 
-    pub(super) fn prior_draw(&self) -> Option<&'a Launch> {
-        self.current.filter(|_| self.native_state)
+    pub(super) fn state_cache_mut(&mut self) -> &mut crate::draw::DynamicStateCache<'a> {
+        &mut self.state
     }
 
     /// The conversion precedes the guest gate and owns a private image. A
@@ -218,9 +218,19 @@ impl<'a> Rendering<'a> {
             .then_some(source)
     }
 
-    pub(super) fn invalidate_draw_state(&mut self) {
-        self.native_state = false;
+    pub(super) fn invalidate_heap(&mut self) {
         self.heap = None;
+    }
+
+    pub(super) fn invalidate_draw_state(&mut self) {
+        self.state.reset();
+        self.heap = None;
+    }
+
+    pub(super) fn reset_command_buffer(&mut self) {
+        self.current = None;
+        self.rate_draw = None;
+        self.invalidate_draw_state();
     }
 
     pub(super) fn accept(
@@ -234,7 +244,6 @@ impl<'a> Rendering<'a> {
         let reopened = scope == DrawScope::ReopenRate;
         let draw = launch.draw().unwrap();
         self.heap = heap;
-        self.native_state = true;
         self.current = Some(launch);
         if !continued {
             self.open_stores = stores;
@@ -254,12 +263,10 @@ impl<'a> Rendering<'a> {
         }
     }
 
-    /// The separate retained primary has already closed its own rendering
-    /// instance. Keep accounting, but no native-state witness crosses it.
+    /// The separate retained primary or executed secondary CB invalidates
+    /// primary CB graphics state. Keep accounting, reset all cached state.
     pub(super) fn finished_region(&mut self) {
-        self.current = None;
-        self.rate_draw = None;
-        self.invalidate_draw_state();
+        self.reset_command_buffer();
         self.count_cut(Cut::Command(Command::IslandBody));
     }
 
@@ -280,8 +287,17 @@ impl<'a> Rendering<'a> {
     }
 
     pub(super) fn end(&mut self, ctx: &Context, cmd: vk::CommandBuffer, cut: Cut) {
-        // Every helper or outside-rendering cut invalidates native heap state.
-        self.invalidate_draw_state();
+        // Vulkan and RADV preserve graphics pipeline, dynamic state, vertex
+        // input, and vertex/index buffer bindings across vkCmdEndRendering.
+        // Drop only the descriptor heap witness on compute/helper cuts; callers
+        // that bind internal graphics pipelines call invalidate_draw_state().
+        if matches!(
+            cut,
+            Cut::QueryOutput
+                | Cut::Command(Command::Compare | Command::GateCopy | Command::Dispatch)
+        ) {
+            self.invalidate_heap();
+        }
         if !matches!(cut, Cut::QueryOutput | Cut::Command(Command::Compare)) {
             self.rate_draw = None;
         }

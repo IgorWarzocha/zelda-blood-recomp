@@ -267,6 +267,23 @@ impl Program {
         })
     }
 
+    pub(crate) fn stamp_surface_writers(&self, value: u64) {
+        for stream in self.0.streams() {
+            for access in &stream.source.metadata().publication.writes {
+                access.surface.0.writer.fetch_max(value, Ordering::AcqRel);
+            }
+        }
+        if let Ok(encoding) = self.0.encoding() {
+            for target in &encoding.writes {
+                target.0.writer.fetch_max(value, Ordering::AcqRel);
+            }
+        }
+    }
+
+    pub(crate) fn has_scene_ops(&self) -> bool {
+        self.0.streams().any(|s| s.source.metadata().has_scene)
+    }
+
     pub fn texture_writes(&self) -> &[crate::TextureAccess] {
         &self.0.source.metadata().publication.writes
     }
@@ -702,7 +719,7 @@ impl Encoding {
             scene.accepted(receipt);
         }
         for target in &self.writes {
-            target.0.writer.store(value, Ordering::Release)
+            target.0.writer.fetch_max(value, Ordering::AcqRel);
         }
     }
 }

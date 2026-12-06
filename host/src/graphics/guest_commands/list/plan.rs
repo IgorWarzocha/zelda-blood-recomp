@@ -7,6 +7,7 @@ mod outgoing;
 mod source_inputs;
 mod window;
 use super::*;
+pub(in crate::graphics::guest_commands) use execute::OrderedStream;
 pub(in crate::graphics::guest_commands) use operands::{
     LaunchOperands, LocalOwners, OwnedGraphicsProjection,
 };
@@ -14,7 +15,7 @@ use outgoing::Outgoing;
 
 pub(super) struct ExecutionPlan {
     steps: Box<[Step]>,
-    outgoing: Outgoing,
+    outgoing: Option<Outgoing>,
     draws: usize,
     other_launches: usize,
     sample_operations: usize,

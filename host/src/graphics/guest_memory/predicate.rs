@@ -8,10 +8,10 @@ mod writers {
     use super::{CpuWord, Resources, residency::Intervals};
     use platform::fast_hash::{FastHashMap, FastHashSet};
 
-    #[derive(Default)]
     pub(super) struct Writers {
         consumed: usize,
         raw: Intervals<()>,
+        raw_buckets: [u64; 4],
         images: FastHashMap<u64, Intervals<()>>,
         seen_surfaces: FastHashSet<u64>,
         unknown: Vec<nvn::Surface>,
@@ -20,10 +20,52 @@ mod writers {
         surface_keys_epoch: u64,
     }
 
+    impl Default for Writers {
+        fn default() -> Self {
+            Self {
+                consumed: 0,
+                raw: Intervals::default(),
+                raw_buckets: [0; 4],
+                images: FastHashMap::default(),
+                seen_surfaces: FastHashSet::default(),
+                unknown: Vec::new(),
+                unknown_epoch: 0,
+                surface_keys: FastHashMap::default(),
+                surface_keys_epoch: 0,
+            }
+        }
+    }
+
+    #[inline]
+    fn raw_range_buckets(start: u64, end: u64) -> [u64; 4] {
+        if start >= end {
+            return [0; 4];
+        }
+        let first = start >> 24;
+        let last = (end - 1) >> 24;
+        if last.saturating_sub(first) >= 256 {
+            return [!0u64; 4];
+        }
+        let mut bits = [0u64; 4];
+        let mut b = first;
+        while b <= last {
+            let idx = (b & 255) as usize;
+            bits[idx >> 6] |= 1u64 << (idx & 63);
+            b += 1;
+        }
+        bits
+    }
+
+    #[inline]
+    fn raw_buckets_intersect(a: [u64; 4], b: [u64; 4]) -> bool {
+        ((a[0] & b[0]) | (a[1] & b[1]) | (a[2] & b[2]) | (a[3] & b[3])) != 0
+    }
+
     impl Writers {
         pub(super) fn reset_for_tail(&mut self) {
             self.consumed = 0;
             self.raw = Intervals::default();
+            self.raw_buckets = [0; 4];
             self.images.clear();
             self.seen_surfaces.clear();
             self.unknown.clear();
@@ -45,6 +87,11 @@ mod writers {
             }
             for program in added {
                 for range in program.raw_write_ranges() {
+                    let b = raw_range_buckets(range.start, range.end);
+                    self.raw_buckets[0] |= b[0];
+                    self.raw_buckets[1] |= b[1];
+                    self.raw_buckets[2] |= b[2];
+                    self.raw_buckets[3] |= b[3];
                     self.raw.set(range, ());
                 }
                 for access in program.texture_writes() {
@@ -90,7 +137,9 @@ mod writers {
         }
 
         pub(super) fn raw_overlap(&self, word: CpuWord) -> bool {
-            self.raw.any_overlap(word.physical..word.physical + 8)
+            let end = word.physical + 8;
+            raw_buckets_intersect(self.raw_buckets, raw_range_buckets(word.physical, end))
+                && self.raw.any_overlap(word.physical..end)
         }
 
         pub(super) fn event_overlap(&self, physical: u64, backing_serial: u64) -> bool {
@@ -98,7 +147,8 @@ mod writers {
                 return true;
             };
             !self.unknown.is_empty()
-                || self.raw.any_overlap(physical..end)
+                || (raw_buckets_intersect(self.raw_buckets, raw_range_buckets(physical, end))
+                    && self.raw.any_overlap(physical..end))
                 || self.images.contains_key(&backing_serial)
         }
     }
@@ -536,30 +586,32 @@ impl Resources {
         // avoiding a second BTreeMap lookup and any `Arc<nvn::Buffer>` clones.
         if let Some(limit24) = address.checked_add(24) {
             let mut fast = None;
-            self.pools.cpu_aliases(address, limit24, |pool, start, end, at| {
-                if start == address && end == limit24
-                    && let Some(source) = pool.source
-                    && let Some(phys) = pool.cpu_physical_range(&(at..at + 24))
-                {
-                    let direct_coherent = pool.is_direct_coherent();
-                    fast = Some([
-                        CpuWord {
-                            at,
-                            serial: pool.serial,
-                            offset: at - source,
-                            physical: phys.start,
-                            direct_coherent,
-                        },
-                        CpuWord {
-                            at: at + 16,
-                            serial: pool.serial,
-                            offset: (at + 16) - source,
-                            physical: phys.start + 16,
-                            direct_coherent,
-                        },
-                    ]);
-                }
-            });
+            self.pools
+                .cpu_aliases(address, limit24, |pool, start, end, at| {
+                    if start == address
+                        && end == limit24
+                        && let Some(source) = pool.source
+                        && let Some(phys) = pool.cpu_physical_range(&(at..at + 24))
+                    {
+                        let direct_coherent = pool.is_direct_coherent();
+                        fast = Some([
+                            CpuWord {
+                                at,
+                                serial: pool.serial,
+                                offset: at - source,
+                                physical: phys.start,
+                                direct_coherent,
+                            },
+                            CpuWord {
+                                at: at + 16,
+                                serial: pool.serial,
+                                offset: (at + 16) - source,
+                                physical: phys.start + 16,
+                                direct_coherent,
+                            },
+                        ]);
+                    }
+                });
             if fast.is_some() {
                 return fast;
             }
@@ -568,7 +620,8 @@ impl Resources {
             let limit = va.checked_add(8)?;
             let mut resolved = None;
             self.pools.cpu_aliases(va, limit, |pool, start, end, at| {
-                if start == va && end == limit
+                if start == va
+                    && end == limit
                     && let Some(source) = pool.source
                     && let Some(phys) = pool.cpu_physical_range(&(at..at + 8))
                 {

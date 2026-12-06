@@ -123,7 +123,6 @@ pub(in crate::graphics::guest_commands) struct DrawInvocation {
     pub(in crate::graphics::guest_commands) capture_error: Option<BootFault>,
     geometry: Geometry,
     graphics: OwnedGraphicsProjection,
-    sources: [Option<Arc<Source>>; 2],
     origin: Option<Origin>,
     template: DrawTemplate,
 }
@@ -232,7 +231,6 @@ impl DrawTemplate {
             capture_error,
             geometry,
             graphics: operands.owned_graphics(),
-            sources: [if mesh { 3 } else { 0 }, 1].map(|output| sources.original(output).cloned()),
             origin,
             template: self.clone(),
         }))
@@ -259,35 +257,83 @@ impl DrawTemplate {
                 "geometry/tessellation stage interface is not qualified for native NVN",
             ));
         }
-        let retained = self.state.lock().unwrap().inputs.clone();
-        let geometry = render.geometry(next, graphics, device, retained.as_ref())?;
-        let inputs_changed = retained
-            .as_ref()
-            .is_none_or(|prev| !Arc::ptr_eq(prev, &geometry.inputs));
-        let mut stages: [Option<StageInvocation>; 4] = Default::default();
-        let mut origin = None;
+        let topology = next
+            .topology
+            .unwrap_or(vk::PrimitiveTopology::TRIANGLE_LIST);
+        let targets = graphics
+            .targets()
+            .ok_or_else(|| fault("NVN draw has no attachments in its resolved queue state"))?;
+        let attachments = Attachments::get(device, targets)?;
+        let area = attachments.area(graphics, device.caps())?;
+        let extent = [area.extent.width, area.extent.height];
+        let key = Cache::vertex_key(mesh, graphics);
+        let mut mesh_words = None;
+        let (args, index) = arguments::physical_args(device, next.command, &mut mesh_words)?;
         let raw_inputs = stages::inputs(sources, shaders);
-        let mut lent: [Option<Arc<StageProcedure>>; 4] = Default::default();
         let alpha_flags = (graphics.color().unwrap_or(COLOR) >> 12) & 15;
         let alpha_test = !matches!(alpha_flags, 0 | 8);
-        {
+        let frag_interface = render.fragment_interface(&attachments, alpha_test);
+        let mut lent: [Option<Arc<StageProcedure>>; 4] = Default::default();
+        // Single lock on `self.state` for the warm path: match or populate
+        // `inputs` from the thread-local vertex layout cache and lend all
+        // stage procedures together.
+        let inputs = {
             let mut state = self.state.lock().unwrap();
-            if inputs_changed {
-                state.inputs = Some(geometry.inputs.clone());
+            let hit = if let Some(existing) = state.inputs.as_ref().filter(|i| i.key == key) {
+                Some(existing.clone())
+            } else if let Some(tls_hit) = geometry::thread_vertex_layout(&key) {
+                state.inputs = Some(tls_hit.clone());
+                Some(tls_hit)
+            } else {
+                None
+            };
+            if let Some(inputs) = hit {
+                for item in raw_inputs.iter().flatten() {
+                    let Ok(input) = item else {
+                        break;
+                    };
+                    let interface = if input.output == 1 {
+                        frag_interface
+                    } else {
+                        &inputs.interface
+                    };
+                    lent[input.output] =
+                        state.stages[input.output].lend(&input.source, Some(interface));
+                }
+                inputs
+            } else {
+                drop(state);
+                let resolved = render.resolve_vertex_layout(key, device)?;
+                let mut state = self.state.lock().unwrap();
+                state.inputs = Some(resolved.clone());
+                for item in raw_inputs.iter().flatten() {
+                    let Ok(input) = item else {
+                        break;
+                    };
+                    let interface = if input.output == 1 {
+                        frag_interface
+                    } else {
+                        &resolved.interface
+                    };
+                    lent[input.output] =
+                        state.stages[input.output].lend(&input.source, Some(interface));
+                }
+                resolved
             }
-            for item in raw_inputs.iter().flatten() {
-                let Ok(input) = item else {
-                    break;
-                };
-                let interface = if input.output == 1 {
-                    render.fragment_interface(&geometry.attachments, alpha_test)
-                } else {
-                    &geometry.inputs.interface
-                };
-                lent[input.output] =
-                    state.stages[input.output].lend(&input.source, Some(interface));
-            }
-        }
+        };
+        let geometry = Geometry {
+            next,
+            topology,
+            attachments,
+            area,
+            extent,
+            inputs,
+            args,
+            index,
+            mesh_words,
+        };
+        let mut stages: [Option<StageInvocation>; 4] = Default::default();
+        let mut origin = None;
         let capture: Result<(), BootFault> = (|| {
             for input in raw_inputs.into_iter().flatten() {
                 let input = input?;
@@ -342,7 +388,6 @@ impl DrawTemplate {
             capture_error,
             geometry,
             graphics: operands.owned_graphics(),
-            sources: [if mesh { 3 } else { 0 }, 1].map(|output| sources.original(output).cloned()),
             origin,
             template: self.clone(),
         }))
@@ -411,7 +456,6 @@ impl Cache {
             invocation.geometry,
             stages,
             &invocation.graphics,
-            invocation.sources.each_ref().map(Option::as_ref),
             origin,
             &invocation.template,
             modes,

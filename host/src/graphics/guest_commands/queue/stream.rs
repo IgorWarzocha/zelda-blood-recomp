@@ -1,7 +1,7 @@
 //! Publish retained native prefixes through the queue reservation while their
 //! suffix is prepared without the shared GuestDevice owner or a virtual core.
 use super::super::{
-    list::{Publication, Publisher, Realization, yield_owner},
+    list::{OrderedStream, Publication, Publisher, Realization, yield_owner},
     schedule::{Cuts, ReservedWork},
     sync::SyncPlan,
 };
@@ -264,14 +264,17 @@ async fn submit(
             modes,
             scene_enabled,
         };
-        async {
+        let mut ordered = OrderedStream::new(&runtime);
+        let run_result = async {
             for list in &prepared.lists {
                 if runtime.frozen() {
                     yield_owner().await;
                 }
-                let (_, outgoing) = list.realize(&context, &mut runtime, &mut output).await?;
-                context = outgoing;
+                context = list
+                    .realize_pipelined(&context, &mut runtime, &mut output, &mut ordered)
+                    .await?;
             }
+            ordered.drain_all(&mut runtime, &mut output).await?;
             if !output.syncs.is_empty() {
                 return Err(fault("NVN preparation omitted reserved sync actions"));
             }
@@ -281,7 +284,15 @@ async fn submit(
             output.complete = true;
             Ok(())
         }
-        .await
+        .await;
+        let result = match run_result {
+            Ok(()) => Ok(()),
+            Err(error) => Err(ordered
+                .finish_with_error(error, &mut runtime, &mut output)
+                .await),
+        };
+        ordered.report(identity);
+        result
     };
     let counts = device.counters();
     let [dense, sparse, vacancies] = counts.coverage;

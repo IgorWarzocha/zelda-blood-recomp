@@ -7,10 +7,22 @@ use super::{
     stream::SamplePolicy,
 };
 use crate::{
-    Error, commands::Op, context::Context, execute::DrawScope, hazards::Hazards, surface::Transfer,
+    Error, Surface, commands::Op, context::Context, draw::AttachmentClears, execute::DrawScope,
+    hazards::Hazards, surface::Transfer,
 };
 use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
 use std::sync::Arc;
+
+pub(super) struct FusedClears<'a> {
+    pub(super) attachment: AttachmentClears,
+    pub(super) surfaces: smallvec::SmallVec<[(&'a Surface, P, A); 4]>,
+}
+
+impl FusedClears<'_> {
+    fn contains_surface(&self, handle: vk::Image) -> bool {
+        self.surfaces.iter().any(|(s, _, _)| s.0.handle == handle)
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn record_op<'a>(
@@ -27,6 +39,7 @@ pub(super) fn record_op<'a>(
     coalesce_queries: bool,
     gate: Option<&crate::predicate::Gate>,
     open_stores: Option<crate::output::AttachmentStores>,
+    load_clears: Option<&FusedClears<'a>>,
     captures: &mut Vec<Capture>,
     before_execute: impl FnOnce(),
 ) -> Result<(), Error> {
@@ -83,7 +96,23 @@ pub(super) fn record_op<'a>(
     }
     synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
     if let Op::Launch(l) = op {
-        let [published, scoped, removed] = images.launch(cmd, l.image_uses(), continue_rendering);
+        if let Some(clears) = load_clears {
+            debug_assert!(!continue_rendering);
+            for (surface, stages, access) in &clears.surfaces {
+                images.acquire_write(cmd, surface, *stages, *access);
+            }
+        }
+        let [published, scoped, removed] = if let Some(clears) = load_clears {
+            images.launch(
+                cmd,
+                l.image_uses().iter().filter(|u| {
+                    !(u.attachment_only && clears.contains_surface(u.surface.0.handle))
+                }),
+                continue_rendering,
+            )
+        } else {
+            images.launch(cmd, l.image_uses(), continue_rendering)
+        };
         *published_reads += published;
         rendering.work[2] += scoped;
         rendering.work[3] += removed;
@@ -93,23 +122,28 @@ pub(super) fn record_op<'a>(
         } else {
             DrawScope::from_continued(continue_rendering)
         };
+        let is_draw = l.draw().is_some();
+        let runs_rate_convert = l
+            .draw()
+            .is_some_and(|d| d.rate.is_some() && scope == DrawScope::Open);
         let heap = l.resident_heap_identity();
-        let same_heap = continue_rendering && rendering.same_heap(heap);
-        // This proof ends with the rendering instance, which excludes every
-        // graphics helper and any dependency requiring an intervening command.
-        let prior = rendering.prior_draw().filter(|_| continue_rendering);
+        let same_heap = !runs_rate_convert && rendering.same_heap(heap);
         if let Some(capture) = &capture {
             capture.before(ctx, cmd);
         }
-        let stores = open_stores.unwrap_or_else(|| l.attachment_stores());
+        let mut stores = open_stores.unwrap_or_else(|| l.attachment_stores());
+        if let Some(clears) = load_clears {
+            clears.attachment.apply_to_stores(&mut stores);
+        }
         let reused = l.encode(
             cmd,
             scope,
             same_heap,
-            prior,
+            is_draw.then(|| rendering.state_cache_mut()),
             gate,
             probe.as_ref(),
             stores,
+            load_clears.map(|c| &c.attachment),
             || {
                 if coalesce_queries {
                     let (owner, precise) = match sample_policy {
@@ -130,8 +164,10 @@ pub(super) fn record_op<'a>(
         if !coalesce_queries {
             samples.end_draw(cmd);
         }
-        if l.draw().is_some() {
+        if is_draw {
             rendering.accept(l, scope, heap, stores);
+        } else {
+            rendering.invalidate_heap();
         }
         if let Some(capture) = capture {
             samples.end_draw(cmd);
@@ -143,10 +179,14 @@ pub(super) fn record_op<'a>(
     }
     before_execute();
     if gate.is_some_and(|gate| gate.transfer(cmd, op)) {
+        rendering.invalidate_heap();
         return Ok(());
     }
     match op {
-        Op::Compare(comparison) => comparison.record(cmd),
+        Op::Compare(comparison) => {
+            comparison.record(cmd);
+            rendering.invalidate_heap();
+        }
         Op::SampleBoundary(..) | Op::SampleReport(..) | Op::SampleReduce(_) => {
             unreachable!("semantic output is scheduled")
         }
@@ -154,6 +194,7 @@ pub(super) fn record_op<'a>(
         Op::Launch(_) => unreachable!("launch already encoded"),
         Op::Scene(scene) => {
             scene.record(cmd)?;
+            rendering.invalidate_draw_state();
             scene.images(|surface, _, write| {
                 if write {
                     images.write(surface);
@@ -164,6 +205,7 @@ pub(super) fn record_op<'a>(
         }
         Op::TileTransfer(t) => {
             t.record(cmd);
+            rendering.invalidate_heap();
             if t.to_image() {
                 images.write_with(t.image(), P::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE);
             } else {
@@ -177,6 +219,7 @@ pub(super) fn record_op<'a>(
         }
         Op::Astc(d) => {
             d.record(cmd);
+            rendering.invalidate_heap();
             images.write_with(d.image(), P::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE);
         }
         Op::CopyImage(c) => {
@@ -236,6 +279,7 @@ pub(super) fn record_op<'a>(
                 A::COLOR_ATTACHMENT_READ | A::COLOR_ATTACHMENT_WRITE,
             );
             c.encode(cmd, gate);
+            rendering.invalidate_draw_state();
         }
         Op::StencilMask(c) => {
             let s = c.view.surface();
@@ -246,6 +290,7 @@ pub(super) fn record_op<'a>(
                 A::DEPTH_STENCIL_ATTACHMENT_READ | A::DEPTH_STENCIL_ATTACHMENT_WRITE,
             );
             c.encode(cmd, gate);
+            rendering.invalidate_draw_state();
         }
         Op::InitializeImage(surface) => {
             surface.0.barrier_exact(
@@ -278,7 +323,10 @@ pub(super) fn record_op<'a>(
             }
         }
         Op::CopyRegions(copy) => copy.record(ctx, cmd),
-        Op::EventSignal(signal) => signal.record(cmd),
+        Op::EventSignal(signal) => {
+            signal.record(cmd);
+            rendering.invalidate_heap();
+        }
         Op::Fill { dst, word } => unsafe {
             ctx.vk
                 .cmd_fill_buffer(cmd, dst.buffer.handle, dst.offset, dst.len, *word)

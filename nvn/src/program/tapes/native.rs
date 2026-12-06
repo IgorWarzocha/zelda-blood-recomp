@@ -100,17 +100,22 @@ pub(super) fn record<'a>(
     }
     let continued = query.prepare(ctx, cmd, entries, rendering, images, published_reads);
     let heap = launch.resident_heap_identity();
+    let runs_rate_convert = launch
+        .draw()
+        .is_some_and(|d| d.rate.is_some() && !continued);
+    let same_heap = !runs_rate_convert && rendering.same_heap(heap);
     let conditional = ash::ext::conditional_rendering::Device::new(&ctx.instance, &ctx.vk);
     let probe = launch.prepare_execution_probe(cmd);
     let stores = launch.attachment_stores();
     launch.encode(
         cmd,
         DrawScope::from_continued(continued),
-        continued && rendering.same_heap(heap),
-        rendering.prior_draw(),
+        same_heap,
+        Some(rendering.state_cache_mut()),
         None,
         probe.as_ref(),
         stores,
+        None,
         || {
             if sample_policy != crate::program::stream::SamplePolicy::Skip {
                 query.begin(

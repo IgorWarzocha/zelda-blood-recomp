@@ -288,7 +288,11 @@ impl Submission {
     /// Offsets are relative to this slice. The caller must still qualify each
     /// resulting interval against its current backing/alias owner.
     pub fn host_observation_boundaries(&self, slice: &PhysicalSlice) -> Vec<u64> {
-        let Some(points) = &self.host_points else {
+        let Some(points) = self
+            .host_points
+            .as_ref()
+            .and_then(crate::timeline::HostPointsSlot::as_slice)
+        else {
             return Vec::new();
         };
         let start = slice.span.offset;
@@ -320,7 +324,8 @@ impl Submission {
     pub fn host_observation(&self, slice: &PhysicalSlice) -> Option<HostObservation> {
         let point = self
             .host_points
-            .as_deref()?
+            .as_ref()
+            .and_then(crate::timeline::HostPointsSlot::as_slice)?
             .iter()
             .find(|point| point.covers(slice))?;
         debug_assert_eq!(point.value, self.value);

@@ -364,6 +364,16 @@ pub(crate) struct Prepared {
 }
 
 impl Prepared {
+    pub fn into_snapshot(self, value: u64) -> Arc<Snapshot> {
+        Arc::new(Snapshot {
+            value,
+            backing: self.backing,
+            lanes: self.lanes,
+            verdict: OnceLock::new(),
+            diagnostic: self.diagnostic,
+        })
+    }
+
     pub fn diagnostic_command(&self) -> Option<vk::CommandBuffer> {
         self.diagnostic.as_ref().map(|d| d.command())
     }
@@ -440,15 +450,23 @@ impl Faults {
     }
 
     pub fn accept(&mut self, value: u64, prepared: Prepared) {
-        let snapshot = Arc::new(Snapshot {
-            value,
-            backing: prepared.backing,
-            lanes: prepared.lanes,
-            verdict: OnceLock::new(),
-            diagnostic: prepared.diagnostic,
-        });
+        let snapshot = prepared.into_snapshot(value);
+        self.accept_snapshot(snapshot);
+    }
+
+    pub fn accept_snapshot(&mut self, snapshot: Arc<Snapshot>) {
         self.last = Some(snapshot.clone());
         self.pending.push_back(snapshot);
+    }
+
+    pub fn cancel_snapshot(&mut self, snapshot: Arc<Snapshot>, lost: bool) {
+        if lost {
+            self.pending.push_back(snapshot);
+        } else if let Ok(snapshot) = Arc::try_unwrap(snapshot)
+            && let Backing::Staging(slot) = snapshot.backing
+        {
+            self.recycle(slot);
+        }
     }
 
     pub fn cancel(&mut self, prepared: Prepared, lost: bool) {

@@ -21,6 +21,10 @@ pub(in crate::graphics::guest_memory) struct PredicatePreview<'a> {
     memory: &'a memory::AddressSpace,
     state: std::sync::MutexGuard<'a, State>,
     receipt_done: std::cell::RefCell<smallvec::SmallVec<[(usize, bool); 8]>>,
+    /// Per-page cache: `(page_va, readable, state_guarded, cpu_guard_overlaps_page)`
+    /// avoids redundant AddressSpace::readable + CpuGuard::overlaps lookups for
+    /// packed occlusion query pairs sharing the same 4 KiB page.
+    page_cache: std::cell::Cell<(u64, bool, bool, bool)>,
 }
 
 impl PredicatePreview<'_> {
@@ -47,11 +51,34 @@ impl PredicatePreview<'_> {
             return Ok(None);
         };
         let va = GuestAddr::new(at);
-        if !self.memory.readable(va, 8) {
+        let same_page = end - page <= PAGE_SIZE;
+        let (readable, guarded, page_cpu_guarded) = if same_page {
+            let cached = self.page_cache.get();
+            if cached.0 == page {
+                (cached.1, cached.2, cached.3)
+            } else {
+                let r = self.memory.readable(GuestAddr::new(page), PAGE_SIZE);
+                let g = self.state.guards.at(page).is_some();
+                let cg = self
+                    .memory
+                    .cpu_guard()
+                    .is_some_and(|guard| guard.overlaps(page, PAGE_SIZE));
+                self.page_cache.set((page, r, g, cg));
+                (r, g, cg)
+            }
+        } else {
+            (
+                self.memory.readable(va, 8),
+                false,
+                self.memory
+                    .cpu_guard()
+                    .is_some_and(|guard| guard.overlaps(at, 8)),
+            )
+        };
+        if !readable {
             return Ok(None);
         }
         let bytes = at..end;
-        let guarded = end - page <= PAGE_SIZE && self.state.guards.at(page).is_some();
         let image = guarded && self.state.image_operand(page, bytes.clone());
         let raw = (guarded && !image)
             .then(|| self.state.raw.overlaps(bytes.clone()).next())
@@ -61,10 +88,12 @@ impl PredicatePreview<'_> {
         let mut value = [0; 8];
         if canonical {
             self.memory.canonical_read(va, &mut value)
-        } else if self
-            .memory
-            .cpu_guard()
-            .is_some_and(|guard| guard.overlaps(at, 8))
+        } else if page_cpu_guarded
+            && (!same_page
+                || self
+                    .memory
+                    .cpu_guard()
+                    .is_some_and(|guard| guard.overlaps(at, 8)))
         {
             let Some((range, owner)) = raw else {
                 return Ok(None);
@@ -161,6 +190,7 @@ impl Resources {
             memory,
             state: self.coherence.authority.lock()?,
             receipt_done: std::cell::RefCell::new(smallvec::SmallVec::new()),
+            page_cache: std::cell::Cell::new((u64::MAX, false, false, false)),
         })
     }
 

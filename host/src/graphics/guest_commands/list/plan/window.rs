@@ -218,40 +218,6 @@ impl Window {
         self.flush_pending_with(owner)
     }
 
-    pub(super) fn retained(&self) -> bool {
-        self.retention.is_some()
-    }
-
-    pub(super) fn publish_chunk(
-        &mut self,
-        chunk: &mut Native,
-        output: &mut Output<'_>,
-    ) -> Result<(), BootFault> {
-        if let Some(cursor) = &mut self.retention {
-            self.native.append(chunk)?;
-            self.native.engine = chunk.engine.or(self.native.engine);
-            output.lend_prefix(&self.native, cursor)
-        } else {
-            self.native.engine = chunk.engine.or(self.native.engine);
-            self.native.unstable |= chunk.unstable;
-            self.native.requirements.include(&chunk.requirements)?;
-            output.move_prefix(chunk)
-        }
-    }
-
-    pub(super) fn merge_chunk_stats(
-        &mut self,
-        admitted: usize,
-        compute: usize,
-        recorded: usize,
-        operation_seals: usize,
-    ) {
-        self.admitted += admitted;
-        self.compute += compute;
-        self.recorded += recorded;
-        self.operation_seals += operation_seals;
-    }
-
     pub(super) fn chunk_stats(&self) -> (usize, usize, usize, usize) {
         (
             self.admitted,
@@ -429,7 +395,9 @@ impl Window {
                             test,
                             owner,
                             prefetched,
-                            |owner| prefetch.warm_suffix(steps, idx + 1, incoming, owner, cancelled),
+                            |owner| {
+                                prefetch.warm_suffix(steps, idx + 1, incoming, owner, cancelled)
+                            },
                         )?;
                     } else {
                         self.execute_draw_inline(
@@ -438,7 +406,9 @@ impl Window {
                             &operands,
                             owner,
                             prefetched,
-                            |owner| prefetch.warm_suffix(steps, idx + 1, incoming, owner, cancelled),
+                            |owner| {
+                                prefetch.warm_suffix(steps, idx + 1, incoming, owner, cancelled)
+                            },
                         )?;
                     }
                 }
@@ -474,10 +444,9 @@ impl Window {
                         prefetch.warm_suffix(steps, idx + 1, incoming, owner, cancelled);
                         self.flush_pending_ready(owner.device)?;
                     }
-                    let [Some(packet), None, None, None] =
-                        owner
-                            .shaders
-                            .resolve_invocations_inline(owner.device, inputs, None)?
+                    let [Some(packet), None, None, None] = owner
+                        .shaders
+                        .resolve_invocations_inline(owner.device, inputs, None)?
                     else {
                         unreachable!("one stage packet per captured dispatch");
                     };
@@ -580,8 +549,7 @@ impl Window {
                     return Ok(());
                 }
                 self.flush_pending_with(owner)?;
-                self.native
-                    .point(self.native.span.programs.len(), point);
+                self.native.point(self.native.span.programs.len(), point);
                 Ok(())
             }
             Step::StateBoundary { engine } => {
@@ -655,10 +623,9 @@ impl Window {
             warm_suffix(owner);
             self.flush_pending_ready(owner.device)?;
         }
-        let stages =
-            owner
-                .shaders
-                .resolve_invocations_inline(owner.device, inputs, tail_fault)?;
+        let stages = owner
+            .shaders
+            .resolve_invocations_inline(owner.device, inputs, tail_fault)?;
         if !self.pending_gates.is_empty() {
             self.flush_pending_with(owner)?;
         }

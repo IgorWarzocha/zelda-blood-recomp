@@ -88,6 +88,11 @@ impl CompactSsboHint {
 
 pub(super) type DenseSsboList = smallvec::SmallVec<[CompactSsboHint; 4]>;
 
+/// Per-stage dynamic physical inputs. Each declared window contributes its own
+/// single-window group, so the inline capacity covers every bound UBO and SSBO
+/// window plus lookup and guest-span groups without spilling.
+pub(super) type DynamicUses = smallvec::SmallVec<[nvn::PhysicalInputs; 32]>;
+
 pub(super) struct Resolved {
     input: Arc<[roots::Window]>,
     pub uses: nvn::PhysicalInputs,
@@ -100,9 +105,6 @@ const MAX_CACHED_ROWS: usize = 64;
 const THREAD_SINGLE_SETS: usize = 256;
 const THREAD_SINGLE_WAYS: usize = 2;
 const THREAD_SINGLE_LEN: usize = THREAD_SINGLE_SETS * THREAD_SINGLE_WAYS;
-const THREAD_MULTI_SETS: usize = 256;
-const THREAD_MULTI_WAYS: usize = 2;
-const THREAD_MULTI_LEN: usize = THREAD_MULTI_SETS * THREAD_MULTI_WAYS;
 const THREAD_SPARSE_CAP: usize = 8;
 
 fn finalize_holes(mut holes: Vec<nvn::MapVacancy>) -> Arc<[nvn::MapVacancy]> {
@@ -123,14 +125,6 @@ struct SingleWindowEntry {
     uses: nvn::PhysicalInputs,
 }
 
-struct DenseMultiEntry {
-    input: Arc<[roots::Window]>,
-    cut: (u64, u64),
-    checked_revision: u64,
-    uses: nvn::PhysicalInputs,
-    ssbo_dense: Box<[CompactSsboHint]>,
-}
-
 struct SparseWindowEntry {
     key: u64,
     resolved: Arc<Resolved>,
@@ -141,7 +135,6 @@ struct ThreadWindows {
     swept_revision: u64,
     rows: Rows,
     single: [Option<SingleWindowEntry>; THREAD_SINGLE_LEN],
-    dense_multi: Vec<Option<DenseMultiEntry>>,
     sparse: smallvec::SmallVec<[SparseWindowEntry; THREAD_SPARSE_CAP]>,
 }
 
@@ -151,7 +144,6 @@ impl Default for ThreadWindows {
             swept_revision: 0,
             rows: Rows::default(),
             single: [const { None }; THREAD_SINGLE_LEN],
-            dense_multi: Vec::new(),
             sparse: smallvec::SmallVec::new(),
         }
     }
@@ -168,13 +160,6 @@ fn single_window_set(range: Range, write: bool) -> usize {
     h ^= range.size.wrapping_mul(0x9e37_79b9_7f4a_7c15);
     h ^= u64::from(write);
     (((h ^ (h >> 32)) >> 8) as usize) & (THREAD_SINGLE_SETS - 1)
-}
-
-#[inline]
-fn multi_window_set(input: &Arc<[roots::Window]>) -> usize {
-    let ptr = Arc::as_ptr(input) as *const () as usize as u64;
-    let h = ptr.wrapping_mul(0x517c_c1b7_2722_0a95);
-    (((h ^ (h >> 32)) >> 6) as usize) & (THREAD_MULTI_SETS - 1)
 }
 
 #[inline]
@@ -197,15 +182,6 @@ impl ThreadWindows {
         dropped_resolved: &mut Vec<Arc<Resolved>>,
     ) {
         for slot in &mut self.single {
-            if let Some(entry) = slot {
-                if entry.uses.iter().all(|u| u.range.mappings_current()) {
-                    entry.checked_revision = revision;
-                } else if let Some(evicted) = slot.take() {
-                    dropped_uses.push(evicted.uses);
-                }
-            }
-        }
-        for slot in &mut self.dense_multi {
             if let Some(entry) = slot {
                 if entry.uses.iter().all(|u| u.range.mappings_current()) {
                     entry.checked_revision = revision;
@@ -244,21 +220,6 @@ impl ThreadWindows {
     ) {
         let old_mru = self.single[base].replace(entry);
         if let Some(evicted) = std::mem::replace(&mut self.single[base + 1], old_mru) {
-            dropped_uses.push(evicted.uses);
-        }
-    }
-
-    fn insert_dense_multi(
-        &mut self,
-        base: usize,
-        entry: DenseMultiEntry,
-        dropped_uses: &mut Vec<nvn::PhysicalInputs>,
-    ) {
-        if self.dense_multi.is_empty() {
-            self.dense_multi.resize_with(THREAD_MULTI_LEN, || None);
-        }
-        let old_mru = self.dense_multi[base].replace(entry);
-        if let Some(evicted) = std::mem::replace(&mut self.dense_multi[base + 1], old_mru) {
             dropped_uses.push(evicted.uses);
         }
     }
@@ -475,11 +436,18 @@ impl ThreadWindows {
 /// Resolve declared buffer-owner windows dynamically on the calling worker
 /// thread without locking `StageSite::publication` or `SharedWindows` for
 /// dense pool-backed windows, and without building a multi-row `Plan` per draw.
+///
+/// Every dense window is lent from the content-keyed single-window table and
+/// pushed as its own group. A per-object UBO or SSBO change therefore misses
+/// only that window; the unchanged global windows keep hitting, and no
+/// intermediate joined group slice is allocated, cached or evicted per draw.
+/// The stage's final `join_with_private_slices` flattens groups in the same
+/// operand order either way.
 pub(super) fn resolve_dynamic(
     input: &Arc<[roots::Window]>,
     shared: Option<&SharedWindows>,
     device: &Device,
-    out_uses: &mut smallvec::SmallVec<[nvn::PhysicalInputs; 16]>,
+    out_uses: &mut DynamicUses,
     mut pack_hints: Option<(
         &[u8],
         &mut [std::mem::MaybeUninit<u32>; 16 * n::MEMORY_SPAN_WORDS],
@@ -493,58 +461,12 @@ pub(super) fn resolve_dynamic(
     let revision = device.mapping_revision();
     let cut = device.mapping_cut();
     let multi = input.len() >= 2;
-    let multi_base = if multi {
-        multi_window_set(input) * THREAD_MULTI_WAYS
-    } else {
-        0
-    };
     let mut dropped_uses: Vec<nvn::PhysicalInputs> = Vec::new();
     let mut dropped_resolved: Vec<Arc<Resolved>> = Vec::new();
     let result = THREAD_WINDOWS.with(|cell| {
         let mut tl = cell.borrow_mut();
         if revision.wrapping_sub(tl.swept_revision) >= 64 {
             tl.sweep(device, revision, &mut dropped_uses, &mut dropped_resolved);
-        }
-        if multi && !tl.dense_multi.is_empty() {
-            let mut hit = None;
-            for way in 0..THREAD_MULTI_WAYS {
-                let idx = multi_base + way;
-                let mut stale = false;
-                if let Some(e) = &mut tl.dense_multi[idx]
-                    && Arc::ptr_eq(&e.input, input)
-                    && e.cut.0 <= cut.0
-                    && e.cut.1 <= cut.1
-                    && e.uses
-                        .iter()
-                        .next()
-                        .is_none_or(|u| device.owns_physical(&u.range))
-                {
-                    if e.checked_revision == revision
-                        || e.uses.iter().all(|u| u.range.mappings_current())
-                    {
-                        e.checked_revision = revision;
-                        if let Some((slots, out_words, out_count)) = &mut pack_hints
-                            && !e.ssbo_dense.is_empty()
-                        {
-                            **out_count = super::pack_ssbo_hints(slots, &e.ssbo_dense, out_words);
-                        }
-                        hit = Some((way, e.uses.clone()));
-                        break;
-                    }
-                    stale = true;
-                }
-                if stale && let Some(evicted) = tl.dense_multi[idx].take() {
-                    dropped_uses.push(evicted.uses);
-                }
-            }
-            if let Some((way, uses)) = hit {
-                if way != 0 {
-                    tl.dense_multi.swap(multi_base, multi_base + way);
-                }
-                work.product_lends += 1;
-                out_uses.push(uses);
-                return Ok(super::empty_holes());
-            }
         }
         if !tl.sparse.is_empty()
             && let Some(resolved) = tl.lookup_sparse_ptr(input, device, &mut dropped_resolved)
@@ -564,7 +486,7 @@ pub(super) fn resolve_dynamic(
             },
             false,
         ); 1];
-        let mut unique_buf: smallvec::SmallVec<[(Range, bool); 16]> = smallvec::SmallVec::new();
+        let mut unique_buf: smallvec::SmallVec<[(Range, bool); 32]> = smallvec::SmallVec::new();
         let unique: &[(Range, bool)] = if !multi {
             let w = input[0];
             single_buf[0] = (w.range, w.access & n::ACCESS_WRITE != 0);
@@ -585,8 +507,8 @@ pub(super) fn resolve_dynamic(
             }
             &unique_buf
         };
-        let track_ssbo = (multi || pack_hints.is_some()) && input.iter().any(|w| w.ssbo_slot < 16);
-        let mut resolved_phys: smallvec::SmallVec<[(Range, u64); 16]> = smallvec::SmallVec::new();
+        let track_ssbo = pack_hints.is_some() && input.iter().any(|w| w.ssbo_slot < 16);
+        let mut resolved_phys: smallvec::SmallVec<[(Range, u64); 32]> = smallvec::SmallVec::new();
         let base_out_len = out_uses.len();
         for &(range, write) in unique {
             let set_base = single_window_set(range, write) * THREAD_SINGLE_WAYS;
@@ -691,9 +613,10 @@ pub(super) fn resolve_dynamic(
             );
             out_uses.push(uses);
         }
-        let mut ssbo_dense = DenseSsboList::new();
-        if track_ssbo {
+        if track_ssbo && let Some((slots, out_words, out_count)) = pack_hints {
             let pt_limit = u64::from(device.page_table_entries()) << 12;
+            let mut ssbo_dense: smallvec::SmallVec<[CompactSsboHint; 16]> =
+                smallvec::SmallVec::new();
             for w in input.iter().filter(|w| w.ssbo_slot < 16) {
                 if let Some(&(_, phys)) = resolved_phys.iter().find(|&&(r, _)| r == w.range)
                     && let Some(hint) = CompactSsboHint::from_window(w, phys, pt_limit)
@@ -701,34 +624,7 @@ pub(super) fn resolve_dynamic(
                     ssbo_dense.push(hint);
                 }
             }
-            if let Some((slots, out_words, out_count)) = pack_hints {
-                *out_count = super::pack_ssbo_hints(slots, &ssbo_dense, out_words);
-            }
-        }
-        if multi {
-            let added = out_uses.len() - base_out_len;
-            let joined = if added == 1 {
-                out_uses.pop().unwrap()
-            } else {
-                nvn::PhysicalInputs::join(out_uses.drain(base_out_len..))
-            };
-            let cached_ssbo = if ssbo_dense.is_empty() {
-                Box::default()
-            } else {
-                ssbo_dense.into_vec().into_boxed_slice()
-            };
-            tl.insert_dense_multi(
-                multi_base,
-                DenseMultiEntry {
-                    input: input.clone(),
-                    cut,
-                    checked_revision: revision,
-                    uses: joined.clone(),
-                    ssbo_dense: cached_ssbo,
-                },
-                &mut dropped_uses,
-            );
-            out_uses.push(joined);
+            *out_count = super::pack_ssbo_hints(slots, &ssbo_dense, out_words);
         }
         Ok(super::empty_holes())
     });

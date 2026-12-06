@@ -6,10 +6,15 @@ use super::*;
 pub(in crate::graphics) struct StageSite(Arc<Site>);
 
 #[derive(Default)]
+struct SiteCapture {
+    inputs: super::geometry::Inputs,
+    material: Vec<Prior>,
+}
+
+#[derive(Default)]
 struct Site {
-    material: Mutex<Vec<Prior>>,
+    capture: Mutex<SiteCapture>,
     publication: Mutex<resident::Publication>,
-    inputs: Mutex<super::geometry::Inputs>,
 }
 
 struct Prior {
@@ -191,35 +196,43 @@ impl StageSite {
     ) -> Result<Arc<[Option<u32>]>, BootFault> {
         let (_, words, _) = self
             .0
-            .inputs
+            .capture
             .lock()
             .map_err(fault)?
+            .inputs
             .values(source, program, bindings, launch, "preview")?;
         Ok(words)
     }
 
-    pub(super) fn capture_geometry(
+    pub(super) fn capture_and_lend(
         &self,
         source: &n::Source,
         program: &Arc<super::program::Program>,
         bindings: &dyn BindingRead,
         launch: Launch,
-    ) -> Result<super::geometry::Capture, BootFault> {
-        self.0
-            .inputs
-            .lock()
-            .map_err(fault)?
-            .capture(source, program, bindings, launch)
+        directories: [u64; 2],
+        null_descriptor: bool,
+        scope: &Arc<DescriptorScope>,
+    ) -> Result<(super::geometry::Capture, Option<materials::Selected>), BootFault> {
+        let mut guard = self.0.capture.lock().map_err(fault)?;
+        let capture = guard.inputs.capture(source, program, bindings, launch)?;
+        let lent = Self::lend_from(
+            &mut guard.material,
+            &capture.words,
+            directories,
+            null_descriptor,
+            scope,
+        );
+        Ok((capture, lent))
     }
 
-    pub(super) fn lend(
-        &self,
+    fn lend_from(
+        entries: &mut Vec<Prior>,
         words: &Arc<[Option<u32>]>,
         directories: [u64; 2],
         null_descriptor: bool,
         scope: &Arc<DescriptorScope>,
     ) -> Option<materials::Selected> {
-        let mut entries = self.0.material.lock().unwrap();
         let mut index = 0;
         while index < entries.len() {
             let Some(product) = entries[index].product.upgrade() else {
@@ -261,7 +274,8 @@ impl StageSite {
         scope: &Arc<DescriptorScope>,
         words: &Arc<[Option<u32>]>,
     ) {
-        let mut entries = self.0.material.lock().unwrap();
+        let mut guard = self.0.capture.lock().unwrap();
+        let entries = &mut guard.material;
         let nominated = selected.nominate();
         entries
             .retain(|prior| prior.product.strong_count() != 0 && !prior.product.ptr_eq(&nominated));

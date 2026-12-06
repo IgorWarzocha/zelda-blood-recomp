@@ -43,10 +43,17 @@ struct PendingBatch {
     kind: PendingReady,
 }
 
+struct CompiledBatch {
+    key: (u64, usize, usize),
+    unique_addrs: Box<[u64]>,
+    gate_to_unique: Box<[u16]>,
+}
+
 #[derive(Default)]
 pub(in crate::graphics::guest_commands) struct BatchCursor {
     state: Option<(usize, usize, Vec<Option<bool>>)>,
     pending_ready: Option<PendingBatch>,
+    compiled_cache: platform::fast_hash::FastHashMap<(u64, usize, usize), CompiledBatch>,
 }
 
 impl BatchCursor {
@@ -175,9 +182,35 @@ impl BatchCursor {
             Some((pt, _, vals)) if *pt == point => vals.as_slice(),
             _ => &[],
         };
+        let cache_key = (body_key, gates.as_ptr() as usize, gates.len());
+        if self.compiled_cache.len() >= 1024 && !self.compiled_cache.contains_key(&cache_key) {
+            self.compiled_cache.clear();
+        }
+        let compiled = self.compiled_cache.entry(cache_key).or_insert_with(|| {
+            let mut unique_addrs = Vec::new();
+            let mut gate_to_unique = Vec::with_capacity(gates.len());
+            for (_, test) in gates {
+                let addr = test.address();
+                let slot = if let Some(pos) = unique_addrs.iter().position(|&a| a == addr) {
+                    pos
+                } else {
+                    let pos = unique_addrs.len();
+                    unique_addrs.push(addr);
+                    pos
+                };
+                gate_to_unique.push(slot as u16);
+            }
+            CompiledBatch {
+                key: cache_key,
+                unique_addrs: unique_addrs.into_boxed_slice(),
+                gate_to_unique: gate_to_unique.into_boxed_slice(),
+            }
+        });
+        debug_assert_eq!(compiled.key, cache_key);
         match admit_batch(
             gpu,
             gates,
+            compiled,
             body,
             &mut native.prefix,
             &native.programs,
@@ -308,6 +341,7 @@ impl BatchCursor {
 fn admit_batch(
     gpu: &mut Gpu<'_>,
     gates: &[(std::ops::Range<usize>, Condition)],
+    compiled: &CompiledBatch,
     body: &nvn::Program,
     prefix: &mut PredicatePrefix,
     prefix_programs: &[nvn::Program],
@@ -326,51 +360,43 @@ fn admit_batch(
         Device(DeviceWords, [nvn::PredicateOperand; 2]),
     }
     let body_has_writers = body.has_predicate_operand_writers();
-    // Deduplicate query addresses across gates in the batch (submesh draws
-    // often share one occlusion query address) so classify_batch and
-    // device.binding run once per unique address.
-    let mut query_addrs = smallvec::SmallVec::<[u64; 32]>::new();
-    let mut gate_query_slot = smallvec::SmallVec::<[u32; 32]>::new();
-    for (idx, (_, test)) in gates.iter().enumerate() {
-        if !matches!(cpu_decisions.get(idx), Some(Some(_))) {
-            let addr = test.address();
-            let slot = if let Some(pos) = query_addrs.iter().position(|&a| a == addr) {
-                pos
-            } else {
-                let pos = query_addrs.len();
-                query_addrs.push(addr);
-                pos
-            };
-            gate_query_slot.push(slot as u32);
-        }
-    }
     let mut classified = Vec::new();
-    if !query_addrs.is_empty() {
+    let unique_addrs: &[u64] = &compiled.unique_addrs;
+    if cpu_decisions.is_empty() {
+        if !unique_addrs.is_empty() {
+            prefix.classify_batch(
+                gpu.resources,
+                gpu.space,
+                tail,
+                prefix_programs,
+                unique_addrs,
+                &mut classified,
+            );
+        }
+    } else if !unique_addrs.is_empty() {
         prefix.classify_batch(
             gpu.resources,
             gpu.space,
             tail,
             prefix_programs,
-            &query_addrs,
+            unique_addrs,
             &mut classified,
         );
     }
     let mut bound_cache: smallvec::SmallVec<[Option<[nvn::PredicateOperand; 2]>; 32]> =
-        smallvec::smallvec![None; query_addrs.len()];
-    let mut classified_pos = 0usize;
+        smallvec::smallvec![None; unique_addrs.len()];
     let mut choices = Vec::with_capacity(gates.len());
     for (idx, (range, test)) in gates.iter().enumerate() {
         if let Some(Some(run)) = cpu_decisions.get(idx) {
             choices.push((idx, range.clone(), *test, Choice::Cpu(*run)));
             continue;
         }
-        let slot = gate_query_slot[classified_pos] as usize;
-        classified_pos += 1;
+        let slot = compiled.gate_to_unique[idx] as usize;
         let ordered = classified[slot];
         let decision = match ordered {
             Some(OrderedPredicate::Cpu([a, b])) => {
                 if !body_has_writers {
-                    Choice::Cpu(test.compare(a, b))
+                    Choice::Cpu((a != b) == test.not_equal)
                 } else {
                     let first_span = gpu.device.binding(test.address, 8).ok();
                     let second_span = test
@@ -394,7 +420,7 @@ fn admit_batch(
                             nvn::PredicateOperand::Device(s1),
                         ])
                     } else {
-                        Choice::Cpu(test.compare(a, b))
+                        Choice::Cpu((a != b) == test.not_equal)
                     }
                 }
             }
@@ -444,6 +470,72 @@ fn admit_batch(
     if !has_skips && !has_device {
         return Ok(BatchGate::RunUnconditional(body.clone()));
     }
+    let fallback_without_skips = |gpu: &Gpu<'_>| -> Result<BatchGate, BootFault> {
+        let skips: Vec<_> = choices
+            .iter()
+            .filter(|(_, _, _, choice)| matches!(choice, Choice::Cpu(false)))
+            .map(|(_, range, _, _)| range.clone())
+            .collect();
+        match body.without_cpu_skips(gpu.device, &skips).map_err(fault)? {
+            Some(filtered) => Ok(BatchGate::RunUnconditional(filtered)),
+            None => Ok(BatchGate::SkipAll),
+        }
+    };
+    // Zero-copy CPU-skip fast path: when every gate resolved on CPU (zero GPU
+    // device predicates), nothing is optional on the GPU — bypass
+    // qualify_gpu_gated_batch, Wanted::select preservation, and select_ready!
+    // Reuse the original Program + Arc<Plan> via OpPredicate::Skip mask when
+    // every skipped op's writes are covered by unskipped ops in the same chunk;
+    // otherwise project only live ops via without_cpu_skips.
+    if !has_device && has_skips {
+        let skips: smallvec::SmallVec<[std::ops::Range<usize>; 32]> = choices
+            .iter()
+            .filter(|(_, _, _, choice)| matches!(choice, Choice::Cpu(false)))
+            .map(|(_, range, _, _)| range.clone())
+            .collect();
+        if !body.has_ordered_launches()
+            && let Some(reused_plan) = gpu
+                .resources
+                .try_reuse_cpu_skip_plan(gpu.device, body, input_plan, &skips)?
+        {
+            match body.prepare_predicate_batch(gpu.device, &[]) {
+                nvn::PredicatePreparation::Ready(source) => {
+                    if let Ok(draw) = source.select_deferred(&[]) {
+                        let entries: Vec<_> = choices
+                            .into_iter()
+                            .map(|(_, range, _, choice)| {
+                                let op = match choice {
+                                    Choice::Cpu(true) => nvn::OpPredicate::Run,
+                                    Choice::Cpu(false) => nvn::OpPredicate::Skip,
+                                    _ => unreachable!("CPU-only skip fast path"),
+                                };
+                                (range, op)
+                            })
+                            .collect();
+                        let (masked_body, preludes) = gpu
+                            .device
+                            .predicate_program_batch(draw, entries, |_| {
+                                unreachable!("CPU-only skip fast path has no device predicates")
+                            })
+                            .map_err(fault)?;
+                        debug_assert!(preludes.is_empty());
+                        reused_plan.attach(&masked_body);
+                        return Ok(BatchGate::RunUnconditional(masked_body));
+                    }
+                }
+                nvn::PredicatePreparation::Metadata(wait) => {
+                    return Ok(BatchGate::Metadata(wait));
+                }
+                nvn::PredicatePreparation::Declined(
+                    "draw-pipeline-pending" | "draw-upload-pending",
+                ) => {
+                    return Ok(BatchGate::WaitPreparation(body.clone()));
+                }
+                nvn::PredicatePreparation::Declined(_) => {}
+            }
+        }
+        return fallback_without_skips(gpu);
+    }
     let operands_written_by_body = |operands: &[nvn::PredicateOperand; 2]| {
         body_has_writers
             && operands.iter().any(|op| {
@@ -459,17 +551,6 @@ fn admit_batch(
         .filter(|(_, _, _, choice)| matches!(choice, Choice::IntraDevice(_) | Choice::Device(..)))
         .map(|(_, range, _, _)| range.clone())
         .collect();
-    let fallback_without_skips = |gpu: &Gpu<'_>| -> Result<BatchGate, BootFault> {
-        let skips: Vec<_> = choices
-            .iter()
-            .filter(|(_, _, _, choice)| matches!(choice, Choice::Cpu(false)))
-            .map(|(_, range, _, _)| range.clone())
-            .collect();
-        match body.without_cpu_skips(gpu.device, &skips).map_err(fault)? {
-            Some(filtered) => Ok(BatchGate::RunUnconditional(filtered)),
-            None => Ok(BatchGate::SkipAll),
-        }
-    };
     let source = match body.prepare_predicate_batch(gpu.device, &device_ranges) {
         nvn::PredicatePreparation::Ready(source) => source,
         nvn::PredicatePreparation::Metadata(wait) => return Ok(BatchGate::Metadata(wait)),

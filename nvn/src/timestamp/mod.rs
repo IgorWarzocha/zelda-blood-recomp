@@ -99,7 +99,7 @@ impl Device {
     }
 
     pub fn set_timestamp_clock(&mut self, now: fn() -> u64, hz: u64) -> Result<(), Error> {
-        if self.timestamps.is_some() || hz == 0 {
+        if self.timestamp_engine.is_some() || hz == 0 {
             return Err(Error::Invalid(
                 "already installed or invalid NVN timestamp clock",
             ));
@@ -115,7 +115,7 @@ impl Device {
             .clock
             .set(clock.engine.clone())
             .map_err(|_| Error::Invalid("NVN preparation clock already installed"))?;
-        self.timestamps = Some(clock);
+        self.install_timestamp_clock(clock)?;
         Ok(())
     }
 }

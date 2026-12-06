@@ -28,7 +28,6 @@ impl Device {
             && cut.value() == self.submitted
         {
             self.timeline.check_alive()?;
-            self.faults.status()?;
             return Ok((cut.clone(), true));
         }
         let (release, recorded) = self.raw_host_release(sources.iter().map(|s| &s.span))?;

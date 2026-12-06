@@ -21,9 +21,10 @@ pub(crate) struct Prepared {
 }
 
 impl Ledger {
-    pub(crate) fn prepare<'a>(
+    pub(crate) fn prepare_with<'a>(
         &self,
-        device: &Device,
+        preparation: &crate::Preparation,
+        maps: &crate::map::Maps,
         programs: impl Iterator<Item = &'a Program>,
         mut position: impl FnMut(usize, usize),
     ) -> Result<Prepared, Error> {
@@ -38,7 +39,7 @@ impl Ledger {
             let effects = &program.0.encoding()?.samples;
             for (counter, boundary) in &effects.leading {
                 if matches!(boundary, Boundary::Report) {
-                    plan.resolve(self, device, counter.identity())?;
+                    plan.resolve(self, preparation, maps, counter.identity())?;
                 } else {
                     plan.updates.insert(counter.identity(), None);
                 }
@@ -55,7 +56,7 @@ impl Ledger {
                 if pending.is_some_and(|p| {
                     p.ids.contains(&slot.identity()) || p.queries.len() >= BATCH_QUERIES
                 }) {
-                    plan.resolve(self, device, id)?;
+                    plan.resolve(self, preparation, maps, id)?;
                 }
             }
             plan.programs.push(program.clone());
@@ -97,14 +98,22 @@ impl Prepared {
             .or_insert_with(|| ledger.pending.get(&id).cloned())
     }
 
-    fn resolve(&mut self, ledger: &Ledger, device: &Device, id: usize) -> Result<(), Error> {
+    fn resolve(
+        &mut self,
+        ledger: &Ledger,
+        preparation: &crate::Preparation,
+        maps: &crate::map::Maps,
+        id: usize,
+    ) -> Result<(), Error> {
         let Some(pending) = self.counter(ledger, id).take() else {
             return Ok(());
         };
-        self.programs.push(device.compile(|r| {
+        let mut owned = preparation.begin_recording();
+        preparation.record_mapped(&mut owned, Some(maps), |r| {
             r.ops.push(Op::SampleReduce(pending.queries));
             Ok(())
-        })?);
+        })?;
+        self.programs.push(preparation.finish(owned)?);
         Ok(())
     }
 }

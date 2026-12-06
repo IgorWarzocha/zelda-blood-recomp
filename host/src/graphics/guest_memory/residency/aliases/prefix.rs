@@ -404,6 +404,80 @@ impl AliasPrefix {
                 }
             }
         };
+        // Whole-chunk O(1) alias-clean + steady-target fast path:
+        // When the entire chunk has no dynamic selection, no raw writes, no raw
+        // producers, no CPU image inputs, all writers proved, raw accesses disjoint
+        // from all live images (accepted + pending + intra-chunk), write-vs-read
+        // image geometries disjoint, all unique read effects ready, and all unique
+        // write effects exclusive-ready, bypass the per-AliasPoint loop completely.
+        if chosen.is_none()
+            && !program.predicates_image_writes()
+            && !summary.has_any_selection
+            && !summary.has_raw_writes
+            && !summary.has_cpu_image_inputs
+            && !summary.has_raw_producers
+            && summary.all_writers_proved
+            && program_raw_clean
+            && summary.intra_raw_image_disjoint
+            && summary.intra_write_read_image_disjoint
+            && !program.has_ordered_launches()
+        {
+            use std::sync::atomic::Ordering;
+            let reads_ready = if summary.unique_read_effects.is_empty() {
+                true
+            } else {
+                let owner = cut.state.replicas.owner_identity();
+                let epoch = cut.state.replicas.damage_epoch();
+                if owner != 0
+                    && summary.all_reads_ready_owner.load(Ordering::Relaxed) == owner
+                    && summary.all_reads_ready_epoch.load(Ordering::Relaxed) == epoch
+                {
+                    true
+                } else if summary
+                    .unique_read_effects
+                    .iter()
+                    .all(|eff| cut.state.replicas.group_ready(rows::Group::new(eff)))
+                {
+                    if owner != 0 {
+                        summary
+                            .all_reads_ready_owner
+                            .store(owner, Ordering::Relaxed);
+                        summary
+                            .all_reads_ready_epoch
+                            .store(epoch, Ordering::Relaxed);
+                    }
+                    true
+                } else {
+                    false
+                }
+            };
+            if reads_ready
+                && summary.unique_write_effects.iter().all(|eff| {
+                    cut.state
+                        .replicas
+                        .group_exclusive_ready(rows::Group::new(eff))
+                })
+            {
+                for geom in &summary.unique_write_geometries {
+                    let geom_id = Arc::as_ptr(geom) as usize;
+                    if !self.written_geometries.contains(&geom_id) {
+                        self.written_geometries.push(geom_id);
+                        cut.state.pending.image_writes.record(geom);
+                    }
+                }
+                loan.finish_operation();
+                self.encoding.append(
+                    device,
+                    program,
+                    Step {
+                        bridges: Vec::new(),
+                        launches: Vec::new(),
+                        report_demands,
+                    },
+                );
+                return Ok(());
+            }
+        }
         let mut uploads = Vec::new();
         let mut observed = smallvec::SmallVec::<[(u64, bool); 2]>::new();
         let result: Result<Step, BootFault> = (|| {
@@ -420,7 +494,12 @@ impl AliasPrefix {
             // Preserve that path's fragment projection and fresh selection.
             // A sole point consumes the capture loan directly; a gated
             // body already owns its exact selected products.
-            if prepared.is_none() && points.len() > 1 && points.iter().any(|p| p.selection) {
+            if prepared.is_none()
+                && points.len() > 1
+                && points
+                    .iter()
+                    .any(|p| p.selection && !cut.has_valid_preselected(p, images))
+            {
                 cut.project_words(points.iter(), loan, &mut self.word_cache);
             }
             for point in points {

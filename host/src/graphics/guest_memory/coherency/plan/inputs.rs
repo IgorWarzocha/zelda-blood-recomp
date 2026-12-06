@@ -26,6 +26,13 @@ struct AdmittedInputs {
     images: ImageWrites,
     image_sources: ImageSources,
     direct_writes: Vec<CpuSpan>,
+    direct_image_shadows: Vec<Range<u64>>,
+    /// Deduplicate repeated identical `Arc<Plan>` admissions within one submit
+    /// batch (using `Weak<Plan>` to prevent ABA without pinning VRAM).
+    admitted_plans: smallvec::SmallVec<[(usize, Weak<Plan>); 16]>,
+    /// Deduplicate repeated identical `grouped_image_raw_writes` targets across
+    /// consecutive chunks in the same render pass.
+    admitted_image_groups: smallvec::SmallVec<[(u64, Weak<Plan>, usize); 16]>,
     sources: sources::Sources,
     operations: usize,
     counts: InputCounts,
@@ -200,11 +207,11 @@ impl IssueInputs {
                 .then_some(from_pending);
         }
         if word.direct_coherent {
-            let from_direct_pending = self
-                .admitted
-                .direct_writes
-                .iter()
-                .any(|w| w.pool.serial == word.serial && w.range.start < bytes.end && bytes.start < w.range.end);
+            let from_direct_pending = self.admitted.direct_writes.iter().any(|w| {
+                w.pool.serial == word.serial
+                    && w.range.start < bytes.end
+                    && bytes.start < w.range.end
+            });
             return Some(from_direct_pending);
         }
         None
@@ -247,51 +254,92 @@ impl IssueInputs {
 
     pub(super) fn admit_body(&mut self, input: OperationInput) {
         debug_assert!(input.counts.is_none() && input.seed.is_none());
+        let plan = &input.plan;
+        if !plan.has_any_writes {
+            self.admitted.operations += 1;
+            return;
+        }
+        let plan_ptr = Arc::as_ptr(plan) as usize;
+        if self
+            .admitted
+            .admitted_plans
+            .iter()
+            .any(|(ptr, weak)| *ptr == plan_ptr && weak.strong_count() != 0)
+        {
+            self.admitted.operations += 1;
+            return;
+        }
+        if self.admitted.admitted_plans.len() < 64 {
+            self.admitted
+                .admitted_plans
+                .push((plan_ptr, Arc::downgrade(plan)));
+        }
         // Direct-coherent raw buffer writes go straight to shared.canonical
         // without UFFD page guards; keep UFFD guards strictly for shadow pools
         // and optimal VkImage writes (`image_raw_writes` + `images`).
-        for write in input.plan.buffers.writes.iter() {
-            if write.pool.is_direct_coherent() {
-                self.admitted.direct_writes.push(write.clone());
-            } else {
-                self.writers
-                    .raw
-                    .set(write.range.clone(), Backing(write.pool.clone()));
+        if !plan.direct_buffer_writes.is_empty() {
+            self.admitted
+                .direct_writes
+                .extend_from_slice(&plan.direct_buffer_writes);
+        }
+        for (pool, ranges) in plan.shadow_buffer_writes.iter() {
+            if ranges.len() > 1 {
+                self.writers.raw.set_disjoint(ranges, Backing(pool.clone()));
+            } else if let Some(r) = ranges.first() {
+                self.writers.raw.set(r.clone(), Backing(pool.clone()));
             }
         }
-        let img_writes = input.plan.image_raw_writes.as_ref();
-        let mut idx = 0;
-        let mut batch: smallvec::SmallVec<[Range<u64>; 32]> = smallvec::SmallVec::new();
-        while idx < img_writes.len() {
-            let pool = &img_writes[idx].pool;
-            batch.clear();
-            let mut prev_end = img_writes[idx].range.start;
-            while idx < img_writes.len()
-                && Arc::ptr_eq(&img_writes[idx].pool, pool)
-                && img_writes[idx].range.start >= prev_end
-            {
-                let r = img_writes[idx].range.clone();
-                prev_end = r.end;
-                batch.push(r);
-                idx += 1;
+        let mut any_new_image_group = false;
+        for (group_idx, (pool, ranges)) in plan.grouped_image_raw_writes.iter().enumerate() {
+            let serial = pool.serial;
+            let already_admitted = self.admitted.admitted_image_groups.iter().any(
+                |(prev_serial, prev_weak, prev_idx)| {
+                    *prev_serial == serial
+                        && prev_weak.upgrade().is_some_and(|prev_plan| {
+                            prev_plan
+                                .grouped_image_raw_writes
+                                .get(*prev_idx)
+                                .is_some_and(|(_, prev_ranges)| {
+                                    prev_ranges.as_ref() == ranges.as_ref()
+                                })
+                        })
+                },
+            );
+            if already_admitted {
+                continue;
             }
-            if batch.len() > 1 {
-                self.writers.raw.set_disjoint(&batch, Backing(pool.clone()));
-            } else if let Some(r) = batch.pop() {
-                self.writers.raw.set(r, Backing(pool.clone()));
+            any_new_image_group = true;
+            if self.admitted.admitted_image_groups.len() < 64 {
+                self.admitted
+                    .admitted_image_groups
+                    .push((serial, Arc::downgrade(plan), group_idx));
+            }
+            if ranges.len() > 1 {
+                self.writers.raw.set_disjoint(ranges, Backing(pool.clone()));
+            } else if let Some(r) = ranges.first() {
+                self.writers.raw.set(r.clone(), Backing(pool.clone()));
             }
         }
-        for (&page, images) in &input.plan.images {
+        let mut any_new_converted_image = false;
+        for (&page, images) in &plan.images {
             let row = self.admitted.images.entry(page).or_default();
             for image in images {
                 if row.iter().any(|old| old.read.key == image.read.key) {
                     continue;
                 }
+                any_new_converted_image = true;
                 for part in &*image.parts {
                     self.writers.converted.set(part.cpu.clone(), ());
                 }
                 row.push(image.clone());
             }
+        }
+        if (any_new_image_group || any_new_converted_image)
+            && !plan.direct_image_phys_shadows.is_empty()
+        {
+            self.admitted
+                .direct_image_shadows
+                .extend_from_slice(&plan.direct_image_phys_shadows);
         }
         self.admitted.operations += 1;
     }
@@ -343,6 +391,9 @@ impl Resources {
                     images,
                     image_sources,
                     direct_writes,
+                    mut direct_image_shadows,
+                    admitted_plans: _,
+                    admitted_image_groups: _,
                     sources,
                     operations,
                     counts:
@@ -371,32 +422,6 @@ impl Resources {
             prearmed.set(range.clone(), ());
             preserved_pages += (range.end - range.start) / PAGE_SIZE;
         }
-        // Track physical ranges of optimal VkImage writes aliasing direct-coherent pools
-        // so `raw_words` never peeks stale `shared.canonical` bytes under a VRAM image.
-        let mut direct_image_shadows = Vec::new();
-        for (range, Backing(pool)) in pending_writes.raw.ranges() {
-            if pool.is_direct_coherent()
-                && let Some(phys) = pool.cpu_physical_range(&range)
-            {
-                direct_image_shadows.push(phys);
-            }
-        }
-        for row in images.values() {
-            for image in row {
-                for part in &*image.parts {
-                    if let Some(pool) =
-                        self.pools.find(part.cpu.start, part.cpu.end - part.cpu.start)
-                        && pool.is_direct_coherent()
-                        && let Some(phys) = pool.cpu_physical_range(&part.cpu)
-                    {
-                        direct_image_shadows.push(phys);
-                    }
-                }
-            }
-        }
-        // Only immutable guard geometry overlaps recording. A live observer
-        // and PTE changes belong after the original FIFO recording verdict.
-        let aliases = aliases.finish()?;
         let (releases, blocked) = self
             .coherence
             .fault_releases
@@ -442,8 +467,8 @@ impl Resources {
             }
             Ok(())
         })();
-        let receipt = match prepare.and_then(|()| {
-            aliases.submit_after_releasing_seeded(
+        let (aliases, receipt) = match prepare.and_then(|()| {
+            aliases.submit_recording_after_releasing_seeded(
                 &self.aliases,
                 device,
                 producer,
@@ -452,7 +477,7 @@ impl Resources {
                 leading_seed,
             )
         }) {
-            Ok(receipt) => receipt,
+            Ok(pair) => pair,
             Err(error) => {
                 if authority_pending {
                     self.coherence

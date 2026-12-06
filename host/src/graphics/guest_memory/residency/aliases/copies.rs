@@ -236,6 +236,13 @@ impl Copies {
     }
 
     pub fn seal(mut self, cut: &Cut<'_>) -> SealedCopies {
+        if self.targets.is_empty() && self.to_raw.entries.is_empty() {
+            return SealedCopies {
+                direct: Vec::new(),
+                to_raw: self.to_raw,
+                to_image: Vec::new(),
+            };
+        }
         // The old bridge acquires all source images before any replica is
         // overwritten. Retain that snapshot rule if a proposed native copy's
         // source is also any destination, or its destination overlaps another

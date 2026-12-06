@@ -92,7 +92,7 @@ impl Group {
                     group.resolve_and_build(
                         &device.preparation.0,
                         device.maps.revision(),
-                        device.timestamps.as_ref().map(|clock| &clock.engine),
+                        device.timestamp_engine.as_ref(),
                         Some(&device.native_tapes),
                     )
                 })
@@ -246,7 +246,7 @@ impl Ordered {
         let trace = self.encoding_trace(&group, None, required);
         let count = 1 + group.tail.len();
         let prep = device.preparation.0.clone();
-        let clock = device.timestamps.as_ref().map(|clock| clock.engine.clone());
+        let clock = device.timestamp_engine.clone();
         let tapes = device.native_tapes.clone();
         let revision = device.maps.revision();
         let tail_host_release = required && publication.is_none();

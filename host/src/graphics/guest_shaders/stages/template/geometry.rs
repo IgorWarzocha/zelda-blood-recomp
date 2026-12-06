@@ -5,14 +5,14 @@ use crate::graphics::guest_shaders::{
         BufferOwners, BufferProof,
         program::{CapturedBanks, SparseWrites},
     },
-    roots::AccessBounds,
+    roots::{WindowBuf, empty_windows},
 };
 
 #[derive(Default)]
 pub(super) struct Inputs {
     program: Weak<program::Program>,
     proof: Option<BufferProof>,
-    bounds: Option<Arc<AccessBounds>>,
+    bounds: Option<Arc<[Window]>>,
     captured: CapturedBanks,
     words: Option<program::SelectorWords>,
 }
@@ -79,21 +79,22 @@ impl Inputs {
         if !bound_loan {
             if mask == 0 {
                 if self.bounds.is_none() {
-                    self.bounds = Some(AccessBounds::empty());
+                    self.bounds = Some(empty_windows());
                 }
             } else {
-                let bounds = program.windows.capture_bounds(&owners);
+                let mut windows = WindowBuf::new();
+                program.windows.capture_windows(&owners, &mut windows);
                 if !self
                     .bounds
-                    .as_ref()
-                    .is_some_and(|prior| prior.same(&bounds))
+                    .as_deref()
+                    .is_some_and(|prior| prior == windows.as_slice())
                 {
-                    self.bounds = Some(Arc::new(bounds));
+                    self.bounds = Some(Arc::from(windows.as_slice()));
                 }
             }
             self.proof = Some(owners.retain());
         }
-        let windows = self.bounds.as_ref().unwrap().windows().clone();
+        let windows = self.bounds.clone().unwrap();
         Ok(Capture {
             banks,
             words,

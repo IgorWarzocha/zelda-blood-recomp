@@ -79,6 +79,7 @@ mod raster_values;
 mod vertex_input;
 pub use color_targets::ColorTargets;
 pub(crate) use color_targets::WeakColorTargets;
+pub(crate) use encode::DynamicStateCache;
 pub(crate) use raster_values::RasterDeclaration;
 pub use raster_values::RasterValues;
 pub(crate) use vertex_input::VertexDeclaration;
@@ -100,6 +101,29 @@ pub enum DrawArgs {
         stride: u32,
     },
 }
+#[derive(Clone, Copy, Default)]
+pub(crate) struct AttachmentClears {
+    pub(crate) colors: [Option<vk::ClearValue>; 8],
+    pub(crate) depth: Option<f32>,
+    pub(crate) stencil: Option<u32>,
+}
+
+impl AttachmentClears {
+    pub(crate) fn apply_to_stores(&self, stores: &mut AttachmentStores) {
+        for (slot, clear) in self.colors.iter().enumerate() {
+            if clear.is_some() {
+                stores.clear_slot(AttachmentSlot::Color(slot));
+            }
+        }
+        if self.depth.is_some() {
+            stores.clear_slot(AttachmentSlot::Depth);
+        }
+        if self.stencil.is_some() {
+            stores.clear_slot(AttachmentSlot::Stencil);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Draw {
     pub rate: Option<crate::RateBinding>,
@@ -171,32 +195,59 @@ impl Draw {
         cmd: vk::CommandBuffer,
         stores: AttachmentStores,
     ) {
+        self.begin_with_clears(ctx, cmd, stores, None);
+    }
+
+    pub(crate) fn begin_with_clears(
+        &self,
+        ctx: &crate::context::Context,
+        cmd: vk::CommandBuffer,
+        stores: AttachmentStores,
+        clears: Option<&AttachmentClears>,
+    ) {
         let device = &ctx.vk;
-        let attachment = |v: &TextureView, slot| {
-            vk::RenderingAttachmentInfo::default()
+        let attachment = |v: &TextureView, slot, clear: Option<vk::ClearValue>| {
+            let mut info = vk::RenderingAttachmentInfo::default()
                 .image_view(v.0.handle)
                 .image_layout(vk::ImageLayout::GENERAL)
-                .load_op(vk::AttachmentLoadOp::LOAD)
-                .store_op(stores.op(slot))
+                .store_op(stores.op(slot));
+            if let Some(value) = clear {
+                info = info.load_op(vk::AttachmentLoadOp::CLEAR).clear_value(value);
+            } else {
+                info = info.load_op(vk::AttachmentLoadOp::LOAD);
+            }
+            info
         };
         let colors = self
             .colors
             .iter()
             .enumerate()
             .map(|(slot, v)| {
+                let clear = clears.and_then(|c| c.colors.get(slot).copied().flatten());
                 v.as_ref()
-                    .map(|v| attachment(v, AttachmentSlot::Color(slot)))
+                    .map(|v| attachment(v, AttachmentSlot::Color(slot), clear))
                     .unwrap_or_default()
             })
             .collect::<Vec<_>>();
+        let depth_clear = clears.and_then(|c| c.depth).map(|depth| vk::ClearValue {
+            depth_stencil: vk::ClearDepthStencilValue { depth, stencil: 0 },
+        });
+        let stencil_clear = clears
+            .and_then(|c| c.stencil)
+            .map(|stencil| vk::ClearValue {
+                depth_stencil: vk::ClearDepthStencilValue {
+                    depth: 0.0,
+                    stencil,
+                },
+            });
         let depth = self
             .depth
             .as_ref()
-            .map(|v| attachment(v, AttachmentSlot::Depth));
+            .map(|v| attachment(v, AttachmentSlot::Depth, depth_clear));
         let stencil = self
             .stencil
             .as_ref()
-            .map(|v| attachment(v, AttachmentSlot::Stencil));
+            .map(|v| attachment(v, AttachmentSlot::Stencil, stencil_clear));
         let mut info = vk::RenderingInfo::default()
             .layer_count(1)
             .render_area(self.area)

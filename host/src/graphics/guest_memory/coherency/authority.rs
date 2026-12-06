@@ -19,12 +19,56 @@ struct DirectWriteBatch {
     receipt: WriteReceipt,
     min_start: u64,
     max_end: u64,
+    buckets: [u64; 4],
     pools: Vec<DirectWritePool>,
 }
 
-#[derive(Default)]
 pub(super) struct DirectWriteLog {
     batches: Vec<DirectWriteBatch>,
+    live_min: u64,
+    live_max: u64,
+    live_buckets: [u64; 4],
+}
+
+impl Default for DirectWriteLog {
+    fn default() -> Self {
+        Self {
+            batches: Vec::new(),
+            live_min: u64::MAX,
+            live_max: 0,
+            live_buckets: [0; 4],
+        }
+    }
+}
+
+#[inline]
+fn range_buckets(start: u64, end: u64) -> [u64; 4] {
+    if start >= end {
+        return [0; 4];
+    }
+    let first = start >> 24;
+    let last = (end - 1) >> 24;
+    if last.saturating_sub(first) >= 256 {
+        return [!0u64; 4];
+    }
+    let mut bits = [0u64; 4];
+    let mut b = first;
+    while b <= last {
+        let idx = (b & 255) as usize;
+        bits[idx >> 6] |= 1u64 << (idx & 63);
+        b += 1;
+    }
+    bits
+}
+
+#[inline]
+fn buckets_or(a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
+    [a[0] | b[0], a[1] | b[1], a[2] | b[2], a[3] | b[3]]
+}
+
+#[inline]
+fn buckets_intersect(a: [u64; 4], b: [u64; 4]) -> bool {
+    ((a[0] & b[0]) | (a[1] & b[1]) | (a[2] & b[2]) | (a[3] & b[3])) != 0
 }
 
 #[inline]
@@ -64,8 +108,49 @@ impl DirectWriteLog {
         !self.batches.is_empty()
     }
 
+    fn refresh_bounds(&mut self) {
+        let mut live_min = u64::MAX;
+        let mut live_max = 0u64;
+        let mut live_buckets = [0u64; 4];
+        for b in &self.batches {
+            live_min = live_min.min(b.min_start);
+            live_max = live_max.max(b.max_end);
+            live_buckets = buckets_or(live_buckets, b.buckets);
+        }
+        self.live_min = live_min;
+        self.live_max = live_max;
+        self.live_buckets = live_buckets;
+    }
+
+    pub(super) fn prune_for_push(&mut self) {
+        let before = self.batches.len();
+        let poll_gpu = before >= 8;
+        let mut incomplete: smallvec::SmallVec<[nvn::Submission; 4]> = smallvec::SmallVec::new();
+        self.batches.retain(|b| {
+            if b.receipt.0.is_known_complete() {
+                return false;
+            }
+            if !poll_gpu {
+                return true;
+            }
+            if incomplete.iter().any(|t| t.same_timeline(&b.receipt.0)) {
+                return true;
+            }
+            if b.receipt.0.completed().unwrap_or(false) {
+                false
+            } else {
+                incomplete.push(b.receipt.0.clone());
+                true
+            }
+        });
+        if self.batches.len() != before {
+            self.refresh_bounds();
+        }
+    }
+
     pub(super) fn prune_known_complete(&mut self) {
-        let mut incomplete: Vec<nvn::Submission> = Vec::new();
+        let before = self.batches.len();
+        let mut incomplete: smallvec::SmallVec<[nvn::Submission; 4]> = smallvec::SmallVec::new();
         self.batches.retain(|b| {
             if b.receipt.0.is_known_complete() {
                 return false;
@@ -80,10 +165,17 @@ impl DirectWriteLog {
                 true
             }
         });
+        if self.batches.len() != before {
+            self.refresh_bounds();
+        }
     }
 
-    pub(super) fn push_batch(&mut self, receipt: &nvn::Submission, mut direct_writes: Vec<CpuSpan>) {
-        self.prune_known_complete();
+    pub(super) fn push_batch(
+        &mut self,
+        receipt: &nvn::Submission,
+        mut direct_writes: Vec<CpuSpan>,
+    ) {
+        self.prune_for_push();
         if direct_writes.is_empty() {
             return;
         }
@@ -91,6 +183,7 @@ impl DirectWriteLog {
         let mut pools = Vec::new();
         let mut batch_min = u64::MAX;
         let mut batch_max = 0u64;
+        let mut batch_buckets = [0u64; 4];
         let mut i = 0;
         while i < direct_writes.len() {
             let serial = direct_writes[i].pool.serial;
@@ -114,6 +207,9 @@ impl DirectWriteLog {
                 let max_end = last.end;
                 batch_min = batch_min.min(min_start);
                 batch_max = batch_max.max(max_end);
+                for r in &ranges {
+                    batch_buckets = buckets_or(batch_buckets, range_buckets(r.start, r.end));
+                }
                 pools.push(DirectWritePool {
                     pool,
                     min_start,
@@ -123,21 +219,31 @@ impl DirectWriteLog {
             }
         }
         if !pools.is_empty() {
+            self.live_min = self.live_min.min(batch_min);
+            self.live_max = self.live_max.max(batch_max);
+            self.live_buckets = buckets_or(self.live_buckets, batch_buckets);
             self.batches.push(DirectWriteBatch {
                 receipt: WriteReceipt(receipt.clone()),
                 min_start: batch_min,
                 max_end: batch_max,
+                buckets: batch_buckets,
                 pools,
             });
         }
     }
 
     pub(super) fn remove(&mut self, cut: Range<u64>) {
-        if cut.is_empty() || self.batches.is_empty() {
+        if cut.is_empty()
+            || self.batches.is_empty()
+            || cut.end <= self.live_min
+            || cut.start >= self.live_max
+        {
             return;
         }
+        let mut changed = false;
         self.batches.retain_mut(|batch| {
             if batch.receipt.0.is_known_complete() {
+                changed = true;
                 return false;
             }
             if cut.end <= batch.min_start || cut.start >= batch.max_end {
@@ -145,9 +251,11 @@ impl DirectWriteLog {
             }
             let mut batch_min = u64::MAX;
             let mut batch_max = 0u64;
+            let mut batch_buckets = [0u64; 4];
             batch.pools.retain_mut(|entry| {
                 if cut.end > entry.min_start && cut.start < entry.max_end {
                     subtract_range(&mut entry.ranges, &cut);
+                    changed = true;
                     if let (Some(first), Some(last)) = (entry.ranges.first(), entry.ranges.last()) {
                         entry.min_start = first.start;
                         entry.max_end = last.end;
@@ -157,33 +265,52 @@ impl DirectWriteLog {
                 }
                 batch_min = batch_min.min(entry.min_start);
                 batch_max = batch_max.max(entry.max_end);
+                for r in &entry.ranges {
+                    batch_buckets = buckets_or(batch_buckets, range_buckets(r.start, r.end));
+                }
                 true
             });
             if batch.pools.is_empty() {
+                changed = true;
                 false
             } else {
                 batch.min_start = batch_min;
                 batch.max_end = batch_max;
+                batch.buckets = batch_buckets;
                 true
             }
         });
+        if changed {
+            self.refresh_bounds();
+        }
     }
 
     fn overlapping_pools(
         &self,
         range: Range<u64>,
     ) -> impl Iterator<Item = (&WriteReceipt, &DirectWritePool)> + '_ {
-        self.batches.iter().rev().flat_map(move |batch| {
+        let query_buckets = range_buckets(range.start, range.end);
+        let any_hit = !self.batches.is_empty()
+            && range.end > self.live_min
+            && range.start < self.live_max
+            && buckets_intersect(self.live_buckets, query_buckets);
+        let batches = if any_hit {
+            self.batches.as_slice()
+        } else {
+            &[]
+        };
+        batches.iter().rev().flat_map(move |batch| {
             let live = !batch.receipt.0.is_known_complete()
                 && range.end > batch.min_start
-                && range.start < batch.max_end;
+                && range.start < batch.max_end
+                && buckets_intersect(batch.buckets, query_buckets);
             let pools = if live { batch.pools.as_slice() } else { &[] };
             let query = range.clone();
             pools.iter().filter_map(move |entry| {
                 (query.end > entry.min_start
                     && query.start < entry.max_end
                     && overlaps_sorted(&entry.ranges, &query))
-                    .then_some((&batch.receipt, entry))
+                .then_some((&batch.receipt, entry))
             })
         })
     }
@@ -399,11 +526,7 @@ impl Authority {
 }
 
 impl State {
-    fn insert_direct_writes(
-        &mut self,
-        receipt: &nvn::Submission,
-        direct_writes: Vec<CpuSpan>,
-    ) {
+    fn insert_direct_writes(&mut self, receipt: &nvn::Submission, direct_writes: Vec<CpuSpan>) {
         self.direct_writes.push_batch(receipt, direct_writes);
     }
 

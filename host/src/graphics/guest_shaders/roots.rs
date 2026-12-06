@@ -5,6 +5,10 @@ use std::sync::OnceLock;
 
 const ACCESS: u32 = n::ACCESS_READ | n::ACCESS_WRITE;
 
+/// Inline capture buffer: every NVN uniform plus storage slot fits without
+/// spilling, so a capture that matches the retained windows allocates nothing.
+pub(super) type WindowBuf = smallvec::SmallVec<[Window; 40]>;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Window {
     pub range: Range,
@@ -18,29 +22,9 @@ enum Bound {
     Storage(usize, u32),
 }
 
-pub(in crate::graphics::guest_shaders) struct AccessBounds {
-    windows: Arc<[Window]>,
-}
-
-impl AccessBounds {
-    pub fn empty() -> Arc<Self> {
-        static EMPTY: OnceLock<Arc<AccessBounds>> = OnceLock::new();
-        EMPTY
-            .get_or_init(|| {
-                Arc::new(AccessBounds {
-                    windows: Arc::default(),
-                })
-            })
-            .clone()
-    }
-
-    pub fn same(&self, other: &Self) -> bool {
-        self.windows == other.windows
-    }
-
-    pub fn windows(&self) -> &Arc<[Window]> {
-        &self.windows
-    }
+pub(in crate::graphics::guest_shaders) fn empty_windows() -> Arc<[Window]> {
+    static EMPTY: OnceLock<Arc<[Window]>> = OnceLock::new();
+    EMPTY.get_or_init(|| Arc::from([])).clone()
 }
 
 pub(in crate::graphics::guest_shaders) struct AccessProgram {
@@ -78,7 +62,10 @@ impl AccessProgram {
         self.mask
     }
 
-    pub fn capture_bounds(&self, owners: &BufferOwners<'_>) -> AccessBounds {
+    /// Capture the declared windows into `windows` without allocating; the
+    /// caller retains a shared slice only when the captured windows change.
+    pub fn capture_windows(&self, owners: &BufferOwners<'_>, windows: &mut WindowBuf) {
+        windows.clear();
         // Only narrow `ACCESS_WRITE` off non-written SSBO slots when every
         // proven global store fits inside its target slot's declared window.
         let narrow_mask = self.written_ssbos.as_ref().and_then(|written| {
@@ -90,7 +77,6 @@ impl AccessProgram {
             });
             all_fit.then_some(written.mask)
         });
-        let mut windows = Vec::with_capacity(self.bounds.len());
         for bound in &self.bounds {
             let (range, access, ssbo_slot) = match *bound {
                 Bound::Uniform(i, access) => (owners.uniform(i), access, u8::MAX),
@@ -112,9 +98,6 @@ impl AccessProgram {
                     ssbo_slot,
                 });
             }
-        }
-        AccessBounds {
-            windows: windows.into(),
         }
     }
 

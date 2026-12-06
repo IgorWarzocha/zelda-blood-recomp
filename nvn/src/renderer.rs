@@ -39,8 +39,11 @@ impl Device {
         }
         self.acquire_present_seed(source)?;
         // The retained renderer can submit the attachment copy without
-        // passing through Device::enqueue.
+        // passing through Device::enqueue. Drain nvn-submit first so every
+        // preceding graphics batch has been submitted to vkQueueSubmit2 and
+        // `present_fault_dependency()` observes the latest shader verdict.
         self.flush_graphics_wait()?;
+        self.flush_submit_lane()?;
         let dependency = self.present_fault_dependency();
         let crop = vk::Rect2D {
             offset: vk::Offset2D {

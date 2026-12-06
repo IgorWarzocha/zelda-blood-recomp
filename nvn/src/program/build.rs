@@ -83,6 +83,95 @@ impl Compiled {
         )
     }
 
+    pub(super) fn build_chunk_ready(
+        ctx: &Arc<Context>,
+        source: Arc<Source>,
+        revision: u64,
+        clock: Option<&Arc<crate::timestamp::Engine>>,
+        tapes: Option<&Arc<tapes::Cache>>,
+        defer_tail_outputs: bool,
+    ) -> Result<Program, Error> {
+        let entry_mode = if fusion::source_is_readonly_buffers(&source) {
+            stream::EntryBarrierMode::SkipReadonly
+        } else {
+            stream::EntryBarrierMode::Normal
+        };
+        let (result, _released) =
+            stream::with_ordered_encoding(false, defer_tail_outputs, entry_mode, || {
+                Self::build_streams(
+                    ctx,
+                    fusion::Fragment {
+                        source,
+                        bridges: Vec::new(),
+                        launches: LaunchOps::default(),
+                        gate: crate::predicate::Gates::None,
+                        report_cuts: Box::default(),
+                    },
+                    Box::default(),
+                    revision,
+                    clock,
+                    tapes,
+                )
+            });
+        result
+    }
+
+    pub(super) fn readonly_entry_barrier(
+        ctx: &Arc<Context>,
+        revision: u64,
+    ) -> Result<Program, Error> {
+        let mut chain =
+            stream::commands::Chain::new(ctx, None, vk::CommandBufferUsageFlags::SIMULTANEOUS_USE);
+        let barrier = crate::hazards::BufferScope::readonly_all(&ctx.caps)
+            .entry(&ctx.caps)
+            .expect("readonly_all entry barrier");
+        chain.segment(|cmd| {
+            unsafe {
+                ctx.vk.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&barrier)),
+                );
+            }
+            Ok(())
+        })?;
+        let commands = chain.finish();
+        let mut work = WorkSummary::default();
+        work.entry_barriers = 1;
+        Ok(Program(Arc::new(Self {
+            source: Source::empty(),
+            _bridges: Vec::new(),
+            _launches: LaunchOps::default(),
+            _report_cuts: Box::default(),
+            gate: crate::predicate::Gates::None,
+            gate_original: None,
+            tail: Box::default(),
+            product: Product::Ready(Encoding {
+                work,
+                samples: Arc::default(),
+                _tapes: Vec::new(),
+                last_generated_use: AtomicU64::new(0),
+                has_host_reset_queries: false,
+                last_query_use: AtomicU64::new(0),
+                queries_dirty: AtomicBool::new(false),
+                _reports: Vec::new(),
+                deferred_outputs: std::sync::Mutex::new(None),
+                execution_bytes: None,
+                report_cuts: Vec::new(),
+                has_shaders: false,
+                scene: Vec::new(),
+                timestamps: timestamps::Batches::default(),
+                slots: commands.slots,
+                commands: commands.handles,
+                generated_commands: commands.generated,
+                writes: Vec::new(),
+                seed_images: Vec::new(),
+            }),
+            ctx: ctx.clone(),
+            checked: AtomicU64::new(revision),
+            observation: Default::default(),
+        })))
+    }
+
     pub(super) fn build_streams(
         ctx: &Arc<Context>,
         first: fusion::Fragment,

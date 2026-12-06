@@ -5,8 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use window::Window;
 
 const PARALLEL_MIN_DRAWS: usize = 20;
-const CHUNK_TARGET_DRAWS: usize = 96;
-const CHUNK_MAX_DRAWS: usize = 160;
+const CHUNK_TARGET_DRAWS: usize = 64;
+const CHUNK_MAX_DRAWS: usize = 112;
+const MAX_BUFFERED_SLOTS: usize = 32;
 
 struct ActiveChunkGuard(Arc<AtomicUsize>);
 
@@ -33,34 +34,483 @@ struct ChunkOutput {
     result: Result<(), BootFault>,
 }
 
-struct ChunkQueue {
-    cancelled: Arc<AtomicBool>,
-    in_flight: VecDeque<nvn::PreparedMetadata<ChunkOutput>>,
+enum StreamSlot {
+    Ready(Native),
+    Retained(Arc<Native>),
+    Chunk(nvn::PreparedMetadata<ChunkOutput>),
 }
 
-impl Drop for ChunkQueue {
+/// Submission-scoped FIFO publication ring shared across lists and serial cuts.
+/// Keeps parallel chunk workers fed while publishing completed head slots in
+/// strict guest order and preserving exact first-fault precedence.
+pub(in crate::graphics::guest_commands) struct OrderedStream {
+    cancelled: Arc<AtomicBool>,
+    active_chunks: Arc<AtomicUsize>,
+    slots: VecDeque<StreamSlot>,
+    max_active: usize,
+    max_buffered: usize,
+    values: Option<Arc<BTreeMap<u64, u64>>>,
+    caches: Arc<Caches>,
+    samples: Option<nvn::Samples>,
+    recording_pool: Arc<nvn::RecordingPool>,
+    queue: u32,
+    modes: DeviceModes,
+    scene_enabled: bool,
+    admitted: usize,
+    compute: usize,
+    recorded: usize,
+    operation_seals: usize,
+    failed: bool,
+}
+
+impl Drop for OrderedStream {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Release);
-        while let Some(job) = self.in_flight.pop_front() {
-            job.cancel_deferred();
+        while let Some(slot) = self.slots.pop_front() {
+            if let StreamSlot::Chunk(job) = slot {
+                job.cancel_deferred();
+            }
+        }
+    }
+}
+
+impl OrderedStream {
+    pub(in crate::graphics::guest_commands) fn new(runtime: &Realization<'_>) -> Self {
+        let max_active = runtime
+            .recording_pool
+            .worker_count()
+            .saturating_sub(2)
+            .clamp(2, 10);
+        let max_buffered = MAX_BUFFERED_SLOTS.max(max_active);
+        Self {
+            cancelled: Arc::new(AtomicBool::new(false)),
+            active_chunks: Arc::new(AtomicUsize::new(0)),
+            slots: VecDeque::with_capacity(max_buffered),
+            max_active,
+            max_buffered,
+            values: None,
+            caches: runtime.caches().clone(),
+            samples: runtime.samples.cloned(),
+            recording_pool: runtime.recording_pool.clone(),
+            queue: runtime.queue,
+            modes: runtime.modes,
+            scene_enabled: runtime.scene_enabled,
+            admitted: 0,
+            compute: 0,
+            recorded: 0,
+            operation_seals: 0,
+            failed: false,
+        }
+    }
+
+    pub(in crate::graphics::guest_commands::list) fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
+    fn push_ready_sync(&mut self, native: Native) {
+        if !native.span.is_empty() {
+            self.slots.push_back(StreamSlot::Ready(native));
+        }
+    }
+
+    fn push_retained_sync(&mut self, native: Arc<Native>) {
+        if !native.span.is_empty() {
+            self.slots.push_back(StreamSlot::Retained(native));
+        }
+    }
+
+    pub(in crate::graphics::guest_commands::list) async fn push_retained(
+        &mut self,
+        native: Arc<Native>,
+        runtime: &mut Realization<'_>,
+        output: &mut Output<'_>,
+    ) -> Result<(), BootFault> {
+        if native.span.is_empty() {
+            return Ok(());
+        }
+        if self.slots.is_empty() {
+            return output.whole(native);
+        }
+        self.drain_ready(runtime, output).await?;
+        if self.slots.is_empty() {
+            return output.whole(native);
+        }
+        self.wait_for_slot(runtime, output, false).await?;
+        self.slots.push_back(StreamSlot::Retained(native));
+        Ok(())
+    }
+
+    async fn push_chunk(
+        &mut self,
+        plan: &Arc<ExecutionPlan>,
+        chunk: &Chunk,
+        incoming: &Arc<Context>,
+        runtime: &mut Realization<'_>,
+        output: &mut Output<'_>,
+    ) -> Result<(), BootFault> {
+        self.drain_ready(runtime, output).await?;
+        self.wait_for_slot(runtime, output, true).await?;
+        if runtime.frozen() {
+            yield_owner().await;
+        }
+        let values = self
+            .values
+            .get_or_insert_with(|| Arc::new(runtime.values.clone()))
+            .clone();
+        let plan = plan.clone();
+        let range = chunk.range.clone();
+        let initial_engine = chunk.initial_engine;
+        let incoming = incoming.clone();
+        let caches = self.caches.clone();
+        let mut device = runtime.device.fork();
+        let resources = runtime.resources.fork();
+        let pool = self.recording_pool.clone();
+        let samples = self.samples.clone();
+        let cancelled = self.cancelled.clone();
+        let queue = self.queue;
+        let modes = self.modes;
+        let scene_enabled = self.scene_enabled;
+        self.active_chunks.fetch_add(1, Ordering::AcqRel);
+        let active_guard = ActiveChunkGuard(self.active_chunks.clone());
+        let job = self
+            .recording_pool
+            .prepare_owned("command_chunk", chunk.draws, move || {
+                let _active_guard = active_guard;
+                let mut chunk_window = Window::new(false);
+                chunk_window.native.engine = initial_engine;
+                let mut owner = Realize {
+                    queue,
+                    samples: samples.as_ref(),
+                    values: &values,
+                    device: &mut device,
+                    resources: &resources,
+                    shaders: &caches.shaders,
+                    render: &caches.render,
+                    recording_pool: &pool,
+                    modes,
+                    scene_enabled,
+                };
+                let mut result = chunk_window.execute_chunk_steps(
+                    &plan.steps[range],
+                    &incoming,
+                    &mut owner,
+                    &cancelled,
+                );
+                if !cancelled.load(Ordering::Acquire) {
+                    if let Err(error) = chunk_window.seal_with(&owner) {
+                        if result.is_ok() {
+                            result = Err(error);
+                        }
+                    }
+                }
+                let (admitted, compute, recorded, operation_seals) = chunk_window.chunk_stats();
+                let counters = device.counters();
+                let captures = resources.captures();
+                ChunkOutput {
+                    native: chunk_window.native,
+                    counters,
+                    captures,
+                    admitted,
+                    compute,
+                    recorded,
+                    operation_seals,
+                    result,
+                }
+            });
+        self.slots.push_back(StreamSlot::Chunk(job));
+        Ok(())
+    }
+
+    pub(in crate::graphics::guest_commands::list) async fn drain_ready(
+        &mut self,
+        runtime: &mut Realization<'_>,
+        output: &mut Output<'_>,
+    ) -> Result<(), BootFault> {
+        loop {
+            let ready = match self.slots.front() {
+                Some(StreamSlot::Ready(_) | StreamSlot::Retained(_)) => true,
+                Some(StreamSlot::Chunk(job)) => job.ready(),
+                None => false,
+            };
+            if !ready {
+                break;
+            }
+            if runtime.frozen() {
+                yield_owner().await;
+            }
+            match self.slots.pop_front().unwrap() {
+                StreamSlot::Ready(mut native) => {
+                    if let Err(error) = output.move_prefix(&mut native) {
+                        self.failed = true;
+                        return Err(error);
+                    }
+                }
+                StreamSlot::Retained(native) => {
+                    if let Err(error) = output.whole(native) {
+                        self.failed = true;
+                        return Err(error);
+                    }
+                }
+                StreamSlot::Chunk(head) => {
+                    let mut chunk = match head.finish().map_err(fault) {
+                        Ok(chunk) => chunk,
+                        Err(error) => {
+                            self.failed = true;
+                            return Err(error);
+                        }
+                    };
+                    runtime.device.include_counters(chunk.counters);
+                    runtime.resources.include_captures(chunk.captures);
+                    self.admitted += chunk.admitted;
+                    self.compute += chunk.compute;
+                    self.recorded += chunk.recorded;
+                    self.operation_seals += chunk.operation_seals;
+                    if let Err(error) = output.move_prefix(&mut chunk.native) {
+                        self.failed = true;
+                        return Err(error);
+                    }
+                    if let Err(error) = chunk.result {
+                        self.failed = true;
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn wait_for_slot(
+        &mut self,
+        runtime: &mut Realization<'_>,
+        output: &mut Output<'_>,
+        need_active: bool,
+    ) -> Result<(), BootFault> {
+        while self.slots.len() >= self.max_buffered
+            || (need_active && self.active_chunks.load(Ordering::Acquire) >= self.max_active)
+        {
+            self.drain_ready(runtime, output).await?;
+            if self.slots.len() < self.max_buffered
+                && (!need_active || self.active_chunks.load(Ordering::Acquire) < self.max_active)
+            {
+                break;
+            }
+            if runtime.frozen() {
+                yield_owner().await;
+            }
+            let wait_for_active = need_active && self.slots.len() < self.max_buffered;
+            let active_chunks = &self.active_chunks;
+            let max_active = self.max_active;
+            let pool = &self.recording_pool;
+            let slots = &mut self.slots;
+            std::future::poll_fn(|cx| {
+                match slots.front_mut() {
+                    Some(StreamSlot::Chunk(job)) => {
+                        if job.poll_ready(pool, cx).is_ready() {
+                            return std::task::Poll::Ready(());
+                        }
+                    }
+                    _ => return std::task::Poll::Ready(()),
+                }
+                if wait_for_active {
+                    if active_chunks.load(Ordering::Acquire) < max_active {
+                        return std::task::Poll::Ready(());
+                    }
+                    for slot in slots.iter().skip(1) {
+                        if let StreamSlot::Chunk(job) = slot
+                            && job.poll_ready_passive(cx).is_ready()
+                            && active_chunks.load(Ordering::Acquire) < max_active
+                        {
+                            return std::task::Poll::Ready(());
+                        }
+                    }
+                }
+                std::task::Poll::Pending
+            })
+            .await;
+        }
+        Ok(())
+    }
+
+    pub(in crate::graphics::guest_commands) async fn drain_all(
+        &mut self,
+        runtime: &mut Realization<'_>,
+        publisher: &mut dyn Publisher,
+    ) -> Result<(), BootFault> {
+        let mut output = Output::new(publisher);
+        self.drain_all_to(runtime, &mut output).await
+    }
+
+    pub(in crate::graphics::guest_commands::list) async fn drain_all_to(
+        &mut self,
+        runtime: &mut Realization<'_>,
+        output: &mut Output<'_>,
+    ) -> Result<(), BootFault> {
+        while !self.slots.is_empty() {
+            self.drain_ready(runtime, output).await?;
+            if self.slots.is_empty() {
+                break;
+            }
+            if runtime.frozen() {
+                yield_owner().await;
+            }
+            let pool = &self.recording_pool;
+            let slots = &mut self.slots;
+            std::future::poll_fn(|cx| match slots.front_mut() {
+                Some(StreamSlot::Chunk(job)) => job.poll_ready(pool, cx),
+                _ => std::task::Poll::Ready(()),
+            })
+            .await;
+        }
+        Ok(())
+    }
+
+    /// Preserve exact guest first-fault precedence when a producer step or
+    /// subsequent list faults while earlier slots are still in flight.
+    pub(in crate::graphics::guest_commands) async fn finish_with_error(
+        &mut self,
+        error: BootFault,
+        runtime: &mut Realization<'_>,
+        publisher: &mut dyn Publisher,
+    ) -> BootFault {
+        let mut output = Output::new(publisher);
+        self.finish_with_error_to(error, runtime, &mut output).await
+    }
+
+    pub(in crate::graphics::guest_commands::list) async fn finish_with_error_to(
+        &mut self,
+        error: BootFault,
+        runtime: &mut Realization<'_>,
+        output: &mut Output<'_>,
+    ) -> BootFault {
+        if self.failed || self.slots.is_empty() {
+            return error;
+        }
+        match self.drain_all_to(runtime, output).await {
+            Ok(()) => error,
+            Err(earlier) => earlier,
+        }
+    }
+
+    pub(in crate::graphics::guest_commands) fn report(&self, queue: u32) {
+        if self.admitted != 0 {
+            platform::frame_trace::event(
+                "nvn_command_window",
+                format_args!(
+                    "queue_identity={queue} admitted={} compute={} recorded={} waits=0 capacity_waits=0 operation_seals={} peak_launches=0 peak_entries=0 peak_entry_slot_bytes=0",
+                    self.admitted, self.compute, self.recorded, self.operation_seals,
+                ),
+            );
+        }
+    }
+}
+
+/// Buffers inline or retained-miss publications behind in-flight parallel
+/// chunks in strict guest FIFO order without draining the shared stream.
+struct BufferedPublisher<'a> {
+    ordered: &'a mut OrderedStream,
+}
+
+impl Publisher for BufferedPublisher<'_> {
+    fn wants_prefix(&self) -> bool {
+        false
+    }
+
+    fn publish(&mut self, span: Publication<'_>) -> Result<(), BootFault> {
+        match span {
+            Publication::Produced(body) => {
+                if !body.is_empty() {
+                    let mut native = Native::default();
+                    native.requirements.stream();
+                    std::mem::swap(&mut native.span, body);
+                    self.ordered.push_ready_sync(native);
+                }
+                Ok(())
+            }
+            Publication::Borrowed {
+                body,
+                programs,
+                points,
+            } => {
+                let program_rows = &body.programs[programs..];
+                let point_rows = &body.points[points..];
+                if !program_rows.is_empty() || !point_rows.is_empty() {
+                    let mut native = Native::default();
+                    native.requirements.stream();
+                    native.span.programs.extend_from_slice(program_rows);
+                    for (at, point) in point_rows {
+                        native.span.push_point(at - programs, point.clone());
+                    }
+                    self.ordered.push_ready_sync(native);
+                }
+                Ok(())
+            }
+            Publication::Retained(native) => {
+                self.ordered.push_retained_sync(native);
+                Ok(())
+            }
         }
     }
 }
 
 impl ExecutionPlan {
+    fn apply_outgoing(
+        &self,
+        list: &List,
+        incoming: &Context,
+        values: &BTreeMap<u64, u64>,
+    ) -> Result<Context, BootFault> {
+        match &self.outgoing {
+            Some(outgoing) => outgoing.apply(incoming, values),
+            None => incoming.applied(&list.patch, values),
+        }
+    }
+
     pub(in crate::graphics::guest_commands::list) async fn execute(
         self: &Arc<Self>,
-        list: u64,
+        list: &List,
         incoming: &Context,
         runtime: &mut Realization<'_>,
         output: &mut Output<'_>,
+        ordered: Option<&mut OrderedStream>,
+        retain: bool,
+    ) -> Result<(Arc<Native>, Context), BootFault> {
+        if let Some(ordered) = ordered {
+            return self
+                .execute_with_stream(list, incoming, runtime, output, ordered, retain)
+                .await;
+        }
+        let mut local_ordered = OrderedStream::new(runtime);
+        let result = self
+            .execute_with_stream(list, incoming, runtime, output, &mut local_ordered, retain)
+            .await;
+        let result = match result {
+            Ok(done) => match local_ordered.drain_all_to(runtime, output).await {
+                Ok(()) => Ok(done),
+                Err(error) => Err(error),
+            },
+            Err(error) => Err(local_ordered
+                .finish_with_error_to(error, runtime, output)
+                .await),
+        };
+        local_ordered.report(runtime.queue);
+        result
+    }
+
+    async fn execute_with_stream(
+        self: &Arc<Self>,
+        list: &List,
+        incoming: &Context,
+        runtime: &mut Realization<'_>,
+        output: &mut Output<'_>,
+        ordered: &mut OrderedStream,
         retain: bool,
     ) -> Result<(Arc<Native>, Context), BootFault> {
         platform::frame_trace::event(
             "nvn_execution_plan",
             format_args!(
-                "plan={} list={list} queue_identity={} reservation={} steps={} draws={} other_launches={} boundary_calls={} sample_operations={}",
+                "plan={} list={} queue_identity={} reservation={} steps={} draws={} other_launches={} boundary_calls={} sample_operations={}",
                 self.as_ref() as *const Self as usize,
+                list.id,
                 runtime.queue,
                 runtime.reservation,
                 self.steps.len(),
@@ -72,6 +522,7 @@ impl ExecutionPlan {
         );
         let mut window = Window::new(retain);
         let shader_lead = runtime.shader_lead();
+        let mut shared_incoming: Option<Arc<Context>> = None;
         let result = async {
             let lead_live = shader_lead.live();
             let mut previewed = if !lead_live && self.local_analysis_ready.load(Ordering::Relaxed) {
@@ -82,19 +533,27 @@ impl ExecutionPlan {
             let mut plan_all_ready = !lead_live && previewed == 0;
             let mut at = 0usize;
             let mut inline_until = 0usize;
+            let mut samples_open = false;
             while at < self.steps.len() {
-                if at >= inline_until
+                if !retain
+                    && !samples_open
+                    && at >= inline_until
                     && is_parallel_step(&self.steps[at], incoming, runtime, window.native.engine)
                 {
                     let mut end = at;
                     let mut draws = 0usize;
                     let mut scan_engine = window.native.engine;
+                    let mut run_samples_open = false;
                     while end < self.steps.len()
                         && is_parallel_step(&self.steps[end], incoming, runtime, scan_engine)
                     {
                         match &self.steps[end] {
                             Step::Draw { .. } => draws += 1,
                             Step::Point(Point::Engine(engine)) => scan_engine = Some(*engine),
+                            Step::Samples { destination: None } => run_samples_open = true,
+                            Step::Samples {
+                                destination: Some(_),
+                            } => run_samples_open = false,
                             _ => {}
                         }
                         end += 1;
@@ -107,7 +566,7 @@ impl ExecutionPlan {
                             runtime.values,
                             window.native.engine,
                         );
-                        if chunks.len() > 1 {
+                        if chunks.len() > 1 || !ordered.is_empty() {
                             while previewed < end {
                                 let step_end = (previewed + source_inputs::LOOKAHEAD_STEPS)
                                     .min(self.steps.len());
@@ -126,19 +585,34 @@ impl ExecutionPlan {
                                     self.local_analysis_ready.store(true, Ordering::Relaxed);
                                 }
                             }
-                            window.advance(runtime, output, true).await?;
-                            window.seal(runtime)?;
-                            window.publish(output)?;
-                            self.execute_parallel_chunks(
-                                list,
-                                draws,
-                                &chunks,
-                                incoming,
-                                runtime,
-                                output,
-                                &mut window,
-                            )
-                            .await?;
+                            if ordered.is_empty() {
+                                window.advance(runtime, output, true).await?;
+                                window.seal(runtime)?;
+                                window.publish(output)?;
+                            } else {
+                                let mut buffered = BufferedPublisher { ordered };
+                                let mut sink = Output::new(&mut buffered);
+                                window.advance(runtime, &mut sink, true).await?;
+                                window.seal(runtime)?;
+                                window.publish(&mut sink)?;
+                            }
+                            platform::frame_trace::event(
+                                "nvn_parallel_chunks",
+                                format_args!(
+                                    "list={} retain={retain} draws={draws} chunks={}",
+                                    list.id,
+                                    chunks.len(),
+                                ),
+                            );
+                            let chunk_incoming =
+                                shared_incoming.get_or_insert_with(|| Arc::new(incoming.clone()));
+                            for chunk in &chunks {
+                                ordered
+                                    .push_chunk(self, chunk, chunk_incoming, runtime, output)
+                                    .await?;
+                            }
+                            window.native.engine = scan_engine;
+                            samples_open = run_samples_open;
                             at = end;
                             continue;
                         }
@@ -151,7 +625,11 @@ impl ExecutionPlan {
                     // Lend completed work before yielding the actor to
                     // another queue. Do not split a recording per draw or
                     // at every already-running stage head.
-                    window.publish_demand(runtime, output)?;
+                    if ordered.is_empty() {
+                        window.publish_demand(runtime, output)?;
+                    } else {
+                        ordered.drain_ready(runtime, output).await?;
+                    }
                     yield_owner().await;
                 }
                 if at == previewed {
@@ -171,152 +649,77 @@ impl ExecutionPlan {
                         self.local_analysis_ready.store(true, Ordering::Relaxed);
                     }
                 }
+                if samples_open
+                    && !ordered.is_empty()
+                    && !is_parallel_step(&self.steps[at], incoming, runtime, window.native.engine)
+                {
+                    ordered.drain_all_to(runtime, output).await?;
+                }
                 let step = &self.steps[at];
                 at += 1;
-                match step {
-                    Step::Draw { draw, site, local } => {
-                        let operands = LaunchOperands::new(local, incoming, runtime.values);
-                        let sources = render::DrawSources::new(*draw, &operands);
-                        let boundary = scene_boundary(sources.original(1), runtime.scene_enabled);
-                        if !matches!(boundary, Ok(false)) {
-                            window.advance(runtime, output, true).await?;
-                        }
-                        let boundary = boundary?;
-                        let condition = sources.condition;
-                        source_inputs::join(sources.analysis(), &mut window, runtime, output)
-                            .await?;
-                        if let Err(error) = window
-                            .capture_draw(site, sources, &operands, condition, false, runtime)
-                            .await
-                        {
-                            window.advance(runtime, output, true).await?;
-                            return Err(error);
-                        }
-                        if boundary {
-                            window.advance(runtime, output, true).await?;
-                        }
-                    }
-                    Step::Dispatch {
-                        dispatch,
-                        site,
-                        local,
-                    } => {
-                        let operands = LaunchOperands::new(local, incoming, runtime.values);
-                        let boundary = scene_boundary(operands.source(5), runtime.scene_enabled);
-                        if !matches!(boundary, Ok(false)) {
-                            window.advance(runtime, output, true).await?;
-                        }
-                        let boundary = boundary?;
-                        source_inputs::join(
-                            source_inputs::dispatch_inputs(&operands),
-                            &mut window,
-                            runtime,
-                            output,
-                        )
-                        .await?;
-                        if let Err(error) = window
-                            .capture_dispatch(site, *dispatch, &operands, runtime)
-                            .await
-                        {
-                            window.advance(runtime, output, true).await?;
-                            return Err(error);
-                        }
-                        if boundary {
-                            window.advance(runtime, output, true).await?;
-                        }
-                    }
-                    Step::Samples { destination } => {
-                        let Some(samples) = runtime.samples.cloned() else {
-                            window.advance(runtime, output, true).await?;
-                            return Err(fault("NVN samples passed needs precise occlusion queries"));
-                        };
-                        let resolved = destination
-                            .map(|at| runtime.device.binding(at, 16))
-                            .transpose()
-                            .map_err(fault)?;
-                        window.samples(samples, resolved);
-                    }
-                    Step::Timestamp { address, top } => {
-                        let target = runtime.device.binding(*address, 16).map_err(fault)?;
-                        window.timestamp(target, *top);
-                    }
-                    Step::Barrier {
-                        barrier,
-                        standalone,
-                    } => window.barrier(*barrier, *standalone),
-                    Step::Native(program) => {
-                        window.advance(runtime, output, true).await?;
-                        window.seal(runtime)?;
-                        window
-                            .native
-                            .requirements
-                            .mappings(program.mapping_witnesses());
-                        window.native.span.programs.push(program.clone());
-                    }
-                    Step::Point(point) => {
-                        if matches!(point, Point::Engine(engine) if window.native.engine == Some(*engine))
-                        {
-                            continue;
-                        }
-                        window.advance(runtime, output, true).await?;
-                        window.seal(runtime)?;
-                        window
-                            .native
-                            .point(window.native.span.programs.len(), point);
-                    }
-                    Step::StateBoundary { engine } => {
-                        if window.native.engine != Some(*engine) {
-                            window.advance(runtime, output, true).await?;
-                            window.seal(runtime)?;
-                            // Keep the caller's prefix and its failure ahead
-                            // of the first real engine point in the child.
-                            window.publish(output)?;
-                            window.native.point(
-                                window.native.span.programs.len(),
-                                &Point::Engine(*engine),
-                            );
-                        }
-                    }
-                    Step::Call { list, patch } => {
-                        window.advance(runtime, output, true).await?;
-                        window.seal(runtime)?;
-                        window.publish(output)?;
-                        let context = incoming.applied(patch, runtime.values)?;
-                        let (child, _) =
-                            Box::pin(list.realize_to(&context, runtime, output)).await?;
-                        window.include_child(&child)?;
-                    }
-                    Step::Launch {
-                        source,
-                        index,
-                        local,
-                    } => {
-                        window.advance(runtime, output, true).await?;
-                        window.seal(runtime)?;
-                        let Part::Launch { operation, .. } = &source[*index] else {
-                            unreachable!("compiled non-draw launch")
-                        };
-                        let operands = LaunchOperands::new(local, incoming, runtime.values);
-                        runtime.run(|owner| {
-                            encode_other(
-                                operation,
-                                &operands,
-                                owner,
-                                &mut window.native,
-                                &mut window.pending,
+                if ordered.is_empty() {
+                    self.execute_inline_step(
+                        step,
+                        incoming,
+                        runtime,
+                        output,
+                        None,
+                        &mut window,
+                        &mut samples_open,
+                    )
+                    .await?;
+                } else {
+                    match step {
+                        Step::Call { list: child, patch } => {
+                            {
+                                let mut buffered = BufferedPublisher { ordered };
+                                let mut sink = Output::new(&mut buffered);
+                                window.advance(runtime, &mut sink, true).await?;
+                                window.seal(runtime)?;
+                                window.publish(&mut sink)?;
+                            }
+                            let context = incoming.applied(patch, runtime.values)?;
+                            let (child_native, _) = Box::pin(
+                                child.realize_pipelined_to(&context, runtime, output, ordered),
                             )
-                        })?;
-                        if window.pending.is_some() {
-                            window.mark_unconditional();
+                            .await?;
+                            window.include_child(&child_native)?;
+                        }
+                        other => {
+                            {
+                                let mut buffered = BufferedPublisher { ordered };
+                                let mut sink = Output::new(&mut buffered);
+                                self.execute_inline_step(
+                                    other,
+                                    incoming,
+                                    runtime,
+                                    &mut sink,
+                                    None,
+                                    &mut window,
+                                    &mut samples_open,
+                                )
+                                .await?;
+                            }
+                            ordered.drain_ready(runtime, output).await?;
                         }
                     }
                 }
-                window.advance(runtime, output, false).await?;
             }
-            window.advance(runtime, output, true).await?;
-            window.seal(runtime)?;
-            window.publish(output)?;
-            self.outgoing.apply(incoming, runtime.values)
+            if ordered.is_empty() {
+                window.advance(runtime, output, true).await?;
+                window.seal(runtime)?;
+                window.publish(output)?;
+            } else {
+                {
+                    let mut buffered = BufferedPublisher { ordered };
+                    let mut sink = Output::new(&mut buffered);
+                    window.advance(runtime, &mut sink, true).await?;
+                    window.seal(runtime)?;
+                    window.publish(&mut sink)?;
+                }
+                ordered.drain_ready(runtime, output).await?;
+            }
+            self.apply_outgoing(list, incoming, runtime.values)
         }
         .await;
         if result.is_err() {
@@ -324,188 +727,168 @@ impl ExecutionPlan {
             // jobs for accounting. Failed recording calls roll back their own
             // appended operations, so neither a driver patch nor a partial
             // draw escapes through this seal.
-            let _ = window.seal(runtime).and_then(|()| window.publish(output));
+            if ordered.is_empty() {
+                let _ = window.seal(runtime).and_then(|()| window.publish(output));
+            } else {
+                let mut buffered = BufferedPublisher { ordered };
+                let mut sink = Output::new(&mut buffered);
+                let _ = window
+                    .seal(runtime)
+                    .and_then(|()| window.publish(&mut sink));
+            }
             window.finish_unrecorded(runtime).await;
         }
         window.report(runtime.queue);
         result.map(|outgoing| (Arc::new(window.native), outgoing))
     }
 
-    async fn execute_parallel_chunks(
-        self: &Arc<Self>,
-        list: u64,
-        draws: usize,
-        chunks: &[Chunk],
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_inline_step(
+        &self,
+        step: &Step,
         incoming: &Context,
         runtime: &mut Realization<'_>,
         output: &mut Output<'_>,
+        _unused: Option<()>,
         window: &mut Window,
+        samples_open: &mut bool,
     ) -> Result<(), BootFault> {
-        let retain = window.retained();
-        platform::frame_trace::event(
-            "nvn_parallel_chunks",
-            format_args!(
-                "list={list} retain={retain} draws={draws} chunks={}",
-                chunks.len(),
-            ),
-        );
-        // Decouple active chunk workers from the ordered publication ring so a
-        // single slow head chunk never stalls other workers (ordered_encoding
-        // preempts chunks via WorkQueue::required priority).
-        let max_active = runtime
-            .recording_pool
-            .worker_count()
-            .saturating_sub(2)
-            .clamp(2, 10);
-        let max_buffered = chunks.len().min(max_active * 4).max(max_active);
-        let active_chunks = Arc::new(AtomicUsize::new(0));
-        let incoming = Arc::new(incoming.clone());
-        let values = Arc::new(runtime.values.clone());
-        let caches = runtime.caches().clone();
-        let samples = runtime.samples.cloned();
-        let recording_pool = runtime.recording_pool.clone();
-        let queue = runtime.queue;
-        let modes = runtime.modes;
-        let scene_enabled = runtime.scene_enabled;
-        let mut chunk_queue = ChunkQueue {
-            cancelled: Arc::new(AtomicBool::new(false)),
-            in_flight: VecDeque::with_capacity(max_buffered),
-        };
-        let mut next = 0usize;
-
-        let dispatch = |chunk: &Chunk,
-                        cancelled: &Arc<AtomicBool>,
-                        active_chunks: &Arc<AtomicUsize>,
-                        runtime: &Realization<'_>|
-         -> nvn::PreparedMetadata<ChunkOutput> {
-            let plan = self.clone();
-            let range = chunk.range.clone();
-            let initial_engine = chunk.initial_engine;
-            let incoming = incoming.clone();
-            let values = values.clone();
-            let caches = caches.clone();
-            let mut device = runtime.device.fork();
-            let resources = runtime.resources.fork();
-            let pool = recording_pool.clone();
-            let samples = samples.clone();
-            let cancelled = cancelled.clone();
-            active_chunks.fetch_add(1, Ordering::AcqRel);
-            let active_guard = ActiveChunkGuard(active_chunks.clone());
-            runtime
-                .recording_pool
-                .prepare_owned("command_chunk", chunk.draws, move || {
-                    let _active_guard = active_guard;
-                    let mut chunk_window = Window::new(retain);
-                    chunk_window.native.engine = initial_engine;
-                    let mut owner = Realize {
-                        queue,
-                        samples: samples.as_ref(),
-                        values: &values,
-                        device: &mut device,
-                        resources: &resources,
-                        shaders: &caches.shaders,
-                        render: &caches.render,
-                        recording_pool: &pool,
-                        modes,
-                        scene_enabled,
-                    };
-                    let mut result = chunk_window.execute_chunk_steps(
-                        &plan.steps[range],
-                        &incoming,
-                        &mut owner,
-                        &cancelled,
-                    );
-                    if !cancelled.load(Ordering::Acquire) {
-                        if let Err(error) = chunk_window.seal_with(&owner) {
-                            if result.is_ok() {
-                                result = Err(error);
-                            }
-                        }
-                    }
-                    let (admitted, compute, recorded, operation_seals) = chunk_window.chunk_stats();
-                    let counters = device.counters();
-                    let captures = resources.captures();
-                    ChunkOutput {
-                        native: chunk_window.native,
-                        counters,
-                        captures,
-                        admitted,
-                        compute,
-                        recorded,
-                        operation_seals,
-                        result,
-                    }
-                })
-        };
-
-        while !chunk_queue.in_flight.is_empty() || next < chunks.len() {
-            while next < chunks.len()
-                && chunk_queue.in_flight.len() < max_buffered
-                && active_chunks.load(Ordering::Acquire) < max_active
-            {
-                if runtime.frozen() {
-                    yield_owner().await;
+        match step {
+            Step::Draw { draw, site, local } => {
+                let operands = LaunchOperands::new(local, incoming, runtime.values);
+                let sources = render::DrawSources::new(*draw, &operands);
+                let boundary = scene_boundary(sources.original(1), runtime.scene_enabled);
+                if !matches!(boundary, Ok(false)) {
+                    window.advance(runtime, output, true).await?;
                 }
-                chunk_queue.in_flight.push_back(dispatch(
-                    &chunks[next],
-                    &chunk_queue.cancelled,
-                    &active_chunks,
-                    runtime,
-                ));
-                next += 1;
-            }
-            if chunk_queue.in_flight.front().unwrap().ready() {
-                if runtime.frozen() {
-                    yield_owner().await;
-                }
-                let head = chunk_queue.in_flight.pop_front().unwrap();
-                let mut chunk = head.finish().map_err(fault)?;
-                runtime.device.include_counters(chunk.counters);
-                runtime.resources.include_captures(chunk.captures);
-                window.merge_chunk_stats(
-                    chunk.admitted,
-                    chunk.compute,
-                    chunk.recorded,
-                    chunk.operation_seals,
-                );
-                window.publish_chunk(&mut chunk.native, output)?;
-                if let Err(error) = chunk.result {
+                let boundary = boundary?;
+                let condition = sources.condition;
+                source_inputs::join(sources.analysis(), window, runtime, output).await?;
+                if let Err(error) = window
+                    .capture_draw(site, sources, &operands, condition, false, runtime)
+                    .await
+                {
+                    window.advance(runtime, output, true).await?;
                     return Err(error);
                 }
-                continue;
+                if boundary {
+                    window.advance(runtime, output, true).await?;
+                }
             }
-            if runtime.frozen() {
-                yield_owner().await;
-            }
-            let can_dispatch_more =
-                next < chunks.len() && chunk_queue.in_flight.len() < max_buffered;
-            std::future::poll_fn(|cx| {
-                if chunk_queue
-                    .in_flight
-                    .front_mut()
-                    .unwrap()
-                    .poll_ready(runtime.recording_pool, cx)
-                    .is_ready()
+            Step::Dispatch {
+                dispatch,
+                site,
+                local,
+            } => {
+                let operands = LaunchOperands::new(local, incoming, runtime.values);
+                let boundary = scene_boundary(operands.source(5), runtime.scene_enabled);
+                if !matches!(boundary, Ok(false)) {
+                    window.advance(runtime, output, true).await?;
+                }
+                let boundary = boundary?;
+                source_inputs::join(
+                    source_inputs::dispatch_inputs(&operands),
+                    window,
+                    runtime,
+                    output,
+                )
+                .await?;
+                if let Err(error) = window
+                    .capture_dispatch(site, *dispatch, &operands, runtime)
+                    .await
                 {
-                    return std::task::Poll::Ready(());
+                    window.advance(runtime, output, true).await?;
+                    return Err(error);
                 }
-                if can_dispatch_more {
-                    if active_chunks.load(Ordering::Acquire) < max_active {
-                        return std::task::Poll::Ready(());
-                    }
-                    for job in chunk_queue.in_flight.iter().skip(1) {
-                        if job.poll_ready_passive(cx).is_ready()
-                            && active_chunks.load(Ordering::Acquire) < max_active
-                        {
-                            return std::task::Poll::Ready(());
-                        }
-                    }
+                if boundary {
+                    window.advance(runtime, output, true).await?;
                 }
-                std::task::Poll::Pending
-            })
-            .await;
+            }
+            Step::Samples { destination } => {
+                let Some(samples) = runtime.samples.cloned() else {
+                    window.advance(runtime, output, true).await?;
+                    return Err(fault("NVN samples passed needs precise occlusion queries"));
+                };
+                let resolved = destination
+                    .map(|at| runtime.device.binding(at, 16))
+                    .transpose()
+                    .map_err(fault)?;
+                *samples_open = destination.is_none();
+                window.samples(samples, resolved);
+            }
+            Step::Timestamp { address, top } => {
+                let target = runtime.device.binding(*address, 16).map_err(fault)?;
+                window.timestamp(target, *top);
+            }
+            Step::Barrier {
+                barrier,
+                standalone,
+            } => window.barrier(*barrier, *standalone),
+            Step::Native(program) => {
+                window.advance(runtime, output, true).await?;
+                window.seal(runtime)?;
+                window
+                    .native
+                    .requirements
+                    .mappings(program.mapping_witnesses());
+                window.native.span.programs.push(program.clone());
+            }
+            Step::Point(point) => {
+                if matches!(point, Point::Engine(engine) if window.native.engine == Some(*engine)) {
+                    return Ok(());
+                }
+                window.advance(runtime, output, true).await?;
+                window.seal(runtime)?;
+                window
+                    .native
+                    .point(window.native.span.programs.len(), point);
+            }
+            Step::StateBoundary { engine } => {
+                if window.native.engine != Some(*engine) {
+                    window.advance(runtime, output, true).await?;
+                    window.seal(runtime)?;
+                    // Keep the caller's prefix and its failure ahead
+                    // of the first real engine point in the child.
+                    window.publish(output)?;
+                    window
+                        .native
+                        .point(window.native.span.programs.len(), &Point::Engine(*engine));
+                }
+            }
+            Step::Call { list, patch } => {
+                window.advance(runtime, output, true).await?;
+                window.seal(runtime)?;
+                window.publish(output)?;
+                let context = incoming.applied(patch, runtime.values)?;
+                let (child, _) = Box::pin(list.realize_to(&context, runtime, output)).await?;
+                window.include_child(&child)?;
+            }
+            Step::Launch {
+                source,
+                index,
+                local,
+            } => {
+                window.advance(runtime, output, true).await?;
+                window.seal(runtime)?;
+                let Part::Launch { operation, .. } = &source[*index] else {
+                    unreachable!("compiled non-draw launch")
+                };
+                let operands = LaunchOperands::new(local, incoming, runtime.values);
+                runtime.run(|owner| {
+                    encode_other(
+                        operation,
+                        &operands,
+                        owner,
+                        &mut window.native,
+                        &mut window.pending,
+                    )
+                })?;
+                if window.pending.is_some() {
+                    window.mark_unconditional();
+                }
+            }
         }
-        Ok(())
+        window.advance(runtime, output, false).await
     }
 }
 
@@ -547,7 +930,7 @@ fn is_parallel_step(
     }
 }
 
-/// Partition a parallelizable run into ~24-draw chunks without ever
+/// Partition a parallelizable run into balanced draw chunks without ever
 /// splitting between a `Samples(None)` reset and its paired `Samples(Some)`
 /// report or splitting mid-conditional draw group.
 fn slice_chunks(

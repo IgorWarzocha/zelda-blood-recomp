@@ -93,7 +93,7 @@ impl SpanBody {
         self.points.push((at, point));
     }
 
-    fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.programs.is_empty() && self.points.is_empty()
     }
 }

@@ -1,10 +1,9 @@
 //! Link local patches during compilation, retaining every original draw site.
 use super::*;
 
-#[derive(Default)]
 struct Compiler {
     steps: Vec<Step>,
-    locals: platform::fast_hash::FastHashMap<(usize, ContextKey), Arc<LocalOwners>>,
+    last_local: Option<((usize, ContextKey), Arc<LocalOwners>)>,
     draws: usize,
     other_launches: usize,
     sample_operations: usize,
@@ -13,7 +12,22 @@ struct Compiler {
 
 impl ExecutionPlan {
     pub(in crate::graphics::guest_commands::list) fn compile(list: &List) -> Arc<Self> {
-        let mut compiler = Compiler::default();
+        Self::compile_inner(list, true)
+    }
+
+    pub(in crate::graphics::guest_commands::list) fn compile_ephemeral(list: &List) -> Arc<Self> {
+        Self::compile_inner(list, false)
+    }
+
+    fn compile_inner(list: &List, with_outgoing: bool) -> Arc<Self> {
+        let mut compiler = Compiler {
+            steps: Vec::with_capacity(list.parts.len()),
+            last_local: None,
+            draws: 0,
+            other_launches: 0,
+            sample_operations: 0,
+            boundary_calls: 0,
+        };
         compiler.append(list, None);
         let self_contained_sources = compiler.steps.iter().all(|step| match step {
             Step::Draw { local, .. } => local.stage_writes() & 0b11 == 0b11,
@@ -23,7 +37,7 @@ impl ExecutionPlan {
         });
         Arc::new(Self {
             steps: compiler.steps.into_boxed_slice(),
-            outgoing: Outgoing::new(&list.patch),
+            outgoing: with_outgoing.then(|| Outgoing::new(&list.patch)),
             draws: compiler.draws,
             other_launches: compiler.other_launches,
             sample_operations: compiler.sample_operations,
@@ -36,13 +50,18 @@ impl ExecutionPlan {
 
 impl Compiler {
     fn local(&mut self, base: Option<&Arc<LocalOwners>>, prefix: &Context) -> Arc<LocalOwners> {
-        self.locals
-            .entry((
-                base.map_or(0, |owner| Arc::as_ptr(owner) as usize),
-                prefix.identity(),
-            ))
-            .or_insert_with(|| Arc::new(LocalOwners::append(base, prefix)))
-            .clone()
+        let key = (
+            base.map_or(0, |owner| Arc::as_ptr(owner) as usize),
+            prefix.identity(),
+        );
+        if let Some((last_key, last_owner)) = &self.last_local
+            && *last_key == key
+        {
+            return last_owner.clone();
+        }
+        let owner = Arc::new(LocalOwners::append(base, prefix));
+        self.last_local = Some((key, owner.clone()));
+        owner
     }
 
     fn append(&mut self, list: &List, base: Option<&Arc<LocalOwners>>) {
@@ -124,7 +143,7 @@ impl Compiler {
                     list: child,
                     prefix,
                 } => {
-                    if child.inline_launches {
+                    if child.inline_launches || !child.can_retain_variant() {
                         let local = self.local(base, prefix);
                         self.append(child, Some(&local));
                     } else if let Some(engine) = child.state_only {

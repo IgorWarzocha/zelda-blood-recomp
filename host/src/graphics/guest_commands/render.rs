@@ -35,19 +35,16 @@ mod assembly {
                 .filter_map(|s| s.diagnostic_source.as_deref());
             let diagnostic_sources = sources.clone().next().map(|_| sources.copied().collect());
             let mut roots = [0; 8];
-            let mut immutable_roots = Vec::new();
+            let mut immutable_roots: smallvec::SmallVec<[_; 4]> = smallvec::SmallVec::new();
             let mut all_immutable = true;
             for stage in stages.iter().flatten() {
                 let slot = stage.artifact.stage.native_index();
                 roots[slot] = stage.root;
-                immutable_roots.extend(
-                    stage
-                        .immutable_root
-                        .iter()
-                        .cloned()
-                        .map(|root| (slot as u8, root)),
-                );
-                all_immutable &= stage.immutable_root.is_some();
+                if let Some(root) = &stage.immutable_root {
+                    immutable_roots.push((slot as u8, root.clone()));
+                } else {
+                    all_immutable = false;
+                }
             }
             let uses = nvn::ShaderInputs::stages(stages.each_ref().map(|stage| {
                 stage
@@ -70,8 +67,8 @@ mod assembly {
                     null_checks,
                     rate_palette_push,
                     roots,
-                    immutable_roots: if all_immutable {
-                        immutable_roots.into()
+                    immutable_roots: if all_immutable && !immutable_roots.is_empty() {
+                        Arc::from(immutable_roots.as_slice())
                     } else {
                         Arc::default()
                     },
@@ -216,7 +213,6 @@ impl Cache {
         geometry: Geometry,
         stages: pipelines::StageSet<Arc<StagePacket>>,
         graphics: &dyn GraphicsRead,
-        sources: [Option<&Arc<shader::native::Source>>; 2],
         origin: Option<OriginOperands<'_>>,
         template: &DrawTemplate,
         modes: DeviceModes,
@@ -269,7 +265,6 @@ impl Cache {
             !modes.upper_left,
         )?;
         assembly.packet.roots[shader::native::RATE_PALETTE_SLOT] = primitive.packed;
-        let mut retained_pipeline = template.state.lock().unwrap();
         let pipeline = self.pipelines.live(
             device,
             graphics,
@@ -281,9 +276,8 @@ impl Cache {
             &assembly,
             scene_enabled,
             primitive.op,
-            Some(&mut retained_pipeline.pipeline),
+            Some(&template.state),
         )?;
-        drop(retained_pipeline);
         let (viewport, scissor) = raster::viewport_and_scissor(graphics, extent, modes.upper_left)?;
         let vertices = inputs.vertices.resolve(graphics, device)?;
         let raster_topology = match &assembly.stages[3] {
@@ -310,7 +304,7 @@ impl Cache {
             provoking_vertex_last,
             modes.negative_one_to_one,
         )?;
-        let _ = (sources, next);
+        let _ = next;
         let draw = nvn::Draw {
             rate,
             colors: attachments.colors.clone(),

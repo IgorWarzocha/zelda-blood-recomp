@@ -73,6 +73,7 @@ pub(super) struct Replicas {
     admissions: u64,
     identity: u64,
     exclusive_identity: u64,
+    damage_epoch: u64,
     membership_slots: usize,
     group_admissions: usize,
 }
@@ -98,6 +99,7 @@ impl Default for Replicas {
             admissions: 0,
             identity: 0,
             exclusive_identity: 0,
+            damage_epoch: 1,
             membership_slots: 0,
             group_admissions: 0,
         }
@@ -119,6 +121,21 @@ fn class(r: &Range<u64>) -> u32 {
 }
 
 impl Replicas {
+    #[inline]
+    pub(super) fn owner_identity(&self) -> u64 {
+        self.identity
+    }
+
+    #[inline]
+    pub(super) fn damage_epoch(&self) -> u64 {
+        self.damage_epoch
+    }
+
+    #[inline]
+    fn bump_damage_epoch(&mut self) {
+        self.damage_epoch = self.damage_epoch.wrapping_add(1).max(1);
+    }
+
     fn entry(&self, image: &Image) -> Option<&Ready> {
         self.ready
             .get(&(Arc::as_ptr(&image.geometry) as usize))
@@ -397,6 +414,7 @@ impl Replicas {
         let mut stale = Vec::new();
         let excl_id = self.exclusive_identity;
         let mut bump_exclusive = false;
+        let mut damaged_any = false;
         let writing = writer.map(|image| {
             (
                 image.surface.identity(),
@@ -467,6 +485,7 @@ impl Replicas {
                             }
                             if clean {
                                 r.clear_readers(self.identity);
+                                damaged_any = true;
                             }
                         }
                     }
@@ -475,6 +494,9 @@ impl Replicas {
         }
         for id in stale {
             self.remove_inner(id);
+        }
+        if damaged_any {
+            self.bump_damage_epoch();
         }
         if bump_exclusive && self.exclusive_identity == excl_id {
             self.bump_exclusive_identity();
@@ -515,6 +537,7 @@ impl Replicas {
                 if to_raw {
                     ready.producer = Producer::None;
                     self.producers.swap_remove(i);
+                    self.bump_damage_epoch();
                     continue;
                 }
                 ready.producer = Producer::Shared;
@@ -549,6 +572,7 @@ impl Replicas {
         }
         self.membership_slots -= removed.readers.capacity();
         removed.clear_readers(self.identity);
+        self.bump_damage_epoch();
         if self.exclusive_identity != 0
             && removed.exclusive_gen.load(Ordering::Relaxed) == self.exclusive_identity
         {

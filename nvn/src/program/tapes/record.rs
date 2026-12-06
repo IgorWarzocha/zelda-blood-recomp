@@ -220,8 +220,10 @@ pub(super) fn record(
                     None,
                     probe.as_ref(),
                     crate::output::AttachmentStores::default(),
+                    None,
                     || Ok(()),
                 )?;
+                rendering.invalidate_heap();
                 helper_wrote |= scope.scope.write || *flush;
                 dependencies.record(op);
             }
@@ -324,7 +326,14 @@ pub(super) fn record(
                     &mut published_reads,
                 );
                 let heap = launch.resident_heap_identity();
-                launch.begin_generated(cmd, continued, continued && rendering.same_heap(heap))?;
+                let runs_rate_convert = launch
+                    .draw()
+                    .is_some_and(|d| d.rate.is_some() && !continued);
+                launch.begin_generated(
+                    cmd,
+                    continued,
+                    !runs_rate_convert && rendering.same_heap(heap),
+                )?;
                 let draw_policy = if query.head() {
                     group_policy(at, query.count())
                 } else {
@@ -458,6 +467,7 @@ pub(super) fn record(
                     *len,
                     buffer_stages,
                 );
+                rendering.invalidate_heap();
                 copies[*origin] += 1;
                 helper_wrote = true;
                 dependencies.record(op);

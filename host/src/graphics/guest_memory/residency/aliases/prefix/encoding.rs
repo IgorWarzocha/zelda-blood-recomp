@@ -58,7 +58,8 @@ impl Encoding {
         let Ok(batch) = linked else { return };
         let result = (|| {
             Self::waits_before(&mut self.waits, device, batch, at)?;
-            if step.bridges.is_empty() && !program.needs_linking() {
+            if step.bridges.is_empty() && step.report_demands.is_empty() && !program.needs_linking()
+            {
                 return batch.append(device, program, &[], &[]).map(|_| ());
             }
             let transfers: Vec<_> = step

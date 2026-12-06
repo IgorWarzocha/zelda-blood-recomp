@@ -175,7 +175,38 @@ impl GateCandidate {
     }
 }
 
+pub(in crate::graphics) struct ReusedSkipPlan(Arc<Plan>);
+
+impl ReusedSkipPlan {
+    pub(in crate::graphics) fn attach(&self, program: &nvn::Program) {
+        let _ = program.set_client_plan(self.0.clone());
+    }
+}
+
 impl Resources {
+    /// Returns `Some(plan)` iff a CPU-decided skip mask can safely reuse the
+    /// original `Program`'s `Plan` without emitting phantom UFFD guards or false
+    /// `OwnerPlane::Image` claims for skipped writers.
+    pub(in crate::graphics) fn try_reuse_cpu_skip_plan(
+        &mut self,
+        device: &nvn::Device,
+        program: &nvn::Program,
+        projected: Option<&IssuePlan>,
+        skips: &[Range<usize>],
+    ) -> Result<Option<ReusedSkipPlan>, BootFault> {
+        let geometry = program.cpu_inputs(device).map_err(fault)?;
+        let plan = self.select_issue_plan(program, geometry, projected)?;
+        if !plan.buffers.writes.is_empty() || !plan.images.is_empty() {
+            return Ok(None);
+        }
+        if !plan.image_raw_writes.is_empty()
+            && !plan.aliases.cpu_skips_covered_by_live_writers(skips)
+        {
+            return Ok(None);
+        }
+        Ok(Some(ReusedSkipPlan(plan)))
+    }
+
     pub(in crate::graphics) fn qualify_gpu_gated_draw(
         &mut self,
         device: &mut nvn::Device,

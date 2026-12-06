@@ -326,6 +326,21 @@ pub(super) fn set_disjoint<T: Clone + PartialEq>(v: &mut Flat<T>, ranges: &[Rang
         }
         return;
     }
+    // Small-batch in-place update: avoid reallocating 3 SoA Vecs and copying
+    // the entire Flat when inserting only a few disjoint intervals.
+    if ranges.len() <= 4 {
+        for (i, r) in ranges.iter().enumerate() {
+            if r.is_empty() {
+                continue;
+            }
+            if i + 1 == ranges.len() {
+                set(v, r.clone(), value);
+                return;
+            }
+            set(v, r.clone(), value.clone());
+        }
+        return;
+    }
     let lo = v.ends.partition_point(|&e| e < first_start);
     let hi = hi_le(&v.starts, lo, last_end);
     let old = std::mem::take(v);
@@ -432,6 +447,23 @@ fn insert_two<U>(v: &mut Vec<U>, at: usize, a: U, b: U) {
 }
 
 pub(super) fn set<T: Clone + PartialEq>(v: &mut Flat<T>, range: Range<u64>, value: T) {
+    if v.is_empty() {
+        v.starts.push(range.start);
+        v.ends.push(range.end);
+        v.values.push(value);
+        return;
+    }
+    let last = v.starts.len() - 1;
+    if range.start >= v.ends[last] {
+        if range.start == v.ends[last] && v.values[last] == value {
+            v.ends[last] = range.end;
+        } else {
+            v.starts.push(range.start);
+            v.ends.push(range.end);
+            v.values.push(value);
+        }
+        return;
+    }
     let mut lo = v.ends.partition_point(|&e| e < range.start);
     if lo < v.starts.len()
         && v.starts[lo] <= range.start

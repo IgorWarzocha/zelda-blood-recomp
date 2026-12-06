@@ -16,9 +16,11 @@ pub(in crate::graphics) struct BindingProjection<'a> {
     incoming: &'a Registers,
     values: &'a BTreeMap<u64, u64>,
     stage: usize,
+    has_local_writes: bool,
 }
 
 impl<'a> BindingProjection<'a> {
+    #[inline]
     pub(in crate::graphics::guest_commands) fn new(
         local: &'a LocalOwners,
         incoming: &'a Registers,
@@ -30,24 +32,27 @@ impl<'a> BindingProjection<'a> {
             incoming,
             values,
             stage,
+            has_local_writes: local.stage_writes() & (1u8 << stage) != 0,
         }
     }
 
+    #[inline]
     fn owner(&self, slot: Slot) -> &'a Stage {
-        if self.local.stage_writes() & (1u8 << self.stage) != 0 {
+        if self.has_local_writes {
+            let stage = self.stage;
             for layer in self.local.layers() {
                 let registers = layer.registers.as_ref();
-                if registers.patch.writes[self.stage]
-                    .as_ref()
-                    .is_some_and(|written| written.contains(slot))
+                if let Some(written) = &registers.patch.writes[stage]
+                    && written.contains(slot)
                 {
-                    return &registers.stages[self.stage];
+                    return &registers.stages[stage];
                 }
             }
         }
         &self.incoming.stages[self.stage]
     }
 
+    #[inline]
     fn visit_table(
         &self,
         table: BindingTable,
@@ -58,29 +63,30 @@ impl<'a> BindingProjection<'a> {
         if remaining == 0 {
             return;
         }
-        let written = |registers: &Registers| {
-            registers.patch.writes[self.stage]
-                .as_ref()
-                .map_or(0, |mask| table.mask(mask.words()))
-        };
-        if self.local.stage_writes() & (1u8 << self.stage) != 0 {
+        let stage = self.stage;
+        if self.has_local_writes {
             for layer in self.local.layers() {
                 let registers = &layer.registers;
-                let selected = remaining & written(registers);
+                let mask = registers.patch.writes[stage]
+                    .as_ref()
+                    .map_or(0, |m| table.mask(m.words()));
+                let selected = remaining & mask;
                 if selected != 0 {
-                    visit(selected, &registers.stages[self.stage]);
+                    visit(selected, &registers.stages[stage]);
                     remaining &= !selected;
-                }
-                if remaining == 0 {
-                    return;
+                    if remaining == 0 {
+                        return;
+                    }
                 }
             }
         }
         if sparse {
-            remaining &= written(self.incoming);
+            remaining &= self.incoming.patch.writes[stage]
+                .as_ref()
+                .map_or(0, |m| table.mask(m.words()));
         }
         if remaining != 0 {
-            visit(remaining, &self.incoming.stages[self.stage]);
+            visit(remaining, &self.incoming.stages[stage]);
         }
     }
 

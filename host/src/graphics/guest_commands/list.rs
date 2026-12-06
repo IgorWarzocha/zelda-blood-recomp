@@ -83,7 +83,7 @@ mod realization {
 pub(super) use realization::{Caches, Realization, yield_owner};
 pub(super) mod procedures;
 pub(in crate::graphics::guest_commands) use plan::{
-    LaunchOperands, LocalOwners, OwnedGraphicsProjection,
+    LaunchOperands, LocalOwners, OrderedStream, OwnedGraphicsProjection,
 };
 mod stream;
 mod syncs {
@@ -167,7 +167,10 @@ use crate::graphics::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use stream::SpanBody;
 pub(super) use stream::{Commands, Publication, Publisher};
@@ -270,8 +273,10 @@ pub(super) struct List {
     pub patch: Context,
     parts: Arc<[Part]>,
     plan: std::sync::OnceLock<Arc<plan::ExecutionPlan>>,
+    executed_once: AtomicBool,
     syncs: syncs::Sequence,
     state_only: Option<Option<u8>>,
+    outgoing_engine: Option<u8>,
     inline_launches: bool,
     inputs: Option<Inputs>,
     // Hold the incoming context with a variant so identity comparisons cannot
@@ -369,12 +374,17 @@ pub(super) struct Summary {
     syncs: syncs::Sequence,
     inputs: Option<Inputs>,
     state_only: Option<Option<u8>>,
+    outgoing_engine: Option<u8>,
     inline_launches: bool,
 }
 
 impl List {
     pub fn has_draw(&self) -> bool {
         self.inputs.is_none()
+    }
+
+    pub(super) fn can_retain_variant(&self) -> bool {
+        self.inputs.is_some()
     }
 }
 
@@ -384,14 +394,26 @@ impl Draft {
         let mut syncs = syncs::Builder::default();
         let mut inputs = (!self.has_draw).then(Inputs::default);
         let mut state_only = Some(None);
+        let mut outgoing_engine = None;
         let mut has_launch = false;
         let mut straight_line = true;
         let mut fixed = HashSet::new();
         for part in &self.parts {
             syncs.append(part);
             match part {
+                Part::Point(Point::Engine(engine)) => outgoing_engine = Some(*engine),
+                Part::Call { list, .. } => {
+                    if let Some(engine) = list.outgoing_engine {
+                        outgoing_engine = Some(engine);
+                    }
+                }
+                _ => {}
+            }
+            match part {
                 Part::Launch { .. } => has_launch = true,
-                Part::Call { list, .. } if list.inline_launches => has_launch = true,
+                Part::Call { list, .. } if list.inline_launches || !list.can_retain_variant() => {
+                    has_launch = true;
+                }
                 Part::Point(Point::Engine(_)) | Part::Barrier(_) => {}
                 Part::Call { list, .. } if list.state_only.is_some() => {}
                 _ => straight_line = false,
@@ -404,7 +426,9 @@ impl Draft {
                 };
                 (prior.is_none() || engine.is_none() || prior == engine).then_some(prior.or(engine))
             });
-            let Some(ref mut list_inputs) = inputs else { continue };
+            let Some(ref mut list_inputs) = inputs else {
+                continue;
+            };
             match part {
                 Part::Launch {
                     operation, prefix, ..
@@ -436,6 +460,7 @@ impl Draft {
             syncs: syncs.finish(),
             inputs,
             state_only,
+            outgoing_engine,
             inline_launches: straight_line && has_launch,
         }
     }
@@ -458,8 +483,10 @@ impl Draft {
             patch: self.context,
             parts: self.parts.into(),
             plan: Default::default(),
+            executed_once: AtomicBool::new(false),
             syncs: summary.syncs,
             state_only: summary.state_only,
+            outgoing_engine: summary.outgoing_engine,
             inline_launches: summary.inline_launches,
             inputs: summary.inputs,
             variants: Default::default(),

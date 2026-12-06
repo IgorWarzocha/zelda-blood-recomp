@@ -2,7 +2,8 @@
 //! commands follow in the same vkQueueSubmit2 call. The final receipt alone
 //! retires all Programs and allocation/query owners.
 use super::*;
-use std::collections::BTreeMap;
+use crate::fault::Faults;
+use std::{borrow::Cow, collections::BTreeMap};
 
 #[derive(Default)]
 pub(in crate::device) struct Cuts {
@@ -25,20 +26,24 @@ impl Cuts {
         self.rows.len()
     }
 
-    pub(super) fn begin_program(&mut self, _shaders: bool) {}
+    pub(in crate::device) fn begin_program(&mut self, _shaders: bool) {}
 
-    pub(super) fn set_trailing_aux(&mut self, commands: usize) {
+    pub(in crate::device) fn set_trailing_aux(&mut self, commands: usize) {
         self.trailing_aux = commands;
     }
 
-    pub(super) fn record_event(&mut self, address: u64, after: usize) {
+    pub(in crate::device) fn record_event(&mut self, address: u64, after: usize) {
         self.rows.push(Cut {
             kind: Kind::Event(address),
             after,
         });
     }
 
-    pub(super) fn record_host(&mut self, point: Arc<crate::host_observation::Point>, after: usize) {
+    pub(in crate::device) fn record_host(
+        &mut self,
+        point: Arc<crate::host_observation::Point>,
+        after: usize,
+    ) {
         self.rows.push(Cut {
             kind: Kind::Host(point),
             after,
@@ -63,16 +68,17 @@ impl Cuts {
         }
     }
 
-    pub(super) fn tail_shaders(&self, shaders: bool) -> bool {
+    pub(in crate::device) fn tail_shaders(&self, shaders: bool) -> bool {
         // Interior GPU-to-GPU event signals share the batch tail timeline
         // receipt and do not insert per-event fault snapshots, so the single
         // tail snapshot covers all shaders in the batch.
         shaders
     }
 
-    pub(super) fn prepare<'a, 'b>(
+    pub(in crate::device) fn prepare_with<'a, 'b>(
         self,
-        device: &mut Device,
+        submitted: u64,
+        tail: u64,
         buffers: &mut Cow<'a, [vk::CommandBufferSubmitInfo<'b>]>,
     ) -> Result<Prepared, Error> {
         let mut result = Prepared {
@@ -84,19 +90,26 @@ impl Cuts {
             return Ok(result);
         }
         let mut at = 0;
-        for (index, cut) in self.rows.into_iter().enumerate() {
+        let mut next_host_value = submitted;
+        for cut in self.rows {
             if cut.after <= at || cut.after > buffers.len() {
                 return Err(Error::Invalid("event signal command position"));
             }
             at = cut.after;
-            // Suppress unobserved interior VkSubmitInfo2 splits and per-event
-            // fault snapshots for GPU-to-GPU events on timeline=1; they inherit
-            // the batch's tail timeline receipt and tail fault verdict. Host
-            // observation points retain their exact interior timeline cut.
+            let value = match &cut.kind {
+                Kind::Event(_) => tail,
+                Kind::Host(_) => {
+                    next_host_value += 1;
+                    if next_host_value >= tail {
+                        return Err(Error::Invalid("host point exceeded reserved timeline"));
+                    }
+                    next_host_value
+                }
+            };
             result.points.push(Point {
                 kind: cut.kind,
                 after: at,
-                value: device.submitted + index as u64 + 1,
+                value,
                 snapshot: None,
             });
         }
@@ -105,7 +118,7 @@ impl Cuts {
 }
 
 #[derive(Default)]
-pub(super) struct Prepared {
+pub(in crate::device) struct Prepared {
     points: Vec<Point>,
     insertions: Vec<usize>,
     trailing_aux: usize,
@@ -119,7 +132,7 @@ struct Point {
 }
 
 impl Prepared {
-    pub(super) fn adjust_waits<'a, 'b>(
+    pub(in crate::device) fn adjust_waits<'a, 'b>(
         &self,
         waits: &'a [(usize, vk::SemaphoreSubmitInfo<'b>)],
     ) -> Cow<'a, [(usize, vk::SemaphoreSubmitInfo<'b>)]> {
@@ -139,7 +152,7 @@ impl Prepared {
         )
     }
 
-    pub(super) fn finish_positions(
+    pub(in crate::device) fn finish_positions(
         &mut self,
         epoch: usize,
         end: usize,
@@ -174,7 +187,7 @@ impl Prepared {
         }
     }
 
-    pub(super) fn signals(
+    pub(in crate::device) fn signals(
         &self,
         timeline: &Timeline,
         tail: u64,
@@ -194,7 +207,7 @@ impl Prepared {
             .collect()
     }
 
-    pub(super) fn cancel(self, faults: &mut Faults, lost: bool) {
+    pub(in crate::device) fn cancel(self, faults: &mut Faults, lost: bool) {
         for point in self.points {
             if let Some(snapshot) = point.snapshot {
                 faults.cancel(snapshot, lost);
@@ -202,7 +215,7 @@ impl Prepared {
         }
     }
 
-    pub(super) fn accept(
+    pub(in crate::device) fn accept(
         self,
         timeline: &Arc<Timeline>,
         faults: &mut Faults,
@@ -228,7 +241,7 @@ impl Prepared {
                 timeline: timeline.clone(),
                 value: point.value,
                 trace_accepted_ns,
-                verdict: faults.last.clone(),
+                verdict: faults.last.clone().map(crate::timeline::VerdictSlot::Ready),
                 released_timestamps: None,
                 event_points: None,
                 host_points: None,

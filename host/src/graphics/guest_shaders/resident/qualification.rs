@@ -640,7 +640,7 @@ impl BoundSelector {
             } => {
                 // Scoped to the NVN-declared SSBO `(pointer, size)` window in
                 // `c[0][ssbo_byte..+12]` — the same declared storage-buffer
-                // window contract used by `roots::AccessProgram::capture_bounds`
+                // window contract used by `roots::AccessProgram::capture_windows`
                 // for all SSBO coherency, aliasing, and buffer hazard tracking.
                 // Null or undersized bindings fall back conservatively to `None`.
                 const MAX_STRIDED_SCAN: u64 = 4096;

@@ -3,31 +3,26 @@ use super::*;
 
 impl Launch {
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn encode(
-        &self,
+    pub(crate) fn encode<'a>(
+        &'a self,
         cmd: vk::CommandBuffer,
         scope: DrawScope,
         same_resident_heap: bool,
-        prior: Option<&Self>,
+        mut state: Option<&mut crate::draw::DynamicStateCache<'a>>,
         gate: Option<&crate::predicate::Gate>,
         probe: Option<&super::diagnostic::ExecutionProbe<'_>>,
         stores: crate::output::AttachmentStores,
+        load_clears: Option<&crate::draw::AttachmentClears>,
         before_draw: impl FnOnce() -> Result<(), Error>,
     ) -> Result<[u64; 6], Error> {
         let continue_rendering = scope.continued();
         let p = &self.pipeline.0;
-        let prior_launch = prior;
-        let prior = prior_launch
-            .filter(|prior| Arc::ptr_eq(p, &prior.pipeline.0))
-            .and_then(Self::draw);
-        let prior_raster = prior_launch
-            .filter(|prior| continue_rendering && prior.pipeline.0.raster_values == p.raster_values)
-            .and_then(Self::draw)
-            .and_then(|draw| {
-                draw.raster_values
-                    .as_ref()
-                    .map(|values| (values, draw.colors.len()))
-            });
+        let is_graphics = p.point == vk::PipelineBindPoint::GRAPHICS;
+        let same_pipeline = is_graphics
+            && state
+                .as_deref()
+                .and_then(|s| s.graphics_pipeline)
+                .is_some_and(|prev| Arc::ptr_eq(prev, p));
         let mut reused = [0; 6];
         if p.heap.is_some()
             && !matches!(
@@ -39,7 +34,7 @@ impl Launch {
                 "unresolved descriptor heap at native encoding",
             ));
         }
-        let handle = if prior.is_none() {
+        let handle = if !same_pipeline {
             Some(
                 self.pipeline
                     .executable()?
@@ -62,6 +57,16 @@ impl Launch {
         unsafe {
             if let Some(handle) = handle {
                 vk.cmd_bind_pipeline(cmd, p.point, handle);
+                if is_graphics && let Some(cache) = state.as_deref_mut() {
+                    cache.graphics_pipeline = Some(p);
+                    if p.raster_values.is_none() {
+                        cache.raster = None;
+                    }
+                    if !p.dynamic_vertex_input {
+                        cache.vertex_input = None;
+                        cache.vertices_dynamic_stride = false;
+                    }
+                }
             } else {
                 reused[0] = 1;
             }
@@ -86,26 +91,30 @@ impl Launch {
                 }
                 Action::Draw(d) => {
                     if !continue_rendering {
-                        d.begin(&p.ctx, cmd, stores);
+                        d.begin_with_clears(&p.ctx, cmd, stores, load_clears);
                     }
                     before_draw()?;
                     if let Some(declaration) = p.raster_values {
-                        declaration.encode(
-                            d.raster_values
-                                .as_ref()
-                                .expect("admitted raster parameters"),
-                            &p.ctx,
-                            cmd,
-                            d.colors.len(),
-                            prior_raster,
-                        );
+                        let values = d
+                            .raster_values
+                            .as_ref()
+                            .expect("admitted raster parameters");
+                        let prior_raster = state
+                            .as_deref()
+                            .and_then(|s| s.raster)
+                            .filter(|(decl, _, _)| *decl == declaration)
+                            .map(|(_, prior, colors)| (prior, colors));
+                        declaration.encode(values, &p.ctx, cmd, d.colors.len(), prior_raster);
+                        if let Some(cache) = state.as_deref_mut() {
+                            cache.raster = Some((declaration, values, d.colors.len()));
+                        }
                     }
                     let draw = || {
                         reused[1..].copy_from_slice(&d.encode(
                             &p.ctx,
                             cmd,
                             p.dynamic_vertex_input,
-                            prior,
+                            state,
                         ))
                     };
                     execute(gate, cmd, probe, draw);

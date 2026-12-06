@@ -154,9 +154,7 @@ impl<T: Clone + PartialEq> Chunked<T> {
             lo_c += 1;
         }
         let mut hi_c = flat::hi_le(&self.starts, lo_c, end);
-        if hi_c > lo_c
-            && self.starts[hi_c - 1] == end
-            && self.chunks[hi_c - 1].values[0] != *value
+        if hi_c > lo_c && self.starts[hi_c - 1] == end && self.chunks[hi_c - 1].values[0] != *value
         {
             hi_c -= 1;
         }
@@ -168,6 +166,13 @@ impl<T: Clone + PartialEq> Chunked<T> {
             self.starts.push(range.start);
             self.ends.push(range.end);
             self.chunks.push(Flat::single(range, value));
+            return;
+        }
+        let last_c = self.chunks.len() - 1;
+        if range.start >= self.ends[last_c] {
+            flat::set(&mut self.chunks[last_c], range, value);
+            self.ends[last_c] = self.chunks[last_c].last_end();
+            self.split_if_oversized(last_c);
             return;
         }
         let (lo_c, hi_c) = self.span_for(range.start, range.end, &value);
@@ -299,8 +304,7 @@ impl<T: Clone + PartialEq> Chunked<T> {
             let batch_start = i;
             i += 1;
             while i < total_overlay {
-                let (next_lo, next_hi) =
-                    span_of(&self.starts, &self.ends, o_starts[i], o_ends[i]);
+                let (next_lo, next_hi) = span_of(&self.starts, &self.ends, o_starts[i], o_ends[i]);
                 if next_lo < chunk_hi {
                     chunk_hi = chunk_hi.max(next_hi);
                     i += 1;

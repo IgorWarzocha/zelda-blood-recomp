@@ -1,9 +1,9 @@
 //! Preserve wait positions as linked Programs acquire physical auxiliaries.
-use super::{Context, Device, Error, Submission, vk};
+use super::{Context, Error, Submission, vk};
 
 /// Keep earlier independent graphics groups before the first relevant wait.
 /// One driver call and one graphics completion still cover the full prefix.
-pub(super) fn queue(
+pub(in crate::device) fn queue(
     ctx: &Context,
     buffers: &[vk::CommandBufferSubmitInfo<'_>],
     waits: &[(usize, vk::SemaphoreSubmitInfo<'_>)],
@@ -49,7 +49,7 @@ pub(super) fn queue(
 /// Multiple completion points, one actual driver call. At each boundary the
 /// preceding group signals its own value; waits at that position belong to
 /// the following group. A semaphore is signalled at most once per SubmitInfo.
-pub(super) fn queue_points(
+pub(in crate::device) fn queue_points(
     ctx: &Context,
     buffers: &[vk::CommandBufferSubmitInfo<'_>],
     waits: &[(usize, vk::SemaphoreSubmitInfo<'_>)],
@@ -110,11 +110,12 @@ pub(super) fn queue_points(
 
 pub(in crate::device) type Wait = (usize, vk::SemaphoreSubmitInfo<'static>);
 
-pub(super) struct Waits(Vec<Wait>);
+pub(in crate::device) struct Waits(Vec<Wait>);
 
 impl Waits {
-    pub(super) fn new(
-        device: &Device,
+    pub(in crate::device) fn new_with_limit(
+        timeline: &std::sync::Arc<crate::timeline::Timeline>,
+        submitted: u64,
         count: usize,
         leading: Option<&Submission>,
         interior: &[(usize, Submission)],
@@ -126,13 +127,19 @@ impl Waits {
                 .iter()
                 .map(|(before, producer)| (*before, producer)),
         ) {
-            if before < previous || before > count || producer.value() > device.submitted {
+            if before < previous || before > count || producer.value() > submitted {
                 return Err(Error::Invalid("graphics wait position or producer"));
             }
+            if !std::sync::Arc::ptr_eq(timeline, &producer.timeline) {
+                return Err(Error::WrongDevice);
+            }
             previous = before;
-            let wait = device.queue_wait_info(producer)?;
+            let wait = vk::SemaphoreSubmitInfo::default()
+                .semaphore(timeline.semaphore)
+                .value(producer.value())
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS);
             // Every producer here lives on this same single graphics timeline
-            // (value <= device.submitted). Hoisting interior same-timeline
+            // (value <= submitted). Hoisting interior same-timeline
             // waits to position 0 preserves FIFO execution and memory ordering
             // while eliminating interior VkSubmitInfo2 splits.
             if max_wait.is_none_or(|prior| wait.value > prior.value) {
@@ -144,13 +151,13 @@ impl Waits {
         ))
     }
 
-    pub(super) fn remap(&mut self, position: impl Fn(usize) -> usize) {
+    pub(in crate::device) fn remap(&mut self, position: impl Fn(usize) -> usize) {
         for (at, _) in &mut self.0 {
             *at = position(*at);
         }
     }
 
-    pub(super) fn positions(&mut self) -> impl FnMut(usize, usize) + '_ {
+    pub(in crate::device) fn positions(&mut self) -> impl FnMut(usize, usize) + '_ {
         let mut waits = self.0.iter_mut().peekable();
         move |before, output| {
             while let Some((at, _)) = waits.next_if(|(at, _)| *at == before) {
@@ -159,7 +166,7 @@ impl Waits {
         }
     }
 
-    pub(super) fn into_inner(self) -> Vec<Wait> {
+    pub(in crate::device) fn into_inner(self) -> Vec<Wait> {
         self.0
     }
 }

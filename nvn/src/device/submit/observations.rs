@@ -109,29 +109,29 @@ impl Device {
     pub fn can_nominate_report_points(&self) -> bool {
         self.new_images.is_empty() && !self.preparation.0.fault.tracing()
     }
+}
 
-    pub(super) fn prepare_host_points(
+impl super::super::submit_lane::SubmitWorker {
+    pub(in crate::device) fn prepare_host_points(
         &self,
         lists: &[Program],
         raw: &[PhysicalSlice],
-        event_count: usize,
-    ) -> Result<(u64, Vec<Arc<Point>>), Error> {
-        let base_tail = self
-            .submitted
-            .checked_add(event_count as u64 + 1)
-            .ok_or(Error::Invalid("timeline exhausted"))?;
+        tail: u64,
+        no_new_images: bool,
+    ) -> Result<Vec<Arc<Point>>, Error> {
+        let can_nominate = no_new_images && !self.preparation.0.fault.tracing();
         // Exact physical positions are carried across interior waits and
         // auxiliaries. Opaque effects never acquire an inferred observation.
-        if !self.can_nominate_report_points() || raw.is_empty() || lists.is_empty() {
+        if !can_nominate || raw.is_empty() || lists.is_empty() {
             decline(raw, "body");
-            return Ok((base_tail, Vec::new()));
+            return Ok(Vec::new());
         }
         let mut encodings = Vec::with_capacity(lists.len());
         for program in lists {
             let encoding = program.0.encoding()?;
             if encoding.has_scene() || !encoding.seed_images.is_empty() {
                 decline(raw, "encoding");
-                return Ok((base_tail, Vec::new()));
+                return Ok(Vec::new());
             }
             encodings.push(encoding);
         }
@@ -140,7 +140,7 @@ impl Device {
             if let Some(effect) = program.cached_observation_effects() {
                 if effect.support != PointSupport::Exact {
                     decline(raw, "effects");
-                    return Ok((base_tail, Vec::new()));
+                    return Ok(Vec::new());
                 }
                 demand.lend(prog_index, &effect.touches, &effect.writes);
                 continue;
@@ -149,7 +149,7 @@ impl Device {
                 demand.observe(prog_index, start, end, write);
             }) {
                 decline(raw, "effects");
-                return Ok((base_tail, Vec::new()));
+                return Ok(Vec::new());
             }
         }
         // Both ordinals refer to the retained actual physical sequence, after
@@ -178,15 +178,8 @@ impl Device {
         let native_marker = self.host_points.supported;
         if groups.is_empty() {
             decline(raw, "coverage_or_last_touch");
-            return Ok((base_tail, Vec::new()));
+            return Ok(Vec::new());
         }
-        let value = base_tail
-            .checked_add(if native_marker {
-                0
-            } else {
-                groups.len() as u64
-            })
-            .ok_or(Error::Invalid("timeline exhausted"))?;
         // Group keys are ordered. Advance one exact command-count cursor
         // instead of rescanning the complete suffix for every host point.
         let mut suffix: usize = encodings.iter().map(|e| e.command_count()).sum();
@@ -203,7 +196,7 @@ impl Device {
                 Point::prepare(
                     &self.timeline,
                     &mut prefixes,
-                    value,
+                    tail,
                     after,
                     command,
                     suffix - command,
@@ -214,7 +207,7 @@ impl Device {
             })
             .collect::<Result<Vec<_>, Error>>();
         match points {
-            Ok(points) => Ok((value, points)),
+            Ok(points) => Ok(points),
             Err(Error::Vulkan(
                 vk::Result::ERROR_OUT_OF_DEVICE_MEMORY | vk::Result::ERROR_OUT_OF_HOST_MEMORY,
             )) => {
@@ -222,7 +215,7 @@ impl Device {
                     "nvn_host_point_decline",
                     format_args!("reason=point_allocation ranges={}", raw.len()),
                 );
-                Ok((base_tail, Vec::new()))
+                Ok(Vec::new())
             }
             Err(error) => self.timeline.track(Err(error)),
         }

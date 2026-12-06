@@ -3,6 +3,35 @@
 use super::super::tables::TableProof;
 use super::*;
 
+thread_local! {
+    static THREAD_SPARSE_SCRATCH: std::cell::RefCell<Vec<(u16, u32)>> =
+        std::cell::RefCell::new(Vec::with_capacity(256));
+}
+
+#[inline]
+fn take_sparse_scratch(min_cap: usize) -> Vec<(u16, u32)> {
+    THREAD_SPARSE_SCRATCH.with(|cell| {
+        let mut buf = std::mem::take(&mut *cell.borrow_mut());
+        if buf.capacity() < min_cap {
+            buf.reserve(min_cap - buf.capacity());
+        }
+        buf
+    })
+}
+
+#[inline]
+fn return_sparse_scratch(mut buf: Vec<(u16, u32)>) {
+    buf.clear();
+    if buf.capacity() <= 4096 {
+        THREAD_SPARSE_SCRATCH.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if buf.capacity() >= slot.capacity() {
+                *slot = buf;
+            }
+        });
+    }
+}
+
 #[derive(Default)]
 pub(in crate::graphics::guest_shaders) struct CapturedBanks {
     banks: Option<Arc<Banks>>,
@@ -145,7 +174,7 @@ impl Bytes {
         };
         let allocate = || {
             if sparse {
-                Output::Sparse(Vec::with_capacity(prior.map_or(64, |p| p.len() + 8)))
+                Output::Sparse(take_sparse_scratch(prior.map_or(64, |p| p.len() + 8)))
             } else {
                 Output::Dense(vec![0; self.len])
             }
@@ -211,10 +240,22 @@ impl Bytes {
                 out.word(at, value);
             }
         }
-        if let Output::Sparse(words) = &out {
+        if let Output::Sparse(words) = out {
+            if prior == Some(words.as_slice()) {
+                return_sparse_scratch(words);
+                return Ok((None, false));
+            }
             stats.banks += 1;
             stats.dense_bytes += self.len as u64;
             stats.words += words.len() as u64;
+            let exact = words.to_vec();
+            return_sparse_scratch(words);
+            return Ok((
+                Some(Payload::Sparse(nvn::SparseData::new_prevalidated_sorted(
+                    self.len, exact,
+                ))),
+                data_changed,
+            ));
         }
         Ok((Some(out.finish(self.len)), data_changed))
     }

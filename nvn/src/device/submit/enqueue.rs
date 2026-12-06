@@ -1,9 +1,6 @@
 //! Graphics queue acceptance and independent event completion points.
-use super::{
-    event_points::Cuts,
-    waits::{queue, queue_points},
-    *,
-};
+use super::*;
+use std::collections::VecDeque;
 
 const GPU_TIMING_RING_SLOTS: u32 = 64;
 const GPU_TIMING_GROW_CHUNK: u32 = 16;
@@ -16,10 +13,10 @@ struct PendingBatchTiming {
     timeline_id: u64,
 }
 
-struct PreparedBatchTiming {
-    slot: u32,
-    begin_cmd: vk::CommandBuffer,
-    end_cmd: vk::CommandBuffer,
+pub(in crate::device) struct PreparedBatchTiming {
+    pub(in crate::device) slot: u32,
+    pub(in crate::device) begin_cmd: vk::CommandBuffer,
+    pub(in crate::device) end_cmd: vk::CommandBuffer,
 }
 
 struct BatchTimingRing {
@@ -164,13 +161,16 @@ pub(in crate::device) struct BatchTimestamps {
 }
 
 impl BatchTimestamps {
-    fn needs_retire(&self) -> bool {
+    pub(in crate::device) fn needs_retire(&self) -> bool {
         self.ring
             .as_ref()
             .is_some_and(|ring| ring.free.len() <= 4 && !ring.pending.is_empty())
     }
 
-    fn prepare(&mut self, ctx: &Context) -> Result<Option<PreparedBatchTiming>, Error> {
+    pub(in crate::device) fn prepare(
+        &mut self,
+        ctx: &Context,
+    ) -> Result<Option<PreparedBatchTiming>, Error> {
         if self.disabled {
             return Ok(None);
         }
@@ -197,13 +197,13 @@ impl BatchTimestamps {
         }))
     }
 
-    fn cancel(&mut self, prepared: PreparedBatchTiming, lost: bool) {
+    pub(in crate::device) fn cancel(&mut self, prepared: PreparedBatchTiming, lost: bool) {
         if !lost && let Some(ring) = &mut self.ring {
             ring.free.push(prepared.slot);
         }
     }
 
-    fn accept(
+    pub(in crate::device) fn accept(
         &mut self,
         value: u64,
         prepared: PreparedBatchTiming,
@@ -266,283 +266,5 @@ impl BatchTimestamps {
             unsafe { vk.reset_query_pool(ring.pool, first, 2) };
             ring.free.push(entry.slot);
         }
-    }
-}
-
-impl Device {
-    pub(in crate::device) fn enqueue(
-        &mut self,
-        buffers: Cow<'_, [vk::CommandBufferSubmitInfo<'_>]>,
-        waits: &[(usize, vk::SemaphoreSubmitInfo<'_>)],
-        shaders: bool,
-        timestamps: bool,
-        diagnostics: Vec<crate::predicate::diagnostic::Item>,
-    ) -> Result<Submission, Error> {
-        self.enqueue_with_points(
-            buffers,
-            waits,
-            Cuts::default(),
-            shaders,
-            timestamps,
-            diagnostics,
-        )
-    }
-
-    pub(in crate::device) fn enqueue_with_points(
-        &mut self,
-        buffers: Cow<'_, [vk::CommandBufferSubmitInfo<'_>]>,
-        waits: &[(usize, vk::SemaphoreSubmitInfo<'_>)],
-        mut event_cuts: Cuts,
-        shaders: bool,
-        timestamps: bool,
-        diagnostics: Vec<crate::predicate::diagnostic::Item>,
-    ) -> Result<Submission, Error> {
-        let uploads = self.mapped_uploads.encode(self)?;
-        let Some(program) = uploads else {
-            return self.enqueue_buffers(
-                buffers,
-                waits,
-                event_cuts,
-                shaders,
-                timestamps,
-                diagnostics,
-            );
-        };
-        let commands = program.0.encoding()?.commands();
-        let mut prefix: Vec<_> = commands
-            .map(|command| vk::CommandBufferSubmitInfo::default().command_buffer(command))
-            .collect();
-        let count = prefix.len();
-        let alongside_body = !buffers.is_empty();
-        prefix.extend_from_slice(&buffers);
-        let waits = waits
-            .iter()
-            .map(|&(at, wait)| (at + count, wait))
-            .collect::<Vec<_>>();
-        event_cuts.offset(count);
-        match self.enqueue_buffers(
-            Cow::Owned(prefix),
-            &waits,
-            event_cuts,
-            shaders,
-            timestamps,
-            diagnostics,
-        ) {
-            Ok(receipt) => {
-                self.mapped_uploads
-                    .accepted(receipt.value, count, alongside_body);
-                self.pending.push_back((receipt.value, program));
-                Ok(receipt)
-            }
-            Err(error) => {
-                if matches!(error, Error::Vulkan(vk::Result::ERROR_DEVICE_LOST)) {
-                    self.pending.push_back((u64::MAX, program));
-                }
-                Err(error)
-            }
-        }
-    }
-
-    fn enqueue_buffers(
-        &mut self,
-        mut buffers: Cow<'_, [vk::CommandBufferSubmitInfo<'_>]>,
-        waits: &[(usize, vk::SemaphoreSubmitInfo<'_>)],
-        event_cuts: Cuts,
-        shaders: bool,
-        timestamps: bool,
-        diagnostics: Vec<crate::predicate::diagnostic::Item>,
-    ) -> Result<Submission, Error> {
-        let value = self
-            .submitted
-            .checked_add(event_cuts.len() as u64 + 1)
-            .ok_or(Error::Invalid("timeline exhausted"))?;
-        self.timeline.check_alive()?;
-        self.faults.status()?;
-        if (!self.pending.is_empty() && value / 16 != self.submitted / 16)
-            || self.batch_timestamps.needs_retire()
-        {
-            self.retire()?;
-        }
-        let tail_shaders = event_cuts.tail_shaders(shaders);
-        let mut points = event_cuts.prepare(self, &mut buffers)?;
-        let adjusted = points.adjust_waits(waits);
-        let waits = adjusted.as_ref();
-        let snapshot = if tail_shaders || !diagnostics.is_empty() {
-            let slot = self
-                .faults
-                .prepare(&self.preparation.0.fault, diagnostics)?;
-            if let Some(command) = slot.diagnostic_command() {
-                buffers
-                    .to_mut()
-                    .push(vk::CommandBufferSubmitInfo::default().command_buffer(command));
-            }
-            if let Some(command) = slot.copy_command() {
-                buffers
-                    .to_mut()
-                    .push(vk::CommandBufferSubmitInfo::default().command_buffer(command));
-            }
-            Some(slot)
-        } else {
-            None
-        };
-        let body_cbs = buffers.len();
-        let epoch = if timestamps {
-            let clock = self.timestamps.as_mut().expect("installed timestamp clock");
-            let slot = self.timeline.track(clock.prepare())?;
-            buffers.to_mut().insert(
-                0,
-                vk::CommandBufferSubmitInfo::default().command_buffer(slot.command),
-            );
-            Some(slot)
-        } else {
-            None
-        };
-        let gpu_timing = if platform::frame_trace::active() && body_cbs != 0 {
-            if let Some(slot) = self.batch_timestamps.prepare(&self.ctx)? {
-                let insert_at = usize::from(epoch.is_some());
-                buffers.to_mut().insert(
-                    insert_at,
-                    vk::CommandBufferSubmitInfo::default().command_buffer(slot.begin_cmd),
-                );
-                Some(slot)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        let signals = [vk::SemaphoreSubmitInfo::default()
-            .semaphore(self.timeline.semaphore)
-            .value(value)
-            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
-        let deferred = self.deferred_graphics_wait;
-        let own_wait = waits
-            .first()
-            .filter(|(at, wait)| *at == 0 && wait.semaphore == self.timeline.semaphore);
-        let single;
-        let mut merged = Cow::Borrowed(waits);
-        if let Some(producer) = deferred {
-            if let Some((_, existing)) = own_wait {
-                if producer > existing.value {
-                    merged.to_mut()[0].1.value = producer;
-                }
-            } else {
-                single = [(0, self.graphics_wait_info(producer))];
-                if waits.is_empty() {
-                    merged = Cow::Borrowed(&single);
-                } else {
-                    let mut with_wait = Vec::with_capacity(waits.len() + 1);
-                    with_wait.extend(single);
-                    with_wait.extend_from_slice(waits);
-                    merged = Cow::Owned(with_wait);
-                }
-            }
-        }
-        if gpu_timing.is_some() && merged.iter().any(|(at, _)| *at > 0) {
-            for (at, _) in merged.to_mut().iter_mut() {
-                if *at > 0 {
-                    *at += 1;
-                }
-            }
-        }
-        let epoch_before_first_wait = own_wait.is_none() && deferred.is_none();
-        let last_wait_at = merged.last().map(|(at, _)| {
-            *at + usize::from(epoch.is_some() && (*at != 0 || epoch_before_first_wait))
-        });
-        let has_tail_snapshot_cmd = snapshot
-            .as_ref()
-            .is_some_and(|s| s.copy_command().is_some() || s.diagnostic_command().is_some());
-        points.finish_positions(
-            usize::from(epoch.is_some()) + usize::from(gpu_timing.is_some()),
-            buffers.len(),
-            has_tail_snapshot_cmd,
-            last_wait_at,
-            value,
-        );
-        let point_signals = points.signals(&self.timeline, value);
-        if let Some(slot) = &gpu_timing {
-            buffers
-                .to_mut()
-                .push(vk::CommandBufferSubmitInfo::default().command_buffer(slot.end_cmd));
-        }
-        let submitted = if point_signals.is_empty() {
-            queue(
-                &self.ctx,
-                &buffers,
-                &merged,
-                epoch_before_first_wait,
-                epoch.is_some(),
-                &signals,
-                value,
-            )
-        } else {
-            queue_points(
-                &self.ctx,
-                &buffers,
-                &merged,
-                epoch_before_first_wait,
-                epoch.is_some(),
-                &point_signals,
-                &signals,
-                value,
-            )
-        };
-        if let Err(error) = submitted {
-            let lost = error == vk::Result::ERROR_DEVICE_LOST;
-            points.cancel(&mut self.faults, lost);
-            if let Some(slot) = gpu_timing {
-                self.batch_timestamps.cancel(slot, lost);
-            }
-            if let Some(slot) = epoch {
-                self.timestamps.as_mut().unwrap().cancel(slot, lost);
-            }
-            if let Some(snapshot) = snapshot {
-                self.faults.cancel(snapshot, lost);
-            }
-            return self.timeline.track(Err(error.into()));
-        }
-        let trace_accepted_ns = if self.timeline.trace_id != 0 {
-            platform::frame_trace::now_ns()
-        } else {
-            0
-        };
-        self.deferred_graphics_wait = None;
-        if let Some(producer) = deferred {
-            platform::frame_trace::event(
-                "nvn_wait_carried",
-                format_args!(
-                    "producer={producer} batch={value} command_buffers={}",
-                    buffers.len()
-                ),
-            );
-        }
-        self.submitted = value;
-        self.ctx.work.submitted.store(value, Ordering::Relaxed);
-        if let Some(slot) = gpu_timing {
-            self.batch_timestamps.accept(
-                value,
-                slot,
-                body_cbs,
-                trace_accepted_ns,
-                self.timeline.trace_id,
-            );
-        }
-        if let Some(slot) = epoch {
-            self.timestamps.as_mut().unwrap().accept(value, slot);
-        }
-        let event_points =
-            points.accept(&self.timeline, &mut self.faults, value, trace_accepted_ns);
-        if let Some(snapshot) = snapshot {
-            self.faults.accept(value, snapshot);
-        }
-        Ok(Submission {
-            timeline: self.timeline.clone(),
-            value,
-            trace_accepted_ns,
-            verdict: self.faults.last.clone(),
-            released_timestamps: None,
-            event_points,
-            host_points: None,
-        })
     }
 }

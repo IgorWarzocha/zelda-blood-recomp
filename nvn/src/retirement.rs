@@ -76,16 +76,27 @@ impl Retirement {
         debt: Debt,
         owners: impl Send + 'static,
     ) {
-        let admitted = self.progress.offer(debt, || Cohort {
-            owners: Box::new(owners),
-            kind,
-            programs,
-            completed,
-            debt,
-        });
-        if let Err((make, route)) = admitted {
-            make().release(route);
-        }
+        release_on(&self.progress, kind, programs, completed, debt, owners);
+    }
+}
+
+pub(crate) fn release_on(
+    progress: &Progress,
+    kind: &'static str,
+    programs: usize,
+    completed: u64,
+    debt: Debt,
+    owners: impl Send + 'static,
+) {
+    let admitted = progress.offer(debt, || Cohort {
+        owners: Box::new(owners),
+        kind,
+        programs,
+        completed,
+        debt,
+    });
+    if let Err((make, route)) = admitted {
+        make().release(route);
     }
 }
 
