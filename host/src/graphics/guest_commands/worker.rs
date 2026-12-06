@@ -1,9 +1,6 @@
 //! Drive only queues with a retained suffix. It never owns a virtual core
 //! and never waits on the physical device while holding native SDK state.
-use super::{
-    BootFault, fault,
-    schedule::pump_batch,
-};
+use super::{BootFault, fault, schedule::pump_batch};
 use crate::{
     graphics::{
         Progress,
@@ -96,6 +93,7 @@ fn drive(
     let interrupt = gate.clone();
     let _subscription = wake.subscribe_callback(move || interrupt.interrupt());
     let (mut physical_waits, mut word_rechecks) = (0u64, 0u64);
+    let mut guest_word_polls = 0u32;
     while !stop.load(Ordering::Acquire) {
         let observed = wake.snapshot();
         if stop.load(Ordering::Acquire) {
@@ -180,11 +178,24 @@ fn drive(
         if runnable {
             // A completed physical cut or waiter yield released SDK ownership,
             // not readiness. Requalify original queue owners immediately.
+            guest_word_polls = 0;
             continue;
         }
         // Only an ordinary non-device-signaled guest event word needs a bounded
         // recheck; inter-queue device-signaled words wake on submit/signal.
-        let timeout = guest_word.then(|| Duration::from_millis(1));
+        // Start with short adaptive intervals (50-100 us) so guest CPU writes
+        // wake nvn-queue-progress promptly instead of burning 1 ms per wait.
+        let timeout = if guest_word {
+            guest_word_polls = guest_word_polls.saturating_add(1);
+            Some(match guest_word_polls {
+                1..=2 => Duration::from_micros(150),
+                3..=6 => Duration::from_micros(300),
+                _ => Duration::from_millis(1),
+            })
+        } else {
+            guest_word_polls = 0;
+            None
+        };
         word_rechecks += u64::from(guest_word);
         if let Some(receipt) = physical {
             let _park = platform::frame_trace::Span::begin(
@@ -197,7 +208,7 @@ fn drive(
                 &receipt,
                 || wake.snapshot() != observed,
                 if host_point_pending {
-                    ns.min(1_000_000)
+                    ns.min(250_000)
                 } else {
                     ns
                 },

@@ -8,12 +8,12 @@ use rspirv2::operand::{IdMemorySemantics, IdRef, IdScope};
 
 impl Gen {
     /// Declare function-scope first-fault latch variables at entry (before any
-    /// `OpStore`) when `fault_capture` is disabled.
+    /// `OpStore`) when `fault_reporting` is enabled and `fault_capture` is off.
     pub(in crate::emit) fn native_fault_latch_declare(&mut self) {
         let Some(native) = self.native.as_ref() else {
             return;
         };
-        if native.fault_capture.is_some() {
+        if !native.fault_reporting || native.fault_capture.is_some() {
             return;
         }
         let ty64 = native.uint64;
@@ -134,6 +134,9 @@ impl Gen {
     /// Keep a physical failure attached to this command's completion verdict.
     /// First-address fields are written only by the invocation winning count0.
     pub(in crate::emit) fn native_fault(&mut self, guest: u32, bytes: u32, access: u32, site: u32) {
+        if !self.native_fault_reporting() {
+            return;
+        }
         let access = self.uconst(access);
         self.native_fault_access(guest, bytes, access, site);
     }
@@ -148,6 +151,9 @@ impl Gen {
         access: u32,
         site: u32,
     ) {
+        if !self.native_fault_reporting() {
+            return;
+        }
         let report = self.module.id();
         let done = self.module.id();
         self.module.selection_merge(done);
@@ -160,6 +166,9 @@ impl Gen {
 
     /// `access` is an emitted uint value. Bytes and site remain literal fields.
     pub(super) fn native_fault_access(&mut self, guest: u32, bytes: u32, access: u32, site: u32) {
+        if !self.native_fault_reporting() {
+            return;
+        }
         if let Some(latch) = self.native_fault_latch() {
             self.native_fault_latch_into(latch, guest, bytes, access, site);
             // Terminal execute faults (`site == u32::MAX`) immediately return

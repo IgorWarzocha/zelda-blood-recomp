@@ -52,13 +52,17 @@ mod retirement {
             serial: u64,
         ) -> Result<Vec<Arc<RegisteredSlot>>, BootFault> {
             self.physical.remove(&serial);
-            let next = add(self.virtual_slots.all.number(), 1)?;
+            let next = add(self.next_generation, 1)?;
+            self.next_generation = next;
             let registered = self.retiring.slots;
             let removed = self.retiring.dependents.remove(&serial).unwrap_or_default();
             let mut external = 0;
-            let mut touched: BTreeMap<u64, (u16, u64)> = BTreeMap::new();
+            let mut touched: BTreeMap<u64, (bool, bool, u16, [u64; book::SLOT_BUCKET_PAGES])> =
+                BTreeMap::new();
+            let mut retired_textures = false;
+            let mut retired_samplers = false;
             let mut retired_classes = 0u16;
-            let mut retired_buckets = 0u64;
+            let mut retired_buckets = [0u64; book::SLOT_BUCKET_PAGES];
             let mut dropped = Vec::with_capacity(removed.len());
             for &slot in &removed {
                 let entry = self
@@ -68,48 +72,67 @@ mod retirement {
                     .expect("live descriptor membership");
                 dropped.push(entry.clone());
                 entry.generation.revoke_shared();
+                let is_texture = matches!(entry.value, Registered::Texture(_));
+                let is_sampler = matches!(entry.value, Registered::Sampler(_));
                 let class_mask = texture_class::for_registered(&entry.value);
                 let bucket = book::slot_bucket(slot.1);
-                let bucket_bit = 1u64 << bucket;
+                let bucket_page = bucket / book::SLOT_BUCKET_PAGE_SIZE;
+                let bucket_bit = 1u64 << (bucket % book::SLOT_BUCKET_PAGE_SIZE);
                 if slot.0 != serial {
-                    let delta = touched.entry(slot.0).or_insert((0, 0));
-                    delta.0 |= class_mask;
-                    delta.1 |= bucket_bit;
+                    let delta = touched.entry(slot.0).or_insert((
+                        false,
+                        false,
+                        0,
+                        [0; book::SLOT_BUCKET_PAGES],
+                    ));
+                    delta.0 |= is_texture;
+                    delta.1 |= is_sampler;
+                    delta.2 |= class_mask;
+                    delta.3[bucket_page] |= bucket_bit;
                     external += 1;
                 }
+                retired_textures |= is_texture;
+                retired_samplers |= is_sampler;
                 retired_classes |= class_mask;
-                retired_buckets |= bucket_bit;
+                retired_buckets[bucket_page] |= bucket_bit;
                 self.retiring.remove(slot, &entry.value);
             }
-            for (&phys_serial, &(classes, buckets)) in &touched {
+            for (&phys_serial, &(tex, samp, classes, buckets)) in &touched {
                 self.physical
                     .get_mut(&phys_serial)
                     .unwrap()
-                    .advance_many(next, classes, buckets);
+                    .advance_many(next, tex, samp, classes, &buckets);
             }
             if !removed.is_empty() {
-                self.virtual_slots
-                    .advance_many(next, retired_classes, retired_buckets);
+                self.virtual_slots.advance_many(
+                    next,
+                    retired_textures,
+                    retired_samplers,
+                    retired_classes,
+                    &retired_buckets,
+                );
             }
             let book = Arc::make_mut(&mut self.book);
             book.physical.remove(&serial);
             if !removed.is_empty() {
                 self.virtual_slots.refresh_stamp_many(
                     &mut book.virtual_slots,
+                    retired_textures,
+                    retired_samplers,
                     retired_classes,
-                    retired_buckets,
+                    &retired_buckets,
                 );
             }
             let candidates = removed.len();
             for slot in removed {
                 book.slots.remove(slot);
             }
-            for (phys_serial, (classes, buckets)) in touched {
+            for (phys_serial, (tex, samp, classes, buckets)) in touched {
                 if let (Some(backing), Some(stamp)) = (
                     self.physical.get(&phys_serial),
                     book.physical.get_mut(&phys_serial),
                 ) {
-                    backing.refresh_stamp_many(stamp, classes, buckets);
+                    backing.refresh_stamp_many(stamp, tex, samp, classes, &buckets);
                 }
             }
             eprintln!(
@@ -123,8 +146,8 @@ mod texture_class {
     //! Coarse texture-class partition kept side by side between producer
     //! registration and consumer wide-sampled selection so they cannot drift.
     use super::*;
-    use shader::native as n;
     use nvn::abi as vk;
+    use shader::native as n;
 
     const D1_COLOR: u16 = 1 << 0;
     const D1_ARRAY_COLOR: u16 = 1 << 1;
@@ -407,6 +430,7 @@ struct DescriptorsInner {
     physical: BTreeMap<u64, book::Backing>,
     retiring: retirement::Index,
     virtual_slots: book::Backing,
+    next_generation: u64,
 }
 
 impl Default for DescriptorsInner {
@@ -417,6 +441,7 @@ impl Default for DescriptorsInner {
             physical: BTreeMap::new(),
             retiring: Default::default(),
             virtual_slots,
+            next_generation: 0,
         }
     }
 }
@@ -435,27 +460,48 @@ impl DescriptorsInner {
         slot: Slot,
         value: Registered,
     ) -> Result<Option<Arc<RegisteredSlot>>, BootFault> {
-        if self
-            .book
-            .slots
-            .get(&slot)
-            .is_some_and(|current| current.value.same_binding(&value))
+        if let Some(current) = self.book.slots.get(&slot)
+            && current.value.same_binding(&value)
         {
+            if let (Registered::Texture(existing), Registered::Texture(incoming)) =
+                (&current.value, &value)
+                && incoming.is_storage()
+            {
+                existing.mark_storage();
+            }
             return Ok(None);
         }
         let replaced = self.book.slots.get(&slot).cloned();
+        let old_is_texture = replaced
+            .as_ref()
+            .is_some_and(|entry| matches!(entry.value, Registered::Texture(_)));
+        let old_is_sampler = replaced
+            .as_ref()
+            .is_some_and(|entry| matches!(entry.value, Registered::Sampler(_)));
+        let new_is_texture = matches!(value, Registered::Texture(_));
+        let new_is_sampler = matches!(value, Registered::Sampler(_));
+        let touch_textures = old_is_texture || new_is_texture;
+        let touch_samplers = old_is_sampler || new_is_sampler;
+        // Same-kind replacement (Texture->Texture or Sampler->Sampler) cannot affect
+        // any SlotBucket witness, since live same-kind slots issue exact Slot witnesses.
+        let bucket = (old_is_texture != new_is_texture || old_is_sampler != new_is_sampler)
+            .then(|| book::slot_bucket(slot.1));
         let old_mask = replaced
             .as_ref()
             .map_or(0, |entry| texture_class::for_registered(&entry.value));
         let new_mask = texture_class::for_registered(&value);
         let class_mask = old_mask | new_mask;
-        let bucket = book::slot_bucket(slot.1);
-        let next = add(self.virtual_slots.all.number(), 1)?;
-        self.physical
-            .get_mut(&slot.0)
-            .unwrap()
-            .advance(next, class_mask, bucket);
-        self.virtual_slots.advance(next, class_mask, bucket);
+        let next = add(self.next_generation, 1)?;
+        self.next_generation = next;
+        self.physical.get_mut(&slot.0).unwrap().advance(
+            next,
+            touch_textures,
+            touch_samplers,
+            class_mask,
+            bucket,
+        );
+        self.virtual_slots
+            .advance(next, touch_textures, touch_samplers, class_mask, bucket);
         if let Some(entry) = replaced.as_ref() {
             entry.generation.revoke_shared();
             self.retiring.remove(slot, &entry.value);
@@ -465,12 +511,23 @@ impl DescriptorsInner {
         generation.advance(next);
         let book = Arc::make_mut(&mut self.book);
         if let Some(stamp) = book.physical.get_mut(&slot.0) {
-            self.physical[&slot.0].refresh_stamp(stamp, class_mask, bucket);
+            self.physical[&slot.0].refresh_stamp(
+                stamp,
+                touch_textures,
+                touch_samplers,
+                class_mask,
+                bucket,
+            );
         } else {
             book.physical.insert(slot.0, self.physical[&slot.0].stamp());
         }
-        self.virtual_slots
-            .refresh_stamp(&mut book.virtual_slots, class_mask, bucket);
+        self.virtual_slots.refresh_stamp(
+            &mut book.virtual_slots,
+            touch_textures,
+            touch_samplers,
+            class_mask,
+            bucket,
+        );
         book.slots.insert(
             slot,
             Arc::new(RegisteredSlot {
@@ -641,7 +698,11 @@ impl Descriptors {
                         op.ends_with("Builder"),
                     )?)
                 } else {
-                    Registered::Texture(textures.texture(x[2], x[3])?)
+                    let texture = textures.texture(x[2], x[3])?;
+                    if op == "RegisterImage" {
+                        texture.mark_storage();
+                    }
+                    Registered::Texture(texture)
                 };
                 self.register(Some(call.cpu), slot, entry)?;
             }
@@ -674,17 +735,18 @@ impl ReadOwners {
     }
 
     pub(in crate::graphics) fn descriptor_stamp(&self, pool: &DescriptorPool) -> DescriptorStamp {
-        let backing = self
-            .descriptors
-            .physical
-            .get(&pool.0.pool.serial)
-            .map(|b| &b.all);
-        let virtual_slots = pool
-            .0
-            .pool
-            .is_virtual()
-            .then_some(&self.descriptors.virtual_slots.all);
-        let virtual_map = pool.0.pool.is_virtual().then_some(&self.pools.mapping);
+        let sampler = pool.0.sampler;
+        let virtual_pool = pool.0.pool.is_virtual();
+        let backing = self.descriptors.physical.get(&pool.0.pool.serial).map(|b| {
+            if virtual_pool {
+                &b.retired
+            } else {
+                b.all_stamp(sampler)
+            }
+        });
+        let virtual_slots =
+            virtual_pool.then_some(self.descriptors.virtual_slots.all_stamp(sampler));
+        let virtual_map = virtual_pool.then_some(&self.pools.mapping);
         DescriptorStamp::new(pool, [backing, virtual_slots, virtual_map])
     }
 
@@ -865,7 +927,11 @@ impl Resources {
                         op.ends_with("Builder"),
                     )?)
                 } else {
-                    Registered::Texture(self.texture(x[2], x[3])?)
+                    let texture = self.texture(x[2], x[3])?;
+                    if op == "RegisterImage" {
+                        texture.mark_storage();
+                    }
+                    Registered::Texture(texture)
                 };
                 self.descriptors.register(None, slot, entry)?;
             }

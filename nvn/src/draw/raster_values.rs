@@ -166,8 +166,7 @@ impl RasterValues {
             | vk::ColorComponentFlags::B.as_raw()) as u8;
         self.logic_op_enable
             || (0..color_count.min(8)).any(|i| {
-                (self.color_blend_enable >> i) & 1 != 0
-                    || (self.color_write_masks[i] & RGB) != RGB
+                (self.color_blend_enable >> i) & 1 != 0 || (self.color_write_masks[i] & RGB) != RGB
             })
     }
 

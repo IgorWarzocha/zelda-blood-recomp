@@ -518,6 +518,11 @@ pub struct Specialization {
     /// Selected real compute/fragment first-fault operands; requires an extended verdict
     /// allocation. This never changes execution guards or resource admission.
     pub fault_capture: bool,
+    /// Opt-in first-fault reporting to `ROOT_FAULT_WORD` (for `ZELDA_NVN_FAULT_SOURCES`).
+    /// Production shaders default to `false`, keeping all bounds/alignment/permission
+    /// guards while omitting `OpAtomicIAdd`/`OpStore` to `ROOT_FAULT_WORD` and fault-latch
+    /// variables so RADV sees `writes_memory = false` on non-writing stages.
+    pub fault_reporting: bool,
     /// Host-qualified F16 16x16x16 cooperative matrix, complete compute wave32.
     pub cooperative_matrix: bool,
     /// Vulkan memory model with device scope, both enabled on the consumer.
@@ -547,6 +552,11 @@ pub struct Specialization {
     pub images: Vec<ImageBinding>,
     pub samplers: Vec<SamplerBinding>,
     pub inputs: Vec<Io>,
+    /// Fragment shaders emit NVN alpha-test (`OpKill` against `RootState.flags`
+    /// and `alpha_reference`) only when this draw enables alpha testing.
+    /// Defaults to `false` so opaque fragment shaders omit `OpKill`, enabling
+    /// `EarlyFragmentTests` and GFX12 Hi-Z rejection.
+    pub alpha_test: bool,
     pub fragment_outputs: Vec<Scalar>,
     /// Native subgroup width selected by Vulkan. Warp operations preserve
     /// independent groups of 32 lanes when hardware requires width 64.

@@ -179,8 +179,10 @@ fn module_inner(
         code.native_static_constant_domain_enter(guest, &analysis.native_constants);
         code.forward_flow(guest, insts, dispatch, nodes)?;
         if *falls {
-            let address = code.native_u64(insts.len() as u64 * 16);
-            code.native_fault(address, 16, crate::interface::ACCESS_EXECUTE, u32::MAX);
+            if code.native_fault_reporting() {
+                let address = code.native_u64(insts.len() as u64 * 16);
+                code.native_fault(address, 16, crate::interface::ACCESS_EXECUTE, u32::MAX);
+            }
             code.module.ret();
         }
         code.native_constant_domain_leave();
@@ -201,7 +203,6 @@ fn module_inner(
     code.close_return_epilogue(epilogue);
     code.module.function_end();
     code.native_page_table_emit();
-    code.native_image_flat_fallback_emit();
     code.native_constant_loads_emit();
     code.native_matrix_loads_emit();
     code.native_fault_report_emit();
@@ -249,6 +250,20 @@ fn module_inner(
         if guest.info.fragment_depth {
             code.module
                 .execution_mode(function, ExecutionMode::DepthReplacing);
+        }
+        let has_memory_write = code.native_fault_reporting()
+            || (analysis.global_access & crate::interface::ACCESS_WRITE) != 0
+            || analysis
+                .images
+                .iter()
+                .any(|u| (u.access & crate::interface::ACCESS_WRITE) != 0);
+        if !code.module.has_discard()
+            && !guest.info.fragment_depth
+            && !guest.info.fragment_sample_mask
+            && !has_memory_write
+        {
+            code.module
+                .execution_mode(function, ExecutionMode::EarlyFragmentTests);
         }
     }
     if matches!(guest.stage, Stage::Compute | Stage::Task | Stage::Mesh) {

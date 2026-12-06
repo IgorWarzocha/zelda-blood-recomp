@@ -176,10 +176,12 @@ impl Hazards {
                             source.join(*writer);
                             conflicts.insert(ia, ib);
                         } else if visible_supersets.len() == 1 {
-                            prior.visible[visible_supersets[0]].1.gaps(ia, ib, |ga, gb| {
-                                source.join(*writer);
-                                conflicts.insert(ga, gb);
-                            });
+                            prior.visible[visible_supersets[0]]
+                                .1
+                                .gaps(ia, ib, |ga, gb| {
+                                    source.join(*writer);
+                                    conflicts.insert(ga, gb);
+                                });
                         } else {
                             uncovered.clear();
                             uncovered.push((ia, ib));

@@ -7,15 +7,15 @@ pub(in crate::graphics) enum DescriptorIdentity {
     Directory(u64),
     Class { pool: u64, class: u8 },
     Slot { pool: u64, index: u32 },
-    SlotBucket { pool: u64, phys: u64, bucket: u8 },
+    SlotBucket { pool: u64, phys: u64, bucket: u16 },
 }
 
 #[derive(Clone, Copy)]
 enum WitnessKind {
-    Directory,
+    Directory { sampler: bool },
     Class(u8),
     Slot(Slot),
-    SlotBucket { phys: u64, bucket: u8 },
+    SlotBucket { phys: u64, bucket: u16 },
 }
 
 /// A sealed packet names the generations it consulted without owning them.
@@ -37,7 +37,9 @@ impl DescriptorStamp {
         Self(DescriptorWitness {
             identity: DescriptorIdentity::Directory(pool.identity()),
             backing: pool.0.pool.serial,
-            kind: WitnessKind::Directory,
+            kind: WitnessKind::Directory {
+                sampler: pool.0.sampler,
+            },
             virtual_pool: pool.0.pool.is_virtual(),
             key: [
                 pool.identity(),
@@ -96,7 +98,7 @@ fn current_indices(
                     .as_ref()
                     .zip(entry.generation.index_ptr())
                     .is_some_and(|(actual, expected)| std::ptr::eq(actual.as_ptr(), expected))
-                && same(1, virtual_pool.then_some(&backing.all.index))
+                && same(1, virtual_pool.then_some(&backing.retired.index))
         }
         WitnessKind::SlotBucket { phys, bucket } => {
             let phys = if phys == backing_serial {
@@ -107,10 +109,10 @@ fn current_indices(
                 };
                 phys
             };
-            let stamp = &phys.buckets[usize::from(bucket)];
+            let stamp = phys.bucket_stamp(usize::from(bucket));
             stamp.number == key[1]
                 && same(0, Some(&stamp.index))
-                && same(1, virtual_pool.then_some(&backing.all.index))
+                && same(1, virtual_pool.then_some(&backing.retired.index))
         }
         WitnessKind::Class(class) => {
             let stamp = if virtual_pool {
@@ -122,22 +124,28 @@ fn current_indices(
                 && same(
                     0,
                     Some(if virtual_pool {
-                        &backing.all.index
+                        &backing.retired.index
                     } else {
                         &stamp.index
                     }),
                 )
                 && same(1, virtual_pool.then_some(&stamp.index))
         }
-        WitnessKind::Directory => {
+        WitnessKind::Directory { sampler } => {
+            let backing_stamp = if virtual_pool {
+                &backing.retired
+            } else {
+                backing.all_stamp(sampler)
+            };
+            let virtual_stamp = book.virtual_slots.all_stamp(sampler);
             key[1]
                 == if virtual_pool {
-                    book.virtual_slots.all.number
+                    virtual_stamp.number
                 } else {
-                    backing.all.number
+                    backing_stamp.number
                 }
-                && same(0, Some(&backing.all.index))
-                && same(1, virtual_pool.then_some(&book.virtual_slots.all.index))
+                && same(0, Some(&backing_stamp.index))
+                && same(1, virtual_pool.then_some(&virtual_stamp.index))
         }
     }
 }
@@ -212,7 +220,7 @@ impl ReadOwners {
             let Some(backing) = self.descriptors.physical.get(&pool.0.pool.serial) else {
                 return Ok(None);
             };
-            Some(&backing.all)
+            Some(&backing.retired)
         } else {
             None
         };
@@ -253,13 +261,13 @@ impl ReadOwners {
             return Ok(None);
         };
         let bucket = book::slot_bucket(slot.1);
-        let stamp = &phys.buckets[bucket];
+        let stamp = phys.bucket_stamp(bucket);
         let virtual_pool = pool.0.pool.is_virtual();
         let backing = if virtual_pool {
             let Some(backing) = self.descriptors.physical.get(&pool.0.pool.serial) else {
                 return Ok(None);
             };
-            Some(&backing.all)
+            Some(&backing.retired)
         } else {
             None
         };
@@ -268,12 +276,12 @@ impl ReadOwners {
             identity: DescriptorIdentity::SlotBucket {
                 pool: pool.identity(),
                 phys: slot.0,
-                bucket: bucket as u8,
+                bucket: bucket as u16,
             },
             backing: pool.0.pool.serial,
             kind: WitnessKind::SlotBucket {
                 phys: slot.0,
-                bucket: bucket as u8,
+                bucket: bucket as u16,
             },
             virtual_pool,
             key: [pool.identity(), stamp.number, map.map_or(0, |g| g.number)],
@@ -315,7 +323,7 @@ impl ReadOwners {
             key: [pool.identity(), stamp.number, map.map_or(0, |g| g.number)],
             indices: if virtual_pool {
                 [
-                    Some(backing.all.index.clone()),
+                    Some(backing.retired.index.clone()),
                     Some(stamp.index.clone()),
                     map.map(|g| g.index.clone()),
                 ]

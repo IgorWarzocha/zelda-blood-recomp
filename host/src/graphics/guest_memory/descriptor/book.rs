@@ -70,14 +70,21 @@ impl Slots {
 }
 
 pub(in crate::graphics) const TEXTURE_CLASS_COUNT: usize = 12;
-pub(in crate::graphics) const SLOT_BUCKET_COUNT: usize = 64;
+pub(in crate::graphics) const SLOT_BUCKET_PAGE_SIZE: usize = 64;
+pub(in crate::graphics) const SLOT_BUCKET_PAGES: usize = 16;
+pub(in crate::graphics) const SLOT_BUCKET_COUNT: usize = SLOT_BUCKET_PAGE_SIZE * SLOT_BUCKET_PAGES;
 
+/// Fibonacci-mixed 1024-bucket hash of physical slot index so power-of-2-aligned
+/// dynamic RT slots never alias unregistered `TIC 0`.
 pub(super) fn slot_bucket(offset: u64) -> usize {
-    ((offset / 32) as usize) & (SLOT_BUCKET_COUNT - 1)
+    ((offset / 32).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 54) as usize
 }
 
 pub(super) struct Backing {
-    pub(super) all: Generation,
+    pub(super) textures_all: Generation,
+    pub(super) samplers_all: Generation,
+    /// Only revoked when the backing pool itself is retired from `self.physical`.
+    pub(super) retired: Generation,
     pub(super) classes: Box<[Generation; TEXTURE_CLASS_COUNT]>,
     pub(super) buckets: Box<[Generation; SLOT_BUCKET_COUNT]>,
 }
@@ -85,7 +92,9 @@ pub(super) struct Backing {
 impl Default for Backing {
     fn default() -> Self {
         Self {
-            all: Generation::default(),
+            textures_all: Generation::default(),
+            samplers_all: Generation::default(),
+            retired: Generation::default(),
             classes: Box::new(std::array::from_fn(|_| Generation::default())),
             buckets: Box::new(std::array::from_fn(|_| Generation::default())),
         }
@@ -95,14 +104,31 @@ impl Default for Backing {
 impl Backing {
     pub(super) fn stamp(&self) -> BackingStamp {
         BackingStamp {
-            all: self.all.stamp(),
+            textures_all: self.textures_all.stamp(),
+            samplers_all: self.samplers_all.stamp(),
+            retired: self.retired.stamp(),
             classes: Arc::new(std::array::from_fn(|i| self.classes[i].stamp())),
-            buckets: Arc::new(std::array::from_fn(|i| self.buckets[i].stamp())),
+            buckets: std::array::from_fn(|page| {
+                let base = page * SLOT_BUCKET_PAGE_SIZE;
+                Arc::new(std::array::from_fn(|i| self.buckets[base + i].stamp()))
+            }),
         }
     }
 
-    pub(super) fn advance(&mut self, number: u64, class_mask: u16, bucket: usize) {
-        self.all.advance(number);
+    pub(super) fn advance(
+        &mut self,
+        number: u64,
+        touch_textures: bool,
+        touch_samplers: bool,
+        class_mask: u16,
+        bucket: Option<usize>,
+    ) {
+        if touch_textures {
+            self.textures_all.advance(number);
+        }
+        if touch_samplers {
+            self.samplers_all.advance(number);
+        }
         let mut mask = class_mask;
         while mask != 0 {
             let class = mask.trailing_zeros() as usize;
@@ -111,29 +137,57 @@ impl Backing {
                 self.classes[class].advance(number);
             }
         }
-        self.buckets[bucket].advance(number);
-    }
-
-    pub(super) fn advance_many(&mut self, number: u64, class_mask: u16, bucket_mask: u64) {
-        self.all.advance(number);
-        let mut mask = class_mask;
-        while mask != 0 {
-            let class = mask.trailing_zeros() as usize;
-            mask &= mask - 1;
-            if class < TEXTURE_CLASS_COUNT {
-                self.classes[class].advance(number);
-            }
-        }
-        let mut buckets = bucket_mask;
-        while buckets != 0 {
-            let bucket = buckets.trailing_zeros() as usize;
-            buckets &= buckets - 1;
+        if let Some(bucket) = bucket {
             self.buckets[bucket].advance(number);
         }
     }
 
-    pub(super) fn refresh_stamp(&self, target: &mut BackingStamp, class_mask: u16, bucket: usize) {
-        target.all = self.all.stamp();
+    pub(super) fn advance_many(
+        &mut self,
+        number: u64,
+        touch_textures: bool,
+        touch_samplers: bool,
+        class_mask: u16,
+        bucket_mask: &[u64; SLOT_BUCKET_PAGES],
+    ) {
+        if touch_textures {
+            self.textures_all.advance(number);
+        }
+        if touch_samplers {
+            self.samplers_all.advance(number);
+        }
+        let mut mask = class_mask;
+        while mask != 0 {
+            let class = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            if class < TEXTURE_CLASS_COUNT {
+                self.classes[class].advance(number);
+            }
+        }
+        for (page, &bits) in bucket_mask.iter().enumerate() {
+            let mut buckets = bits;
+            while buckets != 0 {
+                let bit = buckets.trailing_zeros() as usize;
+                buckets &= buckets - 1;
+                self.buckets[page * SLOT_BUCKET_PAGE_SIZE + bit].advance(number);
+            }
+        }
+    }
+
+    pub(super) fn refresh_stamp(
+        &self,
+        target: &mut BackingStamp,
+        touch_textures: bool,
+        touch_samplers: bool,
+        class_mask: u16,
+        bucket: Option<usize>,
+    ) {
+        if touch_textures {
+            target.textures_all = self.textures_all.stamp();
+        }
+        if touch_samplers {
+            target.samplers_all = self.samplers_all.stamp();
+        }
         if class_mask != 0 {
             let classes = Arc::make_mut(&mut target.classes);
             let mut mask = class_mask;
@@ -145,16 +199,27 @@ impl Backing {
                 }
             }
         }
-        Arc::make_mut(&mut target.buckets)[bucket] = self.buckets[bucket].stamp();
+        if let Some(bucket) = bucket {
+            let page = bucket / SLOT_BUCKET_PAGE_SIZE;
+            let bit = bucket % SLOT_BUCKET_PAGE_SIZE;
+            Arc::make_mut(&mut target.buckets[page])[bit] = self.buckets[bucket].stamp();
+        }
     }
 
     pub(super) fn refresh_stamp_many(
         &self,
         target: &mut BackingStamp,
+        touch_textures: bool,
+        touch_samplers: bool,
         class_mask: u16,
-        bucket_mask: u64,
+        bucket_mask: &[u64; SLOT_BUCKET_PAGES],
     ) {
-        target.all = self.all.stamp();
+        if touch_textures {
+            target.textures_all = self.textures_all.stamp();
+        }
+        if touch_samplers {
+            target.samplers_all = self.samplers_all.stamp();
+        }
         if class_mask != 0 {
             let classes = Arc::make_mut(&mut target.classes);
             let mut mask = class_mask;
@@ -166,13 +231,17 @@ impl Backing {
                 }
             }
         }
-        if bucket_mask != 0 {
-            let buckets = Arc::make_mut(&mut target.buckets);
-            let mut mask = bucket_mask;
+        for (page, &bits) in bucket_mask.iter().enumerate() {
+            if bits == 0 {
+                continue;
+            }
+            let dst = Arc::make_mut(&mut target.buckets[page]);
+            let base = page * SLOT_BUCKET_PAGE_SIZE;
+            let mut mask = bits;
             while mask != 0 {
-                let bucket = mask.trailing_zeros() as usize;
+                let bit = mask.trailing_zeros() as usize;
                 mask &= mask - 1;
-                buckets[bucket] = self.buckets[bucket].stamp();
+                dst[bit] = self.buckets[base + bit].stamp();
             }
         }
     }
@@ -180,9 +249,27 @@ impl Backing {
 
 #[derive(Clone)]
 pub(super) struct BackingStamp {
-    pub(super) all: GenerationStamp,
+    pub(super) textures_all: GenerationStamp,
+    pub(super) samplers_all: GenerationStamp,
+    pub(super) retired: GenerationStamp,
     pub(super) classes: Arc<[GenerationStamp; TEXTURE_CLASS_COUNT]>,
-    pub(super) buckets: Arc<[GenerationStamp; SLOT_BUCKET_COUNT]>,
+    pub(super) buckets: [Arc<[GenerationStamp; SLOT_BUCKET_PAGE_SIZE]>; SLOT_BUCKET_PAGES],
+}
+
+impl BackingStamp {
+    #[inline]
+    pub(super) fn all_stamp(&self, sampler: bool) -> &GenerationStamp {
+        if sampler {
+            &self.samplers_all
+        } else {
+            &self.textures_all
+        }
+    }
+
+    #[inline]
+    pub(super) fn bucket_stamp(&self, bucket: usize) -> &GenerationStamp {
+        &self.buckets[bucket / SLOT_BUCKET_PAGE_SIZE][bucket % SLOT_BUCKET_PAGE_SIZE]
+    }
 }
 
 pub(in crate::graphics::guest_memory) struct Book {

@@ -451,10 +451,12 @@ impl Gen {
         self.module.label_id(missing);
         // The qualified immutable source certificate excludes this value. Do
         // not turn it into one of the real arms if the ABI contract is broken.
-        let shift = self.uconst(4);
-        let byte = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, pc, shift);
-        let address = self.native_widen(byte);
-        self.native_fault(address, 16, crate::interface::ACCESS_EXECUTE, u32::MAX);
+        if self.native_fault_reporting() {
+            let shift = self.uconst(4);
+            let byte = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, pc, shift);
+            let address = self.native_widen(byte);
+            self.native_fault(address, 16, crate::interface::ACCESS_EXECUTE, u32::MAX);
+        }
         self.module.ret();
         let local_merge = enclosing.is_none();
         let mut local = loops::LoopExits::scope(merge);

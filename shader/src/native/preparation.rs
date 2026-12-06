@@ -306,6 +306,7 @@ impl NativeDeviceSpecialization {
                 .sum::<u64>()
                 <= u64::from(self.sampled_limit);
         spec.fault_capture = false;
+        spec.fault_reporting = fault_reporting_enabled(&source.identity());
         spec.vulkan_memory_model = self.vulkan_memory_model && info.stage == Stage::Compute;
         spec.cooperative_matrix = self.cooperative_matrix
             && self.subgroup_size == 32
@@ -313,6 +314,53 @@ impl NativeDeviceSpecialization {
             && info.local_size[0].is_multiple_of(32)
             && source.has_compute_hmma()?;
         Ok(spec)
+    }
+}
+
+enum FaultSources {
+    None,
+    All,
+    Selected(Vec<[u8; 32]>),
+}
+
+fn fault_reporting_enabled(source: &[u8; 32]) -> bool {
+    static SELECTION: std::sync::OnceLock<FaultSources> = std::sync::OnceLock::new();
+    let selection = SELECTION.get_or_init(|| {
+        let raw = std::env::var("ZELDA_NVN_FAULT_SOURCES").unwrap_or_default();
+        let mut tokens = raw.split_whitespace().peekable();
+        if tokens.next_if_eq(&"all").is_some() {
+            return FaultSources::All;
+        }
+        let mut keys = Vec::new();
+        for hex in tokens {
+            if keys.len() == 256 || !hex.is_ascii() || hex.len() != 64 {
+                continue;
+            }
+            let mut key = [0u8; 32];
+            let mut ok = true;
+            for (i, byte) in key.iter_mut().enumerate() {
+                match u8::from_str_radix(&hex[2 * i..2 * i + 2], 16) {
+                    Ok(value) => *byte = value,
+                    Err(_) => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok && !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        if keys.is_empty() {
+            FaultSources::None
+        } else {
+            FaultSources::Selected(keys)
+        }
+    });
+    match selection {
+        FaultSources::None => false,
+        FaultSources::All => true,
+        FaultSources::Selected(keys) => keys.contains(source),
     }
 }
 

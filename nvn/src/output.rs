@@ -68,6 +68,32 @@ mod stores {
                 u64::from(self.stencil_none),
             ]
         }
+
+        pub(crate) fn intersect(self, other: Self) -> Self {
+            Self {
+                colors_none: self.colors_none & other.colors_none,
+                depth_none: self.depth_none && other.depth_none,
+                stencil_none: self.stencil_none && other.stencil_none,
+            }
+        }
+
+        pub(crate) fn clear_slot(&mut self, slot: AttachmentSlot) {
+            match slot {
+                AttachmentSlot::Color(slot) if slot < u64::BITS as usize => {
+                    self.colors_none &= !(1u64 << slot);
+                }
+                AttachmentSlot::Depth => self.depth_none = false,
+                AttachmentSlot::Stencil => self.stencil_none = false,
+                _ => {}
+            }
+        }
+
+        /// True when a rendering instance opened with `self` permits a continued
+        /// draw whose readonly policy is `next` (any slot opened as `NONE` must
+        /// stay `NONE` for every draw in that rendering instance).
+        pub(crate) fn allows(self, next: Self) -> bool {
+            self.intersect(next) == self
+        }
     }
 }
 pub(crate) use stores::{AttachmentSlot, AttachmentStores};
@@ -106,7 +132,8 @@ impl Roles {
     }
 
     pub(crate) const fn color_writes(self, slot: usize) -> bool {
-        slot < self.color_count as usize && (slot >= u64::BITS as usize || self.colors & (1u64 << slot) != 0)
+        slot < self.color_count as usize
+            && (slot >= u64::BITS as usize || self.colors & (1u64 << slot) != 0)
     }
 
     pub(crate) const fn bytes(self) -> usize {
@@ -185,7 +212,11 @@ impl Output {
         let runs = Self::runs(d);
         for (slot, v) in d.colors.iter().enumerate() {
             if let Some(v) = v {
-                f(AttachmentSlot::Color(slot), v, roles.color_writes(slot) && runs)
+                f(
+                    AttachmentSlot::Color(slot),
+                    v,
+                    roles.color_writes(slot) && runs,
+                )
             }
         }
         if let Some(v) = &d.depth {

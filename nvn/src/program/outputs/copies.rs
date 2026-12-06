@@ -126,8 +126,22 @@ pub(in crate::program) fn record(
     // tape replay requires physically retired execution.
     acquire.reserve(copies.len());
     let mut timestamp_calls = 0;
-    for run in &copies {
+    let mut wait_calls = 0;
+    for (index, run) in copies.iter().enumerate() {
         timestamp_calls += u64::from(run.timestamp);
+        // On Mesa RADV (`radv_query.c`: `get_query_flush_bits` + `radv_query_shader`),
+        // `VK_QUERY_RESULT_WAIT_BIT` emits `AC_BARRIER_SYNC_BOTTOM_OF_PIPE` for both
+        // OCCLUSION and TIMESTAMP pools and is not read by the copy shader itself.
+        // Issuing WAIT only on the first run performs ONE full EOP drain for every
+        // already-ended query in this flush without stalling subsequent pool copies
+        // behind the previous run's copy shader.
+        let use_wait = index == 0 || !ctx.is_radv;
+        let flags = if use_wait {
+            wait_calls += 1;
+            vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT
+        } else {
+            vk::QueryResultFlags::TYPE_64
+        };
         unsafe {
             ctx.vk.cmd_copy_query_pool_results(
                 cmd,
@@ -137,7 +151,7 @@ pub(in crate::program) fn record(
                 run.raw.buffer.handle,
                 run.raw.offset,
                 8,
-                vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
+                flags,
             );
         }
         acquire.push(
@@ -156,5 +170,5 @@ pub(in crate::program) fn record(
     // Query copies touch only private results, so report guest/counter
     // dependencies can share this acquire without delaying the copies.
     synchronize_buffers_with(ctx, cmd, &acquire, retained.as_slice(), buffer_work);
-    (copies.len() as u64, values, timestamp_calls)
+    (wait_calls, values, timestamp_calls)
 }

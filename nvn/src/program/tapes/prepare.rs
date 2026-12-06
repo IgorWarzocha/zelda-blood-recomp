@@ -184,7 +184,19 @@ impl Cache {
             } else {
                 Vec::new()
             };
-            let admitted = if selected.is_some() || !in_flight.is_empty() || !discarded.is_empty() {
+            // Cap cold operand variants per structural hash when no DGC promotion
+            // occurred, so monotonically changing roots/args never thrash cold pools.
+            const MAX_COLD_VARIANTS_PER_HASH: usize = 4;
+            let saturated = selected.is_none()
+                && dynamic_indirect.is_empty()
+                && discarded.is_empty()
+                && idle
+                    .rows
+                    .get(&hash)
+                    .is_some_and(|rows| rows.len() >= MAX_COLD_VARIANTS_PER_HASH);
+            let admitted = if saturated {
+                false
+            } else if selected.is_some() || !in_flight.is_empty() || !discarded.is_empty() {
                 true
             } else {
                 idle.admit_cold(hash)

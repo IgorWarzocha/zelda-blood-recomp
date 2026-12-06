@@ -51,14 +51,19 @@ impl DrawTemplate {
         let Some(targets) = operands.graphics().targets() else {
             return;
         };
+        let alpha_flags = (operands.graphics().color().unwrap_or(COLOR) >> 12) & 15;
+        let alpha_test = !matches!(alpha_flags, 0 | 8);
         let cold;
         let interface = if let Some(attachments) = targets.native.get() {
-            owner.render.fragment_interface(attachments)
+            owner.render.fragment_interface(attachments, alpha_test)
         } else {
             let Ok(formats) = Attachments::shader_formats(targets) else {
                 return;
             };
-            let mut interface = GraphicsInterface::default();
+            let mut interface = GraphicsInterface {
+                alpha_test,
+                ..GraphicsInterface::default()
+            };
             interface.color_formats(formats);
             cold = Arc::new(interface);
             &cold
@@ -161,6 +166,8 @@ impl DrawTemplate {
         }
         let mut stages: [Option<StageInvocation>; 4] = Default::default();
         let mut origin = None;
+        let alpha_flags = (graphics.color().unwrap_or(COLOR) >> 12) & 15;
+        let alpha_test = !matches!(alpha_flags, 0 | 8);
         let capture: Result<(), BootFault> = async {
             for input in runtime
                 .run(|owner| stages::inputs(sources, owner.shaders))
@@ -170,7 +177,9 @@ impl DrawTemplate {
                 let input = input?;
                 let procedure = runtime.run(|owner| {
                     let interface = if input.output == 1 {
-                        owner.render.fragment_interface(&geometry.attachments)
+                        owner
+                            .render
+                            .fragment_interface(&geometry.attachments, alpha_test)
                     } else {
                         &geometry.inputs.interface
                     };
@@ -187,7 +196,7 @@ impl DrawTemplate {
                             launch: input.launch,
                             site: &procedure.site,
                             words: RootWords {
-                                flags: (graphics.color().unwrap_or(COLOR) >> 12) & 15,
+                                flags: alpha_flags,
                                 alpha_reference: graphics.alpha_ref().unwrap_or_default().to_bits(),
                                 first_mesh_group: input.first_mesh_group,
                             },
@@ -259,6 +268,8 @@ impl DrawTemplate {
         let mut origin = None;
         let raw_inputs = stages::inputs(sources, shaders);
         let mut lent: [Option<Arc<StageProcedure>>; 4] = Default::default();
+        let alpha_flags = (graphics.color().unwrap_or(COLOR) >> 12) & 15;
+        let alpha_test = !matches!(alpha_flags, 0 | 8);
         {
             let mut state = self.state.lock().unwrap();
             if inputs_changed {
@@ -269,7 +280,7 @@ impl DrawTemplate {
                     break;
                 };
                 let interface = if input.output == 1 {
-                    render.fragment_interface(&geometry.attachments)
+                    render.fragment_interface(&geometry.attachments, alpha_test)
                 } else {
                     &geometry.inputs.interface
                 };
@@ -284,7 +295,7 @@ impl DrawTemplate {
                     Some(procedure) => procedure,
                     None => {
                         let interface = if input.output == 1 {
-                            render.fragment_interface(&geometry.attachments)
+                            render.fragment_interface(&geometry.attachments, alpha_test)
                         } else {
                             &geometry.inputs.interface
                         };
@@ -301,7 +312,7 @@ impl DrawTemplate {
                         launch: input.launch,
                         site: &procedure.site,
                         words: RootWords {
-                            flags: (graphics.color().unwrap_or(COLOR) >> 12) & 15,
+                            flags: alpha_flags,
                             alpha_reference: graphics.alpha_ref().unwrap_or_default().to_bits(),
                             first_mesh_group: input.first_mesh_group,
                         },

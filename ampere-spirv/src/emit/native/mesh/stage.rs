@@ -96,20 +96,24 @@ impl Gen {
         let bound = self.uconst(count);
         let valid = spv_binary!(self.module, OpULessThan, self.bool_ty, index, bound);
         let body = self.module.id();
-        let fault = self.module.id();
         let merged = self.module.id();
         self.module.selection_merge(merged);
-        self.module.branch_cond(valid, body, fault);
-        self.module.label_id(fault);
-        let guest = self.native_widen(address);
-        let site = self.native.as_ref().unwrap().site;
-        self.native_fault(
-            guest,
-            if wide { 4 } else { 1 },
-            ACCESS_SHARED | if write { ACCESS_WRITE } else { ACCESS_READ },
-            site,
-        );
-        self.module.branch(merged);
+        if self.native_fault_reporting() {
+            let fault = self.module.id();
+            self.module.branch_cond(valid, body, fault);
+            self.module.label_id(fault);
+            let guest = self.native_widen(address);
+            let site = self.native.as_ref().unwrap().site;
+            self.native_fault(
+                guest,
+                if wide { 4 } else { 1 },
+                ACCESS_SHARED | if write { ACCESS_WRITE } else { ACCESS_READ },
+                site,
+            );
+            self.module.branch(merged);
+        } else {
+            self.module.branch_cond(valid, body, merged);
+        }
         self.module.label_id(body);
         if write {
             let value = self.reg(data);

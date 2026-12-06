@@ -6,6 +6,7 @@ use nvn::abi as vk;
 pub(crate) struct GraphicsInterface {
     pub inputs: Vec<n::Io>,
     pub colors: Vec<n::Scalar>,
+    pub alpha_test: bool,
     pub geometry_input: Option<n::GeometryInput>,
     pub patch_vertices: u32,
     pub tess_eval: Option<n::TessEval>,
@@ -30,7 +31,9 @@ impl GraphicsInterface {
                     || (self.canonical_vertex_inputs == other.canonical_vertex_inputs
                         && self.inputs == other.inputs)
             }
-            n::Stage::Fragment => self.colors == other.colors,
+            n::Stage::Fragment => {
+                self.colors == other.colors && self.alpha_test == other.alpha_test
+            }
             n::Stage::Geometry => self.geometry_input == other.geometry_input,
             n::Stage::TessControl | n::Stage::TessEval => {
                 self.patch_vertices == other.patch_vertices && self.tess_eval == other.tess_eval
@@ -64,7 +67,10 @@ impl GraphicsInterface {
                     spec.inputs.clone_from(&self.inputs);
                 }
             }
-            n::Stage::Fragment => spec.fragment_outputs.clone_from(&self.colors),
+            n::Stage::Fragment => {
+                spec.fragment_outputs.clone_from(&self.colors);
+                spec.alpha_test = self.alpha_test;
+            }
             n::Stage::Geometry => spec.geometry_input = self.geometry_input,
             n::Stage::TessControl | n::Stage::TessEval => {
                 spec.patch_vertices = self.patch_vertices;

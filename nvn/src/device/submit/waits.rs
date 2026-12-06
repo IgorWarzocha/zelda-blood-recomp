@@ -139,7 +139,9 @@ impl Waits {
                 max_wait = Some(wait);
             }
         }
-        Ok(Self(max_wait.map(|wait| vec![(0, wait)]).unwrap_or_default()))
+        Ok(Self(
+            max_wait.map(|wait| vec![(0, wait)]).unwrap_or_default(),
+        ))
     }
 
     pub(super) fn remap(&mut self, position: impl Fn(usize) -> usize) {

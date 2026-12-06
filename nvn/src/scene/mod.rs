@@ -575,10 +575,7 @@ fn mat4_invertible(m: [[f32; 4]; 4]) -> bool {
         inv[2][i] = (vec0[i] * fac1[i] - vec1[i] * fac3[i] + vec3[i] * fac5[i]) * sign_a[i];
         inv[3][i] = (vec0[i] * fac2[i] - vec1[i] * fac4[i] + vec2[i] * fac5[i]) * sign_b[i];
     }
-    let det = m[0][0] * inv[0][0]
-        + m[0][1] * inv[1][0]
-        + m[0][2] * inv[2][0]
-        + m[0][3] * inv[3][0];
+    let det = m[0][0] * inv[0][0] + m[0][1] * inv[1][0] + m[0][2] * inv[2][0] + m[0][3] * inv[3][0];
     if !det.is_finite() || det.abs() < 1e-10 {
         return false;
     }

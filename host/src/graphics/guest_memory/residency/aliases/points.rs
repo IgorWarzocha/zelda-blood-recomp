@@ -15,6 +15,7 @@ const RAW_SPAN_MERGE_GAP: u64 = 4096;
 
 pub(super) struct ProgramRawSummary {
     pub raw_buckets: [u64; 4],
+    pub raw_chunks: planes::ImageChunkMap,
     pub raw_pools: smallvec::SmallVec<[u64; 8]>,
     pub raw_pools_complete: bool,
     pub has_raw_writes: bool,
@@ -32,6 +33,7 @@ impl Clone for ProgramRawSummary {
     fn clone(&self) -> Self {
         Self {
             raw_buckets: self.raw_buckets,
+            raw_chunks: self.raw_chunks.clone(),
             raw_pools: self.raw_pools.clone(),
             raw_pools_complete: self.raw_pools_complete,
             has_raw_writes: self.has_raw_writes,
@@ -47,6 +49,7 @@ impl Default for ProgramRawSummary {
     fn default() -> Self {
         Self {
             raw_buckets: [0; 4],
+            raw_chunks: planes::ImageChunkMap::default(),
             raw_pools: smallvec::SmallVec::new(),
             raw_pools_complete: true,
             has_raw_writes: false,
@@ -70,8 +73,13 @@ impl ProgramRawSummary {
         if last.end <= env.start || first.start >= env.end {
             return false;
         }
+        if !self.raw_chunks.may_overlap_range(first.start, last.end) {
+            return false;
+        }
         if !self.raw_spans_complete {
-            return true;
+            return ranges
+                .iter()
+                .any(|r| self.raw_chunks.may_overlap_range(r.start, r.end));
         }
         for r in ranges {
             let pos = self.raw_spans.partition_point(|s| s.end <= r.start);
@@ -202,6 +210,7 @@ impl AliasPoints {
         let mut meta_iter = metadata.points.into_iter().peekable();
         let mut last_pool: (u64, u64, u64) = (0, 0, 0);
         let mut program_raw_buckets = [0u64; 4];
+        let mut program_raw_chunks = planes::ImageChunkMap::default();
         let mut program_raw_pools: smallvec::SmallVec<[u64; 8]> = smallvec::SmallVec::new();
         let mut program_raw_pools_complete = true;
         let mut program_has_raw_writes = false;
@@ -210,13 +219,15 @@ impl AliasPoints {
         let mut program_raw_spans: smallvec::SmallVec<[Range<u64>; 8]> = smallvec::SmallVec::new();
         let mut program_raw_spans_complete = true;
         for (source_point, point) in access_points.iter().enumerate() {
-            let (point_images, materials, writers_complete) =
-                if meta_iter.peek().is_some_and(|m| m.source_point == source_point) {
-                    let m = meta_iter.next().unwrap();
-                    (m.images, m.materials, m.writers_complete)
-                } else {
-                    (None, Vec::new(), true)
-                };
+            let (point_images, materials, writers_complete) = if meta_iter
+                .peek()
+                .is_some_and(|m| m.source_point == source_point)
+            {
+                let m = meta_iter.next().unwrap();
+                (m.images, m.materials, m.writers_complete)
+            } else {
+                (None, Vec::new(), true)
+            };
             if !point.physical.is_empty() || point_images.is_some() || !materials.is_empty() {
                 let word_selectors = materials.iter().any(|group| group.qualifier.is_some());
                 let selection = word_selectors
@@ -225,6 +236,7 @@ impl AliasPoints {
                         .any(|group| group.material.ordered_count() != 0);
                 selectors |= word_selectors;
                 let mut raw_pools: smallvec::SmallVec<[u64; 4]> = smallvec::SmallVec::new();
+                let mut raw_chunks = planes::ImageChunkMap::default();
                 let mut raw_pools_complete = true;
                 let mut has_raw_writes = false;
                 let mut min_addr = u64::MAX;
@@ -236,6 +248,31 @@ impl AliasPoints {
                         if let Some(env) = envelope {
                             min_addr = env.start;
                             max_addr = env.end;
+                            const SPLIT_THRESHOLD: u64 = 2 * 1024 * 1024;
+                            let mut rejected_env: Option<(u64, u64)> = None;
+                            let chunks_ok = point.physical.visit_launch_pool_spans(|start, end| {
+                                let len = end.saturating_sub(start);
+                                if len > SPLIT_THRESHOLD
+                                    && !rejected_env.is_some_and(|(rs, re)| {
+                                        rs <= start && end <= re && (start, end) != (rs, re)
+                                    })
+                                {
+                                    rejected_env = Some((start, end));
+                                    return false;
+                                }
+                                raw_chunks.mark_range(start, end);
+                                true
+                            });
+                            if !chunks_ok {
+                                raw_chunks.clear();
+                                for access in point.physical.iter() {
+                                    if access.size != 0 {
+                                        let start = access.address;
+                                        let end = start.saturating_add(access.size);
+                                        raw_chunks.mark_range(start, end);
+                                    }
+                                }
+                            }
                             if point.physical.visit_launch_pool_serials(|serial| {
                                 if !raw_pools.contains(&serial) {
                                     raw_pools.push(serial);
@@ -301,6 +338,7 @@ impl AliasPoints {
                             let end = start.saturating_add(access.size);
                             min_addr = min_addr.min(start);
                             max_addr = max_addr.max(end);
+                            raw_chunks.mark_range(start, end);
                             record_program_raw_span(
                                 &mut program_raw_spans,
                                 &mut program_raw_spans_complete,
@@ -328,6 +366,9 @@ impl AliasPoints {
                         }
                     }
                 }
+                if !raw_chunks.is_empty() {
+                    program_raw_chunks.union_from(&raw_chunks);
+                }
                 if min_addr < max_addr {
                     program_min_addr = program_min_addr.min(min_addr);
                     program_max_addr = program_max_addr.max(max_addr);
@@ -353,6 +394,7 @@ impl AliasPoints {
                     writers: None,
                     selector_writers: OnceLock::new(),
                     raw_pools,
+                    raw_chunks,
                     raw_pools_complete,
                     has_raw_writes,
                     raw_envelope,
@@ -386,6 +428,7 @@ impl AliasPoints {
             selectors,
             raw_summary: ProgramRawSummary {
                 raw_buckets: program_raw_buckets,
+                raw_chunks: program_raw_chunks,
                 raw_pools: program_raw_pools,
                 raw_pools_complete: program_raw_pools_complete,
                 has_raw_writes: program_has_raw_writes,

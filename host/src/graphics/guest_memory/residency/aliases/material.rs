@@ -65,14 +65,21 @@ impl Effects {
         }
         self.last_prune_builds = self.builds;
         let mut reclaimed = 0;
-        self.entries.retain(|_, known| {
-            let live = known.source.strong_count() != 0;
-            if !live {
-                reclaimed += known.charge;
-            }
-            live
-        });
+        let dead: Vec<Resolved> = self
+            .entries
+            .extract_if(|_, known| {
+                let expired = known.source.strong_count() == 0;
+                if expired {
+                    reclaimed += known.charge;
+                }
+                expired
+            })
+            .map(|(_, known)| known)
+            .collect();
         self.bytes -= reclaimed;
+        if !dead.is_empty() {
+            crate::graphics::guest_commands::offload_drop(dead);
+        }
     }
 }
 
@@ -89,24 +96,36 @@ impl Entries {
                 owner.mapping.retire();
             }
         }
-        self.materials.entries.retain(|_, known| {
-            !known
-                .product
-                .effects
-                .iter()
-                .any(|effect| effect.touches(surfaces))
-        });
+        let dead_materials: Vec<MaterialLoan> = self
+            .materials
+            .entries
+            .extract_if(|_, known| {
+                known
+                    .product
+                    .effects
+                    .iter()
+                    .any(|effect| effect.touches(surfaces))
+            })
+            .map(|(_, known)| known)
+            .collect();
         let effects = &mut self.materials.effects;
         let mut reclaimed = 0;
-        effects.entries.retain(|_, known| {
-            if known.product.effect.touches(surfaces) {
-                reclaimed += known.charge;
-                false
-            } else {
-                true
-            }
-        });
+        let dead_effects: Vec<Resolved> = effects
+            .entries
+            .extract_if(|_, known| {
+                if known.product.effect.touches(surfaces) {
+                    reclaimed += known.charge;
+                    true
+                } else {
+                    false
+                }
+            })
+            .map(|(_, known)| known)
+            .collect();
         effects.bytes -= reclaimed;
+        if !dead_materials.is_empty() || !dead_effects.is_empty() {
+            crate::graphics::guest_commands::offload_drop((dead_materials, dead_effects));
+        }
         // Empty sparse coverage still has a storage receipt to revoke.
         self.installs = self.installs.wrapping_add(1);
         self.recent_installs.record(self.installs, 0);
@@ -139,9 +158,15 @@ impl Entries {
             return Ok(known.product.clone());
         }
         if self.materials.installed.is_multiple_of(16384) && self.materials.entries.len() > 2048 {
-            self.materials
+            let dead: Vec<MaterialLoan> = self
+                .materials
                 .entries
-                .retain(|_, known| known.source.strong_count() != 0);
+                .extract_if(|_, known| known.source.strong_count() == 0)
+                .map(|(_, known)| known)
+                .collect();
+            if !dead.is_empty() {
+                crate::graphics::guest_commands::offload_drop(dead);
+            }
         }
         // Source plans and issue prefixes can change while the material stays
         // immutable. Lend its original effect array across those boundaries.

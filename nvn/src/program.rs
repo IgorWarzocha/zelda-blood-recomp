@@ -598,6 +598,7 @@ pub(crate) struct Encoding {
     last_query_use: AtomicU64,
     queries_dirty: AtomicBool,
     _reports: Vec<outputs::ReportBatch>,
+    deferred_outputs: std::sync::Mutex<Option<outputs::Deferred>>,
     pub(crate) execution_bytes: Option<execution_bytes::Captures>,
     pub(crate) report_cuts: Vec<observation::ReportCut>,
     pub has_shaders: bool,
@@ -622,6 +623,20 @@ impl Drop for Compiled {
     }
 }
 impl Encoding {
+    pub(super) fn has_deferred_outputs(&self) -> bool {
+        self.deferred_outputs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
+    pub(super) fn take_deferred_outputs(&self) -> Option<outputs::Deferred> {
+        self.deferred_outputs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
     pub(crate) fn commands(&self) -> impl Iterator<Item = vk::CommandBuffer> + '_ {
         self.commands.iter().copied()
     }
@@ -751,5 +766,69 @@ impl Compiled {
 
     pub(crate) fn ops(&self) -> impl Iterator<Item = &Op> {
         self.streams().flat_map(Stream::ops)
+    }
+
+    pub(super) fn observes_deferred(&self, writes: &outputs::Writes) -> bool {
+        let Ok(encoding) = self.encoding() else {
+            return true;
+        };
+        if !encoding.report_cuts.is_empty()
+            || encoding.has_scene()
+            || encoding.generated_use().is_some()
+            || encoding.work.query_flushes != 0
+            || !encoding.samples.has_no_trailing()
+        {
+            return true;
+        }
+        for entry in self.streams().flat_map(Stream::positioned) {
+            if entry
+                .gate
+                .and_then(|gate| gate.read_for(entry.op))
+                .is_some_and(|read| writes.overlaps(&read.span))
+            {
+                return true;
+            }
+            match entry.op {
+                Op::Timestamp(_)
+                | Op::SampleReport(..)
+                | Op::SampleBoundary(..)
+                | Op::Clear(_)
+                | Op::ColorMask(_)
+                | Op::StencilMask(_)
+                | Op::ClearTexture(_)
+                | Op::CopyImage(_)
+                | Op::InitializeImage(_) => {}
+                Op::Barrier(barrier) => {
+                    if barrier.global_scope() {
+                        return true;
+                    }
+                }
+                Op::HostRaw(_)
+                | Op::HostRead(_)
+                | Op::EventSignal(_)
+                | Op::SampleReduce(_)
+                | Op::Scene(_) => return true,
+                Op::Launch(launch) if launch.draw().is_some() => {
+                    if launch
+                        .try_visit_buffer_uses(|u| {
+                            if writes.overlaps(u.span) {
+                                std::ops::ControlFlow::Break(())
+                            } else {
+                                std::ops::ControlFlow::Continue(())
+                            }
+                        })
+                        .is_break()
+                    {
+                        return true;
+                    }
+                }
+                other => {
+                    if writes.touches(other) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 }

@@ -165,8 +165,8 @@ impl Prepared {
             .find(|p| matches!(p.kind, Kind::Host(_)))
         {
             let wait_after = last_wait_at.is_some_and(|at| at >= last.after);
-            let at_end = last.after == end
-                || (!has_tail_snapshot && last.after + self.trailing_aux == end);
+            let at_end =
+                last.after == end || (!has_tail_snapshot && last.after + self.trailing_aux == end);
             if at_end && !wait_after {
                 last.after = end;
                 last.value = tail;

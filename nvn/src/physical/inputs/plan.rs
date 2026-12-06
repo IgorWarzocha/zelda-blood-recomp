@@ -47,7 +47,10 @@ impl Plan {
         } else {
             let mut deduped: Vec<Arc<Mapping>> = Vec::with_capacity(slice_mappings.len());
             for mapping in slice_mappings {
-                if !deduped.iter().any(|existing| Arc::ptr_eq(existing, mapping)) {
+                if !deduped
+                    .iter()
+                    .any(|existing| Arc::ptr_eq(existing, mapping))
+                {
                     deduped.push(mapping.clone());
                 }
             }
@@ -275,7 +278,10 @@ impl Plan {
                     effect.span.offset,
                 )
             };
-            if effects.windows(2).any(|w| effect_key(&w[0]) > effect_key(&w[1])) {
+            if effects
+                .windows(2)
+                .any(|w| effect_key(&w[0]) > effect_key(&w[1]))
+            {
                 effects.sort_unstable_by_key(effect_key);
             }
             effects.dedup_by(|next, previous| {

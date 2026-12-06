@@ -239,7 +239,13 @@ impl Device {
         launches: &[LaunchMaterials],
         report_cuts: Box<[super::observation::ReportSelection]>,
     ) -> Result<Fragment, Error> {
-        link_variant_with_shared(&self.preparation.0, program, transfers, launches, report_cuts)
+        link_variant_with_shared(
+            &self.preparation.0,
+            program,
+            transfers,
+            launches,
+            report_cuts,
+        )
     }
 }
 

@@ -29,9 +29,24 @@ enum BatchGate {
     NeedCpu { index: usize, test: Condition },
 }
 
+enum PendingReady {
+    Unconditional {
+        body: nvn::Program,
+        tail: Option<u64>,
+    },
+    WaitPreparation(nvn::Program),
+}
+
+struct PendingBatch {
+    point: usize,
+    program: u64,
+    kind: PendingReady,
+}
+
 #[derive(Default)]
 pub(in crate::graphics::guest_commands) struct BatchCursor {
     state: Option<(usize, usize, Vec<Option<bool>>)>,
+    pending_ready: Option<PendingBatch>,
 }
 
 impl BatchCursor {
@@ -60,6 +75,7 @@ impl BatchCursor {
             return Ok(BatchStep::Retry);
         }
         if predicate.pending() {
+            self.pending_ready = None;
             let (_, active_idx, vals) = self
                 .state
                 .as_mut()
@@ -73,6 +89,87 @@ impl BatchCursor {
                 }
                 Err(block) => Ok(BatchStep::Block(block)),
             };
+        }
+        let body_key = body.lifetime_key().0;
+        if let Some(pending) = self.pending_ready.take() {
+            if pending.point == point && pending.program == body_key {
+                match pending.kind {
+                    PendingReady::Unconditional {
+                        body: pending_body,
+                        tail,
+                    } => {
+                        match pending_body.prepared(Some(&|pso| gpu.demand.pipeline(pso))) {
+                            Ok(Some(ready)) => {
+                                let current_tail = queue
+                                    .tail
+                                    .as_ref()
+                                    .or(native.last_tail.as_ref())
+                                    .map(nvn::Submission::value);
+                                if current_tail == tail {
+                                    native.note_queue(queue.address);
+                                    native.push(ready);
+                                    self.state = None;
+                                    return Ok(BatchStep::AdvanceProgram);
+                                }
+                                // Another queue submitted while blocked; re-validate gates once.
+                            }
+                            Ok(None) => {
+                                if !native.is_empty()
+                                    && (native.programs.len() >= 256
+                                        || (native.programs.len() >= 32
+                                            && native.gpu_idle(queue.tail.as_ref())?))
+                                {
+                                    flush(queue, gpu, native, "recording-pending")?;
+                                }
+                                let key = pending_body.lifetime_key().0;
+                                self.pending_ready = Some(PendingBatch {
+                                    point,
+                                    program: body_key,
+                                    kind: PendingReady::Unconditional {
+                                        body: pending_body,
+                                        tail,
+                                    },
+                                });
+                                return Ok(BatchStep::Return(Advance::Blocked(Block::Issue(
+                                    "retained-recording",
+                                    key,
+                                ))));
+                            }
+                            Err(error) => {
+                                flush(queue, gpu, native, "recording-error")?;
+                                return Err(fault(error));
+                            }
+                        }
+                    }
+                    PendingReady::WaitPreparation(pending_body) => {
+                        match pending_body.prepared(Some(&|pso| gpu.demand.pipeline(pso))) {
+                            Ok(Some(_)) => {
+                                // Preparation completed; fall through to admit_batch with fresh state.
+                            }
+                            Ok(None) => {
+                                if !native.is_empty()
+                                    && (native.programs.len() >= 256
+                                        || (native.programs.len() >= 32
+                                            && native.gpu_idle(queue.tail.as_ref())?))
+                                {
+                                    flush(queue, gpu, native, "recording-pending")?;
+                                }
+                                let key = pending_body.lifetime_key().0;
+                                self.pending_ready = Some(PendingBatch {
+                                    point,
+                                    program: body_key,
+                                    kind: PendingReady::WaitPreparation(pending_body),
+                                });
+                                return Ok(BatchStep::Return(Advance::Blocked(Block::Issue(
+                                    "recording-pending",
+                                    key,
+                                ))));
+                            }
+                            Err(error) => return Err(fault(error)),
+                        }
+                    }
+                }
+            }
         }
         let cpu_slice = match &self.state {
             Some((pt, _, vals)) if *pt == point => vals.as_slice(),
@@ -99,20 +196,32 @@ impl BatchCursor {
                 self.state = None;
                 Ok(BatchStep::AdvanceProgram)
             }
-            BatchGate::RunUnconditional(body) => {
-                let ready = if body.has_retained_preparation() {
-                    match body.prepared(Some(&|pso| gpu.demand.pipeline(pso))) {
+            BatchGate::RunUnconditional(uncond) => {
+                let ready = if uncond.has_retained_preparation() {
+                    match uncond.prepared(Some(&|pso| gpu.demand.pipeline(pso))) {
                         Ok(Some(ready)) => ready,
                         Ok(None) => {
                             if !native.is_empty()
-                                && (native.programs.len() >= 48
-                                    || native.gpu_idle(queue.tail.as_ref())?)
+                                && (native.programs.len() >= 256
+                                    || (native.programs.len() >= 32
+                                        && native.gpu_idle(queue.tail.as_ref())?))
                             {
                                 flush(queue, gpu, native, "recording-pending")?;
                             }
+                            let key = uncond.lifetime_key().0;
+                            let tail = queue
+                                .tail
+                                .as_ref()
+                                .or(native.last_tail.as_ref())
+                                .map(nvn::Submission::value);
+                            self.pending_ready = Some(PendingBatch {
+                                point,
+                                program: body_key,
+                                kind: PendingReady::Unconditional { body: uncond, tail },
+                            });
                             return Ok(BatchStep::Return(Advance::Blocked(Block::Issue(
                                 "retained-recording",
-                                body.lifetime_key().0,
+                                key,
                             ))));
                         }
                         Err(error) => {
@@ -121,7 +230,7 @@ impl BatchCursor {
                         }
                     }
                 } else {
-                    body
+                    uncond
                 };
                 native.note_queue(queue.address);
                 native.push(ready);
@@ -136,7 +245,8 @@ impl BatchCursor {
                 let program = wait.identity();
                 predicate.wait_for_metadata(wait);
                 if !native.is_empty()
-                    && (native.programs.len() >= 48 || native.gpu_idle(queue.tail.as_ref())?)
+                    && (native.programs.len() >= 256
+                        || (native.programs.len() >= 32 && native.gpu_idle(queue.tail.as_ref())?))
                 {
                     flush(queue, gpu, native, "predicate-metadata")?;
                 }
@@ -145,18 +255,27 @@ impl BatchCursor {
                     program,
                 ))))
             }
-            BatchGate::WaitPreparation(body) => {
+            BatchGate::WaitPreparation(wait_body) => {
                 if !native.is_empty()
-                    && (native.programs.len() >= 48 || native.gpu_idle(queue.tail.as_ref())?)
+                    && (native.programs.len() >= 256
+                        || (native.programs.len() >= 32 && native.gpu_idle(queue.tail.as_ref())?))
                 {
                     flush(queue, gpu, native, "recording-pending")?;
                 }
-                match body.prepared(Some(&|pso| gpu.demand.pipeline(pso))) {
+                match wait_body.prepared(Some(&|pso| gpu.demand.pipeline(pso))) {
                     Ok(Some(_)) => Ok(BatchStep::Retry),
-                    Ok(None) => Ok(BatchStep::Return(Advance::Blocked(Block::Issue(
-                        "recording-pending",
-                        body.lifetime_key().0,
-                    )))),
+                    Ok(None) => {
+                        let key = wait_body.lifetime_key().0;
+                        self.pending_ready = Some(PendingBatch {
+                            point,
+                            program: body_key,
+                            kind: PendingReady::WaitPreparation(wait_body),
+                        });
+                        Ok(BatchStep::Return(Advance::Blocked(Block::Issue(
+                            "recording-pending",
+                            key,
+                        ))))
+                    }
                     Err(error) => Err(fault(error)),
                 }
             }

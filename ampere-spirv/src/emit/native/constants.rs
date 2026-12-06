@@ -49,7 +49,7 @@ impl Gen {
         }
         if let Some(literal) = self.uint_literal(bank) {
             if literal >= CBUF_COUNT as u32 {
-                if literal != 24 {
+                if literal != 24 && self.native_fault_reporting() {
                     let address = self.native_pair(byte, bank);
                     self.native_fault(address, bytes, ACCESS_READ | ACCESS_CONSTANT, site);
                 }
@@ -73,23 +73,28 @@ impl Gen {
         self.module.selection_merge(done);
         self.module.branch_cond(valid_bank, valid_label, bad_label);
         self.module.label_id(bad_label);
-        let unbound_bank = self.uconst(24);
-        let unbound = spv_binary!(self.module, OpIEqual, self.bool_ty, bank, unbound_bank);
-        let failed = self.module.id();
-        let checked = self.module.id();
-        self.module.selection_merge(checked);
-        self.module.branch_cond(unbound, checked, failed);
-        self.module.label_id(failed);
-        let address = self.native_pair(byte, bank);
-        self.native_fault(address, bytes, ACCESS_READ | ACCESS_CONSTANT, site);
-        self.module.branch(checked);
-        self.module.label_id(checked);
+        let bad_end = if self.native_fault_reporting() {
+            let unbound_bank = self.uconst(24);
+            let unbound = spv_binary!(self.module, OpIEqual, self.bool_ty, bank, unbound_bank);
+            let failed = self.module.id();
+            let checked = self.module.id();
+            self.module.selection_merge(checked);
+            self.module.branch_cond(unbound, checked, failed);
+            self.module.label_id(failed);
+            let address = self.native_pair(byte, bank);
+            self.native_fault(address, bytes, ACCESS_READ | ACCESS_CONSTANT, site);
+            self.module.branch(checked);
+            self.module.label_id(checked);
+            checked
+        } else {
+            bad_label
+        };
         self.module.branch(done);
         self.module.label_id(valid_label);
         let (value, read_end) = self.native_guarded_cbuf(bank, byte, site, bytes);
         self.module.branch(done);
         self.module.label_id(done);
-        spv_result!(self.module, OpPhi, self.uint_ty, pair_id_ref_id_ref: [(IdRef::from(self.zero), IdRef::from(checked)), (IdRef::from(value), IdRef::from(read_end))].into_iter().collect())
+        spv_result!(self.module, OpPhi, self.uint_ty, pair_id_ref_id_ref: [(IdRef::from(self.zero), IdRef::from(bad_end)), (IdRef::from(value), IdRef::from(read_end))].into_iter().collect())
     }
 
     /// Valid bank index; byte authority remains an executed condition.
@@ -120,34 +125,44 @@ impl Gen {
         };
         self.module.branch(merged);
         self.module.label_id(fault);
-        let hoisted_missing = self
-            .native
-            .as_ref()
-            .filter(|n| n.fault_capture.is_none())
-            .filter(|_| bounds.aligned == self.true_id)
-            .and_then(|n| {
-                let literal = self.uint_literal(bank)?;
-                (n.user_cbuf_end > 3 && (3..n.user_cbuf_end).contains(&literal))
-                    .then(|| n.cbuf_missing[literal as usize])
-                    .flatten()
-            });
-        let failed = if let Some(report) = hoisted_missing {
-            // Production aligned user-bank fast path: `size == 0` was hoisted
-            // once at entry into a draw-uniform SSA bool.
-            let address = self.native_pair(byte, bank);
-            self.native_fault_cond(report, address, bytes, ACCESS_READ | ACCESS_CONSTANT, site);
-            self.module.current_block()
+        let failed = if !self.native_fault_reporting() {
+            fault
         } else {
-            let zero_bound = self.native_cbuf_zero_bound(bank, size, &bounds);
-            if zero_bound == self.false_id {
-                let address = self.native_pair(byte, bank);
-                self.native_fault(address, bytes, ACCESS_READ | ACCESS_CONSTANT, site);
-                self.module.current_block()
-            } else {
-                let report = spv_unary!(self.module, OpLogicalNot, self.bool_ty, zero_bound);
+            let hoisted_missing = self
+                .native
+                .as_ref()
+                .filter(|n| n.fault_capture.is_none())
+                .filter(|_| bounds.aligned == self.true_id)
+                .and_then(|n| {
+                    let literal = self.uint_literal(bank)?;
+                    (n.user_cbuf_end > 3 && (3..n.user_cbuf_end).contains(&literal))
+                        .then(|| n.cbuf_missing[literal as usize])
+                        .flatten()
+                });
+            if let Some(report) = hoisted_missing {
+                // Production aligned user-bank fast path: `size == 0` was hoisted
+                // once at entry into a draw-uniform SSA bool.
                 let address = self.native_pair(byte, bank);
                 self.native_fault_cond(report, address, bytes, ACCESS_READ | ACCESS_CONSTANT, site);
                 self.module.current_block()
+            } else {
+                let zero_bound = self.native_cbuf_zero_bound(bank, size, &bounds);
+                if zero_bound == self.false_id {
+                    let address = self.native_pair(byte, bank);
+                    self.native_fault(address, bytes, ACCESS_READ | ACCESS_CONSTANT, site);
+                    self.module.current_block()
+                } else {
+                    let report = spv_unary!(self.module, OpLogicalNot, self.bool_ty, zero_bound);
+                    let address = self.native_pair(byte, bank);
+                    self.native_fault_cond(
+                        report,
+                        address,
+                        bytes,
+                        ACCESS_READ | ACCESS_CONSTANT,
+                        site,
+                    );
+                    self.module.current_block()
+                }
             }
         };
         self.module.branch(merged);

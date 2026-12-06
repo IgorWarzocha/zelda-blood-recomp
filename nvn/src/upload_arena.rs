@@ -190,8 +190,7 @@ impl Pages {
                 if refs > 1 {
                     static PINNED_EVICTIONS: std::sync::atomic::AtomicU64 =
                         std::sync::atomic::AtomicU64::new(0);
-                    let n =
-                        PINNED_EVICTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    let n = PINNED_EVICTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                     if n.is_power_of_two() {
                         eprintln!(
                             "nvn.upload_arena pinned_eviction count={n} bytes={} refs={refs} current_bucket={current} retired_evictions={}",

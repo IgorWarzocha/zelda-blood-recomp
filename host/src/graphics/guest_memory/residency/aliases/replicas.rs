@@ -59,6 +59,7 @@ pub(super) struct Replicas {
     classes_mask: u64,
     extents: Vec<Range<u64>>,
     extent_scratch: Vec<Range<u64>>,
+    replica_chunks: planes::ImageChunkMap,
     replica_buckets: [u64; 4],
     /// Per-pool count of live admitted replicas indexed by `pool_serial as usize`.
     pool_replica_counts: Vec<u32>,
@@ -85,6 +86,7 @@ impl Default for Replicas {
             classes_mask: 0,
             extents: Vec::new(),
             extent_scratch: Vec::new(),
+            replica_chunks: planes::ImageChunkMap::default(),
             replica_buckets: [0; 4],
             pool_replica_counts: Vec::new(),
             unmapped_replica_count: 0,
@@ -133,10 +135,17 @@ impl Replicas {
             .is_some_and(|r| r.producer != Producer::None)
     }
 
-    /// O(1) per-pool replica check to bypass `invalidate` for buffer-only pools.
+    /// O(1) 2 MiB-chunk + per-pool replica check to bypass `invalidate` for
+    /// buffer-only pools and image-free regions of mixed mega-pools.
     #[inline]
     pub(super) fn pool_may_have_replicas(&self, serial: u64, range: &Range<u64>) -> bool {
         if self.classes_mask == 0 || range.is_empty() {
+            return false;
+        }
+        if !self
+            .replica_chunks
+            .may_overlap_range(range.start, range.end)
+        {
             return false;
         }
         if self
@@ -159,6 +168,9 @@ impl Replicas {
             || self.classes_mask == 0
             || range.end <= self.min_start
             || range.start >= self.max_end
+            || !self
+                .replica_chunks
+                .may_overlap_range(range.start, range.end)
             || !planes::buckets_intersect(
                 self.replica_buckets,
                 planes::range_buckets(range.start, range.end),
@@ -176,6 +188,7 @@ impl Replicas {
         if range.is_empty() {
             return;
         }
+        self.replica_chunks.mark_range(range.start, range.end);
         self.replica_buckets = planes::buckets_or(
             self.replica_buckets,
             planes::range_buckets(range.start, range.end),
@@ -206,6 +219,7 @@ impl Replicas {
 
     fn refresh_extents(&mut self) {
         self.extents.clear();
+        self.replica_chunks.clear();
         self.replica_buckets = [0; 4];
         self.stale_removes = 0;
         self.extent_scratch.clear();
@@ -214,6 +228,7 @@ impl Replicas {
         self.extent_scratch.sort_unstable_by_key(|r| r.start);
         const MERGE_GAP: u64 = 4096;
         for range in self.extent_scratch.drain(..) {
+            self.replica_chunks.mark_range(range.start, range.end);
             self.replica_buckets = planes::buckets_or(
                 self.replica_buckets,
                 planes::range_buckets(range.start, range.end),
@@ -555,6 +570,7 @@ impl Replicas {
                 self.min_start = u64::MAX;
                 self.max_end = 0;
                 self.extents.clear();
+                self.replica_chunks.clear();
                 self.replica_buckets = [0; 4];
                 self.stale_removes = 0;
                 return;

@@ -195,16 +195,23 @@ impl Gen {
             );
             let valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, resident, ok_addr);
             let fast = self.module.id();
-            let fault = self.module.id();
             let done = self.module.id();
             self.module.selection_merge(done);
-            self.module.branch_cond(valid, fast, fault);
-            self.module.label_id(fast);
-            self.native_global_vector(physical, data, words, store, cta_scope);
-            self.module.branch(done);
-            self.module.label_id(fault);
-            self.native_fault(address, 4, access, site);
-            self.module.branch(done);
+            if self.native_fault_reporting() {
+                let fault = self.module.id();
+                self.module.branch_cond(valid, fast, fault);
+                self.module.label_id(fast);
+                self.native_global_vector(physical, data, words, store, cta_scope);
+                self.module.branch(done);
+                self.module.label_id(fault);
+                self.native_fault(address, 4, access, site);
+                self.module.branch(done);
+            } else {
+                self.module.branch_cond(valid, fast, done);
+                self.module.label_id(fast);
+                self.native_global_vector(physical, data, words, store, cta_scope);
+                self.module.branch(done);
+            }
             self.module.label_id(done);
             if let Some(done) = direct_done {
                 self.module.branch(done);
@@ -267,14 +274,18 @@ impl Gen {
             };
             // Missing and unaligned components report the same guest fault
             // before touching this component's destination or physical bytes.
-            let fault = self.module.id();
             let body = self.module.id();
             let done = self.module.id();
             self.module.selection_merge(done);
-            self.module.branch_cond(valid, body, fault);
-            self.module.label_id(fault);
-            self.native_fault(guest, bytes, access, site);
-            self.module.branch(done);
+            if self.native_fault_reporting() {
+                let fault = self.module.id();
+                self.module.branch_cond(valid, body, fault);
+                self.module.label_id(fault);
+                self.native_fault(guest, bytes, access, site);
+                self.module.branch(done);
+            } else {
+                self.module.branch_cond(valid, body, done);
+            }
             self.module.label_id(body);
             let n = self.native.as_ref().unwrap();
             let (value_ty, pointer_ty) = match bytes {

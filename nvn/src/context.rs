@@ -165,6 +165,7 @@ pub(crate) struct Context {
     pub family: u32,
     pub heaps: vk::PhysicalDeviceMemoryProperties,
     pub name: String,
+    pub is_radv: bool,
     pub caps: GpuCaps,
     pub physical: vk::PhysicalDevice,
     pub instance: ash::Instance,
@@ -176,6 +177,10 @@ impl Context {
         let lease = renderer.retained_device();
         let instance = lease.instance().clone();
         let vk = lease.device().clone();
+        let mut driver = vk::PhysicalDeviceDriverProperties::default();
+        let mut props2 = vk::PhysicalDeviceProperties2::default().push_next(&mut driver);
+        unsafe { instance.get_physical_device_properties2(lease.physical, &mut props2) };
+        let is_radv = driver.driver_id == vk::DriverId::MESA_RADV;
         Arc::new(Self {
             work: Default::default(),
             programs: Default::default(),
@@ -206,6 +211,7 @@ impl Context {
             instance,
             physical: lease.physical,
             name: lease.name.clone(),
+            is_radv,
             caps: lease.caps.clone(),
             queue: lease.queue(),
             family: lease.family(),

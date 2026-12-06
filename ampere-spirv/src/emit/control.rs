@@ -210,10 +210,8 @@ fn branchless_plan(inst: &Inst) -> Option<Branchless> {
             b,
             c,
             ..
-        } if !matches!(
-            op,
-            Alu::Redux | Alu::FFmaRtz | Alu::FMulDirected { .. }
-        ) && pure_operand(a)
+        } if !matches!(op, Alu::Redux | Alu::FFmaRtz | Alu::FMulDirected { .. })
+            && pure_operand(a)
             && pure_operand(b)
             && pure_operand(c) =>
         {
@@ -353,5 +351,11 @@ fn native_branchless_plan(word: crate::instruction::Word) -> Option<Branchless> 
 }
 
 pub(super) fn branchless_pair_eligible(inst: &Inst) -> bool {
-    !matches!(inst, Inst::Alu { op: Alu::Mufu { .. }, .. }) && branchless_plan(inst).is_some()
+    !matches!(
+        inst,
+        Inst::Alu {
+            op: Alu::Mufu { .. },
+            ..
+        }
+    ) && branchless_plan(inst).is_some()
 }

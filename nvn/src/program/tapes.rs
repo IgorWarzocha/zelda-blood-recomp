@@ -108,6 +108,7 @@ mod facts {
                 query_work: self.query,
                 report_work: self.reports,
                 reports: Vec::new(),
+                deferred_outputs: None,
                 report_cuts: Vec::new(),
                 dependency_work: self.dependencies,
                 sample_policy_work: [0; 3],

@@ -240,18 +240,22 @@ impl Gen {
             )
         };
         let body = self.module.id();
-        let fault = self.module.id();
         let done = self.module.id();
         self.module.selection_merge(done);
-        self.module.branch_cond(valid, body, fault);
-        self.module.label_id(fault);
-        self.native_fault(
-            guest,
-            bytes,
-            ACCESS_READ | ACCESS_WRITE | if shared { ACCESS_SHARED } else { 0 },
-            site,
-        );
-        self.module.branch(done);
+        if self.native_fault_reporting() {
+            let fault = self.module.id();
+            self.module.branch_cond(valid, body, fault);
+            self.module.label_id(fault);
+            self.native_fault(
+                guest,
+                bytes,
+                ACCESS_READ | ACCESS_WRITE | if shared { ACCESS_SHARED } else { 0 },
+                site,
+            );
+            self.module.branch(done);
+        } else {
+            self.module.branch_cond(valid, body, done);
+        }
         self.module.label_id(body);
         self.native_atomic_execute(
             word,

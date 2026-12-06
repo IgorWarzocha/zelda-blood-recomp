@@ -401,20 +401,24 @@ impl Gen {
         let limit = self.uconst(input_vertices);
         let valid = spv_binary!(self.module, OpULessThan, self.bool_ty, vertex, limit);
         let body = self.module.id();
-        let fault = self.module.id();
         let merge = self.module.id();
         self.module.selection_merge(merge);
-        self.module.branch_cond(valid, body, fault);
-        self.module.label_id(fault);
-        let guest = self.native_widen(vertex);
-        let site = self.native.as_ref().unwrap().site;
-        self.native_fault(
-            guest,
-            4,
-            ACCESS_ATTRIBUTE | if load { ACCESS_READ } else { ACCESS_WRITE },
-            site,
-        );
-        self.module.branch(merge);
+        if self.native_fault_reporting() {
+            let fault = self.module.id();
+            self.module.branch_cond(valid, body, fault);
+            self.module.label_id(fault);
+            let guest = self.native_widen(vertex);
+            let site = self.native.as_ref().unwrap().site;
+            self.native_fault(
+                guest,
+                4,
+                ACCESS_ATTRIBUTE | if load { ACCESS_READ } else { ACCESS_WRITE },
+                site,
+            );
+            self.module.branch(merge);
+        } else {
+            self.module.branch_cond(valid, body, merge);
+        }
         self.module.label_id(body);
         for (lane, address, lane_output, attribute) in lanes {
             if !lane_output && attribute.vertices != 0 {

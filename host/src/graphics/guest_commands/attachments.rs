@@ -17,6 +17,7 @@ pub(super) struct Attachments {
     extent: Option<[u32; 2]>,
     pub formats: Arc<[vk::Format]>,
     fragment_interface: OnceLock<Arc<GraphicsInterface>>,
+    fragment_interface_alpha: OnceLock<Arc<GraphicsInterface>>,
     pub depth_format: vk::Format,
     pub stencil_format: vk::Format,
     pub samples: vk::SampleCountFlags,
@@ -25,9 +26,14 @@ pub(super) struct Attachments {
 impl Attachments {
     pub(super) fn fragment_interface(
         &self,
+        alpha_test: bool,
         classify: impl FnOnce() -> Arc<GraphicsInterface>,
     ) -> &Arc<GraphicsInterface> {
-        self.fragment_interface.get_or_init(classify)
+        if alpha_test {
+            self.fragment_interface_alpha.get_or_init(classify)
+        } else {
+            self.fragment_interface.get_or_init(classify)
+        }
     }
 
     /// A shader format classification is not a native attachment or a byte
@@ -103,6 +109,7 @@ impl Attachments {
             extent,
             formats: formats.into(),
             fragment_interface: OnceLock::new(),
+            fragment_interface_alpha: OnceLock::new(),
             depth_format,
             stencil_format,
             samples: vk::SampleCountFlags::from_raw(samples),

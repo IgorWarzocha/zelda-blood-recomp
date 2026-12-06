@@ -87,6 +87,180 @@ fn next_image_gen() -> u64 {
     NEXT_IMAGE_GEN.fetch_add(1, Ordering::Relaxed)
 }
 
+/// 2 MiB chunk granularity (`1 << 21`), packed 64 chunks (128 MiB) per `u64` segment.
+const IMAGE_CHUNK_SHIFT: u32 = 21;
+const IMAGE_SEG_BITS: u32 = 6;
+
+/// Compact L1-resident sparse 2 MiB-chunk occupancy bitmap over 64-bit physical space.
+/// Entries are sorted by `seg = addr >> 27`; bit `(addr >> 21) & 63` is set iff a
+/// tracked range overlaps that 2 MiB chunk.
+#[derive(Clone, Default)]
+pub(super) struct ImageChunkMap {
+    segs: smallvec::SmallVec<[(u64, u64); 16]>,
+}
+
+impl ImageChunkMap {
+    #[inline]
+    pub(super) fn clear(&mut self) {
+        self.segs.clear();
+    }
+
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        self.segs.is_empty()
+    }
+
+    #[inline]
+    fn or_seg(&mut self, seg: u64, bits: u64) {
+        if bits == 0 {
+            return;
+        }
+        if let Some(last) = self.segs.last_mut() {
+            if last.0 == seg {
+                last.1 |= bits;
+                return;
+            }
+            if last.0 < seg {
+                self.segs.push((seg, bits));
+                return;
+            }
+        } else {
+            self.segs.push((seg, bits));
+            return;
+        }
+        match self.segs.binary_search_by_key(&seg, |&(s, _)| s) {
+            Ok(idx) => self.segs[idx].1 |= bits,
+            Err(idx) => self.segs.insert(idx, (seg, bits)),
+        }
+    }
+
+    #[inline]
+    pub(super) fn mark_range(&mut self, start: u64, end: u64) {
+        if start >= end {
+            return;
+        }
+        let first_chunk = start >> IMAGE_CHUNK_SHIFT;
+        let last_chunk = (end - 1) >> IMAGE_CHUNK_SHIFT;
+        let first_seg = first_chunk >> IMAGE_SEG_BITS;
+        let last_seg = last_chunk >> IMAGE_SEG_BITS;
+        let first_bit = (first_chunk & 63) as u32;
+        let last_bit = (last_chunk & 63) as u32;
+        if first_seg == last_seg {
+            let count = last_bit - first_bit + 1;
+            let mask = if count == 64 {
+                u64::MAX
+            } else {
+                ((1u64 << count) - 1) << first_bit
+            };
+            self.or_seg(first_seg, mask);
+            return;
+        }
+        self.or_seg(first_seg, u64::MAX << first_bit);
+        for seg in (first_seg + 1)..last_seg {
+            self.or_seg(seg, u64::MAX);
+        }
+        let tail_mask = if last_bit == 63 {
+            u64::MAX
+        } else {
+            (1u64 << (last_bit + 1)) - 1
+        };
+        self.or_seg(last_seg, tail_mask);
+    }
+
+    #[inline]
+    pub(super) fn union_from(&mut self, other: &Self) {
+        for &(seg, bits) in &other.segs {
+            self.or_seg(seg, bits);
+        }
+    }
+
+    #[inline]
+    pub(super) fn may_overlap_range(&self, start: u64, end: u64) -> bool {
+        if self.segs.is_empty() || start >= end {
+            return false;
+        }
+        let first_chunk = start >> IMAGE_CHUNK_SHIFT;
+        let last_chunk = (end - 1) >> IMAGE_CHUNK_SHIFT;
+        let first_seg = first_chunk >> IMAGE_SEG_BITS;
+        let last_seg = last_chunk >> IMAGE_SEG_BITS;
+        if last_seg < self.segs[0].0 || first_seg > self.segs[self.segs.len() - 1].0 {
+            return false;
+        }
+        let first_bit = (first_chunk & 63) as u32;
+        let last_bit = (last_chunk & 63) as u32;
+        if first_seg == last_seg {
+            let count = last_bit - first_bit + 1;
+            let mask = if count == 64 {
+                u64::MAX
+            } else {
+                ((1u64 << count) - 1) << first_bit
+            };
+            let pos = if self.segs.len() <= 8 {
+                let Some(idx) = self.segs.iter().position(|&(s, _)| s == first_seg) else {
+                    return false;
+                };
+                idx
+            } else {
+                let Ok(idx) = self.segs.binary_search_by_key(&first_seg, |&(s, _)| s) else {
+                    return false;
+                };
+                idx
+            };
+            return (self.segs[pos].1 & mask) != 0;
+        }
+        let pos = self.segs.partition_point(|&(s, _)| s < first_seg);
+        for &(seg, bits) in &self.segs[pos..] {
+            if seg > last_seg {
+                break;
+            }
+            let mask = if seg == first_seg {
+                u64::MAX << first_bit
+            } else if seg == last_seg {
+                if last_bit == 63 {
+                    u64::MAX
+                } else {
+                    (1u64 << (last_bit + 1)) - 1
+                }
+            } else {
+                u64::MAX
+            };
+            if (bits & mask) != 0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[inline]
+    pub(super) fn intersects(&self, other: &Self) -> bool {
+        if self.segs.is_empty() || other.segs.is_empty() {
+            return false;
+        }
+        let a = self.segs.as_slice();
+        let b = other.segs.as_slice();
+        if a[a.len() - 1].0 < b[0].0 || b[b.len() - 1].0 < a[0].0 {
+            return false;
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < a.len() && j < b.len() {
+            let (sa, ba) = a[i];
+            let (sb, bb) = b[j];
+            if sa == sb {
+                if (ba & bb) != 0 {
+                    return true;
+                }
+                i += 1;
+                j += 1;
+            } else if sa < sb {
+                i += 1;
+            } else {
+                j += 1;
+            }
+        }
+        false
+    }
+}
+
 pub(super) struct Planes {
     all: Intervals<OwnerPlane>,
     // Exact set of bytes whose current owner in `all` is `OwnerPlane::Image(_)`.
@@ -95,15 +269,17 @@ pub(super) struct Planes {
     // Sorted, coalesced conservative superset of `Image` intervals in `all`
     // for L1-resident negative filtering across raw-buffer alias probes.
     image_extents: Vec<Range<u64>>,
+    // L1-resident sparse 2 MiB-chunk live-VkImage occupancy bitmap so raw accesses
+    // inside a mixed mega-pool skip alias walks when their 2 MiB chunks hold no live images.
+    image_chunks: ImageChunkMap,
     // Conservative 256-bit 16 MiB bucket mask matching `nvn::physical::inputs::range_buckets`.
     image_buckets: [u64; 4],
     // Per-pool live image interval count indexed by `pool_serial as usize`.
     pool_live_images: Vec<u32>,
-    // Per-pool monotonic image mutation epoch indexed by `pool_serial as usize`.
-    pool_image_epochs: Vec<u64>,
-    // Inner approximation of up to 4 disjoint `OwnerPlane::Raw` spans per pool paired
-    // with the pool's image epoch when recorded.
-    pool_raw_span: Vec<Option<(u64, smallvec::SmallVec<[Range<u64>; 4]>)>>,
+    // Inner approximation of up to 16 disjoint `OwnerPlane::Raw` spans per pool.
+    // Precisely trimmed on overlapping non-Raw writes so unrelated images in a
+    // mega-pool never wipe raw buffer coverage.
+    pool_raw_span: Vec<Option<smallvec::SmallVec<[Range<u64>; 16]>>>,
     // Images whose backing pool was not registered in `PoolIndex` at insertion time.
     unmapped_image_count: u32,
     stale_removes: u32,
@@ -132,9 +308,9 @@ impl Default for Planes {
             all: Intervals::default(),
             live_images: Intervals::default(),
             image_extents: Vec::new(),
+            image_chunks: ImageChunkMap::default(),
             image_buckets: [0; 4],
             pool_live_images: Vec::new(),
-            pool_image_epochs: Vec::new(),
             pool_raw_span: Vec::new(),
             unmapped_image_count: 0,
             stale_removes: 0,
@@ -211,6 +387,11 @@ impl Planes {
     }
 
     #[inline]
+    pub(super) fn image_chunks(&self) -> &ImageChunkMap {
+        &self.image_chunks
+    }
+
+    #[inline]
     pub fn image_insert_gen(&self) -> u64 {
         self.image_insert_gen
     }
@@ -229,24 +410,14 @@ impl Planes {
     }
 
     #[inline]
-    pub(super) fn pool_image_epoch(&self, serial: u64) -> u64 {
-        self.pool_image_epochs
-            .get(serial as usize)
-            .copied()
-            .unwrap_or(0)
-    }
-
-    #[inline]
     pub(super) fn pool_covers_raw(&self, serial: u64, range: &Range<u64>) -> bool {
-        let epoch = self.pool_image_epoch(serial);
         self.pool_raw_span
             .get(serial as usize)
             .and_then(Option::as_ref)
-            .is_some_and(|(recorded, spans)| {
-                *recorded == epoch
-                    && spans
-                        .iter()
-                        .any(|span| span.start <= range.start && range.end <= span.end)
+            .is_some_and(|spans| {
+                spans
+                    .iter()
+                    .any(|span| span.start <= range.start && range.end <= span.end)
             })
     }
 
@@ -324,21 +495,19 @@ impl Planes {
             let idx = s as usize;
             if idx >= self.pool_live_images.len() {
                 self.pool_live_images.resize(idx + 1, 0);
-                self.pool_image_epochs.resize(idx + 1, 0);
             }
             if self.pool_live_images[idx] == 0 {
                 self.note_live_image_pool(idx);
             }
             self.pool_live_images[idx] = self.pool_live_images[idx].saturating_add(1);
-            self.pool_image_epochs[idx] = self.pool_image_epochs[idx].wrapping_add(1);
-            self.clear_raw_span_slot(idx);
+            self.clear_pool_raw(Some(s), range);
         } else {
             self.unmapped_image_count = self.unmapped_image_count.saturating_add(1);
             self.clear_pool_raw(None, range);
         }
     }
 
-    fn push_raw_span(spans: &mut smallvec::SmallVec<[Range<u64>; 4]>, range: &Range<u64>) {
+    fn push_raw_span(spans: &mut smallvec::SmallVec<[Range<u64>; 16]>, range: &Range<u64>) {
         for span in spans.iter_mut() {
             if range.start <= span.end && span.start <= range.end {
                 span.start = span.start.min(range.start);
@@ -346,7 +515,7 @@ impl Planes {
                 return;
             }
         }
-        if spans.len() < 4 {
+        if spans.len() < 16 {
             spans.push(range.clone());
         } else if let Some(smallest) = spans.iter_mut().min_by_key(|s| s.end - s.start)
             && range.end - range.start > smallest.end - smallest.start
@@ -360,19 +529,18 @@ impl Planes {
             return;
         };
         let idx = s as usize;
-        let epoch = self.pool_image_epoch(s);
         if idx >= self.pool_raw_span.len() {
             self.pool_raw_span.resize(idx + 1, None);
         }
         let was_none = self.pool_raw_span[idx].is_none();
         match &mut self.pool_raw_span[idx] {
-            Some((recorded, spans)) if *recorded == epoch => {
+            Some(spans) => {
                 Self::push_raw_span(spans, range);
             }
             slot => {
                 let mut spans = smallvec::SmallVec::new();
                 spans.push(range.clone());
-                *slot = Some((epoch, spans));
+                *slot = Some(spans);
             }
         }
         if was_none && let Ok(id) = u32::try_from(idx) {
@@ -382,13 +550,22 @@ impl Planes {
 
     fn clear_pool_raw(&mut self, serial: Option<u64>, range: &Range<u64>) {
         if let Some(s) = serial {
-            self.clear_raw_span_slot(s as usize);
+            let idx = s as usize;
+            let mut empty = false;
+            if let Some(Some(spans)) = self.pool_raw_span.get_mut(idx) {
+                spans
+                    .retain(|existing| !(existing.start < range.end && range.start < existing.end));
+                empty = spans.is_empty();
+            }
+            if empty {
+                self.clear_raw_span_slot(idx);
+            }
         } else {
             let mut i = 0;
             while i < self.raw_span_pools.len() {
                 let idx = self.raw_span_pools[i] as usize;
                 let mut empty = true;
-                if let Some((_, spans)) = self.pool_raw_span[idx].as_mut() {
+                if let Some(spans) = self.pool_raw_span[idx].as_mut() {
                     spans.retain(|s| !(s.start < range.end && range.start < s.end));
                     empty = spans.is_empty();
                 }
@@ -430,6 +607,9 @@ impl Planes {
     #[inline]
     pub fn may_have_image(&self, range: &Range<u64>) -> bool {
         if self.image_extents.is_empty() || range.is_empty() {
+            return false;
+        }
+        if !self.image_chunks.may_overlap_range(range.start, range.end) {
             return false;
         }
         if range.end <= self.image_extents[0].start
@@ -494,6 +674,7 @@ impl Planes {
             if slot.start <= range.start && range.end <= slot.end {
                 return;
             }
+            self.image_chunks.mark_range(range.start, range.end);
             self.image_buckets =
                 buckets_or(self.image_buckets, range_buckets(range.start, range.end));
             self.image_insert_gen = next_image_gen();
@@ -512,6 +693,7 @@ impl Planes {
                 self.image_extents.drain(idx + 1..end);
             }
         } else {
+            self.image_chunks.mark_range(range.start, range.end);
             self.image_buckets =
                 buckets_or(self.image_buckets, range_buckets(range.start, range.end));
             self.image_insert_gen = next_image_gen();
@@ -522,6 +704,7 @@ impl Planes {
     pub fn maybe_refresh_image_extents(&mut self, pool_index: &PoolIndex) {
         if !self.live_images.any() {
             self.image_extents.clear();
+            self.image_chunks.clear();
             self.image_buckets = [0; 4];
             self.clear_all_pool_images();
             self.stale_removes = 0;
@@ -540,6 +723,7 @@ impl Planes {
             return;
         }
         self.image_extents.clear();
+        self.image_chunks.clear();
         self.image_buckets = [0; 4];
         self.clear_all_pool_images();
         self.stale_removes = 0;
@@ -547,13 +731,13 @@ impl Planes {
             return;
         }
         for (range, ()) in self.live_images.ranges() {
+            self.image_chunks.mark_range(range.start, range.end);
             self.image_buckets =
                 buckets_or(self.image_buckets, range_buckets(range.start, range.end));
             if let Some(s) = pool_index.serial_for_range(range.start, range.end) {
                 let idx = s as usize;
                 if idx >= self.pool_live_images.len() {
                     self.pool_live_images.resize(idx + 1, 0);
-                    self.pool_image_epochs.resize(idx + 1, 0);
                 }
                 if self.pool_live_images[idx] == 0 && !self.live_image_pools_overflow {
                     match u32::try_from(idx) {
@@ -569,12 +753,18 @@ impl Planes {
                     }
                 }
                 self.pool_live_images[idx] = self.pool_live_images[idx].saturating_add(1);
-                self.pool_image_epochs[idx] = self.pool_image_epochs[idx].wrapping_add(1);
-                if let Some(raw) = self.pool_raw_span.get_mut(idx)
-                    && raw.take().is_some()
-                    && let Some(pos) = self.raw_span_pools.iter().position(|&p| p as usize == idx)
-                {
-                    self.raw_span_pools.swap_remove(pos);
+                if let Some(Some(spans)) = self.pool_raw_span.get_mut(idx) {
+                    spans.retain(|existing| {
+                        !(existing.start < range.end && range.start < existing.end)
+                    });
+                    if spans.is_empty() {
+                        self.pool_raw_span[idx] = None;
+                        if let Some(pos) =
+                            self.raw_span_pools.iter().position(|&p| p as usize == idx)
+                        {
+                            self.raw_span_pools.swap_remove(pos);
+                        }
+                    }
                 }
             } else {
                 self.unmapped_image_count = self.unmapped_image_count.saturating_add(1);
@@ -635,6 +825,7 @@ impl Planes {
                     self.live_images.remove(range.clone());
                     if !self.live_images.any() {
                         self.image_extents.clear();
+                        self.image_chunks.clear();
                         self.image_buckets = [0; 4];
                         self.clear_all_pool_images();
                         self.stale_removes = 0;
@@ -653,6 +844,7 @@ impl Planes {
                     self.live_images.remove(range.clone());
                     if !self.live_images.any() {
                         self.image_extents.clear();
+                        self.image_chunks.clear();
                         self.image_buckets = [0; 4];
                         self.clear_all_pool_images();
                         self.stale_removes = 0;
@@ -700,6 +892,7 @@ impl Planes {
                 self.live_images.remove_disjoint(ranges);
                 if !self.live_images.any() {
                     self.image_extents.clear();
+                    self.image_chunks.clear();
                     self.image_buckets = [0; 4];
                     self.clear_all_pool_images();
                     self.stale_removes = 0;
@@ -721,6 +914,7 @@ impl Planes {
             self.live_images.remove(range.clone());
             if !self.live_images.any() {
                 self.image_extents.clear();
+                self.image_chunks.clear();
                 self.image_buckets = [0; 4];
                 self.clear_all_pool_images();
                 self.stale_removes = 0;
@@ -759,41 +953,31 @@ impl Planes {
             let mut i = 0;
             while i < self.raw_span_pools.len() {
                 let idx = self.raw_span_pools[i] as usize;
-                if overlay.pool_live_images.get(idx).copied().unwrap_or(0) != 0 {
-                    self.pool_raw_span[idx] = None;
-                    self.raw_span_pools.swap_remove(i);
-                    continue;
-                }
-                let epoch = self.pool_image_epochs.get(idx).copied().unwrap_or(0);
-                let clear = if let Some((recorded, spans)) = self.pool_raw_span[idx].as_mut() {
-                    if *recorded != epoch {
-                        true
-                    } else {
-                        spans.retain(|existing| {
-                            if existing.end <= nr_bounds.start || existing.start >= nr_bounds.end {
-                                return true;
-                            }
-                            if !buckets_intersect(
-                                overlay.non_raw_buckets,
-                                range_buckets(existing.start, existing.end),
-                            ) {
-                                return true;
-                            }
-                            if !overlay.non_raw_overflow
-                                && !overlay
-                                    .non_raw_ranges
-                                    .iter()
-                                    .any(|nr| nr.start < existing.end && existing.start < nr.end)
-                            {
-                                return true;
-                            }
-                            !overlay
-                                .all
-                                .overlaps(existing.clone())
-                                .any(|(_, plane)| !matches!(plane, OwnerPlane::Raw))
-                        });
-                        spans.is_empty()
-                    }
+                let clear = if let Some(spans) = self.pool_raw_span[idx].as_mut() {
+                    spans.retain(|existing| {
+                        if existing.end <= nr_bounds.start || existing.start >= nr_bounds.end {
+                            return true;
+                        }
+                        if !buckets_intersect(
+                            overlay.non_raw_buckets,
+                            range_buckets(existing.start, existing.end),
+                        ) {
+                            return true;
+                        }
+                        if !overlay.non_raw_overflow
+                            && !overlay
+                                .non_raw_ranges
+                                .iter()
+                                .any(|nr| nr.start < existing.end && existing.start < nr.end)
+                        {
+                            return true;
+                        }
+                        !overlay
+                            .all
+                            .overlaps(existing.clone())
+                            .any(|(_, plane)| !matches!(plane, OwnerPlane::Raw))
+                    });
+                    spans.is_empty()
                 } else {
                     true
                 };
@@ -811,17 +995,12 @@ impl Planes {
             }
             for &raw_id in &overlay.raw_span_pools {
                 let idx = raw_id as usize;
-                if overlay.pool_live_images.get(idx).copied().unwrap_or(0) != 0 {
-                    continue;
-                }
-                let Some((_, ov_spans)) = overlay.pool_raw_span.get(idx).and_then(Option::as_ref)
-                else {
+                let Some(ov_spans) = overlay.pool_raw_span.get(idx).and_then(Option::as_ref) else {
                     continue;
                 };
-                let epoch = self.pool_image_epochs.get(idx).copied().unwrap_or(0);
                 let was_none = self.pool_raw_span[idx].is_none();
                 match &mut self.pool_raw_span[idx] {
-                    Some((recorded, dst)) if *recorded == epoch => {
+                    Some(dst) => {
                         for ov_raw in ov_spans {
                             Self::push_raw_span(dst, ov_raw);
                         }
@@ -831,7 +1010,7 @@ impl Planes {
                         for ov_raw in ov_spans {
                             Self::push_raw_span(&mut dst, ov_raw);
                         }
-                        *slot = Some((epoch, dst));
+                        *slot = Some(dst);
                     }
                 }
                 if was_none {
@@ -889,6 +1068,7 @@ impl Planes {
         self.all.merge_overlay(overlay.all, |_| true);
         if !self.live_images.any() {
             self.image_extents.clear();
+            self.image_chunks.clear();
             self.image_buckets = [0; 4];
             self.clear_all_pool_images();
             self.stale_removes = 0;
@@ -898,8 +1078,6 @@ impl Planes {
             if !overlay.live_image_pools.is_empty() {
                 if overlay.pool_live_images.len() > self.pool_live_images.len() {
                     self.pool_live_images
-                        .resize(overlay.pool_live_images.len(), 0);
-                    self.pool_image_epochs
                         .resize(overlay.pool_live_images.len(), 0);
                 }
                 for &id in &overlay.live_image_pools {
@@ -911,15 +1089,12 @@ impl Planes {
                         }
                         self.pool_live_images[idx] =
                             self.pool_live_images[idx].saturating_add(count);
-                        self.pool_image_epochs[idx] = self.pool_image_epochs[idx].wrapping_add(1);
                     }
                 }
             }
         } else {
             if overlay.pool_live_images.len() > self.pool_live_images.len() {
                 self.pool_live_images
-                    .resize(overlay.pool_live_images.len(), 0);
-                self.pool_image_epochs
                     .resize(overlay.pool_live_images.len(), 0);
             }
             for (idx, &count) in overlay.pool_live_images.iter().enumerate() {
@@ -928,7 +1103,6 @@ impl Planes {
                         self.note_live_image_pool(idx);
                     }
                     self.pool_live_images[idx] = self.pool_live_images[idx].saturating_add(count);
-                    self.pool_image_epochs[idx] = self.pool_image_epochs[idx].wrapping_add(1);
                 }
             }
         }

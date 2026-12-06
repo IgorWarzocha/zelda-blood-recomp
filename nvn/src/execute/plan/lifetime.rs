@@ -43,7 +43,9 @@ impl Links {
     }
 
     fn watch(&self, revoke: &Arc<dyn Fn() + Send + Sync>) -> Option<Lease> {
-        let legacy = self.legacy.get_or_init(|| Arc::new(Mutex::new(Live::default())));
+        let legacy = self
+            .legacy
+            .get_or_init(|| Arc::new(Mutex::new(Live::default())));
         self.has_legacy.store(true, Ordering::Release);
         let mut live = legacy.lock().unwrap();
         if self.retired.load(Ordering::Acquire) {

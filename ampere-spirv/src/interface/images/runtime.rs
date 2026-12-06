@@ -144,6 +144,7 @@ impl Specialization {
         let directory = self.runtime_image_directory() && other.runtime_image_directory();
         let Self {
             fault_capture,
+            fault_reporting,
             cooperative_matrix,
             vulkan_memory_model,
             preserved_float16,
@@ -156,6 +157,7 @@ impl Specialization {
             images,
             samplers,
             inputs,
+            alpha_test,
             fragment_outputs,
             subgroup_size,
             geometry_input,
@@ -163,6 +165,7 @@ impl Specialization {
             tess_eval,
         } = self;
         *fault_capture == other.fault_capture
+            && *fault_reporting == other.fault_reporting
             && *cooperative_matrix == other.cooperative_matrix
             && *vulkan_memory_model == other.vulkan_memory_model
             && *preserved_float16 == other.preserved_float16
@@ -183,6 +186,7 @@ impl Specialization {
                 .zip(&other.samplers)
                 .all(|(a, b)| a.same_executable(b, directory))
             && *inputs == other.inputs
+            && *alpha_test == other.alpha_test
             && *fragment_outputs == other.fragment_outputs
             && *subgroup_size == other.subgroup_size
             && *geometry_input == other.geometry_input

@@ -152,7 +152,8 @@ impl Bindings {
             }
         }
         self.live.retain(|key, entry| {
-            entry.bound.strong_count() != 0 && key.owners.iter().flatten().all(WeakMaterial::is_live)
+            entry.bound.strong_count() != 0
+                && key.owners.iter().flatten().all(WeakMaterial::is_live)
         });
         self.prune_at = self.live.len().saturating_mul(2).max(256);
     }

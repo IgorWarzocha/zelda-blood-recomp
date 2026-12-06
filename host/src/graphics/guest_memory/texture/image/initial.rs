@@ -8,12 +8,13 @@ use std::sync::Mutex;
 pub(in crate::graphics::guest_memory::texture) struct CpuSeed {
     key: Option<sharing::Key>,
     pub(in crate::graphics::guest_memory::texture) stamp: Option<CpuSourceStamp>,
+    mapped_storage: bool,
     state: Mutex<SeedState>,
 }
 
 enum SeedState {
     Packed(Packed),
-    Image(nvn::Surface),
+    Image(nvn::Surface, bool),
 }
 
 enum Packed {
@@ -44,6 +45,7 @@ impl CpuSeed {
         Self {
             key: None,
             stamp: None,
+            mapped_storage: false,
             state: Mutex::new(SeedState::Packed(Packed::History(Box::new(history)))),
         }
     }
@@ -52,24 +54,29 @@ impl CpuSeed {
         self: &Arc<Self>,
         owner: &TextureBinding,
         device: &nvn::Preparation,
-    ) -> Result<nvn::Surface, BootFault> {
+    ) -> Result<(nvn::Surface, bool), BootFault> {
         let mut state = self.state.lock().map_err(fault)?;
         let packed = match &*state {
             SeedState::Packed(packed) => packed,
-            SeedState::Image(surface) => return Ok(surface.clone()),
+            SeedState::Image(surface, has_storage) => return Ok((surface.clone(), *has_storage)),
         };
         let _span = platform::frame_trace::Span::begin(
             "nvn_prepare_image_seed_producer",
             format_args!("packed_bytes={}", packed.source_len()),
         );
-        let surface = match packed {
+        let (surface, has_storage) = match packed {
             Packed::Ram(bytes) => {
-                let (native, info) = owner.native_texture()?;
-                owner.prepare_initial_surface(device, native, bytes, info)?
+                let want_storage = owner.is_storage();
+                let (native, info) = owner.native_texture_with_storage(want_storage)?;
+                (
+                    owner.prepare_initial_surface(device, native, bytes, info)?,
+                    want_storage,
+                )
             }
-            Packed::Mapped(seed) => mapped_surface(device, seed)?,
+            Packed::Mapped(seed) => (mapped_surface(device, seed)?, self.mapped_storage),
             Packed::History(history) => {
-                let (native, info) = owner.native_texture()?;
+                let want_storage = owner.is_storage();
+                let (native, info) = owner.native_texture_with_storage(want_storage)?;
                 let mut error = None;
                 let seed = match device.reserve_packed_texture_seed(
                     native.clone(),
@@ -91,7 +98,7 @@ impl CpuSeed {
                 if let Some(failure) = error {
                     return Err(failure);
                 }
-                match seed {
+                let surface = match seed {
                     Ok(seed) => {
                         history.report_read("mapped", "mapped");
                         mapped_surface(device, &seed)?
@@ -101,7 +108,8 @@ impl CpuSeed {
                         history.report_read("ram", placement);
                         owner.prepare_initial_surface(device, native, &bytes, info)?
                     }
-                }
+                };
+                (surface, want_storage)
             }
         };
         let linear = residency::LinearInput::from_cpu_seed(
@@ -121,10 +129,10 @@ impl CpuSeed {
                 packed.source_len(),
             ),
         );
-        *state = SeedState::Image(surface.clone());
+        *state = SeedState::Image(surface.clone(), has_storage);
         drop(state);
         self.publish(owner, &surface)?;
-        Ok(surface)
+        Ok((surface, has_storage))
     }
 
     fn publish(
@@ -170,6 +178,7 @@ impl TextureBinding {
         };
         let base = add(source, self.storage - self.owner.pool.address)?;
         let size = self.layout.size;
+        let want_storage = self.is_storage();
         // Optional storage only. Reserve outside SharedSpace so allocation,
         // placement and Vulkan mapping cannot extend the canonical read loan.
         // Geometry/fallback faults still belong to the original use.
@@ -177,7 +186,9 @@ impl TextureBinding {
             if self.owner.pool.is_virtual() {
                 return Err("virtual");
             }
-            let (native, _) = self.native_texture().map_err(|_| "geometry")?;
+            let (native, _) = self
+                .native_texture_with_storage(want_storage)
+                .map_err(|_| "geometry")?;
             device.reserve_packed_texture_seed(
                 native,
                 &self.desc,
@@ -194,7 +205,7 @@ impl TextureBinding {
         if memory.cpu_guard().is_some_and(|g| g.overlaps(base, size)) {
             return Ok(false);
         }
-        let key_witnesses = self.share_key(device)?;
+        let key_witnesses = self.share_key_for(device, want_storage)?;
         let key = key_witnesses.as_ref().map(|(key, _)| *key);
         let addr = GuestAddr::new(base);
         let len = length(size)?;
@@ -219,7 +230,10 @@ impl TextureBinding {
                     .reuse(key, Some((source, range.clone())))
                 {
                     match found {
-                        sharing::Shared::Surface(image) => state.surface = Some(image),
+                        sharing::Shared::Surface(image) => {
+                            state.surface = Some(image);
+                            state.surface_has_storage = want_storage;
+                        }
                         sharing::Shared::Packed(seed) => state.captured = Some(seed),
                     }
                     return Ok(true);
@@ -270,6 +284,7 @@ impl TextureBinding {
         let seed = Arc::new(CpuSeed {
             key,
             stamp,
+            mapped_storage: want_storage,
             state: Mutex::new(SeedState::Packed(packed)),
         });
         platform::frame_trace::event(

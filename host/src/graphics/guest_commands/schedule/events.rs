@@ -116,10 +116,7 @@ pub(super) fn advance(
                         .preparation
                         .pending_event_value(word.physical_address());
                     if result.is_some() {
-                        if gpu
-                            .event_demands
-                            .needs_signal(queue.identity, word, result)
-                        {
+                        if gpu.event_demands.needs_signal(queue.identity, word, result) {
                             gpu.woke_event_consumer = true;
                         }
                     } else {
@@ -247,7 +244,10 @@ pub(super) fn advance(
                             gpu.event_demands
                                 .blocked(queue.identity, word, *value, *wrap);
                             return Ok(Some(
-                                if gpu.event_demands.is_device_signaled(word.physical_address()) {
+                                if gpu
+                                    .event_demands
+                                    .is_device_signaled(word.physical_address())
+                                {
                                     Block::DeviceEvent(word.address())
                                 } else {
                                     Block::GuestWord(word.address())
@@ -366,7 +366,10 @@ pub(super) fn advance(
                             gpu.event_demands
                                 .blocked(queue.identity, word, *value, *wrap);
                             return Ok(Some(
-                                if gpu.event_demands.is_device_signaled(word.physical_address()) {
+                                if gpu
+                                    .event_demands
+                                    .is_device_signaled(word.physical_address())
+                                {
                                     Block::DeviceEvent(word.address())
                                 } else {
                                     Block::GuestWord(word.address())
@@ -458,7 +461,10 @@ pub(super) fn advance(
                     gpu.event_demands
                         .blocked(queue.identity, word, *value, *wrap);
                     Ok(Some(
-                        if gpu.event_demands.is_device_signaled(word.physical_address()) {
+                        if gpu
+                            .event_demands
+                            .is_device_signaled(word.physical_address())
+                        {
                             Block::DeviceEvent(word.address())
                         } else {
                             Block::GuestWord(word.address())
@@ -476,13 +482,7 @@ pub(super) fn advance(
     }
 }
 
-fn trace_cpu_event(
-    queue: &Queue,
-    word: &EventWord,
-    value: u32,
-    wrap: bool,
-    ready: Option<bool>,
-) {
+fn trace_cpu_event(queue: &Queue, word: &EventWord, value: u32, wrap: bool, ready: Option<bool>) {
     if platform::frame_trace::event_enabled("nvn_event") {
         let queue_id = queue.identity;
         let tail = queue.tail.as_ref().map(nvn::Submission::value);

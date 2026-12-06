@@ -89,6 +89,39 @@ impl FragmentSpec {
         }
     }
 
+    pub(super) fn is_readonly_buffers(&self) -> bool {
+        fn op_readonly(op: &Op) -> bool {
+            match op {
+                Op::Launch(l) => l.draw().is_some() && !l.shader_storage_writes(),
+                Op::Clear(_)
+                | Op::ColorMask(_)
+                | Op::StencilMask(_)
+                | Op::ClearTexture(_)
+                | Op::CopyImage(_)
+                | Op::InitializeImage(_) => true,
+                Op::Barrier(b) => !b.global_scope(),
+                _ => false,
+            }
+        }
+        match self {
+            Self::Ready(f) => {
+                f.bridges.is_empty()
+                    && f.report_cuts.is_empty()
+                    && !f.gate.is_some()
+                    && f.source.metadata().buffer_writers == 0
+                    && f.source.ops.iter().all(op_readonly)
+                    && f.launches.iter().all(op_readonly)
+            }
+            Self::Deferred(d) => {
+                d.transfers.is_empty()
+                    && d.report_cuts.is_empty()
+                    && !d.program.0.gate.is_some()
+                    && d.program.0.source.metadata().buffer_writers == 0
+                    && d.program.0.source.ops.iter().all(op_readonly)
+            }
+        }
+    }
+
     pub(super) fn resolve(self, prep: &crate::preparation::Shared) -> Result<Fragment, Error> {
         match self {
             Self::Ready(f) => Ok(f),
@@ -124,6 +157,7 @@ pub struct OrderedBatch {
     pending_ops: usize,
     cut: Option<u64>,
     waits: Vec<(usize, Submission)>,
+    readonly_entry_published: bool,
     failed: bool,
 }
 
@@ -140,6 +174,7 @@ impl OrderedBatch {
             pending_ops: 0,
             cut: None,
             waits: Vec::new(),
+            readonly_entry_published: false,
             failed: false,
         })
     }
@@ -206,6 +241,7 @@ impl OrderedBatch {
             return Err(Error::Invalid("ordered wait position"));
         }
         self.flush(device, false)?;
+        self.readonly_entry_published = false;
         self.waits.push((self.recording.len(), producer));
         Ok(())
     }
@@ -241,6 +277,7 @@ impl OrderedBatch {
         self.check_cut(device)?;
         if transfers.is_empty() && !original.needs_linking() {
             self.flush(device, false)?;
+            self.readonly_entry_published = false;
             self.logical += 1;
             self.recording.lend(original.clone());
             return Ok(false);
@@ -251,6 +288,7 @@ impl OrderedBatch {
         match prepared {
             PreparedLink::Cached(program) => {
                 self.flush(device, false)?;
+                self.readonly_entry_published = false;
                 self.logical += 1;
                 self.recording.lend(program);
                 Ok(true)
@@ -273,6 +311,7 @@ impl OrderedBatch {
         self.check_cut(device)?;
         if transfers.is_empty() && !original.needs_linking() {
             self.flush(device, false)?;
+            self.readonly_entry_published = false;
             self.logical += 1;
             self.recording.lend(original.clone());
             return Ok(false);
@@ -282,6 +321,7 @@ impl OrderedBatch {
         match linked {
             Linked::Cached(program) => {
                 self.flush(device, false)?;
+                self.readonly_entry_published = false;
                 self.logical += 1;
                 self.recording.lend(program);
                 Ok(true)
@@ -361,17 +401,46 @@ impl OrderedBatch {
             });
         let group = recording::Group { first, tail };
         let independent = group.can_record_independently();
+        let group_readonly = cache.is_none() && independent && group.is_readonly_buffers();
+        let entry_mode = if self.readonly_entry_published && group_readonly {
+            super::stream::EntryBarrierMode::SkipReadonly
+        } else if !tail_cut && group_readonly {
+            self.readonly_entry_published = true;
+            super::stream::EntryBarrierMode::PublishReadonly
+        } else {
+            self.readonly_entry_published = false;
+            super::stream::EntryBarrierMode::Normal
+        };
+        // Defer CB-tail query/report flushes for non-cached multi-group batches so
+        // consecutive CBs share one coalesced WAIT copy + report dispatch instead of
+        // draining the GPU at every parallel slice boundary.
+        let multi_group = !tail_cut || self.recording.len() != 0;
+        let defer_tail_outputs = cache.is_none() && multi_group;
         if let Some(pool) = self.pool.as_deref().filter(|_| independent) {
-            self.recording.offer(device, pool, group, cache, tail_cut)?;
+            self.recording.offer(
+                device,
+                pool,
+                group,
+                cache,
+                tail_cut,
+                defer_tail_outputs,
+                entry_mode,
+            )?;
         } else {
             let reason = if independent {
                 recording::Inline::NoPool
             } else {
                 recording::Inline::OrderedState
             };
-            let (program, released) = self
-                .recording
-                .record_inline(device, group, reason, cache, tail_cut)?;
+            let (program, released) = self.recording.record_inline(
+                device,
+                group,
+                reason,
+                cache,
+                tail_cut,
+                defer_tail_outputs,
+                entry_mode,
+            )?;
             self.recording.lend_with_release(program, released);
         }
         self.pending_ops = 0;
@@ -398,9 +467,89 @@ impl BatchRecording {
     pub fn finish(self) -> Result<LinkedBatch, Error> {
         let mut batch = self.0;
         batch.recording.drain()?;
+        let has_deferred = batch.recording.programs.iter().any(|program| {
+            program
+                .0
+                .encoding()
+                .ok()
+                .is_some_and(|enc| enc.has_deferred_outputs())
+        });
+        if !has_deferred {
+            return Ok(LinkedBatch {
+                programs: batch.recording.programs,
+                waits: batch.waits,
+                tail_host_raw_released: batch.recording.tail_host_raw_released,
+            });
+        }
+        let revision = batch.cut.unwrap_or(0);
+        let orig_programs = std::mem::take(&mut batch.recording.programs);
+        let orig_waits = std::mem::take(&mut batch.waits);
+        let mut wait_iter = orig_waits.into_iter().peekable();
+        let mut out_programs = Vec::with_capacity(orig_programs.len() + 2);
+        let mut out_waits = Vec::new();
+        let mut pending: Option<super::outputs::Deferred> = None;
+        for (orig_idx, program) in orig_programs.into_iter().enumerate() {
+            let mut has_wait_here = false;
+            while wait_iter.peek().is_some_and(|(idx, _)| *idx == orig_idx) {
+                has_wait_here = true;
+                if let Some(deferred) = pending.take() {
+                    out_programs.push(super::outputs::compile_deferred(
+                        &batch.context,
+                        deferred,
+                        false,
+                        revision,
+                    )?);
+                }
+                let (_, sub) = wait_iter.next().unwrap();
+                out_waits.push((out_programs.len(), sub));
+            }
+            if !has_wait_here
+                && let Some(deferred) = pending.as_ref()
+                && program.0.observes_deferred(deferred.writes())
+            {
+                let deferred = pending.take().unwrap();
+                out_programs.push(super::outputs::compile_deferred(
+                    &batch.context,
+                    deferred,
+                    false,
+                    revision,
+                )?);
+            }
+            let next_deferred = program
+                .0
+                .encoding()
+                .ok()
+                .and_then(|enc| enc.take_deferred_outputs());
+            out_programs.push(program);
+            if let Some(next) = next_deferred {
+                match &mut pending {
+                    Some(acc) => acc.merge(next),
+                    None => pending = Some(next),
+                }
+            }
+        }
+        for (_, sub) in wait_iter {
+            if let Some(deferred) = pending.take() {
+                out_programs.push(super::outputs::compile_deferred(
+                    &batch.context,
+                    deferred,
+                    false,
+                    revision,
+                )?);
+            }
+            out_waits.push((out_programs.len(), sub));
+        }
+        if let Some(deferred) = pending.take() {
+            out_programs.push(super::outputs::compile_deferred(
+                &batch.context,
+                deferred,
+                batch.recording.tail_host_raw_released,
+                revision,
+            )?);
+        }
         Ok(LinkedBatch {
-            programs: batch.recording.programs,
-            waits: batch.waits,
+            programs: out_programs,
+            waits: out_waits,
             tail_host_raw_released: batch.recording.tail_host_raw_released,
         })
     }

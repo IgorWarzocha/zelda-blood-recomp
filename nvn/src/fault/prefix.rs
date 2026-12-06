@@ -26,7 +26,13 @@ unsafe impl Sync for Cohort {}
 
 impl Drop for Cohort {
     fn drop(&mut self) {
-        unsafe { self.bank.buffer.ctx.vk.destroy_command_pool(self.pool, None) };
+        unsafe {
+            self.bank
+                .buffer
+                .ctx
+                .vk
+                .destroy_command_pool(self.pool, None)
+        };
     }
 }
 
@@ -188,7 +194,12 @@ impl Prefix {
             .get_or_init(|| {
                 if self.cohort.direct {
                     fence_direct_read();
-                    read_verdict(&self.cohort.bank, self.cohort.mapped, self.lanes, self.value)
+                    read_verdict(
+                        &self.cohort.bank,
+                        self.cohort.mapped,
+                        self.lanes,
+                        self.value,
+                    )
                 } else {
                     let mapped = unsafe {
                         self.cohort

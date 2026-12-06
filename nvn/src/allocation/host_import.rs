@@ -3,7 +3,7 @@
 //! Exports `F_SEAL_SHRINK`-sealed `Shared` (`memfd`) slices as Linux `dma_buf` fds and
 //! imports them directly into Vulkan via `VkImportMemoryFdInfoKHR` (`DMA_BUF_BIT_EXT`).
 //! Bounds live imported BOs strictly (`<= MAX_HOST_IMPORT_BOS`) by importing large pools
-//! (`>= 4 MiB`) directly and coalescing smaller pools into aligned 16 MiB committed slabs.
+//! (`>= MIN_HOST_IMPORT_BYTES`) directly and coalescing smaller pools into aligned 64 MiB committed slabs.
 use super::{Buffer, GuestOrigin, Memory, Pool};
 use crate::{Device, Error, context::Context};
 use ash::vk;
@@ -24,9 +24,10 @@ pub const SLAB_SIZE: u64 = 64 << 20;
 /// Pools at or above this size get their own exact DMA-BUF BO unless already covered.
 pub const LARGE_POOL_THRESHOLD: u64 = SLAB_SIZE;
 /// Minimum new DMA-BUF BO size worth adding to RADV's `ws->global_bo_list`.
-/// Tiny isolated pools (< 1 MiB) that do not fall inside an existing slab use
-/// VMA `VM_ALWAYS_VALID` allocations instead of bloating every `vkQueueSubmit2`.
-pub const MIN_HOST_IMPORT_BYTES: u64 = 256 << 10;
+/// Tiny isolated boot-era pools (< 320 KiB) that do not fall inside an existing
+/// or coalesced >= 320 KiB committed slab use VMA `VM_ALWAYS_VALID` allocations
+/// instead of exhausting `MAX_HOST_IMPORT_BOS` before active scene pools load.
+pub const MIN_HOST_IMPORT_BYTES: u64 = 320 << 10;
 /// Hard ceiling on live imported DMA-BUF BOs to bound AMDGPU resident BO count and
 /// RADV `ws->global_bo_list` submission validation overhead (~12-24 large pools cover >97%).
 pub const MAX_HOST_IMPORT_BOS: usize = 192;
@@ -113,18 +114,14 @@ fn acquire_or_import(
     let pool_end = pool_start
         .checked_add(size)
         .ok_or(Error::Invalid("host import pool overflow"))?;
-    let mut guard = registry()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let mut guard = registry().lock().unwrap_or_else(|error| error.into_inner());
     let mut found = None;
     let mut same_memfd: Vec<(u64, u64)> = Vec::new();
     guard.retain(|weak| {
         let Some(slab) = weak.upgrade() else {
             return false;
         };
-        if slab.device_id == device_id
-            && slab.memfd == memfd
-            && slab.discard_epoch == discard_epoch
+        if slab.device_id == device_id && slab.memfd == memfd && slab.discard_epoch == discard_epoch
         {
             if found.is_none()
                 && slab.canonical_start <= pool_start
@@ -167,7 +164,11 @@ fn acquire_or_import(
     // Clip the suggested arena against existing live slabs on the same memfd/epoch
     // so growing heaps never double-pin overlapping GTT ranges while still covering
     // `[pool_start, pool_end)` with page-aligned bounds.
-    let align = ctx.renderer.host_import_alignment().unwrap_or(4096).max(4096);
+    let align = ctx
+        .renderer
+        .host_import_alignment()
+        .unwrap_or(4096)
+        .max(4096);
     for &(existing_start, existing_end) in &same_memfd {
         if existing_end <= pool_start && existing_end > import_start {
             let clipped = existing_end.next_multiple_of(align).min(pool_start);
@@ -185,7 +186,11 @@ fn acquire_or_import(
         }
     }
     import_size = import_end.saturating_sub(import_start);
-    if import_size == 0 || pool_start < import_start || pool_end > import_end {
+    if import_size == 0
+        || pool_start < import_start
+        || pool_end > import_end
+        || (size < MIN_HOST_IMPORT_BYTES && import_size < MIN_HOST_IMPORT_BYTES)
+    {
         return Ok(None);
     }
     let import_ptr = NonNull::new(import_start as *mut u8)

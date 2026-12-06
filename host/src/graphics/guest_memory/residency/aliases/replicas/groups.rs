@@ -25,7 +25,10 @@ impl Replicas {
 
     /// Exclusive identity persists across submits and bumps only when a
     /// subscribed `Ready` leaves `Producer::Exclusive`, is damaged, or is removed.
-    pub(in crate::graphics::guest_memory::residency::aliases) fn advance_exclusive_prefix(&mut self) {}
+    pub(in crate::graphics::guest_memory::residency::aliases) fn advance_exclusive_prefix(
+        &mut self,
+    ) {
+    }
 
     pub(super) fn bump_exclusive_identity(&mut self) {
         self.exclusive_identity = NEXT_OWNER

@@ -73,6 +73,15 @@ mod cut {
         pub fn clear(&mut self) {
             self.0.clear();
         }
+
+        pub fn merge(&mut self, other: Self) {
+            for (buf, ranges) in other.0 {
+                let entry = self.0.entry(buf).or_default();
+                for range in ranges.into_iter() {
+                    entry.insert(range.0, range.1);
+                }
+            }
+        }
     }
 }
 pub(super) use batch::{Compare, ReportBatch};
@@ -92,6 +101,93 @@ use crate::{Error, commands::Op, context::Context, hazards::Hazards, timestamp::
 use ash::vk;
 use batch::{Comparison, Target};
 use std::sync::Arc;
+
+pub(in crate::program) struct Deferred {
+    batches: Vec<batch::Batch>,
+    items: usize,
+    engine: Option<Arc<Engine>>,
+    writes: Writes,
+}
+
+impl Deferred {
+    pub fn writes(&self) -> &Writes {
+        &self.writes
+    }
+
+    pub fn merge(&mut self, other: Self) {
+        self.items += other.items;
+        if self.engine.is_none() {
+            self.engine = other.engine;
+        }
+        self.writes.merge(other.writes);
+        for batch in other.batches {
+            if let Some(last) = self.batches.last_mut() {
+                if let Err(batch) = last.try_merge(batch) {
+                    self.batches.push(batch);
+                }
+            } else {
+                self.batches.push(batch);
+            }
+        }
+    }
+}
+
+pub(in crate::program) fn compile_deferred(
+    ctx: &Arc<Context>,
+    deferred: Deferred,
+    tail_host_raw_release: bool,
+    revision: u64,
+) -> Result<crate::Program, Error> {
+    use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
+    let mut chain = super::stream::commands::Chain::new(
+        ctx,
+        None,
+        vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT,
+    );
+    let mut pending = Pending {
+        batches: deferred.batches,
+        items: deferred.items,
+        engine: deferred.engine,
+        writes: deferred.writes,
+        ..Pending::default()
+    };
+    let mut rendering = Rendering::default();
+    let mut buffer_work = [0u64; 4];
+    chain.segment(|cmd| {
+        pending.resolve(
+            ctx,
+            cmd,
+            Target::Deferred(P::COMPUTE_SHADER | P::ALL_TRANSFER | P::CLEAR),
+            &mut rendering,
+            &mut buffer_work,
+            Cause::Finish,
+            None,
+        )?;
+        if tail_host_raw_release {
+            let memory = vk::MemoryBarrier2::default()
+                .src_stage_mask(P::COMPUTE_SHADER | P::COPY | P::CLEAR)
+                .src_access_mask(A::SHADER_STORAGE_WRITE | A::TRANSFER_WRITE)
+                .dst_stage_mask(P::HOST)
+                .dst_access_mask(A::HOST_READ);
+            unsafe {
+                ctx.vk.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&memory)),
+                );
+            }
+        }
+        Ok(())
+    })?;
+    Ok(super::Compiled::from_deferred_outputs(
+        ctx,
+        chain.finish(),
+        pending.work,
+        pending.report_work,
+        pending.reports,
+        buffer_work,
+        revision,
+    ))
+}
 
 #[derive(Default)]
 pub(super) struct Pending {
@@ -179,6 +275,27 @@ impl Pending {
             })
             .is_break()
             .then_some(Cause::Draw)
+    }
+
+    pub fn has_pending(&self) -> bool {
+        self.items != 0
+    }
+
+    pub fn take_deferred(&mut self) -> Option<Deferred> {
+        if self.items == 0 {
+            return None;
+        }
+        let items = std::mem::take(&mut self.items);
+        self.last_reset = None;
+        let batches = std::mem::take(&mut self.batches);
+        let engine = self.engine.take();
+        let writes = std::mem::take(&mut self.writes);
+        Some(Deferred {
+            batches,
+            items,
+            engine,
+            writes,
+        })
     }
 
     pub fn observes(&self, spans: &[crate::allocation::Span]) -> bool {
@@ -271,7 +388,7 @@ impl Pending {
             )?;
         }
         self.writes.clear();
-        if matches!(target, Target::Ordinary(_)) {
+        if matches!(target, Target::Ordinary(_) | Target::Deferred(_)) {
             self.engine = None;
         }
         self.work[FUSED_COMPARE] += u64::from(compared);

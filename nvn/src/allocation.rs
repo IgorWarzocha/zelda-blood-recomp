@@ -276,13 +276,10 @@ impl Buffer {
                     vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
                 let (handle, memory, host, raw_mappable) = match placement {
                     Placement::PageTable => {
-                        let index = memory_type(
-                            ctx,
-                            r,
-                            coherent | vk::MemoryPropertyFlags::DEVICE_LOCAL,
-                        )
-                        .or_else(|| memory_type(ctx, r, coherent))
-                        .ok_or(Error::NoDevice("no coherent host heap for page table"))?;
+                        let index =
+                            memory_type(ctx, r, coherent | vk::MemoryPropertyFlags::DEVICE_LOCAL)
+                                .or_else(|| memory_type(ctx, r, coherent))
+                                .ok_or(Error::NoDevice("no coherent host heap for page table"))?;
                         let (handle, memory) =
                             create_aligned_buffer_type(ctx, &info, index, false, 4096, site)?;
                         (handle, memory, true, false)
@@ -337,8 +334,8 @@ impl Buffer {
                         let index =
                             system_buffer_type_with(ctx, r, vk::MemoryPropertyFlags::HOST_CACHED)
                                 .ok_or(Error::NoDevice(
-                                    "no cached system heap for packed texture capture",
-                                ))?;
+                                "no cached system heap for packed texture capture",
+                            ))?;
                         if !admit_capture.expect("capture budget")(r.size) {
                             return Ok(None);
                         }
@@ -360,7 +357,9 @@ impl Buffer {
                         // sampled decoded image and remain an upload source.
                         let system = system_buffer_type(ctx, r);
                         if require_system && system.is_none() {
-                            return Err(Error::NoDevice("no compatible nonlocal ASTC archive heap"));
+                            return Err(Error::NoDevice(
+                                "no compatible nonlocal ASTC archive heap",
+                            ));
                         }
                         use std::sync::atomic::{AtomicU64, Ordering};
                         static SEEN: AtomicU64 = AtomicU64::new(0);
@@ -432,9 +431,8 @@ impl Buffer {
             return Ok(None);
         };
         let address = unsafe {
-            ctx.vk.get_buffer_device_address(
-                &vk::BufferDeviceAddressInfo::default().buffer(handle),
-            )
+            ctx.vk
+                .get_buffer_device_address(&vk::BufferDeviceAddressInfo::default().buffer(handle))
         };
         if aligned_4k && address & 0xFFF != 0 {
             unsafe { ctx.vk.destroy_buffer(handle, None) };

@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use window::Window;
 
 const PARALLEL_MIN_DRAWS: usize = 20;
-const CHUNK_TARGET_DRAWS: usize = 32;
-const CHUNK_MAX_DRAWS: usize = 64;
+const CHUNK_TARGET_DRAWS: usize = 96;
+const CHUNK_MAX_DRAWS: usize = 160;
 
 struct ActiveChunkGuard(Arc<AtomicUsize>);
 

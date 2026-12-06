@@ -37,12 +37,15 @@ impl Gen {
             .filter(|i| i.binding.instructions.contains(&site))
             .cloned()
             .collect();
+        let fault_reporting = self.native_fault_reporting();
         let mut matched = self.false_id;
         for image in candidates {
             let element = self.native_image_element(image.lookup, key);
             let count = self.uconst(image.binding.count);
             let valid = spv_binary!(self.module, OpULessThan, self.bool_ty, element, count);
-            matched = spv_binary!(self.module, OpLogicalOr, self.bool_ty, matched, valid);
+            if fault_reporting {
+                matched = spv_binary!(self.module, OpLogicalOr, self.bool_ty, matched, valid);
+            }
             let body = self.module.id();
             let merge = self.module.id();
             self.module.selection_merge(merge);
@@ -88,14 +91,16 @@ impl Gen {
             self.module.branch(merge);
             self.module.label_id(merge);
         }
-        let fault = self.module.id();
-        let merge = self.module.id();
-        self.module.selection_merge(merge);
-        self.module.branch_cond(matched, merge, fault);
-        self.module.label_id(fault);
-        self.native_image_fault(handle, use_.access);
-        self.module.branch(merge);
-        self.module.label_id(merge);
+        if fault_reporting {
+            let fault = self.module.id();
+            let merge = self.module.id();
+            self.module.selection_merge(merge);
+            self.module.branch_cond(matched, merge, fault);
+            self.module.label_id(fault);
+            self.native_image_fault(handle, use_.access);
+            self.module.branch(merge);
+            self.module.label_id(merge);
+        }
         Ok(())
     }
 
@@ -132,25 +137,27 @@ impl Gen {
         self.module.label_id(finish);
         self.module.branch(joined);
         self.module.label_id(joined);
-        let matched = spv_result!(
-            self.module,
-            OpPhi,
-            self.bool_ty,
-            pair_id_ref_id_ref: [
-                (IdRef::from(self.false_id), IdRef::from(entry)),
-                (IdRef::from(matches), IdRef::from(finish)),
-            ]
-            .into_iter()
-            .collect()
-        );
-        let fault = self.module.id();
-        let merge = self.module.id();
-        self.module.selection_merge(merge);
-        self.module.branch_cond(matched, merge, fault);
-        self.module.label_id(fault);
-        self.native_image_fault(handle, ACCESS_READ);
-        self.module.branch(merge);
-        self.module.label_id(merge);
+        if self.native_fault_reporting() {
+            let matched = spv_result!(
+                self.module,
+                OpPhi,
+                self.bool_ty,
+                pair_id_ref_id_ref: [
+                    (IdRef::from(self.false_id), IdRef::from(entry)),
+                    (IdRef::from(matches), IdRef::from(finish)),
+                ]
+                .into_iter()
+                .collect()
+            );
+            let fault = self.module.id();
+            let merge = self.module.id();
+            self.module.selection_merge(merge);
+            self.module.branch_cond(matched, merge, fault);
+            self.module.label_id(fault);
+            self.native_image_fault(handle, ACCESS_READ);
+            self.module.branch(merge);
+            self.module.label_id(merge);
+        }
     }
 
     fn native_coordinate(&mut self, values: &[u32]) -> u32 {

@@ -219,6 +219,7 @@ pub(super) fn record(
                     None,
                     None,
                     probe.as_ref(),
+                    crate::output::AttachmentStores::default(),
                     || Ok(()),
                 )?;
                 helper_wrote |= scope.scope.write || *flush;
@@ -364,10 +365,12 @@ pub(super) fn record(
                     query.end(cmd, &mut samples);
                 }
                 for (offset, i) in region.enumerate() {
+                    let member = input.launch(entries, i);
                     rendering.accept(
-                        input.launch(entries, i),
+                        member,
                         DrawScope::from_continued(continued || offset != 0),
                         heap,
+                        member.attachment_stores(),
                     );
                 }
                 rendering.invalidate_draw_state();

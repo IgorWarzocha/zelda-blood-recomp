@@ -30,6 +30,9 @@ impl Gen {
         let mask = self.uconst((axes << 16) | if offset { axes << 20 } else { 0 });
         let invalid = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, policy.bits, mask);
         let supported = spv_binary!(self.module, OpIEqual, self.bool_ty, invalid, self.zero);
+        if !self.native_fault_reporting() {
+            return supported;
+        }
         let invalid = spv_unary!(self.module, OpLogicalNot, self.bool_ty, supported);
         let executed = spv_binary!(
             self.module,

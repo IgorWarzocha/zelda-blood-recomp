@@ -193,18 +193,31 @@ impl Cut<'_> {
             let pending_has_images = self.state.pending.current.has_any_images();
             let point_pools_image_free = match &images {
                 Images::Point(point, _) if accepted_has_images || pending_has_images => {
-                    let pools_clean = point.raw_pools_complete
-                        && !self.accepted.current.has_unmapped_images()
-                        && !self.state.pending.current.has_unmapped_images()
-                        && point.raw_pools.iter().all(|&serial| {
-                            self.accepted.current.pool_live_image_count(serial) == 0
-                                && self.state.pending.current.pool_live_image_count(serial) == 0
-                        });
-                    pools_clean
-                        || point.raw_envelope.as_ref().is_some_and(|env| {
-                            !self.accepted.current.may_have_image(env)
-                                && !self.state.pending.current.may_have_image(env)
-                        })
+                    let chunks_clean = !self
+                        .accepted
+                        .current
+                        .image_chunks()
+                        .intersects(&point.raw_chunks)
+                        && !self
+                            .state
+                            .pending
+                            .current
+                            .image_chunks()
+                            .intersects(&point.raw_chunks);
+                    chunks_clean || {
+                        let pools_clean = point.raw_pools_complete
+                            && !self.accepted.current.has_unmapped_images()
+                            && !self.state.pending.current.has_unmapped_images()
+                            && point.raw_pools.iter().all(|&serial| {
+                                self.accepted.current.pool_live_image_count(serial) == 0
+                                    && self.state.pending.current.pool_live_image_count(serial) == 0
+                            });
+                        pools_clean
+                            || point.raw_envelope.as_ref().is_some_and(|env| {
+                                !self.accepted.current.may_have_image(env)
+                                    && !self.state.pending.current.may_have_image(env)
+                            })
+                    }
                 }
                 _ => false,
             };
@@ -266,6 +279,12 @@ impl Cut<'_> {
                         if !accepted_has_images {
                             return false;
                         }
+                        if !accepted_current
+                            .image_chunks()
+                            .may_overlap_range(bounds.start, bounds.end)
+                        {
+                            return false;
+                        }
                         if let Some(pos) = accepted_gap_mru
                             .iter()
                             .position(|&(lo, hi)| lo < hi && lo <= bounds.start && bounds.end <= hi)
@@ -284,6 +303,12 @@ impl Cut<'_> {
                     },
                     |bounds| {
                         if !pending_has_images {
+                            return false;
+                        }
+                        if !pending_current
+                            .image_chunks()
+                            .may_overlap_range(bounds.start, bounds.end)
+                        {
                             return false;
                         }
                         if let Some(pos) = pending_gap_mru

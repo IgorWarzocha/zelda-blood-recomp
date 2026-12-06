@@ -1,11 +1,9 @@
 //! Physical recording slots are rented to retained programs, not guest lists.
 use crate::{Error, context::Context};
 use ash::vk;
-use std::{
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
 };
 
 const LANES: usize = 8;

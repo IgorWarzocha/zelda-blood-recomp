@@ -73,7 +73,11 @@ impl Batches {
     }
 
     pub fn begin(&self, cmd: vk::CommandBuffer) {
-        if self.0.first().is_some_and(|(_, b)| b.host_reset_supported()) {
+        if self
+            .0
+            .first()
+            .is_some_and(|(_, b)| b.host_reset_supported())
+        {
             return;
         }
         // Fallback for devices without Vulkan 1.2 hostQueryReset.
@@ -94,7 +98,11 @@ impl Batches {
 
     /// Host-reset all timestamp slots owned by a physically retired retained tape.
     pub fn host_reset(&self) {
-        if !self.0.first().is_some_and(|(_, b)| b.host_reset_supported()) {
+        if !self
+            .0
+            .first()
+            .is_some_and(|(_, b)| b.host_reset_supported())
+        {
             return;
         }
         let mut batches = self.0.iter().map(|(_, batch)| batch).peekable();

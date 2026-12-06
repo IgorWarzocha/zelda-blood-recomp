@@ -12,6 +12,7 @@ use crate::{
 use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
 use std::sync::Arc;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn record_op<'a>(
     ctx: &Arc<Context>,
     cmd: vk::CommandBuffer,
@@ -25,6 +26,7 @@ pub(super) fn record_op<'a>(
     sample_policy: SamplePolicy,
     coalesce_queries: bool,
     gate: Option<&crate::predicate::Gate>,
+    open_stores: Option<crate::output::AttachmentStores>,
     captures: &mut Vec<Capture>,
     before_execute: impl FnOnce(),
 ) -> Result<(), Error> {
@@ -99,19 +101,29 @@ pub(super) fn record_op<'a>(
         if let Some(capture) = &capture {
             capture.before(ctx, cmd);
         }
-        let reused = l.encode(cmd, scope, same_heap, prior, gate, probe.as_ref(), || {
-            if coalesce_queries {
-                let (owner, precise) = match sample_policy {
-                    SamplePolicy::Skip => (None, false),
-                    SamplePolicy::Binary => (l.samples.as_ref(), false),
-                    SamplePolicy::Precise => (l.samples.as_ref(), true),
-                };
-                samples.ensure_draw(cmd, owner, precise, continue_rendering)
-            } else {
-                let precise = sample_policy != SamplePolicy::Binary;
-                samples.begin_draw(cmd, l.samples.as_ref(), precise)
-            }
-        })?;
+        let stores = open_stores.unwrap_or_else(|| l.attachment_stores());
+        let reused = l.encode(
+            cmd,
+            scope,
+            same_heap,
+            prior,
+            gate,
+            probe.as_ref(),
+            stores,
+            || {
+                if coalesce_queries {
+                    let (owner, precise) = match sample_policy {
+                        SamplePolicy::Skip => (None, false),
+                        SamplePolicy::Binary => (l.samples.as_ref(), false),
+                        SamplePolicy::Precise => (l.samples.as_ref(), true),
+                    };
+                    samples.ensure_draw(cmd, owner, precise, continue_rendering)
+                } else {
+                    let precise = sample_policy != SamplePolicy::Binary;
+                    samples.begin_draw(cmd, l.samples.as_ref(), precise)
+                }
+            },
+        )?;
         for (sum, value) in rendering.draw_commands_removed.iter_mut().zip(reused) {
             *sum += value;
         }
@@ -119,7 +131,7 @@ pub(super) fn record_op<'a>(
             samples.end_draw(cmd);
         }
         if l.draw().is_some() {
-            rendering.accept(l, scope, heap);
+            rendering.accept(l, scope, heap, stores);
         }
         if let Some(capture) = capture {
             samples.end_draw(cmd);

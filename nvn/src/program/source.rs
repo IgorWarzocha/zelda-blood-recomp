@@ -42,6 +42,29 @@ pub(super) struct Source {
 }
 
 impl Source {
+    pub fn empty() -> Arc<Self> {
+        let source = Self {
+            identity: next_identity(),
+            ops: Vec::new(),
+            predicate_pieces: Default::default(),
+            mappings: Vec::new(),
+            timestamp_count: 0,
+            window_extent: None,
+            uploads: Vec::new(),
+            pending: Vec::new(),
+            pipelines_ready: AtomicBool::new(true),
+            admission_error: None,
+            demanded_pipeline: AtomicUsize::new(0),
+            uploads_ready: AtomicBool::new(true),
+            predicate_shape: OnceLock::new(),
+            client_plan: OnceLock::new(),
+            metadata: OnceLock::new(),
+            raw: Mutex::new(Some(Arc::new(Rows::new(Vec::new())))),
+        };
+        source.seal(Footprint::default());
+        Arc::new(source)
+    }
+
     pub fn detach(
         recording: Recording,
         window_extent: Option<[u32; 2]>,

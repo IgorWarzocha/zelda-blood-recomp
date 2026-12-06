@@ -9,7 +9,7 @@ pub(in crate::program) struct Commands {
     pub generated: Vec<vk::CommandBuffer>,
 }
 
-pub(super) struct Chain<'a> {
+pub(in crate::program) struct Chain<'a> {
     ctx: &'a Context,
     borrowed: Option<vk::CommandBuffer>,
     external: bool,

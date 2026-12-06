@@ -67,10 +67,11 @@ impl Gen {
         }
         let static_bank = word.bits(54, 5);
         let user_zero_bound = mode == 0
-            && self
-                .native
-                .as_ref()
-                .is_some_and(|n| n.fault_capture.is_none() && n.user_cbuf_end > 3 && (3..n.user_cbuf_end).contains(&static_bank));
+            && self.native.as_ref().is_some_and(|n| {
+                n.fault_capture.is_none()
+                    && n.user_cbuf_end > 3
+                    && (3..n.user_cbuf_end).contains(&static_bank)
+            });
         let vector_done = if components > 1 {
             let (bank, byte) = self.native_cbuf_coordinates(address, static_bank, mode == 2);
             let vector = self.native_cbuf_vector_begin(bank, byte, components, mode == 2);

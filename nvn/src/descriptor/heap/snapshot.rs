@@ -262,9 +262,7 @@ impl HeapPlan {
         };
         if resident {
             for &(binding, written, end, owner) in occupied.as_slice() {
-                if complete_bindings.as_slice().contains(&binding)
-                    || (written == 1 && end == 1)
-                {
+                if complete_bindings.as_slice().contains(&binding) || (written == 1 && end == 1) {
                     continue;
                 }
                 // A selected sparse product still follows its actual supplier.

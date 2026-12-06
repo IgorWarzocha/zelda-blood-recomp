@@ -330,12 +330,16 @@ impl AliasPrefix {
                     true
                 } else {
                     let acc_gen = accepted_current.image_insert_gen();
-                    if acc_gen != 0
-                        && summary.clean_accepted_gen.load(Ordering::Relaxed) == acc_gen
+                    if acc_gen != 0 && summary.clean_accepted_gen.load(Ordering::Relaxed) == acc_gen
                     {
                         true
                     } else {
-                        let clean = if !planes::buckets_intersect(
+                        let clean = if !accepted_current
+                            .image_chunks()
+                            .intersects(&summary.raw_chunks)
+                        {
+                            true
+                        } else if !planes::buckets_intersect(
                             summary.raw_buckets,
                             accepted_current.image_buckets(),
                         ) {
@@ -368,6 +372,11 @@ impl AliasPrefix {
                 if !accepted_clean {
                     false
                 } else if !pending_current.has_any_images() {
+                    true
+                } else if !pending_current
+                    .image_chunks()
+                    .intersects(&summary.raw_chunks)
+                {
                     true
                 } else if !planes::buckets_intersect(
                     summary.raw_buckets,
@@ -416,9 +425,7 @@ impl AliasPrefix {
             }
             for point in points {
                 if program.op_is_skipped(point.index)
-                    && (prepared.is_some()
-                        || !point.selection
-                        || program.bound_launch_count() != 0)
+                    && (prepared.is_some() || !point.selection || program.bound_launch_count() != 0)
                 {
                     if let Some(chosen) = &mut prepared {
                         let _ = chosen.next();

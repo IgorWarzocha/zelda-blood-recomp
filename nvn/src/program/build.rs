@@ -164,6 +164,7 @@ impl Compiled {
                 last_query_use: AtomicU64::new(0),
                 queries_dirty: AtomicBool::new(false),
                 _reports: recorded.reports,
+                deferred_outputs: std::sync::Mutex::new(recorded.deferred_outputs),
                 execution_bytes: execution_bytes::Captures::new(recorded.execution_bytes),
                 report_cuts: recorded.report_cuts,
                 has_shaders: recorded.has_shaders || !recorded.scene.is_empty(),
@@ -179,5 +180,55 @@ impl Compiled {
             checked: AtomicU64::new(revision),
             observation: Default::default(),
         })))
+    }
+
+    pub(super) fn from_deferred_outputs(
+        ctx: &Arc<Context>,
+        commands: stream::commands::Commands,
+        query_work: outputs::Work,
+        report_work: outputs::ReportWork,
+        reports: Vec<outputs::ReportBatch>,
+        buffer_work: [u64; 4],
+        revision: u64,
+    ) -> Program {
+        let mut work = WorkSummary::default();
+        work.query_flushes = query_work[3];
+        work.report_dispatches = report_work[0];
+        work.wait_copies = report_work[1];
+        work.query_values = report_work[2];
+        work.buffer_barriers = buffer_work[1];
+        Program(Arc::new(Self {
+            source: Source::empty(),
+            _bridges: Vec::new(),
+            _launches: LaunchOps::default(),
+            _report_cuts: Box::default(),
+            gate: crate::predicate::Gates::None,
+            gate_original: None,
+            tail: Box::default(),
+            product: Product::Ready(Encoding {
+                work,
+                samples: Arc::default(),
+                _tapes: Vec::new(),
+                last_generated_use: AtomicU64::new(0),
+                has_host_reset_queries: false,
+                last_query_use: AtomicU64::new(0),
+                queries_dirty: AtomicBool::new(false),
+                _reports: reports,
+                deferred_outputs: std::sync::Mutex::new(None),
+                execution_bytes: None,
+                report_cuts: Vec::new(),
+                has_shaders: true,
+                scene: Vec::new(),
+                timestamps: timestamps::Batches::default(),
+                slots: commands.slots,
+                commands: commands.handles,
+                generated_commands: commands.generated,
+                writes: Vec::new(),
+                seed_images: Vec::new(),
+            }),
+            ctx: ctx.clone(),
+            checked: AtomicU64::new(revision),
+            observation: Default::default(),
+        }))
     }
 }

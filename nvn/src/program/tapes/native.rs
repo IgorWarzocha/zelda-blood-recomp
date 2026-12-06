@@ -102,6 +102,7 @@ pub(super) fn record<'a>(
     let heap = launch.resident_heap_identity();
     let conditional = ash::ext::conditional_rendering::Device::new(&ctx.instance, &ctx.vk);
     let probe = launch.prepare_execution_probe(cmd);
+    let stores = launch.attachment_stores();
     launch.encode(
         cmd,
         DrawScope::from_continued(continued),
@@ -109,6 +110,7 @@ pub(super) fn record<'a>(
         rendering.prior_draw(),
         None,
         probe.as_ref(),
+        stores,
         || {
             if sample_policy != crate::program::stream::SamplePolicy::Skip {
                 query.begin(
@@ -137,7 +139,7 @@ pub(super) fn record<'a>(
     if sample_policy != crate::program::stream::SamplePolicy::Skip {
         query.end(cmd, samples);
     }
-    rendering.accept(launch, DrawScope::from_continued(continued), heap);
+    rendering.accept(launch, DrawScope::from_continued(continued), heap, stores);
     dependencies.record(entry.op);
     Ok(())
 }

@@ -322,7 +322,9 @@ record!(Specialization {
     vulkan_memory_model,
     readonly_constant_banks,
     qualified_constant_banks,
-    shader_fma
+    shader_fma,
+    fault_reporting,
+    alpha_test
 });
 
 /// Read each historical schema's actual fields. Earlier requests do not
@@ -331,7 +333,7 @@ pub(super) fn graphics_specialization_legacy(
     input: &mut &[u8],
     schema: u8,
 ) -> ReadResult<Specialization> {
-    if !(1..=8).contains(&schema) {
+    if !(1..=10).contains(&schema) {
         return Err("legacy graphics request schema");
     }
     let fault_capture = Codec::get(input)?;
@@ -350,21 +352,29 @@ pub(super) fn graphics_specialization_legacy(
     let runtime_sampled_images = schema >= 4 && bool::get(input)?;
     let vulkan_memory_model = schema >= 5 && bool::get(input)?;
     let readonly_constant_banks = if schema >= 6 { u32::get(input)? } else { 0 };
-    if schema >= 7 {
-        let _legacy_domain = bool::get(input)?;
-    }
+    let qualified_constant_banks = if schema >= 9 {
+        u32::get(input)?
+    } else {
+        if schema >= 7 {
+            let _legacy_domain = bool::get(input)?;
+        }
+        0
+    };
     let shader_fma = if schema >= 8 {
         FmaFeatures::get(input)?
     } else {
         FmaFeatures::default()
     };
+    let fault_reporting = schema >= 10 && bool::get(input)?;
     Ok(Specialization {
         fault_capture,
+        fault_reporting,
         cooperative_matrix,
         dynamic_texture_offsets,
         images,
         samplers,
         inputs,
+        alpha_test: false,
         fragment_outputs,
         subgroup_size,
         geometry_input,
@@ -375,7 +385,7 @@ pub(super) fn graphics_specialization_legacy(
         runtime_sampled_images,
         vulkan_memory_model,
         readonly_constant_banks,
-        qualified_constant_banks: 0,
+        qualified_constant_banks,
         shader_fma,
     })
 }

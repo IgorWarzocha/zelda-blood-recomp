@@ -78,7 +78,6 @@ pub(super) struct State {
     uniform_r2ur: Vec<u32>,
     pub lo: u32,
     pub hi: u32,
-    pub resolved: u32,
     pub cb_result: u32,
     pub image_policy_result: u32,
     user_cbuf_end: u32,
@@ -112,6 +111,7 @@ pub(super) struct State {
     pub fragment_depth: Option<(u32, u8)>,
     pub fragment_mask: Option<(u32, u8)>,
     pub fragment_alpha: bool,
+    pub alpha_test: bool,
     pub writes_rate: bool,
     mesh: Option<mesh::State>,
     matrix: Option<matrix::State>,
@@ -123,7 +123,7 @@ pub(super) struct State {
     image_cache: images::Cache,
     image_lookup_block: u32,
     image_lookup_cache: Vec<(u32, u32, bool, u32, Option<u32>)>,
-    image_flat_fallback: Option<images::FlatFallback>,
+    fault_reporting: bool,
     fault_capture: Option<faults::Writer>,
     fault_report: Option<faults::Reporter>,
     dynamic_texture_offsets: bool,
@@ -241,7 +241,6 @@ impl State {
             uniform_r2ur: uniform_broadcast::copies(guest.stage, insts, &guest.words),
             lo: 0,
             hi: 0,
-            resolved: 0,
             cb_result: 0,
             image_policy_result: 0,
             // C0/C2 are driver metadata and C1 is immutable source. C17 is
@@ -282,18 +281,19 @@ impl State {
             fragment_depth,
             fragment_mask,
             fragment_alpha: guest.info.fragment_mask & 8 != 0,
+            alpha_test: spec.alpha_test,
             images,
             metadata_queries: analysis.metadata_queries.clone(),
             samplers,
             image_cache,
             image_lookup_block: 0,
             image_lookup_cache: Vec::new(),
-            image_flat_fallback: None,
             mesh,
             matrix,
             matrix_layouts: Vec::new(),
             vertex_stage,
             writes_rate,
+            fault_reporting: spec.fault_reporting || spec.fault_capture,
             fault_capture: spec
                 .fault_capture
                 .then(|| faults::declare_capture(module, uint, uint64)),
@@ -329,7 +329,6 @@ impl State {
         let p64 = module.type_pointer(StorageClass::Function, self.uint64);
         self.lo = module.fn_var(p32);
         self.hi = module.fn_var(p32);
-        self.resolved = module.fn_var(p64);
         self.cb_result = module.fn_var(p32);
         self.image_policy_result = module.fn_var(p32);
         self.cas_seen = module.fn_var(p32);
@@ -339,6 +338,11 @@ impl State {
 }
 
 impl Gen {
+    #[inline]
+    pub(in crate::emit) fn native_fault_reporting(&self) -> bool {
+        self.native.as_ref().is_some_and(|n| n.fault_reporting)
+    }
+
     pub(super) fn native_mode(&self, word: crate::instruction::Word) -> Error {
         Error::Mode {
             index: self.native.as_ref().map_or(0, |n| n.site as usize / 16),
@@ -399,13 +403,23 @@ impl Gen {
     }
     pub(super) fn native_open(&mut self) {
         let Some(native) = &self.native else { return };
-        let (push, pointer, ty, stage, constant_banks, user_cbuf_end, fault_capture) = (
+        let (
+            push,
+            pointer,
+            ty,
+            stage,
+            constant_banks,
+            user_cbuf_end,
+            fault_reporting,
+            fault_capture,
+        ) = (
             native.push,
             native.push64,
             native.uint64,
             native.stage,
             native.constant_banks,
             native.user_cbuf_end,
+            native.fault_reporting,
             native.fault_capture.is_some(),
         );
         let stage = self.uconst(stage as u32);
@@ -417,7 +431,7 @@ impl Gen {
         self.native_root_snapshot_open(constant_banks);
         self.native_ssbo_hints_open();
         let mut cbuf_missing = [None; CBUF_COUNT];
-        if !fault_capture {
+        if fault_reporting && !fault_capture {
             for bank in 3..user_cbuf_end {
                 if constant_banks & (1 << bank) == 0 {
                     continue;

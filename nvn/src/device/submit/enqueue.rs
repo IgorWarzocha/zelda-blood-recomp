@@ -446,9 +446,9 @@ impl Device {
             }
         }
         let epoch_before_first_wait = own_wait.is_none() && deferred.is_none();
-        let last_wait_at = merged
-            .last()
-            .map(|(at, _)| *at + usize::from(epoch.is_some() && (*at != 0 || epoch_before_first_wait)));
+        let last_wait_at = merged.last().map(|(at, _)| {
+            *at + usize::from(epoch.is_some() && (*at != 0 || epoch_before_first_wait))
+        });
         let has_tail_snapshot_cmd = snapshot
             .as_ref()
             .is_some_and(|s| s.copy_command().is_some() || s.diagnostic_command().is_some());

@@ -431,7 +431,9 @@ impl Selections {
                 shard.trim(scope, &mut dropped, sweep_stale);
             }
             drop(shard);
-            drop(dropped);
+            if !dropped.is_empty() {
+                crate::graphics::guest_commands::offload_drop(dropped);
+            }
             return Ok(selected);
         }
     }
@@ -487,7 +489,9 @@ impl Selections {
             let mut shard = shard_lock.write().unwrap();
             shard.finish(key, material, scope, &mut dropped);
         }
-        drop(dropped);
+        if !dropped.is_empty() {
+            crate::graphics::guest_commands::offload_drop(dropped);
+        }
     }
 }
 

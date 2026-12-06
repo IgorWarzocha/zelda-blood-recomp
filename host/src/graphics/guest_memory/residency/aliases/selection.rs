@@ -119,6 +119,7 @@ pub(in crate::graphics::guest_memory) struct AliasPoint {
     pub(super) writers: Option<replicas::WriterProof>,
     pub(super) selector_writers: OnceLock<ImageWriters>,
     pub(super) raw_pools: smallvec::SmallVec<[u64; 4]>,
+    pub(super) raw_chunks: planes::ImageChunkMap,
     pub(super) raw_pools_complete: bool,
     pub(super) has_raw_writes: bool,
     pub(super) raw_envelope: Option<Range<u64>>,
@@ -381,7 +382,9 @@ impl StridedCache {
         if count == 0 {
             return (physical, physical);
         }
-        let end = physical.saturating_add((count - 1).saturating_mul(u64::from(step))).saturating_add(4);
+        let end = physical
+            .saturating_add((count - 1).saturating_mul(u64::from(step)))
+            .saturating_add(4);
         (physical, end)
     }
 
@@ -462,7 +465,8 @@ impl AliasPoint {
                     {
                         whole_program_safe.set(false);
                     }
-                    if let Some(&(_, w)) = recorded_words.iter().find(|&&(a, _)| a == input.physical)
+                    if let Some(&(_, w)) =
+                        recorded_words.iter().find(|&&(a, _)| a == input.physical)
                     {
                         return Some(w);
                     }
@@ -785,13 +789,7 @@ impl AliasPoint {
         &self,
         blocked: impl Fn(u64, u64) -> bool,
         read: impl FnMut(nvn::TextureInput) -> Option<u32>,
-        strided: impl FnMut(
-            u64,
-            u32,
-            u64,
-            Option<(u32, u32, u32)>,
-            Option<&mut dyn FnMut(u32)>,
-        ) -> bool,
+        strided: impl FnMut(u64, u32, u64, Option<(u32, u32, u32)>, Option<&mut dyn FnMut(u32)>) -> bool,
         diag: Option<&mut diag::BridgeDiag>,
     ) -> Option<Vec<Option<Vec<usize>>>> {
         let mut out = Vec::new();

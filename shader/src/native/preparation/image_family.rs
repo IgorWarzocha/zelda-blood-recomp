@@ -54,6 +54,7 @@ pub fn image_preparation_family(
         return Err(UnsupportedStage);
     }
     if prior.fault_capture
+        || prior.fault_reporting
         || analysis.global_access & ACCESS_WRITE != 0
         || analysis
             .images
@@ -172,7 +173,7 @@ pub fn image_preparation_projection(
     prior: &Specialization,
 ) -> Result<Option<ImagePreparationProjection>, ImagePreparationRejection> {
     use ImagePreparationRejection::*;
-    if prior.fault_capture {
+    if prior.fault_capture || prior.fault_reporting {
         return Err(MutableSource);
     }
     if !(2..=MAX_PROJECTION_GROUPS).contains(&prior.images.len()) {

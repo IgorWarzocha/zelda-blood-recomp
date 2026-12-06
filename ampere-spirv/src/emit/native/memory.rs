@@ -86,10 +86,7 @@ impl Gen {
             });
         } else if op == 0x992 {
             let scope = word.bits(76, 3);
-            if word.word(1) != 0
-                || word.word(2) != scope << 12
-                || !matches!(scope, 0 | 2 | 3 | 5)
-            {
+            if word.word(1) != 0 || word.word(2) != scope << 12 || !matches!(scope, 0 | 2 | 3 | 5) {
                 return Err(self.native_mode(word));
             }
             let scope = if scope == 0 { 2 } else { 1 };
@@ -184,8 +181,8 @@ impl Gen {
         let offset_imm = word.bits(40, 24);
         let extent = bytes * components;
         let static_offset = (base_reg == 255 && uniform_reg == 63).then_some(offset_imm);
-        let statically_in_bounds = static_offset
-            .is_some_and(|off| size >= extent && off <= size - extent);
+        let statically_in_bounds =
+            static_offset.is_some_and(|off| size >= extent && off <= size - extent);
         let (address, done) = if statically_in_bounds {
             (self.uconst(offset_imm), None)
         } else {
@@ -207,20 +204,24 @@ impl Gen {
                 self.false_id
             };
             let body = self.module.id();
-            let fault = self.module.id();
             let done = self.module.id();
             self.module.selection_merge(done);
-            self.module.branch_cond(valid, body, fault);
-            self.module.label_id(fault);
-            let guest = self.native_widen(address);
-            self.native_fault(
-                guest,
-                extent,
-                if store { ACCESS_WRITE } else { ACCESS_READ }
-                    | if shared { ACCESS_SHARED } else { ACCESS_LOCAL },
-                site,
-            );
-            self.module.branch(done);
+            if self.native_fault_reporting() {
+                let fault = self.module.id();
+                self.module.branch_cond(valid, body, fault);
+                self.module.label_id(fault);
+                let guest = self.native_widen(address);
+                self.native_fault(
+                    guest,
+                    extent,
+                    if store { ACCESS_WRITE } else { ACCESS_READ }
+                        | if shared { ACCESS_SHARED } else { ACCESS_LOCAL },
+                    site,
+                );
+                self.module.branch(done);
+            } else {
+                self.module.branch_cond(valid, body, done);
+            }
             self.module.label_id(body);
             (address, Some(done))
         };

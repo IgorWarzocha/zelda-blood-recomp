@@ -40,6 +40,7 @@ pub(crate) struct Module {
     preserve_contraction: Option<bool>,
     no_contraction_candidates: Vec<u32>,
     current_block: u32,
+    has_discard: bool,
 }
 
 impl Module {
@@ -357,7 +358,12 @@ impl Module {
         self.emit(OpReturn);
     }
     pub(crate) fn kill(&mut self) {
+        self.has_discard = true;
         self.emit(OpKill);
+    }
+
+    pub(crate) fn has_discard(&self) -> bool {
+        self.has_discard
     }
     pub(crate) fn function_end(&mut self) {
         self.emit(OpFunctionEnd);

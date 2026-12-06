@@ -51,7 +51,10 @@ pub(super) fn ranges(spec: &Specialization) -> Result<BTreeMap<u32, Range>, Erro
     if directory {
         let groups = u32::try_from(counts.len()).map_err(|_| Error::ImageBinding { binding: 0 })?;
         for (index, (binding, count)) in counts.into_iter().enumerate() {
-            let is_sampler = spec.samplers.iter().any(|sampler| sampler.binding == binding);
+            let is_sampler = spec
+                .samplers
+                .iter()
+                .any(|sampler| sampler.binding == binding);
             let runtime_image = spec.images.iter().any(|image| {
                 image.binding == binding && image.runtime_array(spec.runtime_sampled_images)
             });
@@ -118,6 +121,11 @@ impl Gen {
     }
 
     pub(super) fn native_image_map_row(&mut self, range: Range, handle: u32) -> (u32, u32) {
+        if let Some(header) = range.header {
+            let (element, retained_policy) =
+                self.native_runtime_image_lookup(range.binding, header, handle, true);
+            return (element, retained_policy.unwrap());
+        }
         let element = self.native_image_map_element(range, handle, true);
         let policy = self.native.as_ref().unwrap().image_policy_result;
         (element, self.module.load(self.uint_ty, policy))

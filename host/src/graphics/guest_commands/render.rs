@@ -123,7 +123,7 @@ use std::{
 pub(super) struct Cache {
     pipelines: pipelines::Cache,
     vertex_layouts: RwLock<FastHashMap<VertexKey, Arc<VertexLayout>>>,
-    fragment_interfaces: RwLock<HashMap<Arc<[vk::Format]>, Arc<GraphicsInterface>>>,
+    fragment_interfaces: RwLock<HashMap<(Arc<[vk::Format]>, bool), Arc<GraphicsInterface>>>,
 }
 
 impl Cache {
@@ -135,25 +135,27 @@ impl Cache {
         self.pipelines.demand()
     }
 
-    fn fragment_interface<'a>(&self, targets: &'a Attachments) -> &'a Arc<GraphicsInterface> {
+    fn fragment_interface<'a>(
+        &self,
+        targets: &'a Attachments,
+        alpha_test: bool,
+    ) -> &'a Arc<GraphicsInterface> {
         // One nomination per original targets owner, not per draw or per
         // vertex/fragment pairing. Distinct target objects share equivalent IO.
-        targets.fragment_interface(|| {
-            if let Some(hit) = self
-                .fragment_interfaces
-                .read()
-                .unwrap()
-                .get(&targets.formats)
-                .cloned()
-            {
+        targets.fragment_interface(alpha_test, || {
+            let key = (targets.formats.clone(), alpha_test);
+            if let Some(hit) = self.fragment_interfaces.read().unwrap().get(&key).cloned() {
                 return hit;
             }
             self.fragment_interfaces
                 .write()
                 .unwrap()
-                .entry(targets.formats.clone())
+                .entry(key)
                 .or_insert_with(|| {
-                    let mut interface = GraphicsInterface::default();
+                    let mut interface = GraphicsInterface {
+                        alpha_test,
+                        ..GraphicsInterface::default()
+                    };
                     interface.color_formats(targets.formats.iter().copied());
                     Arc::new(interface)
                 })

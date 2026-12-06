@@ -13,14 +13,46 @@ impl Gen {
         // Reset before another entry function can reuse this emission state:
         // cached IDs must dominate their uses in the current function.
         self.native.as_mut().unwrap().root_snapshot = Snapshot::default();
+        let (global_access, has_images, fragment_alpha, alpha_test, fault_reporting) = {
+            let n = self.native.as_ref().unwrap();
+            (
+                n.global_access,
+                !n.images.is_empty() || !n.samplers.is_empty(),
+                n.fragment_alpha,
+                n.alpha_test,
+                n.fault_reporting,
+            )
+        };
         let mut snapshot = Snapshot::default();
-        for word in [1, 2, 3, ROOT_FAULT_WORD + 2, ROOT_FAULT_WORD + 3] {
-            let value = self.native_root32(word);
-            snapshot.words32.insert(word, value);
+        if global_access {
+            snapshot.words32.insert(1, self.native_root32(1));
+            snapshot
+                .words64
+                .insert(ROOT_MEMORY_WORD, self.native_root64(ROOT_MEMORY_WORD));
         }
-        for word in [ROOT_MEMORY_WORD, ROOT_IMAGES_WORD, ROOT_FAULT_WORD] {
-            let value = self.native_root64(word);
-            snapshot.words64.insert(word, value);
+        if has_images {
+            snapshot.words32.insert(2, self.native_root32(2));
+            snapshot
+                .words64
+                .insert(ROOT_IMAGES_WORD, self.native_root64(ROOT_IMAGES_WORD));
+        }
+        if self.stage == Stage::Fragment && alpha_test {
+            snapshot.words32.insert(3, self.native_root32(3));
+            if fragment_alpha {
+                snapshot
+                    .words32
+                    .insert(ROOT_FAULT_WORD + 2, self.native_root32(ROOT_FAULT_WORD + 2));
+            }
+        }
+        if matches!(self.stage, Stage::Mesh | Stage::Task) {
+            snapshot
+                .words32
+                .insert(ROOT_FAULT_WORD + 3, self.native_root32(ROOT_FAULT_WORD + 3));
+        }
+        if fault_reporting {
+            snapshot
+                .words64
+                .insert(ROOT_FAULT_WORD, self.native_root64(ROOT_FAULT_WORD));
         }
         for bank in 0..CBUF_COUNT as u32 {
             if used_banks & (1 << bank) == 0 {

@@ -163,7 +163,13 @@ impl ScalarProgram {
             memo[slot] = (id, val);
             Some(val)
         }
-        eval_node(&self.0.plan.nodes, &self.0.plan.words, &mut memo, root, read)
+        eval_node(
+            &self.0.plan.nodes,
+            &self.0.plan.words,
+            &mut memo,
+            root,
+            read,
+        )
     }
 
     /// Immutable dependency membership, including every conditional arm.

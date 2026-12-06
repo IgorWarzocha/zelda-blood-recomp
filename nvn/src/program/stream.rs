@@ -4,9 +4,9 @@ use crate::{
     Error, commands::Op, context::Context, hazards::Hazards, predicate::Gate, surface::Surface,
 };
 use std::sync::Arc;
-pub(super) mod commands;
+pub(in crate::program) mod commands;
 mod recording;
-pub(super) use recording::{record_owned, with_tail_host_raw_release};
+pub(super) use recording::{EntryBarrierMode, record_owned, with_ordered_encoding};
 mod tiling {
     //! Pack a consecutive run without crossing a pending report consumer.
     use super::{Hazards, Images, Op, outputs};
@@ -214,6 +214,7 @@ pub(super) struct Recorded {
     pub query_work: outputs::Work,
     pub report_work: outputs::ReportWork,
     pub reports: Vec<outputs::ReportBatch>,
+    pub deferred_outputs: Option<outputs::Deferred>,
     pub report_cuts: Vec<super::observation::ReportCut>,
     pub dependency_work: [u64; 12],
     pub sample_policy_work: [u64; 3],
@@ -260,9 +261,10 @@ impl<'a> Prepared<'a> {
         cache: &Arc<tapes::Cache>,
         tape_work: &mut [u64; tapes::WORK],
     ) -> Result<(), Error> {
-        // Pure native draw islands now record as reusable secondary CBs with
-        // zero primary-CB split and zero DGC PFP_SYNC_ME, so 4+ draws pay off.
-        const MIN_RETAINED_ISLAND_DRAWS: usize = 4;
+        // Pure native draw islands record as reusable secondary CBs with zero
+        // primary-CB split and zero DGC PFP_SYNC_ME; require 8+ draws so tiny
+        // islands do not add two extra render-pass cuts inside a large pass.
+        const MIN_RETAINED_ISLAND_DRAWS: usize = 8;
         let mut at = 0;
         while at < self.entries.len() {
             let pairable = |entry: &Entry<'_>| {

@@ -103,6 +103,7 @@ impl Gen {
                 (sampler, element, valid, policy)
             })
             .collect();
+        let fault_reporting = self.native_fault_reporting();
         if samplers.len() == 1 && !candidates.is_empty() {
             // Fast short-circuiting else-if chain: a texture handle belongs to
             // at most one image binding class, so stop after the first match
@@ -115,8 +116,9 @@ impl Gen {
             } else {
                 operands.offset.is_some()
             };
-            let mut merges = Vec::with_capacity(candidates.len());
-            for image in candidates {
+            let count_candidates = candidates.len();
+            let mut merges = Vec::with_capacity(count_candidates);
+            for (index, image) in candidates.into_iter().enumerate() {
                 let element = self.native_image_element(image.lookup, texture);
                 let count = self.uconst(image.binding.count);
                 let image_valid =
@@ -128,9 +130,14 @@ impl Gen {
                     image_valid,
                     sampler_valid
                 );
+                let last_without_fault = !fault_reporting && index + 1 == count_candidates;
                 let hit = self.module.id();
-                let miss = self.module.id();
                 let merge = self.module.id();
+                let miss = if last_without_fault {
+                    merge
+                } else {
+                    self.module.id()
+                };
                 self.module.selection_merge(merge);
                 self.module.branch_cond(directory_valid, hit, miss);
                 self.module.label_id(hit);
@@ -142,11 +149,16 @@ impl Gen {
                     self.true_id,
                     sampler_handle,
                 );
-                let run_body = self.module.id();
-                let hit_done = self.module.id();
-                self.module.selection_merge(hit_done);
-                self.module.branch_cond(supported, run_body, hit_done);
-                self.module.label_id(run_body);
+                let hit_done = if supported == self.true_id {
+                    None
+                } else {
+                    let run_body = self.module.id();
+                    let hit_done = self.module.id();
+                    self.module.selection_merge(hit_done);
+                    self.module.branch_cond(supported, run_body, hit_done);
+                    self.module.label_id(run_body);
+                    Some(hit_done)
+                };
                 let image_id = self.native_descriptor(
                     image.variable,
                     image.pointer,
@@ -182,13 +194,21 @@ impl Gen {
                     0xb6c | 0xf6c => self.native_gradient(word, &image, sampled, policy)?,
                     _ => self.native_sample(word, &operands, &image, sampled, gradients, policy)?,
                 }
-                self.module.branch(hit_done);
-                self.module.label_id(hit_done);
+                if let Some(hit_done) = hit_done {
+                    self.module.branch(hit_done);
+                    self.module.label_id(hit_done);
+                }
                 self.module.branch(merge);
-                self.module.label_id(miss);
-                merges.push(merge);
+                if last_without_fault {
+                    self.module.label_id(merge);
+                } else {
+                    self.module.label_id(miss);
+                    merges.push(merge);
+                }
             }
-            self.native_image_fault(handle, ACCESS_READ);
+            if fault_reporting {
+                self.native_image_fault(handle, ACCESS_READ);
+            }
             for merge in merges.into_iter().rev() {
                 self.module.branch(merge);
                 self.module.label_id(merge);
@@ -214,13 +234,15 @@ impl Gen {
                     image_valid,
                     sampler_valid
                 );
-                matched = spv_binary!(
-                    self.module,
-                    OpLogicalOr,
-                    self.bool_ty,
-                    matched,
-                    directory_valid
-                );
+                if fault_reporting {
+                    matched = spv_binary!(
+                        self.module,
+                        OpLogicalOr,
+                        self.bool_ty,
+                        matched,
+                        directory_valid
+                    );
+                }
                 let supported = self.native_sampler_supported(
                     word,
                     &image,
@@ -229,20 +251,17 @@ impl Gen {
                     directory_valid,
                     sampler_handle,
                 );
-                let sampler_valid = spv_binary!(
-                    self.module,
-                    OpLogicalAnd,
-                    self.bool_ty,
-                    sampler_valid,
-                    supported
-                );
-                let valid = spv_binary!(
-                    self.module,
-                    OpLogicalAnd,
-                    self.bool_ty,
-                    image_valid,
-                    sampler_valid
-                );
+                let valid = if supported == self.true_id {
+                    directory_valid
+                } else {
+                    spv_binary!(
+                        self.module,
+                        OpLogicalAnd,
+                        self.bool_ty,
+                        directory_valid,
+                        supported
+                    )
+                };
                 let body = self.module.id();
                 let merge = self.module.id();
                 self.module.selection_merge(merge);
@@ -289,14 +308,16 @@ impl Gen {
                 self.module.label_id(merge);
             }
         }
-        let fault = self.module.id();
-        let merge = self.module.id();
-        self.module.selection_merge(merge);
-        self.module.branch_cond(matched, merge, fault);
-        self.module.label_id(fault);
-        self.native_image_fault(handle, ACCESS_READ);
-        self.module.branch(merge);
-        self.module.label_id(merge);
+        if fault_reporting {
+            let fault = self.module.id();
+            let merge = self.module.id();
+            self.module.selection_merge(merge);
+            self.module.branch_cond(matched, merge, fault);
+            self.module.label_id(fault);
+            self.native_image_fault(handle, ACCESS_READ);
+            self.module.branch(merge);
+            self.module.label_id(merge);
+        }
         Ok(())
     }
 

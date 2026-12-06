@@ -23,7 +23,7 @@ impl Gen {
         fault: bool,
     ) -> u32 {
         let physical = self.native_page_table_resolve(guest, bytes, access);
-        if fault {
+        if fault && self.native_fault_reporting() {
             let zero = self.native_u64(0);
             let missing = spv_binary!(self.module, OpIEqual, self.bool_ty, physical, zero);
             let failed = self.module.id();

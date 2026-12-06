@@ -178,8 +178,9 @@ impl TextureBinding {
         let size = self.layout.size;
         let end = add(base, size)?;
         let addr = GuestAddr::new(base);
+        let want_storage = self.is_storage();
         let (key, _) = self
-            .share_key(device)?
+            .share_key_for(device, want_storage)?
             .expect("physical CPU-backed texture key");
         let (existing, budget) = {
             let shared = self.owner.shared.lock().map_err(fault)?;
@@ -209,7 +210,10 @@ impl TextureBinding {
                     .reuse(key, Some((bytes, range)))
             {
                 match found {
-                    sharing::Shared::Surface(image) => state.surface = Some(image),
+                    sharing::Shared::Surface(image) => {
+                        state.surface = Some(image);
+                        state.surface_has_storage = want_storage;
+                    }
                     sharing::Shared::Packed(seed) => state.captured = Some(seed),
                 }
                 return Ok(true);

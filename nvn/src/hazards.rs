@@ -108,6 +108,23 @@ mod scope {
                 && (!current.conditional_write || self.conditional_write)
         }
 
+        pub fn readonly_all(caps: &GpuCaps) -> Self {
+            Self::from_scope(Scope::new(
+                crate::texture::shader_stages(caps)
+                    | P::VERTEX_ATTRIBUTE_INPUT
+                    | P::INDEX_INPUT
+                    | P::DRAW_INDIRECT
+                    | P::CONDITIONAL_RENDERING_EXT,
+                A::SHADER_READ
+                    | A::UNIFORM_READ
+                    | A::VERTEX_ATTRIBUTE_READ
+                    | A::INDEX_READ
+                    | A::INDIRECT_COMMAND_READ
+                    | A::CONDITIONAL_RENDERING_READ_EXT,
+                false,
+            ))
+        }
+
         pub fn entry(self, caps: &GpuCaps) -> Option<vk::MemoryBarrier2<'static>> {
             if self.scope.stages.is_empty() {
                 return None;
@@ -126,10 +143,11 @@ mod scope {
             if caps.task_shader {
                 stages |= P::TASK_SHADER_EXT;
             }
-            let mut access = A::MEMORY_WRITE;
+            // Only buffer-writing accesses need availability here (never CB/DB
+            // attachment caches, and Vulkan WAR never uses read flags in srcAccess).
+            let access = A::SHADER_WRITE | A::TRANSFER_WRITE;
             if self.scope.write {
                 stages |= P::VERTEX_ATTRIBUTE_INPUT | P::INDEX_INPUT | P::DRAW_INDIRECT;
-                access |= A::MEMORY_READ;
             }
             if self.conditional_write {
                 stages |= P::CONDITIONAL_RENDERING_EXT;

@@ -466,7 +466,7 @@ impl UsedRegisters {
             if let Some((_, register)) = n.fragment_mask {
                 used.reg(u32::from(register));
             }
-            if n.fragment_alpha {
+            if n.fragment_alpha && n.alpha_test {
                 used.reg(3);
             }
         }

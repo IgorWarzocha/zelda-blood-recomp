@@ -157,8 +157,8 @@ mod sampled;
 mod samplers;
 pub use arrays::{SampledArray, SampledBinding, SampledPage};
 pub use heap::SampledArrayOwner;
-pub use sampled::{SampledGroup, SampledRow, SampledRows};
 pub(crate) use sampled::SurfaceSlice;
+pub use sampled::{SampledGroup, SampledRow, SampledRows};
 pub use samplers::{SamplerArray, SamplerGroup};
 
 /// A checked sampled view whose backing can be realized during ordered alias
@@ -341,8 +341,12 @@ impl DescriptorMaterial {
             let super::DescriptorValue::Texture(view) = &row.value else {
                 return None;
             };
-            (row.write && view.info().usage.contains(ash::vk::ImageUsageFlags::STORAGE))
-                .then_some((row.binding, row.element, view))
+            (row.write
+                && view
+                    .info()
+                    .usage
+                    .contains(ash::vk::ImageUsageFlags::STORAGE))
+            .then_some((row.binding, row.element, view))
         })
     }
 

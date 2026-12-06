@@ -10,12 +10,14 @@ pub(super) struct Key {
     pool: u64,
     storage: u64,
     desc: TexDesc,
+    image_storage: bool,
 }
 
 impl TextureBinding {
-    pub(super) fn share_key(
+    pub(super) fn share_key_for(
         &self,
         device: &nvn::Preparation,
+        image_storage: bool,
     ) -> Result<Option<(Key, Box<[nvn::WeakMapWitness]>)>, BootFault> {
         let pool = &self.owner.pool;
         let witnesses = if pool.is_virtual() {
@@ -27,14 +29,15 @@ impl TextureBinding {
         } else {
             Box::new([])
         };
-        Ok(Some((self.storage_key(), witnesses)))
+        Ok(Some((self.storage_key(image_storage), witnesses)))
     }
 
     /// The admitted preparation lease keeps this original pool and external
     /// initializer epoch fixed. This lends storage, never current byte authority.
-    pub(super) fn lend_device_surface(
+    pub(super) fn lend_device_surface_for(
         &self,
         _device: &nvn::Preparation,
+        image_storage: bool,
     ) -> Result<Option<nvn::Surface>, BootFault> {
         if self.owner.pool.source.is_some() {
             return Ok(None);
@@ -48,14 +51,15 @@ impl TextureBinding {
             .shared
             .lock()
             .map_err(fault)?
-            .lend_device(self.storage_key()))
+            .lend_device(self.storage_key(image_storage)))
     }
 
-    fn storage_key(&self) -> Key {
+    fn storage_key(&self, image_storage: bool) -> Key {
         Key {
             pool: self.owner.pool.serial,
             storage: self.storage,
             desc: self.desc,
+            image_storage,
         }
     }
 }

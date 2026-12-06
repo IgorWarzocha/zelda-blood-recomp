@@ -115,8 +115,10 @@ impl SampledRows {
         lookup: Arc<dyn crate::metadata::ScalarOwner>,
         arrays: &SampledArrayOwner,
     ) -> Self {
-        let mut surfaces =
-            platform::fast_hash::FastHashMap::with_capacity_and_hasher(rows.len(), Default::default());
+        let mut surfaces = platform::fast_hash::FastHashMap::with_capacity_and_hasher(
+            rows.len(),
+            Default::default(),
+        );
         let mut deferred = 0;
         for row in &rows {
             match row {

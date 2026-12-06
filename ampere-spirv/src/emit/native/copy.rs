@@ -49,14 +49,18 @@ impl Gen {
         let aligned = spv_binary!(self.module, OpIEqual, self.bool_ty, alignment, self.zero);
         let valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, bounded, aligned);
         let body = self.module.id();
-        let fault = self.module.id();
         let done = self.module.id();
         self.module.selection_merge(done);
-        self.module.branch_cond(valid, body, fault);
-        self.module.label_id(fault);
-        let failed = self.native_widen(address);
-        self.native_fault(failed, 16, ACCESS_SHARED | ACCESS_WRITE, site);
-        self.module.branch(done);
+        if self.native_fault_reporting() {
+            let fault = self.module.id();
+            self.module.branch_cond(valid, body, fault);
+            self.module.label_id(fault);
+            let failed = self.native_widen(address);
+            self.native_fault(failed, 16, ACCESS_SHARED | ACCESS_WRITE, site);
+            self.module.branch(done);
+        } else {
+            self.module.branch_cond(valid, body, done);
+        }
         self.module.label_id(body);
         let read = self.module.id();
         let zero = self.module.id();
@@ -99,25 +103,41 @@ impl Gen {
             );
             let valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, resident, ok_addr);
             let vector = self.module.id();
-            let fault = self.module.id();
             let loaded = self.module.id();
             self.module.selection_merge(loaded);
-            self.module.branch_cond(valid, vector, fault);
-            self.module.label_id(vector);
-            let ty = self.module.type_vector(self.uint_ty, 4);
-            let pointer = self
-                .module
-                .type_pointer(StorageClass::PhysicalStorageBuffer, ty);
-            let pointer = spv_result!(self.module, OpConvertUToPtr, pointer, integer_value: IdRef::from(physical));
-            let value = self.native_global_load(ty, pointer, 4, None);
-            for component in 0..4 {
-                let word = self.module.extract(self.uint_ty, value, component);
-                self.native_copy_store(address, component, word);
+            if self.native_fault_reporting() {
+                let fault = self.module.id();
+                self.module.branch_cond(valid, vector, fault);
+                self.module.label_id(vector);
+                let ty = self.module.type_vector(self.uint_ty, 4);
+                let pointer = self
+                    .module
+                    .type_pointer(StorageClass::PhysicalStorageBuffer, ty);
+                let pointer = spv_result!(self.module, OpConvertUToPtr, pointer, integer_value: IdRef::from(physical));
+                let value = self.native_global_load(ty, pointer, 4, None);
+                for component in 0..4 {
+                    let word = self.module.extract(self.uint_ty, value, component);
+                    self.native_copy_store(address, component, word);
+                }
+                self.module.branch(loaded);
+                self.module.label_id(fault);
+                self.native_fault(guest, 4, ACCESS_READ, site);
+                self.module.branch(loaded);
+            } else {
+                self.module.branch_cond(valid, vector, loaded);
+                self.module.label_id(vector);
+                let ty = self.module.type_vector(self.uint_ty, 4);
+                let pointer = self
+                    .module
+                    .type_pointer(StorageClass::PhysicalStorageBuffer, ty);
+                let pointer = spv_result!(self.module, OpConvertUToPtr, pointer, integer_value: IdRef::from(physical));
+                let value = self.native_global_load(ty, pointer, 4, None);
+                for component in 0..4 {
+                    let word = self.module.extract(self.uint_ty, value, component);
+                    self.native_copy_store(address, component, word);
+                }
+                self.module.branch(loaded);
             }
-            self.module.branch(loaded);
-            self.module.label_id(fault);
-            self.native_fault(guest, 4, ACCESS_READ, site);
-            self.module.branch(loaded);
             self.module.label_id(loaded);
             self.module.branch(copied);
             self.module.label_id(copied);

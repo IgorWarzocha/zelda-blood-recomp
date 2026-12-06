@@ -34,7 +34,11 @@ struct Native {
 impl Command {
     pub fn new(ctx: &Context, preprocess: bool, secondary: bool) -> Result<Self, Error> {
         debug_assert!(!(secondary && preprocess));
-        let kind = if secondary { 2 } else { usize::from(preprocess) };
+        let kind = if secondary {
+            2
+        } else {
+            usize::from(preprocess)
+        };
         let recycler = &ctx.tape_commands;
         let cached = recycler.bins.lock().unwrap()[kind].pop();
         let native = if let Some(native) = cached {

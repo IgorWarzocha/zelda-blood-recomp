@@ -9,11 +9,11 @@ mod material;
 pub(crate) mod sampler;
 pub(crate) use heap::{HeapPlan, HeapPlans, image_heap_descriptors};
 pub use material::DescriptorMaterial;
-pub(crate) use material::{SurfaceSlice, WeakMaterial};
 pub use material::{
     MaterialBinding, SampledArray, SampledArrayOwner, SampledBinding, SampledGroup, SampledImage,
     SampledPage, SampledRow, SampledRows, SamplerArray, SamplerGroup,
 };
+pub(crate) use material::{SurfaceSlice, WeakMaterial};
 pub use sampler::{Sampler, SamplerOptions, SamplerViewDevice, SamplerViewRequirements};
 
 #[derive(Clone)]

@@ -2,6 +2,7 @@
 use super::*;
 
 impl Launch {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn encode(
         &self,
         cmd: vk::CommandBuffer,
@@ -10,6 +11,7 @@ impl Launch {
         prior: Option<&Self>,
         gate: Option<&crate::predicate::Gate>,
         probe: Option<&super::diagnostic::ExecutionProbe<'_>>,
+        stores: crate::output::AttachmentStores,
         before_draw: impl FnOnce() -> Result<(), Error>,
     ) -> Result<[u64; 6], Error> {
         let continue_rendering = scope.continued();
@@ -84,7 +86,7 @@ impl Launch {
                 }
                 Action::Draw(d) => {
                     if !continue_rendering {
-                        d.begin(&p.ctx, cmd, self.attachment_stores());
+                        d.begin(&p.ctx, cmd, stores);
                     }
                     before_draw()?;
                     if let Some(declaration) = p.raster_values {

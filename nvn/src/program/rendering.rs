@@ -63,6 +63,7 @@ pub(super) type Cuts = [u64; CUT_WORK];
 #[derive(Default)]
 pub(super) struct Rendering<'a> {
     current: Option<&'a Launch>,
+    open_stores: crate::output::AttachmentStores,
     rate_draw: Option<&'a Launch>,
     heap: Option<usize>,
     native_state: bool,
@@ -113,6 +114,12 @@ impl<'a> Rendering<'a> {
         {
             return Err(Cut::Target);
         }
+        // Any attachment opened with STORE_OP_NONE must remain read-only for
+        // the whole rendering instance. Lookahead intersects upcoming draws so
+        // mixed passes open with STORE and avoid StorePolicy cuts.
+        if !self.open_stores.allows(launch.attachment_stores()) {
+            return Err(Cut::StorePolicy);
+        }
         // Descriptor writes and attachment feedback keep their outside-rendering
         // acquire. The rate source is a shader reader too. These proofs preserve
         // its converted pixels only while this rendering instance stays open.
@@ -151,6 +158,13 @@ impl<'a> Rendering<'a> {
                 .colors
                 .iter()
                 .position(|v| v.as_ref().is_some_and(|v| v.0.handle == target))?;
+            if self
+                .open_stores
+                .op(crate::output::AttachmentSlot::Color(slot))
+                != vk::AttachmentStoreOp::STORE
+            {
+                return None;
+            }
             return Some(
                 vk::ClearAttachment::default()
                     .aspect_mask(vk::ImageAspectFlags::COLOR)
@@ -163,10 +177,18 @@ impl<'a> Rendering<'a> {
         if !need_depth && !need_stencil {
             return None;
         }
-        if need_depth && draw.depth.as_ref().is_none_or(|v| v.0.handle != target) {
+        if need_depth
+            && (draw.depth.as_ref().is_none_or(|v| v.0.handle != target)
+                || self.open_stores.op(crate::output::AttachmentSlot::Depth)
+                    != vk::AttachmentStoreOp::STORE)
+        {
             return None;
         }
-        if need_stencil && draw.stencil.as_ref().is_none_or(|v| v.0.handle != target) {
+        if need_stencil
+            && (draw.stencil.as_ref().is_none_or(|v| v.0.handle != target)
+                || self.open_stores.op(crate::output::AttachmentSlot::Stencil)
+                    != vk::AttachmentStoreOp::STORE)
+        {
             return None;
         }
         Some(
@@ -201,14 +223,22 @@ impl<'a> Rendering<'a> {
         self.heap = None;
     }
 
-    pub(super) fn accept(&mut self, launch: &'a Launch, scope: DrawScope, heap: Option<usize>) {
+    pub(super) fn accept(
+        &mut self,
+        launch: &'a Launch,
+        scope: DrawScope,
+        heap: Option<usize>,
+        stores: crate::output::AttachmentStores,
+    ) {
         let continued = scope.continued();
         let reopened = scope == DrawScope::ReopenRate;
         let draw = launch.draw().unwrap();
-        let stores = launch.attachment_stores();
         self.heap = heap;
         self.native_state = true;
         self.current = Some(launch);
+        if !continued {
+            self.open_stores = stores;
+        }
         if self.rate_reopens {
             self.rate_draw = draw.rate.is_some().then_some(launch);
         }

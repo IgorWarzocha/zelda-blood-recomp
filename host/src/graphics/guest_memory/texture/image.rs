@@ -21,6 +21,8 @@ pub(super) struct State {
     initial: Option<Vec<u8>>,
     captured: Option<Arc<CpuSeed>>,
     surface: Option<nvn::Surface>,
+    surface_has_storage: bool,
+    storage_surface: Option<nvn::Surface>,
     views: HashMap<(View, TextureUsage, vk::ImageViewType), nvn::TextureView>,
 }
 
@@ -30,6 +32,8 @@ impl State {
             initial,
             captured: None,
             surface: None,
+            surface_has_storage: false,
+            storage_surface: None,
             views: HashMap::new(),
         }
     }
@@ -185,7 +189,12 @@ impl TextureBinding {
 
     pub(super) fn written_surface(&self) -> Result<Option<nvn::Surface>, BootFault> {
         let image = self.owner.image.lock().map_err(fault)?;
-        Ok(image.surface.as_ref().filter(|s| s.has_contents()).cloned())
+        Ok(image
+            .surface
+            .as_ref()
+            .filter(|s| s.has_contents())
+            .or_else(|| image.storage_surface.as_ref().filter(|s| s.has_contents()))
+            .cloned())
     }
 
     pub(in crate::graphics) fn texel_destination(
@@ -211,6 +220,9 @@ impl TextureBinding {
         &self,
         usage: TextureUsage,
     ) -> Result<PreparedTextureView, BootFault> {
+        if usage == TextureUsage::Storage {
+            self.mark_storage();
+        }
         let info = self.view_info(usage)?;
         let base = layout::block_geometry(self.desc.format).map_err(fault)?;
         let view = layout::block_geometry(self.view_format()).map_err(fault)?;
@@ -239,15 +251,76 @@ impl TextureBinding {
         usage: TextureUsage,
         info: &nvn::TextureViewInfo,
     ) -> Result<nvn::TextureView, BootFault> {
+        if usage == TextureUsage::Storage {
+            self.mark_storage();
+        }
         let mut image = self.owner.image.lock().map_err(fault)?;
         let key = (self.view, usage, info.kind);
         if let Some(view) = image.views.get(&key) {
             return Ok(view.clone());
         }
-        let surface = self.materialize(device, &mut image, false)?;
+        let surface = if usage == TextureUsage::Storage {
+            self.materialize_storage(device, &mut image)?
+        } else {
+            self.materialize(device, &mut image, false)?
+        };
         let view = device.texture_view(&surface, info.clone()).map_err(fault)?;
         image.views.insert(key, view.clone());
         Ok(view)
+    }
+
+    pub(super) fn storage_surface(
+        &self,
+        device: &mut nvn::Device,
+    ) -> Result<nvn::Surface, BootFault> {
+        self.mark_storage();
+        let mut image = self.owner.image.lock().map_err(fault)?;
+        self.materialize_storage(device, &mut image)
+    }
+
+    fn materialize_storage(
+        &self,
+        device: &mut nvn::Device,
+        state: &mut State,
+    ) -> Result<nvn::Surface, BootFault> {
+        if !self.owner.pool.is_live() {
+            return Err(fault("NVN texture backing has retired"));
+        }
+        if state.surface.is_none() {
+            return self.materialize(device, state, false);
+        }
+        if state.surface_has_storage
+            && let Some(surface) = &state.surface
+        {
+            return Ok(surface.clone());
+        }
+        if let Some(surface) = &state.storage_surface {
+            return Ok(surface.clone());
+        }
+        let (native, _) = self.native_texture_with_storage(true)?;
+        let key_witnesses = if self.owner.pool.source.is_none() {
+            self.share_key_for(&device.preparation(), true)?
+        } else {
+            None
+        };
+        if let Some((key, _)) = &key_witnesses
+            && let Some(sharing::Shared::Surface(hit)) =
+                self.owner.shared.lock().map_err(fault)?.reuse(*key, None)
+        {
+            state.storage_surface = Some(hit.clone());
+            return Ok(hit);
+        }
+        let surface = device.create_texture(native).map_err(fault)?;
+        self.install_surface(&surface, false, None)?;
+        if let Some((key, witnesses)) = key_witnesses {
+            self.owner
+                .shared
+                .lock()
+                .map_err(fault)?
+                .install_device(key, witnesses, &surface);
+        }
+        state.storage_surface = Some(surface.clone());
+        Ok(surface)
     }
 
     fn materialize(
@@ -262,7 +335,8 @@ impl TextureBinding {
         if let Some(surface) = &state.surface {
             return Ok(surface.clone());
         }
-        let (native, info) = self.native_texture()?;
+        let want_storage = self.is_storage();
+        let (native, info) = self.native_texture_with_storage(want_storage)?;
         let guarded = self.owner.pool.source.is_some()
             && state.initial.is_none()
             && !complete_overwrite
@@ -272,7 +346,7 @@ impl TextureBinding {
         }
         let key_witnesses =
             if self.owner.pool.source.is_none() && !complete_overwrite && state.initial.is_none() {
-                self.share_key(&device.preparation())?
+                self.share_key_for(&device.preparation(), want_storage)?
             } else {
                 None
             };
@@ -281,9 +355,10 @@ impl TextureBinding {
                 self.owner.shared.lock().map_err(fault)?.reuse(*key, None)
         {
             state.surface = Some(hit.clone());
+            state.surface_has_storage = want_storage;
             return Ok(hit);
         }
-        let surface = if let Some(captured) = &state.captured {
+        let (surface, has_storage) = if let Some(captured) = &state.captured {
             // A later SDK overwrite still follows earlier sampled users of
             // this checked image. Keep their original CPU contents first.
             captured.realize(self, &device.preparation())?
@@ -295,7 +370,7 @@ impl TextureBinding {
                 _ => device.create_texture(native).map_err(fault)?,
             };
             self.install_surface(&surface, guarded, None)?;
-            surface
+            (surface, want_storage)
         };
         if let Some((key, witnesses)) = key_witnesses {
             self.owner
@@ -307,10 +382,14 @@ impl TextureBinding {
         state.initial = None;
         state.captured = None;
         state.surface = Some(surface.clone());
+        state.surface_has_storage = has_storage;
         Ok(surface)
     }
 
-    fn native_texture(&self) -> Result<(nvn::TextureInfo, layout::FormatInfo), BootFault> {
+    pub(super) fn native_texture_with_storage(
+        &self,
+        storage: bool,
+    ) -> Result<(nvn::TextureInfo, layout::FormatInfo), BootFault> {
         let desc = &self.desc;
         let info = layout::format_info(desc.format).map_err(fault)?;
         let (kind, _) = shape(desc.target)?;
@@ -328,7 +407,9 @@ impl TextureBinding {
             usage |= vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT;
         } else if info.block.width == 1 {
             usage |= vk::ImageUsageFlags::COLOR_ATTACHMENT;
-            if desc.samples <= 1 {
+            // Omit VK_IMAGE_USAGE_STORAGE_BIT on non-storage color render targets
+            // so RADV keeps full GFX12 DCC compression on 32-bit mutable targets.
+            if desc.samples <= 1 && storage {
                 usage |= vk::ImageUsageFlags::STORAGE;
             }
         }

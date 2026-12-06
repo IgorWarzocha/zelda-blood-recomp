@@ -33,6 +33,7 @@ fn run() -> Result<(), String> {
         let mut preserved_float16 = false;
         let mut shader_fma = ampere_spirv::interface::FmaFeatures::default();
         let mut fault_capture = false;
+        let mut fault_reporting = false;
         loop {
             match control.as_deref() {
                 Some(flag) if flag == "--cooperative-matrix" => cooperative = true,
@@ -41,13 +42,14 @@ fn run() -> Result<(), String> {
                 Some(flag) if flag == "--shader-fma16" => shader_fma.float16 = true,
                 Some(flag) if flag == "--shader-fma32" => shader_fma.float32 = true,
                 Some(flag) if flag == "--fault-capture" => fault_capture = true,
+                Some(flag) if flag == "--fault-reporting" => fault_reporting = true,
                 _ => break,
             }
             control = args.next();
         }
         let (Some(control), Some(code), Some(output)) = (control, args.next(), args.next()) else {
             return Err(
-                "usage: ampere-spirv native [--cooperative-matrix] [--vulkan-memory-model] [--preserved-float16] [--shader-fma16] [--shader-fma32] [--fault-capture] <control> <code> <output.spv> [task-control task-code]"
+                "usage: ampere-spirv native [--cooperative-matrix] [--vulkan-memory-model] [--preserved-float16] [--shader-fma16] [--shader-fma32] [--fault-capture] [--fault-reporting] <control> <code> <output.spv> [task-control task-code]"
                     .into(),
             );
         };
@@ -71,6 +73,7 @@ fn run() -> Result<(), String> {
             task.as_ref().map(|(c, b)| (c.as_slice(), b.as_slice())),
             &ampere_spirv::interface::Specialization {
                 fault_capture,
+                fault_reporting,
                 cooperative_matrix: cooperative,
                 vulkan_memory_model,
                 preserved_float16,

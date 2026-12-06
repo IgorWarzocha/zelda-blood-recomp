@@ -158,9 +158,10 @@ impl DataPublication {
         bounds(len)?;
         // Common fast path: whole dense bank with no masking -> direct single WC memcpy.
         if fixed.is_none() && prefix >= len && ignored == [u32::MAX; 3] {
-            let (slice, _) = storage::publish(&device.0.publications, device.context(), len, |dst| {
-                unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), dst, len) };
-            })?;
+            let (slice, _) =
+                storage::publish(&device.0.publications, device.context(), len, |dst| {
+                    unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), dst, len) };
+                })?;
             return Ok(slice);
         }
         let copy_len = (prefix.min(len).div_ceil(4) * 4).min(len);
@@ -215,22 +216,28 @@ impl DataPublication {
                     cursor += 1;
                 }
             }
-            let (slice, _) = storage::publish(&device.0.publications, device.context(), len, |dst| {
-                unsafe {
+            let (slice, _) = storage::publish(
+                &device.0.publications,
+                device.context(),
+                len,
+                |dst| unsafe {
                     std::ptr::copy_nonoverlapping(stack.as_ptr().cast::<u8>(), dst, len);
-                }
-            })?;
+                },
+            )?;
             return Ok(slice);
         }
         let mut scratch = Vec::<u32>::with_capacity(word_count);
         for row in rows {
             scratch.extend_from_slice(&words(row));
         }
-        let (slice, _) = storage::publish(&device.0.publications, device.context(), len, |dst| {
-            unsafe {
+        let (slice, _) = storage::publish(
+            &device.0.publications,
+            device.context(),
+            len,
+            |dst| unsafe {
                 std::ptr::copy_nonoverlapping(scratch.as_ptr().cast::<u8>(), dst, len);
-            }
-        })?;
+            },
+        )?;
         Ok(slice)
     }
 
@@ -244,11 +251,14 @@ impl DataPublication {
             .checked_mul(4)
             .ok_or(Error::Invalid("resident publication record size"))?;
         bounds(len)?;
-        let (root, _) = storage::publish(&device.0.publications, device.context(), len, |dst| {
-            unsafe {
+        let (root, _) = storage::publish(
+            &device.0.publications,
+            device.context(),
+            len,
+            |dst| unsafe {
                 std::ptr::copy_nonoverlapping(words.as_ptr().cast::<u8>(), dst, len);
-            }
-        })?;
+            },
+        )?;
         let words = if WORDS <= INLINE_ROOT_WORDS {
             let mut inline = [0u32; INLINE_ROOT_WORDS];
             inline[..WORDS].copy_from_slice(&words);
@@ -274,18 +284,24 @@ impl DataPublication {
 
     /// Directly publish a `&[u32]` slice to the thread-local ReBAR slab without
     /// intermediate stack scratch or `&mut DataPublication` state.
-    pub fn publish_words_slice(device: &Preparation, words: &[u32]) -> Result<PhysicalSlice, Error> {
+    pub fn publish_words_slice(
+        device: &Preparation,
+        words: &[u32],
+    ) -> Result<PhysicalSlice, Error> {
         assert!(cfg!(target_endian = "little"));
         let len = words
             .len()
             .checked_mul(4)
             .ok_or(Error::Invalid("resident publication record size"))?;
         bounds(len)?;
-        let (slice, _) = storage::publish(&device.0.publications, device.context(), len, |dst| {
-            unsafe {
+        let (slice, _) = storage::publish(
+            &device.0.publications,
+            device.context(),
+            len,
+            |dst| unsafe {
                 std::ptr::copy_nonoverlapping(words.as_ptr().cast::<u8>(), dst, len);
-            }
-        })?;
+            },
+        )?;
         Ok(slice)
     }
 
@@ -298,11 +314,14 @@ impl DataPublication {
         assert!(cfg!(target_endian = "little"));
         assert!(WORDS <= INLINE_ROOT_WORDS);
         let len = WORDS * 4;
-        let (root, _) = storage::publish(&device.0.publications, device.context(), len, |dst| {
-            unsafe {
+        let (root, _) = storage::publish(
+            &device.0.publications,
+            device.context(),
+            len,
+            |dst| unsafe {
                 std::ptr::copy_nonoverlapping(words.as_ptr().cast::<u8>(), dst, len);
-            }
-        })?;
+            },
+        )?;
         let mut inline = [0u32; INLINE_ROOT_WORDS];
         inline[..WORDS].copy_from_slice(&words);
         let receipt = ImmutableRoot {
@@ -344,11 +363,7 @@ impl DataPublication {
                 root_words[hint_addr_word + 1] = (hint_bda >> 32) as u32;
                 root_words[hint_count_word] = hint_count;
                 unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        root_words.as_ptr().cast::<u8>(),
-                        dst,
-                        WORDS * 4,
-                    );
+                    std::ptr::copy_nonoverlapping(root_words.as_ptr().cast::<u8>(), dst, WORDS * 4);
                     let pad = (hint_offset_words - WORDS) * 4;
                     if pad != 0 {
                         std::ptr::write_bytes(dst.add(WORDS * 4), 0, pad);
@@ -397,11 +412,7 @@ impl DataPublication {
                 root_words[hint_count_word] = hint_count;
                 patched_root = root_words;
                 unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        root_words.as_ptr().cast::<u8>(),
-                        dst,
-                        WORDS * 4,
-                    );
+                    std::ptr::copy_nonoverlapping(root_words.as_ptr().cast::<u8>(), dst, WORDS * 4);
                     let pad = (hint_offset_words - WORDS) * 4;
                     if pad != 0 {
                         std::ptr::write_bytes(dst.add(WORDS * 4), 0, pad);

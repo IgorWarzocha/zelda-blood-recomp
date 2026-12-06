@@ -201,9 +201,7 @@ impl PredicateSource {
             let mut bindings = choice.bindings.iter();
             for material in launch.materials().iter().flatten() {
                 if material.ordered_count() != 0
-                    && !bindings
-                        .next()
-                        .is_some_and(|b| b.matches_source(material))
+                    && !bindings.next().is_some_and(|b| b.matches_source(material))
                 {
                     return Err("draw-selected-binding");
                 }

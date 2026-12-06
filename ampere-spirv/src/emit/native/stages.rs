@@ -155,7 +155,9 @@ impl Gen {
     /// RADV from duplicating fault-flush atomics and fragment exports at every
     /// `Node::Exit`.
     pub(in crate::emit) fn open_return_epilogue(&mut self) -> Option<(u32, u32, u32)> {
-        if self.native.is_none() || self.native_fault_latch().is_none() {
+        if self.native.is_none()
+            || (self.native_fault_latch().is_none() && self.stage != Stage::Fragment)
+        {
             return None;
         }
         let header = self.module.id();
@@ -198,7 +200,7 @@ impl Gen {
         if self
             .native
             .as_ref()
-            .is_some_and(|n| n.stage == Stage::Fragment.native_index())
+            .is_some_and(|n| n.stage == Stage::Fragment.native_index() && n.alpha_test)
         {
             self.native_alpha_test();
         }

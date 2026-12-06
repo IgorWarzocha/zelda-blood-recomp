@@ -46,9 +46,15 @@ impl Gen {
         let max_u8 = self.fconst(0x437f_0000);
         let to_u8 = |this: &mut Self, value: u32| -> u32 {
             // NMax/NMin are NaN-safe: NaN -> 0.0, <0 -> 0.0, >255/+Inf -> 255.0.
-            let rounded = this.module.ext(this.float_ty, this.glsl, round_op, &[value]);
-            let clamped = this.module.ext(this.float_ty, this.glsl, 80, &[rounded, zero]);
-            let clamped = this.module.ext(this.float_ty, this.glsl, 79, &[clamped, max_u8]);
+            let rounded = this
+                .module
+                .ext(this.float_ty, this.glsl, round_op, &[value]);
+            let clamped = this
+                .module
+                .ext(this.float_ty, this.glsl, 80, &[rounded, zero]);
+            let clamped = this
+                .module
+                .ext(this.float_ty, this.glsl, 79, &[clamped, max_u8]);
             spv_result!(this.module, OpConvertFToU, this.uint_ty, float_value: IdRef::from(clamped))
         };
         let low = to_u8(self, low_f);

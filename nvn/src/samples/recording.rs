@@ -165,7 +165,13 @@ impl Recording {
     }
 
     pub(crate) fn reset(&self, cmd: vk::CommandBuffer) {
-        if self.lazy || self.effects.slots.first().is_some_and(Query::host_reset_supported) {
+        if self.lazy
+            || self
+                .effects
+                .slots
+                .first()
+                .is_some_and(Query::host_reset_supported)
+        {
             return;
         }
         Self::reset_slots(cmd, self.effects.slots.iter());
@@ -180,7 +186,12 @@ impl Recording {
         cmd: vk::CommandBuffer,
         trailing_owners: &std::collections::HashSet<usize>,
     ) {
-        if self.effects.slots.first().is_some_and(Query::host_reset_supported) {
+        if self
+            .effects
+            .slots
+            .first()
+            .is_some_and(Query::host_reset_supported)
+        {
             if trailing_owners.is_empty() {
                 return;
             }
@@ -336,6 +347,10 @@ impl Recording {
         self.effects.resolved.0 += queries.len();
         self.effects.resolved.1 += queries.len().div_ceil(BATCH_QUERIES);
         Ok(queries)
+    }
+
+    pub(crate) fn has_no_pending(&self) -> bool {
+        self.active.is_none() && self.pending.is_empty()
     }
 
     pub(crate) fn finish(mut self) -> Result<Effects, Error> {

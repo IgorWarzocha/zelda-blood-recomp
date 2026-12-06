@@ -130,42 +130,68 @@ impl Gen {
         };
         let valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, aligned, bounded);
         let fast = self.module.id();
-        let slow = self.module.id();
         let done = self.module.id();
         self.module.selection_merge(done);
-        self.module.branch_cond(valid, fast, slow);
-        self.module.label_id(fast);
-        self.native_matrix_load_results(&addresses, destination, transposed, ReadGuard::Proven)?;
-        self.module.branch(done);
-        self.module.label_id(slow);
-        if self.native.as_ref().unwrap().fault_capture.is_some() {
-            self.native_matrix_load_results(&addresses, destination, transposed, ReadGuard::Inline)?;
-        } else {
-            // Production path: `valid` is false only when at least one address
-            // is misaligned or OOB, which already fails this command's fault
-            // verdict. Pick the exact first failing address branchlessly with
-            // zero duplicate `ds_load`s or `s_wait_dscnt`s and latch ONE fault.
-            let mut failed_addr = *addresses.last().unwrap();
-            let limit = (size >= bytes).then(|| self.uconst(size - bytes));
-            for &addr in addresses.iter().rev().skip(1) {
-                let addr_align = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, addr, mask);
-                let addr_aligned =
-                    spv_binary!(self.module, OpIEqual, self.bool_ty, addr_align, self.zero);
-                let addr_bounded = match limit {
-                    Some(limit) => {
-                        spv_binary!(self.module, OpULessThanEqual, self.bool_ty, addr, limit)
-                    }
-                    None => self.false_id,
-                };
-                let addr_ok =
-                    spv_binary!(self.module, OpLogicalAnd, self.bool_ty, addr_aligned, addr_bounded);
-                failed_addr = self.module.select(self.uint_ty, addr_ok, failed_addr, addr);
+        if self.native_fault_reporting() {
+            let slow = self.module.id();
+            self.module.branch_cond(valid, fast, slow);
+            self.module.label_id(fast);
+            self.native_matrix_load_results(
+                &addresses,
+                destination,
+                transposed,
+                ReadGuard::Proven,
+            )?;
+            self.module.branch(done);
+            self.module.label_id(slow);
+            if self.native.as_ref().unwrap().fault_capture.is_some() {
+                self.native_matrix_load_results(
+                    &addresses,
+                    destination,
+                    transposed,
+                    ReadGuard::Inline,
+                )?;
+            } else {
+                // Diagnostic fault-reporting path: pick the exact first failing
+                // address branchlessly and latch ONE fault.
+                let mut failed_addr = *addresses.last().unwrap();
+                let limit = (size >= bytes).then(|| self.uconst(size - bytes));
+                for &addr in addresses.iter().rev().skip(1) {
+                    let addr_align =
+                        spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, addr, mask);
+                    let addr_aligned =
+                        spv_binary!(self.module, OpIEqual, self.bool_ty, addr_align, self.zero);
+                    let addr_bounded = match limit {
+                        Some(limit) => {
+                            spv_binary!(self.module, OpULessThanEqual, self.bool_ty, addr, limit)
+                        }
+                        None => self.false_id,
+                    };
+                    let addr_ok = spv_binary!(
+                        self.module,
+                        OpLogicalAnd,
+                        self.bool_ty,
+                        addr_aligned,
+                        addr_bounded
+                    );
+                    failed_addr = self.module.select(self.uint_ty, addr_ok, failed_addr, addr);
+                }
+                let guest = self.native_widen(failed_addr);
+                let site = self.native.as_ref().unwrap().site;
+                self.native_fault(guest, bytes, ACCESS_READ | ACCESS_SHARED, site);
             }
-            let guest = self.native_widen(failed_addr);
-            let site = self.native.as_ref().unwrap().site;
-            self.native_fault(guest, bytes, ACCESS_READ | ACCESS_SHARED, site);
+            self.module.branch(done);
+        } else {
+            self.module.branch_cond(valid, fast, done);
+            self.module.label_id(fast);
+            self.native_matrix_load_results(
+                &addresses,
+                destination,
+                transposed,
+                ReadGuard::Proven,
+            )?;
+            self.module.branch(done);
         }
-        self.module.branch(done);
         self.module.label_id(done);
         Ok(())
     }

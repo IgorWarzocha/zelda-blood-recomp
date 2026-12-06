@@ -3,7 +3,9 @@ use super::*;
 use crate::native::artifact_codec::Codec;
 use std::{fs, io::Read, path::Path, sync::OnceLock};
 
-const MAGIC: &[u8; 8] = b"TKNGFX09";
+const MAGIC: &[u8; 8] = b"TKNGFX11";
+const SCHEMA10_MAGIC: &[u8; 8] = b"TKNGFX10";
+const SCHEMA9_MAGIC: &[u8; 8] = b"TKNGFX09";
 const SCHEMA8_MAGIC: &[u8; 8] = b"TKNGFX08";
 const SCHEMA7_MAGIC: &[u8; 8] = b"TKNGFX07";
 const SCHEMA6_MAGIC: &[u8; 8] = b"TKNGFX06";
@@ -91,6 +93,7 @@ impl GraphicsRequest {
         // Retained occupancy remains available to a descriptor-set fallback.
         spec.runtime_sampled_images = false;
         spec.fault_capture = false;
+        spec.fault_reporting = false;
         spec
     }
 
@@ -104,6 +107,8 @@ impl GraphicsRequest {
         if bytes.len() < 44
             || bytes.len() as u64 > MAX_BYTES
             || (&bytes[..8] != MAGIC
+                && &bytes[..8] != SCHEMA10_MAGIC
+                && &bytes[..8] != SCHEMA9_MAGIC
                 && &bytes[..8] != SCHEMA8_MAGIC
                 && &bytes[..8] != SCHEMA7_MAGIC
                 && &bytes[..8] != SCHEMA6_MAGIC
@@ -127,7 +132,11 @@ impl GraphicsRequest {
         let specialization = if &bytes[..8] == MAGIC {
             Specialization::get(&mut input).map_err(str::to_owned)?
         } else {
-            let schema = if &bytes[..8] == SCHEMA8_MAGIC {
+            let schema = if &bytes[..8] == SCHEMA10_MAGIC {
+                10
+            } else if &bytes[..8] == SCHEMA9_MAGIC {
+                9
+            } else if &bytes[..8] == SCHEMA8_MAGIC {
                 8
             } else if &bytes[..8] == SCHEMA7_MAGIC {
                 7
@@ -147,7 +156,7 @@ impl GraphicsRequest {
             crate::native::artifact_codec::graphics_specialization_legacy(&mut input, schema)
                 .map_err(str::to_owned)?
         };
-        if !input.is_empty() || specialization.fault_capture {
+        if !input.is_empty() || specialization.fault_capture || specialization.fault_reporting {
             return Err("graphics request trailing bytes or diagnostic capture".into());
         }
         Ok(Self {
@@ -167,7 +176,7 @@ impl Compiler {
         let Some(root) = self.directory.as_ref() else {
             return Ok(None);
         };
-        if specialization.fault_capture {
+        if specialization.fault_capture || specialization.fault_reporting {
             return Ok(None);
         }
         let declaration = GraphicsDeclaration::new(source.identity(), specialization);

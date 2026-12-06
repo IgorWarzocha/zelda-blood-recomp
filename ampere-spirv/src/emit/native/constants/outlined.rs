@@ -20,7 +20,10 @@ impl Gen {
         bytes: u32,
     ) -> Option<u32> {
         let native = self.native.as_ref().unwrap();
-        if native.fault_capture.is_some() || self.native_fault_latch().is_none() {
+        let fault_reporting = native.fault_reporting;
+        if native.fault_capture.is_some()
+            || (fault_reporting && self.native_fault_latch().is_none())
+        {
             return None;
         }
         // Dynamic/invalid bank selection keeps its original executed path.
@@ -28,7 +31,9 @@ impl Gen {
             .uint_literal(bank)
             .filter(|&bank| bank < CBUF_COUNT as u32)?;
         let readonly = native.readonly_constant_banks & (1 << literal) != 0;
-        let user_zero_bound = native.user_cbuf_end > 3 && (3..native.user_cbuf_end).contains(&literal);
+        let user_zero_bound = fault_reporting
+            && native.user_cbuf_end > 3
+            && (3..native.user_cbuf_end).contains(&literal);
         let index = match bytes {
             1 => 0,
             2 => 1,
@@ -40,7 +45,11 @@ impl Gen {
             load
         } else {
             let ty = self.native.as_ref().unwrap().uint64;
-            let result_ty = self.module.type_struct(&[self.uint_ty, self.bool_ty]);
+            let result_ty = if fault_reporting {
+                self.module.type_struct(&[self.uint_ty, self.bool_ty])
+            } else {
+                self.uint_ty
+            };
             let load = Load {
                 function: self.module.id(),
                 signature: self
@@ -51,9 +60,15 @@ impl Gen {
             self.native.as_mut().unwrap().constant_loads[index] = Some(load);
             load
         };
+        let (physical, size) = self.native_cbuf_descriptor(bank);
+        if !fault_reporting {
+            return Some(
+                self.module
+                    .call(load.result_ty, load.function, &[physical, size, byte]),
+            );
+        }
         // Return `(word, faulted)` by value instead of passing Function-class
         // latch pointers so `spirv-opt`/NIR `mem2reg` promotes all latch vars.
-        let (physical, size) = self.native_cbuf_descriptor(bank);
         let packed = self
             .module
             .call(load.result_ty, load.function, &[physical, size, byte]);
@@ -75,7 +90,7 @@ impl Gen {
         let Some(n) = self.native.as_ref() else {
             return;
         };
-        let (loads, ty) = (n.constant_loads, n.uint64);
+        let (loads, ty, fault_reporting) = (n.constant_loads, n.uint64, n.fault_reporting);
         for (index, load) in loads.into_iter().enumerate() {
             let Some(load) = load else { continue };
             let bytes = 1 << (index % 3);
@@ -114,7 +129,9 @@ impl Gen {
             };
             self.module.branch(done);
             self.module.label_id(failed);
-            let faulted = if user_zero_bound {
+            let faulted = if !fault_reporting {
+                0
+            } else if user_zero_bound {
                 let present = spv_binary!(self.module, OpINotEqual, self.bool_ty, size, self.zero);
                 let zero_bound = if bounds.aligned == self.true_id {
                     present
@@ -134,10 +151,14 @@ impl Gen {
             self.module.branch(done);
             self.module.label_id(done);
             let result = spv_result!(self.module, OpPhi, self.uint_ty, pair_id_ref_id_ref: [(IdRef::from(word), IdRef::from(read)), (IdRef::from(self.zero), IdRef::from(failed))].into_iter().collect());
-            let did_fault = spv_result!(self.module, OpPhi, self.bool_ty, pair_id_ref_id_ref: [(IdRef::from(self.false_id), IdRef::from(read)), (IdRef::from(faulted), IdRef::from(failed))].into_iter().collect());
-            let packed = self.module.construct(load.result_ty, &[result, did_fault]);
+            let returned = if fault_reporting {
+                let did_fault = spv_result!(self.module, OpPhi, self.bool_ty, pair_id_ref_id_ref: [(IdRef::from(self.false_id), IdRef::from(read)), (IdRef::from(faulted), IdRef::from(failed))].into_iter().collect());
+                self.module.construct(load.result_ty, &[result, did_fault])
+            } else {
+                result
+            };
             self.module.emit(OpReturnValue {
-                value: IdRef::from(packed),
+                value: IdRef::from(returned),
             });
             self.module.function_end();
         }

@@ -133,7 +133,7 @@ impl Gen {
         self.module.selection_merge(switch_merge);
         self.module.switch_u32(pc, missing, cases)?;
         self.module.label_id(missing);
-        if self.native.is_some() {
+        if self.native_fault_reporting() {
             let shift = self.uconst(4);
             let byte = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, pc, shift);
             let address = self.native_widen(byte);

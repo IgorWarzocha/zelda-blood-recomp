@@ -137,18 +137,16 @@ impl ScalarExpr {
                     self.bounded_value()
                 }
             }
-            Node::Binary(op, a, b) => {
-                a.static_range_memo(cache)
-                    .zip(b.static_range_memo(cache))
-                    .map(|(a, b)| bounds(*op, a, b))
-            }
+            Node::Binary(op, a, b) => a
+                .static_range_memo(cache)
+                .zip(b.static_range_memo(cache))
+                .map(|(a, b)| bounds(*op, a, b)),
             Node::Compare { .. } => Some((0, 1)),
             Node::FirstActive { source, .. } => source.static_range_memo(cache),
-            Node::Select { yes, no, .. } | Node::Conditional { yes, no, .. } => {
-                yes.static_range_memo(cache)
-                    .zip(no.static_range_memo(cache))
-                    .map(|(a, b)| (a.0.min(b.0), a.1.max(b.1)))
-            }
+            Node::Select { yes, no, .. } | Node::Conditional { yes, no, .. } => yes
+                .static_range_memo(cache)
+                .zip(no.static_range_memo(cache))
+                .map(|(a, b)| (a.0.min(b.0), a.1.max(b.1))),
             _ => None,
         };
         cache.insert(id, result);

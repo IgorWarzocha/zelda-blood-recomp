@@ -50,6 +50,10 @@ impl Group {
                 .all(|f| f.source().can_record_independently())
     }
 
+    pub(super) fn is_readonly_buffers(&self) -> bool {
+        self.first.is_readonly_buffers() && self.tail.iter().all(FragmentSpec::is_readonly_buffers)
+    }
+
     fn operations(&self) -> usize {
         self.first.op_count() + self.tail.iter().map(FragmentSpec::op_count).sum::<usize>()
     }
@@ -76,17 +80,24 @@ impl Group {
         device: &Device,
         trace: Option<Trace>,
         tail_host_release: bool,
+        defer_tail_outputs: bool,
+        entry_mode: crate::program::stream::EntryBarrierMode,
     ) -> (Result<Program, Error>, bool) {
-        crate::program::stream::with_tail_host_raw_release(tail_host_release, || {
-            encode(self, trace, |group| {
-                group.resolve_and_build(
-                    &device.preparation.0,
-                    device.maps.revision(),
-                    device.timestamps.as_ref().map(|clock| &clock.engine),
-                    Some(&device.native_tapes),
-                )
-            })
-        })
+        crate::program::stream::with_ordered_encoding(
+            tail_host_release,
+            defer_tail_outputs,
+            entry_mode,
+            || {
+                encode(self, trace, |group| {
+                    group.resolve_and_build(
+                        &device.preparation.0,
+                        device.maps.revision(),
+                        device.timestamps.as_ref().map(|clock| &clock.engine),
+                        Some(&device.native_tapes),
+                    )
+                })
+            },
+        )
     }
 }
 
@@ -190,6 +201,7 @@ impl Ordered {
         self.programs.len() + self.pending.len()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn offer(
         &mut self,
         device: &Device,
@@ -197,6 +209,8 @@ impl Ordered {
         group: Group,
         publication: Publication,
         required: bool,
+        defer_tail_outputs: bool,
+        entry_mode: crate::program::stream::EntryBarrierMode,
     ) -> Result<(), Error> {
         self.drain_ready()?;
         let capacity = CommandCapacity::current();
@@ -213,8 +227,15 @@ impl Ordered {
             } else {
                 Inline::TailOverlap
             };
-            let (program, released) =
-                self.record_inline(device, group, reason, publication, true)?;
+            let (program, released) = self.record_inline(
+                device,
+                group,
+                reason,
+                publication,
+                true,
+                defer_tail_outputs,
+                entry_mode,
+            )?;
             self.lend_with_release(program, released);
             return Ok(());
         }
@@ -232,11 +253,16 @@ impl Ordered {
         // Ordered encoding is always on the live submission critical path; give it
         // required priority on the worker pool ahead of speculative preparation.
         let job = pool.prepare_claimable("ordered_encoding", count, true, move || {
-            crate::program::stream::with_tail_host_raw_release(tail_host_release, || {
-                encode(group, trace, |group| {
-                    group.resolve_and_build(&prep, revision, clock.as_ref(), Some(&tapes))
-                })
-            })
+            crate::program::stream::with_ordered_encoding(
+                tail_host_release,
+                defer_tail_outputs,
+                entry_mode,
+                || {
+                    encode(group, trace, |group| {
+                        group.resolve_and_build(&prep, revision, clock.as_ref(), Some(&tapes))
+                    })
+                },
+            )
         });
         self.pending
             .push_back(Output::Encoding { job, publication });
@@ -244,6 +270,7 @@ impl Ordered {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn record_inline(
         &mut self,
         device: &Device,
@@ -251,6 +278,8 @@ impl Ordered {
         reason: Inline,
         publication: Publication,
         terminal: bool,
+        defer_tail_outputs: bool,
+        entry_mode: crate::program::stream::EntryBarrierMode,
     ) -> Result<(Program, bool), Error> {
         if matches!(reason, Inline::OrderedState) {
             // Scene/window recording still consumes its ordered host state.
@@ -258,7 +287,13 @@ impl Ordered {
         }
         let trace = self.encoding_trace(&group, Some(reason), terminal);
         let tail_host_release = terminal && publication.is_none();
-        let (product, released) = group.record(device, trace, tail_host_release);
+        let (product, released) = group.record(
+            device,
+            trace,
+            tail_host_release,
+            defer_tail_outputs,
+            entry_mode,
+        );
         // Issue can encode the independent tail while workers finish earlier
         // groups, but an earlier failure still wins.
         self.drain()?;

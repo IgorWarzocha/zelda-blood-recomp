@@ -327,8 +327,10 @@ impl super::Gen {
     ) -> Result<(), crate::error::Error> {
         self.forward_flow(guest, instructions, dispatch, &qualified.nodes)?;
         if qualified.falls {
-            let address = self.native_u64(instructions.len() as u64 * 16);
-            self.native_fault(address, 16, crate::interface::ACCESS_EXECUTE, u32::MAX);
+            if self.native_fault_reporting() {
+                let address = self.native_u64(instructions.len() as u64 * 16);
+                self.native_fault(address, 16, crate::interface::ACCESS_EXECUTE, u32::MAX);
+            }
             self.module.ret();
         }
         Ok(())

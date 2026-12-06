@@ -199,8 +199,12 @@ impl Device {
         let timeline = Timeline::new(&ctx)?;
         let maps = Maps::default();
         let page_table = crate::PageTable::new(&ctx)?;
-        let preparation =
-            Preparation::new(ctx.clone(), maps.clone(), timeline.clone(), page_table.clone())?;
+        let preparation = Preparation::new(
+            ctx.clone(),
+            maps.clone(),
+            timeline.clone(),
+            page_table.clone(),
+        )?;
         let retirement = crate::retirement::Retirement::start()?;
         let native_tapes = Arc::new(crate::program::tapes::Cache::new(
             retirement.tape_capacity.queue.clone(),

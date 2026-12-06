@@ -9,7 +9,7 @@ use super::{pool::Pool, residency, *};
 use nvn::guest_layout::{self as layout, Layout, TexDesc};
 use std::sync::{
     Arc,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 pub(in crate::graphics) use image::{PreparedTextureView, TextureUsage};
@@ -19,9 +19,7 @@ pub(super) use region::native_raw_layout;
 use view::View;
 
 #[derive(Clone, Default)]
-struct TextureMap(
-    Arc<std::sync::RwLock<platform::fast_hash::FastHashMap<u64, Arc<Texture>>>>,
-);
+struct TextureMap(Arc<std::sync::RwLock<platform::fast_hash::FastHashMap<u64, Arc<Texture>>>>);
 
 impl TextureMap {
     fn get(&self, object: u64) -> Result<Arc<Texture>, BootFault> {
@@ -129,6 +127,7 @@ pub(in crate::graphics) struct TextureObjects {
     objects: TextureMap,
     shared: Arc<std::sync::Mutex<sharing::Cache>>,
     serial: Arc<AtomicU64>,
+    external_epoch: Arc<AtomicU64>,
     registry: residency::Registry,
 }
 
@@ -137,12 +136,14 @@ impl TextureObjects {
         objects: TextureMap,
         shared: Arc<std::sync::Mutex<sharing::Cache>>,
         serial: Arc<AtomicU64>,
+        external_epoch: Arc<AtomicU64>,
         registry: residency::Registry,
     ) -> Self {
         Self {
             objects,
             shared,
             serial,
+            external_epoch,
             registry,
         }
     }
@@ -190,6 +191,7 @@ pub(super) struct Textures {
     shared: Arc<std::sync::Mutex<sharing::Cache>>,
     objects: TextureMap,
     serial: Arc<AtomicU64>,
+    external_epoch: Arc<AtomicU64>,
 }
 
 struct Texture {
@@ -203,6 +205,9 @@ struct Texture {
     swizzle: [u8; 4],
     depth_stencil: u32,
     single_window_image: bool,
+    packaged: bool,
+    external_epoch: u64,
+    needs_storage: AtomicBool,
     image: std::sync::Mutex<image::State>,
     registry: residency::Registry,
 }
@@ -221,12 +226,41 @@ impl TextureBinding {
         self.view.format(self.desc.format)
     }
 
+    pub(in crate::graphics) fn mark_storage(&self) {
+        if !self.owner.needs_storage.load(Ordering::Acquire) {
+            self.owner.needs_storage.store(true, Ordering::Release);
+        }
+    }
+
+    pub(super) fn is_storage(&self) -> bool {
+        self.owner.needs_storage.load(Ordering::Acquire)
+    }
+
     pub(super) fn backing_serial(&self) -> u64 {
         self.owner.pool.serial
     }
 
     pub(super) fn same_descriptor(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.owner, &other.owner) && self.view == other.view
+        if self.view != other.view {
+            return false;
+        }
+        if Arc::ptr_eq(&self.owner, &other.owner) {
+            return true;
+        }
+        // Physical GPU-only unpackaged textures with identical backing, layout,
+        // swizzle, and external-seed epoch map to the exact same Vulkan surface;
+        // re-wrapping one in a fresh NVNtexture struct must not revoke cached
+        // descriptor materials.
+        !self.owner.pool.is_virtual()
+            && self.owner.pool.source.is_none()
+            && !self.owner.packaged
+            && !other.owner.packaged
+            && self.owner.external_epoch == other.owner.external_epoch
+            && self.owner.pool.serial == other.owner.pool.serial
+            && self.storage == other.storage
+            && self.desc == other.desc
+            && self.owner.swizzle == other.owner.swizzle
+            && self.owner.depth_stencil == other.owner.depth_stencil
     }
 }
 
@@ -236,6 +270,7 @@ impl Resources {
             self.textures.objects.clone(),
             self.textures.shared.clone(),
             self.textures.serial.clone(),
+            self.textures.external_epoch.clone(),
             self.images.clone(),
         )
     }

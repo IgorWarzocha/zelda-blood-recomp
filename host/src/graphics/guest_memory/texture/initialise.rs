@@ -32,6 +32,7 @@ impl UnpackagedTexture {
             return Err(fault(("unaligned NVN texture", offset, geom.alignment)));
         }
         let serial = textures.next_serial()?;
+        let external_epoch = textures.external_epoch.load(Ordering::Acquire);
         let space = crate::active::with_rest(|r| r.space.clone());
         publish_texture(
             &textures.objects,
@@ -45,6 +46,7 @@ impl UnpackagedTexture {
             desc,
             geom,
             serial,
+            external_epoch,
             None,
             b,
             call,
@@ -66,6 +68,7 @@ fn publish_texture(
     desc: TexDesc,
     geom: Layout,
     serial: u64,
+    external_epoch: u64,
     initial: Option<Vec<u8>>,
     b: &[u8; 88],
     call: &mut Call<'_>,
@@ -88,6 +91,7 @@ fn publish_texture(
     call.write(obj, &object)?;
     let swizzle = builder::selectors(&b[8..48]);
     let depth_stencil = u32::from(b[73]);
+    let packaged = initial.is_some();
     objects.insert(
         obj,
         Arc::new(Texture {
@@ -105,6 +109,9 @@ fn publish_texture(
                 && desc.level_count() == 1
                 && geom.layers == 1
                 && !matches!(desc.format, 0x31..=0x36),
+            packaged,
+            external_epoch,
+            needs_storage: AtomicBool::new(false),
             image: std::sync::Mutex::new(image::State::new(initial)),
             registry: registry.clone(),
         }),
@@ -147,6 +154,7 @@ impl Resources {
                     .lock()
                     .map_err(fault)?
                     .external_seed()?;
+                self.textures.external_epoch.fetch_add(1, Ordering::Release);
                 let work = device
                     .compile(|r| r.upload(storage, &bytes))
                     .map_err(fault)?;
@@ -155,6 +163,7 @@ impl Resources {
             }
         };
         let serial = next_texture_serial(&self.textures.serial)?;
+        let external_epoch = self.textures.external_epoch.load(Ordering::Acquire);
         let space = self
             .space
             .clone()
@@ -171,6 +180,7 @@ impl Resources {
             desc,
             geom,
             serial,
+            external_epoch,
             initial,
             b,
             call,

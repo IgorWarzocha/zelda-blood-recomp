@@ -6,7 +6,6 @@ mod cache;
 mod lookup;
 mod runtime;
 pub(super) use cache::Cache;
-pub(super) use runtime::FlatFallback;
 
 #[derive(Clone)]
 pub(in crate::emit::native) struct Declaration {
@@ -250,6 +249,9 @@ impl Gen {
     }
 
     pub(super) fn native_image_fault(&mut self, handle: u32, access: u32) {
+        if !self.native_fault_reporting() {
+            return;
+        }
         let address = self.native_widen(handle);
         let site = self.native.as_ref().unwrap().site;
         self.native_fault(address, 4, access | ACCESS_IMAGE, site);

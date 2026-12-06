@@ -101,6 +101,36 @@ impl Drop for Pending {
 }
 
 #[inline]
+fn access_covers(have: A, need: A) -> bool {
+    let mut expanded = have;
+    if have.contains(A::SHADER_READ) {
+        expanded |= A::SHADER_SAMPLED_READ | A::SHADER_STORAGE_READ | A::UNIFORM_READ;
+    }
+    if have.contains(A::SHADER_WRITE) {
+        expanded |= A::SHADER_STORAGE_WRITE;
+    }
+    if have.contains(A::MEMORY_READ) {
+        expanded |= A::SHADER_READ
+            | A::SHADER_SAMPLED_READ
+            | A::SHADER_STORAGE_READ
+            | A::UNIFORM_READ
+            | A::VERTEX_ATTRIBUTE_READ
+            | A::INDEX_READ
+            | A::INDIRECT_COMMAND_READ
+            | A::COLOR_ATTACHMENT_READ
+            | A::DEPTH_STENCIL_ATTACHMENT_READ;
+    }
+    if have.contains(A::MEMORY_WRITE) {
+        expanded |= A::SHADER_WRITE
+            | A::SHADER_STORAGE_WRITE
+            | A::TRANSFER_WRITE
+            | A::COLOR_ATTACHMENT_WRITE
+            | A::DEPTH_STENCIL_ATTACHMENT_WRITE;
+    }
+    (need & !expanded).is_empty()
+}
+
+#[inline]
 fn canonical_bits(bits: u32) -> u32 {
     let mut out = bits & ALL_ORDER_BITS;
     if out & 0x06 != 0 {
@@ -178,6 +208,9 @@ impl Pending {
     pub fn will_emit(&self, op: &Op) -> bool {
         if self.order == 0 {
             return false;
+        }
+        if matches!(op, Op::Clear(_)) {
+            return self.order & 0x06 != 0;
         }
         let readonly_draw = matches!(op, Op::Launch(l)
             if l.draw().is_some() && !l.shader_storage_writes());
@@ -260,6 +293,7 @@ impl Pending {
             return;
         }
         let (src, src_access) = self.src_masks(bits, &ctx.caps);
+        let mut cleared = bits;
         if !src.is_empty() {
             let prim_may_write_index =
                 (self.storage_dirty_bits & 0x01) != 0 || (0x01 & !self.external_ordered) != 0;
@@ -270,8 +304,62 @@ impl Pending {
                 dst_access = A::empty();
             }
             self.emit(ctx, cmd, rendering, src, src_access, dst, dst_access);
+            // Any sibling domain whose required src/dst scopes are strictly covered
+            // by this emitted barrier is already physically synchronized (e.g. a
+            // pre-RP `0x20` shader barrier already covers `0x10` texture reads and
+            // non-attachment `0x06` fragment-shader reads, preventing mid-RP cuts).
+            for (i, &domain) in DOMAINS.iter().enumerate() {
+                if cleared & domain != 0 {
+                    continue;
+                }
+                let ext_covered = if domain & !self.external_ordered == 0 {
+                    true
+                } else {
+                    let (ext_src, ext_acc) = self.src_masks(domain, &ctx.caps);
+                    src.contains(ext_src) && access_covers(src_access, ext_acc)
+                };
+                if !ext_covered
+                    || !src.contains(self.dirty[i].stages)
+                    || !access_covers(src_access, self.dirty[i].access)
+                {
+                    continue;
+                }
+                let dom_prim_index = domain == 0x01
+                    && ((self.storage_dirty_bits & 0x01) != 0
+                        || (0x01 & !self.external_ordered) != 0);
+                let (d_dst, d_dst_access) = dst_masks(domain, dom_prim_index, &ctx.caps);
+                let need_dst_access =
+                    if self.dirty[i].access.is_empty() && (domain & !self.external_ordered) == 0 {
+                        A::empty()
+                    } else {
+                        d_dst_access
+                    };
+                if dst.contains(d_dst) && access_covers(dst_access, need_dst_access) {
+                    cleared |= domain;
+                } else if domain == 0x06
+                    && dst.contains(P::FRAGMENT_SHADER)
+                    && access_covers(dst_access, A::SHADER_READ | A::SHADER_WRITE)
+                {
+                    // Buffer/compute/transfer writes are never read by fixed-function
+                    // attachment units (Images tracks image hazards separately). Strip
+                    // already-flushed non-attachment producers from `0x06` so a later
+                    // mid-RP `0x06` barrier stays `in_rp_local` (BY_REGION).
+                    let non_att_stages = self.dirty[1].stages & !ATTACHMENT_STAGES;
+                    let non_att_access = self.dirty[1].access & !ATTACHMENT_WRITE_ACCESS;
+                    if !non_att_stages.is_empty()
+                        && src.contains(non_att_stages)
+                        && access_covers(src_access, non_att_access)
+                    {
+                        self.dirty[1].stages &= ATTACHMENT_STAGES;
+                        self.dirty[1].access &= ATTACHMENT_WRITE_ACCESS;
+                        if self.dirty[1].stages.is_empty() && (0x06 & !self.external_ordered) == 0 {
+                            self.storage_dirty_bits &= !0x06;
+                        }
+                    }
+                }
+            }
         }
-        self.clear_domains(bits);
+        self.clear_domains(cleared);
     }
 
     pub fn queue(
@@ -322,11 +410,16 @@ impl Pending {
         let relevant = canonical_bits(bits);
         // Only queue domains that still need cross-CB ordering or have
         // dirty intra-CB producers since the last barrier covering them.
+        // Texture-invalidate (`0x10`, index 3) invalidates a read-only cache
+        // and carries no WAR semantics without dirty writes.
         let mut active = 0u32;
         for (i, &domain) in DOMAINS.iter().enumerate() {
-            if relevant & domain != 0
-                && ((domain & !self.external_ordered) != 0 || !self.dirty[i].stages.is_empty())
-            {
+            let needs_intra = if domain == 0x10 {
+                !self.dirty[i].access.is_empty()
+            } else {
+                !self.dirty[i].stages.is_empty()
+            };
+            if relevant & domain != 0 && ((domain & !self.external_ordered) != 0 || needs_intra) {
                 active |= domain;
             }
         }
@@ -347,6 +440,17 @@ impl Pending {
         rendering: &mut Rendering<'_>,
     ) {
         if self.order == 0 {
+            return;
+        }
+        // Attachment clears (`vkCmdClearAttachments` / `Op::Clear`) only touch
+        // framebuffer attachments (`0x06`), never shader/vertex/index storage.
+        // Flushing only `0x06` keeps inline clears inside the open render pass.
+        if matches!(op, Op::Clear(_)) {
+            let flush = self.order & 0x06;
+            if flush != 0 {
+                self.order &= !flush;
+                self.flush_bits(flush, ctx, cmd, rendering);
+            }
             return;
         }
         let readonly_draw = matches!(op, Op::Launch(l)
@@ -414,6 +518,10 @@ impl Pending {
                         };
                     }
                     for (i, slot) in self.dirty.iter_mut().enumerate() {
+                        if i == 3 {
+                            // `0x10` (texture-cache invalidate) has no WAR role on reads.
+                            continue;
+                        }
                         let s = if i == 1 {
                             read_shaders & FRAMEBUFFER_STAGES
                         } else {
@@ -422,6 +530,18 @@ impl Pending {
                         slot.add(s, A::empty());
                     }
                     self.dirty_attachment_domains(att_stages, att_access);
+                }
+            }
+            Op::Copy {
+                origin: crate::commands::CopyOrigin::DrawOperand,
+                ..
+            } => {
+                // Private draw-argument preparation copy tracked by `Hazards`,
+                // never read via bindless shader `LDG`.
+                for (i, slot) in self.dirty.iter_mut().enumerate() {
+                    if i != 1 && i != 3 {
+                        slot.add(P::COPY, A::empty());
+                    }
                 }
             }
             // Buffer transfers and query/timestamp writes can be read via
@@ -435,8 +555,8 @@ impl Pending {
                 self.storage_dirty_bits = ALL_ORDER_BITS;
                 self.dirty_all(P::ALL_TRANSFER, A::TRANSFER_WRITE);
             }
-            // Image-only helpers, private predicate ops, and host readbacks carry
-            // exact `Hazards`/`Images` edges without writing untracked shader storage.
+            // Image-only helpers, private predicate/counter ops, and host readbacks
+            // carry exact `Hazards`/`Images` edges without writing guest storage.
             Op::Clear(_)
             | Op::ColorMask(_)
             | Op::StencilMask(_)
@@ -445,10 +565,25 @@ impl Pending {
             | Op::InitializeImage(_)
             | Op::Compare(_)
             | Op::SampleBoundary(..)
+            | Op::SampleReduce(_)
             | Op::Barrier(_)
             | Op::HostRead(_)
             | Op::HostRaw(_) => {}
-            Op::EventSignal(_) | Op::TileTransfer(_) | Op::SampleReduce(_) => {
+            Op::TileTransfer(t) => {
+                if t.to_image() {
+                    // Detiling raw -> Vulkan image writes only an image already
+                    // synchronized per-image by `Images`. Keep WAR on the raw read.
+                    for (i, slot) in self.dirty.iter_mut().enumerate() {
+                        if i != 1 && i != 3 {
+                            slot.add(P::COMPUTE_SHADER, A::empty());
+                        }
+                    }
+                } else {
+                    self.storage_dirty_bits = ALL_ORDER_BITS;
+                    self.dirty_all(P::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE);
+                }
+            }
+            Op::EventSignal(_) => {
                 self.storage_dirty_bits = ALL_ORDER_BITS;
                 self.dirty_all(P::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE);
             }
@@ -492,6 +627,25 @@ impl Pending {
         }
         let bits = std::mem::take(&mut self.order);
         self.flush_bits(bits, ctx, cmd, rendering);
+    }
+
+    /// At CB tail (after rendering is closed), flush only domains with dirty
+    /// writes or unordered external dependencies; pure WAR-only domains need no
+    /// tail barrier because any later buffer-writing CB emits `BufferScope::entry`.
+    pub fn finish_tail(
+        &mut self,
+        ctx: &Context,
+        cmd: vk::CommandBuffer,
+        rendering: &mut Rendering<'_>,
+    ) {
+        if self.order == 0 {
+            return;
+        }
+        let bits =
+            std::mem::take(&mut self.order) & (self.storage_dirty_bits | !self.external_ordered);
+        if bits != 0 {
+            self.flush_bits(bits, ctx, cmd, rendering);
+        }
     }
 
     fn emit(

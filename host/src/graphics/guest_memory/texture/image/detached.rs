@@ -88,23 +88,63 @@ impl TextureBinding {
                 return Ok(surface);
             }
             if let Some(seed) = &image.captured {
-                let surface = seed.realize(self, device)?;
+                let (surface, has_storage) = seed.realize(self, device)?;
                 image.captured = None;
                 image.surface = Some(surface.clone());
+                image.surface_has_storage = has_storage;
                 return Ok(surface);
             }
             if let Some(bytes) = &image.initial {
-                let (native, info) = self.native_texture()?;
+                let want_storage = self.is_storage();
+                let (native, info) = self.native_texture_with_storage(want_storage)?;
                 let surface = self.prepare_initial_surface(device, native, bytes, info)?;
                 self.install_surface(&surface, false, None)?;
                 image.initial = None;
                 image.surface = Some(surface.clone());
+                image.surface_has_storage = want_storage;
                 return Ok(surface);
             }
         }
         // Never take Device while retaining an image or seed lock. A guarded
         // import or a GPU-only virgin image still requests ordered materialization.
         device.cold_image("image_surface", |native| self.surface(native))
+    }
+
+    fn storage_surface_prepared(&self, device: &Preparation) -> Result<nvn::Surface, BootFault> {
+        if !self.owner.pool.is_live() {
+            return Err(fault("NVN texture backing has retired"));
+        }
+        self.mark_storage();
+        let needs_materialize = {
+            let mut image = self.owner.image.lock().map_err(fault)?;
+            if image.surface_has_storage
+                && let Some(surface) = &image.surface
+            {
+                return Ok(surface.clone());
+            }
+            if let Some(surface) = &image.storage_surface {
+                return Ok(surface.clone());
+            }
+            if image.surface.is_none() {
+                true
+            } else {
+                if let Some(surface) = self.lend_device_surface_for(device, true)? {
+                    image.storage_surface = Some(surface.clone());
+                    return Ok(surface);
+                }
+                false
+            }
+        };
+        if needs_materialize {
+            let surface = self.surface_prepared(device)?;
+            let image = self.owner.image.lock().map_err(fault)?;
+            if image.surface_has_storage {
+                return Ok(surface);
+            }
+        }
+        device.cold_image("image_storage_surface", |native| {
+            self.storage_surface(native)
+        })
     }
 
     fn retained_surface(
@@ -121,7 +161,11 @@ impl TextureBinding {
         // Follow the existing image -> shared-cache lock order. The metadata
         // lease excludes packaged initialization and pool retirement; the cache
         // still qualifies its external epoch and original weak surface owner.
-        let surface = self.lend_device_surface(device)?;
+        let want_storage = self.is_storage();
+        let surface = self.lend_device_surface_for(device, want_storage)?;
+        if surface.is_some() {
+            image.surface_has_storage = want_storage;
+        }
         image.surface = surface.clone();
         Ok(surface)
     }
@@ -139,7 +183,11 @@ impl TextureBinding {
         if let Some(view) = self.owner.image.lock().map_err(fault)?.views.get(&key) {
             return Ok(view.clone());
         }
-        let surface = self.surface_prepared(device)?;
+        let surface = if usage == TextureUsage::Storage {
+            self.storage_surface_prepared(device)?
+        } else {
+            self.surface_prepared(device)?
+        };
         let view = device.texture_view(&surface, info.clone()).map_err(fault)?;
         let mut image = self.owner.image.lock().map_err(fault)?;
         Ok(image.views.entry(key).or_insert(view).clone())

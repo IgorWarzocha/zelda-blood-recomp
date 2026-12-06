@@ -17,43 +17,76 @@ use crate::{
 use ash::vk;
 use std::{cell::Cell, sync::Arc};
 
-// 0 = inactive, 1 = requested for final primary CB tail, 2 = emitted inline.
-std::thread_local! {
-    static TAIL_HOST_RAW_RELEASE: Cell<u8> = const { Cell::new(0) };
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::program) enum EntryBarrierMode {
+    Normal,
+    PublishReadonly,
+    SkipReadonly,
 }
 
-struct TailHostReleaseGuard(u8);
+#[derive(Clone, Copy)]
+struct OrderedEncodingOptions {
+    tail_host_release: u8, // 0 = inactive, 1 = requested, 2 = emitted inline
+    defer_tail_outputs: bool,
+    entry_mode: EntryBarrierMode,
+}
 
-impl Drop for TailHostReleaseGuard {
-    fn drop(&mut self) {
-        TAIL_HOST_RAW_RELEASE.with(|cell| cell.set(self.0));
+impl Default for OrderedEncodingOptions {
+    fn default() -> Self {
+        Self {
+            tail_host_release: 0,
+            defer_tail_outputs: false,
+            entry_mode: EntryBarrierMode::Normal,
+        }
     }
 }
 
-pub(in crate::program) fn with_tail_host_raw_release<T>(
-    enabled: bool,
+std::thread_local! {
+    static ENCODING_OPTIONS: Cell<OrderedEncodingOptions> = Cell::new(OrderedEncodingOptions::default());
+}
+
+struct EncodingOptionsGuard(OrderedEncodingOptions);
+
+impl Drop for EncodingOptionsGuard {
+    fn drop(&mut self) {
+        ENCODING_OPTIONS.with(|cell| cell.set(self.0));
+    }
+}
+
+pub(in crate::program) fn with_ordered_encoding<T>(
+    tail_host_raw_release: bool,
+    defer_tail_outputs: bool,
+    entry_mode: EntryBarrierMode,
     f: impl FnOnce() -> T,
 ) -> (T, bool) {
-    if !enabled {
-        return (f(), false);
-    }
-    let prev = TAIL_HOST_RAW_RELEASE.with(|cell| cell.replace(1));
-    let guard = TailHostReleaseGuard(prev);
+    let next = OrderedEncodingOptions {
+        tail_host_release: u8::from(tail_host_raw_release),
+        defer_tail_outputs,
+        entry_mode,
+    };
+    let prev = ENCODING_OPTIONS.with(|cell| cell.replace(next));
+    let guard = EncodingOptionsGuard(prev);
     let result = f();
-    let emitted = TAIL_HOST_RAW_RELEASE.with(|cell| cell.get() == 2);
+    let emitted = ENCODING_OPTIONS.with(|cell| cell.get().tail_host_release == 2);
     drop(guard);
     (result, emitted)
 }
 
 fn take_tail_host_raw_release() -> bool {
-    TAIL_HOST_RAW_RELEASE.with(|cell| {
-        if cell.get() == 1 {
-            cell.set(2);
+    ENCODING_OPTIONS.with(|cell| {
+        let mut opts = cell.get();
+        if opts.tail_host_release == 1 {
+            opts.tail_host_release = 2;
+            cell.set(opts);
             true
         } else {
             false
         }
     })
+}
+
+fn current_encoding_options() -> OrderedEncodingOptions {
+    ENCODING_OPTIONS.with(Cell::get)
 }
 
 fn spans_overlap(list: &[(vk::Buffer, u64, u64)], buf: vk::Buffer, start: u64, end: u64) -> bool {
@@ -75,6 +108,76 @@ fn same_draw_target(a: &crate::draw::Draw, b: &crate::draw::Draw) -> bool {
         && a.colors.same_slots_by(&b.colors, same_view)
         && same_view(&a.depth, &b.depth)
         && same_view(&a.stencil, &b.stencil)
+}
+
+fn plan_rp_open_stores(
+    entries: &[super::Entry<'_>],
+    head_index: usize,
+    stop: usize,
+) -> Option<crate::output::AttachmentStores> {
+    let Op::Launch(head_launch) = entries[head_index].op else {
+        return None;
+    };
+    let head_draw = head_launch.draw()?;
+    let mut stores = head_launch.attachment_stores();
+    if stores == crate::output::AttachmentStores::default() {
+        return Some(stores);
+    }
+    for entry in &entries[(head_index + 1)..stop] {
+        if entry.report_cut {
+            break;
+        }
+        match entry.op {
+            Op::Launch(launch) => {
+                let Some(draw) = launch.draw() else {
+                    break;
+                };
+                if !same_draw_target(head_draw, draw) {
+                    break;
+                }
+                stores = stores.intersect(launch.attachment_stores());
+                if stores == crate::output::AttachmentStores::default() {
+                    break;
+                }
+            }
+            Op::Clear(c) if c.layers == 1 => {
+                let target = c.view.0.handle;
+                if c.aspects == vk::ImageAspectFlags::COLOR {
+                    if let Some(slot) = head_draw
+                        .colors
+                        .iter()
+                        .position(|v| v.as_ref().is_some_and(|v| v.0.handle == target))
+                    {
+                        stores.clear_slot(crate::output::AttachmentSlot::Color(slot));
+                    }
+                } else {
+                    if c.aspects.contains(vk::ImageAspectFlags::DEPTH)
+                        && head_draw
+                            .depth
+                            .as_ref()
+                            .is_some_and(|v| v.0.handle == target)
+                    {
+                        stores.clear_slot(crate::output::AttachmentSlot::Depth);
+                    }
+                    if c.aspects.contains(vk::ImageAspectFlags::STENCIL)
+                        && head_draw
+                            .stencil
+                            .as_ref()
+                            .is_some_and(|v| v.0.handle == target)
+                    {
+                        stores.clear_slot(crate::output::AttachmentSlot::Stencil);
+                    }
+                }
+            }
+            Op::Copy { .. }
+            | Op::Barrier(_)
+            | Op::SampleBoundary(..)
+            | Op::SampleReport(..)
+            | Op::Timestamp(_) => {}
+            _ => break,
+        }
+    }
+    Some(stores)
 }
 
 /// Scan forward from the first draw of a new render pass and collect indices of
@@ -372,11 +475,21 @@ fn record_prepared<'a>(
     let mut generated_work = declined;
     // External visibility needs only the admitted consumer domains. Exact
     // ranges still govern every internal hazard and original report cut.
-    let entry_barrier = buffers.entry(&ctx.caps);
-    if entry_barrier.is_some() {
+    let enc_opts = current_encoding_options();
+    let skip_entry = enc_opts.entry_mode == EntryBarrierMode::SkipReadonly && !buffers.scope.write;
+    if enc_opts.entry_mode == EntryBarrierMode::PublishReadonly {
+        buffers.join(BufferScope::readonly_all(&ctx.caps));
+    }
+    let entry_barrier = if skip_entry {
+        None
+    } else {
+        buffers.entry(&ctx.caps)
+    };
+    if entry_barrier.is_some() || skip_entry {
         dependencies.mark_external_ordered();
     }
     buffer_work[0] = u64::from(entry_barrier.is_some());
+    let mut deferred_outputs = None;
     loop {
         let boundary = chain.segment(|cmd| {
             if first_segment {
@@ -671,6 +784,7 @@ fn record_prepared<'a>(
                                         super::SamplePolicy::Skip,
                                         host_reset,
                                         None,
+                                        None,
                                         &mut execution_bytes,
                                         || {},
                                     )?;
@@ -744,6 +858,20 @@ fn record_prepared<'a>(
                                 }
                             }
                         }
+                        let open_stores = if !rendering.active()
+                            && matches!(op, Op::Launch(l) if l.draw().is_some())
+                        {
+                            let mut stop = entries.len().min(cur_index + 256);
+                            if let Some((r, _)) = native.peek() {
+                                stop = stop.min(r.start);
+                            }
+                            if let Some(b) = batches.peek() {
+                                stop = stop.min(b.head);
+                            }
+                            plan_rp_open_stores(&entries, cur_index, stop)
+                        } else {
+                            None
+                        };
                         let policy = sample_policies
                             .get(cur_index)
                             .copied()
@@ -761,6 +889,7 @@ fn record_prepared<'a>(
                             policy,
                             host_reset,
                             entry.gate,
+                            open_stores,
                             &mut execution_bytes,
                             || {},
                         )?;
@@ -792,17 +921,21 @@ fn record_prepared<'a>(
                 }
             }
             samples.end_draw(cmd);
-            outputs.flush(
-                ctx,
-                cmd,
-                &mut seen,
-                &mut rendering,
-                &mut buffer_work,
-                outputs::Cause::Finish,
-                None,
-            )?;
-            dependencies.finish(ctx, cmd, &mut rendering);
+            if enc_opts.defer_tail_outputs && outputs.has_pending() && samples.has_no_pending() {
+                deferred_outputs = outputs.take_deferred();
+            } else {
+                outputs.flush(
+                    ctx,
+                    cmd,
+                    &mut seen,
+                    &mut rendering,
+                    &mut buffer_work,
+                    outputs::Cause::Finish,
+                    None,
+                )?;
+            }
             rendering.end(ctx, cmd, Cut::Finish);
+            dependencies.finish_tail(ctx, cmd, &mut rendering);
             let releases = images.tail_releases();
             // Emit host visibility release ONLY when this stream actually wrote
             // host-mappable buffers, using exact producer stages (never ALL_COMMANDS).
@@ -887,6 +1020,7 @@ fn record_prepared<'a>(
         query_work: outputs.work,
         report_work: outputs.report_work,
         reports: outputs.reports,
+        deferred_outputs,
         report_cuts,
         dependency_work: dependencies.work,
         sample_policy_work,

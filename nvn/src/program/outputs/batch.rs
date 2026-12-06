@@ -37,6 +37,7 @@ pub(super) struct Batch {
 pub(super) enum Target<'a> {
     Ordinary(&'a mut Hazards),
     Retained(&'a Arc<Context>, P),
+    Deferred(P),
 }
 
 impl Target<'_> {
@@ -63,6 +64,16 @@ impl Target<'_> {
                     vk::MemoryBarrier2::default()
                         .src_stage_mask(*stages)
                         .src_access_mask(A::MEMORY_WRITE)
+                        .dst_stage_mask(P::COMPUTE_SHADER)
+                        .dst_access_mask(A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE),
+                ),
+            ),
+            Self::Deferred(stages) => (
+                Vec::new(),
+                Some(
+                    vk::MemoryBarrier2::default()
+                        .src_stage_mask(*stages)
+                        .src_access_mask(A::SHADER_WRITE | A::TRANSFER_WRITE)
                         .dst_stage_mask(P::COMPUTE_SHADER)
                         .dst_access_mask(A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE),
                 ),
@@ -103,6 +114,31 @@ impl Batch {
         self.words.len() / 8
     }
 
+    pub fn try_merge(&mut self, mut other: Self) -> Result<(), Self> {
+        if self.count() + other.count() > MAX_ROWS
+            || self.copies.len() + other.copies.len() > MAX_QUERY_VALUES
+        {
+            return Err(other);
+        }
+        let ptr_base = self.pointers.len() as u64;
+        if ptr_base != 0 {
+            for row in other.words.chunks_exact_mut(8) {
+                if row[6] > 1 {
+                    row[5] += ptr_base;
+                }
+            }
+        }
+        self.words.extend(other.words);
+        self.pointers.extend(other.pointers);
+        self.copies.extend(other.copies);
+        self.uses.extend(other.uses);
+        self.patches.extend(other.patches);
+        self.reset = None;
+        self.dense = false;
+        self.direct_counter = None;
+        Ok(())
+    }
+
     pub fn publish(
         mut self,
         ctx: &Context,
@@ -131,6 +167,17 @@ impl Batch {
                         cmd,
                         *stages,
                         A::MEMORY_WRITE,
+                        scope.stages,
+                        scope.access,
+                    );
+                    buffer_work[1] += 1;
+                }
+                Target::Deferred(stages) => {
+                    data::memory(
+                        ctx,
+                        cmd,
+                        *stages,
+                        A::SHADER_WRITE | A::TRANSFER_WRITE,
                         scope.stages,
                         scope.access,
                     );
@@ -170,6 +217,17 @@ impl Batch {
                             cmd,
                             *stages,
                             A::MEMORY_WRITE,
+                            scope.stages,
+                            scope.access,
+                        );
+                        buffer_work[1] += 1;
+                    }
+                    Target::Deferred(stages) => {
+                        data::memory(
+                            ctx,
+                            cmd,
+                            *stages,
+                            A::SHADER_WRITE | A::TRANSFER_WRITE,
                             scope.stages,
                             scope.access,
                         );
@@ -248,7 +306,7 @@ impl Batch {
             .map_or([0; 3], |plan| plan.work(&self.words));
         let bytes = self.words.len() as u64 * 8;
         let address = match target {
-            Target::Ordinary(_) => {
+            Target::Ordinary(_) | Target::Deferred(_) => {
                 let table = engine.report_data(&self.words)?;
                 let address = table.buffer.address + table.offset;
                 pending.reports.push(table);
