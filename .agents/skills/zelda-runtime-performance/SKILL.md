@@ -24,15 +24,16 @@ Always check after each run:
 5. For any `ampere-spirv` wave, run `spirv-val --target-env vulkan1.3 --scalar-block-layout` on compiled `TKNSPV03` blobs in `native-products.sqlite` and verify the target execution mode / opcode (`EarlyFragmentTests`, zero `OpAtomicIAdd`/`OpKill`) actually activated in live shaders before assuming the optimization fired.
 
 ## Current live critical path (update as walls fall)
-Post-Wave-13 baseline (`6001ba664`: `25.63` peak / `24.8–25.2` steady / `20.91` 360° pan / `21.16` traced FPS, `~7.2 GiB` VRAM, `stage_compiles=0`, `fw=0.52 MB/f`):
-1. **Serial CPU chokepoints (`nvn-queue-progr ~30–32 ms/f` on 1 thread = hard ~31 FPS ceiling):**
-   - Two-pass double-recording with a serial choke in the middle: `nvn-record-*` builds intermediate Rust ASTs during `command_chunk` (`117–135 ms/f`), then serial `nvn-queue-progr` walks alias planes/intervals (`8–12 ms/f`) and predicates (`4–5 ms/f`), re-dispatches `ordered_encoding`, and blocks inside `nvn_issue(submit)` (`13–19 ms/f`).
-   - `nvn-prepare-q1` drains all chunks of Command List A before dispatching Command List B, stranding idle workers on straggler tails.
-2. **Aggregate `nvn-record-*` (`117–135 ms/f` across 8C/16T, only `2.4%` `libvulkan_radeon`):**
-   - Per-draw 6-layer Rust object churn (`DrawTemplate` → `CapturedBanks`/`Inputs` → `Selections` → `CachedPacket`/`ThreadWindows` → `AliasPoints`/`Plan::build` → `libjemalloc`). Collapse whole layers into a flat per-chunk arena / fast-path draw capture rather than tuning micro-caches.
-3. **GPU wall (`GPU batch busy ~23.7–26.9 ms/f` depending on angle → target `<16.6 ms/f`):**
-   - `DynamicStateCache` + `LOAD_OP_CLEAR` fusion cleanly saved `-1.25 ms/f`; offline prewarmed GPL LTO saved `-1.2 ms/f` (must not run live); remaining cuts are `~120` RP cuts and `~26` query flushes/frame.
-4. **VRAM / GTT residency (`~7.2 GiB` VRAM):** use `--gpu-memory-audit` (`ZELDA_GPU_MEMORY_AUDIT=1`) immediately if VRAM climbs during movement/camera pans instead of guessing.
-5. **Visual regression guard:** verify crisp Switch 2-faithful Kokiri Forest lighting, solid static geometry, zero 64×64 swapchain checkerboard tiles, and zero white grass before accepting batches. Verify unusual fog/haze (like Kokiri Forest's authored drifting ground mist) against Switch 2 reference footage before blaming texture transcoding.
+Post-Wave-15 baseline (`7c8c37e34`, matched Kokiri House view `rp_cont=1460.4`: `29.11` last-10s / `29.64` peak / `23.54` traced FPS, `16.06` 360° pan, `7.4 GiB` VRAM, `14.42 GiB` RAM, `stage_compiles=0`, `0` GPU faults):
+1. **Steady-state ~30 FPS ceiling & `nvn_host_park` (`22.3 ms/f`, `GPU queue: Up to 1 pending`):**
+   - Serial `nvn_queue_owner` (`19.3 ms/f`) and `nvn_submit_realize` (`20.5 ms/f`) are halved; audit GPU busy time vs guest/present double-buffer pacing as the primary wall.
+2. **Second-pass `nvn_ordered_encoding` fallbacks (`73.5/f`, `reused=0`) & `nvn_parallel_preparation_job` (`118.6 ms/f`):**
+   - Expand `Preparation::finish_chunk_inline` pre-encode hit rate (currently gated by `ops.len() >= 32`, `late_launches`, `bridges`, `report_demands`) to cut second-pass encoding and `nvn_submit_worker_batch` (`7.8 ms/f`).
+3. **Remaining `nvn_issue_aliases` (`7.37 ms/f`) & 360° pan (`16.06 FPS`, mid-pan `10.67 FPS`):**
+   - Target unseen-angle pan bursts (`fast_links=655`, alias/encoding spikes) and remaining serial alias walks.
+4. **GPU wall (`~22–25 ms/f` depending on angle → target `<16.6 ms/f`):**
+   - `DynamicStateCache` + `LOAD_OP_CLEAR` fusion are live; keep GPL LTO offline-only; next cuts are RP splits and query flushes/frame.
+5. **VRAM / GTT residency (`~7.4 GiB` VRAM):** use `--gpu-memory-audit` (`ZELDA_GPU_MEMORY_AUDIT=1`) immediately if VRAM climbs during movement/camera pans.
+6. **Visual regression guard:** verify crisp Switch 2-faithful Kokiri Forest lighting, solid static geometry, zero 64×64 swapchain checkerboard tiles, and zero white grass before accepting batches. Verify unusual fog/haze (like Kokiri Forest's authored drifting ground mist) against Switch 2 reference footage before blaming texture transcoding.
 
 Keep existing correctness contracts intact: real guest faults, exact byte visibility, original failure precedence, and physical retirement before storage reuse.
