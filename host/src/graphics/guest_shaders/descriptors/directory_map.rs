@@ -123,7 +123,8 @@ pub(in crate::graphics::guest_shaders) struct DirectoryMap {
 
 impl DirectoryMap {
     pub(super) fn new(blocks: Vec<Block>, groups: Vec<(u32, u32)>) -> Self {
-        let blocks: Vec<PreparedBlock> = blocks.into_iter().map(PreparedBlock::from_block).collect();
+        let blocks: Vec<PreparedBlock> =
+            blocks.into_iter().map(PreparedBlock::from_block).collect();
         Self {
             bytes: groups.len() * 16 + blocks.iter().map(PreparedBlock::len).sum::<usize>(),
             blocks,
@@ -498,7 +499,10 @@ impl Directories {
         }
         let mut words: smallvec::SmallVec<[u8; 256]> =
             smallvec::SmallVec::with_capacity((map.groups.len() + 1) * 16);
-        push_words(&mut words, n::ImageMapSlice::prefix(map.groups.len() as u32));
+        push_words(
+            &mut words,
+            n::ImageMapSlice::prefix(map.groups.len() as u32),
+        );
         let mut slices: smallvec::SmallVec<[nvn::PhysicalSlice; 8]> = smallvec::SmallVec::new();
         for block in &map.blocks {
             match block {
@@ -515,7 +519,8 @@ impl Directories {
                         );
                         continue;
                     }
-                    let ((base_handle, table_len), slice) = self.wide_rows.get_read(rows, device)?;
+                    let ((base_handle, table_len), slice) =
+                        self.wide_rows.get_read(rows, device)?;
                     push_words(
                         &mut words,
                         n::ImageMapSlice {
@@ -547,9 +552,9 @@ impl Directories {
                         key_hash,
                         ..
                     } => {
-                        let slice =
-                            self.inline_blocks
-                                .get_read(*key_hash, *tag, cache_key, device)?;
+                        let slice = self
+                            .inline_blocks
+                            .get_read(*key_hash, *tag, cache_key, device)?;
                         push_words(
                             &mut words,
                             n::ImageMapSlice {
@@ -566,12 +571,7 @@ impl Directories {
                         payload,
                         key_hash,
                     } => {
-                        let slice = self.inline_blocks.get_read(
-                            *key_hash,
-                            2,
-                            payload,
-                            device,
-                        )?;
+                        let slice = self.inline_blocks.get_read(*key_hash, 2, payload, device)?;
                         push_words(
                             &mut words,
                             n::ImageMapSlice {
@@ -632,7 +632,10 @@ impl Directories {
         }
         let mut words: smallvec::SmallVec<[u8; 256]> =
             smallvec::SmallVec::with_capacity((map.groups.len() + 1) * 16);
-        push_words(&mut words, n::ImageMapSlice::prefix(map.groups.len() as u32));
+        push_words(
+            &mut words,
+            n::ImageMapSlice::prefix(map.groups.len() as u32),
+        );
         let mut slices: smallvec::SmallVec<[nvn::PhysicalSlice; 8]> =
             smallvec::SmallVec::with_capacity(map.groups.len());
         for (wide_range, block) in wide_ranges.iter().zip(&map.blocks) {
@@ -651,8 +654,7 @@ impl Directories {
                         );
                         continue;
                     }
-                    let (slice, uploaded) =
-                        self.rows.lend(rows, base_handle, table_len, device)?;
+                    let (slice, uploaded) = self.rows.lend(rows, base_handle, table_len, device)?;
                     self.wide_rows
                         .remember(rows, (base_handle, table_len), &slice);
                     self.uploaded_bytes += uploaded;
@@ -751,9 +753,9 @@ impl Directories {
             }
         }
         let header_hash = SliceCache::hash_key(0, &words);
-        let (header, hit) = self
-            .headers
-            .get_or_upload_hashed(header_hash, &words, device, HEADER_BUDGET)?;
+        let (header, hit) =
+            self.headers
+                .get_or_upload_hashed(header_hash, &words, device, HEADER_BUDGET)?;
         if hit {
             *self.reused.get_mut() += 1;
         } else {
@@ -808,7 +810,10 @@ impl Directories {
         }
         let mut words: smallvec::SmallVec<[u8; 256]> =
             smallvec::SmallVec::with_capacity((map.groups.len() + 1) * 16);
-        push_words(&mut words, n::ImageMapSlice::prefix(map.groups.len() as u32));
+        push_words(
+            &mut words,
+            n::ImageMapSlice::prefix(map.groups.len() as u32),
+        );
         let mut slices: smallvec::SmallVec<[nvn::PhysicalSlice; 8]> =
             smallvec::SmallVec::with_capacity(map.groups.len());
         for (idx, (wide_range, block)) in wide_ranges.iter().zip(&map.blocks).enumerate() {
@@ -839,8 +844,7 @@ impl Directories {
                         );
                         continue;
                     }
-                    let (slice, uploaded) =
-                        self.rows.lend(rows, base_handle, table_len, device)?;
+                    let (slice, uploaded) = self.rows.lend(rows, base_handle, table_len, device)?;
                     self.wide_rows
                         .remember(rows, (base_handle, table_len), &slice);
                     self.uploaded_bytes += uploaded;
@@ -1010,14 +1014,12 @@ fn build_inline_plan(bytes: &[u8], sampler: bool) -> Option<InlinePlan> {
         }
     }
     let span = u64::from(prev) - u64::from(min) + 1;
-    // Samplers use 12-bit handles (<= 4096) and always use MODE_DIRECT so shaders
-    // emit a single 6-instruction O(1) lookup with zero compact loop overhead.
     let dense_limit = if sampler {
         WIDE_DIRECT_MAX_ENTRIES
     } else {
-        (count as u64).saturating_mul(4).max(64)
+        (count as u64 * 4).max(256)
     };
-    if span <= dense_limit || (!dense_elems && span <= WIDE_DIRECT_MAX_ENTRIES) {
+    if span <= dense_limit {
         let (tag, cache_key) = if dense_elems {
             (u8::from(sampler), compact)
         } else {

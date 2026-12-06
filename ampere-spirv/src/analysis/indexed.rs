@@ -36,11 +36,14 @@ pub(super) fn roots(
     instructions: &[Inst],
     dispatch: &crate::blocks::Plan,
     calls: Option<&BTreeMap<usize, crate::blocks::Call>>,
+    driver: DriverLayout,
 ) -> (
     Vec<IndexedGlobalRoot>,
     u32,
     Vec<u32>,
     Vec<ImageHandleSource>,
+    Vec<u8>,
+    Vec<SsboDirectTarget>,
 ) {
     let image_handles = words.iter().any(|word| {
         super::image_use(*word, 0)
@@ -57,17 +60,49 @@ pub(super) fn roots(
             )
         })
     {
-        return (Vec::new(), 0, Vec::new(), Vec::new());
+        return (
+            Vec::new(),
+            0,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
     }
     let consumer::Facts {
         mut roots,
         unresolved,
         covered,
         image_handles,
-    } = flow::analyze(words, instructions, dispatch, calls);
+        mut ssbo_targets,
+        ..
+    } = flow::analyze(words, instructions, dispatch, calls, driver);
     roots.sort_by_key(|r| (r.instruction, r.bank, r.byte, r.stride, r.access, r.path));
     roots.dedup();
-    (roots, unresolved, covered, image_handles)
+    ssbo_targets.sort_by_key(|&(inst, _, _)| inst);
+    ssbo_targets.dedup_by_key(|t| t.0);
+    let mut ssbo_hint_slots: Vec<u8> = ssbo_targets.iter().map(|&(_, slot, _)| slot).collect();
+    ssbo_hint_slots.sort_unstable();
+    ssbo_hint_slots.dedup();
+    let ssbo_direct_targets: Vec<SsboDirectTarget> = ssbo_targets
+        .into_iter()
+        .map(|(instruction, slot, direct_ur_base)| {
+            let hint_index = ssbo_hint_slots.binary_search(&slot).unwrap() as u8;
+            SsboDirectTarget {
+                instruction,
+                hint_index,
+                direct_ur_base,
+            }
+        })
+        .collect();
+    (
+        roots,
+        unresolved,
+        covered,
+        image_handles,
+        ssbo_hint_slots,
+        ssbo_direct_targets,
+    )
 }
 
 fn pair(origins: &Bank<Origins>, register: usize) -> Origins {

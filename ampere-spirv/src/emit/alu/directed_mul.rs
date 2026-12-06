@@ -71,74 +71,146 @@ impl Gen {
             invalid_product
         );
 
-        let ma = self.native_widen(mantissas[0]);
-        let mb = self.native_widen(mantissas[1]);
-        let product = spv_binary!(self.module, OpIMul, wide_ty, ma, mb);
-        let thirty_two = self.uconst(32);
-        let high = spv_shift!(
-            self.module,
-            OpShiftRightLogical,
-            wide_ty,
-            product,
-            thirty_two
-        );
-        let high =
-            spv_result!(self.module, OpUConvert, self.uint_ty, unsigned_value: IdRef::from(high));
-        let width = if flush {
+        let truncating_ftz = flush && matches!(round, MultiplyRound::TowardZero);
+        let (width, normal, offset, rounded) = if truncating_ftz {
+            // Pure 32-bit exact path for FMUL.FTZ.RZ (100% of observed directed FMULs):
+            // `ma, mb ∈ [2^23, 2^24 - 1]` -> `product ∈ [2^46, 2^48 - 1]`.
+            // `OpUMulExtended` returns `(lo, hi)` without any 64-bit `OpIMul` or 64-bit shifts.
+            let mul = spv_binary!(
+                self.module,
+                OpUMulExtended,
+                self.pair_ty,
+                mantissas[0],
+                mantissas[1]
+            );
+            let lo = self.module.extract(self.uint_ty, mul, 0);
+            let hi = self.module.extract(self.uint_ty, mul, 1);
             let bit_47 = self.uconst(1 << (47 - 32));
             let wide_product =
-                spv_binary!(self.module, OpUGreaterThanEqual, self.bool_ty, high, bit_47);
+                spv_binary!(self.module, OpUGreaterThanEqual, self.bool_ty, hi, bit_47);
             let w47 = self.uconst(47);
             let w48 = self.uconst(48);
-            select(self, wide_product, w48, w47)
+            let width = select(self, wide_product, w48, w47);
+            let esum = spv_binary!(
+                self.module,
+                OpIAdd,
+                self.uint_ty,
+                exponents[0],
+                exponents[1]
+            );
+            let term = spv_binary!(self.module, OpIAdd, self.uint_ty, esum, width);
+            let threshold = self.uconst(175);
+            let normal = spv_binary!(
+                self.module,
+                OpUGreaterThanEqual,
+                self.bool_ty,
+                term,
+                threshold
+            );
+            let offset = spv_binary!(self.module, OpISub, self.uint_ty, term, threshold);
+            let offset = select(self, normal, offset, zero);
+            // `width == 48` -> shift right 24: `(hi << 8) | (lo >> 24)`
+            // `width == 47` -> shift right 23: `(hi << 9) | (lo >> 23)`
+            let s8 = self.uconst(8);
+            let s24 = self.uconst(24);
+            let s9 = self.uconst(9);
+            let hi48 = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, hi, s8);
+            let lo48 = spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, lo, s24);
+            let q48 = spv_binary!(self.module, OpBitwiseOr, self.uint_ty, hi48, lo48);
+            let hi47 = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, hi, s9);
+            let lo47 = spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, lo, e_shift);
+            let q47 = spv_binary!(self.module, OpBitwiseOr, self.uint_ty, hi47, lo47);
+            let truncated = select(self, wide_product, q48, q47);
+            (width, normal, offset, truncated)
         } else {
-            let low = spv_result!(self.module, OpUConvert, self.uint_ty, unsigned_value: IdRef::from(product));
-            let has_high = spv_binary!(self.module, OpINotEqual, self.bool_ty, high, zero);
-            let msb_word = select(self, has_high, high, low);
-            let top = self.module.ext(self.uint_ty, self.glsl, 75, &[msb_word]);
-            let top_plus_one = spv_binary!(self.module, OpIAdd, self.uint_ty, top, one);
-            let extra = select(self, has_high, thirty_two, zero);
-            spv_binary!(self.module, OpIAdd, self.uint_ty, top_plus_one, extra)
-        };
+            let ma = self.native_widen(mantissas[0]);
+            let mb = self.native_widen(mantissas[1]);
+            let product = spv_binary!(self.module, OpIMul, wide_ty, ma, mb);
+            let thirty_two = self.uconst(32);
+            let high = spv_shift!(
+                self.module,
+                OpShiftRightLogical,
+                wide_ty,
+                product,
+                thirty_two
+            );
+            let high = spv_result!(self.module, OpUConvert, self.uint_ty, unsigned_value: IdRef::from(high));
+            let width = if flush {
+                let bit_47 = self.uconst(1 << (47 - 32));
+                let wide_product =
+                    spv_binary!(self.module, OpUGreaterThanEqual, self.bool_ty, high, bit_47);
+                let w47 = self.uconst(47);
+                let w48 = self.uconst(48);
+                select(self, wide_product, w48, w47)
+            } else {
+                let low = spv_result!(self.module, OpUConvert, self.uint_ty, unsigned_value: IdRef::from(product));
+                let has_high = spv_binary!(self.module, OpINotEqual, self.bool_ty, high, zero);
+                let msb_word = select(self, has_high, high, low);
+                let top = self.module.ext(self.uint_ty, self.glsl, 75, &[msb_word]);
+                let top_plus_one = spv_binary!(self.module, OpIAdd, self.uint_ty, top, one);
+                let extra = select(self, has_high, thirty_two, zero);
+                spv_binary!(self.module, OpIAdd, self.uint_ty, top_plus_one, extra)
+            };
 
-        // For biased e=max(raw_exponent,1), |a*b| = product * 2^(ea+eb-300).
-        // Its normal biased exponent is ea+eb+width-174. Clamp that exponent to 1
-        // when packing subnormals, whose quantum is 2^-149. Keeping the leading
-        // bit in the significand lets an integer add carry into the exponent.
-        let esum = spv_binary!(
-            self.module,
-            OpIAdd,
-            self.uint_ty,
-            exponents[0],
-            exponents[1]
-        );
-        let term = spv_binary!(self.module, OpIAdd, self.uint_ty, esum, width);
-        let threshold = self.uconst(175);
-        let normal = spv_binary!(
-            self.module,
-            OpUGreaterThanEqual,
-            self.bool_ty,
-            term,
-            threshold
-        );
-        let offset = spv_binary!(self.module, OpISub, self.uint_ty, term, threshold);
-        let offset = select(self, normal, offset, zero);
-        let truncating_ftz = flush && matches!(round, MultiplyRound::TowardZero);
-        let shift = if truncating_ftz {
-            let significand_width = self.uconst(24);
-            spv_binary!(self.module, OpISub, self.uint_ty, width, significand_width)
-        } else {
+            // For biased e=max(raw_exponent,1), |a*b| = product * 2^(ea+eb-300).
+            // Its normal biased exponent is ea+eb+width-174. Clamp that exponent to 1
+            // when packing subnormals, whose quantum is 2^-149. Keeping the leading
+            // bit in the significand lets an integer add carry into the exponent.
+            let esum = spv_binary!(
+                self.module,
+                OpIAdd,
+                self.uint_ty,
+                exponents[0],
+                exponents[1]
+            );
+            let term = spv_binary!(self.module, OpIAdd, self.uint_ty, esum, width);
+            let threshold = self.uconst(175);
+            let normal = spv_binary!(
+                self.module,
+                OpUGreaterThanEqual,
+                self.bool_ty,
+                term,
+                threshold
+            );
+            let offset = spv_binary!(self.module, OpISub, self.uint_ty, term, threshold);
+            let offset = select(self, normal, offset, zero);
             let subnormal_bias = self.uconst(151);
             let biased = spv_binary!(self.module, OpIAdd, self.uint_ty, offset, subnormal_bias);
             let shift = spv_binary!(self.module, OpISub, self.uint_ty, biased, esum);
             // Product has at most 48 bits. Clamping oversized shifts still
             // produces zero quotient and the correct nonzero remainder flag.
             let limit = self.uconst(63);
-            self.module
-                .ext(self.uint_ty, self.glsl, 38, &[shift, limit])
+            let shift = self
+                .module
+                .ext(self.uint_ty, self.glsl, 38, &[shift, limit]);
+            let quotient = spv_shift!(self.module, OpShiftRightLogical, wide_ty, product, shift);
+            let truncated = spv_result!(self.module, OpUConvert, self.uint_ty, unsigned_value: IdRef::from(quotient));
+            let away = match round {
+                MultiplyRound::Down => Some(spv_binary!(
+                    self.module,
+                    OpINotEqual,
+                    self.bool_ty,
+                    sign,
+                    zero
+                )),
+                MultiplyRound::Up => {
+                    Some(spv_binary!(self.module, OpIEqual, self.bool_ty, sign, zero))
+                }
+                MultiplyRound::TowardZero => None,
+            };
+            let rounded = if let Some(away) = away {
+                let restored =
+                    spv_shift!(self.module, OpShiftLeftLogical, wide_ty, quotient, shift);
+                let lost = spv_binary!(self.module, OpINotEqual, self.bool_ty, product, restored);
+                let bump = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, away, lost);
+                let bump = select(self, bump, one, zero);
+                spv_binary!(self.module, OpIAdd, self.uint_ty, truncated, bump)
+            } else {
+                truncated
+            };
+            (width, normal, offset, rounded)
         };
-        let quotient = spv_shift!(self.module, OpShiftRightLogical, wide_ty, product, shift);
-        let truncated = spv_result!(self.module, OpUConvert, self.uint_ty, unsigned_value: IdRef::from(quotient));
+        let _ = width;
         let away = match round {
             MultiplyRound::Down => Some(spv_binary!(
                 self.module,
@@ -149,15 +221,6 @@ impl Gen {
             )),
             MultiplyRound::Up => Some(spv_binary!(self.module, OpIEqual, self.bool_ty, sign, zero)),
             MultiplyRound::TowardZero => None,
-        };
-        let rounded = if let Some(away) = away {
-            let restored = spv_shift!(self.module, OpShiftLeftLogical, wide_ty, quotient, shift);
-            let lost = spv_binary!(self.module, OpINotEqual, self.bool_ty, product, restored);
-            let bump = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, away, lost);
-            let bump = select(self, bump, one, zero);
-            spv_binary!(self.module, OpIAdd, self.uint_ty, truncated, bump)
-        } else {
-            truncated
         };
         let biased = spv_shift!(
             self.module,

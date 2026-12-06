@@ -322,13 +322,25 @@ pub(super) fn publish(
     len: usize,
     write: impl FnOnce(*mut u8),
 ) -> Result<(PhysicalSlice, &'static str), Error> {
+    publish_with_address(store, ctx, len, |_bda, dst| write(dst))
+}
+
+/// Like `publish`, also passing the allocated slice's exact GPU BDA to `write`
+/// so self-referential headers (e.g. root + inline SSBO hints) live in one slice.
+pub(super) fn publish_with_address(
+    store: &Arc<Store>,
+    ctx: &Arc<Context>,
+    len: usize,
+    write: impl FnOnce(u64, *mut u8),
+) -> Result<(PhysicalSlice, &'static str), Error> {
     let align = 64usize
         .max(ctx.caps.limits.min_storage_buffer_offset_alignment as usize)
         .max(ctx.caps.limits.min_uniform_buffer_offset_alignment as usize)
         .next_power_of_two();
     if len > MAX_SUBALLOC || align > MAX_SUBALLOC {
         let (buffer, ptr) = store.allocate_oversized(ctx, len)?;
-        write(ptr.as_ptr());
+        let bda = buffer.address;
+        write(bda, ptr.as_ptr());
         store.record_publications(1, len as u64);
         return Ok((
             PhysicalSlice::private(
@@ -372,7 +384,8 @@ pub(super) fn publish(
     });
 
     if let Some((dst, span)) = fast {
-        write(dst);
+        let bda = span.buffer.address + span.offset;
+        write(bda, dst);
         return Ok((PhysicalSlice::private(span, false), "slab_bump"));
     }
 
@@ -381,6 +394,7 @@ pub(super) fn publish(
     drop(old);
 
     let (buffer, ptr, fresh) = store.acquire_slab(ctx)?;
+    let bda = buffer.address;
     let span = Span {
         buffer: buffer.clone(),
         offset: 0,
@@ -399,7 +413,7 @@ pub(super) fn publish(
         })
     });
     drop(displaced);
-    write(ptr.as_ptr());
+    write(bda, ptr.as_ptr());
     Ok((
         PhysicalSlice::private(span, false),
         if fresh {

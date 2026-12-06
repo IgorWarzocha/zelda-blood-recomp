@@ -125,6 +125,24 @@ pub(super) fn transfer(
                 }
             }
         }
+        0xa02 if w.bits(72, 4) == 15 && w.bits(54, 5) == 0 && w.bits(38, 16) % 4 == 0 => {
+            // `MOV Rd, c[0][byte]` loading one 32-bit half of a fixed driver
+            // bank 64-bit pointer (e.g. `MOV R50, c[0][0xe0]; MOV R51, c[0][0xe4]`).
+            // Fixed `producer = usize::MAX` lets the two consecutive halves pair
+            // in `indexed::pair()` when both load the same aligned 8-byte `c[0]` slot.
+            let byte = w.bits(38, 16);
+            if dst < 255 {
+                g[dst] = Origins::one(Origin {
+                    bank: 0,
+                    byte: byte & !7,
+                    stride: 1 << 31,
+                    producer: usize::MAX,
+                    part: ((byte & 4) >> 2) as u8,
+                    path: PointerPath::default(),
+                    delta: Some(GlobalDisplacement::constant(0)),
+                });
+            }
+        }
         0x202 | 0xc02 | 0x3c2 | 0xc82 => {
             let value = match op {
                 0xc02 => u.get(w.word(1) as usize).cloned().unwrap_or_default(),

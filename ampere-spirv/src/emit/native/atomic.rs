@@ -118,38 +118,85 @@ impl Gen {
         let uniform =
             op == 0x9a8 || (reduction && word.bits(24, 8) == 255 && word.bits(91, 1) != 0);
         let register = word.bits(24, 8);
-        let mut low = if uniform {
-            self.native_uniform(word.bits(64, 6))
-        } else {
-            self.reg(register as u8)
-        };
         let extended = !shared && word.bits(72, 1) != 0;
         let offset = (word.word(1) as i32) >> 8;
-        let guest = if shared {
-            let stride = word.bits(78, 2);
-            if stride != 0 {
-                let amount = self.uconst(stride + 1);
-                low = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, low, amount);
-            }
-            let offset = self.uconst(offset as u32);
-            let address = spv_binary!(self.module, OpIAdd, self.uint_ty, low, offset);
-            self.native_widen(address)
-        } else if extended {
-            let high = if uniform {
-                self.native_uniform(word.bits(64, 6) + 1)
-            } else if register != 255 {
-                self.reg((register + 1) as u8)
+        let compute_guest = |g: &mut Self| -> u32 {
+            let mut low = if uniform {
+                g.native_uniform(word.bits(64, 6))
             } else {
-                self.zero
+                g.reg(register as u8)
             };
-            let base = self.native_pair(low, high);
-            let offset = self.native_u64(offset as i64 as u64);
-            self.native_add(base, offset)
-        } else {
-            let offset = self.uconst(offset as u32);
-            let address = spv_binary!(self.module, OpIAdd, self.uint_ty, low, offset);
-            self.native_widen(address)
+            if shared {
+                let stride = word.bits(78, 2);
+                if stride != 0 {
+                    let amount = g.uconst(stride + 1);
+                    low = spv_shift!(g.module, OpShiftLeftLogical, g.uint_ty, low, amount);
+                }
+                let offset = g.uconst(offset as u32);
+                let address = spv_binary!(g.module, OpIAdd, g.uint_ty, low, offset);
+                g.native_widen(address)
+            } else if extended {
+                let high = if uniform {
+                    g.native_uniform(word.bits(64, 6) + 1)
+                } else if register != 255 {
+                    g.reg((register + 1) as u8)
+                } else {
+                    g.zero
+                };
+                let base = g.native_pair(low, high);
+                let offset = g.native_u64(offset as i64 as u64);
+                g.native_add(base, offset)
+            } else {
+                let offset = g.uconst(offset as u32);
+                let address = spv_binary!(g.module, OpIAdd, g.uint_ty, low, offset);
+                g.native_widen(address)
+            }
         };
+        let mut precomputed_guest = None;
+        let mut direct_done = None;
+        if !shared
+            && let Some(target) = self.ssbo_direct_target(site)
+            && let Some((wave_fast, direct_phys, guest_opt)) = self.native_ssbo_direct_resolve(
+                target,
+                word,
+                true,
+                bytes,
+                bytes,
+                ACCESS_READ | ACCESS_WRITE,
+                |g| Ok(compute_guest(g)),
+            )?
+        {
+            precomputed_guest = guest_opt;
+            let fast = self.module.id();
+            let cold = self.module.id();
+            let done = self.module.id();
+            self.module.selection_merge(done);
+            self.module.branch_cond(wave_fast, fast, cold);
+            self.module.label_id(fast);
+            let ptr_ty = if wide {
+                self.native.as_ref().unwrap().ptr64
+            } else {
+                self.native.as_ref().unwrap().ptr32
+            };
+            let pointer = spv_result!(self.module, OpConvertUToPtr, ptr_ty, integer_value: IdRef::from(direct_phys));
+            self.native_atomic_execute(
+                word,
+                pointer,
+                ty,
+                false,
+                wide,
+                floating,
+                compare_exchange,
+                increment,
+                reduction,
+                operation,
+                kind,
+            )?;
+            self.module.branch(done);
+            self.module.label_id(cold);
+            direct_done = Some(done);
+        }
+        let guest = precomputed_guest.unwrap_or_else(|| compute_guest(self));
         let (pointer, valid) = if shared {
             let n = self.native.as_ref().unwrap();
             if n.shared == 0 {
@@ -206,6 +253,43 @@ impl Gen {
         );
         self.module.branch(done);
         self.module.label_id(body);
+        self.native_atomic_execute(
+            word,
+            pointer,
+            ty,
+            shared,
+            wide,
+            floating,
+            compare_exchange,
+            increment,
+            reduction,
+            operation,
+            kind,
+        )?;
+        self.module.branch(done);
+        self.module.label_id(done);
+        if let Some(done) = direct_done {
+            self.module.branch(done);
+            self.module.label_id(done);
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn native_atomic_execute(
+        &mut self,
+        word: Word,
+        pointer: u32,
+        ty: u32,
+        shared: bool,
+        wide: bool,
+        floating: bool,
+        compare_exchange: bool,
+        increment: bool,
+        reduction: bool,
+        operation: u32,
+        kind: u32,
+    ) -> Result<(), Error> {
         let workgroup = matches!(
             self.stage,
             Stage::Compute | Stage::Task | Stage::Mesh | Stage::TessControl
@@ -297,8 +381,6 @@ impl Gen {
                 self.module.store(self.regs[destination as usize], result);
             }
         }
-        self.module.branch(done);
-        self.module.label_id(done);
         Ok(())
     }
 

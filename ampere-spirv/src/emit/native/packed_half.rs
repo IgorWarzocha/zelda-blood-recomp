@@ -19,11 +19,9 @@ impl Gen {
         saturate: bool,
     ) -> Option<u32> {
         if !self.native.as_ref().unwrap().packed_half
-            || saturate
             || sources.iter().any(|(source, _)| source.swizzle == 1)
         {
-            // Scalar-F32 operands must not be rounded before the arithmetic;
-            // saturation also belongs before the final half rounding.
+            // Scalar-F32 operands must not be rounded before the arithmetic.
             return None;
         }
         if !self.native.as_ref().unwrap().packed_half_used {
@@ -51,11 +49,18 @@ impl Gen {
             }
             operands.push(value);
         }
-        let value = match operation {
+        let mut value = match operation {
             Operation::Add => spv_binary!(self.module, OpFAdd, pair, operands[0], operands[1]),
             Operation::Multiply => spv_binary!(self.module, OpFMul, pair, operands[0], operands[1]),
             Operation::Fma => self.module.ext(pair, self.glsl, 50, &operands),
         };
+        if saturate {
+            let zero_h = self.bitcast(pair, self.zero);
+            let one_bits = self.uconst(0x3c00_3c00);
+            let one_h = self.bitcast(pair, one_bits);
+            value = self.module.ext(pair, self.glsl, 80, &[value, zero_h]);
+            value = self.module.ext(pair, self.glsl, 79, &[value, one_h]);
+        }
         Some(self.bitcast(self.uint_ty, value))
     }
 

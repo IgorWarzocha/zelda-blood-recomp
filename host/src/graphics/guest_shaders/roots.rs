@@ -9,6 +9,8 @@ const ACCESS: u32 = n::ACCESS_READ | n::ACCESS_WRITE;
 pub(super) struct Window {
     pub range: Range,
     pub access: u32,
+    /// Storage buffer slot index `0..16`, or `u8::MAX` for non-SSBO / higher slots.
+    pub ssbo_slot: u8,
 }
 
 enum Bound {
@@ -90,8 +92,8 @@ impl AccessProgram {
         });
         let mut windows = Vec::with_capacity(self.bounds.len());
         for bound in &self.bounds {
-            let (range, access) = match *bound {
-                Bound::Uniform(i, access) => (owners.uniform(i), access),
+            let (range, access, ssbo_slot) = match *bound {
+                Bound::Uniform(i, access) => (owners.uniform(i), access, u8::MAX),
                 Bound::Storage(i, access) => {
                     let effective = match narrow_mask {
                         Some(mask) if i < 32 && (mask & (1u32 << i)) == 0 => {
@@ -99,11 +101,16 @@ impl AccessProgram {
                         }
                         _ => access,
                     };
-                    (owners.storage(i), effective)
+                    let slot = if i < 16 { i as u8 } else { u8::MAX };
+                    (owners.storage(i), effective, slot)
                 }
             };
             if access != 0 && range.address != 0 && range.size != 0 {
-                windows.push(Window { range, access });
+                windows.push(Window {
+                    range,
+                    access,
+                    ssbo_slot,
+                });
             }
         }
         AccessBounds {

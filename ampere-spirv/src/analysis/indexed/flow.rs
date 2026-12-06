@@ -49,9 +49,10 @@ pub(super) fn analyze(
     instructions: &[Inst],
     dispatch: &crate::blocks::Plan,
     calls: Option<&BTreeMap<usize, crate::blocks::Call>>,
+    driver: DriverLayout,
 ) -> consumer::Facts {
     if instructions.is_empty() {
-        return consumer::Facts::default();
+        return consumer::Facts::new(driver);
     }
     let graph = graph::Graph::new(instructions, dispatch, calls);
     let starts = &graph.starts;
@@ -68,7 +69,7 @@ pub(super) fn analyze(
         // transient singleton counters must not poison later address phis.
         incoming = propagate(words, instructions, &graph, &bounds);
     }
-    let mut facts = consumer::Facts::default();
+    let mut facts = consumer::Facts::new(driver);
     for (block, state) in incoming.into_iter().enumerate() {
         let mut state = state.unwrap();
         if let Some(bound) = &bounds[block] {

@@ -11,7 +11,10 @@ pub(super) fn module_flush_safe(_guest: &Guest, insts: &[Inst]) -> bool {
         Inst::Alu { op, scale, .. } => match op {
             Alu::FMulDnz { flush } => *flush && matches!(scale, 0 | 4),
             Alu::FFmaDnz { flush } => *flush,
-            Alu::FMulDirected { .. } | Alu::FFmaRtz => false,
+            // Both `directed_fmul` and `fma_rtz` run purely in integer bitspace
+            // (including `.abs`/`.neg` via `float_operand_bits`), so enabling
+            // module-wide `DenormFlushToZero 32` cannot alter their behavior.
+            Alu::FMulDirected { .. } | Alu::FFmaRtz => true,
             Alu::FloatSet { flush, .. } => *flush,
             // F2I handles !flush directed rounding in integer bitspace before
             // float rounding, and NearestEven/Trunc round F32 subnormals to 0.

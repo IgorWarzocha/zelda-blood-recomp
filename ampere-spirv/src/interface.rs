@@ -417,6 +417,10 @@ pub struct Analysis {
     /// Access classes with unknown alternatives after final CFG convergence.
     /// Runtime expression, authority or allocation-bound failures add fallback.
     pub unresolved_global_access: u32,
+    /// Sorted unique NVN SSBO slots (`0..16`) targeted by Direct BDA hints.
+    pub ssbo_hint_slots: Vec<u8>,
+    /// Global consumers sorted by `instruction` eligible for Direct BDA lowering.
+    pub ssbo_direct_targets: Vec<SsboDirectTarget>,
 }
 
 impl Analysis {

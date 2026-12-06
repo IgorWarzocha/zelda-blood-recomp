@@ -240,6 +240,41 @@ fn combine_uses(
     nvn::PhysicalInputs::join_with_private_slices(static_uses, &mut dynamic_uses, transient_slices)
 }
 
+/// Pack pre-validated host-qualified contiguous physical spans for
+/// `Analysis::ssbo_hint_slots` into uninitialized `out[..count * MEMORY_SPAN_WORDS]`.
+/// Returns `Some(count)` when at least one slot is valid (all `count * 8` words initialized).
+#[inline]
+fn pack_ssbo_hints(
+    slots: &[u8],
+    dense: &[windows::CompactSsboHint],
+    out: &mut [std::mem::MaybeUninit<u32>; 16 * n::MEMORY_SPAN_WORDS],
+) -> Option<u32> {
+    if slots.is_empty() || dense.is_empty() {
+        return None;
+    }
+    let count = slots.len().min(16);
+    let mut any_valid = false;
+    for (i, &slot) in slots[..count].iter().enumerate() {
+        let at = i * n::MEMORY_SPAN_WORDS;
+        let words = if let Some(h) = dense.iter().find(|h| h.slot == slot) {
+            any_valid = true;
+            n::MemorySpan {
+                guest: h.guest,
+                physical: h.phys,
+                bytes: u64::from(h.bytes),
+                access: u32::from(h.access),
+            }
+            .words()
+        } else {
+            [0u32; n::MEMORY_SPAN_WORDS]
+        };
+        for (j, w) in words.into_iter().enumerate() {
+            out[at + j].write(w);
+        }
+    }
+    any_valid.then_some(count as u32)
+}
+
 #[inline]
 fn template_key(
     source_ptr: usize,
@@ -612,11 +647,19 @@ impl CachedPacket {
                 dynamic_uses.push(bank_uses);
             }
         }
+        let mut hint_buf = [std::mem::MaybeUninit::<u32>::uninit(); 16 * n::MEMORY_SPAN_WORDS];
+        let mut hint_count = None;
+        let wants_ssbo_hints = !input.analysis.ssbo_hint_slots.is_empty();
         let window_holes = windows::resolve_dynamic(
             &input.operands.windows,
             shared_windows,
             device,
             &mut dynamic_uses,
+            wants_ssbo_hints.then_some((
+                input.analysis.ssbo_hint_slots.as_slice(),
+                &mut hint_buf,
+                &mut hint_count,
+            )),
         )
         .ok()?;
         if !self.private_banks.is_empty() {
@@ -651,7 +694,39 @@ impl CachedPacket {
                 transient_slices.push(slice);
             }
         }
-        let (root_slice, immutable_root) = if self.emit_immutable_root {
+        let (root_slice, immutable_root) = if let Some(count) = hint_count {
+            let hint_words = unsafe {
+                std::slice::from_raw_parts(
+                    hint_buf.as_ptr().cast::<u32>(),
+                    count as usize * n::MEMORY_SPAN_WORDS,
+                )
+            };
+            if self.emit_immutable_root {
+                let (slice, receipt) = nvn::DataPublication::publish_root_inline_with_hints(
+                    device,
+                    root_words,
+                    hint_words,
+                    n::ROOT_HINTS_WORD as usize,
+                    n::ROOT_HINT_COUNT_WORD as usize,
+                    count,
+                )
+                .ok()?;
+                (slice, Some(receipt))
+            } else {
+                (
+                    nvn::DataPublication::publish_root_with_hints(
+                        device,
+                        root_words,
+                        hint_words,
+                        n::ROOT_HINTS_WORD as usize,
+                        n::ROOT_HINT_COUNT_WORD as usize,
+                        count,
+                    )
+                    .ok()?,
+                    None,
+                )
+            }
+        } else if self.emit_immutable_root {
             let (slice, receipt) =
                 nvn::DataPublication::publish_root_inline(device, root_words).ok()?;
             (slice, Some(receipt))
@@ -955,18 +1030,34 @@ impl Publication {
         }
         let mut dynamic_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 16]> =
             smallvec::SmallVec::new();
+        let wants_ssbo_hints =
+            !facts.tagged && facts.scene.is_none() && !input.analysis.ssbo_hint_slots.is_empty();
+        let mut hint_buf = [std::mem::MaybeUninit::<u32>::uninit(); 16 * n::MEMORY_SPAN_WORDS];
+        let mut hint_count = None;
         let (scene_windows, window_holes) = if can_cache {
             let window_holes = windows::resolve_dynamic(
                 &input.operands.windows,
                 Some(&cache.windows),
                 device,
                 &mut dynamic_uses,
+                wants_ssbo_hints.then_some((
+                    input.analysis.ssbo_hint_slots.as_slice(),
+                    &mut hint_buf,
+                    &mut hint_count,
+                )),
             )?;
             (0..0, window_holes)
         } else {
             let windows = self
                 .windows
                 .bind(&input.operands.windows, &cache.windows, device)?;
+            if wants_ssbo_hints {
+                hint_count = pack_ssbo_hints(
+                    &input.analysis.ssbo_hint_slots,
+                    &windows.ssbo_dense,
+                    &mut hint_buf,
+                );
+            }
             let window_start = bank_uses;
             let scene_windows = window_start..window_start + windows.uses.len();
             groups[n::CBUF_COUNT] = windows.uses.clone();
@@ -975,20 +1066,68 @@ impl Publication {
         let (image, query, lookup_uses, null_checks) = self.lookup.bind(input, cache, device)?;
         groups[n::CBUF_COUNT + 1] = lookup_uses;
         let memory = (device.page_table_bda(), device.page_table_entries());
-        let state = roots::state(constants, memory, image, query, facts.fault, input.words);
-        let root_words = state.words();
+        let mut state = roots::state(constants, memory, image, query, facts.fault, input.words);
         let emit_immutable_root =
             device.generated_commands_enabled() && input.graphics_request.is_some() && can_cache;
         let (root, immutable_root) = if input.patch_first_group {
+            if let Some(count) = hint_count {
+                let hint_words = unsafe {
+                    std::slice::from_raw_parts(
+                        hint_buf.as_ptr().cast::<u32>(),
+                        count as usize * n::MEMORY_SPAN_WORDS,
+                    )
+                };
+                let slice =
+                    nvn::DataPublication::publish_words_slice(device, hint_words).map_err(fault)?;
+                state.hint_address = slice.address();
+                state.hint_count = count;
+                transient_slices.push(slice);
+            }
+            let root_words = state.words();
             (
                 device
                     .draw_operand_data(&roots::words(root_words))
                     .map_err(fault)?,
                 None,
             )
+        } else if let Some(count) = hint_count {
+            let root_words = state.words();
+            let hint_words = unsafe {
+                std::slice::from_raw_parts(
+                    hint_buf.as_ptr().cast::<u32>(),
+                    count as usize * n::MEMORY_SPAN_WORDS,
+                )
+            };
+            if emit_immutable_root {
+                let (slice, receipt) = nvn::DataPublication::publish_root_inline_with_hints(
+                    device,
+                    root_words,
+                    hint_words,
+                    n::ROOT_HINTS_WORD as usize,
+                    n::ROOT_HINT_COUNT_WORD as usize,
+                    count,
+                )
+                .map_err(fault)?;
+                (slice, Some(receipt))
+            } else {
+                (
+                    nvn::DataPublication::publish_root_with_hints(
+                        device,
+                        root_words,
+                        hint_words,
+                        n::ROOT_HINTS_WORD as usize,
+                        n::ROOT_HINT_COUNT_WORD as usize,
+                        count,
+                    )
+                    .map_err(fault)?,
+                    None,
+                )
+            }
         } else if emit_immutable_root {
+            let root_words = state.words();
             self.root.publish_root(device, root_words).map_err(fault)?
         } else {
+            let root_words = state.words();
             (
                 self.root
                     .publish_rows(device, std::slice::from_ref(&root_words), |words| *words)
@@ -1121,6 +1260,9 @@ impl Publication {
                 active_slots,
                 input.runtime_directory,
             );
+            let mut base_state = state;
+            base_state.hint_address = 0;
+            base_state.hint_count = 0;
             let entry = Arc::new(CachedPacket {
                 template_key: key,
                 source: Arc::downgrade(input.source),
@@ -1139,8 +1281,8 @@ impl Publication {
                 qualifier: qualifier.clone(),
                 qualifier_recheck,
                 subgroup32,
-                base_words: state.words(),
-                base_state: state,
+                base_words: base_state.words(),
+                base_state,
                 static_uses,
                 borrow_material_lookup,
                 private_banks,

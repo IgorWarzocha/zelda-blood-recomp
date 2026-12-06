@@ -148,8 +148,20 @@ pub(crate) fn analyze_program(
         }
     }
     sampled_aux_queries(guest, &images, &metadata_queries, &mut sampled_aux_dimensions);
-    let (indexed_global_roots, unresolved_global_access, _covered, image_handle_sources) =
-        indexed::roots(&guest.words, &instructions, dispatch, calls);
+    let (
+        indexed_global_roots,
+        unresolved_global_access,
+        _covered,
+        image_handle_sources,
+        ssbo_hint_slots,
+        ssbo_direct_targets,
+    ) = indexed::roots(
+        &guest.words,
+        &instructions,
+        dispatch,
+        calls,
+        guest.info.driver,
+    );
     let (constants, native_constants, first_instance_constant, compute_group_reads, mesh_group_reads, constant_read_ranges) = banks.finish();
     Analysis {
         program: guest.info,
@@ -168,6 +180,8 @@ pub(crate) fn analyze_program(
         indexed_global_roots,
         unresolved_global: unresolved_global_access != 0,
         unresolved_global_access,
+        ssbo_hint_slots,
+        ssbo_direct_targets,
     }
 }
 

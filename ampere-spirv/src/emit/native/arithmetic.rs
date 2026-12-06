@@ -17,10 +17,18 @@ impl Gen {
             b = self.flush_f32(b);
         }
         // NMin/NMax select the number when exactly one source is NaN.
-        let min = self.module.ext(self.float_ty, self.glsl, 79, &[a, b]);
-        let max = self.module.ext(self.float_ty, self.glsl, 80, &[a, b]);
-        let predicate = self.native_predicate_field(word, 87, false);
-        let value = self.module.select(self.float_ty, predicate, min, max);
+        let pred_slot = word.bits(87, 3);
+        let pred_neg = word.bits(90, 1) != 0;
+        let value = if pred_slot == 7 && !pred_neg {
+            self.module.ext(self.float_ty, self.glsl, 79, &[a, b])
+        } else if pred_slot == 7 && pred_neg {
+            self.module.ext(self.float_ty, self.glsl, 80, &[a, b])
+        } else {
+            let min = self.module.ext(self.float_ty, self.glsl, 79, &[a, b]);
+            let max = self.module.ext(self.float_ty, self.glsl, 80, &[a, b]);
+            let predicate = self.native_predicate_field(word, 87, false);
+            self.module.select(self.float_ty, predicate, min, max)
+        };
         let mut value = self.bitcast(self.uint_ty, value);
         if word.bits(81, 1) != 0 {
             let anan = spv_result!(self.module, OpIsNan, self.bool_ty, x: IdRef::from(a));
@@ -66,7 +74,118 @@ impl Gen {
         };
         let width = if kind < 2 { 64 } else { 32 };
         let signed = kind & 1 == 0;
-        if word.bits(75, 1) != 0 {
+        let wrap = word.bits(75, 1) != 0;
+        let right = word.bits(76, 1) != 0;
+        let hi_out = word.bits(80, 1) != 0;
+        let dest = if uniform {
+            Dest::Ur(word.bits(16, 6) as u8)
+        } else {
+            Dest::Reg(word.bits(16, 8) as u8)
+        };
+
+        // Pure 32-bit lowering for literal-amount funnel shifts (100% of observed
+        // SHF instructions) and single-word dynamic shifts, avoiding half-rate
+        // 64-bit shifts and u64 pack/unpack overhead.
+        if let Some(raw_amt) = self.uint_literal(amount) {
+            let n = if wrap {
+                raw_amt & (width - 1)
+            } else {
+                raw_amt.min(width)
+            };
+            let fill_hi = |g: &mut Self| -> u32 {
+                if signed {
+                    let s31 = g.uconst(31);
+                    let s = g.bitcast(g.int_ty, high);
+                    let r = spv_shift!(g.module, OpShiftRightArithmetic, g.int_ty, s, s31);
+                    g.bitcast(g.uint_ty, r)
+                } else {
+                    g.zero
+                }
+            };
+            let shr32 = |g: &mut Self, v: u32, s: u32| -> u32 {
+                let sc = g.uconst(s);
+                if signed {
+                    let si = g.bitcast(g.int_ty, v);
+                    let r = spv_shift!(g.module, OpShiftRightArithmetic, g.int_ty, si, sc);
+                    g.bitcast(g.uint_ty, r)
+                } else {
+                    spv_shift!(g.module, OpShiftRightLogical, g.uint_ty, v, sc)
+                }
+            };
+            let value = if !right {
+                if !hi_out {
+                    if n == 0 {
+                        low
+                    } else if n >= 32 {
+                        self.zero
+                    } else {
+                        let sc = self.uconst(n);
+                        spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, low, sc)
+                    }
+                } else if n == 0 {
+                    high
+                } else if n == 32 {
+                    low
+                } else if n >= 64 {
+                    self.zero
+                } else if n < 32 {
+                    if self.uint_literal(low) == Some(0) {
+                        let sc = self.uconst(n);
+                        spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, high, sc)
+                    } else if self.uint_literal(high) == Some(0) {
+                        let sc = self.uconst(32 - n);
+                        spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, low, sc)
+                    } else {
+                        let s_hi = self.uconst(n);
+                        let s_lo = self.uconst(32 - n);
+                        let p_hi =
+                            spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, high, s_hi);
+                        let p_lo =
+                            spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, low, s_lo);
+                        spv_binary!(self.module, OpBitwiseOr, self.uint_ty, p_hi, p_lo)
+                    }
+                } else {
+                    let sc = self.uconst(n - 32);
+                    spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, low, sc)
+                }
+            } else if hi_out {
+                if n == 0 {
+                    high
+                } else if n >= 32 {
+                    fill_hi(self)
+                } else {
+                    shr32(self, high, n)
+                }
+            } else if n == 0 {
+                low
+            } else if n == 32 {
+                high
+            } else if n >= 64 {
+                fill_hi(self)
+            } else if n < 32 {
+                if self.uint_literal(high) == Some(0) {
+                    let sc = self.uconst(n);
+                    spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, low, sc)
+                } else if self.uint_literal(low) == Some(0) {
+                    let sc = self.uconst(32 - n);
+                    spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, high, sc)
+                } else {
+                    let s_hi = self.uconst(32 - n);
+                    let s_lo = self.uconst(n);
+                    let p_hi =
+                        spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, high, s_hi);
+                    let p_lo =
+                        spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, low, s_lo);
+                    spv_binary!(self.module, OpBitwiseOr, self.uint_ty, p_hi, p_lo)
+                }
+            } else {
+                shr32(self, high, n - 32)
+            };
+            self.write(dest, value, Guard::always());
+            return Ok(());
+        }
+
+        if wrap {
             let mask = self.uconst(width - 1);
             amount = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, amount, mask);
         } else {
@@ -74,6 +193,45 @@ impl Gen {
             amount = self
                 .module
                 .ext(self.uint_ty, self.glsl, 38, &[amount, limit]);
+        }
+        if (!right && !hi_out) || (right && hi_out) {
+            let lim31 = self.uconst(31);
+            let lim32 = self.uconst(32);
+            let bounded = self
+                .module
+                .ext(self.uint_ty, self.glsl, 38, &[amount, lim31]);
+            let shifted = if !right {
+                spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, low, bounded)
+            } else if signed {
+                let s = self.bitcast(self.int_ty, high);
+                let r = spv_shift!(self.module, OpShiftRightArithmetic, self.int_ty, s, bounded);
+                self.bitcast(self.uint_ty, r)
+            } else {
+                spv_shift!(
+                    self.module,
+                    OpShiftRightLogical,
+                    self.uint_ty,
+                    high,
+                    bounded
+                )
+            };
+            let at_limit = spv_binary!(
+                self.module,
+                OpUGreaterThanEqual,
+                self.bool_ty,
+                amount,
+                lim32
+            );
+            let fill = if right && signed {
+                let s = self.bitcast(self.int_ty, high);
+                let r = spv_shift!(self.module, OpShiftRightArithmetic, self.int_ty, s, lim31);
+                self.bitcast(self.uint_ty, r)
+            } else {
+                self.zero
+            };
+            let value = self.module.select(self.uint_ty, at_limit, fill, shifted);
+            self.write(dest, value, Guard::always());
+            return Ok(());
         }
         // SPIR-V shifts by the operand width are undefined. Compute with a
         // bounded shift, then explicitly select NVIDIA's clamped result.
@@ -84,7 +242,6 @@ impl Gen {
         let bounded = self.native_widen(bounded);
         let pair = self.native_pair(low, high);
         let uint64 = self.native.as_ref().unwrap().uint64;
-        let right = word.bits(76, 1) != 0;
         let mut shifted = if right && signed {
             let signed = self.module.type_int(64, 1);
             let value = self.bitcast(signed, pair);
@@ -124,20 +281,12 @@ impl Gen {
             zero
         };
         shifted = self.module.select(uint64, at_limit, fill, shifted);
-        if word.bits(80, 1) != 0 {
+        if hi_out {
             let shift = self.native_u64(32);
             shifted = spv_shift!(self.module, OpShiftRightLogical, uint64, shifted, shift);
         }
         let value = spv_result!(self.module, OpUConvert, self.uint_ty, unsigned_value: IdRef::from(shifted));
-        self.write(
-            if uniform {
-                Dest::Ur(word.bits(16, 6) as u8)
-            } else {
-                Dest::Reg(word.bits(16, 8) as u8)
-            },
-            value,
-            Guard::always(),
-        );
+        self.write(dest, value, Guard::always());
         Ok(())
     }
 
@@ -213,22 +362,35 @@ impl Gen {
         for (source, negate) in sources.into_iter().zip(negations) {
             let source = if negate {
                 correction += u32::from(!extended);
-                spv_unary!(self.module, OpNot, self.uint_ty, source)
+                if self.uint_literal(source) == Some(0) {
+                    self.uconst(u32::MAX)
+                } else {
+                    spv_unary!(self.module, OpNot, self.uint_ty, source)
+                }
             } else {
                 source
             };
+            if self.uint_literal(source) == Some(0) {
+                continue;
+            }
             sum = Some(match sum {
                 Some(sum) => add(self, sum, source, &mut carry_count),
                 None => source,
             });
         }
-        let mut sum = sum.ok_or(Error::Code)?;
+        let mut sum = sum.unwrap_or(self.zero);
         if extended {
             for bit in [87, 77] {
                 let predicate = self.native_predicate_field(word, bit, uniform);
-                let carry = self
-                    .module
-                    .select(self.uint_ty, predicate, self.one, self.zero);
+                if predicate == self.false_id {
+                    continue;
+                }
+                let carry = if predicate == self.true_id {
+                    self.one
+                } else {
+                    self.module
+                        .select(self.uint_ty, predicate, self.one, self.zero)
+                };
                 sum = add(self, sum, carry, &mut carry_count);
             }
         } else if correction != 0 {

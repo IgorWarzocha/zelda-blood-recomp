@@ -52,7 +52,7 @@ pub(super) fn step(
         Origins::default()
     };
     if let Some(facts) = facts {
-        consumer::record(index, word, &input, scalars, opaque, facts);
+        consumer::record(index, word, &input, uniform, scalars, opaque, facts);
     }
     if arithmetic::transfer(word, index, origins, uniform, carries, scalars) {
         if !matches!(

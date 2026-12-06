@@ -96,6 +96,8 @@ impl Prepared {
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.metadata_queries));
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.image_handle_sources));
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.indexed_global_roots));
+        bytes = bytes.saturating_add(vector_bytes(&self.analysis.ssbo_hint_slots));
+        bytes = bytes.saturating_add(vector_bytes(&self.analysis.ssbo_direct_targets));
         let mut nodes = HashSet::new();
         let mut terms = HashSet::new();
         for extent in self

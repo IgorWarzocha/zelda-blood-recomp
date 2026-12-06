@@ -57,13 +57,15 @@ impl Gen {
         // The structured fragment prefix admits the original derivative
         // group, including helpers. A fixed read of private bank bytes and
         // immutable directory metadata returns the same handles, ordinals,
-        // and guard decisions for that group, even on a missing row.
+        // and guard decisions for that group across all candidate classes,
+        // even on a missing row, so OpImageSampleImplicitLod is dynamically
+        // uniform inside the matching candidate branch.
         let implicit = ordinary
-            && lod_mode == 0
+            && (lod_mode == 0 || (lod_mode == 2 && operands.lod.is_some()))
             && self.fragment_uniform_entry
             && word.predicate() == 7
             && immutable_handle
-            && candidates.len() == 1
+            && !candidates.is_empty()
             && samplers.len() == 1
             && operands.offset.is_none()
             && operands.reference.is_none()
@@ -101,6 +103,98 @@ impl Gen {
                 (sampler, element, valid, policy)
             })
             .collect();
+        if samplers.len() == 1 && !candidates.is_empty() {
+            // Fast short-circuiting else-if chain: a texture handle belongs to
+            // at most one image binding class, so stop after the first match
+            // instead of running directory lookups for remaining classes.
+            let (sampler, sampler_element, sampler_valid, policy) = &samplers[0];
+            let (sampler_element, sampler_valid, policy) =
+                (*sampler_element, *sampler_valid, *policy);
+            let offset = if matches!(word.opcode(), 0xb63 | 0xf63) {
+                word.bits(76, 2) != 0
+            } else {
+                operands.offset.is_some()
+            };
+            let mut merges = Vec::with_capacity(candidates.len());
+            for image in candidates {
+                let element = self.native_image_element(image.lookup, texture);
+                let count = self.uconst(image.binding.count);
+                let image_valid =
+                    spv_binary!(self.module, OpULessThan, self.bool_ty, element, count);
+                let directory_valid = spv_binary!(
+                    self.module,
+                    OpLogicalAnd,
+                    self.bool_ty,
+                    image_valid,
+                    sampler_valid
+                );
+                let hit = self.module.id();
+                let miss = self.module.id();
+                let merge = self.module.id();
+                self.module.selection_merge(merge);
+                self.module.branch_cond(directory_valid, hit, miss);
+                self.module.label_id(hit);
+                let supported = self.native_sampler_supported(
+                    word,
+                    &image,
+                    policy,
+                    offset,
+                    self.true_id,
+                    sampler_handle,
+                );
+                let run_body = self.module.id();
+                let hit_done = self.module.id();
+                self.module.selection_merge(hit_done);
+                self.module.branch_cond(supported, run_body, hit_done);
+                self.module.label_id(run_body);
+                let image_id = self.native_descriptor(
+                    image.variable,
+                    image.pointer,
+                    image.image,
+                    element,
+                    image.binding.count,
+                    non_uniform,
+                );
+                let sampler_element = if sampler.numeric == SamplerNumeric::Mixed {
+                    let two = self.uconst(2);
+                    let base = spv_binary!(self.module, OpIMul, self.uint_ty, sampler_element, two);
+                    let kind = self.uconst(u32::from(image.binding.component != Scalar::Float));
+                    spv_binary!(self.module, OpIAdd, self.uint_ty, base, kind)
+                } else {
+                    sampler_element
+                };
+                let sampler_id = self.native_descriptor(
+                    sampler.variable,
+                    sampler.pointer,
+                    sampler.ty,
+                    sampler_element,
+                    sampler.physical_count,
+                    non_uniform,
+                );
+                let sampled_type = self.module.type_sampled_image(image.image);
+                let sampled = spv_result!(self.module, OpSampledImage, sampled_type, image: IdRef::from(image_id), sampler: IdRef::from(sampler_id));
+                if non_uniform && (image.binding.count != 1 || sampler.physical_count != 1) {
+                    self.module.decorate(sampled, Decoration::NonUniform);
+                }
+                match word.opcode() {
+                    0xb63 | 0xf63 => self.native_gather(word, &image, sampled, policy)?,
+                    0xb69 | 0xf69 | 0x36a => self.native_query_lod(word, &image, sampled)?,
+                    0xb6c | 0xf6c => self.native_gradient(word, &image, sampled, policy)?,
+                    _ => self.native_sample(word, &operands, &image, sampled, gradients, policy)?,
+                }
+                self.module.branch(hit_done);
+                self.module.label_id(hit_done);
+                self.module.branch(merge);
+                self.module.label_id(miss);
+                merges.push(merge);
+            }
+            self.native_image_fault(handle, ACCESS_READ);
+            for merge in merges.into_iter().rev() {
+                self.module.branch(merge);
+                self.module.label_id(merge);
+            }
+            return Ok(());
+        }
         let mut matched = self.false_id;
         for image in candidates {
             let element = self.native_image_element(image.lookup, texture);

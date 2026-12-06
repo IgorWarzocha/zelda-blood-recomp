@@ -28,6 +28,7 @@ mod packed_half;
 mod page_table;
 mod root_snapshot;
 mod spans;
+mod ssbo_direct;
 mod stages;
 mod texture_sampling;
 mod uniform_broadcast;
@@ -89,6 +90,9 @@ pub(super) struct State {
     constant_domain: Option<constants::Domain>,
     matrix_loads: [Option<matrix_load::Load>; 2],
     page_table_lookup: Option<page_table::Lookup>,
+    ssbo_hint_slots: Vec<u8>,
+    ssbo_direct_targets: Vec<SsboDirectTarget>,
+    ssbo_hints: Vec<ssbo_direct::SsboHintIds>,
     pub stage: usize,
     pub site: u32,
     pub instruction: Option<crate::instruction::Word>,
@@ -256,6 +260,9 @@ impl State {
             constant_domain: None,
             matrix_loads: [None; 2],
             page_table_lookup,
+            ssbo_hint_slots: analysis.ssbo_hint_slots.clone(),
+            ssbo_direct_targets: analysis.ssbo_direct_targets.clone(),
+            ssbo_hints: Vec::new(),
             stage: guest.stage.native_index(),
             site: 0,
             instruction: None,
@@ -408,6 +415,7 @@ impl Gen {
         let root = self.module.load(ty, pointer);
         self.native.as_mut().unwrap().root = root;
         self.native_root_snapshot_open(constant_banks);
+        self.native_ssbo_hints_open();
         let mut cbuf_missing = [None; CBUF_COUNT];
         if !fault_capture {
             for bank in 3..user_cbuf_end {

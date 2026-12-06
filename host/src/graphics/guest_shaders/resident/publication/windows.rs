@@ -49,10 +49,50 @@ struct Admission {
     mapped: mappings::WindowMapping,
 }
 
+/// Compact 24-byte pre-validated host-qualified SSBO span for one contiguous dense physical window.
+#[derive(Clone, Copy)]
+pub(super) struct CompactSsboHint {
+    pub guest: u64,
+    pub phys: u64,
+    pub bytes: u32,
+    pub access: u16,
+    pub slot: u8,
+}
+
+impl CompactSsboHint {
+    #[inline]
+    fn from_window(w: &roots::Window, phys: u64, pt_limit: u64) -> Option<Self> {
+        let guest = w.range.address;
+        let bytes = w.range.size;
+        if w.ssbo_slot >= 16
+            || w.access == 0
+            || guest == 0
+            || phys == 0
+            || bytes == 0
+            || bytes > u64::from(u32::MAX)
+            || (guest & 0xFFF) != (phys & 0xFFF)
+            || guest.checked_add(bytes).is_none_or(|end| end > pt_limit)
+            || phys.checked_add(bytes).is_none()
+        {
+            return None;
+        }
+        Some(Self {
+            guest,
+            phys,
+            bytes: bytes as u32,
+            access: w.access as u16,
+            slot: w.ssbo_slot,
+        })
+    }
+}
+
+pub(super) type DenseSsboList = smallvec::SmallVec<[CompactSsboHint; 4]>;
+
 pub(super) struct Resolved {
     input: Arc<[roots::Window]>,
     pub uses: nvn::PhysicalInputs,
     pub holes: Arc<[nvn::MapVacancy]>,
+    pub ssbo_dense: DenseSsboList,
 }
 
 const SMALL_DEDUP_CAP: usize = 32;
@@ -88,6 +128,7 @@ struct DenseMultiEntry {
     cut: (u64, u64),
     checked_revision: u64,
     uses: nvn::PhysicalInputs,
+    ssbo_dense: Box<[CompactSsboHint]>,
 }
 
 struct SparseWindowEntry {
@@ -348,14 +389,22 @@ impl ThreadWindows {
         }
         let proof = MappingProof::capture(device);
         let mut ranges: Option<FastMap<Range, mappings::WindowMapping>> = None;
+        let pt_limit = u64::from(device.page_table_entries()) << 12;
         let mut uses = Vec::<PhysicalUse>::with_capacity(input.len());
         let mut holes = Vec::new();
+        let mut ssbo_dense = DenseSsboList::new();
         let mut dedup = RangeDedup::new(is_disjoint(input), input.len());
         for window in input.iter() {
             let piece_uses = &mut work.piece_uses;
             let write = window.access & n::ACCESS_WRITE != 0;
             if let Some(slice) = self.rows.bind(device, window.range) {
                 work.row_loans += 1;
+                if slice.size() == window.range.size
+                    && let Some(hint) =
+                        CompactSsboHint::from_window(window, slice.address(), pt_limit)
+                {
+                    ssbo_dense.push(hint);
+                }
                 dedup.record(window.range, slice, write, &mut uses, piece_uses);
                 continue;
             }
@@ -380,6 +429,12 @@ impl ThreadWindows {
                         Ok((row, slice)) => {
                             self.rows.admit(row);
                             work.row_admissions += 1;
+                            if slice.size() == window.range.size
+                                && let Some(hint) =
+                                    CompactSsboHint::from_window(window, slice.address(), pt_limit)
+                            {
+                                ssbo_dense.push(hint);
+                            }
                             dedup.record(window.range, slice, write, &mut uses, piece_uses);
                             continue;
                         }
@@ -406,6 +461,7 @@ impl ThreadWindows {
             input: input.clone(),
             uses: uses.into(),
             holes: finalize_holes(holes),
+            ssbo_dense,
         });
         work.product_builds += 1;
         if let Some(shared) = shared {
@@ -424,6 +480,11 @@ pub(super) fn resolve_dynamic(
     shared: Option<&SharedWindows>,
     device: &Device,
     out_uses: &mut smallvec::SmallVec<[nvn::PhysicalInputs; 16]>,
+    mut pack_hints: Option<(
+        &[u8],
+        &mut [std::mem::MaybeUninit<u32>; 16 * n::MEMORY_SPAN_WORDS],
+        &mut Option<u32>,
+    )>,
 ) -> Result<Arc<[nvn::MapVacancy]>, BootFault> {
     if input.is_empty() {
         return Ok(super::empty_holes());
@@ -462,6 +523,11 @@ pub(super) fn resolve_dynamic(
                         || e.uses.iter().all(|u| u.range.mappings_current())
                     {
                         e.checked_revision = revision;
+                        if let Some((slots, out_words, out_count)) = &mut pack_hints
+                            && !e.ssbo_dense.is_empty()
+                        {
+                            **out_count = super::pack_ssbo_hints(slots, &e.ssbo_dense, out_words);
+                        }
                         hit = Some((way, e.uses.clone()));
                         break;
                     }
@@ -485,6 +551,9 @@ pub(super) fn resolve_dynamic(
         {
             work.product_lends += 1;
             out_uses.push(resolved.uses.clone());
+            if let Some((slots, out_words, out_count)) = pack_hints {
+                *out_count = super::pack_ssbo_hints(slots, &resolved.ssbo_dense, out_words);
+            }
             return Ok(resolved.holes.clone());
         }
         tl.rows.begin();
@@ -516,6 +585,8 @@ pub(super) fn resolve_dynamic(
             }
             &unique_buf
         };
+        let track_ssbo = (multi || pack_hints.is_some()) && input.iter().any(|w| w.ssbo_slot < 16);
+        let mut resolved_phys: smallvec::SmallVec<[(Range, u64); 16]> = smallvec::SmallVec::new();
         let base_out_len = out_uses.len();
         for &(range, write) in unique {
             let set_base = single_window_set(range, write) * THREAD_SINGLE_WAYS;
@@ -549,6 +620,12 @@ pub(super) fn resolve_dynamic(
             if let Some((way, uses)) = hit {
                 if way != 0 {
                     tl.single.swap(set_base, set_base + way);
+                }
+                if track_ssbo
+                    && let Some(u) = uses.iter().next()
+                    && u.range.size() == range.size
+                {
+                    resolved_phys.push((range, u.range.address()));
                 }
                 work.exact_lends += 1;
                 out_uses.push(uses);
@@ -584,10 +661,17 @@ pub(super) fn resolve_dynamic(
                             &mut dropped_resolved,
                         )?;
                         out_uses.push(resolved.uses.clone());
+                        if let Some((slots, out_words, out_count)) = &mut pack_hints {
+                            **out_count =
+                                super::pack_ssbo_hints(slots, &resolved.ssbo_dense, out_words);
+                        }
                         return Ok(resolved.holes.clone());
                     }
                 }
             };
+            if track_ssbo && slice.size() == range.size {
+                resolved_phys.push((range, slice.address()));
+            }
             work.piece_uses += 1;
             let uses = nvn::PhysicalInputs::single(PhysicalUse {
                 range: slice,
@@ -607,12 +691,31 @@ pub(super) fn resolve_dynamic(
             );
             out_uses.push(uses);
         }
+        let mut ssbo_dense = DenseSsboList::new();
+        if track_ssbo {
+            let pt_limit = u64::from(device.page_table_entries()) << 12;
+            for w in input.iter().filter(|w| w.ssbo_slot < 16) {
+                if let Some(&(_, phys)) = resolved_phys.iter().find(|&&(r, _)| r == w.range)
+                    && let Some(hint) = CompactSsboHint::from_window(w, phys, pt_limit)
+                {
+                    ssbo_dense.push(hint);
+                }
+            }
+            if let Some((slots, out_words, out_count)) = pack_hints {
+                *out_count = super::pack_ssbo_hints(slots, &ssbo_dense, out_words);
+            }
+        }
         if multi {
             let added = out_uses.len() - base_out_len;
             let joined = if added == 1 {
                 out_uses.pop().unwrap()
             } else {
                 nvn::PhysicalInputs::join(out_uses.drain(base_out_len..))
+            };
+            let cached_ssbo = if ssbo_dense.is_empty() {
+                Box::default()
+            } else {
+                ssbo_dense.into_vec().into_boxed_slice()
             };
             tl.insert_dense_multi(
                 multi_base,
@@ -621,6 +724,7 @@ pub(super) fn resolve_dynamic(
                     cut,
                     checked_revision: revision,
                     uses: joined.clone(),
+                    ssbo_dense: cached_ssbo,
                 },
                 &mut dropped_uses,
             );
@@ -753,6 +857,7 @@ impl Windows {
                     input: Arc::default(),
                     uses: nvn::PhysicalInputs::default(),
                     holes: super::empty_holes(),
+                    ssbo_dense: DenseSsboList::new(),
                 })
             })
             .clone()
@@ -792,14 +897,22 @@ impl Windows {
         let mut rows = std::mem::take(&mut self.rows);
         rows.begin();
         let disjoint = is_disjoint(input);
+        let pt_limit = u64::from(device.page_table_entries()) << 12;
         let mut uses = Vec::<PhysicalUse>::with_capacity(input.len());
         let mut holes = Vec::new();
+        let mut ssbo_dense = DenseSsboList::new();
         let mut dedup = RangeDedup::new(disjoint, input.len());
         for window in input.iter() {
             let piece_uses = &mut work.piece_uses;
             let write = window.access & n::ACCESS_WRITE != 0;
             if let Some(slice) = rows.bind(device, window.range) {
                 work.row_loans += 1;
+                if slice.size() == window.range.size
+                    && let Some(hint) =
+                        CompactSsboHint::from_window(window, slice.address(), pt_limit)
+                {
+                    ssbo_dense.push(hint);
+                }
                 dedup.record(window.range, slice, write, &mut uses, piece_uses);
                 continue;
             }
@@ -826,6 +939,12 @@ impl Windows {
                             remember_thread_window_span(row.clone(), device);
                             rows.admit(row);
                             work.row_admissions += 1;
+                            if slice.size() == window.range.size
+                                && let Some(hint) =
+                                    CompactSsboHint::from_window(window, slice.address(), pt_limit)
+                            {
+                                ssbo_dense.push(hint);
+                            }
                             dedup.record(window.range, slice, write, &mut uses, piece_uses);
                             continue;
                         }
@@ -857,6 +976,7 @@ impl Windows {
             input: input.clone(),
             uses: uses.into(),
             holes: finalize_holes(holes),
+            ssbo_dense,
         });
         work.product_builds = 1;
         shared.publish(key, &current, proof, device);
@@ -908,6 +1028,7 @@ impl SharedWindows {
             hash.write_u64(window.range.address);
             hash.write_u64(window.range.size);
             hash.write_u32(window.access);
+            hash.write_u32(u32::from(window.ssbo_slot));
         }
         hash.finish()
     }

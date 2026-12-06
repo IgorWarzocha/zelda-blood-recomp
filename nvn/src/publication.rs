@@ -312,6 +312,117 @@ impl DataPublication {
         };
         Ok((root, receipt))
     }
+
+    /// Publish `root_words` and trailing `hint_words` together in ONE single
+    /// ReBAR `PhysicalSlice`, patching the root's hint BDA and count in place
+    /// so draws never carry a second private `PhysicalUse` for SSBO hints.
+    pub fn publish_root_with_hints<const WORDS: usize>(
+        device: &Preparation,
+        mut root_words: [u32; WORDS],
+        hint_words: &[u32],
+        hint_addr_word: usize,
+        hint_count_word: usize,
+        hint_count: u32,
+    ) -> Result<PhysicalSlice, Error> {
+        assert!(cfg!(target_endian = "little"));
+        let hint_offset_words = WORDS.next_multiple_of(4);
+        let total_words = hint_offset_words
+            .checked_add(hint_words.len())
+            .ok_or(Error::Invalid("resident publication record size"))?;
+        let len = total_words
+            .checked_mul(4)
+            .ok_or(Error::Invalid("resident publication record size"))?;
+        bounds(len)?;
+        let hint_offset_bytes = (hint_offset_words * 4) as u64;
+        let (slice, _) = storage::publish_with_address(
+            &device.0.publications,
+            device.context(),
+            len,
+            |bda, dst| {
+                let hint_bda = bda + hint_offset_bytes;
+                root_words[hint_addr_word] = hint_bda as u32;
+                root_words[hint_addr_word + 1] = (hint_bda >> 32) as u32;
+                root_words[hint_count_word] = hint_count;
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        root_words.as_ptr().cast::<u8>(),
+                        dst,
+                        WORDS * 4,
+                    );
+                    let pad = (hint_offset_words - WORDS) * 4;
+                    if pad != 0 {
+                        std::ptr::write_bytes(dst.add(WORDS * 4), 0, pad);
+                    }
+                    std::ptr::copy_nonoverlapping(
+                        hint_words.as_ptr().cast::<u8>(),
+                        dst.add(hint_offset_words * 4),
+                        hint_words.len() * 4,
+                    );
+                }
+            },
+        )?;
+        Ok(slice)
+    }
+
+    /// Like `publish_root_with_hints`, also returning an inline `ImmutableRoot`
+    /// for DGC paths (`WORDS <= 90`).
+    pub fn publish_root_inline_with_hints<const WORDS: usize>(
+        device: &Preparation,
+        mut root_words: [u32; WORDS],
+        hint_words: &[u32],
+        hint_addr_word: usize,
+        hint_count_word: usize,
+        hint_count: u32,
+    ) -> Result<(PhysicalSlice, ImmutableRoot), Error> {
+        assert!(cfg!(target_endian = "little"));
+        assert!(WORDS <= INLINE_ROOT_WORDS);
+        let hint_offset_words = WORDS.next_multiple_of(4);
+        let total_words = hint_offset_words
+            .checked_add(hint_words.len())
+            .ok_or(Error::Invalid("resident publication record size"))?;
+        let len = total_words
+            .checked_mul(4)
+            .ok_or(Error::Invalid("resident publication record size"))?;
+        bounds(len)?;
+        let hint_offset_bytes = (hint_offset_words * 4) as u64;
+        let mut patched_root = root_words;
+        let (root, _) = storage::publish_with_address(
+            &device.0.publications,
+            device.context(),
+            len,
+            |bda, dst| {
+                let hint_bda = bda + hint_offset_bytes;
+                root_words[hint_addr_word] = hint_bda as u32;
+                root_words[hint_addr_word + 1] = (hint_bda >> 32) as u32;
+                root_words[hint_count_word] = hint_count;
+                patched_root = root_words;
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        root_words.as_ptr().cast::<u8>(),
+                        dst,
+                        WORDS * 4,
+                    );
+                    let pad = (hint_offset_words - WORDS) * 4;
+                    if pad != 0 {
+                        std::ptr::write_bytes(dst.add(WORDS * 4), 0, pad);
+                    }
+                    std::ptr::copy_nonoverlapping(
+                        hint_words.as_ptr().cast::<u8>(),
+                        dst.add(hint_offset_words * 4),
+                        hint_words.len() * 4,
+                    );
+                }
+            },
+        )?;
+        let mut inline = [0u32; INLINE_ROOT_WORDS];
+        inline[..WORDS].copy_from_slice(&patched_root);
+        let receipt = ImmutableRoot {
+            source_address: root.address(),
+            words: RootWords::Inline(inline),
+            len: WORDS * 4,
+        };
+        Ok((root, receipt))
+    }
 }
 
 fn bounds(len: usize) -> Result<(), Error> {

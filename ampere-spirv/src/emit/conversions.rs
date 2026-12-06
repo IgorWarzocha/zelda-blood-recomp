@@ -29,7 +29,13 @@ impl Gen {
             let sign = self.uconst(0x8000_0000);
             bits = spv_binary!(self.module, OpBitwiseXor, self.uint_ty, bits, sign);
         }
-        if format.flush {
+        if format.flush
+            && !self.uses_declared_flush()
+            && matches!(
+                format.rounding,
+                ConversionRound::Floor | ConversionRound::Ceil
+            )
+        {
             let mask = self.uconst(0x7fff_ffff);
             let magnitude = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, bits, mask);
             let normal = self.uconst(0x0080_0000);

@@ -69,6 +69,62 @@ impl Gen {
         }
         self.module.branch(copied);
         self.module.label_id(read);
+        // A 4B-aligned in-page 16B copy can never cross a 4 KiB page boundary,
+        // so ONE page-table lookup with `bytes = 1` decides the vector copy
+        // without duplicating the walk in `native_copy_scalar`.
+        if self.native.as_ref().unwrap().fault_capture.is_none() {
+            let physical = self.native_page_table_resolve(guest, 1, ACCESS_READ);
+            let zero64 = self.native_u64(0);
+            let resident = spv_binary!(self.module, OpINotEqual, self.bool_ty, physical, zero64);
+            let addr_lo32 = spv_result!(
+                self.module,
+                OpUConvert,
+                self.uint_ty,
+                unsigned_value: IdRef::from(guest)
+            );
+            let mask3 = self.uconst(3);
+            let low2 = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, addr_lo32, mask3);
+            let word_aligned = spv_binary!(self.module, OpIEqual, self.bool_ty, low2, self.zero);
+            let mask4k = self.uconst(0xFFF);
+            let off4k = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, addr_lo32, mask4k);
+            let limit4k = self.uconst(0x1000 - 16);
+            let single_page =
+                spv_binary!(self.module, OpULessThanEqual, self.bool_ty, off4k, limit4k);
+            let ok_addr = spv_binary!(
+                self.module,
+                OpLogicalAnd,
+                self.bool_ty,
+                word_aligned,
+                single_page
+            );
+            let valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, resident, ok_addr);
+            let vector = self.module.id();
+            let fault = self.module.id();
+            let loaded = self.module.id();
+            self.module.selection_merge(loaded);
+            self.module.branch_cond(valid, vector, fault);
+            self.module.label_id(vector);
+            let ty = self.module.type_vector(self.uint_ty, 4);
+            let pointer = self
+                .module
+                .type_pointer(StorageClass::PhysicalStorageBuffer, ty);
+            let pointer = spv_result!(self.module, OpConvertUToPtr, pointer, integer_value: IdRef::from(physical));
+            let value = self.native_global_load(ty, pointer, 4, None);
+            for component in 0..4 {
+                let word = self.module.extract(self.uint_ty, value, component);
+                self.native_copy_store(address, component, word);
+            }
+            self.module.branch(loaded);
+            self.module.label_id(fault);
+            self.native_fault(guest, 4, ACCESS_READ, site);
+            self.module.branch(loaded);
+            self.module.label_id(loaded);
+            self.module.branch(copied);
+            self.module.label_id(copied);
+            self.module.branch(done);
+            self.module.label_id(done);
+            return Ok(());
+        }
         // A complete admitted span gives LDGSTS one native vector read, just as
         // LDG. Scalar-word alignment is sufficient for the original four words.
         let physical = self.native_find_span(guest, 16, ACCESS_READ, site, false);
