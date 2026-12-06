@@ -24,6 +24,11 @@ pub(crate) fn enabled() -> bool {
     })
 }
 
+#[inline]
+pub(crate) fn active() -> bool {
+    enabled() && platform::frame_trace::active()
+}
+
 struct ReportConfig {
     min_ns: u64,
     min_batch: u64,
@@ -40,11 +45,11 @@ fn report_config() -> &'static ReportConfig {
         let min_batch = std::env::var("ZELDA_GPU_PASS_TIMING_MIN_BATCH")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(80_000);
+            .unwrap_or(0);
         let max_prints = std::env::var("ZELDA_GPU_PASS_TIMING_MAX")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(12);
+            .unwrap_or(32);
         ReportConfig {
             min_ns: min_us.saturating_mul(1_000),
             min_batch,
@@ -390,7 +395,7 @@ pub(crate) fn maybe_report_batch(batch: u64, total_gpu_ns: u64, timings: &[Arc<P
                 pt.pool,
                 0,
                 &mut raw,
-                vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
+                vk::QueryResultFlags::TYPE_64,
             )
         };
         if ok.is_err() {

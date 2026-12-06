@@ -453,19 +453,21 @@ impl SubmitWorker {
                 encoding.retire_host_reset_queries(u64::MAX);
             }
             if let Some(prior) = encoding.pending_pass_timing_use() {
-                let progress = match completed {
-                    Some(value) => value,
-                    None => {
-                        let value = self.timeline.completed()?;
-                        completed = Some(value);
-                        value
+                if prior < job.reserved_tail {
+                    let progress = match completed {
+                        Some(value) => value,
+                        None => {
+                            let value = self.timeline.completed()?;
+                            completed = Some(value);
+                            value
+                        }
+                    };
+                    if prior > progress {
+                        self.timeline.wait_value(prior)?;
+                        completed = Some(prior);
                     }
-                };
-                if prior > progress {
-                    self.timeline.wait_value(prior)?;
-                    completed = Some(prior);
+                    self.batch_timestamps.retire(completed.unwrap());
                 }
-                self.batch_timestamps.retire(completed.unwrap());
             }
             shaders |= encoding.has_shaders;
             timestamps |= encoding.has_timestamps();
@@ -1187,6 +1189,11 @@ impl SubmitWorker {
         }
         self.submitted = value;
         self.ctx.work.submitted.store(value, Ordering::Relaxed);
+        if let Some(timings) = &pass_timings {
+            for pt in timings {
+                pt.mark_submitted(value);
+            }
+        }
         if let Some(slot) = gpu_timing {
             self.batch_timestamps.accept(
                 value,

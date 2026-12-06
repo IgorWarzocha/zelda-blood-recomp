@@ -575,7 +575,7 @@ pub(in crate::program) fn record_owned<'a>(
     }
     let flags = if prepared.one_time {
         vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT
-    } else if prepared.native.is_empty() && !pass_timing::enabled() {
+    } else if prepared.native.is_empty() && !pass_timing::active() {
         vk::CommandBufferUsageFlags::SIMULTANEOUS_USE
     } else {
         vk::CommandBufferUsageFlags::empty()
@@ -733,7 +733,7 @@ fn record_prepared<'a>(
     let mut seen = Hazards::scratch();
     let mut images = Images::default();
     let mut rendering = Rendering::ordinary(true);
-    if pass_timing::enabled()
+    if pass_timing::active()
         && (!native.peek().is_none()
             || entries.iter().any(|e| {
                 matches!(

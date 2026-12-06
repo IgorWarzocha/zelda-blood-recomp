@@ -738,9 +738,6 @@ impl Encoding {
             self.last_query_use.store(value, Ordering::Release);
             self.queries_dirty.store(true, Ordering::Release);
         }
-        if let Some(pt) = &self.pass_timing {
-            pt.mark_submitted(value);
-        }
         for scene in &self.scene {
             scene.accepted(receipt);
         }
