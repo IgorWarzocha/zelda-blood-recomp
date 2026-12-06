@@ -2,15 +2,45 @@
 //! Only geometry is reusable; ordered alias authority is decided at submission.
 use super::*;
 use selection::Bound;
-use std::{ops::Deref, sync::OnceLock};
+use std::{
+    ops::Deref,
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
-#[derive(Clone)]
+const MAX_PROGRAM_RAW_SPANS: usize = 16;
+const RAW_SPAN_MERGE_GAP: u64 = 4096;
+
 pub(super) struct ProgramRawSummary {
     pub raw_buckets: [u64; 4],
     pub raw_pools: smallvec::SmallVec<[u64; 8]>,
     pub raw_pools_complete: bool,
     pub has_raw_writes: bool,
     pub raw_envelope: Option<Range<u64>>,
+    /// Sorted, disjoint coalesced raw access spans across the whole program
+    /// (valid when `raw_spans_complete` is true).
+    pub raw_spans: smallvec::SmallVec<[Range<u64>; 8]>,
+    pub raw_spans_complete: bool,
+    /// Cached `accepted.current.image_insert_gen()` at which this program's raw
+    /// spans were proven disjoint from all live accepted images (0 = uncached).
+    pub clean_accepted_gen: AtomicU64,
+}
+
+impl Clone for ProgramRawSummary {
+    fn clone(&self) -> Self {
+        Self {
+            raw_buckets: self.raw_buckets,
+            raw_pools: self.raw_pools.clone(),
+            raw_pools_complete: self.raw_pools_complete,
+            has_raw_writes: self.has_raw_writes,
+            raw_envelope: self.raw_envelope.clone(),
+            raw_spans: self.raw_spans.clone(),
+            raw_spans_complete: self.raw_spans_complete,
+            clean_accepted_gen: AtomicU64::new(self.clean_accepted_gen.load(Ordering::Relaxed)),
+        }
+    }
 }
 
 impl Default for ProgramRawSummary {
@@ -21,7 +51,71 @@ impl Default for ProgramRawSummary {
             raw_pools_complete: true,
             has_raw_writes: false,
             raw_envelope: None,
+            raw_spans: smallvec::SmallVec::new(),
+            raw_spans_complete: true,
+            clean_accepted_gen: AtomicU64::new(0),
         }
+    }
+}
+
+impl ProgramRawSummary {
+    #[inline]
+    pub(super) fn overlaps_any(&self, ranges: &[Range<u64>]) -> bool {
+        let Some(env) = &self.raw_envelope else {
+            return false;
+        };
+        let (Some(first), Some(last)) = (ranges.first(), ranges.last()) else {
+            return false;
+        };
+        if last.end <= env.start || first.start >= env.end {
+            return false;
+        }
+        if !self.raw_spans_complete {
+            return true;
+        }
+        for r in ranges {
+            let pos = self.raw_spans.partition_point(|s| s.end <= r.start);
+            if let Some(s) = self.raw_spans.get(pos)
+                && s.start < r.end
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+#[inline]
+fn record_program_raw_span(
+    spans: &mut smallvec::SmallVec<[Range<u64>; 8]>,
+    complete: &mut bool,
+    start: u64,
+    end: u64,
+) {
+    if !*complete || start >= end {
+        return;
+    }
+    let pos = spans.partition_point(|s| s.end.saturating_add(RAW_SPAN_MERGE_GAP) < start);
+    if pos < spans.len() && spans[pos].start <= end.saturating_add(RAW_SPAN_MERGE_GAP) {
+        let mut lo = spans[pos].start.min(start);
+        let mut hi = spans[pos].end.max(end);
+        let mut merge_end = pos + 1;
+        while merge_end < spans.len()
+            && spans[merge_end].start <= hi.saturating_add(RAW_SPAN_MERGE_GAP)
+        {
+            lo = lo.min(spans[merge_end].start);
+            hi = hi.max(spans[merge_end].end);
+            merge_end += 1;
+        }
+        spans[pos] = lo..hi;
+        if merge_end > pos + 1 {
+            spans.drain(pos + 1..merge_end);
+        }
+    } else if spans.len() < MAX_PROGRAM_RAW_SPANS {
+        spans.insert(pos, start..end);
+    } else {
+        *complete = false;
+        spans.clear();
     }
 }
 
@@ -102,7 +196,8 @@ impl AliasPoints {
         preselect: bool,
     ) -> AliasGeometryPlan {
         let pool_phys = pools.index.physical_ranges();
-        let mut rows = Vec::new();
+        let access_points = program.access_points();
+        let mut rows = Vec::with_capacity(access_points.len());
         let mut selectors = false;
         let mut meta_iter = metadata.points.into_iter().peekable();
         let mut last_pool: (u64, u64, u64) = (0, 0, 0);
@@ -112,7 +207,9 @@ impl AliasPoints {
         let mut program_has_raw_writes = false;
         let mut program_min_addr = u64::MAX;
         let mut program_max_addr = 0u64;
-        for (source_point, point) in program.access_points().iter().enumerate() {
+        let mut program_raw_spans: smallvec::SmallVec<[Range<u64>; 8]> = smallvec::SmallVec::new();
+        let mut program_raw_spans_complete = true;
+        for (source_point, point) in access_points.iter().enumerate() {
             let (point_images, materials, writers_complete) =
                 if meta_iter.peek().is_some_and(|m| m.source_point == source_point) {
                     let m = meta_iter.next().unwrap();
@@ -155,6 +252,12 @@ impl AliasPoints {
                                 raw_pools.clear();
                                 raw_pools_complete =
                                     point.physical.visit_launch_pool_spans(|start, end| {
+                                        record_program_raw_span(
+                                            &mut program_raw_spans,
+                                            &mut program_raw_spans_complete,
+                                            start,
+                                            end,
+                                        );
                                         if let Some(serial) =
                                             lookup_pool(pool_phys, &mut last_pool, start, end)
                                         {
@@ -167,6 +270,27 @@ impl AliasPoints {
                                         }
                                     });
                             }
+                            if program_raw_spans_complete && raw_pools_complete {
+                                // Also populate tight per-group/per-operand spans when the fast
+                                // pool-serial path bypassed `visit_launch_pool_spans` above.
+                                if !point.physical.visit_launch_pool_spans(|start, end| {
+                                    record_program_raw_span(
+                                        &mut program_raw_spans,
+                                        &mut program_raw_spans_complete,
+                                        start,
+                                        end,
+                                    );
+                                    program_raw_spans_complete
+                                }) && program_raw_spans_complete
+                                {
+                                    record_program_raw_span(
+                                        &mut program_raw_spans,
+                                        &mut program_raw_spans_complete,
+                                        env.start,
+                                        env.end,
+                                    );
+                                }
+                            }
                         }
                     } else {
                         for access in point.physical.iter() {
@@ -177,6 +301,12 @@ impl AliasPoints {
                             let end = start.saturating_add(access.size);
                             min_addr = min_addr.min(start);
                             max_addr = max_addr.max(end);
+                            record_program_raw_span(
+                                &mut program_raw_spans,
+                                &mut program_raw_spans_complete,
+                                start,
+                                end,
+                            );
                             program_raw_buckets = planes::buckets_or(
                                 program_raw_buckets,
                                 planes::range_buckets(start, end),
@@ -237,7 +367,7 @@ impl AliasPoints {
                 if writers_complete {
                     // Prove a superset, independent of current registration.
                     // The ordered cut still consumes only live guest bytes.
-                    let mut writers = Vec::new();
+                    let mut writers: smallvec::SmallVec<[_; 8]> = smallvec::SmallVec::new();
                     derived.visit_groups(None, |group| writers.extend(group.writes()));
                     derived.writers = replicas::WriterProof::admit(
                         point.physical.potential_writers(),
@@ -261,6 +391,9 @@ impl AliasPoints {
                 has_raw_writes: program_has_raw_writes,
                 raw_envelope: (program_min_addr < program_max_addr)
                     .then_some(program_min_addr..program_max_addr),
+                raw_spans: program_raw_spans,
+                raw_spans_complete: program_raw_spans_complete,
+                clean_accepted_gen: AtomicU64::new(0),
             },
         };
         if preselect && selectors {
@@ -336,8 +469,9 @@ impl Entries {
         pools: GeometryPools<'_>,
         program: &nvn::Program,
     ) -> Result<AliasMetadata, BootFault> {
-        let mut points = Vec::new();
-        let mut mappings = Vec::new();
+        let n_points = program.access_points().len();
+        let mut points = Vec::with_capacity(n_points);
+        let mut mappings = Vec::with_capacity(n_points);
         let mut missing = false;
         let mut missing_surfaces = Vec::new();
         for (source_point, point) in program.access_points().iter().enumerate() {

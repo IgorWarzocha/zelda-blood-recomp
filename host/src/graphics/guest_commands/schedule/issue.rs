@@ -502,7 +502,7 @@ fn finish(receipt: &nvn::Submission, gpu: &Gpu<'_>, batch: &mut Ready) -> Result
     batch.has_observed_end = false;
     batch.flush_requested = false;
     batch.opened_at = None;
-    batch.prefix = PredicatePrefix::default();
+    batch.prefix.reset_for_batch();
     batch.retire_owners(gpu);
     Ok(())
 }

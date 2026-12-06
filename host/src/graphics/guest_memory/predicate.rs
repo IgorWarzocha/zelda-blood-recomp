@@ -16,13 +16,27 @@ mod writers {
         seen_surfaces: FastHashSet<u64>,
         unknown: Vec<nvn::Surface>,
         unknown_epoch: u64,
+        surface_keys: FastHashMap<u64, Option<super::SceneImageKey>>,
+        surface_keys_epoch: u64,
     }
 
     impl Writers {
+        pub(super) fn reset_for_tail(&mut self) {
+            self.consumed = 0;
+            self.raw = Intervals::default();
+            self.images.clear();
+            self.seen_surfaces.clear();
+            self.unknown.clear();
+        }
+
         pub(super) fn extend(&mut self, resources: &Resources, programs: &[nvn::Program]) -> usize {
             let added = &programs[self.consumed..];
             self.consumed = programs.len();
             let epoch = resources.images.install_epoch();
+            if self.surface_keys_epoch != epoch {
+                self.surface_keys.clear();
+                self.surface_keys_epoch = epoch;
+            }
             if self.unknown_epoch != epoch {
                 self.unknown_epoch = epoch;
                 for surface in std::mem::take(&mut self.unknown) {
@@ -45,7 +59,18 @@ mod writers {
         fn image(&mut self, resources: &Resources, surface: &nvn::Surface) {
             // As in the original classifier, contiguous backing bounds are
             // conservative. Missing or fragmented mappings forbid a CPU preview.
-            if let Ok(Some(image)) = resources.scene_image_key(surface) {
+            let id = surface.identity();
+            let key = if let Some(&cached) = self.surface_keys.get(&id) {
+                cached
+            } else {
+                let resolved = resources.scene_image_key(surface).ok().flatten();
+                if self.surface_keys.len() >= 1024 {
+                    self.surface_keys.clear();
+                }
+                self.surface_keys.insert(id, resolved);
+                resolved
+            };
+            if let Some(image) = key {
                 self.images
                     .entry(image.generation)
                     .or_default()
@@ -102,6 +127,7 @@ pub(super) struct CpuWord {
     pub(super) serial: u64,
     offset: u64,
     pub(super) physical: u64,
+    pub(super) direct_coherent: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -151,6 +177,8 @@ impl DeviceWords {
 #[derive(Default)]
 pub(in crate::graphics) struct PredicatePrefix {
     recent: platform::fast_hash::FastHashMap<u64, Probe>,
+    words_cache: platform::fast_hash::FastHashMap<u64, Option<[CpuWord; 2]>>,
+    words_map_rev: u64,
     tail: Option<u64>,
     writers: writers::Writers,
     attempted: u64,
@@ -164,7 +192,7 @@ pub(in crate::graphics) struct PredicatePrefix {
     program_visits: u64,
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Probe {
     address: u64,
     words: Option<[CpuWord; 2]>,
@@ -176,6 +204,12 @@ struct Probe {
 
 impl Drop for PredicatePrefix {
     fn drop(&mut self) {
+        self.emit_trace();
+    }
+}
+
+impl PredicatePrefix {
+    fn emit_trace(&self) {
         if self.attempted != 0 {
             platform::frame_trace::event(
                 "nvn_predicate_prefix",
@@ -194,18 +228,53 @@ impl Drop for PredicatePrefix {
             );
         }
     }
-}
 
-impl PredicatePrefix {
+    /// Reset per-batch sampled/writer state at submit boundary while retaining
+    /// static GPU->CPU/physical `words_cache`, `surface_keys`, and HashMap storage.
+    pub(in crate::graphics) fn reset_for_batch(&mut self) {
+        self.emit_trace();
+        self.recent.clear();
+        self.tail = None;
+        self.writers.reset_for_tail();
+        self.attempted = 0;
+        self.cpu_backed = 0;
+        self.independent = 0;
+        self.joined = 0;
+        self.resident_operands = 0;
+        self.pending_operands = 0;
+        self.retained_observation_hits = 0;
+        self.resumed = 0;
+        self.program_visits = 0;
+    }
     fn sync_prefix(&mut self, resources: &Resources, tail: Option<u64>, programs: &[nvn::Program]) {
+        let map_rev = resources.pools.descriptor_map_revision();
+        if self.words_map_rev != map_rev {
+            self.words_cache.clear();
+            self.recent.clear();
+            self.words_map_rev = map_rev;
+        }
         // The SDK owner holds mappings fixed. A new tail does not share
-        // this prefix's original sampled words or writer evidence.
+        // this prefix's original sampled words or writer evidence, while
+        // static GPU->CPU/physical `words_cache` survives across tails.
         if self.tail != tail {
             self.recent.clear();
-            self.writers = writers::Writers::default();
+            self.writers.reset_for_tail();
             self.tail = tail;
         }
         self.program_visits += self.writers.extend(resources, programs) as u64;
+    }
+
+    #[inline]
+    fn resolve_words(&mut self, resources: &Resources, address: u64) -> Option<[CpuWord; 2]> {
+        if let Some(&cached) = self.words_cache.get(&address) {
+            return cached;
+        }
+        if self.words_cache.len() >= 4096 {
+            self.words_cache.clear();
+        }
+        let resolved = resources.cpu_pair(address);
+        self.words_cache.insert(address, resolved);
+        resolved
     }
 
     fn take_probe(&mut self, resources: &Resources, address: u64) -> Probe {
@@ -216,9 +285,10 @@ impl PredicatePrefix {
             if self.recent.len() >= 2048 {
                 self.recent.clear();
             }
+            let words = self.resolve_words(resources, address);
             Probe {
                 address,
-                words: resources.cpu_pair(address),
+                words,
                 ..Probe::default()
             }
         }
@@ -288,9 +358,27 @@ impl PredicatePrefix {
         };
         for i in pending_indices {
             let address = addresses[i];
-            let mut probe = self.take_probe(resources, address);
+            if !self.recent.contains_key(&address) {
+                if self.recent.len() >= 2048 {
+                    self.recent.clear();
+                }
+                let words = self.resolve_words(resources, address);
+                self.recent.insert(
+                    address,
+                    Probe {
+                        address,
+                        words,
+                        ..Probe::default()
+                    },
+                );
+            } else {
+                self.resumed += 1;
+            }
+            let mut probe = *self.recent.get(&address).unwrap();
             out[i] = self.classify_probe(resources, space, Some((&mem, &preview)), &mut probe);
-            self.recent.insert(address, probe);
+            if let Some(slot) = self.recent.get_mut(&address) {
+                *slot = probe;
+            }
         }
     }
 
@@ -444,16 +532,52 @@ impl Resources {
     }
 
     fn cpu_pair(&self, address: u64) -> Option<[CpuWord; 2]> {
+        // Fast path: 24 contiguous bytes almost always live in one pool/page,
+        // avoiding a second BTreeMap lookup and any `Arc<nvn::Buffer>` clones.
+        if let Some(limit24) = address.checked_add(24) {
+            let mut fast = None;
+            self.pools.cpu_aliases(address, limit24, |pool, start, end, at| {
+                if start == address && end == limit24
+                    && let Some(source) = pool.source
+                    && let Some(phys) = pool.cpu_physical_range(&(at..at + 24))
+                {
+                    let direct_coherent = pool.is_direct_coherent();
+                    fast = Some([
+                        CpuWord {
+                            at,
+                            serial: pool.serial,
+                            offset: at - source,
+                            physical: phys.start,
+                            direct_coherent,
+                        },
+                        CpuWord {
+                            at: at + 16,
+                            serial: pool.serial,
+                            offset: (at + 16) - source,
+                            physical: phys.start + 16,
+                            direct_coherent,
+                        },
+                    ]);
+                }
+            });
+            if fast.is_some() {
+                return fast;
+            }
+        }
         let word = |va: u64| {
             let limit = va.checked_add(8)?;
             let mut resolved = None;
             self.pools.cpu_aliases(va, limit, |pool, start, end, at| {
-                if start == va && end == limit {
-                    resolved = pool.cpu_slice(at, 8).ok().map(|span| CpuWord {
+                if start == va && end == limit
+                    && let Some(source) = pool.source
+                    && let Some(phys) = pool.cpu_physical_range(&(at..at + 8))
+                {
+                    resolved = Some(CpuWord {
                         at,
                         serial: pool.serial,
-                        offset: at - pool.source.unwrap(),
-                        physical: span.address(),
+                        offset: at - source,
+                        physical: phys.start,
+                        direct_coherent: pool.is_direct_coherent(),
                     });
                 }
             });

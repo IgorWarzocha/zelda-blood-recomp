@@ -21,7 +21,7 @@ struct Prior {
 /// Shared per-`StageTemplate` material loan cache so brand-new cold `StageSite`s
 /// (after frustum culling or new control-memory slots) avoid `recipes.select_material`.
 /// Hash-indexed by `(directories, null_descriptor, words)` for O(1) lookup with one upgrade.
-const TEMPLATE_MATERIALS_LIMIT: usize = 128;
+const TEMPLATE_MATERIALS_LIMIT: usize = 1024;
 
 #[derive(Default)]
 struct TemplateMaterialTable {

@@ -12,9 +12,11 @@ pub(crate) use storage::{PhysicalCharge, Registry, Store, release_thread_local};
 
 const STACK_SCRATCH_BYTES: usize = 4096;
 
+const INLINE_ROOT_WORDS: usize = 90;
+
 #[derive(Clone)]
 enum RootWords {
-    Inline([u32; 88]),
+    Inline([u32; INLINE_ROOT_WORDS]),
     Dynamic(Arc<[u32]>),
 }
 
@@ -247,8 +249,10 @@ impl DataPublication {
                 std::ptr::copy_nonoverlapping(words.as_ptr().cast::<u8>(), dst, len);
             }
         })?;
-        let words = if WORDS == 88 {
-            RootWords::Inline(std::array::from_fn(|i| words[i]))
+        let words = if WORDS <= INLINE_ROOT_WORDS {
+            let mut inline = [0u32; INLINE_ROOT_WORDS];
+            inline[..WORDS].copy_from_slice(&words);
+            RootWords::Inline(inline)
         } else {
             let shared = match &self.last_root {
                 Some(prior) if prior.as_ref() == words.as_slice() => prior.clone(),
@@ -266,6 +270,47 @@ impl DataPublication {
             len,
         };
         Ok((root, Some(receipt)))
+    }
+
+    /// Directly publish a `&[u32]` slice to the thread-local ReBAR slab without
+    /// intermediate stack scratch or `&mut DataPublication` state.
+    pub fn publish_words_slice(device: &Preparation, words: &[u32]) -> Result<PhysicalSlice, Error> {
+        assert!(cfg!(target_endian = "little"));
+        let len = words
+            .len()
+            .checked_mul(4)
+            .ok_or(Error::Invalid("resident publication record size"))?;
+        bounds(len)?;
+        let (slice, _) = storage::publish(&device.0.publications, device.context(), len, |dst| {
+            unsafe {
+                std::ptr::copy_nonoverlapping(words.as_ptr().cast::<u8>(), dst, len);
+            }
+        })?;
+        Ok(slice)
+    }
+
+    /// Directly publish an inline `ImmutableRoot` (`WORDS <= 90`) without
+    /// `&mut DataPublication` TLS borrow or heap `Arc<[u32]>` allocation.
+    pub fn publish_root_inline<const WORDS: usize>(
+        device: &Preparation,
+        words: [u32; WORDS],
+    ) -> Result<(PhysicalSlice, ImmutableRoot), Error> {
+        assert!(cfg!(target_endian = "little"));
+        assert!(WORDS <= INLINE_ROOT_WORDS);
+        let len = WORDS * 4;
+        let (root, _) = storage::publish(&device.0.publications, device.context(), len, |dst| {
+            unsafe {
+                std::ptr::copy_nonoverlapping(words.as_ptr().cast::<u8>(), dst, len);
+            }
+        })?;
+        let mut inline = [0u32; INLINE_ROOT_WORDS];
+        inline[..WORDS].copy_from_slice(&words);
+        let receipt = ImmutableRoot {
+            source_address: root.address(),
+            words: RootWords::Inline(inline),
+            len,
+        };
+        Ok((root, receipt))
     }
 }
 

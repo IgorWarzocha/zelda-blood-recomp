@@ -1,13 +1,14 @@
 //! Resource owners revoke cached shapes. Native heap entries check one atomic
 //! retired flag lock-free; legacy descriptor sets keep weak callback leases.
 use super::*;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Default)]
 pub(crate) struct Links {
     retired: Arc<AtomicBool>,
     has_legacy: AtomicBool,
-    legacy: Arc<Mutex<Live>>,
+    legacy: OnceLock<Arc<Mutex<Live>>>,
 }
 
 #[derive(Default)]
@@ -42,8 +43,9 @@ impl Links {
     }
 
     fn watch(&self, revoke: &Arc<dyn Fn() + Send + Sync>) -> Option<Lease> {
+        let legacy = self.legacy.get_or_init(|| Arc::new(Mutex::new(Live::default())));
         self.has_legacy.store(true, Ordering::Release);
-        let mut live = self.legacy.lock().unwrap();
+        let mut live = legacy.lock().unwrap();
         if self.retired.load(Ordering::Acquire) {
             live.retired = true;
             return None;
@@ -53,7 +55,7 @@ impl Links {
         }
         let slot = live.plans.insert(Arc::downgrade(revoke));
         Some(Lease {
-            owner: Arc::downgrade(&self.legacy),
+            owner: Arc::downgrade(legacy),
             slot,
         })
     }
@@ -63,8 +65,11 @@ impl Links {
         if !self.has_legacy.load(Ordering::Acquire) {
             return;
         }
+        let Some(legacy) = self.legacy.get() else {
+            return;
+        };
         let plans = {
-            let mut live = self.legacy.lock().unwrap();
+            let mut live = legacy.lock().unwrap();
             live.retired = true;
             std::mem::take(&mut live.plans)
         };
@@ -86,6 +91,9 @@ pub(crate) struct Watch<'a> {
 impl<'a> Watch<'a> {
     fn add(&mut self, owner: &'a Links, bytes: u64) {
         self.requests += 1;
+        if self.owners.is_empty() {
+            self.owners.reserve(16);
+        }
         let id = Arc::as_ptr(&owner.retired) as usize;
         self.owners.push((id, owner, bytes));
         self.deduped = false;

@@ -191,6 +191,7 @@ pub struct PredicateLineage {
     pub pending: [Option<(usize, u64)>; 2],
 }
 
+#[derive(Clone)]
 pub enum PredicateOperand {
     Immediate(u64),
     Device(PhysicalSlice),

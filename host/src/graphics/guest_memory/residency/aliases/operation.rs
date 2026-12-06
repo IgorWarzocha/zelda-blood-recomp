@@ -129,10 +129,12 @@ impl Cut<'_> {
             // to revoke exact CPU visibility at submission.
             self.state.pending.raw_writes.record(range);
         } else {
-            self.state
-                .pending
-                .current
-                .set(range, plane, &self.accepted.pool_index);
+            self.state.pending.current.set_with_serial(
+                range,
+                plane,
+                Some(pool_serial),
+                &self.accepted.pool_index,
+            );
         }
     }
 
@@ -152,11 +154,13 @@ impl Cut<'_> {
             predicate,
             writers,
             None,
+            None,
             &mut program_raw_clean,
             |_| Ok(false),
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn operation_with<'a>(
         &mut self,
         raw: Raw<'_>,
@@ -165,6 +169,7 @@ impl Cut<'_> {
         predicate: bool,
         writers: Option<&replicas::WriterProof>,
         mut written_geometries: Option<&mut smallvec::SmallVec<[usize; 8]>>,
+        program_summary: Option<&points::ProgramRawSummary>,
         program_raw_clean: &mut bool,
         mut refresh: impl FnMut(&rows::CpuInput) -> Result<bool, BootFault>,
     ) -> Result<SealedCopies, BootFault> {
@@ -638,8 +643,10 @@ impl Cut<'_> {
                         .record(&access.image.geometry);
                 }
             } else {
-                *program_raw_clean = false;
                 let ranges = &access.image.geometry.ranges;
+                if *program_raw_clean && program_summary.is_none_or(|s| s.overlaps_any(ranges)) {
+                    *program_raw_clean = false;
+                }
                 self.state.pending.current.set_disjoint(
                     ranges,
                     OwnerPlane::Image(Arc::new(access.image.clone())),

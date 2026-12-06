@@ -320,33 +320,78 @@ impl AliasPrefix {
         self.begin(accepted);
         let mut cut = Cut::new(accepted, &mut self.state);
         let mut program_raw_clean = {
+            use std::sync::atomic::Ordering;
             let accepted_current = &cut.accepted.current;
             let pending_current = &cut.state.pending.current;
-            if (!accepted_current.has_any_images() && !pending_current.has_any_images())
-                || summary.raw_envelope.is_none()
-            {
+            if summary.raw_envelope.is_none() {
                 true
             } else {
-                let live_buckets = planes::buckets_or(
-                    accepted_current.image_buckets(),
-                    pending_current.image_buckets(),
-                );
-                if !planes::buckets_intersect(summary.raw_buckets, live_buckets) {
-                    true
-                } else if summary.raw_pools_complete
-                    && !accepted_current.has_unmapped_images()
-                    && !pending_current.has_unmapped_images()
-                    && summary.raw_pools.iter().all(|&serial| {
-                        accepted_current.pool_live_image_count(serial) == 0
-                            && pending_current.pool_live_image_count(serial) == 0
-                    })
-                {
+                let accepted_clean = if !accepted_current.has_any_images() {
                     true
                 } else {
-                    summary.raw_envelope.as_ref().is_some_and(|env| {
-                        !accepted_current.may_have_image(env)
-                            && !pending_current.may_have_image(env)
-                    })
+                    let acc_gen = accepted_current.image_insert_gen();
+                    if acc_gen != 0
+                        && summary.clean_accepted_gen.load(Ordering::Relaxed) == acc_gen
+                    {
+                        true
+                    } else {
+                        let clean = if !planes::buckets_intersect(
+                            summary.raw_buckets,
+                            accepted_current.image_buckets(),
+                        ) {
+                            true
+                        } else if summary.raw_pools_complete
+                            && !accepted_current.has_unmapped_images()
+                            && summary
+                                .raw_pools
+                                .iter()
+                                .all(|&serial| accepted_current.pool_live_image_count(serial) == 0)
+                        {
+                            true
+                        } else if summary.raw_spans_complete {
+                            summary
+                                .raw_spans
+                                .iter()
+                                .all(|span| !accepted_current.may_have_image(span))
+                        } else {
+                            summary
+                                .raw_envelope
+                                .as_ref()
+                                .is_some_and(|env| !accepted_current.may_have_image(env))
+                        };
+                        if clean && acc_gen != 0 {
+                            summary.clean_accepted_gen.store(acc_gen, Ordering::Relaxed);
+                        }
+                        clean
+                    }
+                };
+                if !accepted_clean {
+                    false
+                } else if !pending_current.has_any_images() {
+                    true
+                } else if !planes::buckets_intersect(
+                    summary.raw_buckets,
+                    pending_current.image_buckets(),
+                ) {
+                    true
+                } else if summary.raw_pools_complete
+                    && !pending_current.has_unmapped_images()
+                    && summary
+                        .raw_pools
+                        .iter()
+                        .all(|&serial| pending_current.pool_live_image_count(serial) == 0)
+                {
+                    true
+                } else if summary.raw_spans_complete {
+                    summary
+                        .raw_spans
+                        .iter()
+                        .all(|span| !pending_current.may_have_image(span))
+                } else {
+                    summary
+                        .raw_envelope
+                        .as_ref()
+                        .is_some_and(|env| !pending_current.may_have_image(env))
                 }
             }
         };
@@ -370,6 +415,17 @@ impl AliasPrefix {
                 cut.project_words(points.iter(), loan, &mut self.word_cache);
             }
             for point in points {
+                if program.op_is_skipped(point.index)
+                    && (prepared.is_some()
+                        || !point.selection
+                        || program.bound_launch_count() != 0)
+                {
+                    if let Some(chosen) = &mut prepared {
+                        let _ = chosen.next();
+                    }
+                    loan.finish_operation();
+                    continue;
+                }
                 if cut.state.words_gen != word_cache_gen {
                     if cut.state.invalidated_words_overflow {
                         self.word_cache.clear();
@@ -426,6 +482,7 @@ impl AliasPrefix {
                     program.op_is_predicated(point.index),
                     point.writers.as_ref(),
                     Some(&mut self.written_geometries),
+                    Some(summary),
                     &mut program_raw_clean,
                     |cpu| {
                         let id = cpu.surface.identity();

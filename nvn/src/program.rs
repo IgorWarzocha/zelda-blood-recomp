@@ -367,6 +367,9 @@ impl Program {
     pub fn op_is_predicated(&self, op_index: usize) -> bool {
         self.0.gate.is_predicated(op_index)
     }
+    pub fn op_is_skipped(&self, op_index: usize) -> bool {
+        self.0.gate.is_skipped(op_index)
+    }
 
     pub(crate) fn append_compute_trace(&self, desc: &mut String) {
         use std::fmt::Write as _;

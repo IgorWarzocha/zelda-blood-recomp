@@ -75,6 +75,16 @@ impl Gates {
     }
 
     #[inline]
+    pub(crate) fn is_skipped(&self, op_index: usize) -> bool {
+        let rows = self.operations();
+        if rows.is_empty() {
+            return false;
+        }
+        let i = rows.partition_point(|(r, _)| r.end <= op_index);
+        matches!(rows.get(i), Some((r, Binding::Skip)) if r.contains(&op_index))
+    }
+
+    #[inline]
     pub(crate) fn whole_gate(&self) -> Option<&Gate> {
         match self {
             Self::Whole(binding) => binding.gate(),

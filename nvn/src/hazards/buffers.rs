@@ -3,8 +3,10 @@
 use super::{Ranges, Scope, access::barrier};
 use crate::allocation::Span;
 use ash::vk;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
+use std::ops::{Deref, DerefMut};
 use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
 
 #[derive(Default)]
@@ -71,7 +73,54 @@ impl Buffer {
 #[derive(Default)]
 pub(crate) struct Hazards(HashMap<vk::Buffer, Buffer, BuildHasherDefault<HandleHasher>>);
 
+thread_local! {
+    static TLS_HAZARDS: RefCell<Option<Hazards>> = const { RefCell::new(None) };
+}
+
+pub(crate) struct ScratchHazards(Option<Hazards>);
+
+impl Deref for ScratchHazards {
+    type Target = Hazards;
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().unwrap()
+    }
+}
+
+impl DerefMut for ScratchHazards {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0.as_mut().unwrap()
+    }
+}
+
+impl Drop for ScratchHazards {
+    fn drop(&mut self) {
+        if let Some(mut h) = self.0.take() {
+            h.clear();
+            let _ = TLS_HAZARDS.try_with(|cell| {
+                if let Ok(mut slot) = cell.try_borrow_mut() {
+                    if slot.is_none() {
+                        *slot = Some(h);
+                    }
+                }
+            });
+        }
+    }
+}
+
 impl Hazards {
+    pub(crate) fn scratch() -> ScratchHazards {
+        let existing = TLS_HAZARDS
+            .try_with(|cell| cell.try_borrow_mut().ok().and_then(|mut slot| slot.take()))
+            .ok()
+            .flatten();
+        ScratchHazards(Some(existing.unwrap_or_default()))
+    }
+
+    pub(crate) fn has_writers(&self) -> bool {
+        self.0.values().any(|b| !b.writers.is_empty())
+    }
     pub(crate) fn access(
         &mut self,
         visit: impl FnMut(&mut dyn FnMut(&Span, Scope)),
@@ -102,27 +151,53 @@ impl Hazards {
             let (a, b) = (span.offset, span.offset + span.len);
             let mut source = Scope::default();
             let mut conflicts = Ranges::default();
-            let visible = prior
-                .visible
-                .iter()
-                .find(|(stages, _)| *stages == scope.stages)
-                .map(|(_, ranges)| ranges);
-            let visible_read = !scope.write && visible.is_some_and(|ranges| ranges.covers(a, b));
+            let mut visible_supersets: smallvec::SmallVec<[usize; 4]> = smallvec::SmallVec::new();
+            let mut visible_read = false;
+            if !scope.write {
+                for (idx, (stages, ranges)) in prior.visible.iter().enumerate() {
+                    if stages.contains(scope.stages) {
+                        if ranges.covers(a, b) {
+                            visible_read = true;
+                            break;
+                        }
+                        visible_supersets.push(idx);
+                    }
+                }
+            }
             // A write discards visibility over every affected byte. Complete
             // read coverage can therefore bypass all writer-scope walks.
             if !visible_read {
+                let mut uncovered: smallvec::SmallVec<[(u64, u64); 4]> = smallvec::SmallVec::new();
+                let mut next_uncovered: smallvec::SmallVec<[(u64, u64); 4]> =
+                    smallvec::SmallVec::new();
                 for (writer, ranges) in &prior.writers {
-                    ranges.intersections(a, b, |a, b| {
-                        let mut missing = |a, b| {
+                    ranges.intersections(a, b, |ia, ib| {
+                        if scope.write || visible_supersets.is_empty() {
                             source.join(*writer);
-                            conflicts.insert(a, b);
-                        };
-                        if !scope.write
-                            && let Some(visible) = visible
-                        {
-                            visible.gaps(a, b, missing);
+                            conflicts.insert(ia, ib);
+                        } else if visible_supersets.len() == 1 {
+                            prior.visible[visible_supersets[0]].1.gaps(ia, ib, |ga, gb| {
+                                source.join(*writer);
+                                conflicts.insert(ga, gb);
+                            });
                         } else {
-                            missing(a, b);
+                            uncovered.clear();
+                            uncovered.push((ia, ib));
+                            for &vi in &visible_supersets {
+                                next_uncovered.clear();
+                                let vis = &prior.visible[vi].1;
+                                for &(ua, ub) in &uncovered {
+                                    vis.gaps(ua, ub, |ga, gb| next_uncovered.push((ga, gb)));
+                                }
+                                std::mem::swap(&mut uncovered, &mut next_uncovered);
+                                if uncovered.is_empty() {
+                                    break;
+                                }
+                            }
+                            for &(ga, gb) in &uncovered {
+                                source.join(*writer);
+                                conflicts.insert(ga, gb);
+                            }
                         }
                     });
                 }

@@ -605,6 +605,20 @@ impl Planes {
     }
 
     pub fn set(&mut self, range: Range<u64>, value: OwnerPlane, pool_index: &PoolIndex) {
+        let precomputed = match &value {
+            OwnerPlane::Image(_) => None,
+            _ => Some(pool_index.serial_for_range(range.start, range.end)),
+        };
+        self.set_with_serial(range, value, precomputed, pool_index);
+    }
+
+    pub fn set_with_serial(
+        &mut self,
+        range: Range<u64>,
+        value: OwnerPlane,
+        precomputed_serial: Option<Option<u64>>,
+        pool_index: &PoolIndex,
+    ) {
         self.note_all(&range);
         match &value {
             OwnerPlane::Image(image) => {
@@ -615,7 +629,8 @@ impl Planes {
                 self.note_pool_image(serial, &range);
             }
             OwnerPlane::Raw => {
-                let serial = pool_index.serial_for_range(range.start, range.end);
+                let serial = precomputed_serial
+                    .unwrap_or_else(|| pool_index.serial_for_range(range.start, range.end));
                 if self.may_have_image(&range) {
                     self.live_images.remove(range.clone());
                     if !self.live_images.any() {
@@ -631,7 +646,8 @@ impl Planes {
             }
             _ => {
                 self.note_non_raw(&range);
-                let serial = pool_index.serial_for_range(range.start, range.end);
+                let serial = precomputed_serial
+                    .unwrap_or_else(|| pool_index.serial_for_range(range.start, range.end));
                 self.clear_pool_raw(serial, &range);
                 if self.may_have_image(&range) {
                     self.live_images.remove(range.clone());

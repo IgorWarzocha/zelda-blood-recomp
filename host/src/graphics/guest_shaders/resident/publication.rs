@@ -234,7 +234,7 @@ fn merge_holes(
 #[inline]
 fn combine_uses(
     static_uses: &nvn::PhysicalInputs,
-    mut dynamic_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 8]>,
+    mut dynamic_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 16]>,
     transient_slices: &[PhysicalSlice],
 ) -> nvn::PhysicalInputs {
     nvn::PhysicalInputs::join_with_private_slices(static_uses, &mut dynamic_uses, transient_slices)
@@ -256,11 +256,6 @@ fn template_key(
     h.write_u32(active_slots);
     h.write_u8(u8::from(runtime_directory));
     h.finish()
-}
-
-thread_local! {
-    static SCRATCH_PUB: std::cell::RefCell<nvn::DataPublication> =
-        std::cell::RefCell::new(nvn::DataPublication::default());
 }
 
 #[derive(Default)]
@@ -467,6 +462,7 @@ struct CachedPacket {
     qualifier_recheck: bool,
     subgroup32: bool,
     base_state: n::RootState,
+    base_words: [u32; n::ROOT_WORDS],
     static_uses: nvn::PhysicalInputs,
     /// When true, `Material::cached_lookup_inputs` supplies the guard-free lookup
     /// slices during `materialize` so dead `CachedPacket`s never pin VRAM pages.
@@ -547,13 +543,14 @@ impl CachedPacket {
         device: &Device,
         qualifier_cache: Option<&mut qualifier::Qualifier>,
     ) -> Option<Arc<StagePacket>> {
-        let mut state = self.base_state.clone();
-        state.flags = input.words.flags;
-        state.alpha_reference = input.words.alpha_reference;
-        state.first_mesh_group = input.words.first_mesh_group;
+        let mut root_words = self.base_words;
+        root_words[3] = input.words.flags;
+        root_words[82] = input.words.alpha_reference;
+        root_words[83] = input.words.first_mesh_group;
+        let mut qualifier_constants = self.qualifier_recheck.then_some(self.base_state.constants);
         let mut transient_slices: smallvec::SmallVec<[PhysicalSlice; 4]> =
             smallvec::SmallVec::new();
-        let mut dynamic_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 8]> =
+        let mut dynamic_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 16]> =
             smallvec::SmallVec::new();
         if self.borrow_material_lookup {
             let lookup_uses = input
@@ -593,7 +590,15 @@ impl CachedPacket {
                 (Some(span), slice)
             };
             let span_ref = bound_span.as_ref().unwrap_or(&spec.span);
-            state.constants[slot] = constant(slice.address(), slice.size()).ok()?;
+            let bank = constant(slice.address(), slice.size()).ok()?;
+            let at = n::ROOT_CBUF_WORD as usize + slot * 4;
+            root_words[at] = bank.address as u32;
+            root_words[at + 1] = (bank.address >> 32) as u32;
+            root_words[at + 2] = bank.bytes;
+            root_words[at + 3] = bank.flags;
+            if let Some(constants) = &mut qualifier_constants {
+                constants[slot] = bank;
+            }
             let bank_uses = banks::dynamic_guest_inputs(
                 device.mapping_revision(),
                 span_ref,
@@ -614,8 +619,8 @@ impl CachedPacket {
             &mut dynamic_uses,
         )
         .ok()?;
-        let (address, immutable_root) = SCRATCH_PUB.with(|cell| {
-            let mut pub_scratch = cell.borrow_mut();
+        if !self.private_banks.is_empty() {
+            let mut pub_scratch = nvn::DataPublication::default();
             for spec in &self.private_banks {
                 let slot = spec.slot as usize;
                 let Bank::Bytes(bytes) = &input.operands.banks.banks[slot] else {
@@ -634,36 +639,41 @@ impl CachedPacket {
                         spec.ignored,
                     )
                     .ok()?;
-                state.constants[slot] =
-                    banks::immutable_constant(slice.address(), slice.size()).ok()?;
+                let bank = banks::immutable_constant(slice.address(), slice.size()).ok()?;
+                let at = n::ROOT_CBUF_WORD as usize + slot * 4;
+                root_words[at] = bank.address as u32;
+                root_words[at + 1] = (bank.address >> 32) as u32;
+                root_words[at + 2] = bank.bytes;
+                root_words[at + 3] = bank.flags;
+                if let Some(constants) = &mut qualifier_constants {
+                    constants[slot] = bank;
+                }
                 transient_slices.push(slice);
             }
-            let root_words = state.words();
-            let (root_slice, immutable_root) = if self.emit_immutable_root {
-                pub_scratch.publish_root(device, root_words).ok()?
-            } else {
-                (
-                    pub_scratch
-                        .publish_rows(device, std::slice::from_ref(&root_words), |w| *w)
-                        .ok()?,
-                    None,
-                )
-            };
-            let address = root_slice.address();
-            transient_slices.push(root_slice);
-            Some((address, immutable_root))
-        })?;
-        let bound_qualifier = if self.qualifier_recheck {
+        }
+        let (root_slice, immutable_root) = if self.emit_immutable_root {
+            let (slice, receipt) =
+                nvn::DataPublication::publish_root_inline(device, root_words).ok()?;
+            (slice, Some(receipt))
+        } else {
+            (
+                nvn::DataPublication::publish_words_slice(device, &root_words).ok()?,
+                None,
+            )
+        };
+        let address = root_slice.address();
+        transient_slices.push(root_slice);
+        let bound_qualifier = if let Some(constants) = &qualifier_constants {
             if let Some(q_cache) = qualifier_cache {
                 q_cache.bind(
                     self.selector.as_ref(),
                     input,
-                    &state.constants,
+                    constants,
                     device.page_table(),
                 )
             } else {
                 self.selector.as_ref().and_then(|selector| {
-                    selector.bind(input, &state.constants, device.page_table().clone())
+                    selector.bind(input, constants, device.page_table().clone())
                 })
             }
         } else {
@@ -943,7 +953,7 @@ impl Publication {
             bank_holes.extend(bank.holes.iter().cloned());
             indirect_driver = indirect_driver.or(bank.indirect);
         }
-        let mut dynamic_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 8]> =
+        let mut dynamic_uses: smallvec::SmallVec<[nvn::PhysicalInputs; 16]> =
             smallvec::SmallVec::new();
         let (scene_windows, window_holes) = if can_cache {
             let window_holes = windows::resolve_dynamic(
@@ -1129,6 +1139,7 @@ impl Publication {
                 qualifier: qualifier.clone(),
                 qualifier_recheck,
                 subgroup32,
+                base_words: state.words(),
                 base_state: state,
                 static_uses,
                 borrow_material_lookup,

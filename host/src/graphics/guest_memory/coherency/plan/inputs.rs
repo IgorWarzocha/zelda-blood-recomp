@@ -199,7 +199,7 @@ impl IssueInputs {
             return (span == bytes && owner.0.serial == word.serial && owner.0.is_live())
                 .then_some(from_pending);
         }
-        if raw_words::is_direct_coherent_bda(word.physical, 8) {
+        if word.direct_coherent {
             let from_direct_pending = self
                 .admitted
                 .direct_writes

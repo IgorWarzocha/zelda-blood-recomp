@@ -68,8 +68,53 @@ enum Inputs {
     Joined(Arc<[Arc<Group>]>, usize),
 }
 
+pub(crate) enum GroupRows {
+    One(PhysicalUse),
+    Many(Box<[PhysicalUse]>),
+}
+
+impl GroupRows {
+    #[inline]
+    pub(crate) fn as_slice(&self) -> &[PhysicalUse] {
+        match self {
+            Self::One(row) => std::slice::from_ref(row),
+            Self::Many(rows) => rows,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::One(_) => 1,
+            Self::Many(rows) => rows.len(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn last(&self) -> Option<&PhysicalUse> {
+        match self {
+            Self::One(row) => Some(row),
+            Self::Many(rows) => rows.last(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn iter(&self) -> std::slice::Iter<'_, PhysicalUse> {
+        self.as_slice().iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a GroupRows {
+    type Item = &'a PhysicalUse;
+    type IntoIter = std::slice::Iter<'a, PhysicalUse>;
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.as_slice().iter()
+    }
+}
+
 pub(crate) struct Group {
-    pub rows: Box<[PhysicalUse]>,
+    pub rows: GroupRows,
     plan: Option<Box<Plan>>,
     guest_span: Option<(Range<u64>, bool)>,
     guest_envelope: Option<Range<u64>>,
@@ -192,12 +237,12 @@ impl Group {
         recorder: &mut crate::Recorder<'_>,
     ) -> Result<Option<Effects>, crate::Error> {
         if self.pure_private {
-            if !Arc::ptr_eq(recorder.ctx, &self.rows[0].range.span.buffer.ctx) {
+            if !Arc::ptr_eq(recorder.ctx, &self.rows.as_slice()[0].range.span.buffer.ctx) {
                 return Err(crate::Error::WrongDevice);
             }
             return Ok(Some(Effects::default()));
         }
-        if let [row] = self.rows.as_ref() {
+        if let [row] = self.rows.as_slice() {
             if !recorder.footprint.has_group(self) {
                 recorder.admit_physical(&row.range, true, row.write, false)?;
                 self.remember(recorder);
@@ -241,7 +286,7 @@ impl Group {
         } else {
             match self.plan.as_deref() {
                 Some(plan) => (&plan.effects, &[]),
-                None => (&[], &self.rows),
+                None => (&[], self.rows.as_slice()),
             }
         };
         effects
@@ -267,7 +312,7 @@ impl Group {
                 visit(&effect.span, effect.write)?;
             }
         } else {
-            for row in &self.rows {
+            for row in self.rows.as_slice() {
                 if plan::effect(row) {
                     visit(&row.range.span, row.write)?;
                 }
@@ -492,7 +537,7 @@ impl Group {
                     visit(&effect.span, effect.write, bridge);
                 }
             }
-        } else if let [row] = self.rows.as_ref() {
+        } else if let [row] = self.rows.as_slice() {
             if let Some((span, write)) = &self.guest_span {
                 let read_only = !*write;
                 let mut accepted_clean = accepted_gen == 0
@@ -517,7 +562,7 @@ impl Group {
             }
         } else {
             // Diagnostic and rejected multi-row plans keep the exact visit.
-            for row in &self.rows {
+            for row in self.rows.as_slice() {
                 if plan::effect(row) {
                     visit(&row.range.span, row.write, true);
                 }
@@ -550,7 +595,7 @@ impl From<Vec<PhysicalUse>> for PhysicalInputs {
             .all(|row| is_pure_private(row) && Arc::ptr_eq(&row.range.span.buffer.ctx, first_ctx))
         {
             return Self::from_groups(Inputs::One(Arc::new(Group {
-                rows,
+                rows: GroupRows::Many(rows),
                 plan: None,
                 guest_span: None,
                 guest_envelope: None,
@@ -584,7 +629,7 @@ impl From<Vec<PhysicalUse>> for PhysicalInputs {
             ([0; 4], 0, true)
         };
         Self::from_groups(Inputs::One(Arc::new(Group {
-            rows,
+            rows: GroupRows::Many(rows),
             plan,
             guest_span: None,
             guest_envelope,
@@ -694,7 +739,7 @@ impl PhysicalInputs {
             ([0; 4], 0, true)
         };
         Self::from_groups(Inputs::One(Arc::new(Group {
-            rows: Box::new([row]),
+            rows: GroupRows::One(row),
             plan: None,
             guest_span,
             guest_envelope,
@@ -752,7 +797,7 @@ impl PhysicalInputs {
         let rows = rows.into_boxed_slice();
         if is_pure_private(&rows[0]) {
             return Ok(Self::from_groups(Inputs::One(Arc::new(Group {
-                rows,
+                rows: GroupRows::Many(rows),
                 plan: None,
                 guest_span: None,
                 guest_envelope: None,
@@ -795,7 +840,7 @@ impl PhysicalInputs {
             ([0; 4], 0, true)
         };
         Ok(Self::from_groups(Inputs::One(Arc::new(Group {
-            rows,
+            rows: GroupRows::Many(rows),
             plan,
             guest_span: None,
             guest_envelope,
@@ -807,6 +852,45 @@ impl PhysicalInputs {
             has_guest_access,
             pure_private: false,
         }))))
+    }
+
+    #[inline]
+    fn write_owned_groups(
+        input: Self,
+        dst: &mut [std::mem::MaybeUninit<Arc<Group>>],
+        pos: &mut usize,
+    ) {
+        match input.groups {
+            Inputs::Empty => {}
+            Inputs::One(g) => {
+                dst[*pos].write(g);
+                *pos += 1;
+            }
+            Inputs::Two([a, b], _) => {
+                dst[*pos].write(a);
+                dst[*pos + 1].write(b);
+                *pos += 2;
+            }
+            Inputs::Three([a, b, c], _) => {
+                dst[*pos].write(a);
+                dst[*pos + 1].write(b);
+                dst[*pos + 2].write(c);
+                *pos += 3;
+            }
+            Inputs::Four([a, b, c, d], _) => {
+                dst[*pos].write(a);
+                dst[*pos + 1].write(b);
+                dst[*pos + 2].write(c);
+                dst[*pos + 3].write(d);
+                *pos += 4;
+            }
+            Inputs::Joined(groups, _) => {
+                for g in groups.iter() {
+                    dst[*pos].write(g.clone());
+                    *pos += 1;
+                }
+            }
+        }
     }
 
     #[inline]
@@ -931,14 +1015,21 @@ impl PhysicalInputs {
                     _ => unreachable!(),
                 }
             } else {
-                let mut groups = Vec::with_capacity(total_groups);
-                groups.extend(base.groups().iter().cloned());
+                let mut uninit = Arc::<[Arc<Group>]>::new_uninit_slice(total_groups);
+                let dst = Arc::get_mut(&mut uninit).unwrap();
+                let mut pos = 0usize;
+                for g in base.groups() {
+                    dst[pos].write(g.clone());
+                    pos += 1;
+                }
                 for item in dynamic.iter_mut() {
                     if !item.is_empty() {
-                        Self::push_owned_groups(std::mem::take(item), &mut groups);
+                        Self::write_owned_groups(std::mem::take(item), dst, &mut pos);
                     }
                 }
-                Self::from_groups(Inputs::Joined(Arc::from(groups), total_len))
+                debug_assert_eq!(pos, total_groups);
+                let joined = unsafe { uninit.assume_init() };
+                Self::from_groups(Inputs::Joined(joined, total_len))
             }
         };
         if transient_slices.is_empty() {
@@ -1032,10 +1123,17 @@ impl PhysicalInputs {
                 _ => unreachable!(),
             };
         }
-        let mut groups = Vec::with_capacity(total_groups);
-        groups.extend(base_groups.iter().cloned());
-        Self::push_owned_groups(tail, &mut groups);
-        Self::from_groups(Inputs::Joined(Arc::from(groups), total_len))
+        let mut uninit = Arc::<[Arc<Group>]>::new_uninit_slice(total_groups);
+        let dst = Arc::get_mut(&mut uninit).unwrap();
+        let mut pos = 0usize;
+        for g in base_groups {
+            dst[pos].write(g.clone());
+            pos += 1;
+        }
+        Self::write_owned_groups(tail, dst, &mut pos);
+        debug_assert_eq!(pos, total_groups);
+        let joined = unsafe { uninit.assume_init() };
+        Self::from_groups(Inputs::Joined(joined, total_len))
     }
 
     /// Retain each original group in operand order. No row, mapping, upload
@@ -1144,11 +1242,14 @@ impl PhysicalInputs {
                 .map(|group| {
                     std::mem::size_of::<Group>()
                         + 2 * std::mem::size_of::<usize>()
-                        + std::mem::size_of_val(group.rows.as_ref())
+                        + match &group.rows {
+                            GroupRows::One(_) => 0,
+                            GroupRows::Many(rows) => std::mem::size_of_val(rows.as_ref()),
+                        }
                         + if group.plan.is_none() {
                             0
                         } else {
-                            Plan::reserved_bytes(&group.rows)
+                            Plan::reserved_bytes(group.rows.as_slice())
                         }
                 })
                 .sum::<usize>()

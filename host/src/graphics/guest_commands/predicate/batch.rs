@@ -207,10 +207,22 @@ fn admit_batch(
         Device(DeviceWords, [nvn::PredicateOperand; 2]),
     }
     let body_has_writers = body.has_predicate_operand_writers();
+    // Deduplicate query addresses across gates in the batch (submesh draws
+    // often share one occlusion query address) so classify_batch and
+    // device.binding run once per unique address.
     let mut query_addrs = smallvec::SmallVec::<[u64; 32]>::new();
+    let mut gate_query_slot = smallvec::SmallVec::<[u32; 32]>::new();
     for (idx, (_, test)) in gates.iter().enumerate() {
         if !matches!(cpu_decisions.get(idx), Some(Some(_))) {
-            query_addrs.push(test.address());
+            let addr = test.address();
+            let slot = if let Some(pos) = query_addrs.iter().position(|&a| a == addr) {
+                pos
+            } else {
+                let pos = query_addrs.len();
+                query_addrs.push(addr);
+                pos
+            };
+            gate_query_slot.push(slot as u32);
         }
     }
     let mut classified = Vec::new();
@@ -224,6 +236,8 @@ fn admit_batch(
             &mut classified,
         );
     }
+    let mut bound_cache: smallvec::SmallVec<[Option<[nvn::PredicateOperand; 2]>; 32]> =
+        smallvec::smallvec![None; query_addrs.len()];
     let mut classified_pos = 0usize;
     let mut choices = Vec::with_capacity(gates.len());
     for (idx, (range, test)) in gates.iter().enumerate() {
@@ -231,8 +245,9 @@ fn admit_batch(
             choices.push((idx, range.clone(), *test, Choice::Cpu(*run)));
             continue;
         }
-        let ordered = classified[classified_pos];
+        let slot = gate_query_slot[classified_pos] as usize;
         classified_pos += 1;
+        let ordered = classified[slot];
         let decision = match ordered {
             Some(OrderedPredicate::Cpu([a, b])) => {
                 if !body_has_writers {
@@ -265,11 +280,17 @@ fn admit_batch(
                 }
             }
             Some(OrderedPredicate::Device(words)) => {
-                let Some(operands) = words.bind(gpu.device, test.address) else {
-                    return Ok(BatchGate::NeedCpu {
-                        index: idx,
-                        test: *test,
-                    });
+                let operands = if let Some(cached) = &bound_cache[slot] {
+                    cached.clone()
+                } else {
+                    let Some(bound) = words.bind(gpu.device, test.address) else {
+                        return Ok(BatchGate::NeedCpu {
+                            index: idx,
+                            test: *test,
+                        });
+                    };
+                    bound_cache[slot] = Some(bound.clone());
+                    bound
                 };
                 Choice::Device(words, operands)
             }

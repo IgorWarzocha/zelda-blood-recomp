@@ -423,7 +423,7 @@ pub(super) fn resolve_dynamic(
     input: &Arc<[roots::Window]>,
     shared: Option<&SharedWindows>,
     device: &Device,
-    out_uses: &mut smallvec::SmallVec<[nvn::PhysicalInputs; 8]>,
+    out_uses: &mut smallvec::SmallVec<[nvn::PhysicalInputs; 16]>,
 ) -> Result<Arc<[nvn::MapVacancy]>, BootFault> {
     if input.is_empty() {
         return Ok(super::empty_holes());

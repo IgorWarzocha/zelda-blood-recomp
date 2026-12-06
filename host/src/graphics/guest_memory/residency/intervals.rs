@@ -209,7 +209,7 @@ impl<T: Clone + PartialEq> Intervals<T> {
     }
 
     pub fn set(&mut self, range: Range<u64>, value: T) {
-        if range.is_empty() || self.covers(&range, &value) {
+        if range.is_empty() {
             return;
         }
         self.note_insert(range.start, range.end);

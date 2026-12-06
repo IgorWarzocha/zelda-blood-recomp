@@ -20,9 +20,24 @@ pub(in crate::graphics::guest_memory) struct PredicatePreview<'a> {
     resources: &'a Resources,
     memory: &'a memory::AddressSpace,
     state: std::sync::MutexGuard<'a, State>,
+    receipt_done: std::cell::RefCell<smallvec::SmallVec<[(usize, bool); 8]>>,
 }
 
 impl PredicatePreview<'_> {
+    #[inline]
+    fn receipt_completed(&self, receipt: &WriteReceipt) -> Result<bool, BootFault> {
+        let key = receipt as *const WriteReceipt as usize;
+        {
+            let cache = self.receipt_done.borrow();
+            if let Some(&(_, done)) = cache.iter().find(|&&(k, _)| k == key) {
+                return Ok(done);
+            }
+        }
+        let done = receipt.0.completed().map_err(fault)?;
+        self.receipt_done.borrow_mut().push((key, done));
+        Ok(done)
+    }
+
     pub(in crate::graphics::guest_memory) fn word(
         &self,
         at: u64,
@@ -72,16 +87,14 @@ impl PredicatePreview<'_> {
         } else {
             // Direct-coherent raw GPU writes are not UFFD-guarded. Check whether
             // an in-flight accepted GPU raw write still shadows this predicate word.
-            let mut in_flight_pool = None;
             for (receipt, pool) in self.state.direct_writes.overlaps(bytes.clone()) {
-                if !receipt.0.completed().map_err(fault)? {
-                    in_flight_pool = Some(pool.clone());
-                    break;
+                if !self.receipt_completed(receipt)? {
+                    if let Some(phys) = pool.cpu_physical_range(&bytes) {
+                        return Ok(Some(PreviewWord::Device(phys.start)));
+                    }
+                    let slice = pool.cpu_slice(at, 8)?;
+                    return Ok(Some(PreviewWord::Device(slice.address())));
                 }
-            }
-            if let Some(pool) = in_flight_pool {
-                let slice = pool.cpu_slice(at, 8)?;
-                return Ok(Some(PreviewWord::Device(slice.address())));
             }
             // Direct-coherent pools have no UFFD write guard blocking guest CPU
             // overwrites/resets, so always return PreviewWord::Cpu rather than
@@ -147,6 +160,7 @@ impl Resources {
             resources: self,
             memory,
             state: self.coherence.authority.lock()?,
+            receipt_done: std::cell::RefCell::new(smallvec::SmallVec::new()),
         })
     }
 

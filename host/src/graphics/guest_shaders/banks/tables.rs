@@ -165,27 +165,60 @@ impl<'a> TableSources<'a> {
     /// Retain new evidence only at a change. Missing deferred words always
     /// reopen capture, where the original read reports the first binding fault.
     pub(super) fn qualify(&self, table: BindingTable, prior: &mut Option<TableProof>) -> bool {
-        let old = prior
-            .as_ref()
-            .filter(|proof| self.same(&proof.parts))
-            .map(|proof| proof.symbols.as_slice());
-        let mut matched = 0;
-        let mut replacement: Option<SmallVec<[(usize, u64); 4]>> = None;
+        if let Some(proof) = prior.as_mut() {
+            let same_parts = self.same(&proof.parts);
+            let mut matched = 0usize;
+            let mut diverged = !same_parts;
+            if self.deferred != 0
+                && let Some(values) = self.values
+            {
+                if diverged {
+                    proof.symbols.clear();
+                }
+                let mut observe = |slot: usize, word: Option<u64>| {
+                    if !diverged
+                        && let Some(&(old_slot, old_word)) = proof.symbols.get(matched)
+                        && slot == old_slot
+                        && word == Some(old_word)
+                    {
+                        matched += 1;
+                        return;
+                    }
+                    if !diverged {
+                        diverged = true;
+                        proof.symbols.truncate(matched);
+                    }
+                    if let Some(word) = word {
+                        proof.symbols.push((slot, word));
+                    }
+                };
+                for part in &self.parts {
+                    if let Some(deferred) = part.deferred {
+                        deferred.visit_deferred(table, part.mask, values, &mut observe);
+                    }
+                }
+            } else if diverged {
+                proof.symbols.clear();
+            }
+            if !diverged && matched == proof.symbols.len() {
+                return true;
+            }
+            if !diverged {
+                proof.symbols.truncate(matched);
+            }
+            if !same_parts {
+                proof.parts.clear();
+                proof
+                    .parts
+                    .extend(self.parts.iter().map(|part| (part.mask, part.version)));
+            }
+            return false;
+        }
+        let mut symbols: SmallVec<[(usize, u64); 8]> = SmallVec::new();
         if self.deferred != 0
             && let Some(values) = self.values
         {
             let mut observe = |slot: usize, word: Option<u64>| {
-                if replacement.is_none()
-                    && let Some(&(old_slot, old_word)) = old.and_then(|a| a.get(matched))
-                    && slot == old_slot
-                    && word == Some(old_word)
-                {
-                    matched += 1;
-                    return;
-                }
-                let symbols = replacement.get_or_insert_with(|| {
-                    old.map_or_else(SmallVec::new, |old| SmallVec::from_slice(&old[..matched]))
-                });
                 if let Some(word) = word {
                     symbols.push((slot, word));
                 }
@@ -196,31 +229,17 @@ impl<'a> TableSources<'a> {
                 }
             }
         }
-        if replacement.is_none() && old.is_some_and(|old| matched == old.len()) {
-            return true;
-        }
-        let symbols = replacement.unwrap_or_else(|| {
-            old.map_or_else(SmallVec::new, |old| SmallVec::from_slice(&old[..matched]))
+        *prior = Some(TableProof {
+            parts: self.retain(),
+            symbols,
         });
-        if let Some(proof) = prior.as_mut() {
-            proof.parts.clear();
-            proof
-                .parts
-                .extend(self.parts.iter().map(|part| (part.mask, part.version)));
-            proof.symbols = symbols;
-        } else {
-            *prior = Some(TableProof {
-                parts: self.retain(),
-                symbols,
-            });
-        }
         false
     }
 }
 
 pub(super) struct TableProof {
     parts: OwnerProof,
-    symbols: SmallVec<[(usize, u64); 4]>,
+    symbols: SmallVec<[(usize, u64); 8]>,
 }
 
 pub(super) type OwnerProof = SmallVec<[(u128, u64); 3]>;

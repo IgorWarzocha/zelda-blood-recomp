@@ -55,9 +55,12 @@ pub(super) struct Group {
 }
 impl Group {
     pub fn new(class: ImageClass) -> Self {
+        Self::with_capacity(class, 0)
+    }
+    pub fn with_capacity(class: ImageClass, capacity: usize) -> Self {
         Self {
             class,
-            rows: Vec::new(),
+            rows: Vec::with_capacity(capacity),
         }
     }
     pub fn push(&mut self, page: Arc<RowPage<CheckedView>>) {

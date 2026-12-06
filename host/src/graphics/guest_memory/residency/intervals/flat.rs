@@ -433,6 +433,13 @@ fn insert_two<U>(v: &mut Vec<U>, at: usize, a: U, b: U) {
 
 pub(super) fn set<T: Clone + PartialEq>(v: &mut Flat<T>, range: Range<u64>, value: T) {
     let mut lo = v.ends.partition_point(|&e| e < range.start);
+    if lo < v.starts.len()
+        && v.starts[lo] <= range.start
+        && v.ends[lo] >= range.end
+        && v.values[lo] == value
+    {
+        return;
+    }
     let mut hi = hi_le(&v.starts, lo, range.end);
     if lo < hi && v.ends[lo] == range.start && v.values[lo] != value {
         lo += 1;

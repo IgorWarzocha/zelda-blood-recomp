@@ -107,7 +107,7 @@ pub(super) fn record(
     let mut tables = Vec::new();
     let mut rendering = Rendering::default();
     let mut dependencies = dependencies::Pending::default();
-    let mut seen = Hazards::default();
+    let mut seen = Hazards::scratch();
     let mut images = Images::default();
     let mut buffers = [0; 4];
     let mut copies = [0; 5];

@@ -89,7 +89,10 @@ impl Pages {
                             == group.class.group(n::ImageKind::Sampled)
                     })
                     .unwrap_or_else(|| {
-                        combined.push(products::Group::new(group.class));
+                        combined.push(products::Group::with_capacity(
+                            group.class,
+                            pages.len().min(64),
+                        ));
                         combined.len() - 1
                     });
                 combined[position].push(group.rows.clone());

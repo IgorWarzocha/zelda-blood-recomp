@@ -89,6 +89,13 @@ mod scope {
             }
         }
 
+        pub fn from_scope(scope: Scope) -> Self {
+            Self {
+                scope,
+                conditional_write: false,
+            }
+        }
+
         pub fn join(&mut self, other: Self) {
             self.scope.join(other.scope);
             self.conditional_write |= other.conditional_write;
@@ -142,7 +149,7 @@ pub(crate) use buffers::Hazards;
 pub(crate) use scope::BufferScope;
 
 #[derive(Default)]
-pub(crate) struct Ranges(smallvec::SmallVec<[(u64, u64); 2]>);
+pub(crate) struct Ranges(smallvec::SmallVec<[(u64, u64); 8]>);
 
 impl Ranges {
     #[inline]

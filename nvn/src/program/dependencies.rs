@@ -155,6 +155,22 @@ fn dst_masks(bits: u32, prim_may_write_index: bool, caps: &crate::GpuCaps) -> (P
 }
 
 impl Pending {
+    pub fn mark_external_ordered(&mut self) {
+        self.external_ordered = ALL_ORDER_BITS;
+    }
+
+    /// Record a hoisted pre-RP transfer whose writes were already published to
+    /// all shader/vertex/index/indirect readers via an explicit buffer barrier.
+    /// Keeps non-0x06 WAR/WAW execution order for any later storage writer
+    /// without re-poisoning `storage_dirty_bits` or `0x06` (`FRAMEBUFFER_STAGES`).
+    pub fn record_published_transfer(&mut self) {
+        for (i, slot) in self.dirty.iter_mut().enumerate() {
+            if i != 1 {
+                slot.add(P::COPY, A::empty());
+            }
+        }
+    }
+
     pub fn has_order(&self) -> bool {
         self.order != 0
     }
@@ -333,8 +349,16 @@ impl Pending {
         if self.order == 0 {
             return;
         }
-        if !self.will_emit(op) {
-            self.work[11] += 1;
+        let readonly_draw = matches!(op, Op::Launch(l)
+            if l.draw().is_some() && !l.shader_storage_writes());
+        if readonly_draw {
+            let flush = self.order & (self.storage_dirty_bits | !self.external_ordered);
+            if flush == 0 {
+                self.work[11] += 1;
+                return;
+            }
+            self.order &= !flush;
+            self.flush_bits(flush, ctx, cmd, rendering);
             return;
         }
         self.finish(ctx, cmd, rendering);
@@ -389,7 +413,14 @@ impl Pending {
                             P::COMPUTE_SHADER
                         };
                     }
-                    self.dirty_all(read_shaders, A::empty());
+                    for (i, slot) in self.dirty.iter_mut().enumerate() {
+                        let s = if i == 1 {
+                            read_shaders & FRAMEBUFFER_STAGES
+                        } else {
+                            read_shaders
+                        };
+                        slot.add(s, A::empty());
+                    }
                     self.dirty_attachment_domains(att_stages, att_access);
                 }
             }

@@ -81,18 +81,20 @@ fn same_draw_target(a: &crate::draw::Draw, b: &crate::draw::Draw) -> bool {
 /// unpredicated `Op::Copy` transfers (such as `UpdateUniformBuffer` or
 /// `patch_draw_operand`) that have zero buffer hazard with earlier draws in the
 /// same-target run, so they can execute once right before `vkCmdBeginRendering`.
+/// Returns the exclusive end index of the scanned same-target readonly run so
+/// pending `seen` buffer writes can also be pre-acquired before opening the RP.
 fn plan_rp_copy_hoists(
     entries: &[super::Entry<'_>],
     head_index: usize,
     stop: usize,
     outputs: &outputs::Pending,
     hoisted: &mut std::collections::VecDeque<usize>,
-) {
+) -> usize {
     let Op::Launch(head_launch) = entries[head_index].op else {
-        return;
+        return head_index + 1;
     };
     let Some(head_draw) = head_launch.draw() else {
-        return;
+        return head_index + 1;
     };
     let mut prior_reads: smallvec::SmallVec<[(vk::Buffer, u64, u64); 32]> =
         smallvec::SmallVec::new();
@@ -121,6 +123,7 @@ fn plan_rp_copy_hoists(
         }
     }
     record_entry_uses(entries[head_index], &mut prior_reads, &mut prior_writes);
+    let mut run_end = head_index + 1;
     for idx in (head_index + 1)..stop {
         let next = entries[idx];
         if next.report_cut {
@@ -141,6 +144,7 @@ fn plan_rp_copy_hoists(
                     break;
                 }
                 record_entry_uses(next, &mut prior_reads, &mut prior_writes);
+                run_end = idx + 1;
             }
             Op::Copy { src, dst, .. } => {
                 if next.gate.is_some()
@@ -163,14 +167,26 @@ fn plan_rp_copy_hoists(
                 hoisted.push_back(idx);
                 prior_reads.push((src.buffer.handle, src_start, src_end));
                 prior_writes.push((dst.buffer.handle, dst_start, dst_end));
+                run_end = idx + 1;
             }
             Op::Clear(c)
                 if next.gate.is_none()
                     && c.layers == 1
-                    && outputs.before(next.op, next.gate).is_none() => {}
+                    && outputs.before(next.op, next.gate).is_none() =>
+            {
+                run_end = idx + 1;
+            }
+            Op::SampleBoundary(..) | Op::SampleReport(..) | Op::Timestamp(_) => {
+                if prior_writes.len() >= 64 {
+                    break;
+                }
+                record_entry_uses(next, &mut prior_reads, &mut prior_writes);
+                run_end = idx + 1;
+            }
             _ => break,
         }
     }
+    run_end
 }
 
 pub(in crate::program) fn record_owned<'a>(
@@ -264,10 +280,24 @@ fn record_prepared<'a>(
             match entry.op {
                 Op::Launch(launch) => {
                     has_shaders = true;
+                    let launch_stages = if launch.draw().is_some() {
+                        crate::texture::shader_stages(&ctx.caps)
+                            & !vk::PipelineStageFlags2::COMPUTE_SHADER
+                    } else {
+                        vk::PipelineStageFlags2::COMPUTE_SHADER
+                    };
+                    let mut launch_access =
+                        vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::UNIFORM_READ;
+                    let mut launch_write = false;
                     if launch.shader_storage_writes() {
+                        launch_access |= vk::AccessFlags2::SHADER_WRITE;
+                        launch_write = true;
                         host_write_stages |= crate::texture::shader_stages(&ctx.caps);
                         host_write_access |= vk::AccessFlags2::SHADER_STORAGE_WRITE;
                     }
+                    buffers.join(crate::hazards::BufferScope::from_scope(
+                        crate::hazards::Scope::new(launch_stages, launch_access, launch_write),
+                    ));
                     if launch.draw().is_none() {
                         op_work[usize::from(launch.is_indirect_compute())] += 1;
                     }
@@ -327,7 +357,7 @@ fn record_prepared<'a>(
     let mut native = native.into_iter().peekable();
     let mut outputs = outputs::Pending::default();
     let mut dependencies = dependencies::Pending::default();
-    let mut seen = Hazards::default();
+    let mut seen = Hazards::scratch();
     let mut images = Images::default();
     let mut rendering = Rendering::ordinary(true);
     let batches = compare_batch::Batch::plan(&entries);
@@ -343,6 +373,9 @@ fn record_prepared<'a>(
     // External visibility needs only the admitted consumer domains. Exact
     // ranges still govern every internal hazard and original report cut.
     let entry_barrier = buffers.entry(&ctx.caps);
+    if entry_barrier.is_some() {
+        dependencies.mark_external_ordered();
+    }
     buffer_work[0] = u64::from(entry_barrier.is_some());
     loop {
         let boundary = chain.segment(|cmd| {
@@ -608,14 +641,20 @@ fn record_prepared<'a>(
                             && head_launch.draw().is_some()
                             && !head_launch.shader_storage_writes()
                         {
-                            let mut stop = entries.len().min(cur_index + 64);
+                            let mut stop = entries.len().min(cur_index + 256);
                             if let Some((r, _)) = native.peek() {
                                 stop = stop.min(r.start);
                             }
                             if let Some(b) = batches.peek() {
                                 stop = stop.min(b.head);
                             }
-                            plan_rp_copy_hoists(&entries, cur_index, stop, &outputs, &mut hoisted);
+                            let run_end = plan_rp_copy_hoists(
+                                &entries,
+                                cur_index,
+                                stop,
+                                &outputs,
+                                &mut hoisted,
+                            );
                             if !hoisted.is_empty() {
                                 for &copy_idx in &hoisted {
                                     let copy_entry = entries[copy_idx];
@@ -635,7 +674,7 @@ fn record_prepared<'a>(
                                         &mut execution_bytes,
                                         || {},
                                     )?;
-                                    dependencies.record(copy_entry.op);
+                                    dependencies.record_published_transfer();
                                 }
                                 // Make all hoisted copy destinations visible to the upcoming
                                 // render pass in ONE coalesced barrier before vkCmdBeginRendering,
@@ -665,6 +704,44 @@ fn record_prepared<'a>(
                                     &deps,
                                     &mut buffer_work,
                                 );
+                            }
+                            // Pre-acquire pending `seen` buffer writes for upcoming same-target
+                            // readonly draws in ONE coalesced barrier before vkCmdBeginRendering,
+                            // preventing lazy per-draw mid-RP Cut::BufferDependency splits.
+                            if run_end > cur_index + 1 && seen.has_writers() {
+                                let pre_deps = seen.read_only(|visit| {
+                                    for idx in (cur_index + 1)..run_end {
+                                        let next = entries[idx];
+                                        if let Op::Launch(launch) = next.op
+                                            && launch.draw().is_some()
+                                            && !launch.shader_storage_writes()
+                                        {
+                                            buffers::visit_execution(
+                                                next.op,
+                                                next.gate,
+                                                &mut |span: &crate::allocation::Span,
+                                                      scope: crate::hazards::Scope| {
+                                                    if !scope.write {
+                                                        visit(span, scope);
+                                                    }
+                                                },
+                                            );
+                                            if let Some(use_) =
+                                                next.gate.and_then(|g| g.read_for(next.op))
+                                            {
+                                                visit(&use_.span, use_.scope);
+                                            }
+                                        }
+                                    }
+                                });
+                                if !pre_deps.is_empty() {
+                                    super::super::encode::synchronize_buffers(
+                                        ctx,
+                                        cmd,
+                                        &pre_deps,
+                                        &mut buffer_work,
+                                    );
+                                }
                             }
                         }
                         let policy = sample_policies

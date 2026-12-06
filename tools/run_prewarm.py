@@ -95,7 +95,6 @@ def expected_receipt_key(host: dict, game_root: Path, env: dict[str, str]) -> di
     return dict(
         schema=RECEIPT_SCHEMA,
         compiler=host["compiler"],
-        host_sha256=host["sha256"],
         radv_cooperative_matrix2_nv=env.get("radv_cooperative_matrix2_nv", "true"),
         romfs=str(romfs),
         exefs_main=str(exefs_main),
