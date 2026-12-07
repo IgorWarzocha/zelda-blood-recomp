@@ -54,22 +54,18 @@ impl RetainedDevice {
         )
     }
 
-    /// Request Vulkan's null sampler encoding, not zero bytes.
+    /// Unused sampler slots. `vkWriteSamplerDescriptorsEXT` takes create-info
+    /// structs, not nullable elements, so this is a nearest clamp-to-edge
+    /// sampler rather than a null pointer.
     pub fn encode_heap_null_sampler(&self) -> Result<HeapDescriptor, Error> {
-        if !self.owner.logical.null_descriptor {
-            return Err(Error::Unsupported);
-        }
-        let heap = self.graphics_heap()?;
-        let kind = vk::DescriptorType::SAMPLER;
-        let (size, _) = descriptor_geometry(&heap.properties, kind)?;
-        let mut bytes = Bytes::new(size)?;
-        heap.null_sampler(self.device(), bytes.as_mut_slice())?;
-        Ok(HeapDescriptor {
-            owner: self.trace_owner(),
-            kind,
-            bytes: Arc::new(bytes),
-            resident: Arc::new(OnceLock::new()),
-        })
+        let info = vk::SamplerCreateInfo::default()
+            .mag_filter(vk::Filter::NEAREST)
+            .min_filter(vk::Filter::NEAREST)
+            .mipmap_mode(vk::SamplerMipmapMode::NEAREST)
+            .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+            .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+            .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE);
+        unsafe { self.encode_heap_sampler(&info) }
     }
 
     /// Request Vulkan's null sampled-image encoding, not zero bytes or a dummy view.
