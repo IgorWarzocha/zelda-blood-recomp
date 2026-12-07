@@ -25,8 +25,34 @@ pub(super) fn region(
         }
         if let Some(&interval) = loops.get(&at) {
             if active.is_none_or(|outer| outer.header != at) {
+                if let Some(outer_break) = interval.outer_break {
+                    let enclosing_matches = active.is_some_and(|enclosing| {
+                        if outer_break.enclosing_alternate {
+                            enclosing
+                                .tails
+                                .is_some_and(|t| t.alternate == outer_break.enclosing_target)
+                                || enclosing
+                                    .outer_break
+                                    .is_some_and(|o| o.target == outer_break.enclosing_target)
+                        } else {
+                            enclosing.end() == outer_break.enclosing_target
+                        }
+                    });
+                    if !enclosing_matches {
+                        return None;
+                    }
+                }
                 let next = interval.epilogue.map_or_else(
-                    || interval.tails.map_or(interval.end(), |tails| tails.join),
+                    || {
+                        interval.tails.map_or_else(
+                            || {
+                                interval
+                                    .outer_break
+                                    .map_or(interval.end(), |outer| outer.next_pc)
+                            },
+                            |tails| tails.alt_end,
+                        )
+                    },
                     |tail| tail.end,
                 );
                 if next > end {
@@ -55,6 +81,7 @@ pub(super) fn region(
                     falls,
                     tails: interval.tails,
                     epilogue: interval.epilogue,
+                    outer_break: interval.outer_break,
                 });
                 at = next;
                 continue;
@@ -71,6 +98,7 @@ pub(super) fn region(
                     continues: false,
                     tails: None,
                     epilogue: None,
+                    outer_break: None,
                     scope: true,
                 };
                 let (mut body, falls) = plan_range(control, bodies, at + 1, exit.end(), Some(exit))
@@ -78,6 +106,8 @@ pub(super) fn region(
                         let blocks = super::super::acyclic::prove(
                             control.words,
                             instructions,
+                            control.targets,
+                            true,
                             at + 1,
                             exit.end(),
                         )?;
@@ -172,7 +202,10 @@ pub(super) fn region(
                         || interval.epilogue.is_some_and(|tail| target == tail.end)
                         || interval
                             .tails
-                            .is_some_and(|tails| target == tails.alternate))
+                            .is_some_and(|tails| target == tails.alternate)
+                        || interval
+                            .outer_break
+                            .is_some_and(|outer| target == outer.target))
                 {
                     nodes.push(Node::Break {
                         index: at,
@@ -235,14 +268,96 @@ pub(super) fn region(
                         active,
                         None,
                     );
-                    let (left, left_falls) = if let Some(left) = left {
-                        left
-                    } else {
-                        if !control.shared_tails {
-                            return None;
+                    let right = left.as_ref().and_then(|_| {
+                        region(
+                            control, edges, index, loops, bodies, target, join, active, None,
+                        )
+                    });
+                    if let (Some((left, left_falls)), Some((right, right_falls))) = (left, right) {
+                        nodes.push(Node::Diamond {
+                            index: at,
+                            guard,
+                            jump: Some(target - 1),
+                            copied_tail_end,
+                            left,
+                            left_falls,
+                            right,
+                            right_falls,
+                        });
+                        if !left_falls && !right_falls {
+                            return Some((nodes, false));
                         }
-                        let tail = ScalarTail::prove(control, edges, index, at, target, join)?;
-                        let left = region(
+                        at = join;
+                        continue;
+                    }
+                    // A self-contained private forward multi-exit diamond
+                    // (e.g. if/else-if chain where interior branches jump
+                    // straight to `join`) structures via a single-pass scope
+                    // whose break target is `join`.
+                    if !active.is_some_and(|l| l.scope && l.end() == join)
+                        && can_single_pass_scope(control, index, at, join)
+                    {
+                        let scope_loop = Loop {
+                            header: at,
+                            latch: join - 1,
+                            continues: false,
+                            tails: None,
+                            epilogue: None,
+                            outer_break: None,
+                            scope: true,
+                        };
+                        if let Some((body, falls)) = region(
+                            control,
+                            edges,
+                            index,
+                            loops,
+                            bodies,
+                            at,
+                            join,
+                            Some(scope_loop),
+                            None,
+                        ) {
+                            nodes.push(Node::SinglePass {
+                                start: at,
+                                end: join,
+                                body,
+                                falls,
+                            });
+                            at = join;
+                            continue;
+                        }
+                        if control.calls.range(at..join).next().is_none()
+                            && control.islands.range(at..join).next().is_none()
+                            && let Some(blocks) = super::super::acyclic::prove(
+                                control.words,
+                                instructions,
+                                control.targets,
+                                false,
+                                at,
+                                join,
+                            )
+                        {
+                            nodes.push(Node::Acyclic {
+                                start: at,
+                                end: join,
+                                blocks,
+                            });
+                            at = join;
+                            continue;
+                        }
+                    }
+                    if !control.shared_tails {
+                        if let Some((node, next)) = try_router(
+                            control, edges, index, loops, bodies, at, target, end, active,
+                        ) {
+                            nodes.push(node);
+                            at = next;
+                            continue;
+                        }
+                        return None;
+                    }
+                    if let Some(tail) = ScalarTail::prove(control, edges, index, at, target, join)
+                        && let Some((left, left_falls)) = region(
                             control,
                             edges,
                             index,
@@ -252,30 +367,38 @@ pub(super) fn region(
                             target - 1,
                             active,
                             Some(tail),
-                        )?;
+                        )
+                    {
                         copied_tail_end = Some(join);
-                        left
-                    };
-                    let (right, right_falls) = region(
-                        control, edges, index, loops, bodies, target, join, active, None,
-                    )?;
-                    nodes.push(Node::Diamond {
-                        index: at,
-                        guard,
-                        jump: Some(target - 1),
-                        copied_tail_end,
-                        left,
-                        left_falls,
-                        right,
-                        right_falls,
-                    });
-                    if !left_falls && !right_falls {
-                        return Some((nodes, false));
+                        let (right, right_falls) = region(
+                            control, edges, index, loops, bodies, target, join, active, None,
+                        )?;
+                        nodes.push(Node::Diamond {
+                            index: at,
+                            guard,
+                            jump: Some(target - 1),
+                            copied_tail_end,
+                            left,
+                            left_falls,
+                            right,
+                            right_falls,
+                        });
+                        if !left_falls && !right_falls {
+                            return Some((nodes, false));
+                        }
+                        at = join;
+                        continue;
                     }
-                    at = join;
-                    continue;
+                    if let Some((node, next)) = try_router(
+                        control, edges, index, loops, bodies, at, target, end, active,
+                    ) {
+                        nodes.push(node);
+                        at = next;
+                        continue;
+                    }
+                    return None;
                 }
-                let (body, falls) = region(
+                let Some((body, falls)) = region(
                     control,
                     edges,
                     index,
@@ -285,7 +408,52 @@ pub(super) fn region(
                     target,
                     active,
                     fallback,
-                )?;
+                ) else {
+                    if let Some(join) = index.outgoing.query(at..target).maximum()
+                        && join > target
+                        && join <= end
+                        && !active.is_some_and(|l| l.scope && l.end() == join)
+                        && can_single_pass_scope(control, index, at, join)
+                    {
+                        let scope_loop = Loop {
+                            header: at,
+                            latch: join - 1,
+                            continues: false,
+                            tails: None,
+                            epilogue: None,
+                            outer_break: None,
+                            scope: true,
+                        };
+                        if let Some((body, falls)) = region(
+                            control,
+                            edges,
+                            index,
+                            loops,
+                            bodies,
+                            at,
+                            join,
+                            Some(scope_loop),
+                            None,
+                        ) {
+                            nodes.push(Node::SinglePass {
+                                start: at,
+                                end: join,
+                                body,
+                                falls,
+                            });
+                            at = join;
+                            continue;
+                        }
+                    }
+                    if let Some((node, next)) = try_router(
+                        control, edges, index, loops, bodies, at, target, end, active,
+                    ) {
+                        nodes.push(node);
+                        at = next;
+                        continue;
+                    }
+                    return None;
+                };
                 nodes.push(Node::Skip {
                     index: at,
                     guard,
@@ -294,14 +462,21 @@ pub(super) fn region(
                 });
                 at = target;
             }
-            Inst::Indirect { reg, .. } => {
-                let cases = indirect::cases(control, edges, index, loops, bodies, at, end, active)?;
+            Inst::Indirect { reg, uniform, .. } => {
+                let (cases, join, merge_here) = indirect::cases(
+                    control, edges, index, loops, bodies, at, end, active, uniform,
+                )?;
                 nodes.push(Node::Switch {
                     index: at,
                     reg,
+                    uniform,
                     cases,
-                    merge_here: false,
+                    merge_here,
                 });
+                if merge_here {
+                    at = join;
+                    continue;
+                }
                 return Some((nodes, false));
             }
             Inst::Exit { guard, .. } | Inst::Kill { guard } => {
@@ -377,6 +552,206 @@ impl ScalarTail {
             end,
         })
     }
+}
+
+fn try_router(
+    control: &Control<'_>,
+    edges: &BTreeMap<usize, Vec<usize>>,
+    index: &Edges,
+    loops: &BTreeMap<usize, Loop>,
+    bodies: &mut Bodies,
+    at: usize,
+    first_target: usize,
+    end: usize,
+    active: Option<Loop>,
+) -> Option<(Node, usize)> {
+    let max_router = end.min(at + 64);
+    let start_router = (first_target + 1).min(max_router);
+    for router_end in start_router..=max_router {
+        if index
+            .incoming
+            .query(at + 1..router_end)
+            .outside(at..router_end)
+            || control.calls.range(at..router_end).next().is_some()
+            || control.islands.range(at..router_end).next().is_some()
+        {
+            continue;
+        }
+        let Some((blocks, targets)) = super::super::acyclic::prove_router(
+            control.words,
+            control.instructions,
+            at,
+            router_end,
+            end,
+        ) else {
+            continue;
+        };
+        let last_target = *targets.last()?;
+        // Case A: last target is the join; earlier intervals run under `active`
+        // (and may break to `active` or fall through to `last_target`).
+        if !index
+            .incoming
+            .query(router_end..last_target)
+            .outside(at..last_target)
+        {
+            let mut cases = Vec::with_capacity(targets.len());
+            let mut ok = true;
+            for window in targets.windows(2) {
+                let [start, limit] = [window[0], window[1]];
+                if index.incoming.query(start + 1..limit).outside(start..limit) {
+                    ok = false;
+                    break;
+                }
+                let Some((body, falls)) = region(
+                    control, edges, index, loops, bodies, start, limit, active, None,
+                ) else {
+                    ok = false;
+                    break;
+                };
+                if falls && limit != last_target {
+                    ok = false;
+                    break;
+                }
+                cases.push(crate::emit::flow::Case {
+                    entry: start,
+                    body,
+                    falls,
+                });
+            }
+            if ok {
+                cases.push(crate::emit::flow::Case {
+                    entry: last_target,
+                    body: Vec::new(),
+                    falls: true,
+                });
+                return Some((
+                    Node::Router {
+                        start: at,
+                        router_end,
+                        blocks,
+                        targets,
+                        cases,
+                        local_merge: false,
+                        compact: true,
+                    },
+                    last_target,
+                ));
+            }
+        }
+        // Case B: all targets are disjoint arms meeting at a common `join`.
+        if let Some(join) = super::indirect::find_standalone_join(edges, &targets, end)
+            && !index.incoming.query(router_end..join).outside(at..join)
+        {
+            let owner = Loop {
+                header: at,
+                latch: join - 1,
+                continues: false,
+                tails: None,
+                epilogue: None,
+                outer_break: None,
+                scope: true,
+            };
+            let mut cases = Vec::with_capacity(targets.len());
+            let mut ok = true;
+            for (ord, &start) in targets.iter().enumerate() {
+                let limit = targets.get(ord + 1).copied().unwrap_or(join);
+                if edges.iter().any(|(&from, next)| {
+                    next.iter().any(|&to| {
+                        ((start..limit).contains(&to)
+                            && !(start..limit).contains(&from)
+                            && !((at..router_end).contains(&from) && to == start))
+                            || ((start..limit).contains(&from)
+                                && !(start..limit).contains(&to)
+                                && to != join)
+                    })
+                }) {
+                    ok = false;
+                    break;
+                }
+                let Some((body, falls)) = region(
+                    control,
+                    edges,
+                    index,
+                    loops,
+                    bodies,
+                    start,
+                    limit,
+                    Some(owner),
+                    None,
+                ) else {
+                    ok = false;
+                    break;
+                };
+                if falls && limit != join {
+                    ok = false;
+                    break;
+                }
+                cases.push(crate::emit::flow::Case {
+                    entry: start,
+                    body,
+                    falls,
+                });
+            }
+            if ok {
+                let mut probe = [Node::Router {
+                    start: at,
+                    router_end,
+                    blocks,
+                    targets,
+                    cases,
+                    local_merge: false,
+                    compact: false,
+                }];
+                let compact = super::super::tail_merge::compact(&mut probe);
+                let [
+                    Node::Router {
+                        start,
+                        router_end,
+                        blocks,
+                        targets,
+                        cases,
+                        ..
+                    },
+                ] = probe
+                else {
+                    unreachable!();
+                };
+                return Some((
+                    Node::Router {
+                        start,
+                        router_end,
+                        blocks,
+                        targets,
+                        cases,
+                        local_merge: true,
+                        compact,
+                    },
+                    join,
+                ));
+            }
+        }
+    }
+    None
+}
+
+fn can_single_pass_scope(control: &Control<'_>, index: &Edges, start: usize, end: usize) -> bool {
+    if start >= end
+        || index.incoming.query(start + 1..end).outside(start..end)
+        || index.outgoing.query(start..end).outside(start..end + 1)
+        || !super::exit::tokens_balanced_inside(control.words, start, end)
+    {
+        return false;
+    }
+    (start..end).all(|at| {
+        let word = control.words[at];
+        let inst = &control.instructions[at];
+        !super::super::reconvergence::barrier(inst, word)
+            && !super::super::reconvergence::collective(inst)
+            && !matches!(
+                inst,
+                Inst::Exit { .. } | Inst::Kill { .. } | Inst::Indirect { .. }
+            )
+    })
 }
 
 fn register(operand: Operand) -> bool {

@@ -204,9 +204,57 @@ impl Gen {
         self.guest_span(guest, instructions, primary_start, tails.alternate - 1)?;
         self.module.branch(join);
         self.module.label_id(alternate);
-        self.guest_span(guest, instructions, tails.alternate, tails.join)?;
+        self.guest_span(guest, instructions, tails.alternate, tails.alt_end)?;
         self.module.branch(join);
         self.module.label_id(join);
+        Ok(())
+    }
+
+    pub(super) fn loop_outer_break(
+        &mut self,
+        flow: &Flow<'_>,
+        primary_start: usize,
+        selection: Option<u32>,
+        outer: OuterBreak,
+        enclosing: &mut LoopExits,
+    ) -> Result<(), Error> {
+        let selection = selection.ok_or(Error::Code)?;
+        let take_outer = self.module.id();
+        let keep = self.module.id();
+        self.module.selection_merge(keep);
+        self.module.branch_cond(selection, take_outer, keep);
+        self.module.label_id(take_outer);
+        if outer.tail_start < outer.tail_end {
+            self.guest_span(
+                flow.guest,
+                flow.instructions,
+                outer.tail_start,
+                outer.tail_end,
+            )?;
+        }
+        if !outer.enclosing_alternate
+            && let Some(tail) = enclosing.epilogue
+        {
+            self.guest_span(flow.guest, flow.instructions, tail.start, tail.end)?;
+        }
+        enclosing.record(
+            if outer.enclosing_alternate {
+                self.true_id
+            } else {
+                self.false_id
+            },
+            take_outer,
+        );
+        self.module.branch(enclosing.merge);
+        self.module.label_id(keep);
+        if primary_start < outer.primary_end {
+            self.guest_span(
+                flow.guest,
+                flow.instructions,
+                primary_start,
+                outer.primary_end,
+            )?;
+        }
         Ok(())
     }
 

@@ -14,22 +14,16 @@ pub(in crate::emit) fn scopes(
     instructions: &[Inst],
     targets: &QualifiedTargets,
 ) -> Option<BTreeMap<usize, Island>> {
-    let tokens: BTreeMap<_, _> = words
-        .iter()
-        .enumerate()
-        .filter(|(_, word)| word.opcode() == 0x945)
-        .map(|(at, _)| token(words, at).map(|token| (at, token)))
-        .collect::<Option<_>>()?;
-    // Reject token destruction and crossing ownership, including live-slot
-    // reuse. A source token must retain its original participating lanes.
-    if words.iter().any(|word| word.opcode() == 0x942)
-        || tokens.iter().any(|(&start, scope)| {
-            tokens.range(..start).any(|(_, parent)| {
-                parent.sync >= start && (parent.sync <= scope.sync || parent.slot == scope.slot)
-            })
-        })
-    {
-        return None;
+    let mut tokens = BTreeMap::new();
+    let mut bad_bssy = Vec::new();
+    for (at, word) in words.iter().enumerate() {
+        if word.opcode() == 0x945 {
+            if let Some(scope) = token(words, at) {
+                tokens.insert(at, scope);
+            } else {
+                bad_bssy.push(at);
+            }
+        }
     }
     let mut branches: Vec<_> = instructions
         .iter()
@@ -45,12 +39,20 @@ pub(in crate::emit) fn scopes(
     branches.extend(targets.edges());
     let edges = Edges::new(branches.iter().copied());
     let mut result = BTreeMap::<usize, Island>::new();
-    for (&start, scope) in tokens.iter().rev() {
+    for (&start, &scope) in tokens.iter().rev() {
         let end = scope.sync + 1;
-        if edges.incoming.query(start + 1..end).outside(start..end) {
+        // Reject crossing ownership, live-slot reuse, or unproved earlier tokens.
+        if bad_bssy.iter().any(|&at| at < start)
+            || tokens.range(..start).any(|(_, parent)| {
+                parent.sync >= start && (parent.sync <= scope.sync || parent.slot == scope.slot)
+            })
+            || edges.incoming.query(start + 1..end).outside(start..end)
+        {
             continue;
         }
         let mut valid = true;
+        let mut has_break = false;
+        let mut nested = vec![scope];
         for at in start + 1..scope.sync {
             let word = words[at];
             let instruction = &instructions[at];
@@ -77,14 +79,41 @@ pub(in crate::emit) fn scopes(
                 break;
             }
             match word.opcode() {
-                0x945 if result.get(&at).is_some_and(|inner| inner.end < end) => {}
-                0x941
-                    if tokens
-                        .range(start + 1..at)
-                        .any(|(_, inner)| inner.sync == at) => {}
-                0x941 | 0x945 => {
-                    valid = false;
-                    break;
+                0x945 => {
+                    let Some(&inner) = tokens.get(&at) else {
+                        valid = false;
+                        break;
+                    };
+                    if inner.sync >= nested.last().unwrap().sync
+                        || nested.iter().any(|s| s.slot == inner.slot)
+                        || edges
+                            .incoming
+                            .query(at + 1..inner.sync + 1)
+                            .outside(at..inner.sync + 1)
+                    {
+                        valid = false;
+                        break;
+                    }
+                    nested.push(inner);
+                }
+                0x941 => {
+                    if nested.len() <= 1 || nested.last().is_none_or(|inner| inner.sync != at) {
+                        valid = false;
+                        break;
+                    }
+                    nested.pop();
+                }
+                0x942 => {
+                    // Only strictly nested inner tokens may be abandoned inside
+                    // this lane-independent scope; the outer scope stays live.
+                    if word.word(1) != 0
+                        || word.word(2) != 0x0380_0000
+                        || !nested[1..].iter().any(|s| s.slot == word.bits(16, 8))
+                    {
+                        valid = false;
+                        break;
+                    }
+                    has_break = true;
                 }
                 _ => {}
             }
@@ -96,14 +125,18 @@ pub(in crate::emit) fn scopes(
                 Inst::Indirect { .. } => targets
                     .at(at)
                     .is_some_and(|values| values.iter().copied().all(forward)),
-                Inst::Exit { .. } | Inst::Kill { .. } => false,
+                Inst::Exit { .. } => true,
+                Inst::Kill { .. } => false,
                 _ => true,
             };
             if !valid {
                 break;
             }
         }
-        if valid {
+        if valid && nested.len() == 1 {
+            if has_break {
+                result.retain(|&inner_start, _| !(start < inner_start && inner_start < end));
+            }
             result.insert(
                 start,
                 Island {
@@ -118,10 +151,10 @@ pub(in crate::emit) fn scopes(
 
 fn independent(instruction: &Inst, word: Word) -> bool {
     match *instruction {
-        Inst::Nop => matches!(word.opcode(), 0x918 | 0x941 | 0x945),
+        Inst::Nop => matches!(word.opcode(), 0x918 | 0x941 | 0x942 | 0x945),
         // Edge directions, legal entries and matching token ownership are
         // checked separately. These are never speculative instructions.
-        Inst::Branch { .. } | Inst::Indirect { .. } => true,
+        Inst::Branch { .. } | Inst::Indirect { .. } | Inst::Exit { .. } => true,
         Inst::Alu { op, .. } => !matches!(op, crate::decode::Alu::Redux),
         Inst::SetPred { .. }
         | Inst::Sel { .. }

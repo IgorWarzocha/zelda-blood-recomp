@@ -1,5 +1,5 @@
 //! Single-entry natural intervals, screened against the reachable guest edges.
-use super::{Epilogue, ExitTails, Inst, Island, IslandBody, Node};
+use super::{Epilogue, ExitTails, Inst, Island, IslandBody, Node, OuterBreak};
 use crate::blocks::{Call, edges::Edges};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -27,6 +27,7 @@ struct Loop {
     continues: bool,
     tails: Option<ExitTails>,
     epilogue: Option<Epilogue>,
+    outer_break: Option<OuterBreak>,
     scope: bool,
 }
 
@@ -137,6 +138,7 @@ fn plan_range(
                     continues: false,
                     tails: None,
                     epilogue: None,
+                    outer_break: None,
                     scope: false,
                 });
         }
@@ -179,7 +181,6 @@ fn plan_range(
         {
             return None;
         }
-        enclosing.push(*interval);
         if index
             .incoming
             .query(interval.header + 1..interval.end())
@@ -187,6 +188,7 @@ fn plan_range(
         {
             return None;
         }
+        let enclosing_outer = enclosing.last().copied();
         let outgoing = index.outgoing.query(interval.header..interval.end());
         match outgoing.maximum() {
             Some(exit)
@@ -197,21 +199,29 @@ fn plan_range(
                     Epilogue::prove(control, &edges, &index, *interval, exit, end)
                 {
                     interval.epilogue = Some(epilogue);
+                } else if let Some(tails) =
+                    ExitTails::prove(control, &edges, &index, *interval, exit, end)
+                {
+                    interval.tails = Some(tails);
+                } else if let Some(outer_break) = OuterBreak::prove(
+                    control,
+                    &edges,
+                    &index,
+                    *interval,
+                    exit,
+                    end,
+                    enclosing_outer,
+                    active,
+                ) {
+                    interval.outer_break = Some(outer_break);
                 } else {
-                    interval.tails = Some(ExitTails::prove(
-                        control.instructions,
-                        &edges,
-                        &index,
-                        control.calls,
-                        *interval,
-                        exit,
-                        end,
-                    )?);
+                    return None;
                 }
             }
             // Closed infinite loops and unproved nonlocal exits retain dispatch.
             _ => return None,
         }
+        enclosing.push(*interval);
     }
     region(
         control, &edges, &index, &loops, bodies, start, end, active, None,

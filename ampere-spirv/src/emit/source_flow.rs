@@ -93,21 +93,68 @@ impl SourceFlow {
                     | Stage::TessEval
                     | Stage::Geometry
                     | Stage::Fragment
+                    | Stage::Compute
             ) {
             targets
                 .and_then(ConstantTargets::qualified)
-                .and_then(|targets| {
-                    let scopes = flow::qualified_scopes(&guest.words, instructions, targets)?;
-                    let (nodes, falls) =
-                        flow::qualified_plan(&guest.words, instructions, &scopes, targets)?;
-                    Some(QualifiedFlow {
-                        bytes: targets.bytes(),
-                        nodes,
-                        falls,
-                        scopes: scopes
-                            .into_iter()
-                            .map(|(start, island)| (start, island.end))
-                            .collect(),
+                .and_then(|qtargets| {
+                    let qscopes = flow::qualified_scopes(&guest.words, instructions, qtargets)?;
+                    let try_plan = |scopes: &BTreeMap<usize, Island>, shared_tails: bool| {
+                        flow::qualified_plan(
+                            &guest.words,
+                            instructions,
+                            calls,
+                            scopes,
+                            qtargets,
+                            shared_tails,
+                        )
+                        .map(|(nodes, falls)| {
+                            let checked_scopes = scopes
+                                .iter()
+                                .filter(|(_, island)| {
+                                    matches!(
+                                        island.body,
+                                        IslandBody::Closed
+                                            | IslandBody::Forward
+                                            | IslandBody::BreakJoin(_)
+                                    )
+                                })
+                                .map(|(&start, island)| (start, island.end))
+                                .collect();
+                            QualifiedFlow {
+                                bytes: qtargets.bytes(),
+                                nodes,
+                                falls,
+                                scopes: checked_scopes,
+                            }
+                        })
+                    };
+                    try_plan(&qscopes, false).or_else(|| {
+                        // Compose qualified forward scopes with non-overlapping
+                        // reconvergence / closed / forward scopes when the rest
+                        // of the shader also relies on proved local scopes.
+                        let mut combined = qscopes.clone();
+                        for (&start, island) in &islands {
+                            let overlaps = combined
+                                .iter()
+                                .any(|(&s, i)| start < i.end && s < island.end);
+                            if !overlaps {
+                                combined.insert(start, island.clone());
+                            }
+                        }
+                        let empty_calls = BTreeMap::new();
+                        let procedures = flow::Procedures::new(calls.unwrap_or(&empty_calls));
+                        for (start, island) in
+                            flow::forward_scopes(&guest.words, instructions, &combined, &procedures)
+                        {
+                            let overlaps = combined
+                                .iter()
+                                .any(|(&s, i)| start < i.end && s < island.end);
+                            if !overlaps {
+                                combined.insert(start, island);
+                            }
+                        }
+                        try_plan(&combined, true)
                     })
                 })
         } else {
@@ -195,17 +242,37 @@ fn shared_continuation(
         Node::Switch { cases, .. } => cases
             .iter()
             .any(|case| shared_continuation(&case.body, barriers, seen)),
+        Node::Router {
+            start,
+            router_end,
+            cases,
+            ..
+        } => {
+            barriers.0.intersects(*start, *router_end - 1)
+                || barriers.1.intersects(*start, *router_end - 1)
+                || cases
+                    .iter()
+                    .any(|case| shared_continuation(&case.body, barriers, seen))
+        }
         Node::Loop {
             header,
             latch,
             continues,
             body,
+            tails,
             epilogue,
+            outer_break,
             ..
         } => {
             epilogue.is_some_and(|tail| {
                 barriers.0.intersects(tail.start, tail.end - 1)
                     || barriers.1.intersects(tail.start, tail.end - 1)
+            }) || tails.is_some_and(|t| {
+                let end = t.alt_end.max(*latch + 1);
+                barriers.0.intersects(*header, end - 1) || barriers.1.intersects(*header, end - 1)
+            }) || outer_break.is_some_and(|o| {
+                let end = o.next_pc.max(o.tail_end).max(*latch + 1);
+                barriers.0.intersects(*header, end - 1) || barriers.1.intersects(*header, end - 1)
             }) || (*continues
                 && (barriers.0.intersects(*header, *latch)
                     || barriers.1.intersects(*header, *latch)))
@@ -213,6 +280,13 @@ fn shared_continuation(
         }
         Node::Skip { body, .. } | Node::Scope { body, .. } => {
             shared_continuation(body, barriers, seen)
+        }
+        Node::SinglePass {
+            start, end, body, ..
+        } => {
+            barriers.0.intersects(*start, *end - 1)
+                || barriers.1.intersects(*start, *end - 1)
+                || shared_continuation(body, barriers, seen)
         }
         Node::Diamond {
             index,
@@ -250,9 +324,24 @@ fn node_bytes(nodes: &Vec<Node>, seen: &mut HashSet<usize>) -> usize {
                         .map(|case| node_bytes(&case.body, seen))
                         .sum::<usize>()
             }
-            Node::Skip { body, .. } | Node::Loop { body, .. } | Node::Scope { body, .. } => {
-                node_bytes(body, seen)
+            Node::Router {
+                blocks,
+                targets,
+                cases,
+                ..
+            } => {
+                blocks.capacity() * size_of::<flow::AcyclicBlock>()
+                    + targets.capacity() * size_of::<usize>()
+                    + cases.capacity() * size_of::<flow::Case>()
+                    + cases
+                        .iter()
+                        .map(|case| node_bytes(&case.body, seen))
+                        .sum::<usize>()
             }
+            Node::Skip { body, .. }
+            | Node::Loop { body, .. }
+            | Node::Scope { body, .. }
+            | Node::SinglePass { body, .. } => node_bytes(body, seen),
             Node::Call { body, .. } => {
                 if seen.insert(Arc::as_ptr(body) as usize) {
                     (size_of::<Vec<Node>>() + 2 * size_of::<usize>())

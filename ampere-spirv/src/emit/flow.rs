@@ -46,8 +46,19 @@ pub(super) struct Epilogue {
 
 #[derive(Clone, Copy)]
 pub(super) struct ExitTails {
-    alternate: usize,
-    join: usize,
+    pub(super) alternate: usize,
+    pub(super) alt_end: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct OuterBreak {
+    pub(super) target: usize,
+    pub(super) primary_end: usize,
+    pub(super) tail_start: usize,
+    pub(super) tail_end: usize,
+    pub(super) enclosing_target: usize,
+    pub(super) enclosing_alternate: bool,
+    pub(super) next_pc: usize,
 }
 
 pub(super) struct Case {
@@ -65,8 +76,18 @@ pub(super) enum Node {
     Switch {
         index: usize,
         reg: u8,
+        uniform: bool,
         cases: Vec<Case>,
         merge_here: bool,
+    },
+    Router {
+        start: usize,
+        router_end: usize,
+        blocks: Vec<AcyclicBlock>,
+        targets: Vec<usize>,
+        cases: Vec<Case>,
+        local_merge: bool,
+        compact: bool,
     },
     Instruction(usize),
     TokenEdge(usize),
@@ -86,6 +107,12 @@ pub(super) enum Node {
         body: Vec<Node>,
         falls: bool,
         compact: bool,
+    },
+    SinglePass {
+        start: usize,
+        end: usize,
+        body: Vec<Node>,
+        falls: bool,
     },
     Skip {
         index: usize,
@@ -120,6 +147,7 @@ pub(super) enum Node {
         falls: bool,
         tails: Option<ExitTails>,
         epilogue: Option<Epilogue>,
+        outer_break: Option<OuterBreak>,
     },
     Break {
         index: usize,
@@ -212,6 +240,7 @@ impl Gen {
                 Node::Switch {
                     index,
                     reg,
+                    uniform,
                     cases,
                     merge_here,
                 } => {
@@ -219,12 +248,33 @@ impl Gen {
                         flow,
                         *index,
                         *reg,
+                        *uniform,
                         cases,
                         if *merge_here {
                             None
                         } else {
                             Some(exits.as_deref_mut().ok_or(Error::Code)?)
                         },
+                    )?;
+                }
+                Node::Router {
+                    router_end,
+                    blocks,
+                    targets,
+                    cases,
+                    local_merge,
+                    compact,
+                    ..
+                } => {
+                    self.emit_router(
+                        flow,
+                        *router_end,
+                        blocks,
+                        targets,
+                        cases,
+                        *local_merge,
+                        *compact,
+                        exits.as_deref_mut(),
                     )?;
                 }
                 Node::TokenEdge(index) => {
@@ -262,6 +312,9 @@ impl Gen {
                     }
                     self.guest_span(guest, instructions, *end - 1, *end)?;
                 }
+                Node::SinglePass { body, falls, .. } => {
+                    self.single_pass_scope(flow, body, *falls)?;
+                }
                 Node::Skip {
                     index,
                     guard,
@@ -290,15 +343,25 @@ impl Gen {
                     falls,
                     tails,
                     epilogue,
+                    outer_break,
                     ..
                 } => {
+                    let select = tails.is_some() || outer_break.is_some();
                     let selection = if *continues {
-                        self.continue_loop(flow, body, *falls, tails.is_some())?
+                        self.continue_loop(flow, body, *falls, select)?
                     } else {
-                        self.natural_loop(flow, *latch, body, *falls, tails.is_some(), *epilogue)?
+                        self.natural_loop(flow, *latch, body, *falls, select, *epilogue)?
                     };
-                    if let Some(tails) = tails {
-                        self.loop_exit_tails(guest, instructions, *latch + 1, selection, *tails)?;
+                    if let Some(tails) = *tails {
+                        self.loop_exit_tails(guest, instructions, *latch + 1, selection, tails)?;
+                    } else if let Some(outer) = *outer_break {
+                        self.loop_outer_break(
+                            flow,
+                            *latch + 1,
+                            selection,
+                            outer,
+                            exits.as_deref_mut().ok_or(Error::Code)?,
+                        )?;
                     }
                 }
                 Node::Diamond {
@@ -426,13 +489,25 @@ impl Gen {
         flow: &Flow<'_>,
         index: usize,
         reg: u8,
+        uniform: bool,
         cases: &[Case],
         enclosing: Option<&mut loops::LoopExits>,
     ) -> Result<(), Error> {
         if self.shared_branch_barrier.contains(&index) {
             self.subgroup_shared_barrier();
         }
-        let raw = self.reg(reg);
+        let raw = if uniform {
+            self.operand(
+                Operand {
+                    val: Val::Ur(reg),
+                    abs: false,
+                    neg: false,
+                },
+                false,
+            )?
+        } else {
+            self.reg(reg)
+        };
         let shift = self.uconst(4);
         let pc = spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, raw, shift);
         let labels: Vec<_> = cases.iter().map(|_| self.module.id()).collect();
@@ -475,6 +550,98 @@ impl Gen {
         if !local_merge {
             // Non-tail exits still belong to the enclosing synthetic loop.
             self.module.emit(OpUnreachable);
+        }
+        Ok(())
+    }
+
+    fn emit_router(
+        &mut self,
+        flow: &Flow<'_>,
+        router_end: usize,
+        blocks: &[AcyclicBlock],
+        targets: &[usize],
+        cases: &[Case],
+        local_merge: bool,
+        compact: bool,
+        enclosing: Option<&mut loops::LoopExits>,
+    ) -> Result<(), Error> {
+        let chosen = self.acyclic_router(flow, blocks, router_end, targets)?;
+        if local_merge && !compact {
+            let header = self.module.id();
+            let run = self.module.id();
+            let continued = self.module.id();
+            let loop_merge = self.module.id();
+            self.module.branch(header);
+            self.module.label_id(header);
+            self.module.loop_merge(loop_merge, continued);
+            self.module.branch(run);
+            self.module.label_id(run);
+            let mut local = loops::LoopExits::scope(loop_merge);
+            self.loop_depth += 1;
+            let res =
+                self.emit_router_switch(flow, chosen, cases, Some(&mut local), Some(loop_merge));
+            self.loop_depth -= 1;
+            res?;
+            self.module.label_id(continued);
+            self.module.branch(header);
+            self.module.label_id(loop_merge);
+            return Ok(());
+        }
+        self.emit_router_switch(
+            flow,
+            chosen,
+            cases,
+            if local_merge { None } else { enclosing },
+            None,
+        )
+    }
+
+    fn emit_router_switch(
+        &mut self,
+        flow: &Flow<'_>,
+        chosen: u32,
+        cases: &[Case],
+        mut exits: Option<&mut loops::LoopExits>,
+        loop_merge: Option<u32>,
+    ) -> Result<(), Error> {
+        let labels: Vec<_> = cases.iter().map(|_| self.module.id()).collect();
+        let sw_merge = self.module.id();
+        if cases.len() == 2 {
+            let expected = self.uconst(cases[0].entry as u32);
+            let take_first = spv_binary!(self.module, OpIEqual, self.bool_ty, chosen, expected);
+            self.module.selection_merge(sw_merge);
+            self.module.branch_cond(take_first, labels[0], labels[1]);
+        } else {
+            let default = *labels.last().ok_or(Error::Code)?;
+            self.module.selection_merge(sw_merge);
+            self.module.switch_u32(
+                chosen,
+                default,
+                cases[..cases.len() - 1]
+                    .iter()
+                    .zip(&labels[..labels.len() - 1])
+                    .map(|(case, &label)| {
+                        (LiteralConst::from(case.entry as u32), IdRef::from(label))
+                    })
+                    .collect(),
+            )?;
+        }
+        let mut any_falls = false;
+        for (case, label) in cases.iter().zip(labels) {
+            self.module.label_id(label);
+            self.forward_nodes(flow, &case.body, exits.as_deref_mut())?;
+            if case.falls {
+                any_falls = true;
+                self.module.branch(sw_merge);
+            }
+        }
+        self.module.label_id(sw_merge);
+        if let Some(loop_merge) = loop_merge {
+            if any_falls {
+                self.module.branch(loop_merge);
+            } else {
+                self.module.emit(OpUnreachable);
+            }
         }
         Ok(())
     }

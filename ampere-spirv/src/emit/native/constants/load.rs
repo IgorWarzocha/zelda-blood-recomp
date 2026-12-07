@@ -56,13 +56,18 @@ impl Gen {
             self.uconst(offset)
         };
         let site = self.native.as_ref().unwrap().site;
-        if word.opcode() == 0xb82
+        if matches!(word.opcode(), 0xb82 | 0xabb)
             && word.bits(54, 5) == 1
             && kind == 4
             && mode == 0
             && let Some(value) = self.native_qualified_source_word(address, site)
         {
-            self.write(Dest::Reg(destination as u8), value, Guard::always());
+            let dest = if uniform {
+                Dest::Ur(destination as u8)
+            } else {
+                Dest::Reg(destination as u8)
+            };
+            self.write(dest, value, Guard::always());
             return Ok(());
         }
         let static_bank = word.bits(54, 5);

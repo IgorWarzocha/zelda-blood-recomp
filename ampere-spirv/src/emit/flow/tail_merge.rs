@@ -29,8 +29,20 @@ fn tail_exits(nodes: &[Node], tail: bool) -> bool {
                 // branch-barrier edge, which is owed only on left fallthrough.
                 tail_exits(left, at_tail && jump.is_none()) && tail_exits(right, at_tail)
             }
+            Node::Router {
+                cases, local_merge, ..
+            } => {
+                if *local_merge {
+                    true
+                } else {
+                    at_tail && cases.iter().all(|case| tail_exits(&case.body, true))
+                }
+            }
             // Nested scopes own their own exits. Do not cross them.
-            Node::Scope { .. } | Node::Instruction(_) | Node::Acyclic { .. } => true,
+            Node::Scope { .. }
+            | Node::SinglePass { .. }
+            | Node::Instruction(_)
+            | Node::Acyclic { .. } => true,
             _ => false,
         }
     })
@@ -44,6 +56,16 @@ fn land_at_tail(nodes: &mut [Node]) {
                 cases, merge_here, ..
             } => {
                 *merge_here = true;
+                for case in cases {
+                    land_at_tail(&mut case.body);
+                    case.falls = true;
+                }
+            }
+            Node::Router {
+                cases,
+                local_merge: false,
+                ..
+            } => {
                 for case in cases {
                     land_at_tail(&mut case.body);
                     case.falls = true;

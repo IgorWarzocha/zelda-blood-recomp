@@ -1,5 +1,5 @@
 //! Closed indirect entries from the source-owned immutable C1 bank.
-use super::returns::preserves;
+use super::returns::{preserves, preserves_upred, preserves_ur};
 use crate::{decode::Inst, instruction::Word, program::Guest};
 use std::collections::BTreeSet;
 
@@ -58,18 +58,28 @@ impl ConstantTargets {
             else {
                 continue;
             };
-            if guest.words[at].opcode() != 0x949 || uniform || !guard.is_always() || reg == 255 {
+            let op = guest.words[at].opcode();
+            let valid_brx = op == 0x949 && !uniform && reg != 255;
+            let valid_brxu = op == 0x958 && uniform && reg < 63;
+            if (!valid_brx && !valid_brxu) || !guard.is_always() {
                 return None;
             }
             let mut load = None;
             for before in (0..at).rev() {
-                if source_load(guest.words[before], reg) {
+                if (!uniform && source_load(guest.words[before], reg))
+                    || (uniform && source_uload(guest.words[before], reg))
+                {
                     load = Some(before);
                     break;
                 }
                 // Reject redefinitions, unknown effects and every crossing
                 // control edge. Earlier indirects also bound this backward scan.
-                if !preserves(&insts[before], reg) {
+                let kept = if uniform {
+                    preserves_ur(&insts[before], reg)
+                } else {
+                    preserves(&insts[before], reg)
+                };
+                if !kept {
                     break;
                 }
             }
@@ -117,6 +127,15 @@ fn source_load(word: Word, register: u8) -> bool {
     word.opcode() == 0xb82
         && word.predicate() == 7
         && word.bits(16, 8) == u32::from(register)
+        && word.bits(54, 5) == 1
+        && word.bits(73, 3) == 4
+        && word.bits(78, 2) == 0
+}
+
+fn source_uload(word: Word, register: u8) -> bool {
+    word.opcode() == 0xabb
+        && word.predicate() == 7
+        && word.bits(16, 6) == u32::from(register)
         && word.bits(54, 5) == 1
         && word.bits(73, 3) == 4
         && word.bits(78, 2) == 0

@@ -48,7 +48,16 @@ pub(super) fn token(words: &[Word], start: usize) -> Option<Token> {
 
 pub(super) fn barrier(inst: &Inst, word: Word) -> bool {
     matches!(inst, Inst::Barrier)
-        || matches!(word.opcode(), 0x948 | 0x992 | 0x9ab | 0xb1d | 0x91a | 0x9af)
+        || match word.opcode() {
+            0x948 | 0x992 | 0xb1d => true,
+            // DEPBAR / LDGDEPBAR track async LDGSTS groups, which are lowered
+            // synchronously as ordinary loads/stores in instruction order.
+            0x91a => {
+                !(word.word(0) == 0x791a && word.word(2) == 0 && word.word(1) & !0x7fff == 0x8000)
+            }
+            0x9af => !(word.word(0) == 0x79af && word.word(1) == 0 && word.word(2) == 0),
+            _ => false,
+        }
 }
 
 pub(super) fn observes_lane_order(inst: &Inst, word: Word) -> bool {

@@ -111,7 +111,7 @@ impl Store {
     pub fn capture(root: &Path) -> Result<Self, Error> {
         Ok(Self {
             originals: Stamp::capture(&root.join(shader::archive::ORIGINAL_STORE), false)?,
-            products: Stamp::product_database(&root.join(n::NATIVE_PRODUCTS))?,
+            products: Stamp::product_database(&n::native_products_path(root))?,
             artifacts: Stamp::capture(&root.join("native-artifacts"), true)?,
             eligibility: Stamp::capture(&root.join("native-eligibility"), true)?,
             inventory: Stamp::capture(&root.join("native-programs.inventory"), false)?,

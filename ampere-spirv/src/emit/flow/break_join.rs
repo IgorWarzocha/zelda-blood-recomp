@@ -61,7 +61,7 @@ pub(in crate::emit) fn prove(
         {
             continue;
         }
-        if let Some(blocks) = acyclic::blocks(instructions, start + 1, scope.sync) {
+        if let Some(blocks) = acyclic::blocks(instructions, None, start + 1, scope.sync) {
             recovered.insert(
                 start,
                 Island {

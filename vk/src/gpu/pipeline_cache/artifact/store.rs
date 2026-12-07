@@ -1,6 +1,14 @@
 use super::*;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, limits::Limit, params};
-use std::{fs, io, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+};
+
+/// Keep the active Vulkan driver identity plus at most 1 previous identity.
+const KEEP_PREVIOUS_IDENTITIES: usize = 1;
 
 // Per shader bucket, not an archive-size limit. The selected real Graphics
 // and Compute sets have sub-MiB buckets; reject a damaged/oversized row before
@@ -42,6 +50,15 @@ impl Store {
             .map_err(io::Error::other)?;
         if self.read_only {
             return Ok(Mutex::new(db));
+        }
+        if let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty())
+            && let Some(active) = self
+                .path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(identity_prefix)
+        {
+            prune_old_identities(parent, active);
         }
         db.execute_batch(
             "PRAGMA journal_mode=WAL;
@@ -228,4 +245,110 @@ pub(super) fn snapshot(device: &ash::Device, handle: vk::PipelineCache) -> io::R
     }
     unsafe { data.set_len(size) };
     Ok(data)
+}
+
+fn identity_prefix(name: &str) -> Option<&str> {
+    if !name.starts_with("v1-") {
+        return None;
+    }
+    for suffix in [
+        ".artifacts.sqlite3-wal",
+        ".artifacts.sqlite3-shm",
+        ".artifacts.sqlite3-journal",
+        ".artifacts.sqlite3",
+        ".utility.bin",
+        ".artifacts",
+        ".bin",
+    ] {
+        if let Some(prefix) = name.strip_suffix(suffix) {
+            return (!prefix.is_empty()).then_some(prefix);
+        }
+    }
+    None
+}
+
+/// Remove obsolete pre-SQLite `.artifacts/` directories and unlink any Vulkan
+/// driver identity older than current + `KEEP_PREVIOUS_IDENTITIES` (by mtime).
+/// Never truncates live inodes; runs outside merge leases on writable store open.
+fn prune_old_identities(dir: &Path, active_prefix: &str) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    struct Group {
+        mtime: (i64, i64),
+        files: Vec<PathBuf>,
+    }
+    let mut others: BTreeMap<String, Group> = BTreeMap::new();
+    let mut legacy_dirs: Vec<PathBuf> = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let Some(prefix) = identity_prefix(&name) else {
+            continue;
+        };
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.is_symlink() {
+            continue;
+        }
+        if meta.is_dir() && name.ends_with(".artifacts") {
+            legacy_dirs.push(path);
+            continue;
+        }
+        if prefix == active_prefix || !meta.is_file() {
+            continue;
+        }
+        let mtime = (meta.mtime(), meta.mtime_nsec());
+        let group = others.entry(prefix.to_owned()).or_insert_with(|| Group {
+            mtime,
+            files: Vec::new(),
+        });
+        if mtime > group.mtime {
+            group.mtime = mtime;
+        }
+        group.files.push(path);
+    }
+
+    for legacy_dir in legacy_dirs {
+        match fs::remove_dir_all(&legacy_dir) {
+            Ok(()) => eprintln!(
+                "vk.pipeline_cache pruned legacy artifact directory {}",
+                legacy_dir.display()
+            ),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => eprintln!(
+                "vk.pipeline_cache failed to prune legacy directory {}: {err}",
+                legacy_dir.display()
+            ),
+        }
+    }
+
+    if others.len() <= KEEP_PREVIOUS_IDENTITIES {
+        return;
+    }
+    let mut ranked: Vec<(String, Group)> = others.into_iter().collect();
+    ranked.sort_unstable_by(|a, b| b.1.mtime.cmp(&a.1.mtime).then_with(|| a.0.cmp(&b.0)));
+    for (prefix, group) in ranked.into_iter().skip(KEEP_PREVIOUS_IDENTITIES) {
+        let mut freed = 0u64;
+        for file in group.files {
+            let len = fs::symlink_metadata(&file).map_or(0, |m| m.len());
+            match fs::remove_file(&file) {
+                Ok(()) => freed = freed.saturating_add(len),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => eprintln!(
+                    "vk.pipeline_cache failed to prune {}: {err}",
+                    file.display()
+                ),
+            }
+        }
+        if freed != 0 {
+            eprintln!(
+                "vk.pipeline_cache pruned superseded driver identity {prefix} ({:.1} MiB freed)",
+                freed as f64 / (1024.0 * 1024.0),
+            );
+        }
+    }
 }

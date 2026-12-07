@@ -165,19 +165,22 @@ pub fn prepare_archive_stages(
             if report.candidate_unavailable == 0 {
                 return Ok(report);
             }
-            let assets =
-                discovery::prepare_shader_sources_with_assets(romfs, cache, &mut |done, total| {
-                    progress("Reading shader archive plan", done, total)
-                })?;
-            if prepare_candidates(
-                &root,
-                Some(assets),
-                target,
-                &mut report,
-                true,
-                &mut progress,
-            )? {
-                return publish(&root, romfs, target, inputs, report);
+            if root.join(n::native_products_filename()).exists() {
+                let assets = discovery::prepare_shader_sources_with_assets(
+                    romfs,
+                    cache,
+                    &mut |done, total| progress("Reading shader archive plan", done, total),
+                )?;
+                if prepare_candidates(
+                    &root,
+                    Some(assets),
+                    target,
+                    &mut report,
+                    true,
+                    &mut progress,
+                )? {
+                    return publish(&root, romfs, target, inputs, report);
+                }
             }
             eprintln!(
                 "nvn: retained candidate job no longer matches its archive plan; rebuilding stage pass"
