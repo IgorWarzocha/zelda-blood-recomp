@@ -77,9 +77,7 @@ pub(super) struct State {
     /// Entry-block `R2UR` sites whose general-register source is invocation-uniform.
     uniform_r2ur: Vec<u32>,
     pub lo: u32,
-    pub hi: u32,
     pub cb_result: u32,
-    pub image_policy_result: u32,
     user_cbuf_end: u32,
     constant_loads: [Option<constants::Load>; 12],
     global_access: bool,
@@ -122,7 +120,7 @@ pub(super) struct State {
     samplers: Vec<images::Sampler>,
     image_cache: images::Cache,
     image_lookup_block: u32,
-    image_lookup_cache: Vec<(u32, u32, bool, u32, Option<u32>)>,
+    image_lookup_cache: Vec<(u32, u32, u32)>,
     fault_reporting: bool,
     fault_capture: Option<faults::Writer>,
     fault_report: Option<faults::Reporter>,
@@ -240,9 +238,7 @@ impl State {
             warp32: spec.subgroup_size == 32,
             uniform_r2ur: uniform_broadcast::copies(guest.stage, insts, &guest.words),
             lo: 0,
-            hi: 0,
             cb_result: 0,
-            image_policy_result: 0,
             // C0/C2 are driver metadata and C1 is immutable source. C17 is
             // driver data except in Geometry. Compute-layout uniforms use
             // global pointers and retain ordinary global-access faults.
@@ -328,12 +324,9 @@ impl State {
         let p32 = module.type_pointer(StorageClass::Function, uint);
         let p64 = module.type_pointer(StorageClass::Function, self.uint64);
         self.lo = module.fn_var(p32);
-        self.hi = module.fn_var(p32);
         self.cb_result = module.fn_var(p32);
-        self.image_policy_result = module.fn_var(p32);
         self.cas_seen = module.fn_var(p32);
         self.cas_seen64 = module.fn_var(p64);
-        self.image_cache.function_variables(module, uint);
     }
 }
 

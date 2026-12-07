@@ -9,41 +9,6 @@ pub const RUNTIME_SAMPLED_COUNT: u32 = u32::MAX;
 /// The independent sampler field in a native guest handle has twelve bits.
 pub const MAX_RUNTIME_SAMPLER_COUNT: u32 = 1 << 12;
 
-/// One 16-byte header per binding, in binding order, before the ordinary map.
-/// Bounds are record indices in that same immutable allocation. The root's
-/// image_count includes headers and entries; every header repeats that total.
-#[derive(Clone, Copy, Debug)]
-pub struct ImageMapGroup {
-    pub binding: u32,
-    pub first: u32,
-    pub end: u32,
-    pub total: u32,
-}
-
-impl ImageMapGroup {
-    pub fn words(self) -> [u32; 4] {
-        [self.binding, self.first, self.end, self.total]
-    }
-}
-
-/// Resident direct-indexed/compact directory ABI (v4): one prefix record
-/// followed by one 16-byte group header per binding, in ascending binding order.
-/// The root count covers these header records only (`groups + 1`).
-///
-/// Each group header carries `[base_handle, table_len, addr_lo, addr_hi]`.
-/// - Sampler groups (12-bit guest handle `0..=4095`) always use `MODE_DIRECT`
-///   (`table_len == 0` for empty, otherwise `offset = handle.wrapping_sub(base_handle)`
-///   and `address + offset * 8` holding `[element: u32, sampler_policy: u32]`).
-/// - Image groups use the top bit of `table_len` (`MODE_COMPACT`) to select:
-///   - `MODE_DIRECT (0x0000_0000)`:
-///     - `table_len == 0` marks an empty group (returns absent `u32::MAX`).
-///     - Otherwise `address + offset * 4` holds `element: u32` (`u32::MAX` = absent).
-///   - `MODE_COMPACT (0x8000_0000)`:
-///     - Sorted compact array of `count = table_len & LEN_MASK` 4-byte
-///       `guest_handle: u32` entries at `address` (element index is `0..count`).
-///
-/// A valid legacy flat header has `first >= groups > 0`, so the zero second
-/// prefix word makes segmented and flat layouts disjoint for any binding.
 #[derive(Clone, Copy, Debug)]
 pub struct ImageMapSlice {
     pub base_handle: u32,
@@ -53,10 +18,6 @@ pub struct ImageMapSlice {
 impl ImageMapSlice {
     pub const MAGIC: u32 = 0x524f_5753;
     pub const VERSION: u32 = 4;
-    pub const MODE_MASK: u32 = 0x8000_0000;
-    pub const LEN_MASK: u32 = 0x7fff_ffff;
-    pub const MODE_DIRECT: u32 = 0x0000_0000;
-    pub const MODE_COMPACT: u32 = 0x8000_0000;
     pub fn prefix(groups: u32) -> [u32; 4] {
         [Self::MAGIC, 0, Self::VERSION, groups]
     }

@@ -70,7 +70,6 @@ impl Gen {
             && samplers.len() == 1
             && operands.offset.is_none()
             && operands.reference.is_none()
-            && !samplers[0].binding.uses_runtime_map_policy()
             && samplers[0]
                 .binding
                 .address_modes
@@ -93,14 +92,10 @@ impl Gen {
         let samplers: Vec<_> = samplers
             .into_iter()
             .map(|sampler| {
-                let (element, retained_policy) = self.native_sampler_row(
-                    sampler.lookup,
-                    sampler_handle,
-                    sampler.binding.uses_runtime_map_policy(),
-                );
+                let element = self.native_image_element(sampler.lookup, sampler_handle);
                 let count = self.uconst(sampler.descriptor_count);
                 let valid = spv_binary!(self.module, OpULessThan, self.bool_ty, element, count);
-                let policy = self.native_sampler_policy(&sampler.binding, element, retained_policy);
+                let policy = self.native_sampler_policy(&sampler.binding, element);
                 (sampler, element, valid, policy)
             })
             .collect();

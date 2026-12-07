@@ -1,5 +1,4 @@
-//! IMAD.WIDE adds a full-width product to its original pointer owner.
-//! A static unsigned multiplier stays outside the wrapping U32 scalar DAG.
+//! IMAD.WIDE adds a product to a 64-bit pointer base.
 use super::*;
 
 pub(super) fn transfer(
@@ -7,7 +6,6 @@ pub(super) fn transfer(
     index: usize,
     regs: &mut Bank<Origins>,
     carries: &mut Bank<Origins, 1, 7>,
-    scalars: &scalars::State,
     uniform: bool,
 ) {
     let destination = w.bits(16, 8) as usize;
@@ -35,33 +33,19 @@ pub(super) fn transfer(
             stride: 1 << 31,
             producer: index * 4,
             part: 0,
-            path: PointerPath::default(),
-            delta: Some(GlobalDisplacement::constant(0)),
+            unmodified: true,
         })
     } else if supported {
         pair(regs, source)
     } else {
         Origins::default()
     };
-    if !value.0.is_empty() {
-        let scalar = |register| {
-            if uniform {
-                scalars.uniform(register)
-            } else {
-                scalars.register(register)
-            }
-        };
-        let a = scalar(multiplicand);
-        let b = if immediate {
-            Some(ScalarExpr::constant(w.word(1)))
-        } else {
-            scalar(if cbuf { source } else { multiplier })
-        };
+    let zero_product = multiplicand == limit
+        || (immediate && w.word(1) == 0)
+        || (!immediate && !cbuf && multiplier == limit);
+    if !zero_product {
         for origin in &mut value.0 {
-            origin.delta = origin
-                .delta
-                .take()
-                .and_then(|delta| product(delta, a.clone(), b.clone(), signed));
+            origin.unmodified = false;
         }
     }
     if destination < limit {
@@ -75,29 +59,5 @@ pub(super) fn transfer(
     }
     if carry < 7 {
         carries.reset(carry);
-    }
-}
-
-fn product(
-    delta: GlobalDisplacement,
-    a: Option<ScalarExpr>,
-    b: Option<ScalarExpr>,
-    signed: bool,
-) -> Option<GlobalDisplacement> {
-    let constants = (
-        a.as_ref().and_then(ScalarExpr::as_constant),
-        b.as_ref().and_then(ScalarExpr::as_constant),
-    );
-    match constants {
-        (Some(0), _) | (_, Some(0)) => Some(delta),
-        (Some(a), Some(b)) if signed => delta.shifted(i64::from(a as i32) * i64::from(b as i32)),
-        (Some(a), Some(b)) => delta.shifted(i64::try_from(u64::from(a) * u64::from(b)).ok()?),
-        (Some(scale), _) if !signed => {
-            delta.with_scaled_term(b.unwrap_or_else(|| ScalarExpr::bounded(0, u32::MAX)), scale)
-        }
-        (_, Some(scale)) if !signed => {
-            delta.with_scaled_term(a.unwrap_or_else(|| ScalarExpr::bounded(0, u32::MAX)), scale)
-        }
-        _ => None,
     }
 }

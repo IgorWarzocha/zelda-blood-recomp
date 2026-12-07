@@ -15,8 +15,6 @@ use std::collections::BTreeMap;
 pub struct CanonicalSampledLayout {
     pub images: Vec<ImageBinding>,
     pub sampler: Option<SamplerBinding>,
-    /// Live alignment must prove the added sites cannot select existing rows.
-    pub preserve_site_membership: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -374,33 +372,13 @@ impl CanonicalSampledLayout {
             count: 2,
             address_modes: vec![[7; 3]; 2],
         });
-        Some(Self {
-            images,
-            sampler,
-            preserve_site_membership: mixed || auxiliary || storage || slot_images,
-        })
+        let _ = (auxiliary, slot_images);
+        Some(Self { images, sampler })
     }
 
     pub fn apply(&self, spec: &mut Specialization) {
         spec.images.clone_from(&self.images);
         spec.samplers = self.sampler.iter().cloned().collect();
-    }
-
-    pub fn slot_index(
-        &self,
-        kind: ImageKind,
-        shape: ImageShape,
-        arrayed: bool,
-        component: Scalar,
-        depth: bool,
-    ) -> Option<usize> {
-        self.images.iter().position(|b| {
-            b.kind == kind
-                && b.shape == shape
-                && b.arrayed == arrayed
-                && b.component == component
-                && b.depth == depth
-        })
     }
 
     pub fn validates(analysis: &Analysis, spec: &Specialization) -> bool {

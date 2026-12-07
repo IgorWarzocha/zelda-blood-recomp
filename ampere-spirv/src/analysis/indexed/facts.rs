@@ -1,5 +1,4 @@
-//! Finite may-origin facts. Different affine deltas at a join widen to unknown;
-//! no unknown delta is ever used to chase a CPU-visible nested pointer.
+//! Finite may-origin facts. Modification or widening at a join clears `unmodified`.
 use super::*;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -19,7 +18,6 @@ impl Origin {
             && self.byte == other.byte
             && self.producer == other.producer
             && self.part == other.part
-            && self.path == other.path
     }
 }
 
@@ -32,8 +30,8 @@ impl Origins {
     }
     pub fn insert(&mut self, origin: Origin) -> bool {
         if let Some(old) = self.0.iter_mut().find(|old| old.same_source(&origin)) {
-            if old.delta != origin.delta && old.delta.is_some() {
-                old.delta = None;
+            if old.unmodified && !origin.unmodified {
+                old.unmodified = false;
                 return true;
             }
             false
@@ -46,14 +44,14 @@ impl Origins {
         self.0
             .iter()
             .find(|old| old.same_source(origin))
-            .is_none_or(|old| old.delta.is_some() && old.delta != origin.delta)
+            .is_none_or(|old| old.unmodified && !origin.unmodified)
     }
     pub fn merge(&mut self, other: &Self) -> bool {
         let mut changed = !self.1 && other.1;
         self.1 |= other.1;
         for origin in &other.0 {
             if self.needs_insert(origin) {
-                changed |= self.insert(origin.clone());
+                changed |= self.insert(*origin);
             }
         }
         changed

@@ -32,7 +32,6 @@ pub fn identity() -> String {
             "src/native/preparation.rs",
             "src/native/preparation/cold.rs",
             "src/native/preparation/graphics_requests.rs",
-            "src/native/preparation/image_family.rs",
             "src/native/preparation/product_files.rs",
             "src/native/preparation/source_analysis.rs",
             "src/native/preparation/source_analysis/demand.rs",
@@ -61,37 +60,12 @@ pub fn identity() -> String {
     );
     files.sort();
     let mut bytes = b"DIRECT-RUST-EMISSION-3:direct-default-opt-in-spirv-opt".to_vec();
-    let lowering = Path::new(crate::LOWERING_MODULE);
-    let native = Path::new(crate::NATIVE_MODULE);
-    let native_digest = crate::sha256::sha256(&fs::read(native).expect("read native source"));
-    let previous = crate::native_source_digest(native, native_digest);
-    let lowering_digest = crate::native_source_digest(
-        lowering,
-        crate::sha256::sha256(&fs::read(lowering).expect("read native lowering")),
-    );
-    let equivalent = previous != native_digest
-        && crate::matches_digest(
-            lowering_digest,
-            "28d381b1eb4fcdb53967685e44f7a6d2c59123fb40c76a89fc8573f151f3345a",
-        );
     for path in files {
         println!("cargo:rerun-if-changed={}", path.display());
-        if equivalent && path == lowering {
-            continue;
-        }
         let name = path.to_string_lossy();
         bytes.extend_from_slice(&(name.len() as u64).to_le_bytes());
         bytes.extend_from_slice(name.as_bytes());
-        let digest = if path == native {
-            if equivalent { previous } else { native_digest }
-        } else if path == lowering {
-            lowering_digest
-        } else {
-            let digest =
-                crate::sha256::sha256(&fs::read(&path).expect("read direct compiler input"));
-            let digest = indexed_read_enclosure_digest(&path, digest);
-            vertex_election_digest(&path, crate::native_source_digest(&path, digest))
-        };
+        let digest = crate::sha256::sha256(&fs::read(&path).expect("read direct compiler input"));
         bytes.extend_from_slice(&digest);
     }
     optimizer_inputs(&mut bytes);
@@ -115,47 +89,6 @@ pub fn identity() -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
-}
-
-// The final analysis pass retains the unsigned addend of an existing read
-// origin. Hint sites, keys, order, widths, may-candidates and pointer-hop
-// transfer are unchanged. Emission consumes none of the new enclosures.
-// This alias is for these exact files only; frontend identity still changes.
-fn indexed_read_enclosure_digest(path: &Path, digest: [u8; 32]) -> [u8; 32] {
-    let (current, previous) = match path.to_str() {
-        Some("../ampere-spirv/src/analysis/indexed/arithmetic.rs") => (
-            "c62366b6fad82a766b9f02598c818186f6a27efe6f01d74818fc3064f2a583e4",
-            "ef07f33b95dde4155a1090dedc517ca46919fb505ef254266c80ae91eae6375c",
-        ),
-        Some("../ampere-spirv/src/analysis/indexed/consumer.rs") => (
-            "392d72459928100601cf4a20f8945449b498dda997aacecc996a522c41fd5ffe",
-            "c23cf8549d681e29f791f9eb7d1f3928ea5972a83601895a2ccb162a10661437",
-        ),
-        Some("../ampere-spirv/src/analysis/indexed/transfer.rs") => (
-            "3f42bdd7222832d49608df787879bdb6d4ef15be4764039f0da2cacc602dc6ee",
-            "7379517990ca348857aa9a0aa726cb6b16b9db0368a65b9d0a4fd1f2750f24d6",
-        ),
-        _ => return digest,
-    };
-    crate::equivalent_digest(digest, current, previous)
-}
-
-// The selected policy already keys changed vertex output separately. These
-// exact edits only remove the environment gate; preserve both checked
-// namespaces, not a blanket equivalence for future compiler edits.
-fn vertex_election_digest(path: &Path, digest: [u8; 32]) -> [u8; 32] {
-    let (current, previous) = match path.to_str() {
-        Some("../ampere-spirv/src/lib.rs") => (
-            "7297308a922642c97610f15b550f9c0765f899c2dd6bec2006df17fe333e35e1",
-            "ee5e40971dc858309f3c5b5b7eaa2b4c1c0415d2f683d2b60ee43f0f22dd3138",
-        ),
-        Some("../ampere-spirv/src/emit/instructions.rs") => (
-            "6b59b45d67669e846b36a63c886cf32f62c972381187de0a7c4fc7dba2e418ab",
-            "44dc87494664588f8040b07a700b3f53c3d25aec543954833d69e005b28ed8fa",
-        ),
-        _ => return digest,
-    };
-    crate::equivalent_digest(digest, current, previous)
 }
 
 fn optimizer_inputs(identity: &mut Vec<u8>) {

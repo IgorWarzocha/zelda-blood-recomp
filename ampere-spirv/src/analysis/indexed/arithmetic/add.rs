@@ -1,23 +1,8 @@
 //! Low-word additions and their matched high-word carry consumers.
 use super::*;
 
-pub(super) fn offset(value: Option<ScalarExpr>, shift: u32) -> Option<GlobalDisplacement> {
-    let value = match value {
-        Some(value) => ScalarExpr::binary(ScalarOp::Shl, value, ScalarExpr::constant(shift))?,
-        // LEA.low shifts before adding the low CB word. An opaque U32
-        // index still has a complete unsigned result domain. Keep a nonempty,
-        // invocation-varying term, never an exact pointer or handle value.
-        None => ScalarExpr::bounded(0, u32::MAX.checked_shl(shift)?),
-    };
-    GlobalDisplacement::constant(0).with_term(value)
-}
-
 fn same_root(a: &Origin, b: &Origin) -> bool {
-    a.bank == b.bank
-        && a.byte == b.byte
-        && a.stride == b.stride
-        && a.producer == b.producer
-        && a.path == b.path
+    a.bank == b.bank && a.byte == b.byte && a.stride == b.stride && a.producer == b.producer
 }
 
 fn carry_inputs(w: Word, bank: &Bank<Origins, 1, 7>) -> Origins {
@@ -45,12 +30,8 @@ fn carry_inputs(w: Word, bank: &Bank<Origins, 1, 7>) -> Origins {
             for b in &last.0 {
                 if a.part == 0 && b.part == 2 && same_root(a, b) {
                     result.insert(Origin {
-                        delta: if a.delta == b.delta {
-                            a.delta.clone()
-                        } else {
-                            None
-                        },
-                        ..a.clone()
+                        unmodified: a.unmodified && b.unmodified,
+                        ..*a
                     });
                 } else {
                     result.1 = true;
@@ -65,7 +46,6 @@ fn carry_inputs(w: Word, bank: &Bank<Origins, 1, 7>) -> Origins {
 }
 
 pub(super) fn cb_high(w: Word, bank: &Bank<Origins, 1, 7>) -> Origins {
-    // IMAD.X has one carry input, unlike IADD3.X's two carry predicates.
     let pred = w.bits(87, 3) as usize;
     if pred >= 7 || w.bits(90, 1) != 0 {
         return Origins::default();
@@ -77,10 +57,7 @@ pub(super) fn cb_high(w: Word, bank: &Bank<Origins, 1, 7>) -> Origins {
             && low.bank == w.bits(54, 5) as u8
             && low.byte.checked_add(4) == Some(w.bits(38, 16))
         {
-            value.insert(Origin {
-                part: 1,
-                ..low.clone()
-            });
+            value.insert(Origin { part: 1, ..*low });
         } else {
             value.1 = true;
         }
@@ -93,7 +70,6 @@ pub(super) fn transfer(
     g: &mut Bank<Origins>,
     u: &mut Bank<Origins>,
     carries: &mut [Bank<Origins, 1, 7>; 2],
-    scalars: &scalars::State,
 ) {
     let op = w.opcode();
     let uniform = matches!(op, 0x290 | 0x890);
@@ -102,23 +78,20 @@ pub(super) fn transfer(
     let b = w.bits(32, 8) as usize;
     let c = w.bits(64, 8) as usize;
     let cb = op == 0xa10;
-    let scalar = |reg| {
-        if uniform {
-            scalars.uniform(reg)
+    let zero_reg = if uniform { 63 } else { 255 };
+    let known_zero = [
+        a == zero_reg,
+        if immediate {
+            w.word(1) == 0
+        } else if cb {
+            false
+        } else if op == 0xc10 {
+            w.bits(32, 6) == 63
         } else {
-            scalars.register(reg)
-        }
-    };
-    let scalar_b = if immediate {
-        Some(ScalarExpr::constant(w.word(1)))
-    } else if cb {
-        ScalarExpr::cbuf(w.bits(54, 5) as u8, w.bits(38, 16))
-    } else if op == 0xc10 {
-        scalars.uniform(w.bits(32, 6) as usize)
-    } else {
-        scalar(b)
-    };
-    let scalars = [scalar(a), scalar_b, scalar(c)];
+            b == zero_reg
+        },
+        c == zero_reg,
+    ];
     let uniform_b = u[w.bits(32, 6) as usize].clone();
     let regs = if uniform { u } else { g };
     let sources = [
@@ -143,57 +116,37 @@ pub(super) fn transfer(
     let mut complete = false;
     if !negative.iter().any(|v| *v) {
         let carry = extended.then(|| carry_inputs(w, bank));
-        if cb
-            && extended
-            && scalars[0].as_ref().and_then(ScalarExpr::as_constant) == Some(0)
-            && scalars[2].as_ref().and_then(ScalarExpr::as_constant) == Some(0)
-        {
+        if cb && extended && known_zero[0] && known_zero[2] {
             let carry = carry.as_ref().unwrap();
             complete = !carry.1 && !carry.0.is_empty();
             for low in &carry.0 {
                 if low.bank == w.bits(54, 5) as u8
                     && low.byte.checked_add(4) == Some(w.bits(38, 16))
                 {
-                    result.insert(Origin {
-                        part: 1,
-                        ..low.clone()
-                    });
+                    result.insert(Origin { part: 1, ..*low });
                 } else {
                     complete = false;
                 }
             }
         }
         for (slot, source) in sources.iter().enumerate() {
-            let others_zero = scalars
+            let others_zero = known_zero
                 .iter()
                 .enumerate()
-                .all(|(i, s)| i == slot || s.as_ref().and_then(ScalarExpr::as_constant) == Some(0));
+                .all(|(i, &zero)| i == slot || zero);
             let mut slot_complete = !source.1 && !source.0.is_empty();
             for origin in &source.0 {
                 if !extended {
-                    let mut delta = origin.delta.clone();
-                    if origin.part == 0 {
-                        for (i, scalar) in scalars.iter().enumerate() {
-                            if i != slot {
-                                delta = delta.and_then(|d| d.with_term(scalar.clone()?));
-                            }
-                        }
-                    } else if !others_zero {
-                        delta = None;
-                    }
                     result.insert(Origin {
-                        delta,
-                        ..origin.clone()
+                        unmodified: origin.unmodified && others_zero,
+                        ..*origin
                     });
                 } else if origin.part == 1 && others_zero {
                     let carry = carry.as_ref().unwrap();
                     slot_complete &= !carry.1 && carry.0.len() == 1 && source.0.len() == 1;
                     for low in &carry.0 {
                         if same_root(origin, low) {
-                            result.insert(Origin {
-                                part: 1,
-                                ..low.clone()
-                            });
+                            result.insert(Origin { part: 1, ..*low });
                         } else {
                             slot_complete = false;
                         }
@@ -205,14 +158,13 @@ pub(super) fn transfer(
             complete |= slot_complete;
         }
     }
-    // Retain may-candidates even where the complete arithmetic is unsupported.
     if !complete {
         for (slot, source) in sources.iter().enumerate() {
             if !negative[slot] {
                 for origin in &source.0 {
                     result.insert(Origin {
-                        delta: None,
-                        ..origin.clone()
+                        unmodified: false,
+                        ..*origin
                     });
                 }
             }

@@ -73,16 +73,6 @@ fn compile_using(
         guest.to_mut().mesh = Some(mesh);
     }
     let analysis = &prepared.analysis;
-    if specialization
-        .samplers
-        .iter()
-        .any(SamplerBinding::uses_runtime_map_policy)
-        && !SingleSampledImage::validates(analysis, specialization)
-    {
-        return Err(Error::Sampler {
-            binding: specialization.samplers[0].binding,
-        });
-    }
     let (emitted, control_flow) = emit::native_module(&guest, &prepared, specialization)?;
     let spirv::Emitted {
         words: spirv,

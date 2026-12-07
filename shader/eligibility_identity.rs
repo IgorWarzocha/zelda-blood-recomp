@@ -41,13 +41,9 @@ pub fn identity() -> String {
     // Keep all frontend/interface/schema dependencies conservatively: an
     // unsupported instruction must never inherit an older successful receipt.
     files.retain(|path| {
-        ![
-            "../ampere-spirv/src/lib.rs",
-            "../ampere-spirv/src/spirv.rs",
-            "../ampere-spirv/src/interface/images/generic.rs",
-        ]
-        .iter()
-        .any(|excluded| path == Path::new(excluded))
+        !["../ampere-spirv/src/lib.rs", "../ampere-spirv/src/spirv.rs"]
+            .iter()
+            .any(|excluded| path == Path::new(excluded))
     });
     files.sort();
     let mut bytes = b"NATIVE-ARCHIVE-ELIGIBILITY-FRONTEND-1".to_vec();
@@ -58,7 +54,7 @@ pub fn identity() -> String {
         bytes.extend_from_slice(name.as_bytes());
         let digest =
             crate::sha256::sha256(&fs::read(&path).expect("read native eligibility contract"));
-        bytes.extend_from_slice(&crate::eligibility_source_digest(&path, digest));
+        bytes.extend_from_slice(&digest);
     }
     crate::sha256::sha256(&bytes)
         .iter()

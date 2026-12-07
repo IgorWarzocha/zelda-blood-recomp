@@ -1,18 +1,10 @@
 //! Native image-use eligibility and the typed descriptor specialization contract.
-use super::{GlobalRoot, Scalar, ScalarExpr};
-use std::sync::Arc;
+use super::Scalar;
 
 mod canonical;
 pub use canonical::{CanonicalSampledDomain, CanonicalSampledLayout};
-mod generic;
-pub use generic::{GenericImageRejection, SingleSampledImage};
 mod runtime;
-pub use runtime::{ImageMapGroup, ImageMapSlice, MAX_RUNTIME_SAMPLER_COUNT, RUNTIME_SAMPLED_COUNT};
-
-/// Compatible extension of the 16-byte handle-map record. Exact sampler
-/// tables ignore this word; runtime-map policy is explicit in the compiled
-/// specialization and compiler identity. Root table layout is unchanged.
-pub const SAMPLER_POLICY_MAP_WORD: u32 = 3;
+pub use runtime::{ImageMapSlice, MAX_RUNTIME_SAMPLER_COUNT, RUNTIME_SAMPLED_COUNT};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ImageShape {
@@ -98,29 +90,6 @@ impl ImageUse {
             }
             _ => !self.comparison || binding.depth,
         }
-    }
-}
-
-/// Typed handle directory entry (16 bytes), sorted by (binding, guest_handle).
-/// A type-specialized operation selects its binding, then resolves the guest
-/// handle to the actual descriptor element. Unknown executed handles fault.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ImageMapEntry {
-    pub guest_handle: u32,
-    pub binding: u32,
-    pub element: u32,
-    /// Runtime sampler policy, zero for image entries.
-    pub sampler_policy: u32,
-}
-
-impl ImageMapEntry {
-    pub fn words(self) -> [u32; 4] {
-        [
-            self.guest_handle,
-            self.binding,
-            self.element,
-            self.sampler_policy,
-        ]
     }
 }
 
@@ -213,26 +182,10 @@ pub struct SamplerBinding {
 }
 
 impl SamplerBinding {
-    pub fn runtime_map_policy(stage: crate::Stage, count: u32) -> Self {
-        Self {
-            binding: stage.native_index() as u32 * super::IMAGE_BINDING_STRIDE + 255,
-            count,
-            address_modes: Vec::new(),
-        }
-    }
-
-    pub fn uses_runtime_map_policy(&self) -> bool {
-        self.address_modes.is_empty()
-    }
-
     pub fn valid_policy(&self) -> bool {
         self.count != 0
-            && if self.uses_runtime_map_policy() {
-                self.binding % super::IMAGE_BINDING_STRIDE == 255
-            } else {
-                self.address_modes.len() == self.count as usize
-                    && self.address_modes.iter().flatten().all(|&mode| mode <= 7)
-            }
+            && self.address_modes.len() == self.count as usize
+            && self.address_modes.iter().flatten().all(|&mode| mode <= 7)
     }
 
     pub fn encode_policy(modes: [u8; 3]) -> u32 {
@@ -242,40 +195,6 @@ impl SamplerBinding {
                 | (u32::from(mode == 4) << (20 + axis))
         })
     }
-}
-
-// Register-handle producers are source facts, never queued-value authority.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ImageHandleValue {
-    /// A complete value domain, which may vary between invocations. Runtime
-    /// resolves a bounded candidate set from the current queued inputs.
-    Scalar(ScalarExpr),
-    /// Complete may-producers across source control flow. Runtime must resolve
-    /// every candidate through its actual queued owner or keep the handle opaque.
-    Loaded(Arc<[ImageHandleLoad]>),
-}
-
-impl ImageHandleValue {
-    pub fn loads(&self) -> &[ImageHandleLoad] {
-        match self {
-            Self::Loaded(cases) => cases,
-            Self::Scalar(_) => &[],
-        }
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ImageHandleLoad {
-    pub root: GlobalRoot,
-    /// Original loaded register word within the full load.
-    pub word_offset: u32,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ImageHandleSource {
-    /// Original image instruction; register names alone do not identify values.
-    pub instruction: u32,
-    pub value: ImageHandleValue,
 }
 
 /// The guest's raw border words take their numeric kind from each sampled image.

@@ -415,8 +415,6 @@ impl FmaFeatures {
 }
 mod global;
 pub use global::*;
-mod offset;
-pub use offset::*;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Analysis {
@@ -440,19 +438,7 @@ pub struct Analysis {
     /// Direct non-MS TLD or shaped-slot TXQ declarations, in source order.
     /// A TXQ entry is a candidate ABI, not a statement about the live view.
     pub sampled_aux_dimensions: Vec<(u32, u8)>,
-    /// Complete register producers; runtime still proves current queued inputs,
-    /// singleton values and disjointness from this operation's writes.
-    pub image_handle_sources: Vec<ImageHandleSource>,
     pub global_access: u32,
-    /// Source-proven indexed CB64 pointer-table candidates. Runtime expansion
-    /// is bounded by the actual queued bank's logical byte extent, not RAM.
-    pub indexed_global_roots: Vec<IndexedGlobalRoot>,
-    /// At least one consumer lacks exhaustive source address coverage.
-    /// Bound resources remain valid; this is not permission to map RAM.
-    pub unresolved_global: bool,
-    /// Access classes with unknown alternatives after final CFG convergence.
-    /// Runtime expression, authority or allocation-bound failures add fallback.
-    pub unresolved_global_access: u32,
     /// Sorted unique NVN SSBO slots (`0..16`) targeted by Direct BDA hints.
     pub ssbo_hint_slots: Vec<u8>,
     /// Global consumers sorted by `instruction` eligible for Direct BDA lowering.

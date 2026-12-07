@@ -1,6 +1,6 @@
 //! Process-local reuse of immutable source decoding and resource analysis.
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     mem::size_of,
     sync::{
         Arc, LazyLock, Mutex, OnceLock, Weak,
@@ -94,47 +94,9 @@ impl Prepared {
         }
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.images));
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.metadata_queries));
-        bytes = bytes.saturating_add(vector_bytes(&self.analysis.image_handle_sources));
-        bytes = bytes.saturating_add(vector_bytes(&self.analysis.indexed_global_roots));
+        bytes = bytes.saturating_add(vector_bytes(&self.analysis.sampled_aux_dimensions));
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.ssbo_hint_slots));
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.ssbo_direct_targets));
-        let mut nodes = HashSet::new();
-        let mut terms = HashSet::new();
-        for extent in self
-            .analysis
-            .indexed_global_roots
-            .iter()
-            .map(|root| &root.extent)
-            .chain(
-                self.analysis
-                    .image_handle_sources
-                    .iter()
-                    .flat_map(|source| source.value.loads())
-                    .map(|load| &load.root.extent),
-            )
-        {
-            if let Some(displacement) = &extent.displacement {
-                bytes = bytes.saturating_add(displacement.terms.retained_bytes(&mut terms));
-                for term in displacement.terms.iter() {
-                    bytes = bytes.saturating_add(term.retained_bytes(&mut nodes));
-                }
-            }
-        }
-        let mut loads = HashSet::new();
-        for source in &self.analysis.image_handle_sources {
-            match &source.value {
-                crate::interface::ImageHandleValue::Scalar(value) => {
-                    bytes = bytes.saturating_add(value.retained_bytes(&mut nodes));
-                }
-                crate::interface::ImageHandleValue::Loaded(cases) => {
-                    if loads.insert(cases.as_ptr()) {
-                        bytes = bytes.saturating_add(
-                            std::mem::size_of_val(cases.as_ref()) + 2 * size_of::<usize>(),
-                        );
-                    }
-                }
-            }
-        }
         bytes
     }
 }

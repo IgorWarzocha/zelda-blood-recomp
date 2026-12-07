@@ -14,19 +14,9 @@ pub(super) fn step(
         origins,
         uniform,
         carries,
-        scalars,
     } = state;
     let word = words[index];
     let op = word.opcode();
-    if let Some(facts) = facts.as_deref_mut() {
-        match instruction {
-            Inst::Mem { store, .. } => {
-                facts.unresolved |= if *store { ACCESS_WRITE } else { ACCESS_READ }
-            }
-            Inst::Atom { .. } => facts.unresolved |= ACCESS_READ | ACCESS_WRITE,
-            _ => {}
-        }
-    }
     if super::image_use(word, index as u32 * 16).is_some() {
         let count = word.bits(72, 4).count_ones() as usize;
         match op {
@@ -41,20 +31,15 @@ pub(super) fn step(
         }
         return;
     }
-    // Loads still need their address origins to transfer nested pointer facts.
-    // Stores/atomics need consumer addresses only in the final collection pass.
-    let mut opaque = false;
-    let input = if facts.is_some() {
-        arithmetic::consumer_address(word, origins, uniform, scalars, Some(&mut opaque))
-    } else if matches!(op, 0x381 | 0x981) {
-        arithmetic::address(word, origins, uniform, scalars)
+    let input = if facts.is_some() || matches!(op, 0x381 | 0x981) {
+        arithmetic::address(word, origins, uniform)
     } else {
         Origins::default()
     };
-    if let Some(facts) = facts {
-        consumer::record(index, word, &input, uniform, scalars, opaque, facts);
+    if let Some(facts) = facts.as_deref_mut() {
+        consumer::record(index, word, &input, uniform, facts);
     }
-    if arithmetic::transfer(word, index, origins, uniform, carries, scalars) {
+    if arithmetic::transfer(word, index, origins, uniform, carries) {
         if !matches!(
             op,
             0xab9 | 0xabb | 0x290 | 0x890 | 0x3c2 | 0xc82 | 0x2a5 | 0x8a5
@@ -164,8 +149,7 @@ pub(super) fn step(
                                 byte: candidate.byte.wrapping_add(displacement) % candidate.stride,
                                 producer: index * 4,
                                 part: part as u8,
-                                path: PointerPath::default(),
-                                delta: Some(GlobalDisplacement::constant(0)),
+                                unmodified: true,
                             });
                         }
                     }
@@ -173,7 +157,9 @@ pub(super) fn step(
             }
         }
         Inst::Native { .. } if matches!(op, 0x381 | 0x981) => {
-            consumer::load(index, word, input, indices, origins);
+            let kind = word.bits(73, 3);
+            let count = if kind < 4 { 1 } else { 1 << (kind - 4) };
+            clear(indices, origins, word.bits(16, 8) as usize, count as usize);
         }
         Inst::Native { .. } if op == 0xb82 => clear(
             indices,
@@ -426,8 +412,6 @@ pub(super) fn step(
         }
         Inst::Nop | Inst::Branch { .. } | Inst::Exit { .. } | Inst::Kill { .. } | Inst::Barrier => {
         }
-        // Unknown writers erase facts, including possible secondary/vector
-        // destinations. Partial knowledge must never become stale proof.
         _ => {
             indices.fill(Indices::default());
             origins.fill(Origins::default());
@@ -435,6 +419,80 @@ pub(super) fn step(
             *carries = std::array::from_fn(|_| Bank::default());
         }
     }
+}
+
+pub(super) fn written_predicates(w: Word, instruction: &Inst) -> [u8; 2] {
+    let mut written = [0; 2];
+    let set = |out: &mut [u8; 2], uniform: bool, bit: u32| {
+        if bit < 7 {
+            out[usize::from(uniform)] |= 1 << bit;
+        }
+    };
+    match *instruction {
+        Inst::SetPred {
+            dest,
+            second,
+            uniform,
+            ..
+        } => {
+            set(&mut written, uniform, dest.into());
+            set(&mut written, uniform, second.into());
+        }
+        Inst::R2p { mask, .. } => {
+            for bit in 0..7 {
+                if mask & (1 << bit) != 0 {
+                    set(&mut written, false, bit);
+                }
+            }
+        }
+        Inst::Match { pred, .. } => set(&mut written, false, pred.into()),
+        Inst::Plop { .. } | Inst::Shuffle { .. } | Inst::Vote { .. } | Inst::Native { .. } => {
+            let op = w.opcode();
+            let uniform = matches!(
+                op,
+                0x290
+                    | 0x890
+                    | 0x291
+                    | 0x891
+                    | 0x292
+                    | 0x892
+                    | 0x2a4
+                    | 0x4a4
+                    | 0x8a4
+                    | 0x2a5
+                    | 0x8a5
+                    | 0x886
+                    | 0x89c
+            );
+            match op {
+                0x212 | 0x812 | 0xa12 | 0xc12 | 0x292 | 0x892 | 0x211 | 0x811 | 0xa11 | 0xc11
+                | 0x291 | 0x891 | 0x224 | 0x424 | 0x624 | 0x824 | 0xa24 | 0xc24 | 0xe24 | 0x225
+                | 0x625 | 0x825 | 0x227 | 0x827 | 0xa27 | 0x2a4 | 0x4a4 | 0x8a4 | 0x2a5 | 0x8a5
+                | 0x806 | 0x886 | 0x589 | 0x989 | 0xf89 | 0x3a1 => {
+                    set(&mut written, uniform, w.bits(81, 3));
+                }
+                0x81c | 0x89c | 0x210 | 0x810 | 0xa10 | 0xc10 | 0x290 | 0x890 => {
+                    set(&mut written, uniform, w.bits(81, 3));
+                    set(&mut written, uniform, w.bits(84, 3));
+                }
+                0x234 | 0x434 | 0x634 => {
+                    set(&mut written, false, w.bits(81, 3));
+                    set(&mut written, false, w.bits(84, 3));
+                }
+                0x219 | 0x419 | 0x819 | 0xa19 | 0xc19 | 0x299 | 0x499 | 0x899 | 0xb82 | 0xab9
+                | 0xabb | 0x381 | 0x981 | 0x386 | 0x986 | 0xfae | 0x98e | 0x9a8 | 0x3a8 | 0x3a9
+                | 0xf8c | 0x38c | 0x38d | 0x387 | 0x983 | 0x987 | 0x388 | 0x984 | 0x988 | 0x83b
+                | 0x923 | 0x927 | 0x324 | 0x924 | 0x992 | 0x9ab | 0xb1d | 0x91a | 0x9af | 0x209
+                | 0x809 | 0xa09 | 0xc09 | 0x230 | 0x430 | 0x630 | 0x231 | 0x431 | 0x631 | 0x831
+                | 0xa31 | 0x232 | 0x832 | 0xa32 | 0x23c | 0x240 | 0x840 | 0x3c2 | 0x3c4 | 0x23a
+                | 0xb60 | 0xf60 | 0x361 | 0xb63 | 0xf63 | 0xb69 | 0xf69 | 0x36a | 0xb6c | 0xf6c
+                | 0xb66 | 0xf66 | 0x367 | 0xb6f | 0x370 | 0xb97 | 0xb9b | 0x593 | 0x59f => {}
+                _ => written = [0x7f; 2],
+            }
+        }
+        _ => {}
+    }
+    written
 }
 
 fn clear(indices: &mut Bank<Indices>, origins: &mut Bank<Origins>, register: usize, count: usize) {

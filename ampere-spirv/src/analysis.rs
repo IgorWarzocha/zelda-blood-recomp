@@ -148,14 +148,7 @@ pub(crate) fn analyze_program(
         }
     }
     sampled_aux_queries(guest, &images, &metadata_queries, &mut sampled_aux_dimensions);
-    let (
-        indexed_global_roots,
-        unresolved_global_access,
-        _covered,
-        image_handle_sources,
-        ssbo_hint_slots,
-        ssbo_direct_targets,
-    ) = indexed::roots(
+    let (ssbo_hint_slots, ssbo_direct_targets) = indexed::roots(
         &guest.words,
         &instructions,
         dispatch,
@@ -175,11 +168,7 @@ pub(crate) fn analyze_program(
         images,
         metadata_queries,
         sampled_aux_dimensions,
-        image_handle_sources,
         global_access,
-        indexed_global_roots,
-        unresolved_global: unresolved_global_access != 0,
-        unresolved_global_access,
         ssbo_hint_slots,
         ssbo_direct_targets,
     }

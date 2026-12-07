@@ -6,18 +6,12 @@ pub use crate::ampere::provenance::ARCHIVE_STAGE_PASS;
 
 mod cold;
 mod graphics_requests;
-mod image_family;
 pub(super) mod product_files;
 mod source_analysis;
 mod source_owners;
 mod vertex;
 pub use cold::ColdRequest;
 pub use graphics_requests::{GraphicsDeclaration, GraphicsRequest};
-pub use image_family::{
-    IMAGE_PREPARATION_FAMILY_LIMIT, ImagePreparationCandidate, ImagePreparationFamily,
-    ImagePreparationProjection, ImagePreparationRejection, image_preparation_family,
-    image_preparation_projection,
-};
 pub use product_files::{
     NATIVE_PRODUCTS, initialize_native_products, native_products_filename, native_products_path,
     seal_native_products,
