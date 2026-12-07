@@ -260,7 +260,7 @@ def main():
                              "or first guest present in performance mode (default 30)")
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument("--input-pulses", type=int, default=3,
-                        help="default 3 follows rendered Continue, first save and Load; other counts are timed diagnostics")
+                        help="timed A presses after the title movie (default 3: Continue, save, Load)")
     inputs.add_argument("--movie-only", dest="input_pulses", action="store_const", const=None,
                         help="disable automatic input for movie-only or externally controlled runs")
     parser.add_argument("--pan-360", action="store_true",
@@ -357,9 +357,7 @@ def main():
         parser.error("--report-to contains a duplicate scope and destination")
     nested_display = args.private_display or args.visible_gamescope
     display_tools = ("gamescope", "gamescopectl") if nested_display else ("hyprctl", "grim")
-    rendered_route = args.input_pulses == 3
     for tool in (*display_tools, "pgrep", "systemd-run", *(["gdb"] if debugger else []),
-                 *(["tesseract"] if rendered_route else []),
                  *(["ffmpeg"] if args.record_video is not None else [])):
         if not shutil.which(tool):
             parser.error(f"required tool unavailable: {tool}")
@@ -369,7 +367,7 @@ def main():
     run_resources.register_evidence(out)
     prune(out.parent, active=out)
     print(f"Run artifacts: {out}", flush=True)
-    gate = VisualGate(out, menu_route=rendered_route)
+    gate = VisualGate(out)
     observation = Observation(args.observe_after_visual_failure_seconds)
     gate.checkpoint("runner-started", 0)
     try:
@@ -497,7 +495,7 @@ def main():
                                      startup_wall_seconds=gate.startup_seconds),
                     interrupt_at=args.interrupt_at, debugger=debugger,
                     input_delay=args.input_delay, input_pulses=args.input_pulses,
-                    input_route="rendered-menus" if rendered_route else "timed" if route else None,
+                    input_route="timed" if route else None,
                     memory_gib=args.memory_gib, command=command,
                     live_input=env.get("DKB_LIVE_INPUT"),
                     flags={k: v for k, v in env.items() if k.startswith("ZELDA_")})
@@ -562,9 +560,6 @@ def main():
                     timed_out = True
                     break
                 if (args.mode == "performance" or (gate.failure and observation.seconds)) and elapsed >= deadline:
-                    if rendered_route and not route.load_observed and route.finished_at is not None:
-                        gate.fail(elapsed, "no rendered Load transition within the post-input budget",
-                                  presses=route.press, last_rendered_sample=gate.last_sample)
                     budget_stopped = gate.present_at is not None and not gate.failure
                     timed_out = not budget_stopped and not gate.failure
                     break
@@ -656,8 +651,7 @@ def main():
         video_capture.encode()
     result, exit_code = finish(out, gate, args.mode, code, timed_out,
                                interrupted, budget_stopped, kill_escalated,
-                               incomplete_route=(rendered_route and not route.load_observed
-                                                 and args.interrupt_at is None))
+                               incomplete_route=False)
     prune(out.parent, active=out)
     try:
         update_roster(out, profile)

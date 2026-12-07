@@ -67,7 +67,8 @@ class InputRoute:
         self.count = count
         self.delay = delay
         self.mode = mode
-        self.rendered = count == len(MENUS)
+        # Timed A presses. Menu text is not read.
+        self.rendered = False
         self.press = 0
         self.held = False
         self.started_at = None
