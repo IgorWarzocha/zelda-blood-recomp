@@ -1210,7 +1210,6 @@ fn record_prepared<'a>(
         samples,
         pass_timing,
         execution_bytes,
-        native_work: [0; 10],
         rendering_work: rendering.work,
         rendering_cuts: rendering.cuts,
         draw_commands_removed: rendering.draw_commands_removed,

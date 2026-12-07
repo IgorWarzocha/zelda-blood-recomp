@@ -8,11 +8,9 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-// Includes the active destructor. Opaque source cohorts are bounded by actual
-// owners; detached tapes also carry their conservative native storage charge.
+// Includes the active destructor. Opaque source cohorts are bounded by actual owners.
 const OWNER_LIMIT: usize = 8192;
 const COHORT_LIMIT: usize = 32;
-pub(super) const RETURN_TAPE_DEBT: u64 = 64 << 20;
 
 pub(crate) struct Retirement {
     pub(crate) progress: Arc<Progress>,
@@ -22,14 +20,12 @@ pub(crate) struct Retirement {
 #[derive(Clone, Copy)]
 pub(crate) struct Debt {
     owners: usize,
-    tape_bytes: u64,
 }
 
 impl Debt {
-    pub(crate) fn new(owners: usize, tape_bytes: u64) -> Self {
+    pub(crate) fn new(owners: usize) -> Self {
         Self {
             owners: owners.max(1),
-            tape_bytes,
         }
     }
 }
@@ -133,9 +129,8 @@ fn release(
         trace::event(
             "nvn_retirement",
             format_args!(
-                "kind={kind} route={route} programs={programs} completed={completed} owners={} tape_bytes={} begin_ns={begin} end_ns={}",
+                "kind={kind} route={route} programs={programs} completed={completed} owners={} begin_ns={begin} end_ns={}",
                 debt.owners,
-                debt.tape_bytes,
                 trace::now_ns(),
             ),
         );

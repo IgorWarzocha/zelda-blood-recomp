@@ -595,8 +595,7 @@ def print_single(s: dict) -> None:
             )
             print(
                 f"  barriers/f : entry={rw.get('entry_bar', 0):.1f} buf={rw.get('buf_bar', 0):.1f} "
-                f"dep={rw.get('dep_bar', 0):.1f} img_rel={rw.get('img_rel', 0):.1f} | "
-                f"tapes reused={rw.get('native_reused', 0):.1f} cold={rw.get('native_cold', 0):.1f}"
+                f"dep={rw.get('dep_bar', 0):.1f} img_rel={rw.get('img_rel', 0):.1f}"
             )
 
 

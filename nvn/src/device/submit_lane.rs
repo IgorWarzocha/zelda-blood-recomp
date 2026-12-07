@@ -661,7 +661,7 @@ impl SubmitWorker {
             platform::frame_trace::event(
                 "nvn_recorded_work",
                 format_args!(
-                    "batch={value} rp={} rp_cont={} cuts={} cut_target={} cut_img={} cut_buf={} cut_query={} cut_cmd={} cut_fin={} queries={} q_flushes={} q_reports={} q_ts={} q_resets={} r_disp={} wait_copies={} q_vals={} entry_bar={} buf_bar={} dep_bar={} img_rel={} native_cold={} native_reused={}",
+                    "batch={value} rp={} rp_cont={} cuts={} cut_target={} cut_img={} cut_buf={} cut_query={} cut_cmd={} cut_fin={} queries={} q_flushes={} q_reports={} q_ts={} q_resets={} r_disp={} wait_copies={} q_vals={} entry_bar={} buf_bar={} dep_bar={} img_rel={}",
                     work.rendering_instances,
                     work.rendering_continued,
                     work.rendering_cuts,
@@ -683,8 +683,6 @@ impl SubmitWorker {
                     work.buffer_barriers,
                     work.dep_barriers,
                     work.image_releases,
-                    work.native_cold,
-                    work.native_reused,
                 ),
             );
             platform::frame_trace::event(
@@ -1204,7 +1202,7 @@ impl SubmitWorker {
                 "image-initial",
                 count,
                 value,
-                Debt::new(count, 0),
+                Debt::new(count),
                 initials,
             );
         }
@@ -1234,12 +1232,12 @@ impl SubmitWorker {
                 trace::event(
                     "nvn_retirement",
                     format_args!(
-                        "kind=physical-prepare route=submit-worker programs={count} completed={value} detached_ns={detached} begin_ns={begin} end_ns={} discarded_tapes=0 tape_bytes=0",
+                        "kind=physical-prepare route=submit-worker programs={count} completed={value} detached_ns={detached} begin_ns={begin} end_ns={}",
                         trace::now_ns(),
                     ),
                 );
             }
-            let debt = Debt::new(count, 0);
+            let debt = Debt::new(count);
             release_on(&self.retirement, "physical", count, value, debt, completed);
         }
         self.host_points.retire(value);

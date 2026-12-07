@@ -203,7 +203,6 @@ pub(super) struct Recorded {
     pub samples: Arc<crate::samples::Effects>,
     pub pass_timing: Option<Arc<super::pass_timing::PassTimings>>,
     pub execution_bytes: Vec<super::execution_bytes::Capture>,
-    pub native_work: [u64; 10],
     pub rendering_work: [u64; super::rendering::WORK],
     pub rendering_cuts: Cuts,
     pub draw_commands_removed: [u64; 6],

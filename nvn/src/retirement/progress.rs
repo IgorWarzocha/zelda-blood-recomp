@@ -1,6 +1,6 @@
 //! One FIFO of accepted generic releases. A waiter snapshots existing debt;
 //! advancing this book means destruction is finished, not bytes granted.
-use super::{COHORT_LIMIT, Cohort, Debt, OWNER_LIMIT, RETURN_TAPE_DEBT};
+use super::{COHORT_LIMIT, Cohort, Debt, OWNER_LIMIT};
 use crate::Error;
 use std::{
     collections::VecDeque,
@@ -20,7 +20,6 @@ struct Book {
     accepted: u64,
     finished: u64,
     owners: usize,
-    tape_bytes: u64,
     failed: bool,
     closed: bool,
 }
@@ -34,13 +33,11 @@ impl Book {
     fn fits(&self, debt: Debt) -> bool {
         self.accepted - self.finished < COHORT_LIMIT as u64
             && self.owners.saturating_add(debt.owners) <= OWNER_LIMIT
-            && self.tape_bytes.saturating_add(debt.tape_bytes) <= RETURN_TAPE_DEBT
     }
 
     fn accept(&mut self, debt: Debt) {
         self.accepted += 1;
         self.owners += debt.owners;
-        self.tape_bytes += debt.tape_bytes;
     }
 
     fn check(&self) -> Result<(), Error> {
@@ -117,7 +114,6 @@ impl Progress {
     pub(super) fn finished(&self, debt: Debt) {
         let mut book = self.book.lock().unwrap();
         book.owners -= debt.owners;
-        book.tape_bytes -= debt.tape_bytes;
         book.finished += 1;
         drop(book);
         self.changed.notify_all();

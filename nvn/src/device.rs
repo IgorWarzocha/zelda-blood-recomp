@@ -537,7 +537,7 @@ impl Device {
         if !retired.is_empty() {
             let count = retired.len();
             self.retirement
-                .release("launch-cache-trim", count, 0, Debt::new(count, 0), retired);
+                .release("launch-cache-trim", count, 0, Debt::new(count), retired);
         }
         Ok(())
     }
@@ -550,7 +550,7 @@ impl Device {
     /// own references and remain pending until the device completes them.
     pub fn release_issue_owners(&self, programs: usize, owners: impl Send + 'static) {
         self.retirement
-            .release("issued", programs, 0, Debt::new(programs, 0), owners);
+            .release("issued", programs, 0, Debt::new(programs), owners);
     }
     pub fn wait(&mut self, s: &Submission) -> Result<(), Error> {
         if !Arc::ptr_eq(&self.timeline, &s.timeline) {

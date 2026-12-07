@@ -523,8 +523,6 @@ pub(crate) struct WorkSummary {
     pub buffer_barriers: u64,
     pub dep_barriers: u64,
     pub image_releases: u64,
-    pub native_cold: u64,
-    pub native_reused: u64,
     pub cmd_cuts: [u64; 10],
     pub query_causes: [u64; 9],
     pub dep_detail: [u64; 12],
@@ -560,8 +558,6 @@ impl WorkSummary {
             buffer_barriers: r.buffer_work[1],
             dep_barriers: r.dependency_work[6],
             image_releases: r.reader_releases,
-            native_cold: r.native_work[0],
-            native_reused: r.native_work[1],
             cmd_cuts,
             query_causes,
             dep_detail: r.dependency_work,
@@ -592,8 +588,6 @@ impl WorkSummary {
         self.buffer_barriers += other.buffer_barriers;
         self.dep_barriers += other.dep_barriers;
         self.image_releases += other.image_releases;
-        self.native_cold += other.native_cold;
-        self.native_reused += other.native_reused;
         for (a, b) in self.cmd_cuts.iter_mut().zip(other.cmd_cuts) {
             *a += b;
         }
