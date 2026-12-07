@@ -212,7 +212,7 @@ impl TextureBinding {
                 match found {
                     sharing::Shared::Surface(image) => {
                         state.surface = Some(image);
-                        state.surface_has_storage = self.records_storage(want_storage)?;
+                        state.surface_has_storage = want_storage;
                     }
                     sharing::Shared::Packed(seed) => state.captured = Some(seed),
                 }

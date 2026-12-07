@@ -19,7 +19,6 @@ impl TextureBinding {
         device: &nvn::Preparation,
         image_storage: bool,
     ) -> Result<Option<(Key, Box<[nvn::WeakMapWitness]>)>, BootFault> {
-        let image_storage = self.records_storage(image_storage)?;
         let pool = &self.owner.pool;
         let witnesses = if pool.is_virtual() {
             match device.binding(self.storage, self.layout.size) {
@@ -43,7 +42,6 @@ impl TextureBinding {
         if self.owner.pool.source.is_some() {
             return Ok(None);
         }
-        let image_storage = self.records_storage(image_storage)?;
         // A matching virtual entry was published only after share_key proved
         // the complete canonical binding and retained per-page weak witnesses.
         // Unrelated virtual remaps leave this entry current; removing any of
