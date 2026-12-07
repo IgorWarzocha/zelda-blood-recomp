@@ -241,7 +241,7 @@ Updated by each commit as it lands. To recover any removed code later, run `git 
 | Step | Commit Title | SHA | Net LOC | Forest FPS | Pan FPS | GPU Busy | VRAM+GTT | Capture Dir |
 |---|---|---|---:|---:|---:|---:|---:|---|
 | Baseline | Wave 21B (`legacy-nvn-v1` tag target) | `6719eab1d` | — | 27.71 | 23.16 | 18.06 ms | 14.56 GB | `20261207T040330.928965Z-performance` |
-| Commit 1 | `cut(nvn): remove dead program tapes, DGC generated commands, and null_slot` | *this commit* | −6,990 | 30.77 | 23.79 | 18.87 ms | 13.82 GB | `20261207T113230.021414Z-performance` |
+| Commit 1 | `cut(nvn): remove dead program tapes, DGC generated commands, and null_slot` | `fcaf0343a` | −7,005 | 30.77 | 23.79 | 18.87 ms | 13.82 GB | `20261207T113230.021414Z-performance` |
 | Commit 2 | `cut(graphics): drop duplicate GFX12 storage_surface VkImage split` | *pending* | | | | | | |
 | Commit 3 | `cut(tools): remove obsolete server-offload preparation brokers and unreferenced scripts` | *pending* | | | | | | |
 | Commit 4 | `direct(shaders): global direct VK_EXT_descriptor_heap ABI v5 with tic_meta and tsc_policy` | *pending* | | | | | | |
