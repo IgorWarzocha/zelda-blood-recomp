@@ -196,7 +196,10 @@ impl Resources {
     ) -> Result<Option<ReusedSkipPlan>, BootFault> {
         let geometry = program.cpu_inputs(device).map_err(fault)?;
         let plan = self.select_issue_plan(program, geometry, projected)?;
-        if !plan.buffers.writes.is_empty() || !plan.images.is_empty() {
+        if !plan.images.is_empty() {
+            return Ok(None);
+        }
+        if !plan.buffers.writes.is_empty() && plan.aliases.cpu_skips_have_raw_writes(skips) {
             return Ok(None);
         }
         if !plan.image_raw_writes.is_empty()
@@ -205,6 +208,60 @@ impl Resources {
             return Ok(None);
         }
         Ok(Some(ReusedSkipPlan(plan)))
+    }
+
+    /// Derive a `Plan` for `filtered = original.without_cpu_skips(device, skips)`
+    /// by filtering `original`'s already-built `Plan` in O(N_points), preserving
+    /// every retained `AliasPoint`'s raw footprint, materials, `WriterProof`, and
+    /// worker-built `Preselected` without running `AliasPoints::finalize`.
+    pub(in crate::graphics) fn derive_cpu_skip_plan(
+        &mut self,
+        device: &nvn::Device,
+        original: &nvn::Program,
+        projected: Option<&IssuePlan>,
+        filtered: &nvn::Program,
+        skips: &[Range<usize>],
+    ) -> Result<(), BootFault> {
+        if filtered.client_plan::<Plan>().is_some() || skips.is_empty() {
+            return Ok(());
+        }
+        let revision = self.pools.descriptor_map_revision();
+        let original_plan = projected
+            .and_then(|proof| proof.borrow(&self.pools, &self.images, original))
+            .or_else(|| {
+                original
+                    .client_plan::<Plan>()
+                    .filter(|plan| plan.requalify(revision, &self.images).is_some())
+            })
+            .or_else(|| {
+                let key = original.source_lifetime_key().0;
+                self.coherence
+                    .plans
+                    .entries
+                    .get(&key)
+                    .filter(|plan| plan.requalify(revision, &self.images).is_some())
+                    .cloned()
+            });
+        let Some(original_plan) = original_plan else {
+            return Ok(());
+        };
+        let inputs = filtered.cpu_inputs(device).map_err(fault)?;
+        let (_, lifetime) = filtered.source_lifetime_key();
+        let Some(derived) = Plan::derive_cpu_skips(
+            &original_plan,
+            self.pools.geometry(),
+            &self.images,
+            original,
+            filtered,
+            inputs,
+            lifetime,
+            skips,
+        )?
+        else {
+            return Ok(());
+        };
+        let _ = filtered.set_client_plan(derived);
+        Ok(())
     }
 
     pub(in crate::graphics) fn qualify_gpu_gated_draw(

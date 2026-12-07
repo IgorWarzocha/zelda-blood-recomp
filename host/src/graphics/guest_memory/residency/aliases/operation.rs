@@ -527,7 +527,7 @@ impl Cut<'_> {
                     let dst_fmt = image.geometry.region.as_deref().ok().map(|r| r.vk_format());
                     let (op_index, has_selection, materials_len) = match &images {
                         Images::Point(point, _) => {
-                            (point.index, point.selection, point.materials.len())
+                            (point.index, point.selection, point.materials().len())
                         }
                         Images::Single(_) => (usize::MAX, false, 0),
                     };

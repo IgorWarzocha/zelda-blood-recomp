@@ -484,7 +484,7 @@ fn admit_batch(
     if !has_skips && !has_device {
         return Ok(BatchGate::RunUnconditional(body.clone()));
     }
-    let fallback_without_skips = |gpu: &Gpu<'_>,
+    let fallback_without_skips = |gpu: &mut Gpu<'_>,
                                   skips_opt: Option<&[std::ops::Range<usize>]>|
      -> Result<BatchGate, BootFault> {
         let owned: smallvec::SmallVec<[std::ops::Range<usize>; 32]>;
@@ -499,10 +499,12 @@ fn admit_batch(
                 &owned
             }
         };
-        match body.without_cpu_skips(gpu.device, skips).map_err(fault)? {
-            Some(filtered) => Ok(BatchGate::RunUnconditional(filtered)),
-            None => Ok(BatchGate::SkipAll),
-        }
+        let Some(filtered) = body.without_cpu_skips(gpu.device, skips).map_err(fault)? else {
+            return Ok(BatchGate::SkipAll);
+        };
+        gpu.resources
+            .derive_cpu_skip_plan(gpu.device, body, input_plan, &filtered, skips)?;
+        Ok(BatchGate::RunUnconditional(filtered))
     };
     // Zero-copy CPU-skip fast path: when every gate resolved on CPU (zero GPU
     // device predicates), nothing is optional on the GPU — bypass

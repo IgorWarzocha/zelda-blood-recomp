@@ -89,6 +89,35 @@ mod proof {
             self.cut.0 <= cut.0 && self.cut.1 <= cut.1
         }
 
+        pub fn current_at<'a>(
+            &self,
+            cut: (u64, u64),
+            revision: u64,
+            uses: impl Iterator<Item = &'a PhysicalUse>,
+            checks: &[nvn::NullCheck],
+            holes: &[nvn::MapVacancy],
+        ) -> bool {
+            if self.cut.0 > cut.0 || self.cut.1 > cut.1 {
+                return false;
+            }
+            let prev = self
+                .checked_revision
+                .load(std::sync::atomic::Ordering::Relaxed);
+            if (prev == revision
+                || (uses.into_iter().all(|usage| usage.range.mappings_current())
+                    && checks.iter().all(nvn::NullCheck::mappings_current)))
+                && holes.iter().all(nvn::MapVacancy::current)
+            {
+                if prev != revision {
+                    self.checked_revision
+                        .store(revision, std::sync::atomic::Ordering::Relaxed);
+                }
+                true
+            } else {
+                false
+            }
+        }
+
         pub fn current<'a>(
             &self,
             device: &Device,
@@ -204,19 +233,24 @@ const CACHED_PACKET_LRU: usize = 2;
 const SHARED_TEMPLATE_LIMIT: usize = 64;
 const TEMPLATE_BUCKET_LIMIT: usize = 4;
 
-thread_local! {
-    static THREAD_EMPTY_NULL_CHECKS: Arc<[nvn::NullCheck]> = Arc::from([]);
-    static THREAD_EMPTY_HOLES: Arc<[nvn::MapVacancy]> = Arc::from([]);
-}
-
 #[inline]
 fn empty_null_checks() -> Arc<[nvn::NullCheck]> {
-    THREAD_EMPTY_NULL_CHECKS.with(Arc::clone)
+    THREAD_PUBLICATION.with(|cell| cell.borrow_mut().empty_null_checks())
 }
 
 #[inline]
 fn empty_holes() -> Arc<[nvn::MapVacancy]> {
-    THREAD_EMPTY_HOLES.with(Arc::clone)
+    THREAD_PUBLICATION.with(|cell| cell.borrow_mut().empty_holes())
+}
+
+fn with_thread_windows<R>(
+    f: impl FnOnce(&mut windows::ThreadWindows, &Arc<[nvn::MapVacancy]>) -> R,
+) -> R {
+    THREAD_PUBLICATION.with(|cell| {
+        let mut tl = cell.borrow_mut();
+        let empty = tl.empty_holes();
+        f(&mut tl.windows, &empty)
+    })
 }
 
 #[inline]
@@ -384,6 +418,9 @@ impl ThreadMaterializedGuestBanks {
 struct ThreadPublication {
     packets: ThreadPackets,
     guest_banks: ThreadMaterializedGuestBanks,
+    windows: windows::ThreadWindows,
+    empty_holes: Option<Arc<[nvn::MapVacancy]>>,
+    empty_null_checks: Option<Arc<[nvn::NullCheck]>>,
 }
 
 impl ThreadPublication {
@@ -391,7 +428,24 @@ impl ThreadPublication {
         Self {
             packets: ThreadPackets::new(),
             guest_banks: ThreadMaterializedGuestBanks::new(),
+            windows: windows::ThreadWindows::new(),
+            empty_holes: None,
+            empty_null_checks: None,
         }
+    }
+
+    #[inline]
+    fn empty_holes(&mut self) -> Arc<[nvn::MapVacancy]> {
+        self.empty_holes
+            .get_or_insert_with(|| Arc::from([]))
+            .clone()
+    }
+
+    #[inline]
+    fn empty_null_checks(&mut self) -> Arc<[nvn::NullCheck]> {
+        self.empty_null_checks
+            .get_or_insert_with(|| Arc::from([]))
+            .clone()
     }
 }
 
@@ -460,12 +514,20 @@ impl TemplateCache {
             input.runtime_directory,
         );
         let base = ((key as usize) & (THREAD_PACKET_SETS - 1)) * THREAD_PACKET_WAYS;
+        let cut = device.mapping_cut();
+        let mapping_revision = device.mapping_revision();
         let mut cleared_guests: Vec<MaterializedGuestBank> = Vec::new();
+        let mut dropped_uses: Vec<nvn::PhysicalInputs> = Vec::new();
+        let mut dropped_resolved: Vec<Arc<windows::Resolved>> = Vec::new();
         let tls_result = THREAD_PUBLICATION.with(|cell| {
             let mut tl = cell.borrow_mut();
+            let empty_holes = tl.empty_holes();
+            let empty_null_checks = tl.empty_null_checks();
             let ThreadPublication {
                 packets,
                 guest_banks,
+                windows,
+                ..
             } = &mut *tl;
             if packets.entries.is_empty() {
                 return None;
@@ -474,21 +536,30 @@ impl TemplateCache {
                 if let Some(entry) = &packets.entries[base + way]
                     && entry.template_key == key
                     && entry.matches_inputs(input, active_slots, device)
-                    && entry.mappings_current(device)
+                    && entry.mappings_current_at(device, cut, mapping_revision)
                 {
                     return Some(entry.materialize_with(
                         input,
                         cache.map(|c| &c.windows),
                         device,
+                        cut,
+                        mapping_revision,
                         None,
                         guest_banks,
+                        windows,
+                        &empty_holes,
+                        &empty_null_checks,
                         &mut cleared_guests,
+                        &mut dropped_uses,
+                        &mut dropped_resolved,
                     ));
                 }
             }
             None
         });
         drop(cleared_guests);
+        drop(dropped_uses);
+        drop(dropped_resolved);
         if let Some(packet) = tls_result {
             return packet;
         }
@@ -498,7 +569,7 @@ impl TemplateCache {
             let mut found = None;
             for entry in bucket.iter() {
                 if entry.matches_inputs(input, active_slots, device)
-                    && entry.mappings_current(device)
+                    && entry.mappings_current_at(device, cut, mapping_revision)
                 {
                     found = Some(entry.clone());
                     break;
@@ -508,20 +579,39 @@ impl TemplateCache {
         };
         let mut evicted_pkt = None;
         let mut cleared_guests: Vec<MaterializedGuestBank> = Vec::new();
+        let mut dropped_uses: Vec<nvn::PhysicalInputs> = Vec::new();
+        let mut dropped_resolved: Vec<Arc<windows::Resolved>> = Vec::new();
         let packet = THREAD_PUBLICATION.with(|cell| {
             let mut tl = cell.borrow_mut();
-            evicted_pkt = cache_thread_packet_in(&mut tl.packets, matched.clone());
+            let empty_holes = tl.empty_holes();
+            let empty_null_checks = tl.empty_null_checks();
+            let ThreadPublication {
+                packets,
+                guest_banks,
+                windows,
+                ..
+            } = &mut *tl;
+            evicted_pkt = cache_thread_packet_in(packets, matched.clone());
             matched.materialize_with(
                 input,
                 cache.map(|c| &c.windows),
                 device,
+                cut,
+                mapping_revision,
                 None,
-                &mut tl.guest_banks,
+                guest_banks,
+                windows,
+                &empty_holes,
+                &empty_null_checks,
                 &mut cleared_guests,
+                &mut dropped_uses,
+                &mut dropped_resolved,
             )
         });
         drop(evicted_pkt);
         drop(cleared_guests);
+        drop(dropped_uses);
+        drop(dropped_resolved);
         packet
     }
 
@@ -746,23 +836,32 @@ impl CachedPacket {
         true
     }
 
-    fn mappings_current(&self, device: &Device) -> bool {
-        self.proof.current(
-            device,
+    fn mappings_current_at(&self, device: &Device, cut: (u64, u64), revision: u64) -> bool {
+        self.proof.current_at(
+            cut,
+            revision,
             self.static_uses.iter(),
             &self.null_checks,
             &self.holes,
         ) && self.guest_spans.iter().all(|g| g.span.current(device))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn materialize_with(
         &self,
         input: &PacketInputs<'_>,
         shared_windows: Option<&SharedWindows>,
         device: &Device,
+        cut: (u64, u64),
+        mapping_revision: u64,
         qualifier_cache: Option<&mut qualifier::Qualifier>,
         guest_banks: &mut ThreadMaterializedGuestBanks,
+        windows: &mut windows::ThreadWindows,
+        empty_holes: &Arc<[nvn::MapVacancy]>,
+        empty_null_checks: &Arc<[nvn::NullCheck]>,
         cleared_guests: &mut Vec<MaterializedGuestBank>,
+        dropped_uses: &mut Vec<nvn::PhysicalInputs>,
+        dropped_resolved: &mut Vec<Arc<windows::Resolved>>,
     ) -> Option<Arc<StagePacket>> {
         let mut root_words = self.base_words;
         root_words[3] = input.words.flags;
@@ -772,17 +871,48 @@ impl CachedPacket {
         let mut transient_slices: smallvec::SmallVec<[PhysicalSlice; 4]> =
             smallvec::SmallVec::new();
         let mut dynamic_uses: windows::DynamicUses = smallvec::SmallVec::new();
-        if self.borrow_material_lookup {
+        let null_checks = if self.borrow_material_lookup {
             let lookup_uses = input
                 .material
                 .cached_lookup_inputs(self.runtime_directory)?;
             if !lookup_uses.is_empty() {
                 dynamic_uses.push(lookup_uses.clone());
             }
-        }
+            if self.null_checks.is_empty() {
+                empty_null_checks.clone()
+            } else {
+                self.null_checks.clone()
+            }
+        } else {
+            let mut lookup_uses: smallvec::SmallVec<[PhysicalUse; 8]> = smallvec::SmallVec::new();
+            let mut lookup_checks: smallvec::SmallVec<[nvn::NullCheck; 4]> =
+                smallvec::SmallVec::new();
+            let (image, query) = input
+                .material
+                .bind_cached_guarded_lookup(
+                    self.runtime_directory,
+                    device,
+                    &mut lookup_uses,
+                    &mut lookup_checks,
+                )?
+                .ok()?;
+            root_words[2] = image.1;
+            root_words[n::ROOT_IMAGES_WORD as usize] = image.0 as u32;
+            root_words[n::ROOT_IMAGES_WORD as usize + 1] = (image.0 >> 32) as u32;
+            root_words[n::ROOT_QUERY_WORD as usize] = query as u32;
+            root_words[n::ROOT_QUERY_WORD as usize + 1] = (query >> 32) as u32;
+            match lookup_uses.len() {
+                0 => {}
+                1 => dynamic_uses.push(nvn::PhysicalInputs::single(lookup_uses.pop().unwrap())),
+                _ => dynamic_uses.push(lookup_uses.into_vec().into()),
+            }
+            if lookup_checks.is_empty() {
+                empty_null_checks.clone()
+            } else {
+                lookup_checks.into_vec().into()
+            }
+        };
         if !self.guest_spans.is_empty() {
-            let mapping_revision = device.mapping_revision();
-            let cut = device.mapping_cut();
             if guest_banks.populated && mapping_revision.wrapping_sub(guest_banks.rev) >= 64 {
                 guest_banks.rev = mapping_revision;
                 for slot in &mut guest_banks.entries {
@@ -864,31 +994,29 @@ impl CachedPacket {
                     }
                     continue;
                 }
-                let (bound_span, slice) = if let Some(slice) =
-                    spec.span.bind(device, range.address, range.size)
-                {
-                    (None, slice)
-                } else if let Some((span, slice)) = banks::bind_thread_span(device, range) {
-                    (Some(span), slice)
-                } else if let Some((span, slice)) = windows::bind_thread_window_span(device, range)
-                {
-                    banks::remember_thread_span(span.clone());
-                    (Some(span), slice)
-                } else {
-                    let mut holes = Vec::new();
-                    let coverage = device
-                        .binding_coverage(range.address, range.size, &mut holes)
-                        .ok()?;
-                    if !holes.is_empty() {
-                        return None;
-                    }
-                    let nvn::BindingCoverage::Dense((_, slice)) = coverage else {
-                        return None;
+                let (bound_span, slice) =
+                    if let Some(slice) = spec.span.bind(device, range.address, range.size) {
+                        (None, slice)
+                    } else if let Some((span, slice)) = banks::bind_thread_span(device, range) {
+                        (Some(span), slice)
+                    } else if let Some((span, slice)) = windows.bind_span(device, range) {
+                        banks::remember_thread_span(span.clone());
+                        (Some(span), slice)
+                    } else {
+                        let mut holes = Vec::new();
+                        let coverage = device
+                            .binding_coverage(range.address, range.size, &mut holes)
+                            .ok()?;
+                        if !holes.is_empty() {
+                            return None;
+                        }
+                        let nvn::BindingCoverage::Dense((_, slice)) = coverage else {
+                            return None;
+                        };
+                        let span = slice.binding_span()?;
+                        banks::remember_thread_span(span.clone());
+                        (Some(span), slice)
                     };
-                    let span = slice.binding_span()?;
-                    banks::remember_thread_span(span.clone());
-                    (Some(span), slice)
-                };
                 let span_ref = bound_span.as_ref().unwrap_or(&spec.span);
                 let bank = constant(slice.address(), slice.size()).ok()?;
                 let at = n::ROOT_CBUF_WORD as usize + slot * 4;
@@ -940,19 +1068,25 @@ impl CachedPacket {
         let mut hint_buf = [std::mem::MaybeUninit::<u32>::uninit(); 16 * n::MEMORY_SPAN_WORDS];
         let mut hint_count = None;
         let window_holes = if input.operands.windows.is_empty() {
-            empty_holes()
+            empty_holes.clone()
         } else {
             let wants_ssbo_hints = !input.analysis.ssbo_hint_slots.is_empty();
-            windows::resolve_dynamic(
+            windows::resolve_dynamic_in(
+                windows,
                 &input.operands.windows,
                 shared_windows,
                 device,
+                mapping_revision,
+                cut,
+                empty_holes,
                 &mut dynamic_uses,
                 wants_ssbo_hints.then_some((
                     input.analysis.ssbo_hint_slots.as_slice(),
                     &mut hint_buf,
                     &mut hint_count,
                 )),
+                dropped_uses,
+                dropped_resolved,
             )
             .ok()?
         };
@@ -1054,11 +1188,6 @@ impl CachedPacket {
             .material
             .cached_native_material(self.defer_material)
             .cloned();
-        let null_checks = if self.null_checks.is_empty() {
-            empty_null_checks()
-        } else {
-            self.null_checks.clone()
-        };
         Some(Arc::new(StagePacket {
             witnesses: input.witnesses.clone(),
             diagnostic_source: None,
@@ -1126,27 +1255,48 @@ impl Publication {
             ..
         } = self;
         lookup.clear_if_dead();
+        let cut = device.mapping_cut();
+        let mapping_revision = device.mapping_revision();
         // Fast path: MRU slot 0 hits without loop or temporary SmallVec drop churn.
         if let Some(first) = cached.first()
             && first.matches_inputs(input, active_slots, device)
-            && first.mappings_current(device)
+            && first.mappings_current_at(device, cut, mapping_revision)
         {
             let mut evicted_pkt = None;
             let mut cleared_guests: Vec<MaterializedGuestBank> = Vec::new();
+            let mut dropped_uses: Vec<nvn::PhysicalInputs> = Vec::new();
+            let mut dropped_resolved: Vec<Arc<windows::Resolved>> = Vec::new();
             let packet = THREAD_PUBLICATION.with(|cell| {
                 let mut tl = cell.borrow_mut();
-                evicted_pkt = cache_thread_packet_in(&mut tl.packets, first.clone());
+                let empty_holes = tl.empty_holes();
+                let empty_null_checks = tl.empty_null_checks();
+                let ThreadPublication {
+                    packets,
+                    guest_banks,
+                    windows,
+                    ..
+                } = &mut *tl;
+                evicted_pkt = cache_thread_packet_in(packets, first.clone());
                 first.materialize_with(
                     input,
                     shared_windows,
                     device,
+                    cut,
+                    mapping_revision,
                     Some(qualifier),
-                    &mut tl.guest_banks,
+                    guest_banks,
+                    windows,
+                    &empty_holes,
+                    &empty_null_checks,
                     &mut cleared_guests,
+                    &mut dropped_uses,
+                    &mut dropped_resolved,
                 )
             });
             drop(evicted_pkt);
             drop(cleared_guests);
+            drop(dropped_uses);
+            drop(dropped_resolved);
             return packet;
         }
         let mut idx = 0;
@@ -1155,7 +1305,7 @@ impl Publication {
                 return None;
             }
             if cached[idx].matches_inputs(input, active_slots, device) {
-                if cached[idx].mappings_current(device) {
+                if cached[idx].mappings_current_at(device, cut, mapping_revision) {
                     break idx;
                 }
                 let _ = cached.remove(idx);
@@ -1172,20 +1322,39 @@ impl Publication {
         }
         let mut evicted_pkt = None;
         let mut cleared_guests: Vec<MaterializedGuestBank> = Vec::new();
+        let mut dropped_uses: Vec<nvn::PhysicalInputs> = Vec::new();
+        let mut dropped_resolved: Vec<Arc<windows::Resolved>> = Vec::new();
         let packet = THREAD_PUBLICATION.with(|cell| {
             let mut tl = cell.borrow_mut();
-            evicted_pkt = cache_thread_packet_in(&mut tl.packets, cached[0].clone());
+            let empty_holes = tl.empty_holes();
+            let empty_null_checks = tl.empty_null_checks();
+            let ThreadPublication {
+                packets,
+                guest_banks,
+                windows,
+                ..
+            } = &mut *tl;
+            evicted_pkt = cache_thread_packet_in(packets, cached[0].clone());
             cached[0].materialize_with(
                 input,
                 shared_windows,
                 device,
+                cut,
+                mapping_revision,
                 Some(qualifier),
-                &mut tl.guest_banks,
+                guest_banks,
+                windows,
+                &empty_holes,
+                &empty_null_checks,
                 &mut cleared_guests,
+                &mut dropped_uses,
+                &mut dropped_resolved,
             )
         });
         drop(evicted_pkt);
         drop(cleared_guests);
+        drop(dropped_uses);
+        drop(dropped_resolved);
         packet
     }
 
@@ -1489,9 +1658,10 @@ impl Publication {
                 .cached_lookup_inputs(input.runtime_directory)
                 .is_some();
         // Guarded NullSlot materials allocate fresh per-call `retained_private_data`
-        // + `retained_constant` lookup slices. Never retain them in `CachedPacket::static_uses`
-        // or `StageTemplate::packets`, which would pin upload_arena ReBAR pages indefinitely.
-        let cache_packet = can_cache && borrow_material_lookup;
+        // + `retained_constant` lookup slices. Keep them OUT of `CachedPacket::static_uses`
+        // and `CachedPacket::null_checks` so dead `CachedPacket`s never pin upload_arena
+        // ReBAR pages, and re-materialize the guarded lookup on hit when `!borrow_material_lookup`.
+        let cache_packet = can_cache;
         let (static_uses, uses) = if cache_packet {
             // Join ONLY invariant physical uses (Source/GuestExact banks). Transient ReBAR
             // slices, dynamic GuestSpan banks, guard-free Material lookups, and declared
@@ -1606,7 +1776,11 @@ impl Publication {
                 runtime_directory: input.runtime_directory,
                 partial_descriptors,
                 proof,
-                null_checks: null_checks.clone(),
+                null_checks: if borrow_material_lookup {
+                    null_checks.clone()
+                } else {
+                    empty_null_checks()
+                },
                 holes: static_holes,
                 artifact: input.artifact.clone(),
                 defer_material: defer,

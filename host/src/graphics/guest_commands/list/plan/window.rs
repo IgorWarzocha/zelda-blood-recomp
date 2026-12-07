@@ -182,34 +182,6 @@ impl Window {
         Ok(())
     }
 
-    fn flush_pending_ready(
-        &mut self,
-        device: &crate::graphics::native_backend::Preparation,
-    ) -> Result<(), BootFault> {
-        self.pending_has_unconditional = false;
-        if let Some(pending) = &mut self.pending {
-            pending.join_predicate_pieces().map_err(fault)?;
-        }
-        if self.pending_gates.is_empty() {
-            return self.native.flush_ready(device, &mut self.pending);
-        }
-        let gates: Arc<[(std::ops::Range<usize>, Condition)]> =
-            std::mem::take(&mut self.pending_gates).into();
-        let at = self.native.span.programs.len();
-        self.native.flush_ready(device, &mut self.pending)?;
-        if self.native.span.programs.len() > at {
-            self.native.requirements.contextual();
-            self.native.point(
-                at,
-                &Point::ConditionalBatch {
-                    gates,
-                    input_plan: None,
-                },
-            );
-        }
-        Ok(())
-    }
-
     pub(super) fn seal(&mut self, runtime: &mut Realization<'_>) -> Result<(), BootFault> {
         runtime.run(|owner| self.flush_pending_with(owner))
     }
@@ -446,7 +418,7 @@ impl Window {
                     if guest_shaders::State::has_pending_stage(&inputs) {
                         owner.shaders.require_invocations(&inputs);
                         prefetch.warm_suffix(steps, idx + 1, incoming, owner, cancelled);
-                        self.flush_pending_ready(owner.device)?;
+                        self.flush_pending_with(owner)?;
                     }
                     let [Some(packet), None, None, None] = owner
                         .shaders
@@ -628,7 +600,7 @@ impl Window {
         if guest_shaders::State::has_pending_stage(&inputs) {
             owner.shaders.require_invocations(&inputs);
             warm_suffix(owner);
-            self.flush_pending_ready(owner.device)?;
+            self.flush_pending_with(owner)?;
         }
         let stages = owner
             .shaders
@@ -699,7 +671,7 @@ impl Window {
                 if guest_shaders::State::has_pending_stage(&inputs) {
                     owner.shaders.require_invocations(&inputs);
                     warm_suffix(owner);
-                    self.flush_pending_ready(owner.device)?;
+                    self.flush_pending_with(owner)?;
                 }
                 match owner
                     .shaders
@@ -887,7 +859,7 @@ impl Window {
             .as_ref()
             .is_some_and(|recording| recording.native_commands() >= capacity);
         if full && output.wants_prefix() {
-            self.flush_pending_ready(runtime.device)?;
+            self.seal(runtime)?;
         }
         self.publish(output)
     }
@@ -935,7 +907,7 @@ impl Window {
                     0
                 };
                 if prefix_ops != 0 {
-                    self.flush_pending_ready(runtime.device)?;
+                    self.seal(runtime)?;
                 }
                 self.publish(output)?;
                 if let Some(serial) = started {

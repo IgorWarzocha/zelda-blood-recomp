@@ -192,7 +192,7 @@ impl AliasPrefix {
             let Some(writers) = &point.writers else {
                 return false;
             };
-            writers.images.iter().all(|image| {
+            writers.images().iter().all(|image| {
                 let coverage = &image.geometry.committed_coverage;
                 if coverage.load(Ordering::Relaxed) == epoch {
                     return true;

@@ -649,16 +649,18 @@ pub(super) fn geometry_intersects(image: &AliasGeometry, span: &Range<u64>) -> b
 
 /// Positive proof over a retained operation's complete potential writer set.
 /// A later sampled-material selection may remove writers, never add them.
-pub(super) struct WriterProof {
-    pub(super) images: Box<[Image]>,
-}
+#[derive(Clone)]
+pub(super) struct WriterProof(Option<Arc<[Image]>>);
 
 impl WriterProof {
     #[inline]
     pub(super) fn empty() -> Self {
-        Self {
-            images: Box::default(),
-        }
+        Self(None)
+    }
+
+    #[inline]
+    pub(super) fn images(&self) -> &[Image] {
+        self.0.as_deref().unwrap_or(&[])
     }
 
     pub(super) fn admit<'a>(
@@ -666,8 +668,10 @@ impl WriterProof {
         writers: impl Iterator<Item = &'a Access>,
     ) -> Option<Self> {
         let images = check_writers(raw.map(|r| r.address..r.address + r.size), writers).ok()?;
-        Some(Self {
-            images: images.into_iter().cloned().collect(),
+        Some(if images.is_empty() {
+            Self(None)
+        } else {
+            Self(Some(images.into_iter().cloned().collect()))
         })
     }
 
@@ -676,8 +680,10 @@ impl WriterProof {
         writers: impl Iterator<Item = &'a Access>,
     ) -> Option<Self> {
         let images = check_writers(raw.iter().cloned(), writers).ok()?;
-        Some(Self {
-            images: images.into_iter().cloned().collect(),
+        Some(if images.is_empty() {
+            Self(None)
+        } else {
+            Self(Some(images.into_iter().cloned().collect()))
         })
     }
 }

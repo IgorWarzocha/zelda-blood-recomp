@@ -155,7 +155,7 @@ impl Plans {
             buffers,
             lifetime,
             image_epoch,
-            true,
+            false,
         )?;
         if !program.set_client_plan(plan.clone()) {
             self.inserted = self.inserted.wrapping_add(1);
@@ -321,6 +321,164 @@ impl Plan {
         plan.pools.dedup();
         Ok(Arc::new(plan))
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn derive_cpu_skips(
+        original_plan: &Plan,
+        pools: GeometryPools<'_>,
+        images: &residency::Registry,
+        original: &nvn::Program,
+        filtered: &nvn::Program,
+        inputs: &nvn::CpuInputs,
+        lifetime: Weak<dyn Send + Sync>,
+        skips: &[Range<usize>],
+    ) -> Result<Option<Arc<Self>>, BootFault> {
+        let Some(aliases) = original_plan
+            .aliases
+            .derive_cpu_skips(original, filtered, skips)
+        else {
+            return Ok(None);
+        };
+        let buffers = Arc::new(buffers::Buffers::new(pools.index, inputs)?);
+        let mut shadow_bufs: Vec<CpuSpan> = Vec::new();
+        let mut direct_bufs: Vec<CpuSpan> = Vec::new();
+        for write in buffers.writes.iter() {
+            if write.pool.is_direct_coherent() {
+                direct_bufs.push(write.clone());
+            } else {
+                shadow_bufs.push(write.clone());
+            }
+        }
+        coalesce(&mut direct_bufs);
+        let direct_buffer_writes = direct_bufs.into_boxed_slice();
+        let shadow_buffer_writes = group_spans_by_pool(&mut shadow_bufs);
+
+        let filtered_tex_writes = filtered.texture_writes();
+        let (
+            plan_images,
+            image_raw_writes,
+            grouped_image_raw_writes,
+            direct_image_phys_shadows,
+            writes,
+            plan_pools,
+            mapping,
+        ) = if filtered_tex_writes.is_empty() {
+            let writes = buffers.writes.clone();
+            (
+                BTreeMap::new(),
+                Arc::default(),
+                Box::default(),
+                Box::default(),
+                writes,
+                Vec::new(),
+                original_plan.mapping.clone(),
+            )
+        } else if same_texture_writes(original.texture_writes(), filtered_tex_writes) {
+            let writes = if buffers.writes.is_empty() {
+                original_plan.image_raw_writes.clone()
+            } else {
+                buffers.with_image_writes(original_plan.image_raw_writes.to_vec())
+            };
+            (
+                original_plan.images.clone(),
+                original_plan.image_raw_writes.clone(),
+                original_plan.grouped_image_raw_writes.clone(),
+                original_plan.direct_image_phys_shadows.clone(),
+                writes,
+                original_plan.pools.clone(),
+                original_plan.mapping.clone(),
+            )
+        } else {
+            let mut plan_images = BTreeMap::new();
+            let mut image_writes = Vec::new();
+            let mut plan_pools = Vec::new();
+            let writes_mapping = {
+                let mut entries = images.entries()?;
+                entries.collect_writer_pools(filtered, &mut plan_pools)?;
+                entries.append_writes(pools.index, filtered, &mut plan_images, &mut image_writes)?
+            };
+            coalesce(&mut image_writes);
+            let image_raw_writes: Arc<[CpuSpan]> = Arc::from(image_writes.as_slice());
+            let mut direct_image_phys: Vec<Range<u64>> = Vec::new();
+            for write in &image_writes {
+                if write.pool.is_direct_coherent()
+                    && let Some(phys) = write.pool.cpu_physical_range(&write.range)
+                {
+                    direct_image_phys.push(phys);
+                }
+            }
+            for row in plan_images.values() {
+                for image in row {
+                    for part in &*image.parts {
+                        if let Some(pool) = pools
+                            .index
+                            .find(part.cpu.start, part.cpu.end - part.cpu.start)
+                            && pool.is_direct_coherent()
+                            && let Some(phys) = pool.cpu_physical_range(&part.cpu)
+                        {
+                            direct_image_phys.push(phys);
+                        }
+                    }
+                }
+            }
+            coalesce_ranges(&mut direct_image_phys);
+            let direct_image_phys_shadows = direct_image_phys.into_boxed_slice();
+            let grouped_image_raw_writes = group_spans_by_pool(&mut image_writes.clone());
+            let writes = if buffers.writes.is_empty() {
+                image_raw_writes.clone()
+            } else {
+                buffers.with_image_writes(image_writes)
+            };
+            plan_pools.sort_unstable();
+            plan_pools.dedup();
+            let mapping =
+                residency::MappingProof::join([writes_mapping, original_plan.mapping.clone()]);
+            (
+                plan_images,
+                image_raw_writes,
+                grouped_image_raw_writes,
+                direct_image_phys_shadows,
+                writes,
+                plan_pools,
+                mapping,
+            )
+        };
+
+        let has_any_writes = !shadow_buffer_writes.is_empty()
+            || !direct_buffer_writes.is_empty()
+            || !grouped_image_raw_writes.is_empty()
+            || !plan_images.is_empty();
+        let map_revision = mapping
+            .has_dependencies()
+            .then(|| AtomicU64::new(pools.revision));
+        Ok(Some(Arc::new(Self {
+            lifetime,
+            buffers,
+            writes,
+            image_raw_writes,
+            shadow_buffer_writes,
+            direct_buffer_writes,
+            grouped_image_raw_writes,
+            direct_image_phys_shadows,
+            has_any_writes,
+            images: plan_images,
+            aliases,
+            map_revision,
+            mapping,
+            image_epoch: AtomicU64::new(images.install_epoch()),
+            stale: AtomicBool::new(false),
+            missing_image: original_plan.missing_image,
+            missing_surfaces: original_plan.missing_surfaces.clone(),
+            pools: plan_pools,
+        })))
+    }
+}
+
+fn same_texture_writes(a: &[nvn::TextureAccess], b: &[nvn::TextureAccess]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b.iter())
+            .all(|(x, y)| x.surface.identity() == y.surface.identity() && x.region == y.region)
 }
 
 fn group_spans_by_pool(spans: &mut Vec<CpuSpan>) -> Box<[(Arc<Pool>, Box<[Range<u64>]>)]> {

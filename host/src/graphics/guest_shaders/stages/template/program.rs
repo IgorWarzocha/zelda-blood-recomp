@@ -139,26 +139,28 @@ impl Program {
             })
     }
 
-    pub fn handles(&self, source: &n::Source, banks: Arc<Banks>, launch: Launch) -> SelectorWords {
+    /// Evaluate selector handle words into a caller-provided stack buffer without
+    /// heap-allocating an `Arc<[Option<u32>]>` before checking equality / interning.
+    /// Returns `true` if evaluation depended on compute group dimensions.
+    pub fn handles_into(
+        &self,
+        source: &n::Source,
+        banks: &Banks,
+        launch: Launch,
+        out: &mut smallvec::SmallVec<[Option<u32>; 16]>,
+    ) -> bool {
+        out.clear();
         if self.handles.is_empty() {
-            static EMPTY: std::sync::OnceLock<Arc<[Option<u32>]>> = std::sync::OnceLock::new();
-            return SelectorWords {
-                banks,
-                launch,
-                words: EMPTY.get_or_init(|| Arc::from([])).clone(),
-                uses_compute: false,
-            };
+            return false;
         }
         let mut read = |bank, byte| banks.word(source, launch, bank, byte);
         let mut uses_compute = false;
-        let words =
-            self.handles
-                .iter()
-                .map(|handle| match handle {
-                    Handle::Constant(bank, byte) => read(*bank, *byte),
-                    Handle::Unknown => None,
-                    Handle::Scalar(term) => self
-                        .scalar
+        for handle in &self.handles {
+            let value = match handle {
+                Handle::Constant(bank, byte) => read(*bank, *byte),
+                Handle::Unknown => None,
+                Handle::Scalar(term) => {
+                    self.scalar
                         .eval_queued_uniform(term, &mut read)
                         .or_else(|| {
                             uses_compute |= self.analysis.program.stage == n::Stage::Compute;
@@ -170,15 +172,12 @@ impl Program {
                             } else {
                                 None
                             }
-                        }),
-                })
-                .collect();
-        SelectorWords {
-            banks,
-            launch,
-            words,
-            uses_compute,
+                        })
+                }
+            };
+            out.push(value);
         }
+        uses_compute
     }
 
     pub fn retained_bytes(&self) -> usize {
@@ -199,5 +198,5 @@ pub(super) struct SelectorWords {
     pub banks: Arc<Banks>,
     pub launch: Launch,
     pub words: Arc<[Option<u32>]>,
-    uses_compute: bool,
+    pub uses_compute: bool,
 }

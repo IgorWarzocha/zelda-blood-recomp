@@ -131,7 +131,7 @@ impl QueryLookup {
 
     fn bind(
         &self,
-        device: &mut Device,
+        device: &Device,
         uses: &mut smallvec::SmallVec<[PhysicalUse; 8]>,
         checks: &mut smallvec::SmallVec<[nvn::NullCheck; 4]>,
     ) -> Result<u64, BootFault> {
@@ -171,6 +171,97 @@ impl Material {
     /// `CachedPacket` entries retain strong `ResidentHeap` array references.
     pub(super) fn cached_native_material(&self, defer: bool) -> Option<&DescriptorMaterial> {
         self.native[usize::from(defer)].get()?.material.as_ref()
+    }
+
+    /// Materialize a previously initialized guarded (`NullSlot` / guarded-query)
+    /// lookup without taking `directory_build` or `directories` locks, so
+    /// `CachedPacket` can hit for guarded materials without pinning ReBAR pages.
+    pub(super) fn bind_cached_guarded_lookup(
+        &self,
+        runtime: bool,
+        device: &Device,
+        uses: &mut smallvec::SmallVec<[PhysicalUse; 8]>,
+        checks: &mut smallvec::SmallVec<[nvn::NullCheck; 4]>,
+    ) -> Option<Result<((u64, u32), u64), BootFault>> {
+        let lookup = self.directory[usize::from(runtime)].get()?;
+        Some(Self::bind_lookup_entry(lookup, device, uses, checks))
+    }
+
+    fn bind_lookup_entry(
+        lookup: &Lookup,
+        device: &Device,
+        uses: &mut smallvec::SmallVec<[PhysicalUse; 8]>,
+        checks: &mut smallvec::SmallVec<[nvn::NullCheck; 4]>,
+    ) -> Result<((u64, u32), u64), BootFault> {
+        let query = lookup.query.bind(device, uses, checks)?;
+        let slice = if let Some(slice) = &lookup.resident {
+            slice.clone()
+        } else if lookup.guards.is_empty() {
+            return Ok(((0, 0), query));
+        } else if lookup.segmented_null {
+            // Each NullSlot group gets a 1-entry direct table (`base=0, len=1`)
+            // in one private buffer patched by `null_slot/check.comp`.
+            let null_len = lookup.guards.len() * 4;
+            let null_stack = [0xffu8; 64];
+            let null_heap;
+            let null_bytes: &[u8] = if null_len <= null_stack.len() {
+                &null_stack[..null_len]
+            } else {
+                null_heap = vec![0xffu8; null_len];
+                &null_heap
+            };
+            let null_table = device.retained_private_data(null_bytes).map_err(fault)?;
+            let mut header: smallvec::SmallVec<[u8; 256]> =
+                smallvec::SmallVec::from_slice(&lookup.template);
+            for (idx, &(at, group_index)) in lookup.guards.iter().enumerate() {
+                let elem_offset = (idx * 4) as u64;
+                let elem_slice = null_table.slice(elem_offset, 4).map_err(fault)?;
+                let words = n::ImageMapSlice {
+                    base_handle: 0,
+                    table_len: 1,
+                    address: elem_slice.address(),
+                }
+                .words();
+                let dst = (group_index as usize + 1) * 16;
+                for (w, word) in words.into_iter().enumerate() {
+                    header[dst + w * 4..dst + (w + 1) * 4].copy_from_slice(&word.to_le_bytes());
+                }
+                checks.push(device.null_check(at, elem_slice).map_err(fault)?);
+            }
+            uses.push(PhysicalUse {
+                range: null_table,
+                write: false,
+                read_role: nvn::PhysicalReadRole::Private,
+            });
+            device.retained_constant(&header).map_err(fault)?
+        } else {
+            // The checked slot and writable ordinals belong to this packet's mapping.
+            let slice = device
+                .retained_private_data(&lookup.template)
+                .map_err(fault)?;
+            for &(at, offset) in &lookup.guards {
+                checks.push(
+                    device
+                        .null_check(at, slice.slice(offset, 4).map_err(fault)?)
+                        .map_err(fault)?,
+                );
+            }
+            slice
+        };
+        // Row buffers are ordinary immutable physical reads with their original
+        // upload receipts. The header contains addresses, never ownership.
+        uses.extend(lookup.rows.iter().cloned().map(|range| PhysicalUse {
+            range,
+            write: false,
+            read_role: nvn::PhysicalReadRole::Private,
+        }));
+        let entry = (slice.address(), (slice.size() / 16) as u32);
+        uses.push(PhysicalUse {
+            range: slice,
+            write: false,
+            read_role: nvn::PhysicalReadRole::Private,
+        });
+        Ok((entry, query))
     }
 
     /// Borrow a guard-free directory and query table with their physical uses.
@@ -215,7 +306,11 @@ impl Material {
             bytes += lookup.template.capacity()
                 + lookup.guards.capacity() * size_of::<(u64, u64)>()
                 + lookup.rows.capacity() * size_of::<PhysicalSlice>();
-            if let QueryLookup::Guarded { bytes: data, guards } = &lookup.query {
+            if let QueryLookup::Guarded {
+                bytes: data,
+                guards,
+            } = &lookup.query
+            {
                 bytes += data.capacity() + guards.capacity() * size_of::<(u64, u64)>();
             }
         }
@@ -227,7 +322,12 @@ impl Material {
             .directory
             .iter()
             .filter_map(OnceLock::get)
-            .flat_map(|v| v.resident.iter().chain(v.rows.iter()).chain(v.query.resident()))
+            .flat_map(|v| {
+                v.resident
+                    .iter()
+                    .chain(v.rows.iter())
+                    .chain(v.query.resident())
+            })
         {
             let owner = slice.allocation_witness();
             if !storage
@@ -439,7 +539,9 @@ impl Material {
                 } else {
                     let query_row = query.resident();
                     let mut uses = Vec::with_capacity(
-                        rows.len() + usize::from(resident.is_some()) + usize::from(query_row.is_some()),
+                        rows.len()
+                            + usize::from(resident.is_some())
+                            + usize::from(query_row.is_some()),
                     );
                     uses.extend(
                         rows.iter()
@@ -526,68 +628,7 @@ impl Material {
         }
         drop(build);
         let lookup = cell.get().unwrap();
-        let query = lookup.query.bind(device, uses, checks)?;
-        let slice = if let Some(slice) = &lookup.resident {
-            slice.clone()
-        } else if lookup.guards.is_empty() {
-            return Ok(((0, 0), query));
-        } else if lookup.segmented_null {
-            // Each NullSlot group gets a 1-entry direct table (`base=0, len=1`)
-            // in one private buffer patched by `null_slot/check.comp`.
-            let null_bytes = vec![0xffu8; lookup.guards.len() * 4];
-            let null_table = device
-                .retained_private_data(&null_bytes)
-                .map_err(fault)?;
-            let mut header = lookup.template.clone();
-            for (idx, &(at, group_index)) in lookup.guards.iter().enumerate() {
-                let elem_offset = (idx * 4) as u64;
-                let elem_slice = null_table.slice(elem_offset, 4).map_err(fault)?;
-                let words = n::ImageMapSlice {
-                    base_handle: 0,
-                    table_len: 1,
-                    address: elem_slice.address(),
-                }
-                .words();
-                let dst = (group_index as usize + 1) * 16;
-                for (w, word) in words.into_iter().enumerate() {
-                    header[dst + w * 4..dst + (w + 1) * 4].copy_from_slice(&word.to_le_bytes());
-                }
-                checks.push(device.null_check(at, elem_slice).map_err(fault)?);
-            }
-            uses.push(PhysicalUse {
-                range: null_table,
-                write: false,
-                read_role: nvn::PhysicalReadRole::Private,
-            });
-            device.retained_constant(&header).map_err(fault)?
-        } else {
-            // The checked slot and writable ordinals belong to this packet's mapping.
-            let slice = device
-                .retained_private_data(&lookup.template)
-                .map_err(fault)?;
-            for &(at, offset) in &lookup.guards {
-                checks.push(
-                    device
-                        .null_check(at, slice.slice(offset, 4).map_err(fault)?)
-                        .map_err(fault)?,
-                );
-            }
-            slice
-        };
-        // Row buffers are ordinary immutable physical reads with their original
-        // upload receipts. The header contains addresses, never ownership.
-        uses.extend(lookup.rows.iter().cloned().map(|range| PhysicalUse {
-            range,
-            write: false,
-            read_role: nvn::PhysicalReadRole::Private,
-        }));
-        let entry = (slice.address(), (slice.size() / 16) as u32);
-        uses.push(PhysicalUse {
-            range: slice,
-            write: false,
-            read_role: nvn::PhysicalReadRole::Private,
-        });
-        Ok((entry, query))
+        Self::bind_lookup_entry(lookup, device, uses, checks)
     }
 
     pub(super) fn native(

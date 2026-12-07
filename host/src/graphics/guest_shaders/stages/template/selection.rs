@@ -13,8 +13,13 @@ struct SiteCapture {
 
 #[derive(Default)]
 struct Site {
+    /// Lazily distinguishes one-shot/ephemeral draws (which bypass `capture.lock()`
+    /// and use worker-local `THREAD_GEOMETRY`) from reused command-list sites.
+    seen: std::sync::atomic::AtomicBool,
     capture: Mutex<SiteCapture>,
-    publication: Mutex<resident::Publication>,
+    /// Lazily allocated on first `StageSite::packet` miss (~10 KB struct avoided on
+    /// every ephemeral draw that hits `StageTemplate::packets` / `THREAD_PUBLICATION`).
+    publication: Mutex<Option<Box<resident::Publication>>>,
 }
 
 struct Prior {
@@ -314,6 +319,7 @@ impl StageSite {
             .publication
             .try_lock()
             .ok()?
+            .as_mut()?
             .try_cached(input, device)
     }
 
@@ -324,12 +330,12 @@ impl StageSite {
         shared_templates: &resident::TemplateCache,
         device: &mut Preparation,
     ) -> Result<Arc<StagePacket>, BootFault> {
-        self.0.publication.lock().map_err(fault)?.packet(
-            input,
-            cache,
-            Some(shared_templates),
-            device,
-        )
+        self.0
+            .publication
+            .lock()
+            .map_err(fault)?
+            .get_or_insert_with(|| Box::new(resident::Publication::default()))
+            .packet(input, cache, Some(shared_templates), device)
     }
 
     /// ReBAR publication slabs are strictly transient and never pinned by a
@@ -348,6 +354,11 @@ impl StageSite {
         bindings: &dyn BindingRead,
         launch: Launch,
     ) -> Result<Arc<[Option<u32>]>, BootFault> {
+        if !self.0.seen.load(std::sync::atomic::Ordering::Acquire) {
+            let (_, words, _) =
+                super::geometry::values_thread_local(source, program, bindings, launch)?;
+            return Ok(words);
+        }
         let (_, words, _) = self
             .0
             .capture
@@ -368,6 +379,12 @@ impl StageSite {
         null_descriptor: bool,
         scope: &Arc<DescriptorScope>,
     ) -> Result<(super::geometry::Capture, Option<materials::Selected>, bool), BootFault> {
+        if !self.0.seen.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            // Cold/ephemeral stage site: skip `capture.lock()` completely and reuse
+            // worker-local `THREAD_GEOMETRY` proofs across consecutive draws in the chunk.
+            let capture = super::geometry::capture_thread_local(source, program, bindings, launch)?;
+            return Ok((capture, None, true));
+        }
         let mut guard = self.0.capture.lock().map_err(fault)?;
         let capture = guard.inputs.capture(source, program, bindings, launch)?;
         let cold_site = !guard.inputs.is_site_owned();

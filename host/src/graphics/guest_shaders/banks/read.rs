@@ -20,8 +20,16 @@ impl<'a> BufferOwners<'a> {
         let uniform = (consumed >> 1) & ((1 << 18) - 1);
         let storage = (consumed >> 19) & ((1 << 16) - 1);
         Self {
-            uniform: input.table_sources(BindingTable::Uniform, u128::from(uniform), false),
-            storage: input.table_sources(BindingTable::Storage, u128::from(storage), false),
+            uniform: if uniform != 0 {
+                input.table_sources(BindingTable::Uniform, u128::from(uniform), false)
+            } else {
+                TableSources::default()
+            },
+            storage: if storage != 0 {
+                input.table_sources(BindingTable::Storage, u128::from(storage), false)
+            } else {
+                TableSources::default()
+            },
         }
     }
 

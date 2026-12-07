@@ -827,6 +827,9 @@ impl ExecutionPlan {
             Step::Native(program) => {
                 window.advance(runtime, output, true).await?;
                 window.seal(runtime)?;
+                // `Accepted` owns an active metadata read lease on this actor; project
+                // the pre-sealed native chunk now so `nvn-queue-progr` skips `Plan::build`.
+                runtime.resources.issue_plan().finish_retained(program);
                 window
                     .native
                     .requirements

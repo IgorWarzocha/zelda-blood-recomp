@@ -54,7 +54,7 @@ impl Native {
                 self.point(self.span.programs.len(), &Point::Scene(marker));
             }
             Some(render::SceneDraw::Deferred { draw, after }) => {
-                self.flush_ready(owner.device, pending)?;
+                self.flush(owner, pending)?;
                 *pending = Some(draw);
                 self.flush(owner, pending)?;
                 if let Some(marker) = after {
@@ -119,16 +119,6 @@ impl Native {
             Ok(program)
         })?;
         Ok(plan)
-    }
-
-    /// Seal ahead of an actual stage wait or a head without prior dispatch.
-    /// Earlier ready metadata needs no recording-pool credit here.
-    pub(super) fn flush_ready(
-        &mut self,
-        device: &crate::graphics::native_backend::Preparation,
-        pending: &mut Option<nvn::Recording>,
-    ) -> Result<(), BootFault> {
-        self.finish_prefix(pending, |recording| device.finish_linkable(recording))
     }
 
     fn finish_prefix(

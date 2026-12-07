@@ -55,12 +55,13 @@ mod materials {
                 Option<&[usize]>,
             ) -> Result<Option<nvn::MaterialBinding>, BootFault>,
         ) -> Result<Option<Prepared>, BootFault> {
-            if selected.len() != self.materials.len() {
+            let materials = self.materials();
+            if selected.len() != materials.len() {
                 return Err(fault("ordered material selection changed original groups"));
             }
             let mut bindings = Vec::new();
             let mut groups = Vec::with_capacity(selected.len());
-            for (group, selected) in self.materials.iter().zip(selected.iter_mut()) {
+            for (group, selected) in materials.iter().zip(selected.iter_mut()) {
                 if group.material.ordered_count() != 0 {
                     let Some(binding) = resolve(&group.material, selected.as_deref())? else {
                         return Ok(None);
@@ -95,6 +96,7 @@ mod materials {
 }
 use super::rows::{Effect, Group};
 
+#[derive(Clone)]
 pub(super) struct Bound {
     pub material: nvn::DescriptorMaterial,
     pub effects: Arc<[Arc<Effect>]>,
@@ -116,7 +118,24 @@ pub(super) struct Preselected {
     /// `(material_index, chosen_slots)` for every group with `ordered_count() != 0`,
     /// letting cached programs reuse `Preselected` across frames via O(1)
     /// `DescriptorMaterial::resolve_ready` after initial `bindings` are moved.
-    pub(super) ordered_slots: Box<[(usize, Option<Box<[usize]>>)]>,
+    pub(super) ordered_slots: Option<Arc<[(usize, Option<Box<[usize]>>)]>>,
+}
+
+impl Clone for Preselected {
+    fn clone(&self) -> Self {
+        Self {
+            words: self.words.clone(),
+            strided: self.strided.clone(),
+            whole_program_safe: self.whole_program_safe,
+            mapping_revision: AtomicU64::new(self.mapping_revision.load(Ordering::Relaxed)),
+            image_epoch: AtomicU64::new(self.image_epoch.load(Ordering::Relaxed)),
+            mapping: self.mapping.clone(),
+            missing_surfaces: self.missing_surfaces.clone(),
+            groups: self.groups.clone(),
+            bindings: self.bindings.clone(),
+            ordered_slots: self.ordered_slots.clone(),
+        }
+    }
 }
 
 impl Preselected {
@@ -153,14 +172,14 @@ impl Preselected {
         &mut self,
         materials: &[Bound],
     ) -> Option<Vec<nvn::MaterialBinding>> {
-        if self.ordered_slots.is_empty() {
+        let Some(ordered_slots) = self.ordered_slots.as_deref() else {
             return Some(Vec::new());
-        }
+        };
         if !self.bindings.is_empty() {
             return Some(std::mem::take(&mut self.bindings));
         }
-        let mut out = Vec::with_capacity(self.ordered_slots.len());
-        for (mat_idx, slots) in &self.ordered_slots {
+        let mut out = Vec::with_capacity(ordered_slots.len());
+        for (mat_idx, slots) in ordered_slots {
             let binding = materials[*mat_idx]
                 .material
                 .resolve_ready(slots.as_deref())
@@ -177,9 +196,10 @@ pub(in crate::graphics::guest_memory) struct AliasPoint {
     pub(super) raw_writers: OnceLock<RawWriters>,
     pub(super) selection: bool,
     pub(super) images: Option<Arc<Effect>>,
-    pub(super) materials: Vec<Bound>,
+    pub(super) materials: Option<Arc<[Bound]>>,
     pub(super) writers: Option<replicas::WriterProof>,
     pub(super) selector_writers: OnceLock<ImageWriters>,
+    pub(super) raw_buckets: [u64; 4],
     pub(super) raw_pools: smallvec::SmallVec<[u64; 4]>,
     pub(super) raw_chunks: planes::ImageChunkMap,
     pub(super) raw_pools_complete: bool,
@@ -495,10 +515,39 @@ impl StridedCache {
 }
 
 impl AliasPoint {
+    #[inline]
+    pub(super) fn materials(&self) -> &[Bound] {
+        self.materials.as_deref().unwrap_or(&[])
+    }
+
+    /// Shallow O(1) clone of this retained `AliasPoint` with remapped op index
+    /// and `source_point`, sharing immutable `images`, `materials`, `writers`,
+    /// and cloning any worker-built `Preselected`.
+    pub(super) fn clone_reindexed(&self, index: usize, source_point: usize) -> Self {
+        let preselected = self.preselected.lock().ok().and_then(|guard| guard.clone());
+        Self {
+            index,
+            source_point,
+            raw_writers: OnceLock::new(),
+            selection: self.selection,
+            images: self.images.clone(),
+            materials: self.materials.clone(),
+            writers: self.writers.clone(),
+            selector_writers: OnceLock::new(),
+            raw_buckets: self.raw_buckets,
+            raw_pools: self.raw_pools.clone(),
+            raw_chunks: self.raw_chunks.clone(),
+            raw_pools_complete: self.raw_pools_complete,
+            has_raw_writes: self.has_raw_writes,
+            raw_envelope: self.raw_envelope.clone(),
+            preselected: std::sync::Mutex::new(preselected),
+        }
+    }
+
     pub(in crate::graphics::guest_memory) fn touches(&self, surfaces: &HashSet<u64>) -> bool {
         self.images.iter().any(|effect| effect.touches(surfaces))
             || self
-                .materials
+                .materials()
                 .iter()
                 .flat_map(|m| m.effects.iter())
                 .any(|effect| effect.touches(surfaces))
@@ -531,7 +580,7 @@ impl AliasPoint {
             smallvec::SmallVec::new();
         let whole_program_safe = std::cell::Cell::new(true);
         let mut all_ok = true;
-        let mut selected: Vec<Option<Vec<usize>>> = Vec::with_capacity(self.materials.len());
+        let mut selected: Vec<Option<Vec<usize>>> = Vec::with_capacity(self.materials().len());
         {
             let point_raw = self
                 .raw_writers
@@ -627,7 +676,7 @@ impl AliasPoint {
         let mut missing_surfaces = Vec::new();
         let mut groups = Vec::with_capacity(selected.len());
         let mut entries_guard: Option<std::sync::MutexGuard<'_, Entries>> = None;
-        for (mat_idx, (group, chosen)) in self.materials.iter().zip(selected).enumerate() {
+        for (mat_idx, (group, chosen)) in self.materials().iter().zip(selected).enumerate() {
             if group.qualifier.is_some() && chosen.is_none() {
                 all_ok = false;
                 break;
@@ -718,7 +767,7 @@ impl AliasPoint {
                 missing_surfaces: missing_surfaces.into_boxed_slice(),
                 groups: groups.into(),
                 bindings,
-                ordered_slots: ordered_slots.into_boxed_slice(),
+                ordered_slots: (!ordered_slots.is_empty()).then(|| Arc::from(ordered_slots)),
             });
         }
     }
@@ -740,10 +789,10 @@ impl AliasPoint {
         out.clear();
         if !self.selection {
             if let Some(diag) = diag
-                && !self.materials.is_empty()
+                && !self.materials().is_empty()
             {
-                diag.select_miss.no_selection_materials += self.materials.len();
-                for group in &self.materials {
+                diag.select_miss.no_selection_materials += self.materials().len();
+                for group in self.materials() {
                     let group_len: usize = group.effects.iter().map(|e| e.len()).sum();
                     diag.record_miss_sample(
                         self.index,
@@ -814,9 +863,9 @@ impl AliasPoint {
                 (self.strided)(physical, step, count, key_range, accept)
             }
         }
-        out.reserve(self.materials.len());
+        out.reserve(self.materials().len());
         if let Some(diag) = diag {
-            for group in &self.materials {
+            for group in self.materials() {
                 let group_len: usize = group.effects.iter().map(|e| e.len()).sum();
                 let Some(qualifier) = group.qualifier.as_ref() else {
                     diag.unqualified_groups += 1;
@@ -866,7 +915,7 @@ impl AliasPoint {
             }
             return true;
         }
-        for group in &self.materials {
+        for group in self.materials() {
             let chosen = group.qualifier.as_ref().and_then(|qualifier| {
                 // A second invocation of this command could write the selector
                 // before the first invocation reads it. A pre-op value is not a
@@ -911,7 +960,7 @@ impl AliasPoint {
         selected_groups: Option<&'a [Operands]>,
         mut visit: impl FnMut(&'a Arc<Effect>),
     ) {
-        for (index, group) in self.materials.iter().enumerate() {
+        for (index, group) in self.materials().iter().enumerate() {
             let (effects, surfaces) = match selected_groups.map(|g| &g[index]) {
                 Some(Operands::Ordered {
                     replacement,
@@ -937,7 +986,7 @@ impl AliasPoint {
             *guard = None;
             return None;
         }
-        let bindings = pre.take_or_resolve_bindings(&self.materials)?;
+        let bindings = pre.take_or_resolve_bindings(self.materials())?;
         Some(Prepared {
             groups: pre.groups.clone(),
             bindings,
@@ -954,7 +1003,7 @@ impl AliasPoint {
             *guard = None;
             return None;
         }
-        pre.take_or_resolve_bindings(&self.materials)
+        pre.take_or_resolve_bindings(self.materials())
     }
 }
 
@@ -1013,7 +1062,7 @@ impl Cut<'_> {
         };
         for qualifier in points.flat_map(|point| {
             point
-                .materials
+                .materials()
                 .iter()
                 .filter_map(|group| group.qualifier.as_ref())
         }) {
@@ -1137,7 +1186,7 @@ impl Cut<'_> {
                 return None;
             }
         }
-        let bindings = pre.take_or_resolve_bindings(&point.materials)?;
+        let bindings = pre.take_or_resolve_bindings(point.materials())?;
         Some(Prepared {
             groups: pre.groups.clone(),
             bindings,

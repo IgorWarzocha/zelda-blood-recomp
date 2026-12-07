@@ -10,9 +10,10 @@ use std::{
     },
 };
 
-const MAX_PROGRAM_RAW_SPANS: usize = 128;
+const MAX_PROGRAM_RAW_SPANS: usize = 32;
 const MAX_PROGRAM_RAW_WRITE_SPANS: usize = 64;
 const RAW_SPAN_MERGE_GAP: u64 = 4096;
+const SPLIT_THRESHOLD: u64 = 2 * 1024 * 1024;
 
 pub(super) struct ProgramRawSummary {
     pub raw_buckets: [u64; 4],
@@ -235,6 +236,200 @@ impl AliasPoints {
         self.selectors
     }
 
+    /// Returns `true` iff any skipped `AliasPoint` has any raw buffer write.
+    pub(in crate::graphics::guest_memory) fn cpu_skips_have_raw_writes(
+        &self,
+        skips: &[Range<usize>],
+    ) -> bool {
+        let is_skipped = |idx: usize| -> bool {
+            let pos = skips.partition_point(|r| r.end <= idx);
+            skips.get(pos).is_some_and(|r| r.start <= idx)
+        };
+        self.points
+            .iter()
+            .any(|point| point.has_raw_writes && is_skipped(point.index))
+    }
+
+    /// Derive an `AliasPoints` plan for `filtered = original.without_cpu_skips(device, skips)`
+    /// in O(N_points) by filtering retained `AliasPoint`s, remapping `index` and
+    /// `source_point`, and recomputing `ProgramRawSummary` without touching
+    /// `images.entries()`, `visit_launch_pool_spans`, `WriterProof::admit`, or `BoundSelector`.
+    pub(in crate::graphics::guest_memory) fn derive_cpu_skips(
+        &self,
+        original: &nvn::Program,
+        filtered: &nvn::Program,
+        skips: &[Range<usize>],
+    ) -> Option<Self> {
+        if skips.is_empty()
+            || skips.iter().any(|r| r.is_empty())
+            || skips.windows(2).any(|w| w[0].end > w[1].start)
+        {
+            return None;
+        }
+        let orig_aps = original.access_points();
+        let filt_aps = filtered.access_points();
+        let mut rows = Vec::with_capacity(self.points.len().min(filt_aps.len()));
+        let mut skip_idx = 0usize;
+        let mut removed = 0usize;
+        let mut pt_idx = 0usize;
+        let mut filt_idx = 0usize;
+
+        let mut selectors = false;
+        let mut program_raw_buckets = [0u64; 4];
+        let mut program_raw_chunks = planes::ImageChunkMap::default();
+        let mut program_raw_pools: smallvec::SmallVec<[u64; 8]> = smallvec::SmallVec::new();
+        let mut program_raw_pools_complete = true;
+        let mut program_has_raw_writes = false;
+        let mut program_min_addr = u64::MAX;
+        let mut program_max_addr = 0u64;
+        let mut has_any_selection = false;
+        let mut has_raw_producers = false;
+        let mut all_writers_proved = true;
+
+        for (orig_sp, orig_ap) in orig_aps.iter().enumerate() {
+            while skip_idx < skips.len() && skips[skip_idx].end <= orig_ap.index {
+                removed += skips[skip_idx].len();
+                skip_idx += 1;
+            }
+            let skipped = skip_idx < skips.len() && skips[skip_idx].start <= orig_ap.index;
+            let matched_pt = self
+                .points
+                .get(pt_idx)
+                .filter(|p| p.source_point == orig_sp);
+            if matched_pt.is_some() {
+                pt_idx += 1;
+            }
+            if skipped {
+                continue;
+            }
+            let new_index = orig_ap.index.checked_sub(removed)?;
+            let filt_ap = filt_aps.get(filt_idx)?;
+            if filt_ap.index != new_index {
+                return None;
+            }
+            debug_assert_eq!(filt_ap.physical.is_empty(), orig_ap.physical.is_empty());
+            debug_assert_eq!(filt_ap.materials().len(), orig_ap.materials().len());
+            let new_source_point = filt_idx;
+            filt_idx += 1;
+            let Some(orig_pt) = matched_pt else {
+                continue;
+            };
+            if orig_pt.index != orig_ap.index {
+                return None;
+            }
+            let derived = orig_pt.clone_reindexed(new_index, new_source_point);
+            selectors |= derived.materials().iter().any(|g| g.qualifier.is_some());
+            program_raw_buckets = planes::buckets_or(program_raw_buckets, derived.raw_buckets);
+            if !derived.raw_chunks.is_empty() {
+                program_raw_chunks.union_from(&derived.raw_chunks);
+            }
+            if let Some(env) = &derived.raw_envelope {
+                program_min_addr = program_min_addr.min(env.start);
+                program_max_addr = program_max_addr.max(env.end);
+            }
+            program_has_raw_writes |= derived.has_raw_writes;
+            if !derived.raw_pools_complete {
+                program_raw_pools_complete = false;
+            } else if program_raw_pools_complete {
+                for &serial in &derived.raw_pools {
+                    if !program_raw_pools.contains(&serial) {
+                        program_raw_pools.push(serial);
+                    }
+                }
+            }
+            has_any_selection |= derived.selection;
+            if !has_raw_producers && filtered.raw_producer(derived.index).is_some() {
+                has_raw_producers = true;
+            }
+            all_writers_proved &= derived.writers.is_some();
+            rows.push(derived);
+        }
+        if pt_idx != self.points.len() || filt_idx != filt_aps.len() {
+            return None;
+        }
+
+        let (raw_spans, raw_spans_complete) = if program_min_addr >= program_max_addr {
+            (smallvec::SmallVec::new(), true)
+        } else if self.raw_summary.raw_spans_complete {
+            let spans = self
+                .raw_summary
+                .raw_spans
+                .iter()
+                .filter(|s| {
+                    s.end > program_min_addr
+                        && s.start < program_max_addr
+                        && program_raw_chunks.may_overlap_range(s.start, s.end)
+                })
+                .cloned()
+                .collect();
+            (spans, true)
+        } else {
+            (smallvec::SmallVec::new(), false)
+        };
+
+        let mut raw_write_spans: smallvec::SmallVec<[Range<u64>; 4]> = smallvec::SmallVec::new();
+        let mut raw_write_spans_complete = false;
+        if let Some(ranges) = filtered.raw_write_ranges_if_sealed() {
+            raw_write_spans_complete = true;
+            for range in ranges {
+                if range.is_empty() {
+                    continue;
+                }
+                program_has_raw_writes = true;
+                if raw_write_spans.len() < MAX_PROGRAM_RAW_WRITE_SPANS {
+                    raw_write_spans.push(range);
+                } else {
+                    raw_write_spans_complete = false;
+                    raw_write_spans.clear();
+                    break;
+                }
+            }
+        }
+
+        let raw_summary = ProgramRawSummary {
+            raw_buckets: program_raw_buckets,
+            raw_chunks: program_raw_chunks,
+            raw_pools: program_raw_pools,
+            raw_pools_complete: program_raw_pools_complete,
+            has_raw_writes: program_has_raw_writes,
+            raw_envelope: (program_min_addr < program_max_addr)
+                .then_some(program_min_addr..program_max_addr),
+            raw_spans,
+            raw_spans_complete,
+            raw_write_spans,
+            raw_write_spans_complete,
+            clean_accepted_gen: AtomicU64::new(0),
+            has_any_selection,
+            all_selections_preselected: !has_any_selection,
+            preselected_mapping_revision: AtomicU64::new(0),
+            preselected_image_epoch: AtomicU64::new(0),
+            preselected_mapping: MappingProof::default(),
+            preselected_missing_surfaces: Box::default(),
+            preselected_words: smallvec::SmallVec::new(),
+            preselected_strided: smallvec::SmallVec::new(),
+            preselected_binding_points: smallvec::SmallVec::new(),
+            has_cpu_image_inputs: false,
+            has_raw_producers,
+            all_writers_proved,
+            intra_raw_image_disjoint: true,
+            intra_write_read_image_disjoint: true,
+            unique_read_effects: Box::default(),
+            unique_write_effects: smallvec::SmallVec::new(),
+            unique_write_geometries: smallvec::SmallVec::new(),
+            all_reads_ready_owner: AtomicU64::new(0),
+            all_reads_ready_epoch: AtomicU64::new(0),
+            all_writers_covered_epoch: AtomicU64::new(0),
+        };
+        let mut alias_points = AliasPoints {
+            points: rows,
+            writers: OnceLock::new(),
+            selectors,
+            raw_summary,
+        };
+        alias_points.populate_summary(true);
+        Some(alias_points)
+    }
+
     /// Returns `true` iff every skipped `AliasPoint` has proved writers and every
     /// image geometry written by a skipped op is also written by at least one
     /// unskipped op in this `Program`.
@@ -368,6 +563,7 @@ impl AliasPoints {
                         .iter()
                         .any(|group| group.material.ordered_count() != 0);
                 selectors |= word_selectors;
+                let mut raw_buckets = [0u64; 4];
                 let mut raw_pools: smallvec::SmallVec<[u64; 4]> = smallvec::SmallVec::new();
                 let mut raw_chunks = planes::ImageChunkMap::default();
                 let mut raw_pools_complete = true;
@@ -377,6 +573,7 @@ impl AliasPoints {
                 if !point.physical.is_empty() {
                     if let Some((envelope, buckets, writes)) = point.physical.launch_summary() {
                         has_raw_writes = writes;
+                        raw_buckets = buckets;
                         program_raw_buckets = planes::buckets_or(program_raw_buckets, buckets);
                         if let Some(env) = envelope {
                             min_addr = env.start;
@@ -409,10 +606,9 @@ impl AliasPoints {
                                 start,
                                 end,
                             );
-                            program_raw_buckets = planes::buckets_or(
-                                program_raw_buckets,
-                                planes::range_buckets(start, end),
-                            );
+                            let rb = planes::range_buckets(start, end);
+                            raw_buckets = planes::buckets_or(raw_buckets, rb);
+                            program_raw_buckets = planes::buckets_or(program_raw_buckets, rb);
                             if access.write {
                                 has_raw_writes = true;
                             }
@@ -454,9 +650,10 @@ impl AliasPoints {
                     raw_writers: OnceLock::new(),
                     selection,
                     images: point_images,
-                    materials,
+                    materials: (!materials.is_empty()).then(|| Arc::from(materials)),
                     writers: None,
                     selector_writers: OnceLock::new(),
+                    raw_buckets,
                     raw_pools,
                     raw_chunks,
                     raw_pools_complete,
@@ -577,10 +774,20 @@ impl AliasPoints {
                 }
             }
         }
-        // Summarize exact read/write effects across the whole chunk. When every
-        // selection point has a `whole_program_safe` worker-built `Preselected`,
-        // aggregate its deduplicated selector words, strided spans, and exact
-        // selected effects so `append_plan` can bypass the per-point loop in O(1).
+        alias_points.populate_summary(preselect || !has_any_selection);
+        AliasGeometryPlan {
+            points: alias_points,
+            mapping: MappingProof::join(metadata.mappings),
+            missing: metadata.missing,
+            missing_surfaces: missing_surfaces.into_boxed_slice(),
+        }
+    }
+
+    /// Summarize exact read/write effects across the whole chunk. When every
+    /// selection point has a `whole_program_safe` worker-built `Preselected`,
+    /// aggregate its deduplicated selector words, strided spans, and exact
+    /// selected effects so `append_plan` can bypass the per-point loop in O(1).
+    fn populate_summary(&mut self, preselected_possible: bool) {
         let mut has_cpu_image_inputs = false;
         let mut seen_read_effects: smallvec::SmallVec<[usize; 16]> = smallvec::SmallVec::new();
         let mut seen_read_set: Option<platform::fast_hash::FastHashSet<usize>> = None;
@@ -591,9 +798,9 @@ impl AliasPoints {
         let mut seen_write_geoms: smallvec::SmallVec<[usize; 4]> = smallvec::SmallVec::new();
         let mut unique_write_geometries: smallvec::SmallVec<[Arc<AliasGeometry>; 4]> =
             smallvec::SmallVec::new();
-        let mut all_selections_preselected = true;
-        let mut preselected_mapping_revision = 0u64;
-        let mut preselected_image_epoch = 0u64;
+        let mut all_selections_preselected = preselected_possible;
+        let mut preselected_mapping_revision = u64::MAX;
+        let mut preselected_image_epoch = u64::MAX;
         let mut preselected_epoch_set = false;
         let mut preselected_mappings: Vec<MappingProof> = Vec::new();
         let mut preselected_missing_surfaces: Vec<u64> = Vec::new();
@@ -603,7 +810,7 @@ impl AliasPoints {
             smallvec::SmallVec::new();
         let mut preselected_binding_points: smallvec::SmallVec<[usize; 8]> =
             smallvec::SmallVec::new();
-        {
+        if all_selections_preselected {
             let mut record_effect = |effect: &Arc<rows::Effect>| {
                 if !effect.cpu_inputs.is_empty() {
                     has_cpu_image_inputs = true;
@@ -643,7 +850,7 @@ impl AliasPoints {
                     }
                 }
             };
-            for (pt_idx, point) in alias_points.points.iter().enumerate() {
+            for (pt_idx, point) in self.points.iter().enumerate() {
                 if !point.selection {
                     point.visit_effect_arcs(None, &mut record_effect);
                     continue;
@@ -662,14 +869,9 @@ impl AliasPoints {
                 }
                 let rev = pre.mapping_revision.load(Ordering::Relaxed);
                 let ep = pre.image_epoch.load(Ordering::Relaxed);
-                if !preselected_epoch_set {
-                    preselected_mapping_revision = rev;
-                    preselected_image_epoch = ep;
-                    preselected_epoch_set = true;
-                } else if preselected_mapping_revision != rev || preselected_image_epoch != ep {
-                    all_selections_preselected = false;
-                    break;
-                }
+                preselected_mapping_revision = preselected_mapping_revision.min(rev);
+                preselected_image_epoch = preselected_image_epoch.min(ep);
+                preselected_epoch_set = true;
                 preselected_mappings.push(pre.mapping.clone());
                 if !pre.missing_surfaces.is_empty() {
                     preselected_missing_surfaces.extend_from_slice(&pre.missing_surfaces);
@@ -717,7 +919,7 @@ impl AliasPoints {
                         preselected_strided.push(s);
                     }
                 }
-                if !pre.ordered_slots.is_empty() {
+                if pre.ordered_slots.is_some() {
                     preselected_binding_points.push(pt_idx);
                 }
                 point.visit_effect_arcs(Some(&pre.groups), &mut record_effect);
@@ -736,7 +938,7 @@ impl AliasPoints {
             preselected_binding_points.clear();
             seen_write_geoms.clear();
             unique_write_geometries.clear();
-            for point in &alias_points.points {
+            for point in &self.points {
                 point.visit_groups(None, |group| {
                     if group.read_only() {
                         return;
@@ -754,98 +956,102 @@ impl AliasPoints {
             preselected_missing_surfaces.sort_unstable();
             preselected_missing_surfaces.dedup();
         }
-        {
-            let summary = &mut alias_points.raw_summary;
-            summary.all_selections_preselected = all_selections_preselected;
-            summary
-                .preselected_mapping_revision
-                .store(preselected_mapping_revision, Ordering::Relaxed);
-            summary
-                .preselected_image_epoch
-                .store(preselected_image_epoch, Ordering::Relaxed);
-            summary.preselected_mapping = MappingProof::join(preselected_mappings);
-            summary.preselected_missing_surfaces = preselected_missing_surfaces.into_boxed_slice();
-            summary.preselected_words = preselected_words;
-            summary.preselected_strided = preselected_strided;
-            summary.preselected_binding_points = preselected_binding_points;
-            summary.has_cpu_image_inputs = has_cpu_image_inputs;
-            summary.unique_read_effects = unique_read_effects.into_boxed_slice();
-            summary.unique_write_effects = unique_write_effects;
-            summary.unique_write_geometries = unique_write_geometries;
-            if all_selections_preselected {
-                let mut raw_image_disjoint = summary
-                    .unique_write_geometries
-                    .iter()
-                    .all(|geom| !summary.overlaps_any(&geom.ranges));
-                if raw_image_disjoint && summary.has_raw_writes {
-                    if !summary.raw_write_spans_complete {
-                        raw_image_disjoint = false;
-                    } else {
-                        'rw: for eff in summary
-                            .unique_read_effects
-                            .iter()
-                            .chain(summary.unique_write_effects.iter())
-                        {
-                            for access in rows::Group::new(eff).all() {
-                                if summary.raw_write_spans.iter().any(|r| {
-                                    replicas::geometry_intersects(&access.image.geometry, r)
-                                }) {
-                                    raw_image_disjoint = false;
-                                    break 'rw;
-                                }
+        let summary = &mut self.raw_summary;
+        summary.all_selections_preselected = all_selections_preselected;
+        summary.preselected_mapping_revision.store(
+            if preselected_epoch_set {
+                preselected_mapping_revision
+            } else {
+                0
+            },
+            Ordering::Relaxed,
+        );
+        summary.preselected_image_epoch.store(
+            if preselected_epoch_set {
+                preselected_image_epoch
+            } else {
+                0
+            },
+            Ordering::Relaxed,
+        );
+        summary.preselected_mapping = MappingProof::join(preselected_mappings);
+        summary.preselected_missing_surfaces = preselected_missing_surfaces.into_boxed_slice();
+        summary.preselected_words = preselected_words;
+        summary.preselected_strided = preselected_strided;
+        summary.preselected_binding_points = preselected_binding_points;
+        summary.has_cpu_image_inputs = has_cpu_image_inputs;
+        summary.unique_read_effects = unique_read_effects.into_boxed_slice();
+        summary.unique_write_effects = unique_write_effects;
+        summary.unique_write_geometries = unique_write_geometries;
+        if all_selections_preselected {
+            let mut raw_image_disjoint = summary
+                .unique_write_geometries
+                .iter()
+                .all(|geom| !summary.overlaps_any(&geom.ranges));
+            if raw_image_disjoint && summary.has_raw_writes {
+                if !summary.raw_write_spans_complete {
+                    raw_image_disjoint = false;
+                } else {
+                    'rw: for eff in summary
+                        .unique_read_effects
+                        .iter()
+                        .chain(summary.unique_write_effects.iter())
+                    {
+                        for access in rows::Group::new(eff).all() {
+                            if summary
+                                .raw_write_spans
+                                .iter()
+                                .any(|r| replicas::geometry_intersects(&access.image.geometry, r))
+                            {
+                                raw_image_disjoint = false;
+                                break 'rw;
                             }
                         }
                     }
-                }
-                summary.intra_raw_image_disjoint = raw_image_disjoint;
-                if !summary.unique_write_geometries.is_empty() {
-                    let mut wr_disjoint = true;
-                    'wr: for w_geom in &summary.unique_write_geometries {
-                        let (Some(w_first), Some(w_last)) =
-                            (w_geom.ranges.first(), w_geom.ranges.last())
-                        else {
-                            continue;
-                        };
-                        let w_bounds = w_first.start..w_last.end;
-                        for r_eff in summary.unique_read_effects.iter() {
-                            for access in rows::Group::new(r_eff).all() {
-                                let r_bounds = replicas::bounds(&access.image);
-                                if overlap(&w_bounds, &r_bounds)
-                                    && w_geom.ranges.iter().any(|r| {
-                                        replicas::geometry_intersects(&access.image.geometry, r)
-                                    })
-                                {
-                                    wr_disjoint = false;
-                                    break 'wr;
-                                }
-                            }
-                        }
-                        for w_eff in summary.unique_write_effects.iter() {
-                            for access in rows::Group::new(w_eff).all() {
-                                if !access.read || Arc::ptr_eq(&access.image.geometry, w_geom) {
-                                    continue;
-                                }
-                                let r_bounds = replicas::bounds(&access.image);
-                                if overlap(&w_bounds, &r_bounds)
-                                    && w_geom.ranges.iter().any(|r| {
-                                        replicas::geometry_intersects(&access.image.geometry, r)
-                                    })
-                                {
-                                    wr_disjoint = false;
-                                    break 'wr;
-                                }
-                            }
-                        }
-                    }
-                    summary.intra_write_read_image_disjoint = wr_disjoint;
                 }
             }
-        }
-        AliasGeometryPlan {
-            points: alias_points,
-            mapping: MappingProof::join(metadata.mappings),
-            missing: metadata.missing,
-            missing_surfaces: missing_surfaces.into_boxed_slice(),
+            summary.intra_raw_image_disjoint = raw_image_disjoint;
+            if !summary.unique_write_geometries.is_empty() {
+                let mut wr_disjoint = true;
+                'wr: for w_geom in &summary.unique_write_geometries {
+                    let (Some(w_first), Some(w_last)) =
+                        (w_geom.ranges.first(), w_geom.ranges.last())
+                    else {
+                        continue;
+                    };
+                    let w_bounds = w_first.start..w_last.end;
+                    for r_eff in summary.unique_read_effects.iter() {
+                        for access in rows::Group::new(r_eff).all() {
+                            let r_bounds = replicas::bounds(&access.image);
+                            if overlap(&w_bounds, &r_bounds)
+                                && w_geom.ranges.iter().any(|r| {
+                                    replicas::geometry_intersects(&access.image.geometry, r)
+                                })
+                            {
+                                wr_disjoint = false;
+                                break 'wr;
+                            }
+                        }
+                    }
+                    for w_eff in summary.unique_write_effects.iter() {
+                        for access in rows::Group::new(w_eff).all() {
+                            if !access.read || Arc::ptr_eq(&access.image.geometry, w_geom) {
+                                continue;
+                            }
+                            let r_bounds = replicas::bounds(&access.image);
+                            if overlap(&w_bounds, &r_bounds)
+                                && w_geom.ranges.iter().any(|r| {
+                                    replicas::geometry_intersects(&access.image.geometry, r)
+                                })
+                            {
+                                wr_disjoint = false;
+                                break 'wr;
+                            }
+                        }
+                    }
+                }
+                summary.intra_write_read_image_disjoint = wr_disjoint;
+            }
         }
     }
 }
@@ -873,11 +1079,11 @@ pub(in crate::graphics::guest_memory) struct AliasMetadata {
 }
 
 /// Single-pass launch raw chunk, pool, and span collector.
-/// Rejects coarse multi-buffer `group.guest_envelope()` spans > 2 MiB so
-/// `visit_launch_pool_spans` splits them into per-buffer `guest_spans()`, while
-/// recognizing indivisible > 2 MiB single-buffer spans without falling back to
-/// `point.physical.iter()`. Ready for Track 2's `visit_launch_guest_chunks` hook
-/// via `raw_chunks.or_seg(seg, bits)`.
+/// Uses precomputed `visit_launch_guest_chunks` + `visit_launch_pool_serials`
+/// directly and avoids `visit_launch_pool_spans` completely whenever the launch
+/// envelope fits within 2 MiB (or `program_raw_spans` has already overflowed).
+/// For huge envelopes (> 2 MiB), runs at most one `visit_launch_pool_spans` pass
+/// and never retries or falls back to `physical.iter()` when `chunks_resolved`.
 #[allow(clippy::too_many_arguments)]
 fn collect_launch_raw_footprint(
     physical: &nvn::PhysicalAccesses,
@@ -908,97 +1114,98 @@ fn collect_launch_raw_footprint(
         raw_chunks.or_seg(seg, bits);
         true
     });
-    if chunks_resolved && pools_resolved && !*program_raw_spans_complete {
-        return;
-    }
 
-    const SPLIT_THRESHOLD: u64 = 2 * 1024 * 1024;
-    let mut indivisible: smallvec::SmallVec<[(u64, u64); 4]> = smallvec::SmallVec::new();
-    let mut spans_ok = false;
-    for _attempt in 0..5 {
-        if !chunks_resolved {
-            raw_chunks.clear();
+    if chunks_resolved && pools_resolved {
+        if !*program_raw_spans_complete {
+            return;
         }
-        if !pools_resolved {
-            raw_pools.clear();
-            *raw_pools_complete = true;
+        if env.end.saturating_sub(env.start) <= SPLIT_THRESHOLD {
+            record_program_raw_span(
+                program_raw_spans,
+                program_raw_spans_complete,
+                env.start,
+                env.end,
+            );
+            return;
         }
         let mut rejected_env: Option<(u64, u64)> = None;
-        let mut pool_miss = false;
         let ok = physical.visit_launch_pool_spans(|start, end| {
+            if !*program_raw_spans_complete {
+                return true;
+            }
             let len = end.saturating_sub(start);
             if len > SPLIT_THRESHOLD
-                && !indivisible.contains(&(start, end))
                 && !rejected_env
                     .is_some_and(|(rs, re)| rs <= start && end <= re && (start, end) != (rs, re))
             {
                 rejected_env = Some((start, end));
                 return false;
             }
-            if !chunks_resolved {
-                raw_chunks.mark_range(start, end);
+            record_program_raw_span(program_raw_spans, program_raw_spans_complete, start, end);
+            true
+        });
+        if !ok {
+            *program_raw_spans_complete = false;
+            program_raw_spans.clear();
+        }
+        return;
+    }
+
+    if chunks_resolved {
+        raw_pools.clear();
+        let ok = physical.visit_launch_pool_spans(|start, end| {
+            let Some(serial) = lookup_pool(pool_phys, last_pool, start, end) else {
+                return false;
+            };
+            if !raw_pools.contains(&serial) {
+                raw_pools.push(serial);
             }
             if *program_raw_spans_complete {
-                record_program_raw_span(program_raw_spans, program_raw_spans_complete, start, end);
-            }
-            if !pools_resolved && !pool_miss {
-                if let Some(serial) = lookup_pool(pool_phys, last_pool, start, end) {
-                    if !raw_pools.contains(&serial) {
-                        raw_pools.push(serial);
-                    }
+                if end.saturating_sub(start) > SPLIT_THRESHOLD {
+                    *program_raw_spans_complete = false;
+                    program_raw_spans.clear();
                 } else {
-                    pool_miss = true;
+                    record_program_raw_span(
+                        program_raw_spans,
+                        program_raw_spans_complete,
+                        start,
+                        end,
+                    );
                 }
             }
             true
         });
-        if ok {
-            if !pools_resolved {
-                *raw_pools_complete = !pool_miss;
-            }
-            spans_ok = true;
-            break;
-        }
-        // `visit_launch_pool_spans` returned `false` immediately after rejecting
-        // `rejected_env`: that span has `spans.len() <= 1` or is a single
-        // `buffer_operand` (no holes), so accept it directly on the next pass.
-        let Some(failed_span) = rejected_env else {
-            break;
-        };
-        if indivisible.len() < 4 && !indivisible.contains(&failed_span) {
-            indivisible.push(failed_span);
-        } else {
-            break;
-        }
-    }
-    if !spans_ok {
-        if !chunks_resolved {
-            raw_chunks.clear();
-        }
-        if !pools_resolved {
+        if !ok {
             raw_pools.clear();
-            *raw_pools_complete = true;
+            *raw_pools_complete = false;
+            *program_raw_spans_complete = false;
+            program_raw_spans.clear();
         }
-        for access in physical.iter() {
-            if access.size == 0 {
-                continue;
-            }
-            let start = access.address;
-            let end = start.saturating_add(access.size);
-            if !chunks_resolved {
-                raw_chunks.mark_range(start, end);
-            }
-            if *program_raw_spans_complete {
-                record_program_raw_span(program_raw_spans, program_raw_spans_complete, start, end);
-            }
-            if !pools_resolved && *raw_pools_complete {
-                if let Some(serial) = lookup_pool(pool_phys, last_pool, start, end) {
-                    if !raw_pools.contains(&serial) {
-                        raw_pools.push(serial);
-                    }
-                } else {
-                    *raw_pools_complete = false;
+        return;
+    }
+
+    raw_chunks.clear();
+    if !pools_resolved {
+        raw_pools.clear();
+        *raw_pools_complete = true;
+    }
+    for access in physical.iter() {
+        if access.size == 0 {
+            continue;
+        }
+        let start = access.address;
+        let end = start.saturating_add(access.size);
+        raw_chunks.mark_range(start, end);
+        if *program_raw_spans_complete {
+            record_program_raw_span(program_raw_spans, program_raw_spans_complete, start, end);
+        }
+        if !pools_resolved && *raw_pools_complete {
+            if let Some(serial) = lookup_pool(pool_phys, last_pool, start, end) {
+                if !raw_pools.contains(&serial) {
+                    raw_pools.push(serial);
                 }
+            } else {
+                *raw_pools_complete = false;
             }
         }
     }
