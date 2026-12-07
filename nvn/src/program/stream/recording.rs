@@ -218,6 +218,7 @@ fn plan_rp_copy_hoists(
     stop: usize,
     outputs: &outputs::Pending,
     hoisted: &mut std::collections::VecDeque<usize>,
+    need_run_end: bool,
 ) -> usize {
     let Op::Launch(head_launch) = entries[head_index].op else {
         return head_index + 1;
@@ -225,6 +226,47 @@ fn plan_rp_copy_hoists(
     let Some(head_draw) = head_launch.draw() else {
         return head_index + 1;
     };
+    let has_copy = entries[(head_index + 1)..stop]
+        .iter()
+        .any(|e| matches!(e.op, Op::Copy { .. }));
+    if !has_copy {
+        if !need_run_end {
+            return head_index + 1;
+        }
+        let mut run_end = head_index + 1;
+        for idx in (head_index + 1)..stop {
+            let next = entries[idx];
+            if next.report_cut {
+                break;
+            }
+            match next.op {
+                Op::Launch(launch) => {
+                    if outputs.before(next.op, next.gate).is_some() {
+                        break;
+                    }
+                    let Some(draw) = launch.draw() else {
+                        break;
+                    };
+                    if launch.shader_storage_writes() || !same_draw_target(head_draw, draw) {
+                        break;
+                    }
+                    run_end = idx + 1;
+                }
+                Op::Clear(c)
+                    if next.gate.is_none()
+                        && c.layers == 1
+                        && outputs.before(next.op, next.gate).is_none() =>
+                {
+                    run_end = idx + 1;
+                }
+                Op::SampleBoundary(..) | Op::SampleReport(..) | Op::Timestamp(_) => {
+                    run_end = idx + 1;
+                }
+                _ => break,
+            }
+        }
+        return run_end;
+    }
     let mut prior_reads: smallvec::SmallVec<[(vk::Buffer, u64, u64); 32]> =
         smallvec::SmallVec::new();
     let mut prior_writes: smallvec::SmallVec<[(vk::Buffer, u64, u64); 16]> =
@@ -694,8 +736,9 @@ fn record_prepared<'a>(
                 }
                 _ => {}
             }
-            buffers.join(buffers::scope(entry.op, entry.gate));
-            if buffers::scope(entry.op, entry.gate).scope.write {
+            let op_scope = buffers::scope(entry.op, entry.gate);
+            buffers.join(op_scope);
+            if op_scope.scope.write {
                 buffers::visit_execution(entry.op, entry.gate, |span, scope| {
                     if scope.write
                         && (span.buffer.raw_host.is_some() || span.buffer.memory.is_host_imported())
@@ -731,7 +774,7 @@ fn record_prepared<'a>(
     let mut outputs = outputs::Pending::default();
     let mut dependencies = dependencies::Pending::default();
     let mut seen = Hazards::scratch();
-    let mut images = Images::default();
+    let mut images = Images::scratch();
     let mut rendering = Rendering::ordinary(true);
     if pass_timing::active()
         && (!native.peek().is_none()
@@ -821,24 +864,26 @@ fn record_prepared<'a>(
                     if is_secondary {
                         // Emit exact in-CB buffer hazards before executing the
                         // reusable secondary CB inline (zero primary CB split).
-                        let deps = seen.read_only(|visit| {
-                            for entry in draws {
-                                let Op::Launch(launch) = entry.op else {
-                                    unreachable!()
-                                };
-                                launch.visit_buffer_uses(|use_| visit(use_.span, use_.scope));
-                                if let Some(gate) = entry.gate {
-                                    visit(
-                                        &gate.read().span,
-                                        crate::hazards::Scope::new(
-                                            vk::PipelineStageFlags2::COMPUTE_SHADER,
-                                            vk::AccessFlags2::SHADER_STORAGE_READ,
-                                            false,
-                                        ),
-                                    );
-                                }
+                        let mut deps = smallvec::SmallVec::new();
+                        for entry in draws {
+                            let Op::Launch(launch) = entry.op else {
+                                unreachable!()
+                            };
+                            launch.visit_buffer_uses(|use_| {
+                                seen.read_only_span(use_.span, use_.scope, &mut deps);
+                            });
+                            if let Some(gate) = entry.gate {
+                                seen.read_only_span(
+                                    &gate.read().span,
+                                    crate::hazards::Scope::new(
+                                        vk::PipelineStageFlags2::COMPUTE_SHADER,
+                                        vk::AccessFlags2::SHADER_STORAGE_READ,
+                                        false,
+                                    ),
+                                    &mut deps,
+                                );
                             }
-                        });
+                        }
                         super::super::encode::synchronize_buffers(
                             ctx,
                             cmd,
@@ -1135,6 +1180,7 @@ fn record_prepared<'a>(
                                 stop,
                                 &outputs,
                                 &mut hoisted,
+                                seen.has_writers(),
                             );
                             if !hoisted.is_empty() {
                                 for &copy_idx in &hoisted {
@@ -1174,13 +1220,12 @@ fn record_prepared<'a>(
                                         | vk::AccessFlags2::INDIRECT_COMMAND_READ,
                                     false,
                                 );
-                                let deps = seen.read_only(|visit| {
-                                    for &copy_idx in &hoisted {
-                                        if let Op::Copy { dst, .. } = entries[copy_idx].op {
-                                            visit(dst, read_scope);
-                                        }
+                                let mut deps = smallvec::SmallVec::new();
+                                for &copy_idx in &hoisted {
+                                    if let Op::Copy { dst, .. } = entries[copy_idx].op {
+                                        seen.read_only_span(dst, read_scope, &mut deps);
                                     }
-                                });
+                                }
                                 super::super::encode::synchronize_buffers(
                                     ctx,
                                     cmd,
@@ -1192,31 +1237,33 @@ fn record_prepared<'a>(
                             // readonly draws in ONE coalesced barrier before vkCmdBeginRendering,
                             // preventing lazy per-draw mid-RP Cut::BufferDependency splits.
                             if run_end > cur_index + 1 && seen.has_writers() {
-                                let pre_deps = seen.read_only(|visit| {
-                                    for idx in (cur_index + 1)..run_end {
-                                        let next = entries[idx];
-                                        if let Op::Launch(launch) = next.op
-                                            && launch.draw().is_some()
-                                            && !launch.shader_storage_writes()
+                                let mut pre_deps = smallvec::SmallVec::new();
+                                for idx in (cur_index + 1)..run_end {
+                                    let next = entries[idx];
+                                    if let Op::Launch(launch) = next.op
+                                        && launch.draw().is_some()
+                                        && !launch.shader_storage_writes()
+                                    {
+                                        buffers::visit_execution(
+                                            next.op,
+                                            next.gate,
+                                            |span, scope| {
+                                                if !scope.write {
+                                                    seen.read_only_span(span, scope, &mut pre_deps);
+                                                }
+                                            },
+                                        );
+                                        if let Some(use_) =
+                                            next.gate.and_then(|g| g.read_for(next.op))
                                         {
-                                            buffers::visit_execution(
-                                                next.op,
-                                                next.gate,
-                                                &mut |span: &crate::allocation::Span,
-                                                      scope: crate::hazards::Scope| {
-                                                    if !scope.write {
-                                                        visit(span, scope);
-                                                    }
-                                                },
+                                            seen.read_only_span(
+                                                &use_.span,
+                                                use_.scope,
+                                                &mut pre_deps,
                                             );
-                                            if let Some(use_) =
-                                                next.gate.and_then(|g| g.read_for(next.op))
-                                            {
-                                                visit(&use_.span, use_.scope);
-                                            }
                                         }
                                     }
-                                });
+                                }
                                 if !pre_deps.is_empty() {
                                     super::super::encode::synchronize_buffers(
                                         ctx,
@@ -1229,11 +1276,14 @@ fn record_prepared<'a>(
                             // Pre-flush non-framebuffer dependency domains once before
                             // vkCmdBeginRendering when an upcoming non-global barrier in this
                             // same-target readonly run would otherwise force an out-of-RP cut.
-                            let pre_bits =
-                                plan_rp_pre_barriers(&entries, cur_index, stop, &outputs, &hoisted);
-                            let flush_bits = dependencies.pre_rp_flush_needed(pre_bits);
-                            if flush_bits != 0 {
-                                dependencies.pre_rp_flush(flush_bits, ctx, cmd, &mut rendering);
+                            if dependencies.pre_rp_flush_needed(u32::MAX) != 0 {
+                                let pre_bits = plan_rp_pre_barriers(
+                                    &entries, cur_index, stop, &outputs, &hoisted,
+                                );
+                                let flush_bits = dependencies.pre_rp_flush_needed(pre_bits);
+                                if flush_bits != 0 {
+                                    dependencies.pre_rp_flush(flush_bits, ctx, cmd, &mut rendering);
+                                }
                             }
                         }
                         let load_clears = if fused_clear
@@ -1395,7 +1445,7 @@ fn record_prepared<'a>(
     for cmd in executed_secondaries {
         chain.track_secondary(cmd);
     }
-    let (writes, seed_images) = images.finish();
+    let (writes, seed_images) = images.finish_vecs();
     let samples = Arc::new(samples.finish()?);
     let pass_timing = rendering.finish_pass_timing();
     Ok(Recorded {
@@ -1421,8 +1471,8 @@ fn record_prepared<'a>(
         detile_work,
         depth_route_ids: Box::default(),
         buffer_work,
-        writes: writes.collect(),
-        seed_images: seed_images.collect(),
+        writes,
+        seed_images,
         has_shaders,
         scene,
         published_reads,

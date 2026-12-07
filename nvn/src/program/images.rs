@@ -9,7 +9,11 @@ use crate::{
 };
 use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
 use platform::fast_hash::FastHashMap;
-use std::collections::hash_map::Entry;
+use std::{
+    cell::RefCell,
+    collections::hash_map::Entry,
+    ops::{Deref, DerefMut},
+};
 
 #[derive(Clone, Copy)]
 pub(crate) struct LastWrite {
@@ -38,7 +42,61 @@ pub(super) struct Images {
     seeds: FastHashMap<vk::Image, Surface>,
 }
 
+thread_local! {
+    static TLS_IMAGES: RefCell<Option<Images>> = const { RefCell::new(None) };
+}
+
+pub(super) struct ScratchImages(Option<Images>);
+
+impl Deref for ScratchImages {
+    type Target = Images;
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().unwrap()
+    }
+}
+
+impl DerefMut for ScratchImages {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0.as_mut().unwrap()
+    }
+}
+
+impl Drop for ScratchImages {
+    fn drop(&mut self) {
+        if let Some(mut images) = self.0.take() {
+            images.state.clear();
+            images.writes.clear();
+            images.seeds.clear();
+            let _ = TLS_IMAGES.try_with(|cell| {
+                if let Ok(mut slot) = cell.try_borrow_mut()
+                    && slot.is_none()
+                {
+                    *slot = Some(images);
+                }
+            });
+        }
+    }
+}
+
+impl ScratchImages {
+    pub(super) fn finish_vecs(mut self) -> (Vec<Surface>, Vec<Surface>) {
+        let images = self.0.as_mut().unwrap();
+        let writes: Vec<Surface> = images.writes.drain().map(|(_, s)| s).collect();
+        let seeds: Vec<Surface> = images.seeds.drain().map(|(_, s)| s).collect();
+        (writes, seeds)
+    }
+}
+
 impl Images {
+    pub(super) fn scratch() -> ScratchImages {
+        let existing = TLS_IMAGES
+            .try_with(|cell| cell.try_borrow_mut().ok().and_then(|mut slot| slot.take()))
+            .ok()
+            .flatten();
+        ScratchImages(Some(existing.unwrap_or_default()))
+    }
     pub(super) fn written(&self, image: vk::Image) -> bool {
         self.state
             .get(&image)
@@ -96,7 +154,8 @@ impl Images {
         continue_rendering: bool,
     ) -> [u64; 3] {
         let mut work = [0; 3];
-        let mut barriers = Vec::new();
+        let mut barriers: smallvec::SmallVec<[vk::ImageMemoryBarrier2<'static>; 4]> =
+            smallvec::SmallVec::new();
         let mut barrier_ctx: Option<&crate::context::Context> = None;
         for use_ in uses {
             let image = &use_.surface.0;
@@ -104,16 +163,17 @@ impl Images {
             // Publication belongs to this original admission, including the
             // shader-reader fast path that intentionally preserves absence.
             self.seed(&use_.surface);
-            if write {
-                self.publish(&use_.surface);
-            }
             if continue_rendering && use_.attachment_only {
                 // Attachment accesses are raster ordered inside one instance.
                 work[2] += 1;
+                let mut need_publish = false;
                 match self.state.entry(image.handle) {
                     Entry::Occupied(mut slot) => {
                         let s = slot.get_mut();
                         if write {
+                            if !s.written_in_stream {
+                                need_publish = true;
+                            }
                             let lw = s.last_write.get_or_insert(LastWrite {
                                 stages: P::empty(),
                                 access: A::empty(),
@@ -128,6 +188,9 @@ impl Images {
                         }
                     }
                     Entry::Vacant(slot) => {
+                        if write {
+                            need_publish = true;
+                        }
                         slot.insert(if write {
                             ImageState {
                                 last_write: Some(LastWrite {
@@ -148,10 +211,14 @@ impl Images {
                         });
                     }
                 }
+                if need_publish {
+                    self.publish(&use_.surface);
+                }
                 continue;
             }
             let ext_stages = image_all_stages(&image.ctx.caps);
             let shaders = shader_stages(&image.ctx.caps);
+            let mut need_publish = false;
             match self.state.entry(image.handle) {
                 Entry::Vacant(slot) if !write && use_.shader_read => {
                     work[0] += 1;
@@ -166,6 +233,7 @@ impl Images {
                 Entry::Vacant(slot) => {
                     if write {
                         work[1] += 1;
+                        need_publish = true;
                     }
                     barrier_ctx = Some(&image.ctx);
                     barriers.push(image.barrier_exact_info(
@@ -221,6 +289,9 @@ impl Images {
                         }
                     } else {
                         work[1] += 1;
+                        if !s.written_in_stream {
+                            need_publish = true;
+                        }
                         let (mut src_stages, src_access) = match s.last_write {
                             Some(lw) => (lw.stages, lw.access),
                             // Prior write occurred before this stream; include
@@ -249,6 +320,9 @@ impl Images {
                         s.written_in_stream = true;
                     }
                 }
+            }
+            if need_publish {
+                self.publish(&use_.surface);
             }
         }
         if let Some(ctx) = barrier_ctx
@@ -415,8 +489,10 @@ impl Images {
     /// Emit exact `shader_read_release_exact` barriers ONLY for sampleable/storage
     /// images written in this stream whose latest write is not already visible to
     /// shader stages.
-    pub(super) fn tail_releases(&self) -> Vec<vk::ImageMemoryBarrier2<'static>> {
-        let mut barriers = Vec::new();
+    pub(super) fn tail_releases(
+        &self,
+    ) -> smallvec::SmallVec<[vk::ImageMemoryBarrier2<'static>; 4]> {
+        let mut barriers = smallvec::SmallVec::new();
         for (handle, surface) in &self.writes {
             if !surface
                 .0

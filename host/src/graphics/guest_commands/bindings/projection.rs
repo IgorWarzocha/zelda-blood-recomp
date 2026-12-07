@@ -45,11 +45,11 @@ impl<'a> BindingProjection<'a> {
                 if let Some(written) = &registers.patch.writes[stage]
                     && written.contains(slot)
                 {
-                    return &registers.stages[stage];
+                    return registers.stages[stage].as_ref();
                 }
             }
         }
-        &self.incoming.stages[self.stage]
+        self.incoming.stages[self.stage].as_ref()
     }
 
     #[inline]
@@ -72,7 +72,7 @@ impl<'a> BindingProjection<'a> {
                     .map_or(0, |m| table.mask(m.words()));
                 let selected = remaining & mask;
                 if selected != 0 {
-                    visit(selected, &registers.stages[stage]);
+                    visit(selected, registers.stages[stage].as_ref());
                     remaining &= !selected;
                     if remaining == 0 {
                         return;
@@ -86,7 +86,7 @@ impl<'a> BindingProjection<'a> {
                 .map_or(0, |m| table.mask(m.words()));
         }
         if remaining != 0 {
-            visit(remaining, &self.incoming.stages[stage]);
+            visit(remaining, self.incoming.stages[stage].as_ref());
         }
     }
 
@@ -182,6 +182,16 @@ impl OutputBindings {
         }
         let mut out: Option<Registers> = None;
         for &(stage, slot) in &self.writes {
+            let written = incoming.patch.contains(stage, slot);
+            if !self.has_deferred {
+                if written && incoming.stages[stage].slot_eq(&self.local.stages[stage], slot) {
+                    continue;
+                }
+                let value = self.local.stages[stage].value(slot);
+                out.get_or_insert_with(|| (**incoming).clone())
+                    .set(stage, slot, value);
+                continue;
+            }
             let value = match self.local.stages[stage].value(slot) {
                 Value::Deferred(address) => Value::Handle(
                     *values
@@ -190,9 +200,6 @@ impl OutputBindings {
                 ),
                 value => value,
             };
-            let written = incoming.patch.writes[stage]
-                .as_ref()
-                .is_some_and(|mask| mask.contains(slot));
             if !written || !slot_matches(&incoming.stages[stage], slot, &value) {
                 out.get_or_insert_with(|| (**incoming).clone())
                     .set(stage, slot, value);

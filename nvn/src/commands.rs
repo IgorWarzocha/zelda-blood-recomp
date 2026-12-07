@@ -85,7 +85,7 @@ pub(crate) enum Op {
 /// Avoids hashing on consecutive identical mappings; cleared on detached rollback.
 #[derive(Default)]
 pub(crate) struct RecentMappings {
-    ptrs: [usize; 4],
+    ptrs: [usize; 8],
     next: u8,
 }
 
@@ -97,14 +97,14 @@ impl RecentMappings {
 
     #[inline]
     pub(crate) fn remember(&mut self, ptr: usize) {
-        let idx = usize::from(self.next & 3);
+        let idx = usize::from(self.next & 7);
         self.ptrs[idx] = ptr;
         self.next = self.next.wrapping_add(1);
     }
 
     #[inline]
     pub(crate) fn clear(&mut self) {
-        self.ptrs = [0; 4];
+        self.ptrs = [0; 8];
         self.next = 0;
     }
 }

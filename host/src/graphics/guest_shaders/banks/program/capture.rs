@@ -4,8 +4,8 @@ use super::super::tables::TableProof;
 use super::*;
 use std::hash::Hasher;
 
-const THREAD_SPARSE_CACHE_SETS: usize = 128;
-const THREAD_SPARSE_CACHE_WAYS: usize = 2;
+const THREAD_SPARSE_CACHE_SETS: usize = 512;
+const THREAD_SPARSE_CACHE_WAYS: usize = 4;
 const THREAD_SPARSE_CACHE_LEN: usize = THREAD_SPARSE_CACHE_SETS * THREAD_SPARSE_CACHE_WAYS;
 
 struct SparseCacheEntry {
@@ -13,13 +13,15 @@ struct SparseCacheEntry {
     data: nvn::SparseData,
 }
 
-struct ThreadSparseCache {
+struct ThreadSparse {
+    scratch: Vec<(u16, u32)>,
     entries: Vec<Option<SparseCacheEntry>>,
 }
 
-impl ThreadSparseCache {
+impl ThreadSparse {
     const fn new() -> Self {
         Self {
+            scratch: Vec::new(),
             entries: Vec::new(),
         }
     }
@@ -30,13 +32,19 @@ impl ThreadSparseCache {
             self.entries.resize_with(THREAD_SPARSE_CACHE_LEN, || None);
         }
     }
+
+    #[inline]
+    fn put_scratch(&mut self, mut buf: Vec<(u16, u32)>) {
+        buf.clear();
+        if buf.capacity() <= 4096 && buf.capacity() >= self.scratch.capacity() {
+            self.scratch = buf;
+        }
+    }
 }
 
 thread_local! {
-    static THREAD_SPARSE_SCRATCH: std::cell::RefCell<Vec<(u16, u32)>> =
-        std::cell::RefCell::new(Vec::with_capacity(256));
-    static THREAD_SPARSE_CACHE: std::cell::RefCell<ThreadSparseCache> =
-        const { std::cell::RefCell::new(ThreadSparseCache::new()) };
+    static THREAD_SPARSE: std::cell::RefCell<ThreadSparse> =
+        const { std::cell::RefCell::new(ThreadSparse::new()) };
 }
 
 #[inline]
@@ -50,42 +58,40 @@ fn sparse_words_hash(len: usize, words: &[(u16, u32)]) -> u64 {
     h.finish()
 }
 
-fn intern_sparse_data(len: usize, words: &[(u16, u32)]) -> nvn::SparseData {
-    let hash = sparse_words_hash(len, words);
+/// Intern `words` and return the scratch buffer in a single `THREAD_SPARSE` borrow.
+fn intern_and_return_sparse_data(len: usize, words: Vec<(u16, u32)>) -> nvn::SparseData {
+    let hash = sparse_words_hash(len, &words);
     let base = ((hash as usize) & (THREAD_SPARSE_CACHE_SETS - 1)) * THREAD_SPARSE_CACHE_WAYS;
-    let hit = THREAD_SPARSE_CACHE.with(|cell| {
-        let mut cache = cell.borrow_mut();
-        if cache.entries.is_empty() {
-            return None;
-        }
-        for way in 0..THREAD_SPARSE_CACHE_WAYS {
-            let idx = base + way;
-            if let Some(entry) = &cache.entries[idx]
-                && entry.hash == hash
-                && entry.data.len() == len
-                && entry.data.words() == words
-            {
-                let data = entry.data.clone();
-                if way != 0 {
-                    cache.entries.swap(base, idx);
+    let mut evicted = None;
+    let data = THREAD_SPARSE.with(|cell| {
+        let mut tl = cell.borrow_mut();
+        if !tl.entries.is_empty() {
+            for way in 0..THREAD_SPARSE_CACHE_WAYS {
+                let idx = base + way;
+                if let Some(entry) = &tl.entries[idx]
+                    && entry.hash == hash
+                    && entry.data.len() == len
+                    && entry.data.words() == words.as_slice()
+                {
+                    let data = entry.data.clone();
+                    if way != 0 {
+                        tl.entries.swap(base, idx);
+                    }
+                    tl.put_scratch(words);
+                    return data;
                 }
-                return Some(data);
             }
         }
-        None
-    });
-    if let Some(data) = hit {
-        return data;
-    }
-    let data = nvn::SparseData::new_prevalidated_sorted(len, words.to_vec());
-    let evicted = THREAD_SPARSE_CACHE.with(|cell| {
-        let mut cache = cell.borrow_mut();
-        cache.ensure_init();
-        let old = cache.entries[base].replace(SparseCacheEntry {
+        let data = nvn::SparseData::new_prevalidated_sorted(len, words.to_vec());
+        tl.ensure_init();
+        evicted = tl.entries[base + THREAD_SPARSE_CACHE_WAYS - 1].take();
+        tl.entries[base..base + THREAD_SPARSE_CACHE_WAYS].rotate_right(1);
+        tl.entries[base] = Some(SparseCacheEntry {
             hash,
             data: data.clone(),
         });
-        std::mem::replace(&mut cache.entries[base + 1], old)
+        tl.put_scratch(words);
+        data
     });
     drop(evicted);
     data
@@ -93,8 +99,9 @@ fn intern_sparse_data(len: usize, words: &[(u16, u32)]) -> nvn::SparseData {
 
 #[inline]
 fn take_sparse_scratch(min_cap: usize) -> Vec<(u16, u32)> {
-    THREAD_SPARSE_SCRATCH.with(|cell| {
-        let mut buf = std::mem::take(&mut *cell.borrow_mut());
+    let min_cap = min_cap.max(256);
+    THREAD_SPARSE.with(|cell| {
+        let mut buf = std::mem::take(&mut cell.borrow_mut().scratch);
         if buf.capacity() < min_cap {
             buf.reserve(min_cap - buf.capacity());
         }
@@ -103,16 +110,10 @@ fn take_sparse_scratch(min_cap: usize) -> Vec<(u16, u32)> {
 }
 
 #[inline]
-fn return_sparse_scratch(mut buf: Vec<(u16, u32)>) {
-    buf.clear();
-    if buf.capacity() <= 4096 {
-        THREAD_SPARSE_SCRATCH.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            if buf.capacity() >= slot.capacity() {
-                *slot = buf;
-            }
-        });
-    }
+fn return_sparse_scratch(buf: Vec<(u16, u32)>) {
+    THREAD_SPARSE.with(|cell| {
+        cell.borrow_mut().put_scratch(buf);
+    });
 }
 
 #[derive(Default)]
@@ -265,6 +266,7 @@ impl Bytes {
         // At most eight root tables and four resource tables in a compute
         // driver bank. Each bit qualifies an entire prefix of up to 128 slots.
         let mut changed = 0u16;
+        let mut prior_cursor = 0usize;
         for (i, (run, proof)) in self.runs.iter().zip(proofs).enumerate() {
             let sources = run.sources(input, sparse);
             let same = sources.qualify(run.input, proof);
@@ -282,7 +284,7 @@ impl Bytes {
                             );
                         }
                         if let Some(prior) = prior {
-                            unchanged.copy_sparse(&mut rebuilt, prior);
+                            unchanged.copy_sparse(&mut rebuilt, prior, &mut prior_cursor);
                         } else {
                             // Overlapping dense destinations must replay the
                             // prefix; each run cannot borrow its own words.
@@ -297,7 +299,7 @@ impl Bytes {
                     emit_before(out, run.at, &mut literal_emitted, &mut launch_cursor);
                 }
                 if same && let Some(prior) = prior {
-                    run.copy_sparse(out, prior);
+                    run.copy_sparse(out, prior, &mut prior_cursor);
                 } else {
                     run.write(out, &sources)?;
                 }
@@ -330,8 +332,7 @@ impl Bytes {
             stats.banks += 1;
             stats.dense_bytes += self.len as u64;
             stats.words += words.len() as u64;
-            let data = intern_sparse_data(self.len, &words);
-            return_sparse_scratch(words);
+            let data = intern_and_return_sparse_data(self.len, words);
             return Ok((Some(Payload::Sparse(data)), data_changed, prior.is_some()));
         }
         Ok((Some(out.finish(self.len)), data_changed, false))
@@ -339,16 +340,19 @@ impl Bytes {
 }
 
 impl Run {
-    fn copy_sparse(&self, out: &mut Output, prior: &[(u16, u32)]) {
+    fn copy_sparse(&self, out: &mut Output, prior: &[(u16, u32)], cursor: &mut usize) {
         let Output::Sparse(words) = out else {
             unreachable!()
         };
-        // The compiled sparse layout proves run and literal/launch disjointness.
+        // The compiled sparse layout proves run and literal/launch disjointness,
+        // and runs are ordered by ascending `self.at`.
+        let tail = &prior[*cursor..];
         let end = self.at + usize::from(self.count) * usize::from(self.stride);
-        let first = prior.partition_point(|&(at, _)| usize::from(at) < self.at);
-        let rest = &prior[first..];
-        let borrowed = &rest[..rest.partition_point(|&(at, _)| usize::from(at) < end)];
-        words.extend_from_slice(borrowed);
+        let first = tail.partition_point(|&(at, _)| usize::from(at) < self.at);
+        let rest = &tail[first..];
+        let len = rest.partition_point(|&(at, _)| usize::from(at) < end);
+        words.extend_from_slice(&rest[..len]);
+        *cursor += first + len;
     }
 
     fn sources<'a>(&self, input: &'a dyn BindingRead, sparse: bool) -> TableSources<'a> {

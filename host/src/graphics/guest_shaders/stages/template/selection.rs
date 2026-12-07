@@ -3,7 +3,7 @@
 use super::*;
 
 #[derive(Clone, Default)]
-pub(in crate::graphics) struct StageSite(Arc<Site>);
+pub(in crate::graphics) struct StageSite(Option<Arc<Site>>);
 
 #[derive(Default)]
 struct SiteCapture {
@@ -13,12 +13,9 @@ struct SiteCapture {
 
 #[derive(Default)]
 struct Site {
-    /// Lazily distinguishes one-shot/ephemeral draws (which bypass `capture.lock()`
-    /// and use worker-local `THREAD_GEOMETRY`) from reused command-list sites.
-    seen: std::sync::atomic::AtomicBool,
     capture: Mutex<SiteCapture>,
     /// Lazily allocated on first `StageSite::packet` miss (~10 KB struct avoided on
-    /// every ephemeral draw that hits `StageTemplate::packets` / `THREAD_PUBLICATION`).
+    /// every draw that hits `StageTemplate::packets` / `THREAD_PUBLICATION`).
     publication: Mutex<Option<Box<resident::Publication>>>,
 }
 
@@ -33,7 +30,7 @@ struct Prior {
 /// Hash-indexed by `(directories, null_descriptor, words)` for O(1) lookup with one upgrade.
 const TEMPLATE_MATERIALS_LIMIT: usize = 1024;
 const THREAD_TMPL_MAT_SETS: usize = 512;
-const THREAD_TMPL_MAT_WAYS: usize = 2;
+const THREAD_TMPL_MAT_WAYS: usize = 4;
 const THREAD_TMPL_MAT_LEN: usize = THREAD_TMPL_MAT_SETS * THREAD_TMPL_MAT_WAYS;
 
 struct ThreadTemplateMaterial {
@@ -107,14 +104,18 @@ fn remember_thread_tmpl_mat(
                 return;
             }
         }
-        if cache.entries[base]
-            .as_ref()
-            .is_none_or(|e| e.prior.product.strong_count() == 0)
-        {
-            cache.entries[base] = Some(fresh);
+        if let Some(dead) = (0..THREAD_TMPL_MAT_WAYS).find(|&way| {
+            cache.entries[base + way]
+                .as_ref()
+                .is_none_or(|e| e.prior.product.strong_count() == 0)
+        }) {
+            cache.entries[base + dead] = Some(fresh);
+            if dead != 0 {
+                cache.entries.swap(base, base + dead);
+            }
         } else {
-            let prev = cache.entries[base].replace(fresh);
-            cache.entries[base + 1] = prev;
+            cache.entries[base..base + THREAD_TMPL_MAT_WAYS].rotate_right(1);
+            cache.entries[base] = Some(fresh);
         }
     });
 }
@@ -127,21 +128,12 @@ struct TemplateMaterialTable {
 }
 
 #[inline]
-fn material_loan_key(words: &[Option<u32>], directories: [u64; 2], null_descriptor: bool) -> u64 {
-    use std::hash::Hasher;
-    let mut h = platform::fast_hash::FastHasher::default();
-    h.write_u64(directories[0]);
-    h.write_u64(directories[1]);
-    h.write_u64(u64::from(null_descriptor));
-    h.write_usize(words.len());
-    for word in words {
-        let encoded = match word {
-            Some(v) => (1u64 << 32) | u64::from(*v),
-            None => 0,
-        };
-        h.write_u64(encoded);
-    }
-    h.finish()
+fn material_loan_key(words_hash: u64, directories: [u64; 2], null_descriptor: bool) -> u64 {
+    let mut h = words_hash.wrapping_mul(0x517c_c1b7_2722_0a95);
+    h ^= directories[0].wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    h ^= directories[1].wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= u64::from(null_descriptor);
+    h ^ (h >> 32)
 }
 
 #[derive(Default)]
@@ -153,11 +145,12 @@ impl TemplateMaterials {
     pub(super) fn lend(
         &self,
         words: &Arc<[Option<u32>]>,
+        words_hash: u64,
         directories: [u64; 2],
         null_descriptor: bool,
         scope: &Arc<DescriptorScope>,
     ) -> Option<materials::Selected> {
-        let key_hash = material_loan_key(words, directories, null_descriptor);
+        let key_hash = material_loan_key(words_hash, directories, null_descriptor);
         let owner_ptr = self as *const Self as usize;
         let base = thread_tmpl_mat_set(owner_ptr, key_hash);
         let scope_ptr = Arc::as_ptr(scope);
@@ -255,9 +248,10 @@ impl TemplateMaterials {
         selected: &materials::Selected,
         scope: &Arc<DescriptorScope>,
         words: &Arc<[Option<u32>]>,
+        words_hash: u64,
     ) {
         let key_hash = material_loan_key(
-            &selected.cache_key.words,
+            words_hash,
             selected.cache_key.directories,
             selected.cache_key.null_descriptor,
         );
@@ -310,12 +304,28 @@ impl TemplateMaterials {
 impl StageSite {
     pub(super) const INLINE_BYTES: usize = size_of::<Site>() + 2 * size_of::<usize>();
 
+    #[inline]
+    pub(super) const fn cold() -> Self {
+        Self(None)
+    }
+
+    #[inline]
+    pub(super) fn warm() -> Self {
+        Self(Some(Arc::new(Site::default())))
+    }
+
+    #[inline]
+    pub(super) fn is_cold(&self) -> bool {
+        self.0.is_none()
+    }
+
     pub(super) fn try_cached_packet(
         &self,
         input: &resident::PacketInputs<'_>,
         device: &mut Preparation,
     ) -> Option<Arc<StagePacket>> {
         self.0
+            .as_ref()?
             .publication
             .try_lock()
             .ok()?
@@ -330,8 +340,11 @@ impl StageSite {
         shared_templates: &resident::TemplateCache,
         device: &mut Preparation,
     ) -> Result<Arc<StagePacket>, BootFault> {
-        self.0
-            .publication
+        let Some(site) = self.0.as_ref() else {
+            let mut publication = Box::new(resident::Publication::default());
+            return publication.packet(input, cache, Some(shared_templates), device);
+        };
+        site.publication
             .lock()
             .map_err(fault)?
             .get_or_insert_with(|| Box::new(resident::Publication::default()))
@@ -354,13 +367,12 @@ impl StageSite {
         bindings: &dyn BindingRead,
         launch: Launch,
     ) -> Result<Arc<[Option<u32>]>, BootFault> {
-        if !self.0.seen.load(std::sync::atomic::Ordering::Acquire) {
+        let Some(site) = self.0.as_ref() else {
             let (_, words, _) =
                 super::geometry::values_thread_local(source, program, bindings, launch)?;
             return Ok(words);
-        }
-        let (_, words, _) = self
-            .0
+        };
+        let (_, words, _) = site
             .capture
             .lock()
             .map_err(fault)?
@@ -379,13 +391,13 @@ impl StageSite {
         null_descriptor: bool,
         scope: &Arc<DescriptorScope>,
     ) -> Result<(super::geometry::Capture, Option<materials::Selected>, bool), BootFault> {
-        if !self.0.seen.swap(true, std::sync::atomic::Ordering::AcqRel) {
-            // Cold/ephemeral stage site: skip `capture.lock()` completely and reuse
-            // worker-local `THREAD_GEOMETRY` proofs across consecutive draws in the chunk.
+        let Some(site) = self.0.as_ref() else {
+            // Cold/ephemeral stage site: zero `Arc<Site>` allocation, zero atomic
+            // RMW, zero mutex lock — reuse worker-local `THREAD_GEOMETRY` directly.
             let capture = super::geometry::capture_thread_local(source, program, bindings, launch)?;
             return Ok((capture, None, true));
-        }
-        let mut guard = self.0.capture.lock().map_err(fault)?;
+        };
+        let mut guard = site.capture.lock().map_err(fault)?;
         let capture = guard.inputs.capture(source, program, bindings, launch)?;
         let cold_site = !guard.inputs.is_site_owned();
         let lent = if guard.material.is_empty() {
@@ -450,7 +462,10 @@ impl StageSite {
         scope: &Arc<DescriptorScope>,
         words: &Arc<[Option<u32>]>,
     ) {
-        let mut guard = self.0.capture.lock().unwrap();
+        let Some(site) = self.0.as_ref() else {
+            return;
+        };
+        let mut guard = site.capture.lock().unwrap();
         let entries = &mut guard.material;
         let nominated = selected.nominate();
         entries

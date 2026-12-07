@@ -58,7 +58,7 @@ impl From<Vec<PhysicalUse>> for ShaderInputs {
     }
 }
 
-const INLINE_GROUPS: usize = 12;
+const INLINE_GROUPS: usize = 16;
 
 struct InlineGroups {
     buf: [MaybeUninit<Arc<Group>>; INLINE_GROUPS],
@@ -179,6 +179,8 @@ pub(crate) struct Group {
     guest_pools_len: u8,
     guest_pools_complete: bool,
     clean_image_gen: AtomicU64,
+    ctx_ptr: usize,
+    single_effects: Effects,
     has_guest_access: bool,
     pure_private: bool,
 }
@@ -386,22 +388,23 @@ impl Effects {
 
 impl Group {
     /// A successful loan retains the effects from the original admission walk.
+    #[inline]
     pub fn admit(
         self: &Arc<Self>,
         recorder: &mut crate::Recorder<'_>,
     ) -> Result<Option<Effects>, crate::Error> {
         if self.pure_private {
-            if !Arc::ptr_eq(recorder.ctx, &self.rows.as_slice()[0].range.span.buffer.ctx) {
+            if self.ctx_ptr != Arc::as_ptr(recorder.ctx) as usize {
                 return Err(crate::Error::WrongDevice);
             }
             return Ok(Some(Effects::default()));
         }
-        if let [row] = self.rows.as_slice() {
+        if let GroupRows::One(row) = &self.rows {
             if !recorder.footprint.has_group(self) {
                 recorder.admit_physical(&row.range, true, row.write, false)?;
                 self.remember(recorder);
             }
-            return Ok(Some(Effects::of(row)));
+            return Ok(Some(self.single_effects));
         }
         let Some(plan) = self.plan.as_deref() else {
             return Ok(None);
@@ -749,6 +752,7 @@ impl From<Vec<PhysicalUse>> for PhysicalInputs {
         }
         let rows = rows.into_boxed_slice();
         let first_ctx = &rows[0].range.span.buffer.ctx;
+        let ctx_ptr = Arc::as_ptr(first_ctx) as usize;
         if rows
             .iter()
             .all(|row| is_pure_private(row) && Arc::ptr_eq(&row.range.span.buffer.ctx, first_ctx))
@@ -764,6 +768,8 @@ impl From<Vec<PhysicalUse>> for PhysicalInputs {
                 guest_pools_len: 0,
                 guest_pools_complete: true,
                 clean_image_gen: AtomicU64::new(0),
+                ctx_ptr,
+                single_effects: Effects::default(),
                 has_guest_access: false,
                 pure_private: true,
             })));
@@ -804,6 +810,8 @@ impl From<Vec<PhysicalUse>> for PhysicalInputs {
             guest_pools_len,
             guest_pools_complete,
             clean_image_gen: AtomicU64::new(0),
+            ctx_ptr,
+            single_effects: Effects::default(),
             has_guest_access,
             pure_private: false,
         })))
@@ -908,6 +916,8 @@ impl PhysicalInputs {
         } else {
             ([0; 4], 0, true)
         };
+        let ctx_ptr = Arc::as_ptr(&row.range.span.buffer.ctx) as usize;
+        let single_effects = Effects::of(&row);
         Self::from_groups(Inputs::One(Arc::new(Group {
             rows: GroupRows::One(row),
             plan: None,
@@ -919,6 +929,8 @@ impl PhysicalInputs {
             guest_pools_len,
             guest_pools_complete,
             clean_image_gen: AtomicU64::new(0),
+            ctx_ptr,
+            single_effects,
             has_guest_access,
             pure_private,
         })))
@@ -966,6 +978,7 @@ impl PhysicalInputs {
             return Ok(Self::from(rows));
         }
         let rows = rows.into_boxed_slice();
+        let ctx_ptr = Arc::as_ptr(&slice.span.buffer.ctx) as usize;
         if is_pure_private(&rows[0]) {
             return Ok(Self::from_groups(Inputs::One(Arc::new(Group {
                 rows: GroupRows::Many(rows),
@@ -978,6 +991,8 @@ impl PhysicalInputs {
                 guest_pools_len: 0,
                 guest_pools_complete: true,
                 clean_image_gen: AtomicU64::new(0),
+                ctx_ptr,
+                single_effects: Effects::default(),
                 has_guest_access: false,
                 pure_private: true,
             }))));
@@ -1027,6 +1042,8 @@ impl PhysicalInputs {
             guest_pools_len,
             guest_pools_complete,
             clean_image_gen: AtomicU64::new(0),
+            ctx_ptr,
+            single_effects: Effects::default(),
             has_guest_access,
             pure_private: false,
         }))))

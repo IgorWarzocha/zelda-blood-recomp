@@ -1082,48 +1082,51 @@ impl Words {
         let mut bytes = [0; 4];
         let mut proof = RetainedProof::default();
         let range = bda..end;
-        if let Some((_, view)) = pending.0.at_covering(&range) {
-            return match view {
-                Some(view) => view
-                    .read(&self.1, loan, bda, &mut bytes, &mut proof)
-                    .map(|()| (u32::from_le_bytes(bytes), proof))
-                    .map_err(|source| WordMiss {
-                        pending: true,
-                        unknown_write: false,
-                        fragment: range,
-                        source: Some(source),
-                    }),
-                None => Err(WordMiss {
-                    pending: true,
-                    unknown_write: true,
-                    fragment: range,
-                    source: None,
-                }),
-            };
-        }
-        if !pending.0.any_overlap(range.clone()) {
-            if let Some(word) = direct_coherent::read_direct_u32(bda) {
-                return Ok((word, proof));
-            }
-            if let Some((_, view)) = self.0.at_covering(&range) {
+        match pending.0.probe_covering(&range) {
+            super::residency::Covering::Covered(view) => {
                 return match view {
                     Some(view) => view
                         .read(&self.1, loan, bda, &mut bytes, &mut proof)
                         .map(|()| (u32::from_le_bytes(bytes), proof))
                         .map_err(|source| WordMiss {
-                            pending: false,
+                            pending: true,
                             unknown_write: false,
                             fragment: range,
                             source: Some(source),
                         }),
                     None => Err(WordMiss {
-                        pending: false,
+                        pending: true,
                         unknown_write: true,
                         fragment: range,
                         source: None,
                     }),
                 };
             }
+            super::residency::Covering::Disjoint => {
+                if let Some(word) = direct_coherent::read_direct_u32(bda) {
+                    return Ok((word, proof));
+                }
+                if let Some((_, view)) = self.0.at_covering(&range) {
+                    return match view {
+                        Some(view) => view
+                            .read(&self.1, loan, bda, &mut bytes, &mut proof)
+                            .map(|()| (u32::from_le_bytes(bytes), proof))
+                            .map_err(|source| WordMiss {
+                                pending: false,
+                                unknown_write: false,
+                                fragment: range,
+                                source: Some(source),
+                            }),
+                        None => Err(WordMiss {
+                            pending: false,
+                            unknown_write: true,
+                            fragment: range,
+                            source: None,
+                        }),
+                    };
+                }
+            }
+            super::residency::Covering::Partial => {}
         }
         let mut at = bda;
         let mut miss = None;

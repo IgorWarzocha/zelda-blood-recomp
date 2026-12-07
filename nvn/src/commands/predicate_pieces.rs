@@ -36,11 +36,14 @@ impl Recording {
             return;
         }
         self.upload_ids.clear();
+        self.recent_mappings.clear();
+        let mappings = self.used.drain().map(|(_, m)| m).collect();
+        let footprint = self.footprint.take_piece();
         self.predicate_pieces.0.push(Piece {
             ops: start..end,
             revision: self.revision,
-            mappings: std::mem::take(&mut self.used).into_values().collect(),
-            footprint: std::mem::take(&mut self.footprint).into_piece(),
+            mappings,
+            footprint,
             physical: std::mem::take(&mut self.physical),
             pending: std::mem::take(&mut self.pending),
             uploads: std::mem::take(&mut self.uploads),
@@ -53,6 +56,24 @@ impl Recording {
         }
         self.cut_predicate_piece();
         let pieces = std::mem::take(&mut self.predicate_pieces);
+        let mut total_physical = 0usize;
+        let mut total_input = 0usize;
+        let mut total_writes = 0usize;
+        let mut max_mappings = 0usize;
+        for piece in &pieces.0 {
+            total_physical += piece.physical.len();
+            let (i, w) = piece.footprint.piece_counts();
+            total_input += i;
+            total_writes += w;
+            max_mappings = max_mappings.max(piece.mappings.len());
+        }
+        if total_physical != 0 {
+            self.physical.reserve(total_physical);
+        }
+        self.footprint.reserve_pieces(total_input, total_writes);
+        if self.used.capacity() < max_mappings {
+            self.used.reserve(max_mappings);
+        }
         for piece in &pieces.0 {
             piece.append(self, 0)?;
         }
@@ -66,32 +87,49 @@ impl Piece {
         use std::collections::hash_map::Entry;
         out.revision = out.revision.min(self.revision);
         for mapping in &self.mappings {
+            let ptr = Arc::as_ptr(mapping) as usize;
+            if out.recent_mappings.contains(ptr) {
+                continue;
+            }
             match out.used.entry(mapping.start) {
                 Entry::Vacant(entry) => {
                     entry.insert(mapping.clone());
+                    out.recent_mappings.remember(ptr);
                 }
-                Entry::Occupied(entry) if Arc::ptr_eq(entry.get(), mapping) => {}
+                Entry::Occupied(entry) if Arc::ptr_eq(entry.get(), mapping) => {
+                    out.recent_mappings.remember(ptr);
+                }
                 _ => return Err(Error::StaleMapping),
             }
         }
         out.footprint.append_piece(&self.footprint);
-        out.physical
-            .extend(self.physical.iter().cloned().map(|mut row| {
-                row.index -= removed;
-                row
-            }));
-        for pipeline in &self.pending {
-            if !out
-                .pending
-                .iter()
-                .any(|old| Arc::ptr_eq(&old.0, &pipeline.0))
-            {
-                out.pending.push(pipeline.clone());
+        if !self.physical.is_empty() {
+            if removed == 0 {
+                out.physical.extend(self.physical.iter().cloned());
+            } else {
+                out.physical
+                    .extend(self.physical.iter().cloned().map(|mut row| {
+                        row.index -= removed;
+                        row
+                    }));
             }
         }
-        for receipt in &self.uploads {
-            if out.upload_ids.insert(Arc::as_ptr(receipt) as usize) {
-                out.uploads.push(receipt.clone());
+        if !self.pending.is_empty() {
+            for pipeline in &self.pending {
+                if !out
+                    .pending
+                    .iter()
+                    .any(|old| Arc::ptr_eq(&old.0, &pipeline.0))
+                {
+                    out.pending.push(pipeline.clone());
+                }
+            }
+        }
+        if !self.uploads.is_empty() {
+            for receipt in &self.uploads {
+                if out.upload_ids.insert(Arc::as_ptr(receipt) as usize) {
+                    out.uploads.push(receipt.clone());
+                }
             }
         }
         Ok(())
@@ -116,7 +154,7 @@ impl PredicatePieces {
     pub(crate) fn project(
         &self,
         ops: &[Op],
-        mut skip: &[Range<usize>],
+        skip: &[Range<usize>],
         dst: &mut Recording,
     ) -> Result<(), Error> {
         if self.0.last().map_or(0, |piece| piece.ops.end) != ops.len() {
@@ -124,22 +162,54 @@ impl PredicatePieces {
                 "conditional source has no complete piece receipts",
             ));
         }
+        let mut remaining_skip = skip;
+        let mut total_ops = 0usize;
+        let mut total_physical = 0usize;
+        let mut total_input = 0usize;
+        let mut total_writes = 0usize;
+        let mut max_mappings = 0usize;
         for piece in &self.0 {
-            if let [next, rest @ ..] = skip {
+            if let [next, rest @ ..] = remaining_skip {
                 if *next == piece.ops {
-                    skip = rest;
+                    remaining_skip = rest;
                     continue;
                 }
                 if next.start < piece.ops.end {
                     return Err(Error::Invalid("predicate skip is not an original piece"));
                 }
             }
+            total_ops += piece.ops.len();
+            total_physical += piece.physical.len();
+            let (i, w) = piece.footprint.piece_counts();
+            total_input += i;
+            total_writes += w;
+            max_mappings = max_mappings.max(piece.mappings.len());
+        }
+        if !remaining_skip.is_empty() {
+            return Err(Error::Invalid("predicate skip has no original piece"));
+        }
+        if total_ops == 0 {
+            return Ok(());
+        }
+        dst.ops.reserve(total_ops);
+        if total_physical != 0 {
+            dst.physical.reserve(total_physical);
+        }
+        dst.footprint.reserve_pieces(total_input, total_writes);
+        if dst.used.capacity() < max_mappings {
+            dst.used.reserve(max_mappings);
+        }
+        let mut skip = skip;
+        for piece in &self.0 {
+            if let [next, rest @ ..] = skip
+                && *next == piece.ops
+            {
+                skip = rest;
+                continue;
+            }
             let removed = piece.ops.start - dst.ops.len();
             piece.append(dst, removed)?;
             dst.ops.extend(ops[piece.ops.clone()].iter().cloned());
-        }
-        if !skip.is_empty() {
-            return Err(Error::Invalid("predicate skip has no original piece"));
         }
         Ok(())
     }

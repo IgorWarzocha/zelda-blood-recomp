@@ -382,8 +382,12 @@ impl DrawTemplate {
             .topology
             .unwrap_or(vk::PrimitiveTopology::TRIANGLE_LIST);
 
-        // Single TLS borrow for `last_local`, `last_targets`, and `last_vertex_layout`
-        // lookups across consecutive draws in the same chunk.
+        let raw_inputs = stages::inputs(sources, shaders);
+        let mut pre_templates: [Option<Arc<StageTemplate>>; 4] = Default::default();
+        let mut peeked_templates = false;
+
+        // Single TLS borrow for `last_local`, `last_targets`, `last_vertex_layout`,
+        // AND chunk-local `StageTemplate` peeking when vertex layout is already warm!
         let (
             attachments,
             area,
@@ -402,14 +406,33 @@ impl DrawTemplate {
                 && prev.mesh == mesh
                 && Arc::ptr_eq(&prev.local, local_arc)
             {
+                let attachments = prev.attachments.clone();
+                let area = prev.area;
+                let extent = prev.extent;
+                let alpha_flags = prev.alpha_flags;
+                let alpha_reference = prev.alpha_reference;
+                let frag_interface = prev.frag_interface.clone();
+                let prev_inputs = prev.inputs.clone();
+                for item in raw_inputs.iter().flatten() {
+                    let Ok(input) = item else {
+                        break;
+                    };
+                    let interface = if input.output == 1 {
+                        &frag_interface
+                    } else {
+                        &prev_inputs.interface
+                    };
+                    pre_templates[input.output] = state.peek_template(&input.source, interface);
+                }
+                peeked_templates = true;
                 return Ok((
-                    prev.attachments.clone(),
-                    prev.area,
-                    prev.extent,
-                    prev.alpha_flags,
-                    prev.alpha_reference,
-                    prev.frag_interface.clone(),
-                    Some(prev.inputs.clone()),
+                    attachments,
+                    area,
+                    extent,
+                    alpha_flags,
+                    alpha_reference,
+                    frag_interface,
+                    Some(prev_inputs),
                     None,
                     false,
                 ));
@@ -466,7 +489,6 @@ impl DrawTemplate {
 
         let mut mesh_words = None;
         let (args, index) = arguments::physical_args(device, next.command, &mut mesh_words)?;
-        let raw_inputs = stages::inputs(sources, shaders);
         let mut lent: [Option<Arc<StageProcedure>>; 4] = Default::default();
         let mut missing_mask = 0u8;
 
@@ -504,8 +526,7 @@ impl DrawTemplate {
                 state.inputs = Some(resolved.clone());
                 resolved
             };
-            THREAD_CHUNK_CAPTURE.with(|cell| {
-                let mut chunk = cell.borrow_mut();
+            if peeked_templates {
                 for item in raw_inputs.iter().flatten() {
                     let Ok(input) = item else {
                         break;
@@ -519,7 +540,7 @@ impl DrawTemplate {
                         state.stages[input.output].lend(&input.source, Some(interface))
                     {
                         lent[input.output] = Some(procedure);
-                    } else if let Some(tmpl) = chunk.peek_template(&input.source, interface) {
+                    } else if let Some(tmpl) = pre_templates[input.output].take() {
                         let (owner, ret) = state.stages[input.output].install(tmpl, shaders);
                         lent[input.output] = Some(owner);
                         retired[input.output] = Some(ret);
@@ -527,29 +548,54 @@ impl DrawTemplate {
                         missing_mask |= 1u8 << input.output;
                     }
                 }
-                if chunk.active {
-                    if chunk
-                        .last_vertex_layout
-                        .as_ref()
-                        .is_none_or(|prev| !Arc::ptr_eq(prev, &resolved))
-                    {
-                        chunk.last_vertex_layout = Some(resolved.clone());
+            } else {
+                THREAD_CHUNK_CAPTURE.with(|cell| {
+                    let mut chunk = cell.borrow_mut();
+                    for item in raw_inputs.iter().flatten() {
+                        let Ok(input) = item else {
+                            break;
+                        };
+                        let interface = if input.output == 1 {
+                            &frag_interface
+                        } else {
+                            &resolved.interface
+                        };
+                        if let Some(procedure) =
+                            state.stages[input.output].lend(&input.source, Some(interface))
+                        {
+                            lent[input.output] = Some(procedure);
+                        } else if let Some(tmpl) = chunk.peek_template(&input.source, interface) {
+                            let (owner, ret) = state.stages[input.output].install(tmpl, shaders);
+                            lent[input.output] = Some(owner);
+                            retired[input.output] = Some(ret);
+                        } else {
+                            missing_mask |= 1u8 << input.output;
+                        }
                     }
-                    if record_local && let Some(local_arc) = local {
-                        chunk.last_local = Some(LastLocalDraw {
-                            local: local_arc.clone(),
-                            mesh,
-                            attachments: attachments.clone(),
-                            area,
-                            extent,
-                            inputs: resolved.clone(),
-                            alpha_flags,
-                            alpha_reference,
-                            frag_interface: frag_interface.clone(),
-                        });
+                    if chunk.active {
+                        if chunk
+                            .last_vertex_layout
+                            .as_ref()
+                            .is_none_or(|prev| !Arc::ptr_eq(prev, &resolved))
+                        {
+                            chunk.last_vertex_layout = Some(resolved.clone());
+                        }
+                        if record_local && let Some(local_arc) = local {
+                            chunk.last_local = Some(LastLocalDraw {
+                                local: local_arc.clone(),
+                                mesh,
+                                attachments: attachments.clone(),
+                                area,
+                                extent,
+                                inputs: resolved.clone(),
+                                alpha_flags,
+                                alpha_reference,
+                                frag_interface: frag_interface.clone(),
+                            });
+                        }
                     }
-                }
-            });
+                });
+            }
             drop(state);
             drop(retired);
             resolved

@@ -71,7 +71,10 @@ impl Buffer {
 }
 
 #[derive(Default)]
-pub(crate) struct Hazards(HashMap<vk::Buffer, Buffer, BuildHasherDefault<HandleHasher>>);
+pub(crate) struct Hazards {
+    buffers: HashMap<vk::Buffer, Buffer, BuildHasherDefault<HandleHasher>>,
+    has_writers: bool,
+}
 
 thread_local! {
     static TLS_HAZARDS: RefCell<Option<Hazards>> = const { RefCell::new(None) };
@@ -109,6 +112,8 @@ impl Drop for ScratchHazards {
     }
 }
 
+pub(crate) type BufferBarriers = smallvec::SmallVec<[vk::BufferMemoryBarrier2<'static>; 4]>;
+
 impl Hazards {
     pub(crate) fn scratch() -> ScratchHazards {
         let existing = TLS_HAZARDS
@@ -118,13 +123,15 @@ impl Hazards {
         ScratchHazards(Some(existing.unwrap_or_default()))
     }
 
+    #[inline]
     pub(crate) fn has_writers(&self) -> bool {
-        self.0.values().any(|b| !b.writers.is_empty())
+        self.has_writers
     }
+
     pub(crate) fn access(
         &mut self,
         visit: impl FnMut(&mut dyn FnMut(&Span, Scope)),
-    ) -> Vec<vk::BufferMemoryBarrier2<'static>> {
+    ) -> BufferBarriers {
         self.access_inner::<false>(visit)
     }
 
@@ -133,105 +140,155 @@ impl Hazards {
     pub(crate) fn read_only(
         &mut self,
         visit: impl FnMut(&mut dyn FnMut(&Span, Scope)),
-    ) -> Vec<vk::BufferMemoryBarrier2<'static>> {
+    ) -> BufferBarriers {
         self.access_inner::<true>(visit)
+    }
+
+    /// Direct read-only span check without `&mut dyn FnMut` indirection.
+    #[inline]
+    pub(crate) fn read_only_span(
+        &mut self,
+        span: &Span,
+        scope: Scope,
+        barriers: &mut BufferBarriers,
+    ) {
+        debug_assert!(!scope.write);
+        if span.len == 0 {
+            return;
+        }
+        let prior = self.buffers.entry(span.buffer.handle).or_default();
+        let (a, b) = (span.offset, span.offset + span.len);
+        if prior.writers.is_empty() {
+            get_or_insert(&mut prior.readers, scope).insert(a, b);
+            return;
+        }
+        Self::check_read_with_writers(prior, span.buffer.handle, a, b, scope, true, barriers);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn check_read_with_writers(
+        prior: &mut Buffer,
+        handle: vk::Buffer,
+        a: u64,
+        b: u64,
+        scope: Scope,
+        record_reader: bool,
+        barriers: &mut BufferBarriers,
+    ) {
+        let mut source = Scope::default();
+        let mut conflicts = Ranges::default();
+        let mut visible_supersets: smallvec::SmallVec<[usize; 4]> = smallvec::SmallVec::new();
+        let mut visible_read = false;
+        for (idx, (stages, ranges)) in prior.visible.iter().enumerate() {
+            if stages.contains(scope.stages) {
+                if ranges.covers(a, b) {
+                    visible_read = true;
+                    break;
+                }
+                visible_supersets.push(idx);
+            }
+        }
+        if !visible_read {
+            let mut uncovered: smallvec::SmallVec<[(u64, u64); 4]> = smallvec::SmallVec::new();
+            let mut next_uncovered: smallvec::SmallVec<[(u64, u64); 4]> = smallvec::SmallVec::new();
+            for (writer, ranges) in &prior.writers {
+                ranges.intersections(a, b, |ia, ib| {
+                    if visible_supersets.is_empty() {
+                        source.join(*writer);
+                        conflicts.insert(ia, ib);
+                    } else if visible_supersets.len() == 1 {
+                        prior.visible[visible_supersets[0]]
+                            .1
+                            .gaps(ia, ib, |ga, gb| {
+                                source.join(*writer);
+                                conflicts.insert(ga, gb);
+                            });
+                    } else {
+                        uncovered.clear();
+                        uncovered.push((ia, ib));
+                        for &vi in &visible_supersets {
+                            next_uncovered.clear();
+                            let vis = &prior.visible[vi].1;
+                            for &(ua, ub) in &uncovered {
+                                vis.gaps(ua, ub, |ga, gb| next_uncovered.push((ga, gb)));
+                            }
+                            std::mem::swap(&mut uncovered, &mut next_uncovered);
+                            if uncovered.is_empty() {
+                                break;
+                            }
+                        }
+                        for &(ga, gb) in &uncovered {
+                            source.join(*writer);
+                            conflicts.insert(ga, gb);
+                        }
+                    }
+                });
+            }
+        }
+        let destination = Scope::new(scope.stages, A::MEMORY_READ, false);
+        barriers.extend(
+            conflicts
+                .into_iter()
+                .map(|(a, b)| barrier(handle, a, b, source, destination)),
+        );
+        if !visible_read {
+            get_or_insert(&mut prior.visible, scope.stages).insert(a, b);
+        }
+        if record_reader {
+            get_or_insert(&mut prior.readers, scope).insert(a, b);
+        }
     }
 
     fn access_inner<const READ_ONLY: bool>(
         &mut self,
         mut visit: impl FnMut(&mut dyn FnMut(&Span, Scope)),
-    ) -> Vec<vk::BufferMemoryBarrier2<'static>> {
-        let mut barriers = Vec::new();
+    ) -> BufferBarriers {
+        let mut barriers = BufferBarriers::new();
         visit(&mut |span, scope| {
             debug_assert!(!READ_ONLY || !scope.write);
             if span.len == 0 {
                 return;
             }
-            let prior = self.0.entry(span.buffer.handle).or_default();
+            let prior = self.buffers.entry(span.buffer.handle).or_default();
             let (a, b) = (span.offset, span.offset + span.len);
+            if !scope.write {
+                if prior.writers.is_empty() {
+                    if READ_ONLY {
+                        get_or_insert(&mut prior.readers, scope).insert(a, b);
+                    }
+                    return;
+                }
+                Self::check_read_with_writers(
+                    prior,
+                    span.buffer.handle,
+                    a,
+                    b,
+                    scope,
+                    READ_ONLY,
+                    &mut barriers,
+                );
+                return;
+            }
             let mut source = Scope::default();
             let mut conflicts = Ranges::default();
-            let mut visible_supersets: smallvec::SmallVec<[usize; 4]> = smallvec::SmallVec::new();
-            let mut visible_read = false;
-            if !scope.write {
-                for (idx, (stages, ranges)) in prior.visible.iter().enumerate() {
-                    if stages.contains(scope.stages) {
-                        if ranges.covers(a, b) {
-                            visible_read = true;
-                            break;
-                        }
-                        visible_supersets.push(idx);
-                    }
-                }
+            for (writer, ranges) in &prior.writers {
+                ranges.intersections(a, b, |ia, ib| {
+                    source.join(*writer);
+                    conflicts.insert(ia, ib);
+                });
             }
-            // A write discards visibility over every affected byte. Complete
-            // read coverage can therefore bypass all writer-scope walks.
-            if !visible_read {
-                let mut uncovered: smallvec::SmallVec<[(u64, u64); 4]> = smallvec::SmallVec::new();
-                let mut next_uncovered: smallvec::SmallVec<[(u64, u64); 4]> =
-                    smallvec::SmallVec::new();
-                for (writer, ranges) in &prior.writers {
-                    ranges.intersections(a, b, |ia, ib| {
-                        if scope.write || visible_supersets.is_empty() {
-                            source.join(*writer);
-                            conflicts.insert(ia, ib);
-                        } else if visible_supersets.len() == 1 {
-                            prior.visible[visible_supersets[0]]
-                                .1
-                                .gaps(ia, ib, |ga, gb| {
-                                    source.join(*writer);
-                                    conflicts.insert(ga, gb);
-                                });
-                        } else {
-                            uncovered.clear();
-                            uncovered.push((ia, ib));
-                            for &vi in &visible_supersets {
-                                next_uncovered.clear();
-                                let vis = &prior.visible[vi].1;
-                                for &(ua, ub) in &uncovered {
-                                    vis.gaps(ua, ub, |ga, gb| next_uncovered.push((ga, gb)));
-                                }
-                                std::mem::swap(&mut uncovered, &mut next_uncovered);
-                                if uncovered.is_empty() {
-                                    break;
-                                }
-                            }
-                            for &(ga, gb) in &uncovered {
-                                source.join(*writer);
-                                conflicts.insert(ga, gb);
-                            }
-                        }
-                    });
-                }
+            for (reader, ranges) in &prior.readers {
+                ranges.intersections(a, b, |ia, ib| {
+                    source.join(*reader);
+                    conflicts.insert(ia, ib);
+                });
             }
-            if scope.write {
-                for (reader, ranges) in &prior.readers {
-                    ranges.intersections(a, b, |a, b| {
-                        source.join(*reader);
-                        conflicts.insert(a, b);
-                    });
-                }
-            }
-            let destination = if scope.write {
-                scope
-            } else {
-                // Publish all reads at these stages. Keeping only the actual
-                // stages avoids inventing cross-stage visibility on a later use.
-                Scope::new(scope.stages, A::MEMORY_READ, false)
-            };
             barriers.extend(
                 conflicts
                     .into_iter()
-                    .map(|(a, b)| barrier(span.buffer.handle, a, b, source, destination)),
+                    .map(|(a, b)| barrier(span.buffer.handle, a, b, source, scope)),
             );
-            // Every returned read barrier publishes all reads at these exact
-            // stages. Overlapping rows can borrow that same pending barrier.
-            if !scope.write && !visible_read && !prior.writers.is_empty() {
-                get_or_insert(&mut prior.visible, scope.stages).insert(a, b);
-            }
-            if READ_ONLY {
-                get_or_insert(&mut prior.readers, scope).insert(a, b);
-            }
         });
         if READ_ONLY {
             return barriers;
@@ -240,7 +297,7 @@ impl Hazards {
         // No current writer may discard another current writer or read scope.
         visit(&mut |span, scope| {
             if scope.write && span.len != 0 {
-                self.0
+                self.buffers
                     .get_mut(&span.buffer.handle)
                     .unwrap()
                     .discard(span.offset, span.offset + span.len);
@@ -248,8 +305,9 @@ impl Hazards {
         });
         visit(&mut |span, scope| {
             if span.len != 0 {
-                let prior = self.0.get_mut(&span.buffer.handle).unwrap();
+                let prior = self.buffers.get_mut(&span.buffer.handle).unwrap();
                 let ranges = if scope.write {
+                    self.has_writers = true;
                     &mut prior.writers
                 } else {
                     &mut prior.readers
@@ -263,7 +321,7 @@ impl Hazards {
     /// An original helper already emitted the acquire for this exact read.
     pub(crate) fn acquired_read(&mut self, span: &Span, scope: Scope) {
         debug_assert!(!scope.write);
-        let prior = self.0.entry(span.buffer.handle).or_default();
+        let prior = self.buffers.entry(span.buffer.handle).or_default();
         let (a, b) = (span.offset, span.offset + span.len);
         if !prior.writers.is_empty() {
             get_or_insert(&mut prior.visible, scope.stages).insert(a, b);
@@ -272,6 +330,7 @@ impl Hazards {
     }
 
     pub(crate) fn clear(&mut self) {
-        self.0.clear();
+        self.buffers.clear();
+        self.has_writers = false;
     }
 }

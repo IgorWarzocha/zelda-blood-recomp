@@ -623,12 +623,30 @@ impl AliasPrefix {
             // body already owns its exact selected products.
             if prepared.is_none()
                 && points.len() > 1
-                && points
-                    .iter()
-                    .any(|p| p.selection && !cut.has_valid_preselected(p, images))
+                && loan.can_project()
+                && points.iter().any(|p| {
+                    p.selection
+                        && !program.op_is_skipped(p.index)
+                        && !cut.has_valid_preselected(p, images)
+                })
             {
-                cut.project_words(points.iter(), loan, &mut self.word_cache);
+                cut.project_words(
+                    points.iter().filter(|p| {
+                        p.selection
+                            && !program.op_is_skipped(p.index)
+                            && !cut.has_valid_preselected(p, images)
+                    }),
+                    loan,
+                    &mut self.word_cache,
+                );
             }
+            let acc_gen = if cut.accepted.current.has_any_images() {
+                cut.accepted.current.image_insert_gen()
+            } else {
+                0
+            };
+            let mut all_points_accepted_clean =
+                !program_raw_clean && acc_gen != 0 && !has_skipped_ops;
             for point in points {
                 if program.op_is_skipped(point.index)
                     && (prepared.is_some() || !point.selection || program.bound_launch_count() != 0)
@@ -709,6 +727,15 @@ impl AliasPrefix {
                         Ok(current)
                     },
                 )?;
+                if all_points_accepted_clean
+                    && point.raw_envelope.is_some()
+                    && point
+                        .clean_accepted_gen
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                        != acc_gen
+                {
+                    all_points_accepted_clean = false;
+                }
                 if let Some(selected) = &mut selected
                     && !selected.bindings.is_empty()
                 {
@@ -731,6 +758,11 @@ impl AliasPrefix {
                     }
                 }
                 copies.append(point.index, &mut bridges)?;
+            }
+            if all_points_accepted_clean {
+                summary
+                    .clean_accepted_gen
+                    .store(acc_gen, std::sync::atomic::Ordering::Relaxed);
             }
             loan.finish_operation();
             Ok(Step {

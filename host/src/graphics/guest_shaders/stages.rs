@@ -113,14 +113,16 @@ impl Cache {
         analysis: &n::Analysis,
         descriptor_usage: [bool; 2],
         words: Arc<[Option<u32>]>,
+        words_hash: u64,
         directory: &Pools<'_>,
         caps: &nvn::GpuCaps,
         program: Option<&resident::QualificationProgram>,
     ) -> Result<materials::Selected, BootFault> {
-        let key = materials::Key::new(
+        let key = materials::Key::new_with_words_hash(
             source.identity(),
             directory.identities(descriptor_usage),
             words,
+            words_hash,
             caps.null_descriptor,
         );
         let catalogues = &self.catalogues;

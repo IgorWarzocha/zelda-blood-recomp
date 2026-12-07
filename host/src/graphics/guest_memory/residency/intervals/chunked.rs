@@ -72,6 +72,14 @@ impl<T: Clone + PartialEq> Chunked<T> {
             .is_some_and(|ch| flat::any_overlap(ch, range))
     }
 
+    pub(super) fn probe_covering(&self, range: &Range<u64>) -> super::Covering<'_, T> {
+        let c = self.ends.partition_point(|&e| e <= range.start);
+        match self.chunks.get(c) {
+            Some(ch) => flat::probe_covering(ch, range),
+            None => super::Covering::Disjoint,
+        }
+    }
+
     pub(super) fn covers(&self, range: &Range<u64>, value: &T) -> bool {
         let c = self.ends.partition_point(|&e| e <= range.start);
         self.chunks

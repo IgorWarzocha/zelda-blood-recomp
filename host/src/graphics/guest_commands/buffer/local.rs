@@ -46,42 +46,131 @@ pub(in crate::graphics) fn record_local(
     if let Some(operation) = scalar {
         return operation.record(recorder.buffer(call.cpu.x[0])?, call);
     }
-    if lifecycle::local(recorder, book, expected, call, name)? {
-        return Ok(());
-    }
-    if calls::local(recorder, book, lists, call, name)? {
-        return Ok(());
+    let Some(op) = name.strip_prefix("nvnCommandBuffer") else {
+        return Err(fault(("unsupported NVN recorder operation", name)));
+    };
+    // Dispatch directly on the stripped suffix so hot Bind/Draw/Set/Call ops
+    // never cascade through 16-byte prefix comparisons or unrelated sub-matches.
+    match op {
+        "Finalize" | "AddControlMemory" => {
+            if lifecycle::local(recorder, book, expected, call, name)? {
+                return Ok(());
+            }
+        }
+        "CallCommands" | "CopyCommands" | "EndRecording" => {
+            if calls::local(recorder, book, lists, call, name)? {
+                return Ok(());
+            }
+        }
+        _ => {}
     }
     let x = call.cpu.x;
     let address = x[0];
     let buffer = recorder.buffer(address)?;
-    if settings::record(buffer, call, name)? {
-        return Ok(());
-    }
-    let result = match name {
-        "nvnCommandBufferClearColor"
-        | "nvnCommandBufferClearColori"
-        | "nvnCommandBufferClearColorui"
-        | "nvnCommandBufferClearDepthStencil"
-        | "nvnCommandBufferDispatchCompute"
-        | "nvnCommandBufferDispatchComputeIndirect"
-        | "nvnCommandBufferDrawArrays"
-        | "nvnCommandBufferDrawArraysInstanced"
-        | "nvnCommandBufferDrawElements"
-        | "nvnCommandBufferDrawElementsBaseVertex"
-        | "nvnCommandBufferDrawElementsInstanced"
-        | "nvnCommandBufferDrawArraysIndirect"
-        | "nvnCommandBufferDrawElementsIndirect"
-        | "nvnCommandBufferDrawMeshTasks"
-        | "nvnCommandBufferDrawMeshTasks3D"
-        | "nvnCommandBufferDrawMeshTasksIndirect"
-        | "nvnCommandBufferDrawMeshTasks3DIndirect" => {
+    let result = match op {
+        "BindUniformBuffers"
+        | "BindStorageBuffers"
+        | "BindUniformBuffersDeferred"
+        | "BindStorageBuffersDeferred"
+        | "BindTextures"
+        | "BindImages"
+        | "BindSeparateTextures"
+        | "BindSeparateSamplers"
+        | "PushComputeConstants"
+        | "PushGraphicsConstants" => {
+            buffer.set(call, |context, call| {
+                bindings::Registers::record_local_cow(&mut context.registers, call, op)
+            })?;
+            None
+        }
+        "DrawElements"
+        | "DrawArrays"
+        | "DrawElementsInstanced"
+        | "DrawArraysInstanced"
+        | "DrawElementsBaseVertex"
+        | "DrawElementsIndirect"
+        | "DrawArraysIndirect"
+        | "DispatchCompute"
+        | "DispatchComputeIndirect"
+        | "DrawMeshTasks"
+        | "DrawMeshTasks3D"
+        | "DrawMeshTasksIndirect"
+        | "DrawMeshTasks3DIndirect"
+        | "ClearColor"
+        | "ClearColori"
+        | "ClearColorui"
+        | "ClearDepthStencil" => {
             if let Some(kind) = launch::record(buffer, call, name)? {
                 recorder.counts.note_launch(kind);
             }
             return Ok(());
         }
-        "nvnCommandBufferResetCounter" | "nvnCommandBufferReportCounter" => {
+        "BindBlendState"
+        | "BindDepthStencilState"
+        | "BindColorState"
+        | "BindChannelMaskState"
+        | "BindPolygonState"
+        | "BindMultisampleState"
+        | "BindVertexBuffers"
+        | "BindVertexAttribState"
+        | "BindVertexStreamState"
+        | "SetViewport"
+        | "SetViewports"
+        | "SetScissors"
+        | "SetDepthRange"
+        | "SetDepthRanges"
+        | "SetDepthBounds"
+        | "SetBlendColor"
+        | "SetAlphaRef"
+        | "SetLineWidth"
+        | "SetPointSize"
+        | "SetPolygonOffsetClamp"
+        | "SetStencilValueMask"
+        | "SetStencilMask"
+        | "SetStencilRef"
+        | "SetRenderEnableConditional"
+        | "ShadingRateImagePalette" => {
+            buffer.set(call, |context, call| {
+                super::super::graphics::Graphics::record_cow(&mut context.graphics, call, op)
+            })?;
+            None
+        }
+        "BindTexturesDeferred"
+        | "BindImagesDeferred"
+        | "BindSeparateTexturesDeferred"
+        | "BindSeparateSamplersDeferred" => {
+            if !buffer.can_charge(16) {
+                return buffer.refill_command(call, 16);
+            }
+            buffer.charge(16)?;
+            buffer.settle_scalars();
+            let list = buffer.list()?;
+            Arc::make_mut(&mut list.context.registers).defer_handles(
+                call,
+                op,
+                &mut list.sources,
+            )?;
+            None
+        }
+        "Barrier" => {
+            if !buffer.can_charge(32) {
+                return buffer.refill_command(call, 32);
+            }
+            buffer.charge(32)?;
+            if x[1] as u32 != 0 {
+                buffer.ordered_barrier(nvn::Barrier::guest(x[1] as u32))?;
+            }
+            None
+        }
+        "SetRecordingMode"
+        | "SetComputeOverlapMode"
+        | "SetComputeWorkloadPriority"
+        | "SetConservativeRasterEnable"
+        | "SetConservativeRasterDilate" => {
+            settings::record(buffer, call, name)?;
+            return Ok(());
+        }
+        "ResetCounter" | "ReportCounter" => {
             if let Some(counter) = Counter::decode(call, name)? {
                 let bytes = counter.command_bytes();
                 if !buffer.can_charge(bytes) {
@@ -100,35 +189,8 @@ pub(in crate::graphics) fn record_local(
             }
             None
         }
-        "nvnCommandBufferBindTexturesDeferred"
-        | "nvnCommandBufferBindImagesDeferred"
-        | "nvnCommandBufferBindSeparateTexturesDeferred"
-        | "nvnCommandBufferBindSeparateSamplersDeferred" => {
-            if !buffer.can_charge(16) {
-                return buffer.refill_command(call, 16);
-            }
-            buffer.charge(16)?;
-            buffer.settle_scalars();
-            let list = buffer.list()?;
-            Arc::make_mut(&mut list.context.registers).defer_handles(
-                call,
-                name,
-                &mut list.sources,
-            )?;
-            None
-        }
-        "nvnCommandBufferBarrier" => {
-            if !buffer.can_charge(32) {
-                return buffer.refill_command(call, 32);
-            }
-            buffer.charge(32)?;
-            if x[1] as u32 != 0 {
-                buffer.ordered_barrier(nvn::Barrier::guest(x[1] as u32))?;
-            }
-            None
-        }
-        "nvnCommandBufferSetTiledCacheAction" | "nvnCommandBufferSetTiledCacheTileSize" => {
-            let action = name
+        "SetTiledCacheAction" | "SetTiledCacheTileSize" => {
+            let action = op
                 .ends_with("Action")
                 .then(|| nvn::Barrier::tiled_cache(x[1] as u32).map_err(fault))
                 .transpose()?;
@@ -141,53 +203,7 @@ pub(in crate::graphics) fn record_local(
             }
             None
         }
-        "nvnCommandBufferSetMemoryCallback" => {
-            call.write(add(address, 0x30)?, &x[1].to_le_bytes())?;
-            buffer.callback = x[1];
-            None
-        }
-        "nvnCommandBufferSetCopyRowStride" | "nvnCommandBufferSetCopyImageStride" => {
-            let stride =
-                u64::try_from(x[1] as i64).map_err(|_| fault("negative NVN texture copy pitch"))?;
-            if !buffer.can_charge(16) {
-                return buffer.refill_command(call, 16);
-            }
-            buffer.charge(16)?;
-            let strides = &mut buffer.list()?.context.strides;
-            if name.ends_with("RowStride") {
-                strides.row = Some(stride);
-            } else {
-                strides.image = Some(stride);
-            }
-            None
-        }
-        "nvnCommandBufferSetMemoryCallbackData" => {
-            call.write(add(address, 0x38)?, &x[1].to_le_bytes())?;
-            buffer.callback_data = x[1];
-            None
-        }
-        "nvnCommandBufferGetMemoryCallback" => Some(buffer.callback),
-        "nvnCommandBufferGetMemoryCallbackData" => Some(buffer.callback_data),
-        "nvnCommandBufferSetCommandMemoryCallbackEnabled" => {
-            buffer.command_callback = x[1] as u8 != 0;
-            None
-        }
-        "nvnCommandBufferSetControlMemoryCallbackEnabled" => {
-            buffer.control_callback = x[1] as u8 != 0;
-            None
-        }
-        "nvnCommandBufferGetCommandMemorySize" => Some(buffer.command_size),
-        "nvnCommandBufferGetCommandMemoryUsed" => Some(buffer.command_used),
-        "nvnCommandBufferGetCommandMemoryFree" => Some(buffer.command_free()),
-        "nvnCommandBufferGetControlMemorySize" => Some(buffer.control_size),
-        "nvnCommandBufferGetControlMemoryUsed" => {
-            Some(buffer.control_used.min(buffer.control_size))
-        }
-        "nvnCommandBufferGetControlMemoryFree" => {
-            Some(buffer.control_size.saturating_sub(buffer.control_used))
-        }
-        "nvnCommandBufferIsRecording" => Some(u64::from(buffer.open.is_some())),
-        "nvnCommandBufferBeginRecording" => {
+        "BeginRecording" => {
             if buffer.open.is_some() {
                 return Err(fault(("NVN command buffer is already recording", address)));
             }
@@ -205,13 +221,54 @@ pub(in crate::graphics) fn record_local(
             }
             None
         }
-
+        "SetCopyRowStride" | "SetCopyImageStride" => {
+            let stride =
+                u64::try_from(x[1] as i64).map_err(|_| fault("negative NVN texture copy pitch"))?;
+            if !buffer.can_charge(16) {
+                return buffer.refill_command(call, 16);
+            }
+            buffer.charge(16)?;
+            let strides = &mut buffer.list()?.context.strides;
+            if op.ends_with("RowStride") {
+                strides.row = Some(stride);
+            } else {
+                strides.image = Some(stride);
+            }
+            None
+        }
+        "SetMemoryCallback" => {
+            call.write(add(address, 0x30)?, &x[1].to_le_bytes())?;
+            buffer.callback = x[1];
+            None
+        }
+        "SetMemoryCallbackData" => {
+            call.write(add(address, 0x38)?, &x[1].to_le_bytes())?;
+            buffer.callback_data = x[1];
+            None
+        }
+        "GetMemoryCallback" => Some(buffer.callback),
+        "GetMemoryCallbackData" => Some(buffer.callback_data),
+        "SetCommandMemoryCallbackEnabled" => {
+            buffer.command_callback = x[1] as u8 != 0;
+            None
+        }
+        "SetControlMemoryCallbackEnabled" => {
+            buffer.control_callback = x[1] as u8 != 0;
+            None
+        }
+        "GetCommandMemorySize" => Some(buffer.command_size),
+        "GetCommandMemoryUsed" => Some(buffer.command_used),
+        "GetCommandMemoryFree" => Some(buffer.command_free()),
+        "GetControlMemorySize" => Some(buffer.control_size),
+        "GetControlMemoryUsed" => Some(buffer.control_used.min(buffer.control_size)),
+        "GetControlMemoryFree" => Some(buffer.control_size.saturating_sub(buffer.control_used)),
+        "IsRecording" => Some(u64::from(buffer.open.is_some())),
         _ => {
             if !buffer.set(call, |context, call| {
-                if bindings::owns(name) {
-                    Arc::make_mut(&mut context.registers).record_local(call, name)
+                if bindings::owns_op(op) {
+                    bindings::Registers::record_local_cow(&mut context.registers, call, op)
                 } else {
-                    Arc::make_mut(&mut context.graphics).record(call, name)
+                    super::super::graphics::Graphics::record_cow(&mut context.graphics, call, op)
                 }
             })? {
                 return Err(fault(("unsupported NVN recorder operation", name)));

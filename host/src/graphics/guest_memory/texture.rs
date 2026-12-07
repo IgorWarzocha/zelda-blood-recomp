@@ -68,7 +68,7 @@ impl TextureMap {
             let mut bytes = [0u8; 16];
             crate::active::read_guest(view_address, &mut bytes)
                 .map_err(|detail| BootFault::Memory { detail })?;
-            View(bytes)
+            View::from_bytes(bytes)
         };
         Ok(TextureBinding {
             desc: owner.desc,

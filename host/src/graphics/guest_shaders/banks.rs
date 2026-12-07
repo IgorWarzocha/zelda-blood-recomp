@@ -64,11 +64,13 @@ mod read;
 mod tables;
 pub(super) use payload::Payload;
 pub(in crate::graphics) use read::{BindingRead, BufferOwners, BufferProof};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 pub(in crate::graphics) use tables::{BindingTable, DeferredHandles, TableSources};
 
 static NEXT_TABLE_VERSION: AtomicU64 = AtomicU64::new(1);
 
+#[inline]
 fn next_table_version() -> u64 {
     NEXT_TABLE_VERSION.fetch_add(1, Ordering::Relaxed)
 }
@@ -83,8 +85,8 @@ pub(crate) struct Range {
 pub(crate) struct Bindings {
     pub ubo: Table<Range, 18>,
     pub ssbo: Table<Range, 16>,
-    pub textures: Table<u64, 128>,
-    pub samplers: Table<u64, 128>,
+    pub textures: ChunkedTable<u64, 32, 4>,
+    pub samplers: ChunkedTable<u64, 32, 4>,
     pub images: Table<u64, 32>,
     pub roots: Table<Table<u32, 64>, 8>,
 }
@@ -103,7 +105,7 @@ impl<T: Clone, const N: usize> Clone for TableData<T, N> {
     fn clone(&self) -> Self {
         Self {
             values: self.values.clone(),
-            version: next_table_version(),
+            version: self.version,
         }
     }
 }
@@ -111,8 +113,18 @@ impl<T: Clone, const N: usize> Clone for TableData<T, N> {
 impl<T, const N: usize> Table<T, N> {
     // A capture pins only this monotonic version. Mutating a uniquely writable
     // table advances its version without cloning its inline values or allocating.
+    #[inline]
     fn version(&self) -> u64 {
         self.0.version
+    }
+
+    #[inline]
+    pub(crate) fn same_ptr(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    fn zero_version(values: [T; N]) -> Self {
+        Self(Arc::new(TableData { values, version: 0 }))
     }
 }
 
@@ -133,12 +145,14 @@ impl<T: PartialEq, const N: usize> PartialEq for Table<T, N> {
 
 impl<T, const N: usize> std::ops::Deref for Table<T, N> {
     type Target = [T; N];
+    #[inline]
     fn deref(&self) -> &Self::Target {
         &self.0.values
     }
 }
 
 impl<T: Clone, const N: usize> std::ops::DerefMut for Table<T, N> {
+    #[inline]
     fn deref_mut(&mut self) -> &mut Self::Target {
         let table = Arc::make_mut(&mut self.0);
         table.version = next_table_version();
@@ -146,16 +160,109 @@ impl<T: Clone, const N: usize> std::ops::DerefMut for Table<T, N> {
     }
 }
 
-impl Default for Bindings {
-    fn default() -> Self {
-        Self {
-            ubo: Default::default(),
-            ssbo: Default::default(),
-            textures: Default::default(),
-            samplers: Default::default(),
-            images: Default::default(),
-            roots: Default::default(),
+/// 2-level COW table for 128-entry descriptor tables (4 chunks × 32 entries =
+/// 256 bytes per COW copy instead of 1032 bytes).
+#[derive(Clone)]
+pub(crate) struct ChunkedTable<T, const CHUNK: usize, const CHUNKS: usize> {
+    chunks: [Arc<[T; CHUNK]>; CHUNKS],
+    version: u64,
+}
+
+impl<T, const CHUNK: usize, const CHUNKS: usize> ChunkedTable<T, CHUNK, CHUNKS> {
+    #[inline]
+    fn version(&self) -> u64 {
+        self.version
+    }
+
+    #[inline]
+    pub(crate) fn same_chunk(&self, other: &Self, chunk: usize) -> bool {
+        Arc::ptr_eq(&self.chunks[chunk], &other.chunks[chunk])
+    }
+}
+
+impl<T: Clone + PartialEq, const CHUNK: usize, const CHUNKS: usize> ChunkedTable<T, CHUNK, CHUNKS> {
+    #[inline]
+    pub(crate) fn set(&mut self, index: usize, value: T) {
+        let chunk = index / CHUNK;
+        let offset = index % CHUNK;
+        if self.chunks[chunk][offset] != value {
+            Arc::make_mut(&mut self.chunks[chunk])[offset] = value;
+            self.version = next_table_version();
         }
+    }
+
+    /// Write a contiguous slice of slots, forking each touched chunk at most
+    /// once and advancing the monotonic table version once if any slot changed.
+    pub(crate) fn set_slice(&mut self, first: usize, values: &[T]) {
+        let mut changed = false;
+        let mut cursor = first;
+        let mut remaining = values;
+        while !remaining.is_empty() {
+            let chunk = cursor / CHUNK;
+            let offset = cursor % CHUNK;
+            let take = (CHUNK - offset).min(remaining.len());
+            let slice = &remaining[..take];
+            if &self.chunks[chunk][offset..offset + take] != slice {
+                Arc::make_mut(&mut self.chunks[chunk])[offset..offset + take]
+                    .clone_from_slice(slice);
+                changed = true;
+            }
+            cursor += take;
+            remaining = &remaining[take..];
+        }
+        if changed {
+            self.version = next_table_version();
+        }
+    }
+}
+
+impl<T, const CHUNK: usize, const CHUNKS: usize> std::ops::Index<usize>
+    for ChunkedTable<T, CHUNK, CHUNKS>
+{
+    type Output = T;
+    #[inline]
+    fn index(&self, index: usize) -> &Self::Output {
+        &self.chunks[index / CHUNK][index % CHUNK]
+    }
+}
+
+impl<T: PartialEq, const CHUNK: usize, const CHUNKS: usize> PartialEq
+    for ChunkedTable<T, CHUNK, CHUNKS>
+{
+    fn eq(&self, other: &Self) -> bool {
+        self.chunks
+            .iter()
+            .zip(&other.chunks)
+            .all(|(a, b)| Arc::ptr_eq(a, b) || a == b)
+    }
+}
+
+fn empty_bindings() -> &'static Bindings {
+    static EMPTY: OnceLock<Bindings> = OnceLock::new();
+    EMPTY.get_or_init(|| {
+        let chunk = Arc::new([0u64; 32]);
+        let root = Table::zero_version([0u32; 64]);
+        Bindings {
+            ubo: Table::zero_version([Range::default(); 18]),
+            ssbo: Table::zero_version([Range::default(); 16]),
+            textures: ChunkedTable {
+                chunks: std::array::from_fn(|_| Arc::clone(&chunk)),
+                version: 0,
+            },
+            samplers: ChunkedTable {
+                chunks: std::array::from_fn(|_| Arc::clone(&chunk)),
+                version: 0,
+            },
+            images: Table::zero_version([0u64; 32]),
+            roots: Table::zero_version(std::array::from_fn(|_| root.clone())),
+        }
+    })
+}
+
+impl Default for Bindings {
+    #[inline]
+    fn default() -> Self {
+        empty_bindings().clone()
     }
 }
 

@@ -9,16 +9,16 @@ use crate::graphics::guest_shaders::{
 };
 use std::hash::Hasher;
 
-const THREAD_PROGRAM_SETS: usize = 64;
-const THREAD_PROGRAM_WAYS: usize = 2;
+const THREAD_PROGRAM_SETS: usize = 256;
+const THREAD_PROGRAM_WAYS: usize = 4;
 const THREAD_PROGRAM_LEN: usize = THREAD_PROGRAM_SETS * THREAD_PROGRAM_WAYS;
 
-const THREAD_WINDOW_SETS: usize = 64;
-const THREAD_WINDOW_WAYS: usize = 2;
+const THREAD_WINDOW_SETS: usize = 256;
+const THREAD_WINDOW_WAYS: usize = 4;
 const THREAD_WINDOW_LEN: usize = THREAD_WINDOW_SETS * THREAD_WINDOW_WAYS;
 
-const THREAD_WORD_SETS: usize = 128;
-const THREAD_WORD_WAYS: usize = 2;
+const THREAD_WORD_SETS: usize = 256;
+const THREAD_WORD_WAYS: usize = 4;
 const THREAD_WORD_LEN: usize = THREAD_WORD_SETS * THREAD_WORD_WAYS;
 
 struct WindowSliceEntry {
@@ -79,11 +79,12 @@ impl ThreadWindowSlices {
         }
         let slice: Arc<[Window]> = Arc::from(windows);
         self.ensure_init();
-        let old = self.entries[base].replace(WindowSliceEntry {
+        *evicted = self.entries[base + THREAD_WINDOW_WAYS - 1].take();
+        self.entries[base..base + THREAD_WINDOW_WAYS].rotate_right(1);
+        self.entries[base] = Some(WindowSliceEntry {
             hash,
             slice: slice.clone(),
         });
-        *evicted = std::mem::replace(&mut self.entries[base + 1], old);
         slice
     }
 }
@@ -114,15 +115,18 @@ impl ThreadWordSlices {
     }
 
     #[inline]
-    fn empty(&mut self) -> Arc<[Option<u32>]> {
-        self.empty.get_or_insert_with(|| Arc::from([])).clone()
+    fn empty(&mut self) -> (Arc<[Option<u32>]>, u64) {
+        (
+            self.empty.get_or_insert_with(|| Arc::from([])).clone(),
+            EMPTY_WORDS_HASH,
+        )
     }
 
     fn intern(
         &mut self,
         words: &[Option<u32>],
         evicted: &mut Option<WordSliceEntry>,
-    ) -> Arc<[Option<u32>]> {
+    ) -> (Arc<[Option<u32>]>, u64) {
         if words.is_empty() {
             return self.empty();
         }
@@ -139,18 +143,19 @@ impl ThreadWordSlices {
                     if way != 0 {
                         self.entries.swap(base, idx);
                     }
-                    return slice;
+                    return (slice, hash);
                 }
             }
         }
         let slice: Arc<[Option<u32>]> = Arc::from(words);
         self.ensure_init();
-        let old = self.entries[base].replace(WordSliceEntry {
+        *evicted = self.entries[base + THREAD_WORD_WAYS - 1].take();
+        self.entries[base..base + THREAD_WORD_WAYS].rotate_right(1);
+        self.entries[base] = Some(WordSliceEntry {
             hash,
             slice: slice.clone(),
         });
-        *evicted = std::mem::replace(&mut self.entries[base + 1], old);
-        slice
+        (slice, hash)
     }
 }
 
@@ -206,8 +211,13 @@ fn windows_hash(windows: &[Window]) -> u64 {
     h.finish()
 }
 
+const EMPTY_WORDS_HASH: u64 = 0x9e37_79b9_7f4a_7c15;
+
 #[inline]
-fn words_hash(words: &[Option<u32>]) -> u64 {
+pub(super) fn words_hash(words: &[Option<u32>]) -> u64 {
+    if words.is_empty() {
+        return EMPTY_WORDS_HASH;
+    }
     let mut h = platform::fast_hash::FastHasher::default();
     h.write_usize(words.len());
     for word in words {
@@ -272,14 +282,19 @@ fn with_thread_inputs<R>(
                     program: Arc::downgrade(program),
                     ..Default::default()
                 };
-                if programs.entries[base]
-                    .as_ref()
-                    .is_none_or(|e| e.program.strong_count() == 0)
-                {
-                    evicted_state = programs.entries[base].replace(fresh);
+                if let Some(dead) = (0..THREAD_PROGRAM_WAYS).find(|&way| {
+                    programs.entries[base + way]
+                        .as_ref()
+                        .is_none_or(|e| e.program.strong_count() == 0)
+                }) {
+                    evicted_state = programs.entries[base + dead].replace(fresh);
+                    if dead != 0 {
+                        programs.entries.swap(base, base + dead);
+                    }
                 } else {
-                    let prev_mru = programs.entries[base].replace(fresh);
-                    evicted_state = std::mem::replace(&mut programs.entries[base + 1], prev_mru);
+                    evicted_state = programs.entries[base + THREAD_PROGRAM_WAYS - 1].take();
+                    programs.entries[base..base + THREAD_PROGRAM_WAYS].rotate_right(1);
+                    programs.entries[base] = Some(fresh);
                 }
                 base
             }
@@ -305,7 +320,9 @@ pub(super) fn values_thread_local(
     launch: Launch,
 ) -> Result<(Arc<Banks>, Arc<[Option<u32>]>, SparseWrites), BootFault> {
     with_thread_inputs(program, |state, _, words, _, evicted_word| {
-        state.values_local(source, program, input, launch, words, evicted_word)
+        let (banks, words, _, sparse) =
+            state.values_local(source, program, input, launch, words, evicted_word)?;
+        Ok((banks, words, sparse))
     })
 }
 
@@ -349,6 +366,7 @@ pub(super) struct Inputs {
 pub(super) struct Capture {
     pub banks: Arc<Banks>,
     pub words: Arc<[Option<u32>]>,
+    pub words_hash: u64,
     pub sparse: SparseWrites,
     pub windows: Arc<[Window]>,
     pub bound_loan: bool,
@@ -363,9 +381,9 @@ impl InputsState {
         launch: Launch,
         word_cache: &mut ThreadWordSlices,
         evicted_word: &mut Option<WordSliceEntry>,
-    ) -> Result<(Arc<Banks>, Arc<[Option<u32>]>, SparseWrites), BootFault> {
+    ) -> Result<(Arc<Banks>, Arc<[Option<u32>]>, u64, SparseWrites), BootFault> {
         let (banks, changed, sparse) = self.captured.capture(&program.banks, input, launch)?;
-        let words = match &mut self.words {
+        let (words, words_hash) = match &mut self.words {
             Some(previous)
                 if program.same_handle_inputs(source, changed, previous, &banks, launch) =>
             {
@@ -373,7 +391,7 @@ impl InputsState {
                 if !Arc::ptr_eq(&previous.banks, &banks) {
                     previous.banks = banks.clone();
                 }
-                previous.words.clone()
+                (previous.words.clone(), previous.words_hash)
             }
             slot => {
                 let mut buf: smallvec::SmallVec<[Option<u32>; 16]> = smallvec::SmallVec::new();
@@ -386,20 +404,21 @@ impl InputsState {
                     if !Arc::ptr_eq(&previous.banks, &banks) {
                         previous.banks = banks.clone();
                     }
-                    previous.words.clone()
+                    (previous.words.clone(), previous.words_hash)
                 } else {
-                    let words = word_cache.intern(buf.as_slice(), evicted_word);
+                    let (words, words_hash) = word_cache.intern(buf.as_slice(), evicted_word);
                     *slot = Some(program::SelectorWords {
                         banks: banks.clone(),
                         launch,
                         words: words.clone(),
+                        words_hash,
                         uses_compute,
                     });
-                    words
+                    (words, words_hash)
                 }
             }
         };
-        Ok((banks, words, sparse))
+        Ok((banks, words, words_hash, sparse))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -414,7 +433,7 @@ impl InputsState {
         evicted_window: &mut Option<WindowSliceEntry>,
         evicted_word: &mut Option<WordSliceEntry>,
     ) -> Result<Capture, BootFault> {
-        let (banks, words, sparse) =
+        let (banks, words, words_hash, sparse) =
             self.values_local(source, program, input, launch, word_cache, evicted_word)?;
         let mask = program.windows.owner_mask();
         let (windows, bound_loan) = if mask == 0 {
@@ -440,13 +459,18 @@ impl InputsState {
                 {
                     self.bounds = Some(window_cache.intern(windows.as_slice(), evicted_window));
                 }
-                self.proof = Some(owners.retain());
+                if let Some(proof) = self.proof.as_mut() {
+                    owners.retain_into(proof);
+                } else {
+                    self.proof = Some(owners.retain());
+                }
             }
             (self.bounds.clone().unwrap(), bound_loan)
         };
         Ok(Capture {
             banks,
             words,
+            words_hash,
             sparse,
             windows,
             bound_loan,
@@ -475,14 +499,15 @@ impl Inputs {
             let mut evicted_word = None;
             let result = THREAD_GEOMETRY.with(|cell| {
                 let mut tl = cell.borrow_mut();
-                state.values_local(
+                let (banks, words, _, sparse) = state.values_local(
                     source,
                     program,
                     input,
                     launch,
                     &mut tl.words,
                     &mut evicted_word,
-                )
+                )?;
+                Ok((banks, words, sparse))
             });
             drop(evicted_word);
             return result;

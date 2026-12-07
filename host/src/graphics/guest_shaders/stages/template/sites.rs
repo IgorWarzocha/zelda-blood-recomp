@@ -121,7 +121,18 @@ impl StageProcedures {
     ) -> Option<Arc<StageProcedure>> {
         let current = self.current.as_ref()?;
         let owner = if current.program.qualifies(source, graphics) {
-            current.clone()
+            if current.site.is_cold() {
+                // Reused draw site (2nd execution): promote once to a warm site
+                // with its own per-site `InputsState`, material cache, and lazy `Publication`.
+                let warm = Arc::new(StageProcedure {
+                    program: current.program.clone(),
+                    site: StageSite::warm(),
+                });
+                self.current = Some(warm.clone());
+                warm
+            } else {
+                current.clone()
+            }
         } else {
             let alternate = self.alternates.as_ref()?;
             let store = alternate.budget.store.lock().unwrap();
@@ -161,7 +172,7 @@ impl StageProcedures {
         }
         let owner = Arc::new(StageProcedure {
             program,
-            site: StageSite::default(),
+            site: StageSite::cold(),
         });
         let Some(previous) = self.current.replace(owner.clone()) else {
             return (owner, retired);

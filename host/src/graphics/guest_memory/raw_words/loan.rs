@@ -32,6 +32,11 @@ impl<'a> WordLoan<'a> {
         }
     }
 
+    #[inline]
+    pub fn can_project(&self) -> bool {
+        self.from_capture
+    }
+
     pub fn start_projection(&mut self) -> bool {
         self.projecting = self.from_capture;
         self.projecting

@@ -48,6 +48,11 @@ impl<'a> BufferOwners<'a> {
         }
     }
 
+    pub fn retain_into(&self, proof: &mut BufferProof) {
+        self.uniform.retain_into(&mut proof.uniform);
+        self.storage.retain_into(&mut proof.storage);
+    }
+
     pub fn matches(&self, proof: &BufferProof) -> bool {
         self.uniform.same(&proof.uniform) && self.storage.same(&proof.storage)
     }

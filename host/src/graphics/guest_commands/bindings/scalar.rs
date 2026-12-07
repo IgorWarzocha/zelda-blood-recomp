@@ -77,6 +77,30 @@ impl Kind {
 }
 
 impl Write {
+    #[inline]
+    pub(in crate::graphics::guest_commands) fn matches(&self, registers: &Registers) -> bool {
+        if !registers.patch.contains(self.stage, self.slot) {
+            return false;
+        }
+        let stage = &registers.stages[self.stage];
+        if stage.deferred_tables & super::Stage::table_bit(self.slot) != 0
+            && stage
+                .deferred
+                .as_ref()
+                .is_some_and(|s| s.contains_key(&self.slot))
+        {
+            return false;
+        }
+        match (self.slot, self.value) {
+            (Slot::Uniform(i), Scalar::Buffer(v)) => stage.bindings.ubo[i] == v,
+            (Slot::Storage(i), Scalar::Buffer(v)) => stage.bindings.ssbo[i] == v,
+            (Slot::Texture(i), Scalar::Handle(v)) => stage.bindings.textures[i] == v,
+            (Slot::Sampler(i), Scalar::Handle(v)) => stage.bindings.samplers[i] == v,
+            (Slot::Image(i), Scalar::Handle(v)) => stage.bindings.images[i] == v,
+            _ => false,
+        }
+    }
+
     pub(in crate::graphics::guest_commands) fn apply(self, registers: &mut Registers) {
         let value = match self.value {
             Scalar::Buffer(v) => Value::Buffer(v),

@@ -86,6 +86,29 @@ impl Kind {
 }
 
 impl Write {
+    #[inline]
+    pub(in crate::graphics::guest_commands) fn matches(&self, graphics: &Graphics) -> bool {
+        match *self {
+            Self::Scissor(v) => graphics.scissor == Some(v),
+            Self::RenderEnable(v) => {
+                graphics.render_mode
+                    == Some(if v {
+                        super::RenderMode::Enabled
+                    } else {
+                        super::RenderMode::Disabled
+                    })
+            }
+            Self::RasterDiscard(v) => graphics.raster_discard == Some(v),
+            Self::DepthClamp(v) => graphics.depth_clamp == Some(v),
+            Self::RateViewport(v) => graphics.rate_viewport == Some(v),
+            Self::Restart(v) => graphics.restart == Some(v),
+            Self::Geometry(v) => graphics.geometry_mode == Some(v),
+            Self::SampleMask(v) => graphics.sample_mask == Some(v),
+            Self::PatchSize(v) => graphics.patch_size == Some(v),
+            Self::Vertex(slot, v) => graphics.vertices[slot] == Some(v),
+        }
+    }
+
     pub(in crate::graphics::guest_commands) fn apply(self, graphics: &mut Graphics) {
         match self {
             Self::Scissor(v) => graphics.scissor = Some(v),

@@ -73,6 +73,7 @@ pub(crate) fn install(boot: &mut Boot) -> Guard {
     Guard
 }
 
+#[inline(always)]
 pub(crate) fn with_boot<R>(body: impl FnOnce(&mut Boot) -> R) -> R {
     let boot = current();
     // SAFETY: `install` holds the exclusive `Boot` for this thread until `Guard`
@@ -80,6 +81,7 @@ pub(crate) fn with_boot<R>(body: impl FnOnce(&mut Boot) -> R) -> R {
     unsafe { body(&mut *boot) }
 }
 
+#[inline(always)]
 pub(crate) fn with_rest<R>(body: impl FnOnce(&mut Rest) -> R) -> R {
     let boot = current();
     // SAFETY: same exclusive `Boot` as `with_boot`. `body` must return before
@@ -149,11 +151,16 @@ pub(crate) fn read_guest(addr: u64, out: &mut [u8]) -> Result<(), memory::Error>
     if out.is_empty() {
         return Ok(());
     }
-    if with_rest(|rest| {
-        rest.cpu_guard
+    let boot = current();
+    // SAFETY: `install` holds the exclusive `Boot` for this thread; reference
+    // ends before any fallback `with_space` call.
+    if unsafe {
+        (*boot)
+            .rest
+            .cpu_guard
             .as_ref()
             .is_some_and(|guard| guard.try_fast_read(addr, out))
-    }) {
+    } {
         return Ok(());
     }
     with_space(|space| space.read(memory::GuestAddr::new(addr), out))
@@ -166,16 +173,22 @@ pub(crate) fn write_guest(addr: u64, data: &[u8]) -> Result<(), memory::Error> {
     if data.is_empty() {
         return Ok(());
     }
-    if with_rest(|rest| {
-        rest.cpu_guard
+    let boot = current();
+    // SAFETY: `install` holds the exclusive `Boot` for this thread; reference
+    // ends before any fallback `with_space` call.
+    if unsafe {
+        (*boot)
+            .rest
+            .cpu_guard
             .as_ref()
             .is_some_and(|guard| guard.try_fast_write(addr, data))
-    }) {
+    } {
         return Ok(());
     }
     with_space(|space| space.write(memory::GuestAddr::new(addr), data))
 }
 
+#[inline(always)]
 fn current() -> *mut Boot {
     ACTIVE.with(|slot| {
         let boot = slot.get();

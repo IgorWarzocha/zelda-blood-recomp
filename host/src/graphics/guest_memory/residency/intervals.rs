@@ -9,6 +9,12 @@ use iter::{HolesIter, OverlapsIter, RangesIter, RawIter};
 
 const FLAT_LIMIT: usize = 512;
 
+pub(in crate::graphics::guest_memory) enum Covering<'a, T> {
+    Disjoint,
+    Covered(&'a T),
+    Partial,
+}
+
 enum Backing<T> {
     Flat(flat::Flat<T>),
     Chunked(chunked::Chunked<T>),
@@ -145,6 +151,18 @@ impl<T: Clone + PartialEq> Intervals<T> {
         match &self.backing {
             Backing::Flat(v) => flat::at_covering(v, range),
             Backing::Chunked(c) => c.at_covering(range),
+        }
+    }
+
+    /// Single-search classification of `range` against this interval map:
+    /// completely disjoint, completely covered by one interval, or partially overlapping.
+    pub fn probe_covering(&self, range: &Range<u64>) -> Covering<'_, T> {
+        if range.is_empty() || self.outside(range.start, range.end) {
+            return Covering::Disjoint;
+        }
+        match &self.backing {
+            Backing::Flat(v) => flat::probe_covering(v, range),
+            Backing::Chunked(c) => c.probe_covering(range),
         }
     }
 

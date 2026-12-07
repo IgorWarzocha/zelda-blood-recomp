@@ -162,6 +162,11 @@ impl<'a> TableSources<'a> {
             .collect()
     }
 
+    pub(super) fn retain_into(&self, out: &mut OwnerProof) {
+        out.clear();
+        out.extend(self.parts.iter().map(|part| (part.mask, part.version)));
+    }
+
     /// Retain new evidence only at a change. Missing deferred words always
     /// reopen capture, where the original read reports the first binding fault.
     pub(super) fn qualify(&self, table: BindingTable, prior: &mut Option<TableProof>) -> bool {

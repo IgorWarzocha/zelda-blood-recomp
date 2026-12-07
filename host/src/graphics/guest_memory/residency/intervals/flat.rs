@@ -147,6 +147,17 @@ pub(super) fn any_overlap<T>(v: &Flat<T>, range: &Range<u64>) -> bool {
     idx < v.starts.len() && v.starts[idx] < range.end
 }
 
+pub(super) fn probe_covering<'a, T>(v: &'a Flat<T>, range: &Range<u64>) -> super::Covering<'a, T> {
+    let idx = v.ends.partition_point(|&e| e <= range.start);
+    if idx >= v.starts.len() || v.starts[idx] >= range.end {
+        super::Covering::Disjoint
+    } else if v.starts[idx] <= range.start && v.ends[idx] >= range.end {
+        super::Covering::Covered(&v.values[idx])
+    } else {
+        super::Covering::Partial
+    }
+}
+
 pub(super) fn covers<T: PartialEq>(v: &Flat<T>, range: &Range<u64>, value: &T) -> bool {
     let idx = v.ends.partition_point(|&e| e <= range.start);
     idx < v.starts.len()

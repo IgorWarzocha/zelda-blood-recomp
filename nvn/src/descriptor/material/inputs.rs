@@ -182,14 +182,16 @@ impl DescriptorMaterial {
         let heap_arrays =
             selected_from.map_or_else(|| heap::collect(&groups), |m| m.heap_arrays.clone());
         let mut textures = effects::Builder::default();
-        let mut surfaces = FastHashMap::default();
+        let mut surfaces: smallvec::SmallVec<[(u64, Surface, bool, bool); 8]> =
+            smallvec::SmallVec::new();
+        let mut surface_indices: Option<FastHashMap<u64, usize>> = None;
         let mut buffers = Vec::new();
         let mut slots = Vec::new();
         let mut counts = BTreeMap::new();
         let mut deferred = 0;
-        let mut binding_ids: BTreeSet<_> = sparse.iter().copied().collect();
+        let mut binding_ids: smallvec::SmallVec<[u32; 16]> = sparse.iter().copied().collect();
         for (i, d) in descriptors.iter().enumerate() {
-            binding_ids.insert(d.binding);
+            binding_ids.push(d.binding);
             let ordinal = ordinals.as_ref().map_or(i, |all| all[i]);
             if matches!(
                 d.value,
@@ -203,22 +205,32 @@ impl DescriptorMaterial {
                 DescriptorValue::Texture(view)
                 | DescriptorValue::OrderedSampled(view)
                 | DescriptorValue::Combined(view, _) => {
-                    if !matches!(d.value, DescriptorValue::OrderedSampled(_)) || d.write {
+                    let required = !matches!(d.value, DescriptorValue::OrderedSampled(_));
+                    if required || d.write {
                         textures.view(view, d.write);
                     }
-                    surfaces
-                        .entry(view.surface().identity())
-                        .and_modify(|(_, write, required): &mut (_, bool, bool)| {
-                            *write |= d.write;
-                            *required |= !matches!(d.value, DescriptorValue::OrderedSampled(_));
-                        })
-                        .or_insert_with(|| {
-                            (
-                                view.surface().clone(),
-                                d.write,
-                                !matches!(d.value, DescriptorValue::OrderedSampled(_)),
-                            )
-                        });
+                    let id = view.surface().identity();
+                    let pos = match &surface_indices {
+                        Some(map) => map.get(&id).copied(),
+                        None => surfaces.iter().position(|(sid, _, _, _)| *sid == id),
+                    };
+                    if let Some(idx) = pos {
+                        surfaces[idx].2 |= d.write;
+                        surfaces[idx].3 |= required;
+                    } else {
+                        let idx = surfaces.len();
+                        surfaces.push((id, view.surface().clone(), d.write, required));
+                        if let Some(map) = &mut surface_indices {
+                            map.insert(id, idx);
+                        } else if surfaces.len() == 16 {
+                            let mut map =
+                                FastHashMap::with_capacity_and_hasher(32, Default::default());
+                            for (i, (sid, _, _, _)) in surfaces.iter().enumerate() {
+                                map.insert(*sid, i);
+                            }
+                            surface_indices = Some(map);
+                        }
+                    }
                 }
                 DescriptorValue::Buffer(range) if selected_from.is_none() => {
                     buffers.push(PhysicalUse {
@@ -232,12 +244,16 @@ impl DescriptorMaterial {
         }
         let shared = groups.iter().map(SampledGroup::count).sum::<usize>();
         for group in &groups {
-            binding_ids.insert(group.binding());
+            binding_ids.push(group.binding());
             *counts.entry(group.binding()).or_default() += group.count();
             deferred += group.deferred();
         }
         binding_ids.extend(samplers.iter().map(SamplerGroup::binding));
         binding_ids.extend(arrays.iter().map(SampledBinding::binding));
+        if binding_ids.len() > 1 {
+            binding_ids.sort_unstable();
+            binding_ids.dedup();
+        }
         let logical_count = descriptors.len()
             + shared
             + samplers.iter().map(SamplerGroup::count).sum::<usize>()
@@ -257,17 +273,16 @@ impl DescriptorMaterial {
                 groups: groups.into_boxed_slice(),
                 deferred,
                 mandatory_surfaces: surfaces
-                    .values()
-                    .filter_map(|(surface, write, required)| {
+                    .iter()
+                    .filter_map(|(_, surface, write, required)| {
                         (*write || *required).then(|| surface.clone())
                     })
                     .collect(),
                 resolved: Mutex::default(),
             })
         });
-        let mut surfaces: Vec<_> = surfaces.into_values().collect();
-        surfaces.sort_unstable_by_key(|(_, w, _)| *w);
-        let first_writer = surfaces.partition_point(|(_, w, _)| !w);
+        surfaces.sort_unstable_by_key(|(_, _, w, _)| *w);
+        let first_writer = surfaces.partition_point(|(_, _, w, _)| !w);
         let textures = textures.finish();
         Self(Arc::new(Material {
             descriptors: descriptors.into_boxed_slice(),
@@ -282,7 +297,7 @@ impl DescriptorMaterial {
             textures,
             surfaces: surfaces
                 .into_iter()
-                .map(|(surface, _, _)| surface)
+                .map(|(_, surface, _, _)| surface)
                 .collect(),
             first_writer,
             // Ordered selection changes sampled descriptors only. Keep the

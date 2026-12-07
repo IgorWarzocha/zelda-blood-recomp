@@ -59,7 +59,7 @@ impl Target<'_> {
                 None,
             ),
             Self::Retained(_, stages) => (
-                Vec::new(),
+                Default::default(),
                 Some(
                     vk::MemoryBarrier2::default()
                         .src_stage_mask(*stages)
@@ -69,7 +69,7 @@ impl Target<'_> {
                 ),
             ),
             Self::Deferred(stages) => (
-                Vec::new(),
+                Default::default(),
                 Some(
                     vk::MemoryBarrier2::default()
                         .src_stage_mask(*stages)

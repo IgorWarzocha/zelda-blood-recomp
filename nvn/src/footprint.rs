@@ -51,9 +51,49 @@ pub(crate) struct Footprint {
     writes_compact: usize,
     overwritten: Ranges,
     groups: FastHashMap<usize, Weak<InputGroup>>,
-    recent_groups: [usize; 4],
-    recent_groups_next: u8,
+    recent_groups: [usize; 32],
 }
+
+#[inline]
+fn group_cache_slot(key: usize) -> usize {
+    (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (usize::BITS - 5)) as usize
+}
+
+#[inline]
+fn append_coalesced_ranges(dst: &mut Vec<(u64, u64)>, compact: &mut usize, src: &[(u64, u64)]) {
+    if src.is_empty() {
+        return;
+    }
+    if dst.is_empty() {
+        dst.extend_from_slice(src);
+        return;
+    }
+    if dst.len() >= src.len() && &dst[dst.len() - src.len()..] == src {
+        return;
+    }
+    let first = src[0];
+    if let Some(last) = dst.last_mut()
+        && first.0 <= last.1
+        && first.1 >= last.0
+    {
+        if first.0 < last.0 {
+            last.0 = first.0;
+        }
+        if first.1 > last.1 {
+            last.1 = first.1;
+        }
+        if src.len() > 1 {
+            dst.extend_from_slice(&src[1..]);
+        }
+    } else {
+        dst.extend_from_slice(src);
+    }
+    if dst.len() >= (*compact).max(4096) {
+        coalesce(dst);
+        *compact = dst.len().saturating_mul(2).max(4096);
+    }
+}
+
 impl Footprint {
     pub(crate) fn new_recording() -> Self {
         Self {
@@ -62,50 +102,76 @@ impl Footprint {
         }
     }
 
-    pub(crate) fn into_piece(mut self) -> Self {
-        // This receipt will not admit another invocation.
-        coalesce(&mut self.input);
-        coalesce(&mut self.writes);
-        let groups = std::mem::take(&mut self.groups);
-        recycle_groups_map(groups);
-        self.recent_groups = [0; 4];
-        self.recent_groups_next = 0;
-        self
+    /// Detach the accumulated ranges into a coalesced piece while keeping the
+    /// live `groups` hash table allocation warm for the next piece.
+    pub(crate) fn take_piece(&mut self) -> Self {
+        let mut input = std::mem::take(&mut self.input);
+        let mut writes = std::mem::take(&mut self.writes);
+        let overwritten = std::mem::take(&mut self.overwritten);
+        self.input_compact = 0;
+        self.writes_compact = 0;
+        self.groups.clear();
+        self.recent_groups = [0; 32];
+        coalesce(&mut input);
+        coalesce(&mut writes);
+        Self {
+            input,
+            writes,
+            input_compact: 0,
+            writes_compact: 0,
+            overwritten,
+            groups: FastHashMap::default(),
+            recent_groups: [0; 32],
+        }
+    }
+
+    #[inline]
+    pub(crate) fn piece_counts(&self) -> (usize, usize) {
+        (self.input.len(), self.writes.len())
+    }
+
+    #[inline]
+    pub(crate) fn reserve_pieces(&mut self, input: usize, writes: usize) {
+        if input != 0 {
+            self.input.reserve(input.min(4096));
+        }
+        if writes != 0 {
+            self.writes.reserve(writes.min(4096));
+        }
     }
 
     /// A piece describes reads before its own complete overwrites. Apply the
     /// surviving predecessor's overwrites before adding its exact inputs.
     pub(crate) fn append_piece(&mut self, piece: &Self) {
-        self.input.reserve(piece.input.len());
-        self.writes.reserve(piece.writes.len());
-        for &(start, end) in &piece.input {
-            self.overwritten.gaps(start, end, |a, b| {
-                push_range(&mut self.input, &mut self.input_compact, a, b);
-            });
+        if !piece.input.is_empty() {
+            if self.overwritten.is_empty() {
+                append_coalesced_ranges(&mut self.input, &mut self.input_compact, &piece.input);
+            } else {
+                self.input.reserve(piece.input.len());
+                self.overwritten.gaps_sorted(&piece.input, |a, b| {
+                    push_range(&mut self.input, &mut self.input_compact, a, b);
+                });
+            }
         }
-        for &(start, end) in &piece.writes {
-            push_range(&mut self.writes, &mut self.writes_compact, start, end);
+        if !piece.writes.is_empty() {
+            append_coalesced_ranges(&mut self.writes, &mut self.writes_compact, &piece.writes);
         }
-        for range in piece.overwritten.ranges() {
-            self.overwritten.insert(range.start, range.end);
+        if !piece.overwritten.is_empty() {
+            for range in piece.overwritten.ranges() {
+                self.overwritten.insert(range.start, range.end);
+            }
         }
-    }
-
-    #[inline]
-    fn note_recent_group(&mut self, key: usize) {
-        let idx = usize::from(self.recent_groups_next & 3);
-        self.recent_groups[idx] = key;
-        self.recent_groups_next = self.recent_groups_next.wrapping_add(1);
     }
 
     #[inline]
     pub(crate) fn has_group(&mut self, group: &Arc<InputGroup>) -> bool {
         let key = Arc::as_ptr(group) as usize;
-        if self.recent_groups.contains(&key) {
+        let slot = group_cache_slot(key);
+        if self.recent_groups[slot] == key {
             return true;
         }
-        if self.groups.contains_key(&key) {
-            self.note_recent_group(key);
+        if !self.groups.is_empty() && self.groups.contains_key(&key) {
+            self.recent_groups[slot] = key;
             return true;
         }
         false
@@ -117,21 +183,36 @@ impl Footprint {
             self.groups.reserve(128);
         }
         self.groups.insert(key, Arc::downgrade(group));
-        self.note_recent_group(key);
+        self.recent_groups[group_cache_slot(key)] = key;
         key
     }
 
     pub(crate) fn forget_group(&mut self, key: usize) {
         self.groups.remove(&key);
-        for slot in &mut self.recent_groups {
-            if *slot == key {
-                *slot = 0;
-            }
+        let slot = group_cache_slot(key);
+        if self.recent_groups[slot] == key {
+            self.recent_groups[slot] = 0;
         }
     }
 
     pub(crate) fn use_group(&mut self, accesses: &[BufferAccess]) {
         self.input.reserve(accesses.len());
+        if self.overwritten.is_empty() {
+            for access in accesses {
+                let start = access.address;
+                let end = start + access.size;
+                if start >= end {
+                    continue;
+                }
+                if access.read {
+                    push_range(&mut self.input, &mut self.input_compact, start, end);
+                }
+                if access.write {
+                    push_range(&mut self.writes, &mut self.writes_compact, start, end);
+                }
+            }
+            return;
+        }
         for access in accesses {
             self.use_operand(
                 access.address,
@@ -166,10 +247,6 @@ impl Footprint {
             self.overwritten.insert(start, end)
         }
     }
-    pub(crate) fn freeze_group(self) -> Box<[BufferAccess]> {
-        freeze_ranges(self.input, self.writes)
-    }
-
     pub(crate) fn seal(
         mut self,
         mappings: &[Arc<crate::map::Mapping>],
@@ -231,7 +308,7 @@ impl Footprint {
 pub(crate) fn freeze_ranges(
     mut input: Vec<(u64, u64)>,
     mut writes: Vec<(u64, u64)>,
-) -> Box<[BufferAccess]> {
+) -> smallvec::SmallVec<[BufferAccess; 4]> {
     coalesce(&mut input);
     if writes.is_empty() {
         return input

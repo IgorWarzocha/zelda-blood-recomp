@@ -177,6 +177,7 @@ impl State {
             geometry::Capture {
                 banks,
                 words,
+                words_hash,
                 sparse,
                 windows,
                 bound_loan,
@@ -200,11 +201,13 @@ impl State {
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             selected
-        } else if let Some(selected) =
-            template
-                .materials
-                .lend(&words, dir_ids, device.caps().null_descriptor, scope)
-        {
+        } else if let Some(selected) = template.materials.lend(
+            &words,
+            words_hash,
+            dir_ids,
+            device.caps().null_descriptor,
+            scope,
+        ) {
             if !cold_site {
                 input.site.remember(&selected, scope, &words);
             }
@@ -221,6 +224,7 @@ impl State {
                 &program.analysis,
                 program.descriptors,
                 words.clone(),
+                words_hash,
                 &directory,
                 device.caps(),
                 Some(&program.qualification),
@@ -228,7 +232,9 @@ impl State {
             if !cold_site {
                 input.site.remember(&selected, scope, &words);
             }
-            template.materials.remember(&selected, scope, &words);
+            template
+                .materials
+                .remember(&selected, scope, &words, words_hash);
             selected
         };
         let (readonly, base_qualified) = program.banks.policy.project(input.launch, device.caps());

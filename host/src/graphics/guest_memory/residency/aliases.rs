@@ -263,12 +263,12 @@ mod state {
         pub(super) accepted_gap_mru: [(u64, u64); 8],
         pub(super) pending_gap_mru: [(u64, u64); 8],
         pub(super) pending_gap_gen: u64,
-        // 8-entry MRU of `(start, end, covered)` for `accepted.current.covers(&range, &Raw)`.
-        pub(super) accepted_covers_raw_mru: [(u64, u64, bool); 8],
-        // 4-entry MRU of `(start, end, replica_admit_gen)` for already-applied
+        // 16-entry MRU of `(start, end, covered)` for `accepted.current.covers(&range, &Raw)`.
+        pub(super) accepted_covers_raw_mru: [(u64, u64, bool); 16],
+        // 16-entry MRU of `(start, end, replica_admit_gen)` for already-applied
         // `OwnerPlane::Raw` + `pending.words = None` writes in this cut.
         // Cleared whenever any non-Raw plane or non-None word is written to `pending`.
-        pub(super) last_raw_writes: [(u64, u64, u64); 4],
+        pub(super) last_raw_writes: [(u64, u64, u64); 16],
         // 1-entry MRU `(phys_start, phys_end, pool_serial)` for `accepted.pool_index`.
         pub(super) last_pool: (u64, u64, u64),
         pub(super) diag: diag::BridgeDiag,
@@ -314,7 +314,7 @@ mod state {
 
         #[inline]
         pub(super) fn clear_raw_write_mru(&mut self) {
-            self.last_raw_writes = [(0, 0, 0); 4];
+            self.last_raw_writes = [(0, 0, 0); 16];
         }
 
         pub(super) fn finish(mut self) -> (Pending, replicas::Replicas) {

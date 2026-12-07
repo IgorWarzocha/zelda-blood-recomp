@@ -619,6 +619,10 @@ fn with_handle_ids<T>(
     if n == 0 {
         return body(&[]);
     }
+    if n == 1 {
+        let single = [u64::from_le_bytes(call.read_array::<8>(call.cpu.x[2])?)];
+        return body(&single);
+    }
     let mut stack = [0u64; 8];
     let heap;
     let ids: &[u64] = if n <= stack.len() {

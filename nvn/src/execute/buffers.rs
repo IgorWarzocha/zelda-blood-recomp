@@ -53,23 +53,65 @@ pub(super) fn admit(
     packet: &ShaderPacket,
     pipeline: &Pipeline,
     _graphics: bool,
-) -> Result<(P, bool, BufferScope), Error> {
+) -> Result<(P, bool, BufferScope, super::GuestSummary), Error> {
     let mut effects = crate::physical::InputEffects::default();
+    let mut summary = super::GuestSummary {
+        min_addr: u64::MAX,
+        max_addr: 0,
+        buckets: [0; 4],
+        has_envelope: false,
+        known_complete: true,
+        writes: false,
+        any_access: false,
+    };
+    #[inline]
+    fn admit_group(
+        recorder: &mut Recorder<'_>,
+        group: &std::sync::Arc<crate::physical::InputGroup>,
+        effects: &mut crate::physical::InputEffects,
+        summary: &mut super::GuestSummary,
+    ) -> Result<(), Error> {
+        if let Some(scope) = group.admit(recorder)? {
+            effects.join(scope);
+        } else {
+            for input in &group.rows {
+                recorder.admit_physical(&input.range, true, input.write, false)?;
+                effects.join(crate::physical::InputEffects::of(input));
+            }
+        }
+        if group.has_guest_access() {
+            summary.any_access = true;
+            if group.has_guest_writes() {
+                summary.writes = true;
+            }
+            summary.buckets =
+                crate::physical::inputs::buckets_or(summary.buckets, group.guest_buckets());
+            if let Some(env) = group.guest_envelope() {
+                if !env.is_empty() {
+                    summary.min_addr = summary.min_addr.min(env.start);
+                    summary.max_addr = summary.max_addr.max(env.end);
+                    summary.has_envelope = true;
+                }
+            } else {
+                summary.known_complete = false;
+            }
+        }
+        Ok(())
+    }
     for product in packet.uses.products() {
         for slab in product.private_slabs().iter().flatten() {
             if !std::sync::Arc::ptr_eq(recorder.ctx, &slab.ctx) {
                 return Err(Error::WrongDevice);
             }
         }
-    }
-    for group in groups(packet) {
-        if let Some(scope) = group.admit(recorder)? {
-            effects.join(scope);
-            continue;
+        for group in product.groups() {
+            admit_group(recorder, group, &mut effects, &mut summary)?;
         }
-        for input in &group.rows {
-            recorder.admit_physical(&input.range, true, input.write, false)?;
-            effects.join(crate::physical::InputEffects::of(input));
+    }
+    for material in &packet.materials {
+        let Some(material) = material else { continue };
+        for group in material.buffers().groups() {
+            admit_group(recorder, group, &mut effects, &mut summary)?;
         }
     }
     let stages = shader_stages(pipeline.0.stages);
@@ -85,6 +127,7 @@ pub(super) fn admit(
             },
             conditional_write: effects.conditional_write,
         },
+        summary,
     ))
 }
 
@@ -129,57 +172,71 @@ pub(super) fn try_visit_uses<B>(
     std::ops::ControlFlow::Continue(())
 }
 
-fn add(
-    rows: &mut Vec<Use>,
+fn add_subslice(
+    rows: &mut smallvec::SmallVec<[Use; 4]>,
     total: &mut BufferScope,
     recorder: &mut Recorder<'_>,
     range: &PhysicalSlice,
+    sub_offset: u64,
+    sub_len: u64,
     scope: Scope,
 ) -> Result<(), Error> {
-    recorder.admit_physical(range, true, scope.write, false)?;
+    recorder.admit_physical_subslice(range, sub_offset, sub_len, true, scope.write, false)?;
     // Private, non-writable leases already carry their preparation receipt.
     // They have no GPU writer, including across retained replays.
-    if range.span.len != 0 && !(range.is_private_data() && !range.writable && !scope.write) {
-        total.add(&range.span, scope);
-        rows.push(Use {
-            span: range.span.clone(),
-            scope,
-        });
+    if sub_len != 0 && !(range.is_private_data() && !range.writable && !scope.write) {
+        let span = if sub_offset == 0 && sub_len == range.span.len {
+            range.span.clone()
+        } else {
+            range.span.slice(sub_offset, sub_len)
+        };
+        total.add(&span, scope);
+        rows.push(Use { span, scope });
     }
     Ok(())
 }
 
 pub(super) fn draw(
-    rows: &mut Vec<Use>,
+    rows: &mut smallvec::SmallVec<[Use; 4]>,
     total: &mut BufferScope,
     recorder: &mut Recorder<'_>,
     draw: &Draw,
     dynamic_vertex_input: bool,
 ) -> Result<(), Error> {
     for (binding, vertex) in draw.vertices.iter() {
-        let window = if dynamic_vertex_input {
-            draw.vertex_input
+        let (sub_offset, sub_len) = if dynamic_vertex_input
+            && let Some(r) = draw
+                .vertex_input
                 .as_ref()
                 .and_then(|input| input.fetch_window(*binding, &draw.args))
-                .and_then(|r| vertex.slice(r.start, r.end - r.start).ok())
+            && r.start < r.end
+            && r.start <= vertex.size()
+            && r.end - r.start <= vertex.size() - r.start
+        {
+            (r.start, r.end - r.start)
         } else {
-            None
+            (0, vertex.size())
         };
-        add(
+        add_subslice(
             rows,
             total,
             recorder,
-            window.as_ref().unwrap_or(vertex),
+            vertex,
+            sub_offset,
+            sub_len,
             Scope::new(P::VERTEX_ATTRIBUTE_INPUT, A::VERTEX_ATTRIBUTE_READ, false),
         )?;
     }
     if let Some((index, ty)) = &draw.index {
-        let window = index_window(index, *ty, &draw.args);
-        add(
+        let (sub_offset, sub_len) =
+            index_window_range(index, *ty, &draw.args).unwrap_or((0, index.size()));
+        add_subslice(
             rows,
             total,
             recorder,
-            window.as_ref().unwrap_or(index),
+            index,
+            sub_offset,
+            sub_len,
             Scope::new(P::INDEX_INPUT, A::INDEX_READ, false),
         )?;
     }
@@ -192,29 +249,26 @@ pub(super) fn draw(
         } if *count != 0 => {
             let size = if *indexed { 20u64 } else { 16 };
             if *count == 1 || u64::from(*stride) == size {
-                indirect(
-                    rows,
-                    total,
-                    recorder,
-                    &source.slice(0, u64::from(*count) * size)?,
-                )?;
+                indirect_subslice(rows, total, recorder, source, 0, u64::from(*count) * size)?;
             } else if *count <= 64 {
                 for i in 0..*count {
-                    indirect(
+                    indirect_subslice(
                         rows,
                         total,
                         recorder,
-                        &source.slice(u64::from(i) * u64::from(*stride), size)?,
+                        source,
+                        u64::from(i) * u64::from(*stride),
+                        size,
                     )?;
                 }
             } else {
                 // Bound CPU planning even for very large padded multi-draws.
                 let end = u64::from(*count - 1) * u64::from(*stride) + size;
-                indirect(rows, total, recorder, &source.slice(0, end)?)?;
+                indirect_subslice(rows, total, recorder, source, 0, end)?;
             }
         }
         DrawArgs::MeshIndirect { source } if source.size() >= 12 => {
-            indirect(rows, total, recorder, &source.slice(0, 12)?)?;
+            indirect_subslice(rows, total, recorder, source, 0, 12)?;
         }
         DrawArgs::Indirect { source, .. } | DrawArgs::MeshIndirect { source } => {
             indirect(rows, total, recorder, source)?;
@@ -224,17 +278,41 @@ pub(super) fn draw(
     Ok(())
 }
 
-pub(super) fn indirect(
-    rows: &mut Vec<Use>,
+fn indirect_subslice(
+    rows: &mut smallvec::SmallVec<[Use; 4]>,
     total: &mut BufferScope,
     recorder: &mut Recorder<'_>,
     source: &PhysicalSlice,
+    offset: u64,
+    size: u64,
 ) -> Result<(), Error> {
-    add(
+    if size == 0 || offset > source.size() || size > source.size() - offset {
+        return Err(Error::Invalid("physical slice bounds"));
+    }
+    add_subslice(
         rows,
         total,
         recorder,
         source,
+        offset,
+        size,
+        Scope::new(P::DRAW_INDIRECT, A::INDIRECT_COMMAND_READ, false),
+    )
+}
+
+pub(super) fn indirect(
+    rows: &mut smallvec::SmallVec<[Use; 4]>,
+    total: &mut BufferScope,
+    recorder: &mut Recorder<'_>,
+    source: &PhysicalSlice,
+) -> Result<(), Error> {
+    add_subslice(
+        rows,
+        total,
+        recorder,
+        source,
+        0,
+        source.size(),
         Scope::new(P::DRAW_INDIRECT, A::INDIRECT_COMMAND_READ, false),
     )
 }
@@ -248,11 +326,11 @@ fn shader_scope(stages: P, write: bool) -> Scope {
     )
 }
 
-fn index_window(
+fn index_window_range(
     index: &PhysicalSlice,
     ty: vk::IndexType,
     args: &DrawArgs,
-) -> Option<PhysicalSlice> {
+) -> Option<(u64, u64)> {
     let DrawArgs::Indexed(vk::DrawIndexedIndirectCommand {
         index_count: count,
         instance_count: instances,
@@ -271,7 +349,10 @@ fn index_window(
         vk::IndexType::UINT32 => 4,
         _ => return None,
     };
-    index
-        .slice(u64::from(*first) * width, u64::from(*count) * width)
-        .ok()
+    let offset = u64::from(*first) * width;
+    let size = u64::from(*count) * width;
+    if size == 0 || offset > index.size() || size > index.size() - offset {
+        return None;
+    }
+    Some((offset, size))
 }

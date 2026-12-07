@@ -57,7 +57,7 @@ pub(in crate::program) fn record(
     ctx: &Context,
     cmd: vk::CommandBuffer,
     mut copies: Vec<Copy>,
-    mut acquire: Vec<vk::BufferMemoryBarrier2<'_>>,
+    mut acquire: crate::hazards::BufferBarriers,
     retained: Option<vk::MemoryBarrier2<'_>>,
     buffer_work: &mut [u64; 4],
 ) -> (u64, u64, u64) {

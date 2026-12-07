@@ -35,6 +35,33 @@ impl Slot {
 }
 
 impl Stage {
+    #[inline]
+    pub(super) fn slot_eq(&self, other: &Self, slot: Slot) -> bool {
+        let bit = Stage::table_bit(slot);
+        if (self.deferred_tables | other.deferred_tables) & bit != 0 {
+            let a = self.deferred.as_ref().and_then(|s| s.get(&slot));
+            let b = other.deferred.as_ref().and_then(|s| s.get(&slot));
+            if a.is_some() || b.is_some() {
+                return a == b;
+            }
+        }
+        match slot {
+            Slot::Program => match (&self.source, &other.source) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            },
+            Slot::Uniform(i) => self.bindings.ubo[i] == other.bindings.ubo[i],
+            Slot::Storage(i) => self.bindings.ssbo[i] == other.bindings.ssbo[i],
+            Slot::Image(i) => self.bindings.images[i] == other.bindings.images[i],
+            Slot::Texture(i) => self.bindings.textures[i] == other.bindings.textures[i],
+            Slot::Sampler(i) => self.bindings.samplers[i] == other.bindings.samplers[i],
+            Slot::Constant(bank, i) => {
+                self.bindings.roots[bank][i] == other.bindings.roots[bank][i]
+            }
+        }
+    }
+
     pub(super) fn value(&self, slot: Slot) -> Value {
         if self.deferred_tables & Stage::table_bit(slot) != 0
             && let Some(at) = self.deferred.as_ref().and_then(|s| s.get(&slot))
@@ -62,9 +89,49 @@ impl Mask {
         let bit = slot.bit();
         self.0[bit / 64] |= 1 << (bit % 64);
     }
+    #[inline]
     pub(super) fn contains(&self, slot: Slot) -> bool {
         let bit = slot.bit();
         self.0[bit / 64] & (1 << (bit % 64)) != 0
+    }
+    #[inline]
+    pub(super) fn contains_range(&self, first_bit: usize, count: usize) -> bool {
+        let mut at = first_bit;
+        let mut left = count;
+        while left != 0 {
+            let word = at / 64;
+            let shift = at % 64;
+            let take = (64 - shift).min(left);
+            let bits = if take == 64 {
+                u64::MAX
+            } else {
+                ((1u64 << take) - 1) << shift
+            };
+            if self.0[word] & bits != bits {
+                return false;
+            }
+            at += take;
+            left -= take;
+        }
+        true
+    }
+    #[inline]
+    pub(super) fn insert_range(&mut self, first_bit: usize, count: usize) {
+        let mut at = first_bit;
+        let mut left = count;
+        while left != 0 {
+            let word = at / 64;
+            let shift = at % 64;
+            let take = (64 - shift).min(left);
+            let bits = if take == 64 {
+                u64::MAX
+            } else {
+                ((1u64 << take) - 1) << shift
+            };
+            self.0[word] |= bits;
+            at += take;
+            left -= take;
+        }
     }
     pub(super) fn without(&self, other: &Self) -> Self {
         Self(std::array::from_fn(|i| self.0[i] & !other.0[i]))
@@ -88,33 +155,62 @@ impl Mask {
     // Identical owners prove equality for a whole group. Different owners
     // prove nothing: consumers still compare or apply their actual values.
     pub(super) fn unresolved(&self, a: &Stage, b: &Stage) -> Self {
+        if std::ptr::eq(a, b) {
+            return Self::EMPTY;
+        }
         let mut out = *self;
         let (x, y) = (&a.bindings, &b.bindings);
         if a.source.as_ref().map(Arc::as_ptr) == b.source.as_ref().map(Arc::as_ptr) {
             out.0[0] &= !1;
         }
-        if std::ptr::eq(&*x.ubo, &*y.ubo) {
+        if x.ubo.same_ptr(&y.ubo) {
             out.0[0] &= !(((1 << 18) - 1) << 1);
         }
-        if std::ptr::eq(&*x.ssbo, &*y.ssbo) {
+        if x.ssbo.same_ptr(&y.ssbo) {
             out.0[0] &= !(((1 << 16) - 1) << 19);
         }
         if a.deferred.as_ref().map(Arc::as_ptr) == b.deferred.as_ref().map(Arc::as_ptr) {
-            if std::ptr::eq(&*x.images, &*y.images) {
+            if out.0[1] != 0 && x.images.same_ptr(&y.images) {
                 out.0[1] = 0;
             }
-            if std::ptr::eq(&*x.textures, &*y.textures) {
-                out.0[2..4].fill(0);
+            if out.0[2] != 0 {
+                if x.textures.same_chunk(&y.textures, 0) {
+                    out.0[2] &= !0xffff_ffff;
+                }
+                if x.textures.same_chunk(&y.textures, 1) {
+                    out.0[2] &= 0xffff_ffff;
+                }
             }
-            if std::ptr::eq(&*x.samplers, &*y.samplers) {
-                out.0[4..6].fill(0);
+            if out.0[3] != 0 {
+                if x.textures.same_chunk(&y.textures, 2) {
+                    out.0[3] &= !0xffff_ffff;
+                }
+                if x.textures.same_chunk(&y.textures, 3) {
+                    out.0[3] &= 0xffff_ffff;
+                }
+            }
+            if out.0[4] != 0 {
+                if x.samplers.same_chunk(&y.samplers, 0) {
+                    out.0[4] &= !0xffff_ffff;
+                }
+                if x.samplers.same_chunk(&y.samplers, 1) {
+                    out.0[4] &= 0xffff_ffff;
+                }
+            }
+            if out.0[5] != 0 {
+                if x.samplers.same_chunk(&y.samplers, 2) {
+                    out.0[5] &= !0xffff_ffff;
+                }
+                if x.samplers.same_chunk(&y.samplers, 3) {
+                    out.0[5] &= 0xffff_ffff;
+                }
             }
         }
-        if std::ptr::eq(&*x.roots, &*y.roots) {
+        if x.roots.same_ptr(&y.roots) {
             out.0[6..].fill(0);
         } else {
             for (bank, bits) in out.0[6..].iter_mut().enumerate() {
-                if *bits != 0 && std::ptr::eq(&*x.roots[bank], &*y.roots[bank]) {
+                if *bits != 0 && x.roots[bank].same_ptr(&y.roots[bank]) {
                     *bits = 0;
                 }
             }
@@ -122,9 +218,7 @@ impl Mask {
         out
     }
     pub(super) fn equal_values(&self, a: &Stage, b: &Stage) -> bool {
-        self.unresolved(a, b)
-            .slots()
-            .all(|slot| a.value(slot) == b.value(slot))
+        self.unresolved(a, b).slots().all(|slot| a.slot_eq(b, slot))
     }
 }
 

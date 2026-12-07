@@ -106,6 +106,30 @@ pub(crate) struct GuestSummary {
     pub(crate) any_access: bool,
 }
 
+fn fold_guest_operands(summary: &mut GuestSummary, operands: &[crate::hazards::Use]) {
+    for operand in operands {
+        if let Some(origin) = operand.span.buffer.guest_origin.get() {
+            let start = operand.span.buffer.address + operand.span.offset;
+            if origin.contains(start, operand.span.len) {
+                summary.any_access = true;
+                if operand.scope.write {
+                    summary.writes = true;
+                }
+                if operand.span.len != 0 {
+                    let end = start + operand.span.len;
+                    summary.min_addr = summary.min_addr.min(start);
+                    summary.max_addr = summary.max_addr.max(end);
+                    summary.buckets = crate::physical::inputs::buckets_or(
+                        summary.buckets,
+                        crate::physical::inputs::range_buckets(start, end),
+                    );
+                    summary.has_envelope = true;
+                }
+            }
+        }
+    }
+}
+
 fn summarize_guest(packet: &ShaderPacket, operands: &[crate::hazards::Use]) -> GuestSummary {
     let mut summary = GuestSummary {
         min_addr: u64::MAX,
@@ -136,27 +160,7 @@ fn summarize_guest(packet: &ShaderPacket, operands: &[crate::hazards::Use]) -> G
             summary.known_complete = false;
         }
     }
-    for operand in operands {
-        if let Some(origin) = operand.span.buffer.guest_origin.get() {
-            let start = operand.span.buffer.address + operand.span.offset;
-            if origin.contains(start, operand.span.len) {
-                summary.any_access = true;
-                if operand.scope.write {
-                    summary.writes = true;
-                }
-                if operand.span.len != 0 {
-                    let end = start + operand.span.len;
-                    summary.min_addr = summary.min_addr.min(start);
-                    summary.max_addr = summary.max_addr.max(end);
-                    summary.buckets = crate::physical::inputs::buckets_or(
-                        summary.buckets,
-                        crate::physical::inputs::range_buckets(start, end),
-                    );
-                    summary.has_envelope = true;
-                }
-            }
-        }
-    }
+    fold_guest_operands(&mut summary, operands);
     summary
 }
 
@@ -168,7 +172,7 @@ pub(crate) struct Launch {
     buffer_stages: vk::PipelineStageFlags2,
     buffer_writes: bool,
     buffer_scope: crate::hazards::BufferScope,
-    buffer_operands: Option<Arc<[crate::hazards::Use]>>,
+    buffer_operands: smallvec::SmallVec<[crate::hazards::Use; 4]>,
     guest_summary: GuestSummary,
     resources: plan::Invocation,
     plan: Option<plan::WeakPlan>,
@@ -310,8 +314,9 @@ impl Launch {
     ) -> impl Iterator<Item = &crate::physical::InputGroup> + Clone {
         buffers::groups(&self.packet).map(Arc::as_ref)
     }
+    #[inline]
     pub(crate) fn buffer_operands(&self) -> &[crate::hazards::Use] {
-        self.buffer_operands.as_deref().unwrap_or_default()
+        &self.buffer_operands
     }
     pub(crate) fn buffer_scope(&self) -> crate::hazards::BufferScope {
         self.buffer_scope
@@ -442,9 +447,9 @@ impl Recorder<'_> {
         for check in packet.null_checks.iter().flat_map(|checks| checks.iter()) {
             check.record(self)?;
         }
-        let (buffer_stages, buffer_writes, mut buffer_scope) =
+        let (buffer_stages, buffer_writes, mut buffer_scope, mut guest_summary) =
             buffers::admit(self, &packet, p, graphics)?;
-        let mut operands = Vec::new();
+        let mut operands: smallvec::SmallVec<[crate::hazards::Use; 4]> = smallvec::SmallVec::new();
         match &action {
             Action::Indirect(s, _) => buffers::indirect(&mut operands, &mut buffer_scope, self, s)?,
             Action::Draw(d) => {
@@ -477,7 +482,7 @@ impl Recorder<'_> {
             _ => {}
         }
         let resources = LaunchPlan::prepare(plan, p, &packet, &action)?;
-        let guest_summary = summarize_guest(&packet, &operands);
+        fold_guest_operands(&mut guest_summary, &operands);
         let launch = Arc::new(Launch {
             resources,
             plan: plan.map(LaunchPlan::downgrade),
@@ -490,7 +495,7 @@ impl Recorder<'_> {
             buffer_stages,
             buffer_writes,
             buffer_scope,
-            buffer_operands: (!operands.is_empty()).then(|| operands.into()),
+            buffer_operands: operands,
             guest_summary,
         });
         self.ops.push(Op::Launch(launch));

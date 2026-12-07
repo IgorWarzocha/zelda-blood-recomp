@@ -112,15 +112,17 @@ pub(super) mod shading_rate {
             Ok(())
         }
 
-        pub(super) fn set_palette(&mut self, call: &Call<'_>) -> Result<(), BootFault> {
+        pub(super) fn decode_palette(call: &Call<'_>) -> Result<(usize, u64), BootFault> {
             let x = &call.cpu.x;
             let index = count(x[1] as u32 as u64, 15)?;
             let mut word = FULL;
             if x[3] != 0 {
                 let entries = count(x[2] as u32 as u64, 16)?;
                 if entries > 0 {
-                    for (i, raw) in call.read(x[3], entries * 4)?.chunks_exact(4).enumerate() {
-                        let rate = u32::from_le_bytes(raw.try_into().unwrap());
+                    let mut raw = [0u8; 64];
+                    call.read_into(x[3], &mut raw[..entries * 4])?;
+                    for (i, chunk) in raw[..entries * 4].chunks_exact(4).enumerate() {
+                        let rate = u32::from_le_bytes(chunk.try_into().unwrap());
                         if rate > 11 {
                             return Err(fault(("invalid NVN shading rate", rate)));
                         }
@@ -128,8 +130,7 @@ pub(super) mod shading_rate {
                     }
                 }
             }
-            self.palettes[index] = Some(word);
-            Ok(())
+            Ok((index, word))
         }
     }
 }
@@ -200,6 +201,9 @@ pub(super) struct Graphics {
 
 impl Graphics {
     pub fn covers(&self, patch: &Self) -> bool {
+        if std::ptr::eq(self, patch) {
+            return true;
+        }
         let target = patch.targets.as_ref().is_none_or(|target| {
             self.targets
                 .as_ref()
@@ -208,42 +212,44 @@ impl Graphics {
         macro_rules! field {
             ($($name:ident),*) => { $( (patch.$name.is_none() || patch.$name == self.$name) && )* true };
         }
+        // Check high-churn state first so mismatched patches fail fast without
+        // scanning rarely-used arrays like shading-rate palettes.
         target
             && field!(
                 viewport,
                 scissor,
-                depth_range,
-                depth_bounds,
-                rate_image,
-                rate_viewport,
+                depth,
+                polygon,
+                color,
+                channel_mask,
                 render_mode,
+                depth_range,
+                depth_bias,
+                blend_color,
+                sample_mask,
+                alpha_to_coverage,
+                alpha_ref,
                 raster_discard,
                 depth_clamp,
                 restart,
-                geometry_mode,
-                color,
-                channel_mask,
-                polygon,
-                depth,
-                alpha_to_coverage,
-                blend_color,
-                sample_mask,
-                alpha_ref,
+                depth_bounds,
                 line_width,
                 point_size,
+                geometry_mode,
                 patch_size,
-                depth_bias,
+                rate_image,
+                rate_viewport,
                 attributes,
                 streams
             )
             && covered(&self.blend, &patch.blend)
-            && covered(&self.palettes, &patch.palettes)
             && covered(&self.vertices, &patch.vertices)
             && self
                 .stencil
                 .iter()
                 .zip(&patch.stencil)
                 .all(|(old, patch)| covered(old, patch))
+            && covered(&self.palettes, &patch.palettes)
     }
 
     pub fn merge(&mut self, next: &Self) {
@@ -297,80 +303,64 @@ impl Graphics {
         Ok(())
     }
 
-    pub fn record(&mut self, call: &Call<'_>, name: &str) -> Result<bool, BootFault> {
+    pub fn record_cow(
+        graphics: &mut Arc<Self>,
+        call: &Call<'_>,
+        op: &str,
+    ) -> Result<bool, BootFault> {
         let x = call.cpu.x;
         let float = |index: usize| f32::from_bits(call.cpu.v[index] as u32);
-        match name {
-            "nvnCommandBufferSetViewport" => {
-                self.viewport = Some(
-                    x[1..5]
-                        .try_into()
-                        .map(|a: [u64; 4]| a.map(|n| n as i32 as f32))
-                        .unwrap(),
-                )
-            }
-            "nvnCommandBufferSetViewports" => {
-                if x[1] != 0 || x[2] != 1 {
-                    return Err(fault("NVN multiple viewports require Vulkan multiViewport"));
+        macro_rules! set_eq {
+            ($field:ident, $val:expr) => {{
+                let val = Some($val);
+                if graphics.$field != val {
+                    Arc::make_mut(graphics).$field = val;
                 }
-                self.viewport = Some(floats(call, x[3])?);
-            }
-
-            "nvnCommandBufferSetScissors" => {
-                if x[1] != 0 || x[2] != 1 {
-                    return Err(fault("NVN multiple scissors require Vulkan multiViewport"));
+            }};
+        }
+        macro_rules! set_f32_arr {
+            ($field:ident, $val:expr) => {{
+                let val = $val;
+                let same = graphics
+                    .$field
+                    .is_some_and(|old| old.map(f32::to_bits) == val.map(f32::to_bits));
+                if !same {
+                    Arc::make_mut(graphics).$field = Some(val);
                 }
-                self.scissor = Some(words(call, x[3])?.map(|n| n as i32));
-            }
-            "nvnCommandBufferSetDepthRange" => self.depth_range = Some([float(0), float(1)]),
-            "nvnCommandBufferSetDepthRanges" => {
-                if x[1] != 0 || x[2] != 1 {
-                    return Err(fault(
-                        "NVN multiple depth ranges require Vulkan multiViewport",
-                    ));
+            }};
+        }
+        macro_rules! set_f32 {
+            ($field:ident, $val:expr) => {{
+                let val = $val;
+                let same = graphics
+                    .$field
+                    .is_some_and(|old| old.to_bits() == val.to_bits());
+                if !same {
+                    Arc::make_mut(graphics).$field = Some(val);
                 }
-                let raw: [u8; 8] = call.read_array(x[3])?;
-                self.depth_range = Some([
-                    f32::from_le_bytes(raw[..4].try_into().unwrap()),
-                    f32::from_le_bytes(raw[4..].try_into().unwrap()),
-                ]);
-            }
-
-            "nvnCommandBufferSetRenderEnableConditional" => {
-                self.render_mode =
-                    Some(RenderMode::Conditional(Condition::new(x[1] as u32, x[2])?));
-            }
-
-            "nvnCommandBufferShadingRateImagePalette" => self.set_palette(call)?,
-            "nvnCommandBufferSetDepthBounds" => {
-                self.depth_bounds = Some(if x[1] as u8 != 0 {
-                    let limits = [float(0), float(1)];
-                    if !limits.iter().all(|x| (0.0..=1.0).contains(x)) {
-                        return Err(fault("NVN depth bounds outside the enabled Vulkan range"));
-                    }
-                    Some(limits.map(f32::to_bits))
-                } else {
-                    None
-                });
-            }
-
-            "nvnCommandBufferBindBlendState" => {
+            }};
+        }
+        match op {
+            "BindBlendState" => {
                 let blend = u64::from_le_bytes(call.read_array(x[1])?);
-                self.blend[(blend & 7) as usize] = Some(blend);
+                let slot = (blend & 7) as usize;
+                if graphics.blend[slot] != Some(blend) {
+                    Arc::make_mut(graphics).blend[slot] = Some(blend);
+                }
             }
-            "nvnCommandBufferBindColorState" => {
-                self.color = Some(u32::from_le_bytes(call.read_array(x[1])?))
+            "BindDepthStencilState" => {
+                set_eq!(depth, u64::from_le_bytes(call.read_array(x[1])?));
             }
-            "nvnCommandBufferBindChannelMaskState" => {
-                self.channel_mask = Some(u32::from_le_bytes(call.read_array(x[1])?))
+            "BindColorState" => {
+                set_eq!(color, u32::from_le_bytes(call.read_array(x[1])?));
             }
-            "nvnCommandBufferBindPolygonState" => {
-                self.polygon = Some(u32::from_le_bytes(call.read_array(x[1])?))
+            "BindChannelMaskState" => {
+                set_eq!(channel_mask, u32::from_le_bytes(call.read_array(x[1])?));
             }
-            "nvnCommandBufferBindDepthStencilState" => {
-                self.depth = Some(u64::from_le_bytes(call.read_array(x[1])?))
+            "BindPolygonState" => {
+                set_eq!(polygon, u32::from_le_bytes(call.read_array(x[1])?));
             }
-            "nvnCommandBufferBindMultisampleState" => {
+            "BindMultisampleState" => {
                 let state: [u8; 10] = call.read_array(x[1])?;
                 if state[1] > 1
                     || state[4] > 1
@@ -379,55 +369,56 @@ impl Graphics {
                 {
                     return Err(fault("unsupported NVN multisample coverage state"));
                 }
-                self.alpha_to_coverage = Some(state[2] != 0);
+                set_eq!(alpha_to_coverage, state[2] != 0);
             }
-            "nvnCommandBufferSetBlendColor" => self.blend_color = Some(floats(call, x[1])?),
-
-            "nvnCommandBufferSetAlphaRef" => self.alpha_ref = Some(float(0)),
-            "nvnCommandBufferSetLineWidth" => self.line_width = Some(positive(float(0))?),
-            "nvnCommandBufferSetPointSize" => self.point_size = Some(positive(float(0))?),
-
-            "nvnCommandBufferSetPolygonOffsetClamp" => {
-                self.depth_bias = Some([float(1), float(2), float(0)])
-            }
-            "nvnCommandBufferSetStencilValueMask"
-            | "nvnCommandBufferSetStencilMask"
-            | "nvnCommandBufferSetStencilRef" => {
-                let faces = count(x[1], 3)?;
-                if faces == 0 {
-                    return Err(fault("NVN stencil setter requires a face"));
-                }
-                let field = match name {
-                    "nvnCommandBufferSetStencilValueMask" => 0,
-                    "nvnCommandBufferSetStencilMask" => 1,
-                    _ => 2,
-                };
-                for face in 0..2 {
-                    if faces & (1 << face) != 0 {
-                        self.stencil[face][field] = Some(x[2] as u32);
+            "BindVertexBuffers" => {
+                let first = count(x[1], 16)?;
+                let n = count(x[2], 16 - first)?;
+                if n != 0 {
+                    let mut raw = [0u8; 16 * 16];
+                    call.read_into(x[3], &mut raw[..n * 16])?;
+                    let mut ranges = [Range::default(); 16];
+                    for (dst, bytes) in ranges[..n].iter_mut().zip(raw[..n * 16].chunks_exact(16)) {
+                        *dst = Range {
+                            address: u64::from_le_bytes(bytes[..8].try_into().unwrap()),
+                            size: u64::from_le_bytes(bytes[8..].try_into().unwrap()),
+                        };
+                    }
+                    let same = graphics.vertices[first..first + n]
+                        .iter()
+                        .zip(&ranges[..n])
+                        .all(|(old, &new)| *old == Some(new));
+                    if !same {
+                        let out = Arc::make_mut(graphics);
+                        for (slot, &range) in
+                            out.vertices[first..first + n].iter_mut().zip(&ranges[..n])
+                        {
+                            *slot = Some(range);
+                        }
                     }
                 }
             }
-            "nvnCommandBufferBindVertexAttribState" => {
+            "BindVertexAttribState" => {
                 let mut attributes = [0; 16];
-                let count = count(x[1], 16)?;
-                if count != 0 {
-                    for (word, bytes) in attributes
-                        .iter_mut()
-                        .zip(call.read(x[2], count * 4)?.chunks_exact(4))
+                let n = count(x[1], 16)?;
+                if n != 0 {
+                    let mut raw = [0u8; 64];
+                    call.read_into(x[2], &mut raw[..n * 4])?;
+                    for (word, bytes) in
+                        attributes[..n].iter_mut().zip(raw[..n * 4].chunks_exact(4))
                     {
                         *word = u32::from_le_bytes(bytes.try_into().unwrap());
                     }
                 }
-                self.attributes = Some(attributes);
+                set_eq!(attributes, attributes);
             }
-            "nvnCommandBufferBindVertexStreamState" => {
+            "BindVertexStreamState" => {
                 let mut streams = [Stream::default(); 16];
-                let count = count(x[1], 16)?;
-                if count != 0 {
-                    for (stream, bytes) in streams
-                        .iter_mut()
-                        .zip(call.read(x[2], count * 8)?.chunks_exact(8))
+                let n = count(x[1], 16)?;
+                if n != 0 {
+                    let mut raw = [0u8; 128];
+                    call.read_into(x[2], &mut raw[..n * 8])?;
+                    for (stream, bytes) in streams[..n].iter_mut().zip(raw[..n * 8].chunks_exact(8))
                     {
                         *stream = Stream {
                             stride: u32::from_le_bytes(bytes[..4].try_into().unwrap()),
@@ -435,20 +426,100 @@ impl Graphics {
                         };
                     }
                 }
-                self.streams = Some(streams);
+                set_eq!(streams, streams);
             }
-            "nvnCommandBufferBindVertexBuffers" => {
-                let first = count(x[1], 16)?;
-                let count = count(x[2], 16 - first)?;
-                if count != 0 {
-                    for (slot, bytes) in self.vertices[first..]
-                        .iter_mut()
-                        .zip(call.read(x[3], count * 16)?.chunks_exact(16))
-                    {
-                        *slot = Some(Range {
-                            address: u64::from_le_bytes(bytes[..8].try_into().unwrap()),
-                            size: u64::from_le_bytes(bytes[8..].try_into().unwrap()),
-                        });
+            "SetViewport" => {
+                set_f32_arr!(
+                    viewport,
+                    x[1..5]
+                        .try_into()
+                        .map(|a: [u64; 4]| a.map(|n| n as i32 as f32))
+                        .unwrap()
+                );
+            }
+            "SetViewports" => {
+                if x[1] != 0 || x[2] != 1 {
+                    return Err(fault("NVN multiple viewports require Vulkan multiViewport"));
+                }
+                set_f32_arr!(viewport, floats(call, x[3])?);
+            }
+            "SetScissors" => {
+                if x[1] != 0 || x[2] != 1 {
+                    return Err(fault("NVN multiple scissors require Vulkan multiViewport"));
+                }
+                set_eq!(scissor, words(call, x[3])?.map(|n| n as i32));
+            }
+            "SetDepthRange" => set_f32_arr!(depth_range, [float(0), float(1)]),
+            "SetDepthRanges" => {
+                if x[1] != 0 || x[2] != 1 {
+                    return Err(fault(
+                        "NVN multiple depth ranges require Vulkan multiViewport",
+                    ));
+                }
+                let raw: [u8; 8] = call.read_array(x[3])?;
+                set_f32_arr!(
+                    depth_range,
+                    [
+                        f32::from_le_bytes(raw[..4].try_into().unwrap()),
+                        f32::from_le_bytes(raw[4..].try_into().unwrap()),
+                    ]
+                );
+            }
+            "SetRenderEnableConditional" => {
+                set_eq!(
+                    render_mode,
+                    RenderMode::Conditional(Condition::new(x[1] as u32, x[2])?)
+                );
+            }
+            "ShadingRateImagePalette" => {
+                let (index, word) = Self::decode_palette(call)?;
+                if graphics.palettes[index] != Some(word) {
+                    Arc::make_mut(graphics).palettes[index] = Some(word);
+                }
+            }
+            "SetDepthBounds" => {
+                let val = if x[1] as u8 != 0 {
+                    let limits = [float(0), float(1)];
+                    if !limits.iter().all(|x| (0.0..=1.0).contains(x)) {
+                        return Err(fault("NVN depth bounds outside the enabled Vulkan range"));
+                    }
+                    Some(limits.map(f32::to_bits))
+                } else {
+                    None
+                };
+                set_eq!(depth_bounds, val);
+            }
+            "SetBlendColor" => set_f32_arr!(blend_color, floats(call, x[1])?),
+            "SetAlphaRef" => set_f32!(alpha_ref, float(0)),
+            "SetLineWidth" => set_f32!(line_width, positive(float(0))?),
+            "SetPointSize" => set_f32!(point_size, positive(float(0))?),
+            "SetPolygonOffsetClamp" => {
+                set_f32_arr!(depth_bias, [float(1), float(2), float(0)]);
+            }
+            "SetStencilValueMask" | "SetStencilMask" | "SetStencilRef" => {
+                let faces = count(x[1], 3)?;
+                if faces == 0 {
+                    return Err(fault("NVN stencil setter requires a face"));
+                }
+                let field = match op {
+                    "SetStencilValueMask" => 0,
+                    "SetStencilMask" => 1,
+                    _ => 2,
+                };
+                let val = Some(x[2] as u32);
+                let mut same = true;
+                for face in 0..2 {
+                    if faces & (1 << face) != 0 && graphics.stencil[face][field] != val {
+                        same = false;
+                        break;
+                    }
+                }
+                if !same {
+                    let out = Arc::make_mut(graphics);
+                    for face in 0..2 {
+                        if faces & (1 << face) != 0 {
+                            out.stencil[face][field] = val;
+                        }
                     }
                 }
             }

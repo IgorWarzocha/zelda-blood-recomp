@@ -5,6 +5,34 @@ use std::ops::Range;
 pub(in crate::graphics::guest_memory) struct View(pub [u8; 16]);
 
 impl View {
+    /// Canonicalize disabled override fields and unused trailing padding so
+    /// stack-uninitialized NVNtextureView bytes never spuriously miss caches.
+    #[inline]
+    pub fn from_bytes(mut bytes: [u8; 16]) -> Self {
+        let flags = bytes[0];
+        bytes[0] = (flags & 0x3f) | if flags & 32 != 0 { flags & 0xc0 } else { 0 };
+        if flags & 1 == 0 {
+            bytes[1] = 0;
+            bytes[2] = 0;
+        }
+        if flags & 8 == 0 {
+            bytes[3] = 0;
+        }
+        if flags & 2 == 0 {
+            bytes[4..8].fill(0);
+        }
+        if flags & 4 == 0 {
+            bytes[8] = 0;
+            bytes[9] = 0;
+        }
+        if flags & 16 == 0 {
+            bytes[10..14].fill(0);
+        }
+        bytes[14] = 0;
+        bytes[15] = 0;
+        Self(bytes)
+    }
+
     pub fn target(self, default: u32) -> u32 {
         if self.0[0] & 8 != 0 {
             self.0[3].into()
@@ -92,7 +120,9 @@ pub(super) fn read(call: &Call<'_>, address: u64) -> Result<View, BootFault> {
     if address == 0 {
         Ok(View::default())
     } else {
-        Ok(View(call.read(address, 16)?.try_into().unwrap()))
+        Ok(View::from_bytes(
+            call.read(address, 16)?.try_into().unwrap(),
+        ))
     }
 }
 

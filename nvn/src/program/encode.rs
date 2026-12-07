@@ -43,15 +43,24 @@ pub(super) fn record_op<'a>(
     captures: &mut Vec<Capture>,
     before_execute: impl FnOnce(),
 ) -> Result<(), Error> {
-    let visit = |visit: &mut dyn FnMut(&crate::allocation::Span, crate::hazards::Scope)| {
-        buffers::visit_execution(op, gate, &mut *visit);
+    let dependencies = if let Op::Launch(launch) = op
+        && !launch.buffer_scope().scope.write
+    {
+        let mut barriers = smallvec::SmallVec::new();
+        launch.visit_buffer_uses(|use_| {
+            seen.read_only_span(use_.span, use_.scope, &mut barriers);
+        });
         if let Some(use_) = gate.and_then(|gate| gate.read_for(op)) {
-            visit(&use_.span, use_.scope);
+            seen.read_only_span(&use_.span, use_.scope, &mut barriers);
         }
-    };
-    let dependencies = if matches!(op, Op::Launch(launch) if !launch.buffer_scope().scope.write) {
-        seen.read_only(visit)
+        barriers
     } else {
+        let visit = |visit: &mut dyn FnMut(&crate::allocation::Span, crate::hazards::Scope)| {
+            buffers::visit_execution(op, gate, &mut *visit);
+            if let Some(use_) = gate.and_then(|gate| gate.read_for(op)) {
+                visit(&use_.span, use_.scope);
+            }
+        };
         seen.access(visit)
     };
     let mut probe = match op {

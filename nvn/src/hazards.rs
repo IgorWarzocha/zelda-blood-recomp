@@ -163,7 +163,7 @@ mod scope {
     }
 }
 pub(crate) use access::{Scope, Use, UseRef};
-pub(crate) use buffers::Hazards;
+pub(crate) use buffers::{BufferBarriers, Hazards};
 pub(crate) use scope::BufferScope;
 
 #[derive(Default)]
@@ -196,6 +196,48 @@ impl Ranges {
         }
         if a < b {
             missing(a, b);
+        }
+    }
+
+    /// Linear O(N + M) gap emission for already-sorted, non-overlapping `(start, end)` ranges.
+    #[inline]
+    pub(crate) fn gaps_sorted(&self, sorted: &[(u64, u64)], mut missing: impl FnMut(u64, u64)) {
+        let ov = self.0.as_slice();
+        if ov.is_empty() {
+            for &(a, b) in sorted {
+                if a < b {
+                    missing(a, b);
+                }
+            }
+            return;
+        }
+        let mut idx = 0usize;
+        for &(mut a, b) in sorted {
+            if a >= b {
+                continue;
+            }
+            while idx < ov.len() && ov[idx].1 <= a {
+                idx += 1;
+            }
+            let mut cur = idx;
+            while cur < ov.len() {
+                let (l, r) = ov[cur];
+                if l >= b {
+                    break;
+                }
+                if a < l {
+                    missing(a, l);
+                }
+                if r >= b {
+                    a = b;
+                    break;
+                }
+                a = r;
+                cur += 1;
+            }
+            if a < b {
+                missing(a, b);
+            }
         }
     }
 

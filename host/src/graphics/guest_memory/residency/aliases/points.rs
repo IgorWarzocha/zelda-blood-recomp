@@ -43,8 +43,8 @@ pub(super) struct ProgramRawSummary {
     pub preselected_image_epoch: AtomicU64,
     pub preselected_mapping: MappingProof,
     pub preselected_missing_surfaces: Box<[u64]>,
-    pub preselected_words: smallvec::SmallVec<[(u64, u32); 16]>,
-    pub preselected_strided: smallvec::SmallVec<[(u64, u32, u64); 2]>,
+    pub preselected_words: Box<[(u64, u32)]>,
+    pub preselected_strided: Box<[(u64, u32, u64)]>,
     /// Indices into `AliasPoints::points` whose `Preselected` owns ordered bindings.
     pub preselected_binding_points: smallvec::SmallVec<[usize; 8]>,
     pub has_cpu_image_inputs: bool,
@@ -128,8 +128,8 @@ impl Default for ProgramRawSummary {
             preselected_image_epoch: AtomicU64::new(0),
             preselected_mapping: MappingProof::default(),
             preselected_missing_surfaces: Box::default(),
-            preselected_words: smallvec::SmallVec::new(),
-            preselected_strided: smallvec::SmallVec::new(),
+            preselected_words: Box::default(),
+            preselected_strided: Box::default(),
             preselected_binding_points: smallvec::SmallVec::new(),
             has_cpu_image_inputs: false,
             has_raw_producers: false,
@@ -405,8 +405,8 @@ impl AliasPoints {
             preselected_image_epoch: AtomicU64::new(0),
             preselected_mapping: MappingProof::default(),
             preselected_missing_surfaces: Box::default(),
-            preselected_words: smallvec::SmallVec::new(),
-            preselected_strided: smallvec::SmallVec::new(),
+            preselected_words: Box::default(),
+            preselected_strided: Box::default(),
             preselected_binding_points: smallvec::SmallVec::new(),
             has_cpu_image_inputs: false,
             has_raw_producers,
@@ -546,6 +546,7 @@ impl AliasPoints {
         let mut has_any_selection = false;
         let mut has_raw_producers = false;
         let mut all_writers_proved = true;
+        let mut last_writer_proof: Option<(usize, replicas::WriterProof)> = None;
         for (source_point, point) in access_points.iter().enumerate() {
             let (point_images, materials, writers_complete) = if meta_iter
                 .peek()
@@ -659,6 +660,7 @@ impl AliasPoints {
                     raw_pools_complete,
                     has_raw_writes,
                     raw_envelope,
+                    clean_accepted_gen: AtomicU64::new(0),
                     preselected: std::sync::Mutex::new(None),
                 };
                 // Concrete writers are already retained in material rows.
@@ -668,16 +670,45 @@ impl AliasPoints {
                 // A failed full proof is not a fault until the actual subset
                 // reaches issue; keep that existing operation-time check.
                 if writers_complete {
-                    // Prove a superset, independent of current registration.
-                    // The ordered cut still consumes only live guest bytes.
-                    let proof = {
+                    let cached_proof = (!has_raw_writes)
+                        .then(|| {
+                            let img_eff = derived.images.as_ref()?;
+                            let img_ptr = Arc::as_ptr(img_eff) as usize;
+                            let (prev_ptr, prev_proof) = last_writer_proof.as_ref()?;
+                            if *prev_ptr != img_ptr {
+                                return None;
+                            }
+                            // Verify no material carries any writer before reusing.
+                            let mats_read_only = derived
+                                .materials()
+                                .iter()
+                                .all(|m| m.effects.iter().all(|e| rows::Group::new(e).read_only()));
+                            mats_read_only.then(|| prev_proof.clone())
+                        })
+                        .flatten();
+                    let proof = if let Some(proof) = cached_proof {
+                        Some(proof)
+                    } else {
+                        // Prove a superset, independent of current registration.
+                        // The ordered cut still consumes only live guest bytes.
+                        let mut mat_has_writer = false;
                         let mut writers: smallvec::SmallVec<[_; 8]> = smallvec::SmallVec::new();
-                        derived.visit_groups(None, |group| {
+                        for m in derived.materials() {
+                            for eff in m.effects.iter() {
+                                let group = rows::Group::new(eff);
+                                if !group.read_only() {
+                                    mat_has_writer = true;
+                                    writers.extend(group.writes());
+                                }
+                            }
+                        }
+                        if let Some(eff) = &derived.images {
+                            let group = rows::Group::new(eff);
                             if !group.read_only() {
                                 writers.extend(group.writes());
                             }
-                        });
-                        if writers.is_empty() {
+                        }
+                        let admitted = if writers.is_empty() {
                             Some(replicas::WriterProof::empty())
                         } else if !has_raw_writes {
                             replicas::WriterProof::admit_ranges(&[], writers.into_iter())
@@ -694,7 +725,16 @@ impl AliasPoints {
                                 .map(|r| r.address..r.address + r.size)
                                 .collect();
                             replicas::WriterProof::admit_ranges(&raw_w, writers.into_iter())
+                        };
+                        if !has_raw_writes
+                            && !mat_has_writer
+                            && let (Some(img_eff), Some(proof)) =
+                                (derived.images.as_ref(), admitted.as_ref())
+                        {
+                            last_writer_proof =
+                                Some((Arc::as_ptr(img_eff) as usize, proof.clone()));
                         }
+                        admitted
                     };
                     derived.writers = proof;
                 }
@@ -746,8 +786,8 @@ impl AliasPoints {
             preselected_image_epoch: AtomicU64::new(0),
             preselected_mapping: MappingProof::default(),
             preselected_missing_surfaces: Box::default(),
-            preselected_words: smallvec::SmallVec::new(),
-            preselected_strided: smallvec::SmallVec::new(),
+            preselected_words: Box::default(),
+            preselected_strided: Box::default(),
             preselected_binding_points: smallvec::SmallVec::new(),
             has_cpu_image_inputs: false,
             has_raw_producers,
@@ -804,10 +844,8 @@ impl AliasPoints {
         let mut preselected_epoch_set = false;
         let mut preselected_mappings: Vec<MappingProof> = Vec::new();
         let mut preselected_missing_surfaces: Vec<u64> = Vec::new();
-        let mut preselected_words: smallvec::SmallVec<[(u64, u32); 16]> = smallvec::SmallVec::new();
-        let mut preselected_words_map: Option<platform::fast_hash::FastHashMap<u64, u32>> = None;
-        let mut preselected_strided: smallvec::SmallVec<[(u64, u32, u64); 2]> =
-            smallvec::SmallVec::new();
+        let mut preselected_words: Vec<(u64, u32)> = Vec::new();
+        let mut preselected_strided: Vec<(u64, u32, u64)> = Vec::new();
         let mut preselected_binding_points: smallvec::SmallVec<[usize; 8]> =
             smallvec::SmallVec::new();
         if all_selections_preselected {
@@ -850,16 +888,17 @@ impl AliasPoints {
                     }
                 }
             };
-            for (pt_idx, point) in self.points.iter().enumerate() {
+            let mut last_word: Option<(u64, u32)> = None;
+            for (pt_idx, point) in self.points.iter_mut().enumerate() {
                 if !point.selection {
                     point.visit_effect_arcs(None, &mut record_effect);
                     continue;
                 }
-                let Ok(guard) = point.preselected.lock() else {
+                let Ok(slot) = point.preselected.get_mut() else {
                     all_selections_preselected = false;
                     break;
                 };
-                let Some(pre) = guard.as_ref() else {
+                let Some(pre) = slot.as_ref() else {
                     all_selections_preselected = false;
                     break;
                 };
@@ -872,57 +911,58 @@ impl AliasPoints {
                 preselected_mapping_revision = preselected_mapping_revision.min(rev);
                 preselected_image_epoch = preselected_image_epoch.min(ep);
                 preselected_epoch_set = true;
-                preselected_mappings.push(pre.mapping.clone());
+                if pre.mapping.has_dependencies() {
+                    preselected_mappings.push(pre.mapping.clone());
+                }
                 if !pre.missing_surfaces.is_empty() {
                     preselected_missing_surfaces.extend_from_slice(&pre.missing_surfaces);
                 }
-                let mut words_ok = true;
                 for &(bda, word) in &pre.words {
-                    if let Some(map) = preselected_words_map.as_mut() {
-                        match map.entry(bda) {
-                            std::collections::hash_map::Entry::Occupied(e) => {
-                                if *e.get() != word {
-                                    words_ok = false;
-                                    break;
-                                }
-                            }
-                            std::collections::hash_map::Entry::Vacant(e) => {
-                                e.insert(word);
-                                preselected_words.push((bda, word));
-                            }
-                        }
-                    } else if let Some(&(_, prev)) =
-                        preselected_words.iter().find(|&&(a, _)| a == bda)
+                    if let Some((prev_bda, prev_word)) = last_word
+                        && prev_bda == bda
                     {
-                        if prev != word {
-                            words_ok = false;
+                        if prev_word != word {
+                            all_selections_preselected = false;
                             break;
                         }
-                    } else {
-                        preselected_words.push((bda, word));
-                        if preselected_words.len() >= 16 {
-                            let mut map = platform::fast_hash::FastHashMap::default();
-                            map.reserve(32);
-                            for &(a, w) in &preselected_words {
-                                map.insert(a, w);
-                            }
-                            preselected_words_map = Some(map);
-                        }
+                        continue;
                     }
+                    last_word = Some((bda, word));
+                    preselected_words.push((bda, word));
                 }
-                if !words_ok {
-                    all_selections_preselected = false;
+                if !all_selections_preselected {
                     break;
                 }
-                for &s in &pre.strided {
-                    if !preselected_strided.contains(&s) {
-                        preselected_strided.push(s);
-                    }
+                if !pre.strided.is_empty() {
+                    preselected_strided.extend_from_slice(&pre.strided);
                 }
                 if pre.ordered_slots.is_some() {
                     preselected_binding_points.push(pt_idx);
                 }
-                point.visit_effect_arcs(Some(&pre.groups), &mut record_effect);
+                let groups = pre.groups.clone();
+                point.visit_effect_arcs(Some(&groups), &mut record_effect);
+            }
+            if all_selections_preselected && preselected_words.len() > 1 {
+                preselected_words.sort_unstable_by_key(|&(bda, _)| bda);
+                let mut out = 1usize;
+                for i in 1..preselected_words.len() {
+                    let (bda, word) = preselected_words[i];
+                    let (prev_bda, prev_word) = preselected_words[out - 1];
+                    if bda == prev_bda {
+                        if word != prev_word {
+                            all_selections_preselected = false;
+                            break;
+                        }
+                    } else {
+                        preselected_words[out] = (bda, word);
+                        out += 1;
+                    }
+                }
+                preselected_words.truncate(out);
+            }
+            if all_selections_preselected && preselected_strided.len() > 1 {
+                preselected_strided.sort_unstable();
+                preselected_strided.dedup();
             }
         }
         if !all_selections_preselected {
@@ -976,8 +1016,8 @@ impl AliasPoints {
         );
         summary.preselected_mapping = MappingProof::join(preselected_mappings);
         summary.preselected_missing_surfaces = preselected_missing_surfaces.into_boxed_slice();
-        summary.preselected_words = preselected_words;
-        summary.preselected_strided = preselected_strided;
+        summary.preselected_words = preselected_words.into_boxed_slice();
+        summary.preselected_strided = preselected_strided.into_boxed_slice();
         summary.preselected_binding_points = preselected_binding_points;
         summary.has_cpu_image_inputs = has_cpu_image_inputs;
         summary.unique_read_effects = unique_read_effects.into_boxed_slice();
@@ -991,20 +1031,34 @@ impl AliasPoints {
             if raw_image_disjoint && summary.has_raw_writes {
                 if !summary.raw_write_spans_complete {
                     raw_image_disjoint = false;
-                } else {
+                } else if let (Some(rw_first), Some(rw_last)) = (
+                    summary.raw_write_spans.first(),
+                    summary.raw_write_spans.last(),
+                ) {
+                    let rw_env = rw_first.start..rw_last.end;
+                    let rw_spans = summary.raw_write_spans.as_slice();
                     'rw: for eff in summary
                         .unique_read_effects
                         .iter()
                         .chain(summary.unique_write_effects.iter())
                     {
+                        if !overlap(&eff.bounds, &rw_env) {
+                            continue;
+                        }
                         for access in rows::Group::new(eff).all() {
-                            if summary
-                                .raw_write_spans
-                                .iter()
-                                .any(|r| replicas::geometry_intersects(&access.image.geometry, r))
-                            {
-                                raw_image_disjoint = false;
-                                break 'rw;
+                            let a_bounds = replicas::bounds(&access.image);
+                            if !overlap(&a_bounds, &rw_env) {
+                                continue;
+                            }
+                            let pos = rw_spans.partition_point(|r| r.end <= a_bounds.start);
+                            for r in &rw_spans[pos..] {
+                                if r.start >= a_bounds.end {
+                                    break;
+                                }
+                                if replicas::geometry_intersects(&access.image.geometry, r) {
+                                    raw_image_disjoint = false;
+                                    break 'rw;
+                                }
                             }
                         }
                     }
@@ -1021,6 +1075,9 @@ impl AliasPoints {
                     };
                     let w_bounds = w_first.start..w_last.end;
                     for r_eff in summary.unique_read_effects.iter() {
+                        if !overlap(&w_bounds, &r_eff.bounds) {
+                            continue;
+                        }
                         for access in rows::Group::new(r_eff).all() {
                             let r_bounds = replicas::bounds(&access.image);
                             if overlap(&w_bounds, &r_bounds)
@@ -1034,6 +1091,9 @@ impl AliasPoints {
                         }
                     }
                     for w_eff in summary.unique_write_effects.iter() {
+                        if !overlap(&w_bounds, &w_eff.bounds) {
+                            continue;
+                        }
                         for access in rows::Group::new(w_eff).all() {
                             if !access.read || Arc::ptr_eq(&access.image.geometry, w_geom) {
                                 continue;

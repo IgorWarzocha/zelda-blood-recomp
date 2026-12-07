@@ -2,7 +2,6 @@
 //! Deferred errors preserve its tombstone, recording and command-budget order.
 use super::{Buffer, COMMAND_MIN, Call, GuestDevice, Recorder, fault};
 use crate::{fault::BootFault, graphics::guest_commands::bindings::RetainedBinding};
-use std::sync::Arc;
 
 pub(in crate::graphics) enum Resources {
     Binding(Result<RetainedBinding, BootFault>),
@@ -89,7 +88,7 @@ impl Resources {
                 // observing the retained registry verdict. Refill still uses
                 // the original cloned-context validation and retry callback.
                 buffer.set(call, move |context, _| {
-                    binding?.apply(Arc::make_mut(&mut context.registers));
+                    binding?.apply_cow(&mut context.registers);
                     Ok(true)
                 })?;
             }

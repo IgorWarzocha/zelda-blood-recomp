@@ -108,6 +108,7 @@ const THREAD_SINGLE_LEN: usize = THREAD_SINGLE_SETS * THREAD_SINGLE_WAYS;
 const THREAD_DENSE_SETS: usize = 128;
 const THREAD_DENSE_WAYS: usize = 2;
 const THREAD_DENSE_LEN: usize = THREAD_DENSE_SETS * THREAD_DENSE_WAYS;
+const THREAD_DENSE_SEEN_LEN: usize = 256;
 const THREAD_SPARSE_CAP: usize = 8;
 
 fn finalize_holes(
@@ -150,6 +151,10 @@ pub(super) struct ThreadWindows {
     rows: Rows,
     single: Vec<Option<SingleWindowEntry>>,
     recent_dense: Vec<Option<DenseWindowEntry>>,
+    /// 2-hit admission filter for `recent_dense`: prevents 1-shot per-object
+    /// `Arc<[Window]>` slices from allocating `PhysicalInputs::join` and
+    /// thrashing `recent_dense` evictions on every draw.
+    seen_dense: [usize; THREAD_DENSE_SEEN_LEN],
     sparse: smallvec::SmallVec<[SparseWindowEntry; THREAD_SPARSE_CAP]>,
 }
 
@@ -160,6 +165,7 @@ impl ThreadWindows {
             rows: Rows::new(),
             single: Vec::new(),
             recent_dense: Vec::new(),
+            seen_dense: [0; THREAD_DENSE_SEEN_LEN],
             sparse: smallvec::SmallVec::new_const(),
         }
     }
@@ -197,9 +203,9 @@ impl ThreadWindows {
 }
 
 #[inline]
-fn dense_window_set(input_ptr: usize) -> usize {
+fn dense_window_hash(input_ptr: usize) -> usize {
     let h = (input_ptr as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
-    (((h ^ (h >> 32)) as usize) & (THREAD_DENSE_SETS - 1)) * THREAD_DENSE_WAYS
+    (h ^ (h >> 32)) as usize
 }
 
 #[inline]
@@ -530,6 +536,7 @@ impl ThreadWindows {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_dynamic_in(
     tl: &mut ThreadWindows,
+    spans: &mut super::banks::ThreadSpans,
     input: &Arc<[roots::Window]>,
     shared: Option<&SharedWindows>,
     device: &Device,
@@ -549,14 +556,15 @@ pub(super) fn resolve_dynamic_in(
         return Ok(empty_holes.clone());
     }
     let mut work = Work::new(device);
-    let multi = input.len() >= 2;
     if revision.wrapping_sub(tl.swept_revision) >= 64 {
         tl.sweep(device, revision, dropped_uses, dropped_resolved);
     }
     // Fast path: whole-slice dense cache keyed by interned `Arc<[Window]>` pointer.
     // Skips dedup, N single-window hashes/probes, N PhysicalInputs clones/drops, and hint repacking.
     let input_ptr = Arc::as_ptr(input);
-    let dense_base = dense_window_set(input_ptr as *const () as usize);
+    let input_ptr_usize = input_ptr as *const () as usize;
+    let dense_hash = dense_window_hash(input_ptr_usize);
+    let dense_base = (dense_hash & (THREAD_DENSE_SETS - 1)) * THREAD_DENSE_WAYS;
     if !tl.recent_dense.is_empty() {
         for way in 0..THREAD_DENSE_WAYS {
             let idx = dense_base + way;
@@ -601,39 +609,72 @@ pub(super) fn resolve_dynamic_in(
         }
         return Ok(resolved.holes.clone());
     }
-    tl.rows.begin();
-    let mut single_buf = [(
+    let seen_slot = dense_hash & (THREAD_DENSE_SEEN_LEN - 1);
+    let promote_dense = tl.seen_dense[seen_slot] == input_ptr_usize;
+    tl.seen_dense[seen_slot] = input_ptr_usize;
+    let wants_hints = pack_hints.is_some() || promote_dense;
+
+    // Single-pass dedup carrying SSBO metadata inline (avoids separate `is_disjoint`,
+    // `has_ssbo`, and O(N^2) `resolved_phys` scans on the hot path).
+    let mut single_entry = [(
         Range {
             address: 0,
             size: 0,
         },
         false,
+        u8::MAX,
+        0u32,
     ); 1];
-    let mut unique_buf: smallvec::SmallVec<[(Range, bool); 32]> = smallvec::SmallVec::new();
-    let unique: &[(Range, bool)] = if !multi {
+    let mut unique_buf: smallvec::SmallVec<[(Range, bool, u8, u32); 32]> =
+        smallvec::SmallVec::new();
+    let mut dup_ssbo = false;
+    let mut any_ssbo = false;
+    let unique: &[(Range, bool, u8, u32)] = if input.len() == 1 {
         let w = input[0];
-        single_buf[0] = (w.range, w.access & n::ACCESS_WRITE != 0);
-        &single_buf
-    } else if is_disjoint(input) {
-        for w in input.iter() {
-            unique_buf.push((w.range, w.access & n::ACCESS_WRITE != 0));
-        }
-        &unique_buf
+        any_ssbo = w.ssbo_slot < 16;
+        single_entry[0] = (
+            w.range,
+            w.access & n::ACCESS_WRITE != 0,
+            w.ssbo_slot,
+            w.access,
+        );
+        &single_entry
     } else {
         for w in input.iter() {
             let write = w.access & n::ACCESS_WRITE != 0;
-            if let Some(existing) = unique_buf.iter_mut().find(|(r, _)| *r == w.range) {
+            let is_ssbo = w.ssbo_slot < 16;
+            any_ssbo |= is_ssbo;
+            if let Some(existing) = unique_buf.iter_mut().find(|(r, ..)| *r == w.range) {
                 existing.1 |= write;
+                if is_ssbo {
+                    if existing.2 == u8::MAX {
+                        existing.2 = w.ssbo_slot;
+                        existing.3 = w.access;
+                    } else if existing.2 != w.ssbo_slot {
+                        dup_ssbo = true;
+                    } else {
+                        existing.3 |= w.access;
+                    }
+                }
             } else {
-                unique_buf.push((w.range, write));
+                unique_buf.push((w.range, write, w.ssbo_slot, w.access));
             }
         }
         &unique_buf
     };
-    let has_ssbo = input.iter().any(|w| w.ssbo_slot < 16);
-    let mut resolved_phys: smallvec::SmallVec<[(Range, u64); 32]> = smallvec::SmallVec::new();
+
+    let collect_hints = any_ssbo && wants_hints;
+    let pt_limit = if collect_hints {
+        u64::from(device.page_table_entries()) << 12
+    } else {
+        0
+    };
+    let mut ssbo_dense = DenseSsboList::new();
+    let mut dup_phys: smallvec::SmallVec<[(Range, u64); 8]> = smallvec::SmallVec::new();
     let base_out_len = out_uses.len();
-    for &(range, write) in unique {
+    let mut rows_begun = false;
+
+    for &(range, write, ssbo_slot, access) in unique {
         let set_base = single_window_set(range, write) * THREAD_SINGLE_WAYS;
         let mut hit = None;
         if !tl.single.is_empty() {
@@ -666,22 +707,40 @@ pub(super) fn resolve_dynamic_in(
         }
         if let Some((way, uses)) = hit {
             if way != 0 {
-                tl.single[set_base..=set_base + way].rotate_right(1);
+                tl.single.swap(set_base, set_base + way);
             }
-            if has_ssbo
+            if collect_hints
+                && (ssbo_slot < 16 || dup_ssbo)
                 && let Some(u) = uses.iter().next()
                 && u.range.size() == range.size
             {
-                resolved_phys.push((range, u.range.address()));
+                let phys = u.range.address();
+                if dup_ssbo {
+                    dup_phys.push((range, phys));
+                } else if let Some(hint) = CompactSsboHint::from_window(
+                    &roots::Window {
+                        range,
+                        access,
+                        ssbo_slot,
+                    },
+                    phys,
+                    pt_limit,
+                ) {
+                    ssbo_dense.push(hint);
+                }
             }
             work.exact_lends += 1;
             out_uses.push(uses);
             continue;
         }
+        if !rows_begun {
+            tl.rows.begin();
+            rows_begun = true;
+        }
         let slice = if let Some(slice) = tl.rows.bind(device, range) {
             work.row_loans += 1;
             slice
-        } else if let Some((span, slice)) = super::banks::bind_thread_span(device, range) {
+        } else if let Some((span, slice)) = spans.bind(device, range) {
             tl.rows.admit(span);
             tl.rows.trim(device);
             work.row_loans += 1;
@@ -717,8 +776,21 @@ pub(super) fn resolve_dynamic_in(
                 }
             }
         };
-        if has_ssbo && slice.size() == range.size {
-            resolved_phys.push((range, slice.address()));
+        if collect_hints && (ssbo_slot < 16 || dup_ssbo) && slice.size() == range.size {
+            let phys = slice.address();
+            if dup_ssbo {
+                dup_phys.push((range, phys));
+            } else if let Some(hint) = CompactSsboHint::from_window(
+                &roots::Window {
+                    range,
+                    access,
+                    ssbo_slot,
+                },
+                phys,
+                pt_limit,
+            ) {
+                ssbo_dense.push(hint);
+            }
         }
         work.piece_uses += 1;
         let uses = nvn::PhysicalInputs::single(PhysicalUse {
@@ -739,40 +811,44 @@ pub(super) fn resolve_dynamic_in(
         );
         out_uses.push(uses);
     }
-    let mut ssbo_dense = DenseSsboList::new();
-    if has_ssbo {
-        let pt_limit = u64::from(device.page_table_entries()) << 12;
-        for w in input.iter().filter(|w| w.ssbo_slot < 16) {
-            if let Some(&(_, phys)) = resolved_phys.iter().find(|&&(r, _)| r == w.range)
-                && let Some(hint) = CompactSsboHint::from_window(w, phys, pt_limit)
-            {
-                ssbo_dense.push(hint);
+    if collect_hints {
+        if dup_ssbo {
+            for w in input.iter().filter(|w| w.ssbo_slot < 16) {
+                if let Some(&(_, phys)) = dup_phys.iter().find(|&&(r, _)| r == w.range)
+                    && let Some(hint) = CompactSsboHint::from_window(w, phys, pt_limit)
+                {
+                    ssbo_dense.push(hint);
+                }
             }
         }
         if let Some((slots, out_words, out_count)) = pack_hints {
             *out_count = super::pack_ssbo_hints(slots, &ssbo_dense, out_words);
         }
     }
-    // Cache the whole-slice dense product so consecutive draws sharing this
-    // interned `Arc<[Window]>` reuse one pre-joined `PhysicalInputs` + hints.
-    let joined = if out_uses.len() == base_out_len + 1 {
-        out_uses[base_out_len].clone()
-    } else {
-        let joined = nvn::PhysicalInputs::join(out_uses.drain(base_out_len..));
-        out_uses.push(joined.clone());
-        joined
-    };
-    tl.insert_dense(
-        dense_base,
-        DenseWindowEntry {
-            input: Arc::downgrade(input),
-            cut,
-            checked_revision: revision,
-            uses: joined,
-            ssbo_dense,
-        },
-        dropped_uses,
-    );
+    // Only join + admit into `recent_dense` on the 2nd sighting of the same
+    // interned `Arc<[Window]>`. 1-shot per-object draws leave their single-window
+    // groups in `out_uses` for `combine_uses` to flatten in one pass with zero
+    // intermediate `PhysicalInputs::join` allocation or eviction drop.
+    if promote_dense {
+        let joined = if out_uses.len() == base_out_len + 1 {
+            out_uses[base_out_len].clone()
+        } else {
+            let joined = nvn::PhysicalInputs::join(out_uses.drain(base_out_len..));
+            out_uses.push(joined.clone());
+            joined
+        };
+        tl.insert_dense(
+            dense_base,
+            DenseWindowEntry {
+                input: Arc::downgrade(input),
+                cut,
+                checked_revision: revision,
+                uses: joined,
+                ssbo_dense,
+            },
+            dropped_uses,
+        );
+    }
     Ok(empty_holes.clone())
 }
 
@@ -794,9 +870,10 @@ pub(super) fn resolve_dynamic(
     let cut = device.mapping_cut();
     let mut dropped_uses: Vec<nvn::PhysicalInputs> = Vec::new();
     let mut dropped_resolved: Vec<Arc<Resolved>> = Vec::new();
-    let result = super::with_thread_windows(|tl, empty_holes| {
+    let result = super::with_thread_windows(|tl, spans, empty_holes| {
         resolve_dynamic_in(
             tl,
+            spans,
             input,
             shared,
             device,
@@ -815,7 +892,7 @@ pub(super) fn resolve_dynamic(
 }
 
 fn remember_thread_window_span(span: nvn::BindingSpan, device: &Device) {
-    super::with_thread_windows(|tl, _| tl.remember_span(span, device));
+    super::with_thread_windows(|tl, _, _| tl.remember_span(span, device));
 }
 
 enum RangeDedup {
@@ -1385,15 +1462,17 @@ impl<'a> Work<'a> {
 }
 impl Drop for Work<'_> {
     fn drop(&mut self) {
-        self.device.window_work([
-            self.product_lends,
-            self.product_builds,
-            self.row_loans,
-            self.coverage_queries,
-            self.exact_lends,
-            self.row_admissions,
-            self.piece_uses,
-            0,
-        ]);
+        if platform::frame_trace::configured() {
+            self.device.window_work([
+                self.product_lends,
+                self.product_builds,
+                self.row_loans,
+                self.coverage_queries,
+                self.exact_lends,
+                self.row_admissions,
+                self.piece_uses,
+                0,
+            ]);
+        }
     }
 }

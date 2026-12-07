@@ -219,12 +219,17 @@ const TIC_MASK: u32 = (1 << 20) - 1;
 type BankWord = (u8, u32);
 static NEXT_PLAN_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-const EVAL_CACHE_SETS: usize = 512;
-const EVAL_CACHE_WAYS: usize = 8;
+const MULTI_DEP_CACHE_SETS: usize = 2048;
+const MULTI_DEP_CACHE_WAYS: usize = 4;
 const EVAL_CACHE_MAX_WORDS: usize = 8;
 
+const FIRST_WORD_SETS: usize = 512;
+const FIRST_WORD_WAYS: usize = 2;
+const FIRST_WORD_LEN: usize = FIRST_WORD_SETS * FIRST_WORD_WAYS;
+const FIRST_WORD_NONE: u16 = u16::MAX;
+
 const SINGLE_DEP_CACHE_SETS: usize = 2048;
-const SINGLE_DEP_CACHE_WAYS: usize = 2;
+const SINGLE_DEP_CACHE_WAYS: usize = 4;
 const SINGLE_DEP_CACHE_LEN: usize = SINGLE_DEP_CACHE_SETS * SINGLE_DEP_CACHE_WAYS;
 
 #[derive(Clone, Copy)]
@@ -274,6 +279,78 @@ impl SingleDepCache {
 }
 
 #[derive(Clone, Copy)]
+struct FirstWordEntry {
+    plan_id: u64,
+    expr_id: u32,
+    word_idx: u16,
+    valid: bool,
+}
+
+impl FirstWordEntry {
+    const EMPTY: Self = Self {
+        plan_id: 0,
+        expr_id: 0,
+        word_idx: FIRST_WORD_NONE,
+        valid: false,
+    };
+}
+
+struct FirstWordTable {
+    entries: Vec<FirstWordEntry>,
+}
+
+impl FirstWordTable {
+    const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn ensure_init(&mut self) {
+        if self.entries.is_empty() {
+            self.entries.resize(FIRST_WORD_LEN, FirstWordEntry::EMPTY);
+        }
+    }
+
+    #[inline]
+    fn get(&self, plan_id: u64, expr_id: u32) -> Option<u16> {
+        if self.entries.is_empty() {
+            return None;
+        }
+        let base = first_word_set_base(plan_id, expr_id);
+        for way in 0..FIRST_WORD_WAYS {
+            let e = &self.entries[base + way];
+            if e.valid && e.plan_id == plan_id && e.expr_id == expr_id {
+                return Some(e.word_idx);
+            }
+        }
+        None
+    }
+
+    #[inline]
+    fn put(&mut self, plan_id: u64, expr_id: u32, word_idx: u16) {
+        self.ensure_init();
+        let base = first_word_set_base(plan_id, expr_id);
+        for way in 0..FIRST_WORD_WAYS {
+            let e = &mut self.entries[base + way];
+            if e.valid && e.plan_id == plan_id && e.expr_id == expr_id {
+                e.word_idx = word_idx;
+                return;
+            }
+        }
+        let prev = self.entries[base];
+        self.entries[base] = FirstWordEntry {
+            plan_id,
+            expr_id,
+            word_idx,
+            valid: true,
+        };
+        self.entries[base + 1] = prev;
+    }
+}
+
+#[derive(Clone, Copy)]
 struct EvalCacheEntry {
     plan_id: u64,
     expr_id: u32,
@@ -298,13 +375,13 @@ impl EvalCacheEntry {
 
 #[derive(Clone, Copy)]
 struct EvalCacheSet {
-    entries: [EvalCacheEntry; EVAL_CACHE_WAYS],
+    entries: [EvalCacheEntry; MULTI_DEP_CACHE_WAYS],
     next_victim: u8,
 }
 
 impl EvalCacheSet {
     const EMPTY: Self = Self {
-        entries: [EvalCacheEntry::EMPTY; EVAL_CACHE_WAYS],
+        entries: [EvalCacheEntry::EMPTY; MULTI_DEP_CACHE_WAYS],
         next_victim: 0,
     };
 }
@@ -321,16 +398,87 @@ impl MultiDepCache {
     #[inline]
     fn ensure_init(&mut self) {
         if self.sets.is_empty() {
-            self.sets.resize(EVAL_CACHE_SETS, EvalCacheSet::EMPTY);
+            self.sets.resize(MULTI_DEP_CACHE_SETS, EvalCacheSet::EMPTY);
+        }
+    }
+}
+
+struct QualificationCache {
+    single: SingleDepCache,
+    multi: MultiDepCache,
+    first_word: FirstWordTable,
+}
+
+impl QualificationCache {
+    const fn new() -> Self {
+        Self {
+            single: SingleDepCache::new(),
+            multi: MultiDepCache::new(),
+            first_word: FirstWordTable::new(),
         }
     }
 }
 
 thread_local! {
-    static SINGLE_DEP_EVAL_CACHE: std::cell::RefCell<SingleDepCache> =
-        const { std::cell::RefCell::new(SingleDepCache::new()) };
-    static SCALAR_EVAL_CACHE: std::cell::RefCell<MultiDepCache> =
-        const { std::cell::RefCell::new(MultiDepCache::new()) };
+    static QUALIFICATION_CACHE: std::cell::RefCell<QualificationCache> =
+        const { std::cell::RefCell::new(QualificationCache::new()) };
+}
+
+/// Call-local 4-entry page-translation cache for `CompiledPick::Loaded` so
+/// consecutive handle loads from the same 4 KB material struct skip repeated
+/// 2-level page table walks without any cross-call staleness risk.
+struct LocalPageCache {
+    entries: [(u64, u32, u64); 4],
+    len: usize,
+    next: usize,
+}
+
+impl LocalPageCache {
+    #[inline]
+    const fn new() -> Self {
+        Self {
+            entries: [(0, 0, 0); 4],
+            len: 0,
+            next: 0,
+        }
+    }
+
+    #[inline]
+    fn translate(
+        &mut self,
+        page_table: &nvn::PageTable,
+        guest: u64,
+        bytes: u64,
+        access: u32,
+    ) -> Option<u64> {
+        let page_off = guest & 0xFFF;
+        if page_off + bytes <= 4096 {
+            let guest_page = guest & !0xFFF;
+            for i in 0..self.len {
+                let (gp, acc, pp) = self.entries[i];
+                if gp == guest_page && acc == access {
+                    return Some(pp + page_off);
+                }
+            }
+            let base = page_table.translate_host(guest, bytes, access)?;
+            if base != 0 && (base & 0xFFF) == page_off {
+                let phys_page = base & !0xFFF;
+                let slot = if self.len < 4 {
+                    let s = self.len;
+                    self.len += 1;
+                    s
+                } else {
+                    let s = self.next;
+                    self.next = (self.next + 1) & 3;
+                    s
+                };
+                self.entries[slot] = (guest_page, access, phys_page);
+            }
+            Some(base)
+        } else {
+            page_table.translate_host(guest, bytes, access)
+        }
+    }
 }
 
 #[inline]
@@ -342,10 +490,18 @@ fn single_dep_set_base(plan_id: u64, expr_id: u32, input: u32) -> usize {
 }
 
 #[inline]
-fn eval_cache_set_index(plan_id: u64, expr_id: u32) -> usize {
+fn first_word_set_base(plan_id: u64, expr_id: u32) -> usize {
     let h = plan_id.wrapping_mul(0x9e37_79b9_7f4a_7c15)
         ^ u64::from(expr_id).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    ((h ^ (h >> 32)) as usize) & (EVAL_CACHE_SETS - 1)
+    (((h ^ (h >> 32)) as usize) & (FIRST_WORD_SETS - 1)) * FIRST_WORD_WAYS
+}
+
+#[inline]
+fn multi_dep_set_index(plan_id: u64, expr_id: u32, first_value: u32) -> usize {
+    let mut h = plan_id.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    h ^= u64::from(expr_id).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= u64::from(first_value).wrapping_mul(0x94d0_49bb_1331_11eb);
+    ((h ^ (h >> 32)) as usize) & (MULTI_DEP_CACHE_SETS - 1)
 }
 
 #[inline]
@@ -660,6 +816,18 @@ struct BoundSelector {
     // Sorted by `BankWord` (from `BTreeSet<BankWord>`), L1-resident flat array.
     words: Box<[(BankWord, Input)]>,
     page_table: Arc<nvn::PageTable>,
+    /// When all picks are pure `Scalar` and all dependency words are immutable
+    /// `Input::Constant`, pre-evaluated once at `Selector::bind` time on the
+    /// parallel worker so serial `nvn-queue-progr` skips `visit`/`eval_compiled`.
+    const_selected: Option<Option<Box<[usize]>>>,
+}
+
+struct ConstOnlyWordReader;
+
+impl nvn::TextureWordReader for ConstOnlyWordReader {
+    fn read_word(&mut self, _input: TextureInput) -> Option<u32> {
+        None
+    }
 }
 
 impl Selector {
@@ -712,12 +880,28 @@ impl Selector {
             };
             words.push(((bank, byte), input));
         }
-        Some(Arc::new(BoundSelector {
+        let all_constant_scalar = words
+            .iter()
+            .all(|(_, input)| matches!(input, Input::Constant(_)))
+            && self.plan.picks.iter().all(|pick| {
+                matches!(
+                    pick.source,
+                    PickSource::Handle(n::ImageHandleValue::Scalar(_))
+                )
+            });
+        let mut bound = BoundSelector {
             selector: self.clone(),
             source: recipe.source.identity(),
             words: words.into_boxed_slice(),
             page_table,
-        }))
+            const_selected: None,
+        };
+        if all_constant_scalar {
+            let mut reader = ConstOnlyWordReader;
+            let pre = bound.select_live(&mut reader).map(Vec::into_boxed_slice);
+            bound.const_selected = Some(pre);
+        }
+        Some(Arc::new(bound))
     }
 }
 
@@ -731,132 +915,211 @@ impl nvn::TextureQualifier for BoundSelector {
     }
 
     fn project(&self, reader: &mut dyn nvn::TextureWordReader) {
+        if self.const_selected.is_some() {
+            return;
+        }
         let mut touched_words = false;
         let mut local: smallvec::SmallVec<[CachedWord; 16]> =
             smallvec::smallvec![CachedWord::Unread; self.words.len()];
-        for (pick_idx, pick) in self.selector.plan.picks.iter().enumerate() {
-            match &pick.source {
-                PickSource::Handle(n::ImageHandleValue::Scalar(_)) => {
-                    if !touched_words {
-                        touched_words = true;
-                        for (idx, (_, input)) in self.words.iter().enumerate() {
-                            if matches!(input, Input::Queued(_)) {
-                                let _ = self.read_word_index(idx, reader, &mut local);
+        let mut pages = LocalPageCache::new();
+        let needs_cache = self.selector.plan.picks.iter().any(|pick| {
+            !matches!(
+                pick.source,
+                PickSource::Handle(n::ImageHandleValue::Scalar(_))
+            )
+        });
+        if !needs_cache {
+            for (idx, (_, input)) in self.words.iter().enumerate() {
+                if matches!(input, Input::Queued(_)) {
+                    let _ = self.read_word_index(idx, reader, &mut local);
+                }
+            }
+            return;
+        }
+        QUALIFICATION_CACHE.with(|cell| {
+            let mut cache = cell.borrow_mut();
+            for (pick_idx, pick) in self.selector.plan.picks.iter().enumerate() {
+                match &pick.source {
+                    PickSource::Handle(n::ImageHandleValue::Scalar(_)) => {
+                        if !touched_words {
+                            touched_words = true;
+                            for (idx, (_, input)) in self.words.iter().enumerate() {
+                                if matches!(input, Input::Queued(_)) {
+                                    let _ = self.read_word_index(idx, reader, &mut local);
+                                }
                             }
                         }
                     }
-                }
-                _ => {
-                    let _ = self.visit(pick_idx, &pick.source, reader, &mut local, None, None);
+                    _ => {
+                        let _ = self.visit(
+                            pick_idx,
+                            &pick.source,
+                            reader,
+                            &mut local,
+                            &mut cache,
+                            &mut pages,
+                            None,
+                            None,
+                        );
+                    }
                 }
             }
-        }
+        });
     }
 
     fn select(&self, reader: &mut dyn nvn::TextureWordReader) -> Option<Vec<usize>> {
-        let mut selected = self.selector.fixed.clone();
-        let mut widened = Vec::new();
+        if let Some(pre) = &self.const_selected {
+            return pre.as_deref().map(|s| s.to_vec());
+        }
+        self.select_live(reader)
+    }
+}
+
+impl BoundSelector {
+    fn select_live(&self, reader: &mut dyn nvn::TextureWordReader) -> Option<Vec<usize>> {
+        let mut selected =
+            Vec::with_capacity(self.selector.fixed.len() + self.selector.plan.picks.len());
+        selected.extend_from_slice(&self.selector.fixed);
+        let mut widened: smallvec::SmallVec<[usize; 8]> = smallvec::SmallVec::new();
         let mut local: smallvec::SmallVec<[CachedWord; 16]> =
             smallvec::smallvec![CachedWord::Unread; self.words.len()];
-        for (pick_idx, pick) in self.selector.plan.picks.iter().enumerate() {
-            // Native sampling resolves the masked handle only through these
-            // groups' directories, built from the same material keys. A proven
-            // handle absent from every group binds no row and faults in the
-            // shader: an exact empty choice, not the material's whole footprint.
-            let mut matched = 0usize;
-            let ok = if let &[index] = pick.groups.as_slice() {
-                let group = &self.selector.groups[index];
-                if let (Some(&lo), Some(&hi)) = (group.keys.first(), group.keys.last()) {
-                    let mut accept = |word: u32| {
-                        let key = word & TIC_MASK;
-                        if key >= lo
-                            && key <= hi
-                            && let Ok(pos) = group.keys.binary_search(&key)
-                        {
-                            selected.push(group.first + pos);
-                            matched += 1;
-                        }
-                    };
-                    self.visit(
-                        pick_idx,
-                        &pick.source,
-                        reader,
-                        &mut local,
-                        Some((lo, hi, TIC_MASK)),
-                        Some(&mut accept),
-                    )
-                } else {
-                    self.visit(pick_idx, &pick.source, reader, &mut local, None, None)
-                }
-            } else {
-                let mut bounds: Option<(u32, u32)> = None;
-                for &index in &pick.groups {
+        let mut pages = LocalPageCache::new();
+        let bailed = QUALIFICATION_CACHE.with(|cell| {
+            let mut cache = cell.borrow_mut();
+            for (pick_idx, pick) in self.selector.plan.picks.iter().enumerate() {
+                // Native sampling resolves the masked handle only through these
+                // groups' directories, built from the same material keys. A proven
+                // handle absent from every group binds no row and faults in the
+                // shader: an exact empty choice, not the material's whole footprint.
+                let mut matched = 0usize;
+                let ok = if let &[index] = pick.groups.as_slice() {
                     let group = &self.selector.groups[index];
                     if let (Some(&lo), Some(&hi)) = (group.keys.first(), group.keys.last()) {
-                        bounds = Some(match bounds {
-                            Some((a, b)) => (a.min(lo), b.max(hi)),
-                            None => (lo, hi),
-                        });
-                    }
-                }
-                if let Some((all_lo, all_hi)) = bounds {
-                    let mut accept = |word: u32| {
-                        let key = word & TIC_MASK;
-                        for &index in &pick.groups {
-                            let group = &self.selector.groups[index];
-                            if let (Some(&lo), Some(&hi)) = (group.keys.first(), group.keys.last())
-                                && key >= lo
+                        let mut accept = |word: u32| {
+                            let key = word & TIC_MASK;
+                            if key >= lo
                                 && key <= hi
                                 && let Ok(pos) = group.keys.binary_search(&key)
                             {
                                 selected.push(group.first + pos);
                                 matched += 1;
                             }
-                        }
-                    };
-                    self.visit(
-                        pick_idx,
-                        &pick.source,
-                        reader,
-                        &mut local,
-                        Some((all_lo, all_hi, TIC_MASK)),
-                        Some(&mut accept),
-                    )
+                        };
+                        self.visit(
+                            pick_idx,
+                            &pick.source,
+                            reader,
+                            &mut local,
+                            &mut cache,
+                            &mut pages,
+                            Some((lo, hi, TIC_MASK)),
+                            Some(&mut accept),
+                        )
+                    } else {
+                        self.visit(
+                            pick_idx,
+                            &pick.source,
+                            reader,
+                            &mut local,
+                            &mut cache,
+                            &mut pages,
+                            None,
+                            None,
+                        )
+                    }
                 } else {
-                    self.visit(pick_idx, &pick.source, reader, &mut local, None, None)
-                }
-            };
-            if let PickSource::Strided { load, .. } = &pick.source
-                && strided_diag_enabled()
-            {
-                strided_select_diag_log(load, ok.is_some(), matched);
-            }
-            if ok.is_none() {
-                // If all groups belong to this pick, bail out cleanly; otherwise
-                // widen only this pick's groups so unrelated qualified groups in
-                // the same shader stay qualified.
-                if pick.groups.len() >= self.selector.groups.len() {
-                    return None;
-                }
-                for &index in &pick.groups {
-                    if !widened.contains(&index) {
-                        widened.push(index);
+                    let mut bounds: Option<(u32, u32)> = None;
+                    for &index in &pick.groups {
                         let group = &self.selector.groups[index];
-                        selected.extend(group.first..group.first + group.keys.len());
+                        if let (Some(&lo), Some(&hi)) = (group.keys.first(), group.keys.last()) {
+                            bounds = Some(match bounds {
+                                Some((a, b)) => (a.min(lo), b.max(hi)),
+                                None => (lo, hi),
+                            });
+                        }
+                    }
+                    if let Some((all_lo, all_hi)) = bounds {
+                        let mut accept = |word: u32| {
+                            let key = word & TIC_MASK;
+                            for &index in &pick.groups {
+                                let group = &self.selector.groups[index];
+                                if let (Some(&lo), Some(&hi)) =
+                                    (group.keys.first(), group.keys.last())
+                                    && key >= lo
+                                    && key <= hi
+                                    && let Ok(pos) = group.keys.binary_search(&key)
+                                {
+                                    selected.push(group.first + pos);
+                                    matched += 1;
+                                }
+                            }
+                        };
+                        self.visit(
+                            pick_idx,
+                            &pick.source,
+                            reader,
+                            &mut local,
+                            &mut cache,
+                            &mut pages,
+                            Some((all_lo, all_hi, TIC_MASK)),
+                            Some(&mut accept),
+                        )
+                    } else {
+                        self.visit(
+                            pick_idx,
+                            &pick.source,
+                            reader,
+                            &mut local,
+                            &mut cache,
+                            &mut pages,
+                            None,
+                            None,
+                        )
+                    }
+                };
+                if let PickSource::Strided { load, .. } = &pick.source
+                    && strided_diag_enabled()
+                {
+                    strided_select_diag_log(load, ok.is_some(), matched);
+                }
+                if ok.is_none() {
+                    // If all groups belong to this pick, bail out cleanly; otherwise
+                    // widen only this pick's groups so unrelated qualified groups in
+                    // the same shader stay qualified.
+                    if pick.groups.len() >= self.selector.groups.len() {
+                        return true;
+                    }
+                    for &index in &pick.groups {
+                        if !widened.contains(&index) {
+                            widened.push(index);
+                            let group = &self.selector.groups[index];
+                            selected.extend(group.first..group.first + group.keys.len());
+                        }
                     }
                 }
             }
-        }
-        if widened.len() >= self.selector.groups.len() {
+            false
+        });
+        if bailed || widened.len() >= self.selector.groups.len() {
             return None;
         }
-        selected.sort_unstable();
-        selected.dedup();
+        match selected.len() {
+            0 | 1 => {}
+            2 => {
+                if selected[0] == selected[1] {
+                    selected.pop();
+                } else if selected[0] > selected[1] {
+                    selected.swap(0, 1);
+                }
+            }
+            _ => {
+                selected.sort_unstable();
+                selected.dedup();
+            }
+        }
         Some(selected)
     }
-}
 
-impl BoundSelector {
     #[inline]
     fn lookup_word_index(&self, key: BankWord) -> Option<usize> {
         if self.words.len() <= 8 {
@@ -924,6 +1187,7 @@ impl BoundSelector {
         term: &CompiledTerm,
         reader: &mut dyn nvn::TextureWordReader,
         local: &mut [CachedWord],
+        cache: &mut QualificationCache,
     ) -> Option<u32> {
         match term {
             CompiledTerm::Const(v) => Some(*v),
@@ -937,49 +1201,41 @@ impl BoundSelector {
                 let input = self.read_word_index(idx, reader, local)?;
                 let plan_id = self.selector.plan.id;
                 let base = single_dep_set_base(plan_id, *expr_id, input);
-                let hit = SINGLE_DEP_EVAL_CACHE.with(|cell| {
-                    let cache = cell.borrow();
-                    if cache.entries.is_empty() {
-                        return None;
-                    }
+                if !cache.single.entries.is_empty() {
                     for way in 0..SINGLE_DEP_CACHE_WAYS {
-                        let e = &cache.entries[base + way];
+                        let e = &cache.single.entries[base + way];
                         if e.valid
                             && e.plan_id == plan_id
                             && e.expr_id == *expr_id
                             && e.input == input
                         {
-                            return Some(e.result);
+                            let result = e.result;
+                            if way != 0 {
+                                cache.single.entries.swap(base, base + way);
+                            }
+                            return Some(result);
                         }
                     }
-                    None
-                });
-                if let Some(result) = hit {
-                    return Some(result);
                 }
                 let result = self
                     .selector
                     .plan
                     .scalar
                     .eval_queued_uniform(expr, &mut |_, _| Some(input))?;
-                SINGLE_DEP_EVAL_CACHE.with(|cell| {
-                    let mut cache = cell.borrow_mut();
-                    cache.ensure_init();
-                    let fresh = SingleDepEntry {
-                        plan_id,
-                        expr_id: *expr_id,
-                        input,
-                        result,
-                        valid: true,
-                    };
-                    let prev = cache.entries[base];
-                    cache.entries[base] = fresh;
-                    cache.entries[base + 1] = prev;
-                });
+                cache.single.ensure_init();
+                let fresh = SingleDepEntry {
+                    plan_id,
+                    expr_id: *expr_id,
+                    input,
+                    result,
+                    valid: true,
+                };
+                cache.single.entries[base..base + SINGLE_DEP_CACHE_WAYS].rotate_right(1);
+                cache.single.entries[base] = fresh;
                 Some(result)
             }
             CompiledTerm::MultiDep { expr_id, expr } => {
-                self.eval_scalar_cached(*expr_id, expr, reader, local)
+                self.eval_scalar_cached(*expr_id, expr, reader, local, cache)
             }
         }
     }
@@ -987,12 +1243,16 @@ impl BoundSelector {
     /// Exact value-keyed memoization of `ScalarProgram::eval_queued_uniform`.
     /// Entries store the exact `(word_index, word_value)` inputs in first-read
     /// order so conditional branches never speculatively read untaken words.
+    /// Spreads entries across `MULTI_DEP_CACHE_SETS` (2048 × 4) hashed by the
+    /// unconditionally-first-read word value `v0` so multi-material uber-shaders
+    /// never thrash inside a single bucket.
     fn eval_scalar_cached(
         &self,
         expr_id: Option<u32>,
         expr: &n::ScalarExpr,
         reader: &mut dyn nvn::TextureWordReader,
         local: &mut [CachedWord],
+        cache: &mut QualificationCache,
     ) -> Option<u32> {
         let Some(expr_id) = expr_id else {
             return self
@@ -1004,35 +1264,44 @@ impl BoundSelector {
                 });
         };
         let plan_id = self.selector.plan.id;
-        let set_idx = eval_cache_set_index(plan_id, expr_id);
-        let hit = SCALAR_EVAL_CACHE.with(|cell| {
-            let cache = cell.borrow();
-            if cache.sets.is_empty() {
-                return None;
-            }
-            let set = &cache.sets[set_idx];
-            for entry in &set.entries {
-                if !entry.valid || entry.plan_id != plan_id || entry.expr_id != expr_id {
-                    continue;
+        if let Some(first_word) = cache.first_word.get(plan_id, expr_id) {
+            let v0 = if first_word == FIRST_WORD_NONE {
+                0
+            } else {
+                let idx = usize::from(first_word);
+                if idx >= self.words.len() {
+                    return None;
                 }
-                let mut matched = true;
-                for i in 0..usize::from(entry.word_count) {
-                    let idx = usize::from(entry.word_indices[i]);
-                    if idx >= self.words.len()
-                        || self.read_word_index(idx, reader, local) != Some(entry.word_values[i])
+                self.read_word_index(idx, reader, local)?
+            };
+            if !cache.multi.sets.is_empty() {
+                let set_idx = multi_dep_set_index(plan_id, expr_id, v0);
+                let set = &cache.multi.sets[set_idx];
+                for entry in &set.entries {
+                    if !entry.valid || entry.plan_id != plan_id || entry.expr_id != expr_id {
+                        continue;
+                    }
+                    let wc = usize::from(entry.word_count);
+                    if wc > 0 && (entry.word_indices[0] != first_word || entry.word_values[0] != v0)
                     {
-                        matched = false;
-                        break;
+                        continue;
+                    }
+                    let mut matched = true;
+                    for i in 1..wc {
+                        let idx = usize::from(entry.word_indices[i]);
+                        if idx >= self.words.len()
+                            || self.read_word_index(idx, reader, local)
+                                != Some(entry.word_values[i])
+                        {
+                            matched = false;
+                            break;
+                        }
+                    }
+                    if matched {
+                        return Some(entry.result);
                     }
                 }
-                if matched {
-                    return Some(entry.result);
-                }
             }
-            None
-        });
-        if let Some(result) = hit {
-            return Some(result);
         }
         let mut rec_indices = [0u16; EVAL_CACHE_MAX_WORDS];
         let mut rec_values = [0u32; EVAL_CACHE_MAX_WORDS];
@@ -1063,6 +1332,13 @@ impl BoundSelector {
                 Some(v)
             })?;
         if cacheable {
+            let (first_word, v0) = if rec_count > 0 {
+                (rec_indices[0], rec_values[0])
+            } else {
+                (FIRST_WORD_NONE, 0)
+            };
+            cache.first_word.put(plan_id, expr_id, first_word);
+            let set_idx = multi_dep_set_index(plan_id, expr_id, v0);
             let new_entry = EvalCacheEntry {
                 plan_id,
                 expr_id,
@@ -1072,38 +1348,38 @@ impl BoundSelector {
                 word_indices: rec_indices,
                 word_values: rec_values,
             };
-            SCALAR_EVAL_CACHE.with(|cell| {
-                let mut cache = cell.borrow_mut();
-                cache.ensure_init();
-                let set = &mut cache.sets[set_idx];
-                let slot = set
-                    .entries
-                    .iter()
-                    .position(|e| !e.valid)
-                    .unwrap_or_else(|| {
-                        let victim = usize::from(set.next_victim) & (EVAL_CACHE_WAYS - 1);
-                        set.next_victim = set.next_victim.wrapping_add(1);
-                        victim
-                    });
-                set.entries[slot] = new_entry;
-            });
+            cache.multi.ensure_init();
+            let set = &mut cache.multi.sets[set_idx];
+            let slot = set
+                .entries
+                .iter()
+                .position(|e| !e.valid)
+                .unwrap_or_else(|| {
+                    let victim = usize::from(set.next_victim) & (MULTI_DEP_CACHE_WAYS - 1);
+                    set.next_victim = set.next_victim.wrapping_add(1);
+                    victim
+                });
+            set.entries[slot] = new_entry;
         }
         Some(value)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn visit<'a>(
         &self,
         pick_idx: usize,
         source: &PickSource,
         reader: &mut dyn nvn::TextureWordReader,
         local: &mut [CachedWord],
+        cache: &mut QualificationCache,
+        pages: &mut LocalPageCache,
         key_range: Option<(u32, u32, u32)>,
         mut accept: Option<&mut (dyn FnMut(u32) + 'a)>,
     ) -> Option<()> {
         let compiled = &self.selector.compiled_picks[pick_idx];
         match (source, compiled) {
             (PickSource::Handle(n::ImageHandleValue::Scalar(_)), CompiledPick::Scalar(term)) => {
-                let word = self.eval_compiled(term, reader, local)?;
+                let word = self.eval_compiled(term, reader, local, cache)?;
                 if let Some(f) = accept.as_deref_mut() {
                     f(word);
                 }
@@ -1127,7 +1403,8 @@ impl BoundSelector {
                     let offset = root.extent.displacement.as_ref()?;
                     let mut term_idx = 0usize;
                     let displacement = offset.evaluate_with(|_| {
-                        let value = self.eval_compiled(&cload.terms[term_idx], reader, local)?;
+                        let value =
+                            self.eval_compiled(&cload.terms[term_idx], reader, local, cache)?;
                         term_idx += 1;
                         Some((value, value))
                     })?;
@@ -1137,7 +1414,7 @@ impl BoundSelector {
                     // unmapped candidate is proven absent from the keys.
                     let guest = pointer.checked_add_signed(displacement.min)?;
                     let bytes = u64::from(root.extent.bytes);
-                    let base = self.page_table.translate_host(guest, bytes, root.access)?;
+                    let base = pages.translate(&self.page_table, guest, bytes, root.access)?;
                     base.checked_add(bytes)?;
                     if base == 0 || !base.is_multiple_of(4) {
                         return None;

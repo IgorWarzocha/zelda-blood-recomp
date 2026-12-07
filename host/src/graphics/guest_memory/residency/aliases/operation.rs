@@ -101,17 +101,22 @@ impl Cut<'_> {
         // The accepted ledger stays borrowed for the entire cut. Any pending
         // overlap keeps the ordered overlay path, including Image producers,
         // unless `pending.current` already covers the exact range with `plane`.
-        let pending_overlap = self.state.pending.current.any_overlap_fast(&range);
-        let already_in_pending = pending_overlap
-            && if is_raw {
-                pool_serial.is_some_and(|s| self.state.pending.current.pool_covers_raw(s, &range))
-                    || matches!(
-                        self.state.pending.current.at_covering(&range),
-                        Some((_, OwnerPlane::Raw))
-                    )
-            } else {
-                self.state.pending.current.covers(&range, &plane)
-            };
+        let (pending_overlap, already_in_pending) = if is_raw {
+            match self
+                .state
+                .pending
+                .current
+                .probe_raw_overlap(pool_serial, &range)
+            {
+                planes::RawOverlap::Disjoint => (false, false),
+                planes::RawOverlap::CoveredByRaw => (true, true),
+                planes::RawOverlap::OverlapsOther => (true, false),
+            }
+        } else {
+            let overlap = self.state.pending.current.any_overlap_fast(&range);
+            let covered = overlap && self.state.pending.current.covers(&range, &plane);
+            (overlap, covered)
+        };
         let retained = if !pending_overlap {
             if is_raw {
                 if pool_serial.is_some_and(|s| self.accepted.current.pool_covers_raw(s, &range)) {
@@ -233,37 +238,73 @@ impl Cut<'_> {
         } else {
             let accepted_has_images = self.accepted.current.has_any_images();
             let pending_has_images = self.state.pending.current.has_any_images();
-            let point_pools_image_free = match &images {
-                Images::Point(point, _) if accepted_has_images || pending_has_images => {
-                    let chunks_clean = !self
-                        .accepted
-                        .current
-                        .image_chunks()
-                        .intersects(&point.raw_chunks)
-                        && !self
-                            .state
-                            .pending
-                            .current
-                            .image_chunks()
-                            .intersects(&point.raw_chunks);
-                    chunks_clean || {
-                        let pools_clean = point.raw_pools_complete
-                            && !self.accepted.current.has_unmapped_images()
-                            && !self.state.pending.current.has_unmapped_images()
-                            && point.raw_pools.iter().all(|&serial| {
-                                self.accepted.current.pool_live_image_count(serial) == 0
-                                    && self.state.pending.current.pool_live_image_count(serial) == 0
-                            });
-                        pools_clean
-                            || point.raw_envelope.as_ref().is_some_and(|env| {
-                                !self.accepted.current.may_have_image(env)
-                                    && !self.state.pending.current.may_have_image(env)
-                            })
+            let accepted_gen = if accepted_has_images {
+                self.accepted.current.image_insert_gen()
+            } else {
+                0
+            };
+            let (accepted_clean, pending_clean) = match &images {
+                Images::Point(point, _) => {
+                    if point.raw_envelope.is_none() {
+                        (true, true)
+                    } else {
+                        let acc_clean = !accepted_has_images
+                            || (accepted_gen != 0
+                                && point
+                                    .clean_accepted_gen
+                                    .load(std::sync::atomic::Ordering::Relaxed)
+                                    == accepted_gen)
+                            || {
+                                let clean = !self
+                                    .accepted
+                                    .current
+                                    .image_chunks()
+                                    .intersects(&point.raw_chunks)
+                                    || !planes::buckets_intersect(
+                                        point.raw_buckets,
+                                        self.accepted.current.image_buckets(),
+                                    )
+                                    || (point.raw_pools_complete
+                                        && !self.accepted.current.has_unmapped_images()
+                                        && point.raw_pools.iter().all(|&serial| {
+                                            self.accepted.current.pool_live_image_count(serial) == 0
+                                        }))
+                                    || point.raw_envelope.as_ref().is_some_and(|env| {
+                                        !self.accepted.current.may_have_image(env)
+                                    });
+                                if clean && accepted_gen != 0 {
+                                    point
+                                        .clean_accepted_gen
+                                        .store(accepted_gen, std::sync::atomic::Ordering::Relaxed);
+                                }
+                                clean
+                            };
+                        let pend_clean = !pending_has_images
+                            || !self
+                                .state
+                                .pending
+                                .current
+                                .image_chunks()
+                                .intersects(&point.raw_chunks)
+                            || !planes::buckets_intersect(
+                                point.raw_buckets,
+                                self.state.pending.current.image_buckets(),
+                            )
+                            || (point.raw_pools_complete
+                                && !self.state.pending.current.has_unmapped_images()
+                                && point.raw_pools.iter().all(|&serial| {
+                                    self.state.pending.current.pool_live_image_count(serial) == 0
+                                }))
+                            || point
+                                .raw_envelope
+                                .as_ref()
+                                .is_some_and(|env| !self.state.pending.current.may_have_image(env));
+                        (acc_clean, pend_clean)
                     }
                 }
-                _ => false,
+                Images::Single(_) => (!accepted_has_images, !pending_has_images),
             };
-            if (!accepted_has_images && !pending_has_images) || point_pools_image_free {
+            if accepted_clean && pending_clean {
                 let has_writes = match &images {
                     Images::Point(point, _) => point.has_raw_writes,
                     Images::Single(_) => matches!(raw, Raw::Program(_)),
@@ -279,20 +320,16 @@ impl Cut<'_> {
                 let accepted_current = &self.accepted.current;
                 let state = &mut self.state;
                 let pending_current = &state.pending.current;
-                let accepted_gen = if accepted_has_images {
-                    accepted_current.image_insert_gen()
+                let visit_accepted_gen = if accepted_clean { 0 } else { accepted_gen };
+                let accepted_buckets = if accepted_clean {
+                    [0; 4]
                 } else {
-                    0
-                };
-                let accepted_buckets = if accepted_has_images {
                     accepted_current.image_buckets()
-                } else {
-                    [0; 4]
                 };
-                let pending_buckets = if pending_has_images {
-                    pending_current.image_buckets()
-                } else {
+                let pending_buckets = if pending_clean {
                     [0; 4]
+                } else {
+                    pending_current.image_buckets()
                 };
                 let pending_gen = pending_current.image_insert_gen();
                 if state.pending_gap_gen != pending_gen {
@@ -301,24 +338,25 @@ impl Cut<'_> {
                 }
                 let pending_gap_mru = &mut state.pending_gap_mru;
                 let accepted_gap_mru = &mut state.accepted_gap_mru;
-                let accepted_pools = if accepted_has_images {
+                let accepted_pools = if accepted_clean {
+                    Some(&[][..])
+                } else {
                     accepted_current.exact_pool_live_images()
-                } else {
-                    Some(&[][..])
                 };
-                let pending_pools = if pending_has_images {
+                let pending_pools = if pending_clean {
+                    Some(&[][..])
+                } else {
                     pending_current.exact_pool_live_images()
-                } else {
-                    Some(&[][..])
                 };
+                let any_bridge_candidate = std::cell::Cell::new(false);
                 raw.visit(
-                    accepted_gen,
+                    visit_accepted_gen,
                     accepted_buckets,
                     pending_buckets,
                     accepted_pools,
                     pending_pools,
                     |bounds| {
-                        if !accepted_has_images {
+                        if accepted_clean {
                             return false;
                         }
                         if !accepted_current
@@ -341,10 +379,11 @@ impl Cut<'_> {
                             accepted_gap_mru[0] = (gap.start, gap.end);
                             return false;
                         }
+                        any_bridge_candidate.set(true);
                         true
                     },
                     |bounds| {
-                        if !pending_has_images {
+                        if pending_clean {
                             return false;
                         }
                         if !pending_current
@@ -367,12 +406,16 @@ impl Cut<'_> {
                             pending_gap_mru[0] = (gap.start, gap.end);
                             return false;
                         }
+                        any_bridge_candidate.set(true);
                         true
                     },
                     |bytes, bridge| {
                         let span = bytes.address..bytes.address + bytes.size;
                         if bytes.write && bytes.size != 0 {
                             raw_writes.push(span.clone());
+                        }
+                        if bridge {
+                            any_bridge_candidate.set(true);
                         }
                         // The condition may skip even a full overwrite. Acquire the old
                         // image-backed bytes before the action publishes raw authority.
@@ -386,6 +429,15 @@ impl Cut<'_> {
                         }
                     },
                 );
+                if !accepted_clean
+                    && !any_bridge_candidate.get()
+                    && accepted_gen != 0
+                    && let Images::Point(point, _) = &images
+                {
+                    point
+                        .clean_accepted_gen
+                        .store(accepted_gen, std::sync::atomic::Ordering::Relaxed);
+                }
             }
             coalesce_raw_writes(raw_writes);
         }

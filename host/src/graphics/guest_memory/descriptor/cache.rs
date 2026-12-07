@@ -1,11 +1,10 @@
 //! Cache entries belong to every descriptor generation they used. Revocation
 //! detaches the cache's product, never any clone held by a command consumer.
 use super::{DescriptorWitness, receipt::Qualification};
-use platform::fast_hash::FastHashMap;
 use smallvec::SmallVec;
 use std::sync::{
     Arc, Mutex, OnceLock, Weak,
-    atomic::{AtomicU64, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 mod scope {
     //! The immutable admitted book owns local reuse. Its last reader revokes only
@@ -87,19 +86,18 @@ mod scope {
             state: &mut Stored<T>,
         ) -> bool {
             let key = self.key();
-            let id = Arc::as_ptr(slot) as usize;
             let subscriber = Arc::downgrade(&(slot.clone() as Arc<dyn Revoke>));
-            let mut index = self.index.0.lock().unwrap();
+            let mut index = self.index.entries.lock().unwrap();
             let Some(entries) = index.as_mut() else {
                 return false;
             };
-            entries.insert(id, subscriber);
+            let token = entries.insert(subscriber);
             let capacity = state.scopes.capacity();
             state.scopes.push((
                 key,
                 Subscription {
                     index: Arc::downgrade(&self.index),
-                    id,
+                    token,
                 },
             ));
             if state.scopes.capacity() != capacity {
@@ -133,7 +131,7 @@ impl Stamp {
     pub(in crate::graphics::guest_memory) fn current(&self) -> bool {
         self.index
             .upgrade()
-            .is_some_and(|index| index.0.lock().is_ok_and(|rows| rows.is_some()))
+            .is_some_and(|index| !index.revoked.load(Ordering::Acquire))
     }
 }
 
@@ -184,13 +182,55 @@ impl Drop for Generation {
     }
 }
 
-type Subscribers = FastHashMap<usize, Weak<dyn Revoke>>;
+#[derive(Default)]
+struct Subscribers {
+    slots: Vec<Option<Weak<dyn Revoke>>>,
+    free: Vec<u32>,
+    live: usize,
+}
 
-pub(in crate::graphics::guest_memory) struct Index(Mutex<Option<Subscribers>>);
+impl Subscribers {
+    #[inline]
+    fn insert(&mut self, value: Weak<dyn Revoke>) -> usize {
+        self.live += 1;
+        if let Some(idx) = self.free.pop() {
+            let idx = idx as usize;
+            debug_assert!(self.slots[idx].is_none());
+            self.slots[idx] = Some(value);
+            return idx;
+        }
+        let idx = self.slots.len();
+        self.slots.push(Some(value));
+        idx
+    }
+
+    #[inline]
+    fn remove(&mut self, token: usize) {
+        if let Some(slot) = self.slots.get_mut(token)
+            && slot.take().is_some()
+        {
+            self.live -= 1;
+            if self.live == 0 {
+                self.slots.clear();
+                self.free.clear();
+            } else if let Ok(idx) = u32::try_from(token) {
+                self.free.push(idx);
+            }
+        }
+    }
+}
+
+pub(in crate::graphics::guest_memory) struct Index {
+    revoked: AtomicBool,
+    entries: Mutex<Option<Subscribers>>,
+}
 
 impl Default for Index {
     fn default() -> Self {
-        Self(Mutex::new(Some(Subscribers::default())))
+        Self {
+            revoked: AtomicBool::new(false),
+            entries: Mutex::new(Some(Subscribers::default())),
+        }
     }
 }
 
@@ -202,12 +242,19 @@ impl Index {
     fn retire(&self, scope: Option<usize>) {
         // A recorder thread can briefly hold an index while unregistering a
         // dropped list. Retire synchronously, not on the last Arc release.
-        let Some(entries) = self.0.lock().unwrap().take() else {
+        let Some(entries) = ({
+            let mut guard = self.entries.lock().unwrap();
+            let taken = guard.take();
+            if taken.is_some() {
+                self.revoked.store(true, Ordering::Release);
+            }
+            taken
+        }) else {
             return;
         };
-        let count = entries.len();
+        let count = entries.live;
         let mut retired: Vec<Box<dyn Send>> = Vec::new();
-        for slot in entries.values() {
+        for slot in entries.slots.into_iter().flatten() {
             if let Some(slot) = slot.upgrade() {
                 let item = match scope {
                     Some(key) => slot.close_scope(key),
@@ -237,15 +284,17 @@ trait Revoke: Send + Sync {
 
 struct Subscription {
     index: Weak<Index>,
-    id: usize,
+    token: usize,
 }
 
 impl Drop for Subscription {
     fn drop(&mut self) {
-        if let Some(index) = self.index.upgrade() {
-            if let Some(entries) = &mut *index.0.lock().unwrap() {
-                entries.remove(&self.id);
-            }
+        if let Some(index) = self.index.upgrade()
+            && !index.revoked.load(Ordering::Acquire)
+            && let Ok(mut guard) = index.entries.lock()
+            && let Some(entries) = guard.as_mut()
+        {
+            entries.remove(self.token);
         }
     }
 }
@@ -253,6 +302,7 @@ impl Drop for Subscription {
 struct Slot<T> {
     qualifications: Box<[Qualification]>,
     qualified_scope: AtomicU64,
+    live: AtomicBool,
     metadata_bytes: AtomicUsize,
     state: Mutex<Stored<T>>,
 }
@@ -294,6 +344,9 @@ impl<T> Slot<T> {
 
 impl<T: Send + 'static> Revoke for Slot<T> {
     fn revoke(&self) -> Option<Box<dyn Send>> {
+        if !self.live.swap(false, Ordering::AcqRel) {
+            return None;
+        }
         let retired = {
             let mut state = self.state.lock().unwrap();
             self.qualified_scope.store(0, Ordering::Release);
@@ -358,6 +411,7 @@ impl<T: Send + 'static> Cached<T> {
         let slot = Arc::new(Slot {
             qualifications,
             qualified_scope: AtomicU64::new(scope.id()),
+            live: AtomicBool::new(true),
             metadata_bytes: AtomicUsize::new(0),
             state: Mutex::new(Stored {
                 live: true,
@@ -366,7 +420,6 @@ impl<T: Send + 'static> Cached<T> {
                 product: None,
             }),
         });
-        let id = Arc::as_ptr(&slot) as usize;
         let subscriber = Arc::downgrade(&(slot.clone() as Arc<dyn Revoke>));
         let mut publication = slot.state.lock().unwrap();
         if !scope.admit_qualified(&slot, &mut publication) {
@@ -388,17 +441,24 @@ impl<T: Send + 'static> Cached<T> {
                     publication.live = false;
                     continue;
                 };
-                let mut state = owner.0.lock().unwrap();
+                if owner.revoked.load(Ordering::Acquire) {
+                    publication.live = false;
+                    continue;
+                }
+                let mut state = owner.entries.lock().unwrap();
                 let Some(entries) = state.as_mut() else {
                     publication.live = false;
                     continue;
                 };
-                entries.insert(id, subscriber.clone());
+                let token = entries.insert(subscriber.clone());
                 links.push(Subscription {
                     index: index.clone(),
-                    id,
+                    token,
                 });
             }
+        }
+        if !publication.live {
+            slot.live.store(false, Ordering::Release);
         }
         publication.binding_capacity = links.capacity();
         slot.publish_metadata(&publication);

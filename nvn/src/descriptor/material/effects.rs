@@ -15,8 +15,9 @@ pub(super) struct Effects {
     writers: usize,
 }
 struct Views {
+    surface_id: u64,
     first: (TextureView, bool),
-    more: Vec<(TextureView, bool)>,
+    more: smallvec::SmallVec<[(TextureView, bool); 2]>,
 }
 impl Views {
     fn add(&mut self, view: &TextureView, write: bool) -> bool {
@@ -38,25 +39,43 @@ impl Views {
 }
 #[derive(Default)]
 pub(super) struct Builder {
-    groups: Vec<Views>,
-    indices: platform::fast_hash::FastHashMap<u64, usize>,
+    groups: smallvec::SmallVec<[Views; 8]>,
+    indices: Option<platform::fast_hash::FastHashMap<u64, usize>>,
     views: usize,
 }
 impl Builder {
     pub fn view(&mut self, view: &TextureView, write: bool) {
         let key = view.surface().identity();
-        if let Some(&i) = self.indices.get(&key) {
+        let existing = match &self.indices {
+            Some(map) => map.get(&key).copied(),
+            None => self.groups.iter().position(|g| g.surface_id == key),
+        };
+        if let Some(i) = existing {
             self.views += usize::from(self.groups[i].add(view, write));
-        } else {
-            self.indices.insert(key, self.groups.len());
-            self.groups.push(Views {
-                first: (view.clone(), write),
-                more: Vec::new(),
-            });
-            self.views += 1;
+            return;
         }
+        let idx = self.groups.len();
+        self.groups.push(Views {
+            surface_id: key,
+            first: (view.clone(), write),
+            more: smallvec::SmallVec::new(),
+        });
+        if let Some(map) = &mut self.indices {
+            map.insert(key, idx);
+        } else if self.groups.len() == 16 {
+            let mut map =
+                platform::fast_hash::FastHashMap::with_capacity_and_hasher(32, Default::default());
+            for (i, g) in self.groups.iter().enumerate() {
+                map.insert(g.surface_id, i);
+            }
+            self.indices = Some(map);
+        }
+        self.views += 1;
     }
     pub fn finish(self) -> Effects {
+        if self.views == 0 {
+            return Effects::default();
+        }
         let mut segments = Vec::with_capacity(self.views);
         for group in self.groups {
             let merge = group.overlaps();

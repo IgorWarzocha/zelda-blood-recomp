@@ -198,5 +198,6 @@ pub(super) struct SelectorWords {
     pub banks: Arc<Banks>,
     pub launch: Launch,
     pub words: Arc<[Option<u32>]>,
+    pub words_hash: u64,
     pub uses_compute: bool,
 }

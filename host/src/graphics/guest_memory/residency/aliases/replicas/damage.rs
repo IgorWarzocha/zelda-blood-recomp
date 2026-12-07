@@ -71,34 +71,30 @@ impl Damage {
         let Self::Partial(dirty) = self else {
             unreachable!()
         };
-        // Fast pre-scan: if every intersecting run is already covered by `dirty`,
-        // avoid cloning/taking `dirty` into a new Vec.
+        // Single-pass scan over `clips`: skip every clip already covered by `dirty`,
+        // and only start merging/inserting from the first uncovered clip onward.
+        let mut di = 0usize;
         let mut uncovered = None;
-        {
-            let mut di = 0usize;
-            let mut scan = Intersections::new(writes, geometry);
-            if scan.next_clip().as_ref() == Some(&first) {
-                let mut cur = Some(first.clone());
-                while let Some(clip) = cur {
-                    while di < dirty.len() && dirty[di].end <= clip.start {
-                        di += 1;
-                    }
-                    if di >= dirty.len() || dirty[di].start > clip.start || dirty[di].end < clip.end
-                    {
-                        uncovered = Some(clip);
-                        break;
-                    }
-                    cur = scan.next_clip();
-                }
-                if uncovered.is_none() {
-                    return false;
-                }
+        let mut cur = Some(first);
+        while let Some(clip) = cur {
+            while di < dirty.len() && dirty[di].end <= clip.start {
+                di += 1;
             }
+            if di >= dirty.len() || dirty[di].start > clip.start || dirty[di].end < clip.end {
+                uncovered = Some(clip);
+                break;
+            }
+            cur = clips.next_clip();
         }
-        let _ = uncovered;
+        let Some(first_uncovered) = uncovered else {
+            return false;
+        };
         if let Some(second) = clips.next_clip() {
-            if dirty.last().is_none_or(|last| last.end <= first.start) {
-                push(dirty, first);
+            if dirty
+                .last()
+                .is_none_or(|last| last.end <= first_uncovered.start)
+            {
+                push(dirty, first_uncovered);
                 push(dirty, second);
                 while let Some(range) = clips.next_clip() {
                     push(dirty, range);
@@ -109,7 +105,7 @@ impl Damage {
                 let old = std::mem::take(dirty);
                 dirty.reserve(old.len() + 2);
                 let mut oi = 0usize;
-                let mut next_add = Some(first);
+                let mut next_add = Some(first_uncovered);
                 let mut pending_second = Some(second);
                 while oi < old.len() || next_add.is_some() {
                     let take_old = match (old.get(oi), &next_add) {
@@ -128,7 +124,7 @@ impl Damage {
                 }
             }
         } else {
-            insert(dirty, first);
+            insert(dirty, first_uncovered);
         }
         if dirty.as_slice() == geometry {
             *self = Self::Full;
@@ -148,6 +144,31 @@ struct Intersections<'a> {
 impl<'a> Intersections<'a> {
     #[inline]
     fn new(a: &'a [Range<u64>], b: &'a [Range<u64>]) -> Self {
+        let (a, b) = if let (Some(af), Some(al), Some(bf), Some(bl)) =
+            (a.first(), a.last(), b.first(), b.last())
+        {
+            let lo = af.start.max(bf.start);
+            let hi = al.end.min(bl.end);
+            if lo >= hi {
+                (&[][..], &[][..])
+            } else {
+                let trim = |s: &'a [Range<u64>]| -> &'a [Range<u64>] {
+                    let s = if s[0].end <= lo {
+                        &s[s.partition_point(|r| r.end <= lo)..]
+                    } else {
+                        s
+                    };
+                    if s.last().is_some_and(|r| r.start >= hi) {
+                        &s[..s.partition_point(|r| r.start < hi)]
+                    } else {
+                        s
+                    }
+                };
+                (trim(a), trim(b))
+            }
+        } else {
+            (&[][..], &[][..])
+        };
         let (outer, inner) = if a.len() <= b.len() { (a, b) } else { (b, a) };
         let gallop = inner.len() > outer.len().saturating_mul(8);
         Self {

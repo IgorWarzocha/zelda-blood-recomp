@@ -22,7 +22,7 @@ mod linear;
 pub(super) use linear::{LinearInput, Refresh};
 mod intervals;
 mod mapping;
-pub(super) use intervals::{HoleCursor, Intervals};
+pub(super) use intervals::{Covering, HoleCursor, Intervals};
 pub(super) use mapping::Proof as MappingProof;
 mod owners;
 mod packing;

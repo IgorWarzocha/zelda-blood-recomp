@@ -43,22 +43,39 @@ impl Segment {
     }
 
     fn apply(&mut self, context: &mut Context) {
-        // Obtain each COW owner once. Part prefixes keep the old immutable
-        // state; no native setter touches or drops those previous owners.
+        if self.len == 0 {
+            return;
+        }
+        // Obtain each COW owner at most once, skipping Arc::make_mut entirely
+        // when every buffered write is already reflected in the current state.
         let (mut register_owner, mut graphics_owner) =
             (Some(&mut context.registers), Some(&mut context.graphics));
         let (mut registers, mut graphics) = (None, None);
         for write in &mut self.writes[..self.len] {
             match write.take().unwrap() {
                 Write::Binding(write) => {
-                    let registers = registers
-                        .get_or_insert_with(|| Arc::make_mut(register_owner.take().unwrap()));
-                    write.apply(registers);
+                    if let Some(regs) = registers.as_deref_mut() {
+                        write.apply(regs);
+                    } else {
+                        let owner = register_owner.as_deref().unwrap();
+                        if !write.matches(owner) {
+                            let regs = Arc::make_mut(register_owner.take().unwrap());
+                            write.apply(regs);
+                            registers = Some(regs);
+                        }
+                    }
                 }
                 Write::Graphics(write) => {
-                    let graphics = graphics
-                        .get_or_insert_with(|| Arc::make_mut(graphics_owner.take().unwrap()));
-                    write.apply(graphics);
+                    if let Some(gfx) = graphics.as_deref_mut() {
+                        write.apply(gfx);
+                    } else {
+                        let owner = graphics_owner.as_deref().unwrap();
+                        if !write.matches(owner) {
+                            let gfx = Arc::make_mut(graphics_owner.take().unwrap());
+                            write.apply(gfx);
+                            graphics = Some(gfx);
+                        }
+                    }
                 }
             }
         }

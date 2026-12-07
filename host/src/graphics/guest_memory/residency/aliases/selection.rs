@@ -103,9 +103,9 @@ pub(super) struct Bound {
     pub qualifier: Option<Arc<dyn nvn::TextureQualifier>>,
 }
 
-/// Worker-prepared static CPU-authored selector result, validated on
-/// `nvn-queue-progr` via O(1) writer-disjointness + word checks.
-pub(super) struct Preselected {
+/// Shared immutable payload of a worker-prepared `Preselected` result so
+/// `AliasPoint::clone_reindexed` clones it in O(1) via a single `Arc::clone`.
+pub(super) struct PreselectedData {
     pub(super) words: smallvec::SmallVec<[(u64, u32); 8]>,
     pub(super) strided: smallvec::SmallVec<[(u64, u32, u64); 2]>,
     pub(super) whole_program_safe: bool,
@@ -114,27 +114,25 @@ pub(super) struct Preselected {
     pub(super) mapping: MappingProof,
     pub(super) missing_surfaces: Box<[u64]>,
     pub(super) groups: Arc<[Operands]>,
-    bindings: Vec<nvn::MaterialBinding>,
     /// `(material_index, chosen_slots)` for every group with `ordered_count() != 0`,
     /// letting cached programs reuse `Preselected` across frames via O(1)
     /// `DescriptorMaterial::resolve_ready` after initial `bindings` are moved.
     pub(super) ordered_slots: Option<Arc<[(usize, Option<Box<[usize]>>)]>>,
 }
 
-impl Clone for Preselected {
-    fn clone(&self) -> Self {
-        Self {
-            words: self.words.clone(),
-            strided: self.strided.clone(),
-            whole_program_safe: self.whole_program_safe,
-            mapping_revision: AtomicU64::new(self.mapping_revision.load(Ordering::Relaxed)),
-            image_epoch: AtomicU64::new(self.image_epoch.load(Ordering::Relaxed)),
-            mapping: self.mapping.clone(),
-            missing_surfaces: self.missing_surfaces.clone(),
-            groups: self.groups.clone(),
-            bindings: self.bindings.clone(),
-            ordered_slots: self.ordered_slots.clone(),
-        }
+/// Worker-prepared static CPU-authored selector result, validated on
+/// `nvn-queue-progr` via O(1) writer-disjointness + word checks.
+#[derive(Clone)]
+pub(super) struct Preselected {
+    pub(super) data: Arc<PreselectedData>,
+    bindings: Vec<nvn::MaterialBinding>,
+}
+
+impl std::ops::Deref for Preselected {
+    type Target = PreselectedData;
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.data
     }
 }
 
@@ -205,6 +203,9 @@ pub(in crate::graphics::guest_memory) struct AliasPoint {
     pub(super) raw_pools_complete: bool,
     pub(super) has_raw_writes: bool,
     pub(super) raw_envelope: Option<Range<u64>>,
+    /// Cached `accepted.current.image_insert_gen()` at which this point's raw
+    /// accesses were proven disjoint from all accepted live images (0 = uncached).
+    pub(super) clean_accepted_gen: AtomicU64,
     pub(super) preselected: std::sync::Mutex<Option<Preselected>>,
 }
 
@@ -540,6 +541,7 @@ impl AliasPoint {
             raw_pools_complete: self.raw_pools_complete,
             has_raw_writes: self.has_raw_writes,
             raw_envelope: self.raw_envelope.clone(),
+            clean_accepted_gen: AtomicU64::new(self.clean_accepted_gen.load(Ordering::Relaxed)),
             preselected: std::sync::Mutex::new(preselected),
         }
     }
@@ -758,16 +760,18 @@ impl AliasPoint {
         missing_surfaces.dedup();
         if let Ok(mut slot) = self.preselected.lock() {
             *slot = Some(Preselected {
-                words: recorded_words,
-                strided: recorded_strided,
-                whole_program_safe: whole_program_safe.get(),
-                mapping_revision: AtomicU64::new(pools.revision),
-                image_epoch: AtomicU64::new(image_epoch),
-                mapping: MappingProof::join(mappings),
-                missing_surfaces: missing_surfaces.into_boxed_slice(),
-                groups: groups.into(),
+                data: Arc::new(PreselectedData {
+                    words: recorded_words,
+                    strided: recorded_strided,
+                    whole_program_safe: whole_program_safe.get(),
+                    mapping_revision: AtomicU64::new(pools.revision),
+                    image_epoch: AtomicU64::new(image_epoch),
+                    mapping: MappingProof::join(mappings),
+                    missing_surfaces: missing_surfaces.into_boxed_slice(),
+                    groups: groups.into(),
+                    ordered_slots: (!ordered_slots.is_empty()).then(|| Arc::from(ordered_slots)),
+                }),
                 bindings,
-                ordered_slots: (!ordered_slots.is_empty()).then(|| Arc::from(ordered_slots)),
             });
         }
     }

@@ -94,10 +94,11 @@ pub(super) struct Key {
 }
 
 impl Key {
-    pub(super) fn new(
+    pub(super) fn new_with_words_hash(
         source: [u8; 32],
         directories: [u64; 2],
         words: Arc<[Option<u32>]>,
+        words_hash: u64,
         null_descriptor: bool,
     ) -> Self {
         use std::hash::Hasher;
@@ -106,14 +107,7 @@ impl Key {
         h.write_u64(directories[0]);
         h.write_u64(directories[1]);
         h.write_u64(u64::from(null_descriptor));
-        h.write_usize(words.len());
-        for word in words.iter() {
-            let encoded = match word {
-                Some(v) => (1u64 << 32) | u64::from(*v),
-                None => 0,
-            };
-            h.write_u64(encoded);
-        }
+        h.write_u64(words_hash);
         Self {
             source,
             directories,
@@ -277,7 +271,7 @@ const SHARD_METADATA_BYTES: usize = retention::METADATA_BYTES / SHARDS;
 const SHARD_STORAGE_BYTES: u64 = retention::STORAGE_BYTES;
 
 const THREAD_SELECTION_SETS: usize = 512;
-const THREAD_SELECTION_WAYS: usize = 2;
+const THREAD_SELECTION_WAYS: usize = 4;
 const THREAD_SELECTION_LEN: usize = THREAD_SELECTION_SETS * THREAD_SELECTION_WAYS;
 
 struct ThreadSelectionEntry {
@@ -398,14 +392,18 @@ fn remember_thread_selection(
                 return;
             }
         }
-        if cache.entries[base]
-            .as_ref()
-            .is_none_or(|e| e.product.strong_count() == 0)
-        {
-            cache.entries[base] = Some(fresh);
+        if let Some(dead) = (0..THREAD_SELECTION_WAYS).find(|&way| {
+            cache.entries[base + way]
+                .as_ref()
+                .is_none_or(|e| e.product.strong_count() == 0)
+        }) {
+            cache.entries[base + dead] = Some(fresh);
+            if dead != 0 {
+                cache.entries.swap(base, base + dead);
+            }
         } else {
-            let prev_mru = cache.entries[base].replace(fresh);
-            cache.entries[base + 1] = prev_mru;
+            cache.entries[base..base + THREAD_SELECTION_WAYS].rotate_right(1);
+            cache.entries[base] = Some(fresh);
         }
     });
 }

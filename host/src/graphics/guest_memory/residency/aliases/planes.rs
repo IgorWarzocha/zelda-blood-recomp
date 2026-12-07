@@ -119,15 +119,18 @@ const IMAGE_SEG_BITS: u32 = 6;
 
 /// Compact L1-resident sparse 2 MiB-chunk occupancy bitmap over 64-bit physical space.
 /// Entries are sorted by `seg = addr >> 27`; bit `(addr >> 21) & 63` is set iff a
-/// tracked range overlaps that 2 MiB chunk.
+/// tracked range overlaps that 2 MiB chunk. `seg_mask` is a 64-bit bloom filter over
+/// `seg & 63` for 2-instruction disjoint rejection.
 #[derive(Clone, Default)]
 pub(super) struct ImageChunkMap {
+    seg_mask: u64,
     segs: smallvec::SmallVec<[(u64, u64); 16]>,
 }
 
 impl ImageChunkMap {
     #[inline]
     pub(super) fn clear(&mut self) {
+        self.seg_mask = 0;
         self.segs.clear();
     }
 
@@ -141,6 +144,7 @@ impl ImageChunkMap {
         if bits == 0 {
             return;
         }
+        self.seg_mask |= 1u64 << (seg & 63);
         if let Some(last) = self.segs.last_mut() {
             if last.0 == seg {
                 last.1 |= bits;
@@ -151,6 +155,21 @@ impl ImageChunkMap {
                 return;
             }
         } else {
+            self.segs.push((seg, bits));
+            return;
+        }
+        if self.segs.len() <= 8 {
+            for i in 0..self.segs.len() {
+                let s = self.segs[i].0;
+                if s == seg {
+                    self.segs[i].1 |= bits;
+                    return;
+                }
+                if s > seg {
+                    self.segs.insert(i, (seg, bits));
+                    return;
+                }
+            }
             self.segs.push((seg, bits));
             return;
         }
@@ -202,38 +221,50 @@ impl ImageChunkMap {
 
     #[inline]
     pub(super) fn may_overlap_range(&self, start: u64, end: u64) -> bool {
-        if self.segs.is_empty() || start >= end {
+        if self.seg_mask == 0 || start >= end {
             return false;
         }
         let first_chunk = start >> IMAGE_CHUNK_SHIFT;
         let last_chunk = (end - 1) >> IMAGE_CHUNK_SHIFT;
         let first_seg = first_chunk >> IMAGE_SEG_BITS;
         let last_seg = last_chunk >> IMAGE_SEG_BITS;
-        if last_seg < self.segs[0].0 || first_seg > self.segs[self.segs.len() - 1].0 {
-            return false;
-        }
-        let first_bit = (first_chunk & 63) as u32;
-        let last_bit = (last_chunk & 63) as u32;
         if first_seg == last_seg {
+            if (self.seg_mask & (1u64 << (first_seg & 63))) == 0 {
+                return false;
+            }
+            let segs = self.segs.as_slice();
+            let first_bit = (first_chunk & 63) as u32;
+            let last_bit = (last_chunk & 63) as u32;
             let count = last_bit - first_bit + 1;
             let mask = if count == 64 {
                 u64::MAX
             } else {
                 ((1u64 << count) - 1) << first_bit
             };
-            let pos = if self.segs.len() <= 8 {
-                let Some(idx) = self.segs.iter().position(|&(s, _)| s == first_seg) else {
+            if segs.len() == 1 {
+                return segs[0].0 == first_seg && (segs[0].1 & mask) != 0;
+            }
+            if first_seg < segs[0].0 || first_seg > segs[segs.len() - 1].0 {
+                return false;
+            }
+            let pos = if segs.len() <= 8 {
+                let Some(idx) = segs.iter().position(|&(s, _)| s == first_seg) else {
                     return false;
                 };
                 idx
             } else {
-                let Ok(idx) = self.segs.binary_search_by_key(&first_seg, |&(s, _)| s) else {
+                let Ok(idx) = segs.binary_search_by_key(&first_seg, |&(s, _)| s) else {
                     return false;
                 };
                 idx
             };
-            return (self.segs[pos].1 & mask) != 0;
+            return (segs[pos].1 & mask) != 0;
         }
+        if last_seg < self.segs[0].0 || first_seg > self.segs[self.segs.len() - 1].0 {
+            return false;
+        }
+        let first_bit = (first_chunk & 63) as u32;
+        let last_bit = (last_chunk & 63) as u32;
         let pos = self.segs.partition_point(|&(s, _)| s < first_seg);
         for &(seg, bits) in &self.segs[pos..] {
             if seg > last_seg {
@@ -259,13 +290,31 @@ impl ImageChunkMap {
 
     #[inline]
     pub(super) fn intersects(&self, other: &Self) -> bool {
-        if self.segs.is_empty() || other.segs.is_empty() {
+        if (self.seg_mask & other.seg_mask) == 0 {
             return false;
         }
         let a = self.segs.as_slice();
         let b = other.segs.as_slice();
         if a[a.len() - 1].0 < b[0].0 || b[b.len() - 1].0 < a[0].0 {
             return false;
+        }
+        if b.len() == 1 {
+            let (sb, bb) = b[0];
+            let pos = if a.len() <= 8 {
+                a.iter().position(|&(sa, _)| sa == sb)
+            } else {
+                a.binary_search_by_key(&sb, |&(sa, _)| sa).ok()
+            };
+            return pos.is_some_and(|i| (a[i].1 & bb) != 0);
+        }
+        if a.len() == 1 {
+            let (sa, ba) = a[0];
+            let pos = if b.len() <= 8 {
+                b.iter().position(|&(sb, _)| sb == sa)
+            } else {
+                b.binary_search_by_key(&sa, |&(sb, _)| sb).ok()
+            };
+            return pos.is_some_and(|j| (ba & b[j].1) != 0);
         }
         let (mut i, mut j) = (0, 0);
         while i < a.len() && j < b.len() {
@@ -285,6 +334,13 @@ impl ImageChunkMap {
         }
         false
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RawOverlap {
+    Disjoint,
+    CoveredByRaw,
+    OverlapsOther,
 }
 
 pub(super) struct Planes {
@@ -420,6 +476,36 @@ impl Planes {
             return false;
         }
         self.all.any_overlap(range.clone())
+    }
+
+    /// Single-search probe for `OwnerPlane::Raw` writes: checks `pool_covers_raw`
+    /// first, then fast bounds/buckets/chunks rejection, then one `probe_covering`.
+    #[inline]
+    pub(super) fn probe_raw_overlap(
+        &self,
+        pool_serial: Option<u64>,
+        range: &Range<u64>,
+    ) -> RawOverlap {
+        if pool_serial.is_some_and(|s| self.pool_covers_raw(s, range)) {
+            return RawOverlap::CoveredByRaw;
+        }
+        let Some(bounds) = &self.all_bounds else {
+            return RawOverlap::Disjoint;
+        };
+        if range.end <= bounds.start || range.start >= bounds.end {
+            return RawOverlap::Disjoint;
+        }
+        if !buckets_intersect(self.all_buckets, range_buckets(range.start, range.end)) {
+            return RawOverlap::Disjoint;
+        }
+        if !self.all_chunks.may_overlap_range(range.start, range.end) {
+            return RawOverlap::Disjoint;
+        }
+        match self.all.probe_covering(range) {
+            super::super::intervals::Covering::Disjoint => RawOverlap::Disjoint,
+            super::super::intervals::Covering::Covered(OwnerPlane::Raw) => RawOverlap::CoveredByRaw,
+            _ => RawOverlap::OverlapsOther,
+        }
     }
 
     #[inline]
@@ -1030,29 +1116,27 @@ impl Planes {
             while i < self.raw_span_pools.len() {
                 let idx = self.raw_span_pools[i] as usize;
                 let clear = if let Some(spans) = self.pool_raw_span[idx].as_mut() {
-                    spans.retain(|existing| {
-                        if existing.end <= nr_bounds.start || existing.start >= nr_bounds.end {
-                            return true;
+                    if !overlay.non_raw_overflow {
+                        for nr in &overlay.non_raw_ranges {
+                            Self::trim_raw_spans(spans, nr);
                         }
-                        if !buckets_intersect(
-                            overlay.non_raw_buckets,
-                            range_buckets(existing.start, existing.end),
-                        ) {
-                            return true;
-                        }
-                        if !overlay.non_raw_overflow
-                            && !overlay
-                                .non_raw_ranges
-                                .iter()
-                                .any(|nr| nr.start < existing.end && existing.start < nr.end)
-                        {
-                            return true;
-                        }
-                        !overlay
-                            .all
-                            .overlaps(existing.clone())
-                            .any(|(_, plane)| !matches!(plane, OwnerPlane::Raw))
-                    });
+                    } else {
+                        spans.retain(|existing| {
+                            if existing.end <= nr_bounds.start || existing.start >= nr_bounds.end {
+                                return true;
+                            }
+                            if !buckets_intersect(
+                                overlay.non_raw_buckets,
+                                range_buckets(existing.start, existing.end),
+                            ) {
+                                return true;
+                            }
+                            !overlay
+                                .all
+                                .overlaps(existing.clone())
+                                .any(|(_, plane)| !matches!(plane, OwnerPlane::Raw))
+                        });
+                    }
                     spans.is_empty()
                 } else {
                     true

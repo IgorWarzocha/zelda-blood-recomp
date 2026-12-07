@@ -380,6 +380,20 @@ impl Recorder<'_> {
         write: bool,
         overwrite: bool,
     ) -> Result<(), Error> {
+        self.admit_physical_subslice(s, 0, s.size(), read, write, overwrite)
+    }
+
+    /// Admit a validated sub-range `[sub_offset .. sub_offset + sub_len]` of `s`
+    /// without cloning and dropping a throwaway `PhysicalSlice` (`Arc<Buffer>` + `Origin`).
+    pub(crate) fn admit_physical_subslice(
+        &mut self,
+        s: &PhysicalSlice,
+        sub_offset: u64,
+        sub_len: u64,
+        read: bool,
+        write: bool,
+        overwrite: bool,
+    ) -> Result<(), Error> {
         if !Arc::ptr_eq(self.ctx, &s.span.buffer.ctx) {
             return Err(Error::WrongDevice);
         }
@@ -394,19 +408,19 @@ impl Recorder<'_> {
                 self.admit_mapping(m)?;
             }
             let va = first
-                .guest_at(s.span.offset)
+                .guest_at(s.span.offset + sub_offset)
                 .ok_or(Error::Invalid("affine mapping origin"))?;
             if let Some(journal) = &mut self.detached {
                 journal.uses.push(crate::commands::LogicalUse::Operand(
                     va,
-                    va + s.size(),
+                    va + sub_len,
                     read,
                     write,
                     overwrite,
                 ));
             } else {
                 self.footprint
-                    .use_operand(va, va + s.size(), read, write, overwrite);
+                    .use_operand(va, va + sub_len, read, write, overwrite);
             }
         }
         Ok(())

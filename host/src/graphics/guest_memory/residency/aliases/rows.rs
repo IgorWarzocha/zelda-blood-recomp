@@ -5,9 +5,11 @@ use std::mem::{size_of, size_of_val};
 pub(super) struct Effect {
     all: Box<[Access]>,
     writers: Box<[usize]>,
+    surface_id: u64,
+    pub(super) bounds: Range<u64>,
     pub(super) cpu_inputs: Box<[CpuInput]>,
     pub(super) ready: Arc<AtomicU64>,
-    pub(super) exclusive_ready: Arc<AtomicU64>,
+    pub(super) exclusive_ready: AtomicU64,
 }
 
 pub(super) struct CpuInput {
@@ -19,6 +21,23 @@ pub(super) struct CpuInput {
 impl Effect {
     pub fn new(mut all: Vec<Access>) -> Self {
         all.sort_by_key(|a| a.image.surface.identity());
+        let surface_id = all.first().map_or(0, |a| a.image.surface.identity());
+        let mut min_start = u64::MAX;
+        let mut max_end = 0u64;
+        for access in &all {
+            if let (Some(first), Some(last)) = (
+                access.image.geometry.ranges.first(),
+                access.image.geometry.ranges.last(),
+            ) {
+                min_start = min_start.min(first.start);
+                max_end = max_end.max(last.end);
+            }
+        }
+        let bounds = if min_start < max_end {
+            min_start..max_end
+        } else {
+            0..0
+        };
         Self {
             writers: all
                 .iter()
@@ -26,9 +45,11 @@ impl Effect {
                 .filter_map(|(i, a)| a.write.then_some(i))
                 .collect(),
             all: all.into_boxed_slice(),
+            surface_id,
+            bounds,
             cpu_inputs: Box::default(),
             ready: Arc::default(),
-            exclusive_ready: Arc::default(),
+            exclusive_ready: AtomicU64::new(0),
         }
     }
 
@@ -36,8 +57,9 @@ impl Effect {
         self.all.len()
     }
 
+    #[inline]
     fn surface(&self) -> u64 {
-        self.all[0].image.surface.identity()
+        self.surface_id
     }
 
     pub fn touches(&self, surfaces: &std::collections::HashSet<u64>) -> bool {
@@ -48,8 +70,8 @@ impl Effect {
 
     pub fn bytes(&self) -> usize {
         size_of::<Self>()
-            + 8 * size_of::<usize>()
-            + 2 * size_of::<AtomicU64>()
+            + 4 * size_of::<usize>()
+            + size_of::<AtomicU64>()
             + size_of_val(self.all.as_ref())
             + size_of_val(self.writers.as_ref())
             + size_of_val(self.cpu_inputs.as_ref())
@@ -76,13 +98,23 @@ pub(super) fn visit_selected_arcs<'a>(
             }
         }
         Some(surfaces) => {
+            let mut rest = effects;
             for &id in surfaces {
-                let first = effects.partition_point(|effect| effect.surface() < id);
-                let tail = &effects[first..];
-                let count = tail.partition_point(|effect| effect.surface() == id);
-                for effect in &tail[..count] {
-                    visit(effect);
+                if rest.is_empty() {
+                    break;
                 }
+                let first = if rest[0].surface() >= id {
+                    0
+                } else {
+                    rest.partition_point(|effect| effect.surface() < id)
+                };
+                rest = &rest[first..];
+                let mut count = 0;
+                while count < rest.len() && rest[count].surface() == id {
+                    visit(&rest[count]);
+                    count += 1;
+                }
+                rest = &rest[count..];
             }
         }
     }

@@ -19,11 +19,11 @@ pub(super) struct Effect {
 
 pub(crate) struct Plan {
     context: Arc<Context>,
-    mappings: Box<[Arc<Mapping>]>,
-    uploads: Box<[Arc<crate::program::shader_data::Receipt>]>,
-    pub(super) logical: Box<[BufferAccess]>,
-    pub(super) effects: Box<[Effect]>,
-    pub(super) guest_spans: Box<[Range<u64>]>,
+    mappings: smallvec::SmallVec<[Arc<Mapping>; 2]>,
+    uploads: smallvec::SmallVec<[Arc<crate::program::shader_data::Receipt>; 1]>,
+    pub(super) logical: smallvec::SmallVec<[BufferAccess; 4]>,
+    pub(super) effects: smallvec::SmallVec<[Effect; 4]>,
+    pub(super) guest_spans: smallvec::SmallVec<[Range<u64>; 2]>,
     pub(super) guest_writes: bool,
     pub scope: Effects,
 }
@@ -37,38 +37,40 @@ impl Plan {
         rows: &[PhysicalUse],
     ) -> Option<Self> {
         let context = slice.span.buffer.ctx.clone();
-        let uploads: Box<[_]> = match &slice.origin {
-            Origin::Prepared(upload) => Box::new([upload.clone()]),
-            _ => Box::new([]),
-        };
+        let mut uploads = smallvec::SmallVec::new();
+        if let Origin::Prepared(upload) = &slice.origin {
+            uploads.push(upload.clone());
+        }
         let slice_mappings = slice.origin.mappings();
-        let mappings: Box<[_]> = if slice_mappings.len() <= 1 {
-            slice_mappings.to_vec().into_boxed_slice()
+        let mut mappings: smallvec::SmallVec<[Arc<Mapping>; 2]> = smallvec::SmallVec::new();
+        if slice_mappings.len() <= 1 {
+            if let [only] = slice_mappings {
+                mappings.push(only.clone());
+            }
         } else {
-            let mut deduped: Vec<Arc<Mapping>> = Vec::with_capacity(slice_mappings.len());
+            mappings.reserve(slice_mappings.len());
             for mapping in slice_mappings {
-                if !deduped
+                if !mappings
                     .iter()
                     .any(|existing| Arc::ptr_eq(existing, mapping))
                 {
-                    deduped.push(mapping.clone());
+                    mappings.push(mapping.clone());
                 }
             }
-            deduped.into_boxed_slice()
-        };
-        let logical: Box<[BufferAccess]> = if let [first, ..] = slice_mappings {
-            let mut accesses = Vec::<BufferAccess>::with_capacity(rows.len());
+        }
+        let mut logical: smallvec::SmallVec<[BufferAccess; 4]> = smallvec::SmallVec::new();
+        if let [first, ..] = slice_mappings {
             for row in rows {
                 let start = first.guest_at(row.range.span.offset)?;
                 let len = row.range.size();
                 let _end = start.checked_add(len)?;
-                if let Some(last) = accesses.last_mut()
+                if let Some(last) = logical.last_mut()
                     && start <= last.address + last.size
                 {
                     let end = (last.address + last.size).max(start + len);
                     last.size = end - last.address;
                 } else {
-                    accesses.push(BufferAccess {
+                    logical.push(BufferAccess {
                         address: start,
                         size: len,
                         read: true,
@@ -76,10 +78,7 @@ impl Plan {
                     });
                 }
             }
-            accesses.into_boxed_slice()
-        } else {
-            Box::new([])
-        };
+        }
 
         let present = !(slice.is_private_data() && !slice.writable);
         let scope = Effects {
@@ -94,14 +93,14 @@ impl Plan {
                 mappings,
                 uploads,
                 logical,
-                effects: Box::new([]),
-                guest_spans: Box::new([]),
+                effects: smallvec::SmallVec::new(),
+                guest_spans: smallvec::SmallVec::new(),
                 guest_writes: false,
                 scope,
             });
         }
 
-        let mut effects = Vec::<Effect>::with_capacity(rows.len());
+        let mut effects: smallvec::SmallVec<[Effect; 4]> = smallvec::SmallVec::new();
         for row in rows {
             let span = &row.range.span;
             if let Some(last) = effects.last_mut()
@@ -118,34 +117,31 @@ impl Plan {
             }
         }
 
-        let guest_spans: Box<[Range<u64>]> = if slice.span.buffer.guest_origin.get().is_some() {
+        let mut guest_spans: smallvec::SmallVec<[Range<u64>; 2]> = smallvec::SmallVec::new();
+        if slice.span.buffer.guest_origin.get().is_some() {
             let base = slice.span.buffer.address;
-            let mut spans = Vec::<Range<u64>>::with_capacity(1);
             for effect in &mut effects {
                 let start = base + effect.span.offset;
                 let end = start + effect.span.len;
-                if let Some(last) = spans.last_mut()
+                if let Some(last) = guest_spans.last_mut()
                     && start <= last.end.saturating_add(SPAN_MERGE_GAP)
                 {
                     last.end = last.end.max(end);
-                    effect.guest_span = (spans.len() - 1) as u32;
+                    effect.guest_span = (guest_spans.len() - 1) as u32;
                 } else {
-                    let span_idx = spans.len() as u32;
-                    spans.push(start..end);
+                    let span_idx = guest_spans.len() as u32;
+                    guest_spans.push(start..end);
                     effect.guest_span = span_idx;
                 }
             }
-            spans.into_boxed_slice()
-        } else {
-            Box::new([])
-        };
+        }
 
         Some(Self {
             context,
             mappings,
             uploads,
             logical,
-            effects: effects.into_boxed_slice(),
+            effects,
             guest_spans,
             guest_writes: false,
             scope,
@@ -154,18 +150,18 @@ impl Plan {
 
     pub(super) fn new(rows: &[PhysicalUse]) -> Option<Self> {
         let context = rows.first()?.range.span.buffer.ctx.clone();
-        let mut mappings: Vec<Arc<Mapping>> = Vec::with_capacity(rows.len().min(8));
-        let mut uploads: Vec<Arc<crate::program::shader_data::Receipt>> =
-            Vec::with_capacity(rows.len().min(8));
+        let mut mappings: smallvec::SmallVec<[Arc<Mapping>; 2]> = smallvec::SmallVec::new();
+        let mut uploads: smallvec::SmallVec<[Arc<crate::program::shader_data::Receipt>; 1]> =
+            smallvec::SmallVec::new();
         let mut seen_maps: Option<FastHashSet<usize>> = None;
         let mut seen_uploads: Option<FastHashSet<usize>> = None;
         let mut last_mapping: *const Mapping = std::ptr::null();
         let mut last_upload: *const crate::program::shader_data::Receipt = std::ptr::null();
-        let mut logical_reads: Vec<(u64, u64)> = Vec::with_capacity(rows.len());
+        let mut logical_reads: Vec<(u64, u64)> = Vec::new();
         let mut logical_writes: Vec<(u64, u64)> = Vec::new();
         let mut reads_compact = 0usize;
         let mut writes_compact = 0usize;
-        let mut effects = Vec::with_capacity(rows.len());
+        let mut effects: smallvec::SmallVec<[Effect; 4]> = smallvec::SmallVec::new();
         let mut guest_writes = false;
         let mut scope = Effects::default();
         for input in rows {
@@ -253,9 +249,6 @@ impl Plan {
             let current = Effects::of(input);
             scope.join(current);
             if current.present {
-                if effects.is_empty() {
-                    effects.reserve(rows.len());
-                }
                 if slice.span.buffer.guest_origin.get().is_some() {
                     guest_writes |= input.write;
                 }
@@ -299,7 +292,7 @@ impl Plan {
         }
         // Build coalesced per-buffer guest spans (no cross-pool gap bridging)
         // and link each guest-backed effect to its compact envelope index.
-        let mut guest_spans: Vec<Range<u64>> = Vec::new();
+        let mut guest_spans: smallvec::SmallVec<[Range<u64>; 2]> = smallvec::SmallVec::new();
         if !effects.is_empty() {
             if !scope.write {
                 // All effects have `write == false`, so `effects` is already sorted
@@ -363,17 +356,17 @@ impl Plan {
             }
         }
         let logical = if logical_reads.is_empty() && logical_writes.is_empty() {
-            Box::new([])
+            smallvec::SmallVec::new()
         } else {
             crate::footprint::freeze_ranges(logical_reads, logical_writes)
         };
         Some(Self {
             context,
-            mappings: mappings.into_boxed_slice(),
-            uploads: uploads.into_boxed_slice(),
+            mappings,
+            uploads,
             logical,
-            effects: effects.into_boxed_slice(),
-            guest_spans: guest_spans.into_boxed_slice(),
+            effects,
+            guest_spans,
             guest_writes,
             scope,
         })
