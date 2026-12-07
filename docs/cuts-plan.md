@@ -107,6 +107,10 @@ Land these first while the current stack is untouched. Each is small, isolated, 
 - **Change**: In `host/src/graphics/guest_memory/texture/image.rs:389-427` and `image/detached.rs`, always include `VK_IMAGE_USAGE_STORAGE_BIT` on 1-sample non-3D color render targets and remove the separate `storage_surface: Option<nvn::Surface>` duplicate `VkImage` path.
 - **Expected delta**: `-400 LOC`, fewer `direct_replica` `vkCmdCopyImage`s per frame, lower VRAM.
 - **Gate**: Forest FPS + GPU busy ms/f (verify no DCC regression) + pixel check against Switch 2 reference.
+- **Reverted.** `8534559ef` set `STORAGE` on 1-sample non-3D color images and folded that bit into the share key. `b90b2228d` reverted it. GFX12 still compresses image stores; 3D color targets still need a second image (`RADEON_SURF_VIEW_3D_AS_2D_ARRAY` only when `STORAGE` is absent). Both Forest runs faced a heavier view than Commit 1 (`rp_cont` 1945):
+  - `20261207T114846.191454Z-performance`: 28.63 FPS, pan 21.07, GPU busy 19.01 ms, VRAM+GTT 13.94 GB, image-dependency cuts 6.0/f, `rp_cont` 2452.
+  - `20261207T120045.450923Z-performance`: 28.44 FPS, pan 18.66, GPU busy 19.43 ms, VRAM+GTT 13.57 GB, image-dependency cuts 4.2/f, `rp_cont` 2435.
+  - Commit 1 reference: 30.77 FPS, pan 23.79, GPU busy 18.87 ms, VRAM+GTT 13.82 GB, image-dependency cuts 2.9/f. Zero live compiles and crisp pixels on both tries. VRAM moved the right way; FPS, pan, and GPU busy did not. Not the way.
 
 #### Commit 3: `cut(tools): remove obsolete server-offload preparation brokers and unreferenced scripts`
 - **Remove**:
@@ -242,7 +246,7 @@ Updated by each commit as it lands. To recover any removed code later, run `git 
 |---|---|---|---:|---:|---:|---:|---:|---|
 | Baseline | Wave 21B (`legacy-nvn-v1` tag target) | `6719eab1d` | — | 27.71 | 23.16 | 18.06 ms | 14.56 GB | `20261207T040330.928965Z-performance` |
 | Commit 1 | `cut(nvn): remove dead program tapes, DGC generated commands, and null_slot` | `fcaf0343a` | −7,005 | 30.77 | 23.79 | 18.87 ms | 13.82 GB | `20261207T113230.021414Z-performance` |
-| Commit 2 | `cut(graphics): drop duplicate GFX12 storage_surface VkImage split` | *pending* | | | | | | |
+| Commit 2 | `cut(graphics): drop duplicate GFX12 storage_surface VkImage split` — reverted by `b90b2228d` | `8534559ef` | 0 | 28.44 | 18.66 | 19.43 ms | 13.57 GB | `20261207T120045.450923Z-performance` |
 | Commit 3 | `cut(tools): remove obsolete server-offload preparation brokers and unreferenced scripts` | *pending* | | | | | | |
 | Commit 4 | `direct(shaders): global direct VK_EXT_descriptor_heap ABI v5 with tic_meta and tsc_policy` | *pending* | | | | | | |
 | Commit 5 | `direct(memory): chunked zero-copy udmabuf pools and flat per-pool image alias registry` | *pending* | | | | | | |
