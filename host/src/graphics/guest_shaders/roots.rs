@@ -135,6 +135,7 @@ pub(super) fn state(
         image_pool_base: driver.image_pool_base,
         image_pool_count: driver.image_pool_count,
         sampler_pool_base: driver.sampler_pool_base,
+        sampler_pool_count: driver.sampler_pool_count,
         tic_meta: driver.tic_meta,
         tsc_policy: driver.tsc_policy,
     }

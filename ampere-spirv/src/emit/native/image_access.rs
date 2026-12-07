@@ -107,7 +107,16 @@ impl Gen {
     fn native_query_lod0(&mut self, word: Word, handle: u32, key: u32, _row: usize) {
         let table = self.native_root64(ROOT_TIC_META_WORD);
         let zero = self.native_u64(0);
-        let present = spv_binary!(self.module, OpINotEqual, self.bool_ty, table, zero);
+        let table_present = spv_binary!(self.module, OpINotEqual, self.bool_ty, table, zero);
+        let count = self.native_root32(ROOT_IMAGE_POOL_COUNT_WORD);
+        let in_range = spv_binary!(self.module, OpULessThan, self.bool_ty, key, count);
+        let present = spv_binary!(
+            self.module,
+            OpLogicalAnd,
+            self.bool_ty,
+            table_present,
+            in_range
+        );
         let entry = self.module.current_block();
         let named = self.module.id();
         let body = self.module.id();

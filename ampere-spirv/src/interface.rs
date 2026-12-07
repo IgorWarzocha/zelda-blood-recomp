@@ -43,6 +43,8 @@ pub const ROOT_IMAGE_POOL_WORD: u32 = 90;
 pub const ROOT_IMAGE_POOL_COUNT_WORD: u32 = 91;
 /// `sampler_pool_base + 2 * tsc + {0 float, 1 int}`.
 pub const ROOT_SAMPLER_POOL_WORD: u32 = 92;
+/// Guest sampler-pool capacity. `tsc_policy[tsc]` is in range only for `tsc < count`.
+pub const ROOT_SAMPLER_POOL_COUNT_WORD: u32 = 93;
 /// 16-byte `tic_meta[tic]`: tag, width, height, depth_or_layers.
 /// Bit 0 of tag is valid. Bits 8..15 are the scalar tag.
 /// Bits 16..27 are the 4×3 texel swizzle. Bits 28..31 are mip levels.
@@ -241,6 +243,7 @@ pub struct RootState {
     pub image_pool_base: u32,
     pub image_pool_count: u32,
     pub sampler_pool_base: u32,
+    pub sampler_pool_count: u32,
     pub tic_meta: u64,
     pub tsc_policy: u64,
 }
@@ -263,6 +266,7 @@ impl Default for RootState {
             image_pool_base: 0,
             image_pool_count: 0,
             sampler_pool_base: 0,
+            sampler_pool_count: 0,
             tic_meta: 0,
             tsc_policy: 0,
         }
@@ -300,6 +304,7 @@ impl RootState {
         words[ROOT_IMAGE_POOL_WORD as usize] = self.image_pool_base;
         words[ROOT_IMAGE_POOL_COUNT_WORD as usize] = self.image_pool_count;
         words[ROOT_SAMPLER_POOL_WORD as usize] = self.sampler_pool_base;
+        words[ROOT_SAMPLER_POOL_COUNT_WORD as usize] = self.sampler_pool_count;
         words
     }
 }

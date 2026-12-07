@@ -718,7 +718,7 @@ impl Descriptors {
                         op.ends_with("Builder"),
                     )?)
                 } else {
-                    let texture = textures.texture(x[2], x[3])?;
+                    let mut texture = textures.texture(x[2], x[3])?;
                     if op == "RegisterImage" {
                         texture.mark_storage();
                     }
@@ -968,7 +968,7 @@ impl Resources {
                         op.ends_with("Builder"),
                     )?)
                 } else {
-                    let texture = self.texture(x[2], x[3])?;
+                    let mut texture = self.texture(x[2], x[3])?;
                     if op == "RegisterImage" {
                         texture.mark_storage();
                     }

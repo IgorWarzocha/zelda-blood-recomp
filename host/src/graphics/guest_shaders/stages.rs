@@ -97,6 +97,7 @@ pub(crate) struct RootWords {
     pub image_pool_base: u32,
     pub image_pool_count: u32,
     pub sampler_pool_base: u32,
+    pub sampler_pool_count: u32,
     pub tic_meta: u64,
     pub tsc_policy: u64,
 }
@@ -115,6 +116,7 @@ impl RootWords {
         }
         if let Some(pool) = samplers {
             self.sampler_pool_base = pool.direct_base();
+            self.sampler_pool_count = pool.count();
             self.tsc_policy = pool.ensure_sideband(device)?;
         }
         Ok(self)

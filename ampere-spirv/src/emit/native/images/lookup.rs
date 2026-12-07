@@ -30,7 +30,13 @@ impl Range {
     }
 
     pub(in crate::emit::native) fn runtime(self) -> bool {
-        self.header.is_some()
+        matches!(
+            self.header,
+            Some(Header {
+                count: Count::Runtime { .. },
+                ..
+            })
+        )
     }
 }
 

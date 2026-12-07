@@ -133,8 +133,45 @@ impl Gen {
             .image_cache
             .runtime_headers
             .clone();
-        if !runtime_headers.is_empty() {
-            self.native_direct_directory_open(&runtime_headers);
+        let mut exact = Vec::new();
+        let mut indexed = Vec::new();
+        for (binding, header) in runtime_headers {
+            if matches!(header.count, lookup::Count::Runtime { .. }) {
+                indexed.push((binding, header.sampler));
+            } else {
+                exact.push((binding, header));
+            }
+        }
+        if !exact.is_empty() {
+            self.native_direct_directory_open(&exact);
+        } else if !indexed.is_empty() {
+            self.native.as_mut().unwrap().image_cache.direct = Some(DirectDirectory {
+                groups: BTreeMap::new(),
+            });
+        }
+        if !indexed.is_empty() {
+            let groups = &mut self
+                .native
+                .as_mut()
+                .unwrap()
+                .image_cache
+                .direct
+                .as_mut()
+                .unwrap()
+                .groups;
+            for (binding, sampler) in indexed {
+                groups.insert(
+                    binding,
+                    DirectGroup {
+                        base: 0,
+                        len: 0,
+                        address: 0,
+                        sampler,
+                        is_direct_mode: 0,
+                        compact_count: 0,
+                    },
+                );
+            }
         }
         let planned = self.native.as_ref().unwrap().image_cache.planned.clone();
         for (range, runtime_policy) in planned {

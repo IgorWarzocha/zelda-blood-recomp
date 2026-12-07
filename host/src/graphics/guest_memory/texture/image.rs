@@ -242,6 +242,7 @@ impl TextureBinding {
             info,
             realized: Default::default(),
             extent: [w, h],
+            published: std::sync::atomic::AtomicBool::new(false),
         })
     }
 

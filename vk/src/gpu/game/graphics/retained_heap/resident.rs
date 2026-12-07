@@ -114,12 +114,15 @@ pub(in crate::gpu::game) struct ResidentHeap {
     direct_limit: Mutex<[u64; 2]>,
     null_bytes: Mutex<[Option<Arc<[u8]>>; 2]>,
     sidebands: Mutex<BTreeMap<(u8, u32), Sideband>>,
+    retired_sidebands: Mutex<Vec<Buffer>>,
     array_slabs: RwLock<Vec<ArraySlab>>,
     pub(super) arrays: AtomicU64,
     pub(super) shared: bool,
 }
 struct Arena {
-    next: u64,
+    /// Legacy cells grow down from `end`. Direct pool slots grow up from `floor`.
+    bump: u64,
+    floor: u64,
     stride: u64,
     end: u64,
     free: Vec<u32>,
@@ -340,7 +343,8 @@ impl ResidentHeap {
             bases: [0; 2],
             empty_indices: 0,
             arenas: Mutex::new(std::array::from_fn(|_| Arena {
-                next: 0,
+                bump: 0,
+                floor: 0,
                 stride: 1,
                 end: 0,
                 free: Vec::new(),
@@ -349,6 +353,7 @@ impl ResidentHeap {
             direct_limit: Mutex::new([0; 2]),
             null_bytes: Mutex::new([None, None]),
             sidebands: Mutex::new(BTreeMap::new()),
+            retired_sidebands: Mutex::new(Vec::new()),
             array_slabs: RwLock::new(array_slabs),
             arrays: AtomicU64::new(0),
             shared,
@@ -395,7 +400,8 @@ impl ResidentHeap {
             };
             let origin = align(first, strides[i])?;
             heap.arenas.get_mut().unwrap()[i] = Arena {
-                next: origin,
+                bump: size,
+                floor: origin,
                 stride: strides[i],
                 end: size,
                 free: Vec::new(),
@@ -535,16 +541,15 @@ impl ResidentHeap {
         let offset = if let Some(offset) = arena.free.pop() {
             offset
         } else {
-            let Some(end) = arena
-                .next
-                .checked_add(arena.stride)
-                .filter(|end| *end <= arena.end)
+            let Some(start) = arena
+                .bump
+                .checked_sub(arena.stride)
+                .filter(|start| *start >= arena.floor)
             else {
                 return Ok(None);
             };
-            let offset = arena.next as u32;
-            arena.next = end;
-            offset
+            arena.bump = start;
+            u32::try_from(start).map_err(|_| Error::Memory)?
         };
         // The slot is exclusively ours once popped; write it without the lock.
         drop(arenas);
@@ -610,23 +615,16 @@ impl ResidentHeap {
                 let want = origin
                     .checked_add(u64::from(slots).checked_mul(arena.stride).ok_or(Error::Memory)?)
                     .ok_or(Error::Memory)?;
-                if want > arena.end {
+                if want > arena.bump {
                     return Err(Error::Memory);
                 }
                 let mut limit = self.direct_limit.lock().unwrap_or_else(|p| p.into_inner());
-                if arena.next > limit[i] {
-                    eprintln!(
-                        "vk.direct_slot: bump entered the direct region sampler={sampler} next={} origin={} limit={}",
-                        arena.next, origin, limit[i]
-                    );
-                    limit[i] = arena.next;
-                }
-                if want <= arena.next {
-                    limit[i] = want.max(limit[i]);
+                if want <= arena.floor {
+                    limit[i] = arena.floor;
                     continue;
                 }
-                let from = arena.next;
-                arena.next = want;
+                let from = arena.floor;
+                arena.floor = want;
                 limit[i] = want;
                 (from, want)
             };
@@ -714,6 +712,10 @@ impl ResidentHeap {
         }
         let address = align(raw, 16)?;
         let base_offset = address - raw;
+        if let Err(error) = zero_upload(&buffer, base_offset, size) {
+            device.owner.recycle_buffer(Kind::DescriptorHeap, buffer);
+            return Err(error);
+        }
         if let Some(previous) = bands.insert(
             key,
             Sideband {
@@ -724,7 +726,11 @@ impl ResidentHeap {
             },
         ) && let Some(buffer) = previous.buffer
         {
-            device.owner.recycle_buffer(Kind::DescriptorHeap, buffer);
+            // The previous address may still be in a root the GPU is reading.
+            self.retired_sidebands
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(buffer);
         }
         Ok(address)
     }
@@ -745,12 +751,31 @@ impl ResidentHeap {
     }
 }
 
+fn zero_upload(buffer: &Buffer, offset: u64, len: u64) -> Result<(), Error> {
+    let chunk = vec![0u8; 1024 * 1024];
+    let mut at = 0u64;
+    while at < len {
+        let n = (len - at).min(chunk.len() as u64) as usize;
+        buffer.upload(offset + at, &chunk[..n])?;
+        at += n as u64;
+    }
+    Ok(())
+}
+
 impl Drop for ResidentHeap {
     fn drop(&mut self) {
         for slab in self.array_slabs.get_mut().unwrap_or_else(|p| p.into_inner()) {
             if let Some(buffer) = slab.buffer.take() {
                 self.owner.recycle_buffer(Kind::DescriptorHeap, buffer);
             }
+        }
+        for buffer in self
+            .retired_sidebands
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner())
+            .drain(..)
+        {
+            self.owner.recycle_buffer(Kind::DescriptorHeap, buffer);
         }
         for sideband in self.sidebands.get_mut().unwrap_or_else(|p| p.into_inner()).values_mut() {
             if let Some(buffer) = sideband.buffer.take() {
