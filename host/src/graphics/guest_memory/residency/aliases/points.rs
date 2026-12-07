@@ -166,12 +166,30 @@ impl ProgramRawSummary {
                 .iter()
                 .any(|r| self.raw_chunks.may_overlap_range(r.start, r.end));
         }
-        for r in ranges {
-            let pos = self.raw_spans.partition_point(|s| s.end <= r.start);
-            if let Some(s) = self.raw_spans.get(pos)
-                && s.start < r.end
-            {
-                return true;
+        let spans = self.raw_spans.as_slice();
+        if spans.len() <= ranges.len() {
+            for s in spans {
+                if s.end <= first.start {
+                    continue;
+                }
+                if s.start >= last.end {
+                    break;
+                }
+                let pos = ranges.partition_point(|r| r.end <= s.start);
+                if let Some(r) = ranges.get(pos)
+                    && r.start < s.end
+                {
+                    return true;
+                }
+            }
+        } else {
+            for r in ranges {
+                let pos = spans.partition_point(|s| s.end <= r.start);
+                if let Some(s) = spans.get(pos)
+                    && s.start < r.end
+                {
+                    return true;
+                }
             }
         }
         false
@@ -1045,7 +1063,15 @@ impl AliasPoints {
                             if !overlap(&a_bounds, &rw_env) {
                                 continue;
                             }
-                            let pos = rw_spans.partition_point(|r| r.end <= a_bounds.start);
+                            let pos = if rw_spans.len() <= 8 {
+                                let mut p = 0;
+                                while p < rw_spans.len() && rw_spans[p].end <= a_bounds.start {
+                                    p += 1;
+                                }
+                                p
+                            } else {
+                                rw_spans.partition_point(|r| r.end <= a_bounds.start)
+                            };
                             for r in &rw_spans[pos..] {
                                 if r.start >= a_bounds.end {
                                     break;

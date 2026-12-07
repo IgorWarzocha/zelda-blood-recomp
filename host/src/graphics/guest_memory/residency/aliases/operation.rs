@@ -138,7 +138,9 @@ impl Cut<'_> {
                     let slot = self.state.accepted_raw_cache[slot_idx];
                     if slot.2 == 1 && slot.0 <= range.start && range.end <= slot.1 {
                         true
-                    } else if slot.2 == 2 && slot.0 == range.start && slot.1 == range.end {
+                    } else if (slot.2 == 2 && slot.0 <= range.start && range.end <= slot.1)
+                        || (slot.2 == 3 && slot.0 == range.start && slot.1 == range.end)
+                    {
                         false
                     } else if let Some(pos) = self
                         .state
@@ -150,22 +152,46 @@ impl Cut<'_> {
                             self.state.accepted_raw_spans.swap(0, pos);
                         }
                         true
+                    } else if let Some(pos) = self
+                        .state
+                        .accepted_non_raw_spans
+                        .iter()
+                        .position(|&(lo, hi)| lo < hi && lo <= range.start && range.end <= hi)
+                    {
+                        if pos > 0 {
+                            self.state.accepted_non_raw_spans.swap(0, pos);
+                        }
+                        false
                     } else {
-                        let (lo, hi, covered) = match self.accepted.current.at_covering_fast(&range)
-                        {
-                            Some((span, OwnerPlane::Raw)) => (span.start, span.end, true),
-                            _ => (range.start, range.end, false),
-                        };
-                        self.state.accepted_raw_cache[slot_idx] =
-                            (lo, hi, if covered { 1 } else { 2 });
-                        if covered {
+                        let (lo, hi, tag) =
+                            match self.accepted.current.at_covering_or_hole_fast(&range) {
+                                super::super::intervals::CoveringSpan::Covered(
+                                    span,
+                                    OwnerPlane::Raw,
+                                ) => (span.start, span.end, 1u8),
+                                super::super::intervals::CoveringSpan::Covered(span, _)
+                                | super::super::intervals::CoveringSpan::Hole(span) => {
+                                    (span.start, span.end, 2u8)
+                                }
+                                super::super::intervals::CoveringSpan::Partial => {
+                                    (range.start, range.end, 3u8)
+                                }
+                            };
+                        self.state.accepted_raw_cache[slot_idx] = (lo, hi, tag);
+                        if tag == 1 {
                             let spans = &mut self.state.accepted_raw_spans;
                             spans[3] = spans[2];
                             spans[2] = spans[1];
                             spans[1] = spans[0];
                             spans[0] = (lo, hi);
+                        } else if tag == 2 && hi > lo {
+                            let spans = &mut self.state.accepted_non_raw_spans;
+                            spans[3] = spans[2];
+                            spans[2] = spans[1];
+                            spans[1] = spans[0];
+                            spans[0] = (lo, hi);
                         }
-                        covered
+                        tag == 1
                     }
                 }
             } else {

@@ -21,7 +21,12 @@ impl Run {
         }
     }
 
-    fn write(&self, out: &mut Output, sources: &TableSources<'_>) -> Result<(), BootFault> {
+    fn write(
+        &self,
+        out: &mut Output,
+        sources: &TableSources<'_>,
+        resolved_symbols: Option<&[(usize, u64)]>,
+    ) -> Result<(), BootFault> {
         let at = |i| self.at + i * usize::from(self.stride);
         match self.input {
             BindingTable::Uniform => {
@@ -37,10 +42,21 @@ impl Run {
             table => {
                 let values = sources.values();
                 sources.visit(|i, bindings, deferred| {
-                    let word = if let Some((deferred, values)) = deferred.zip(values)
-                        && let Some(word) = deferred.resolve_handle(table, i, values)?
-                    {
-                        word
+                    let word = if let Some((deferred, values)) = deferred.zip(values) {
+                        if let Some(&(_, word)) =
+                            resolved_symbols.and_then(|syms| syms.iter().find(|&&(s, _)| s == i))
+                        {
+                            word
+                        } else if let Some(word) = deferred.resolve_handle(table, i, values)? {
+                            word
+                        } else {
+                            match table {
+                                BindingTable::Texture => bindings.textures[i],
+                                BindingTable::Sampler => bindings.samplers[i],
+                                BindingTable::Image => bindings.images[i],
+                                _ => unreachable!(),
+                            }
+                        }
                     } else {
                         match table {
                             BindingTable::Texture => bindings.textures[i],
@@ -71,6 +87,7 @@ enum Output {
 }
 
 impl Output {
+    #[inline(always)]
     fn word(&mut self, at: usize, value: u32) {
         match self {
             Self::Dense(bytes) => word(bytes, at, value),
@@ -79,16 +96,50 @@ impl Output {
         }
     }
 
+    #[inline(always)]
     fn long(&mut self, at: usize, value: u64) {
-        self.word(at, value as u32);
-        self.word(at + 4, (value >> 32) as u32);
+        match self {
+            Self::Dense(bytes) => {
+                word(bytes, at, value as u32);
+                word(bytes, at + 4, (value >> 32) as u32);
+            }
+            Self::Sparse(words) => {
+                let lo = value as u32;
+                let hi = (value >> 32) as u32;
+                if lo != 0 {
+                    words.push((at as u16, lo));
+                }
+                if hi != 0 {
+                    words.push(((at + 4) as u16, hi));
+                }
+            }
+        }
     }
 
+    #[inline(always)]
     fn range(&mut self, at: usize, value: Range) -> Result<(), BootFault> {
         let size =
             u32::try_from(value.size).map_err(|_| fault("NVN binding size exceeds driver ABI"))?;
-        self.long(at, value.address);
-        self.word(at + 8, size);
+        match self {
+            Self::Dense(bytes) => {
+                word(bytes, at, value.address as u32);
+                word(bytes, at + 4, (value.address >> 32) as u32);
+                word(bytes, at + 8, size);
+            }
+            Self::Sparse(words) => {
+                let lo = value.address as u32;
+                let hi = (value.address >> 32) as u32;
+                if lo != 0 {
+                    words.push((at as u16, lo));
+                }
+                if hi != 0 {
+                    words.push(((at + 4) as u16, hi));
+                }
+                if size != 0 {
+                    words.push(((at + 8) as u16, size));
+                }
+            }
+        }
         Ok(())
     }
 

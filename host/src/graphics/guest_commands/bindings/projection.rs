@@ -1,5 +1,5 @@
 //! Read consumed slots from original local owners and the incoming owner.
-use super::{Registers, Slot, Stage, Value};
+use super::{Registers, Slot, Stage};
 use crate::{
     fault::BootFault,
     graphics::{
@@ -97,15 +97,22 @@ impl<'a> BindingProjection<'a> {
     }
 
     fn handle(&self, slot: Slot) -> Result<u64, BootFault> {
-        match self.owner(slot).value(slot) {
-            Value::Handle(value) => Ok(value),
-            Value::Deferred(address) => self
+        let stage = self.owner(slot);
+        if stage.deferred_tables & Stage::table_bit(slot) != 0
+            && let Some(&address) = stage.deferred.as_ref().and_then(|s| s.get(&slot))
+        {
+            return self
                 .values
                 .get(&address)
                 .copied()
-                .ok_or_else(|| fault("missing submit-time NVN handle")),
-            _ => unreachable!("typed descriptor binding"),
+                .ok_or_else(|| fault("missing submit-time NVN handle"));
         }
+        Ok(match slot {
+            Slot::Texture(i) => stage.bindings.textures[i],
+            Slot::Sampler(i) => stage.bindings.samplers[i],
+            Slot::Image(i) => stage.bindings.images[i],
+            _ => unreachable!("typed descriptor binding"),
+        })
     }
 }
 
@@ -142,30 +149,18 @@ impl BindingRead for BindingProjection<'_> {
     }
 }
 
-/// Compile the final explicit writes once; queue-state publication runs only
-/// those instructions, without rewalking masks or merging transient Contexts.
+/// Retain the list's final explicit binding patch; queue-state publication
+/// applies only modified stages/tables in batch without per-slot replay.
 pub(in crate::graphics::guest_commands) struct OutputBindings {
     local: Arc<Registers>,
-    writes: Box<[(usize, Slot)]>,
     has_deferred: bool,
 }
 
 impl OutputBindings {
     pub(in crate::graphics::guest_commands) fn new(local: Arc<Registers>) -> Self {
-        let writes = local
-            .patch
-            .writes
-            .iter()
-            .enumerate()
-            .flat_map(|(stage, mask)| {
-                mask.iter()
-                    .flat_map(move |mask| mask.slots().map(move |slot| (stage, slot)))
-            })
-            .collect();
         let has_deferred = local.stages.iter().any(|stage| stage.deferred_tables != 0);
         Self {
             local,
-            writes,
             has_deferred,
         }
     }
@@ -180,79 +175,22 @@ impl OutputBindings {
         {
             return Ok(incoming.clone());
         }
-        let mut out: Option<Registers> = None;
-        for &(stage, slot) in &self.writes {
-            let written = incoming.patch.contains(stage, slot);
-            if !self.has_deferred {
-                if written && incoming.stages[stage].slot_eq(&self.local.stages[stage], slot) {
-                    continue;
+        let mut out = (**incoming).clone();
+        out.merge(&self.local);
+        if self.has_deferred {
+            for stage in 0..8 {
+                if self.local.stages[stage].deferred_tables != 0
+                    && let Some(symbols) = &self.local.stages[stage].deferred
+                {
+                    for (&slot, address) in symbols.iter() {
+                        let handle = *values
+                            .get(address)
+                            .ok_or_else(|| fault("missing submit-time NVN handle"))?;
+                        out.set_handle(stage, slot, handle);
+                    }
                 }
-                let value = self.local.stages[stage].value(slot);
-                out.get_or_insert_with(|| (**incoming).clone())
-                    .set(stage, slot, value);
-                continue;
-            }
-            let value = match self.local.stages[stage].value(slot) {
-                Value::Deferred(address) => Value::Handle(
-                    *values
-                        .get(&address)
-                        .ok_or_else(|| fault("missing submit-time NVN handle"))?,
-                ),
-                value => value,
-            };
-            if !written || !slot_matches(&incoming.stages[stage], slot, &value) {
-                out.get_or_insert_with(|| (**incoming).clone())
-                    .set(stage, slot, value);
             }
         }
-        if let Some(pool) = &self.local.patch.texture_pool
-            && incoming
-                .patch
-                .texture_pool
-                .as_ref()
-                .is_none_or(|current| current.identity() != pool.identity())
-        {
-            out.get_or_insert_with(|| (**incoming).clone())
-                .patch
-                .texture_pool = Some(pool.clone());
-        }
-        if let Some(pool) = &self.local.patch.sampler_pool
-            && incoming
-                .patch
-                .sampler_pool
-                .as_ref()
-                .is_none_or(|current| current.identity() != pool.identity())
-        {
-            out.get_or_insert_with(|| (**incoming).clone())
-                .patch
-                .sampler_pool = Some(pool.clone());
-        }
-        Ok(out.map(Arc::new).unwrap_or_else(|| incoming.clone()))
-    }
-}
-
-#[inline]
-fn slot_matches(stage: &Stage, slot: Slot, value: &Value) -> bool {
-    if stage.deferred_tables & Stage::table_bit(slot) != 0
-        && stage
-            .deferred
-            .as_ref()
-            .is_some_and(|s| s.contains_key(&slot))
-    {
-        return false;
-    }
-    match (slot, value) {
-        (Slot::Program, Value::Program(want)) => match (&stage.source, want) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        },
-        (Slot::Uniform(i), Value::Buffer(want)) => stage.bindings.ubo[i] == *want,
-        (Slot::Storage(i), Value::Buffer(want)) => stage.bindings.ssbo[i] == *want,
-        (Slot::Image(i), Value::Handle(want)) => stage.bindings.images[i] == *want,
-        (Slot::Texture(i), Value::Handle(want)) => stage.bindings.textures[i] == *want,
-        (Slot::Sampler(i), Value::Handle(want)) => stage.bindings.samplers[i] == *want,
-        (Slot::Constant(bank, i), Value::Word(want)) => stage.bindings.roots[bank][i] == *want,
-        _ => false,
+        Ok(Arc::new(out))
     }
 }

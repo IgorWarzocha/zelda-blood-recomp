@@ -12,7 +12,6 @@ mod cut {
     //! actually close rendering; general operation tracing is not needed.
     use crate::{allocation::Span, commands::Op, hazards::Ranges};
     use ash::vk;
-    use platform::fast_hash::FastHashMap;
 
     #[derive(Clone, Copy)]
     pub(in crate::program) enum Cause {
@@ -40,29 +39,84 @@ mod cut {
 
     /// Same physical buffer and exact range, including aliases to the same
     /// allocation. Image representation transitions retain their own ordered cut.
-    #[derive(Default)]
-    pub(in crate::program) struct Writes(FastHashMap<vk::Buffer, Ranges>);
+    pub(in crate::program) struct Writes {
+        entries: smallvec::SmallVec<[(vk::Buffer, Ranges); 4]>,
+        guest_buckets: [u64; 4],
+        guest_min: u64,
+        guest_max: u64,
+    }
+
+    impl Default for Writes {
+        fn default() -> Self {
+            Self {
+                entries: smallvec::SmallVec::new(),
+                guest_buckets: [0; 4],
+                guest_min: u64::MAX,
+                guest_max: 0,
+            }
+        }
+    }
 
     impl Writes {
         pub fn record(&mut self, op: &Op) {
             super::buffers::visit(op, |span, scope| {
-                if scope.write {
-                    self.0
-                        .entry(span.buffer.handle)
-                        .or_default()
-                        .insert(span.offset, span.offset + span.len);
+                if scope.write && span.len != 0 {
+                    let start = span.offset;
+                    let end = start + span.len;
+                    if let Some((_, ranges)) = self
+                        .entries
+                        .iter_mut()
+                        .find(|(buf, _)| *buf == span.buffer.handle)
+                    {
+                        ranges.insert(start, end);
+                    } else {
+                        let mut ranges = Ranges::default();
+                        ranges.insert(start, end);
+                        self.entries.push((span.buffer.handle, ranges));
+                    }
+                    if span.buffer.guest_origin.get().is_some() {
+                        let addr = span.buffer.address + start;
+                        let addr_end = addr + span.len;
+                        self.guest_min = self.guest_min.min(addr);
+                        self.guest_max = self.guest_max.max(addr_end);
+                        self.guest_buckets = crate::physical::inputs::buckets_or(
+                            self.guest_buckets,
+                            crate::physical::inputs::range_buckets(addr, addr_end),
+                        );
+                    }
                 }
             });
         }
 
+        #[inline]
         pub fn overlaps(&self, span: &Span) -> bool {
-            self.0
-                .get(&span.buffer.handle)
-                .is_some_and(|ranges| ranges.overlaps(span.offset, span.offset + span.len))
+            let handle = span.buffer.handle;
+            for (buf, ranges) in &self.entries {
+                if *buf == handle {
+                    return ranges.overlaps(span.offset, span.offset + span.len);
+                }
+            }
+            false
+        }
+
+        #[inline]
+        pub fn may_overlap_guest_summary(&self, summary: crate::execute::GuestSummary) -> bool {
+            if !summary.known_complete || summary.has_non_guest {
+                return true;
+            }
+            if !summary.any_access || self.guest_min >= self.guest_max {
+                return false;
+            }
+            if summary.has_envelope
+                && (summary.max_addr <= self.guest_min || self.guest_max <= summary.min_addr)
+            {
+                return false;
+            }
+            crate::physical::inputs::buckets_intersect(summary.buckets, self.guest_buckets)
         }
 
         pub fn touches(&self, op: &Op) -> bool {
-            if self.0.is_empty() {
+            if self.entries.is_empty() {
                 return false;
             }
             let mut overlap = false;
@@ -71,14 +125,26 @@ mod cut {
         }
 
         pub fn clear(&mut self) {
-            self.0.clear();
+            self.entries.clear();
+            self.guest_buckets = [0; 4];
+            self.guest_min = u64::MAX;
+            self.guest_max = 0;
         }
 
         pub fn merge(&mut self, other: Self) {
-            for (buf, ranges) in other.0 {
-                let entry = self.0.entry(buf).or_default();
-                for range in ranges.into_iter() {
-                    entry.insert(range.0, range.1);
+            if other.guest_min < other.guest_max {
+                self.guest_min = self.guest_min.min(other.guest_min);
+                self.guest_max = self.guest_max.max(other.guest_max);
+                self.guest_buckets =
+                    crate::physical::inputs::buckets_or(self.guest_buckets, other.guest_buckets);
+            }
+            for (buf, ranges) in other.entries {
+                if let Some((_, existing)) = self.entries.iter_mut().find(|(b, _)| *b == buf) {
+                    for range in ranges.into_iter() {
+                        existing.insert(range.0, range.1);
+                    }
+                } else {
+                    self.entries.push((buf, ranges));
                 }
             }
         }
@@ -254,6 +320,7 @@ impl Pending {
         }
     }
 
+    #[inline]
     pub fn before_launch(
         &self,
         launch: &crate::execute::Launch,
@@ -264,6 +331,12 @@ impl Pending {
         }
         if gate.is_some_and(|gate| self.writes.overlaps(&gate.read().span)) {
             return Some(Cause::Gate);
+        }
+        if !self
+            .writes
+            .may_overlap_guest_summary(launch.guest_summary())
+        {
+            return None;
         }
         launch
             .try_visit_buffer_uses(|u| {

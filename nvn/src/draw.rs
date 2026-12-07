@@ -156,6 +156,22 @@ impl Draw {
                 _ => None,
             })
     }
+    pub(crate) fn same_target(&self, other: &Self) -> bool {
+        let same_view = |x: &Option<TextureView>, y: &Option<TextureView>| {
+            x.as_ref().map(|v| v.0.handle) == y.as_ref().map(|v| v.0.handle)
+        };
+        let same_rate = match (&self.rate, &other.rate) {
+            (None, None) => true,
+            (Some(x), Some(y)) => x.same_plan(y),
+            _ => false,
+        };
+        same_rate
+            && self.area == other.area
+            && self.colors.same_slots_by(&other.colors, same_view)
+            && same_view(&self.depth, &other.depth)
+            && same_view(&self.stencil, &other.stencil)
+    }
+
     pub(crate) fn targets(&self) -> impl Iterator<Item = &TextureView> {
         self.colors
             .iter()

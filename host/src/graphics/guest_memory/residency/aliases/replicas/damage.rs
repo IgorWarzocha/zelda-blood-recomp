@@ -36,8 +36,18 @@ impl Damage {
         }
         let start = geometry[0].start;
         let end = geometry.last().unwrap().end;
-        let writes = &writes[writes.partition_point(|run| run.end <= start)..];
-        let writes = &writes[..writes.partition_point(|run| run.start < end)];
+        let writes = if writes.is_empty() {
+            return false;
+        } else if writes[0].end <= start {
+            &writes[writes.partition_point(|run| run.end <= start)..]
+        } else {
+            writes
+        };
+        let writes = if writes.last().is_some_and(|run| run.start >= end) {
+            &writes[..writes.partition_point(|run| run.start < end)]
+        } else {
+            writes
+        };
         if writes.is_empty() {
             return false;
         }
@@ -56,7 +66,7 @@ impl Damage {
             return false;
         };
         if self.is_clean() {
-            let mut dirty = Vec::with_capacity(writes.len().min(geometry.len()).clamp(4, 64));
+            let mut dirty = Vec::with_capacity(writes.len().min(geometry.len()).clamp(4, 512));
             dirty.push(first);
             while let Some(range) = clips.next_clip() {
                 push(&mut dirty, range);
@@ -71,9 +81,13 @@ impl Damage {
         let Self::Partial(dirty) = self else {
             unreachable!()
         };
-        // Single-pass scan over `clips`: skip every clip already covered by `dirty`,
+        // Single-pass scan over `clips`: jump straight to `first.start` in `dirty`
         // and only start merging/inserting from the first uncovered clip onward.
-        let mut di = 0usize;
+        let mut di = if dirty.first().is_some_and(|r| r.end <= first.start) {
+            dirty.partition_point(|r| r.end <= first.start)
+        } else {
+            0
+        };
         let mut uncovered = None;
         let mut cur = Some(first);
         while let Some(clip) = cur {

@@ -1,9 +1,11 @@
 //! Link local patches during compilation, retaining every original draw site.
 use super::*;
 
+const RECENT_LOCALS: usize = 4;
+
 struct Compiler {
     steps: Vec<Step>,
-    last_local: Option<((usize, ContextKey), Arc<LocalOwners>)>,
+    recent_locals: [Option<((usize, ContextKey), Arc<LocalOwners>)>; RECENT_LOCALS],
     draws: usize,
     other_launches: usize,
     sample_operations: usize,
@@ -22,7 +24,7 @@ impl ExecutionPlan {
     fn compile_inner(list: &List, with_outgoing: bool) -> Arc<Self> {
         let mut compiler = Compiler {
             steps: Vec::with_capacity(list.parts.len()),
-            last_local: None,
+            recent_locals: [const { None }; RECENT_LOCALS],
             draws: 0,
             other_launches: 0,
             sample_operations: 0,
@@ -48,19 +50,43 @@ impl ExecutionPlan {
     }
 }
 
+#[inline]
+fn empty_context_key() -> ContextKey {
+    static KEY: std::sync::OnceLock<(usize, usize, texture_copy::Strides)> =
+        std::sync::OnceLock::new();
+    let &(g, r, s) = KEY.get_or_init(|| {
+        let (g, r, s) = Context::default().identity();
+        (g as usize, r as usize, s)
+    });
+    (g as *const _, r as *const _, s)
+}
+
 impl Compiler {
     fn local(&mut self, base: Option<&Arc<LocalOwners>>, prefix: &Context) -> Arc<LocalOwners> {
+        let prefix_id = prefix.identity();
+        if let Some(base) = base
+            && prefix_id == empty_context_key()
+        {
+            return base.clone();
+        }
         let key = (
             base.map_or(0, |owner| Arc::as_ptr(owner) as usize),
-            prefix.identity(),
+            prefix_id,
         );
-        if let Some((last_key, last_owner)) = &self.last_local
-            && *last_key == key
-        {
-            return last_owner.clone();
+        for idx in 0..RECENT_LOCALS {
+            if let Some((cached_key, cached_owner)) = &self.recent_locals[idx]
+                && *cached_key == key
+            {
+                let hit = cached_owner.clone();
+                if idx != 0 {
+                    self.recent_locals[..=idx].rotate_right(1);
+                }
+                return hit;
+            }
         }
         let owner = Arc::new(LocalOwners::append(base, prefix));
-        self.last_local = Some((key, owner.clone()));
+        self.recent_locals.rotate_right(1);
+        self.recent_locals[0] = Some((key, owner.clone()));
         owner
     }
 
@@ -145,6 +171,7 @@ impl Compiler {
                 } => {
                     if child.inline_launches || !child.can_retain_variant() {
                         let local = self.local(base, prefix);
+                        self.steps.reserve(child.parts.len());
                         self.append(child, Some(&local));
                     } else if let Some(engine) = child.state_only {
                         // Sealing proved that this entire subtree contains

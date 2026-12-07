@@ -22,30 +22,6 @@ enum Slot {
     Texture(usize),
     Sampler(usize),
     Image(usize),
-    Constant(usize, usize),
-}
-
-#[derive(Clone)]
-enum Value {
-    Program(Option<Arc<Source>>),
-    Buffer(Range),
-    Handle(u64),
-    Deferred(u64),
-    Word(u32),
-}
-
-impl PartialEq for Value {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Program(Some(a)), Self::Program(Some(b))) => Arc::ptr_eq(a, b),
-            (Self::Program(None), Self::Program(None)) => true,
-            (Self::Buffer(a), Self::Buffer(b)) => a == b,
-            (Self::Handle(a), Self::Handle(b)) => a == b,
-            (Self::Deferred(a), Self::Deferred(b)) => a == b,
-            (Self::Word(a), Self::Word(b)) => a == b,
-            _ => false,
-        }
-    }
 }
 
 #[derive(Clone, Default)]
@@ -349,7 +325,7 @@ impl RetainedBinding {
                         };
                     if !same {
                         let out = regs.get_or_insert_with(|| Arc::make_mut(owner.take().unwrap()));
-                        out.set(stage, Slot::Program, Value::Program(source));
+                        out.set_program(stage, source);
                     }
                 }
             }
@@ -383,7 +359,7 @@ impl Registers {
             remaining &= remaining - 1;
             let want = patch.writes[i].as_deref().unwrap();
             let have = self.patch.writes[i].as_deref().unwrap();
-            if want.without(have) != Mask::EMPTY {
+            if !want.is_subset_of(have) {
                 return false;
             }
             if !Arc::ptr_eq(&self.stages[i], &other.stages[i])
@@ -410,47 +386,67 @@ impl Registers {
         }
     }
 
-    fn set(&mut self, stage: usize, slot: Slot, value: Value) {
-        let current = Arc::make_mut(&mut self.stages[stage]);
-        if !matches!(value, Value::Deferred(_)) {
-            Self::clear_deferred_slot(current, slot);
-        }
-        match (&value, slot) {
-            (Value::Deferred(address), Slot::Texture(_) | Slot::Sampler(_) | Slot::Image(_)) => {
-                Arc::make_mut(current.deferred.get_or_insert_with(Default::default))
-                    .insert(slot, *address);
-                current.deferred_tables |= Stage::table_bit(slot);
+    #[inline]
+    fn set_buffer(&mut self, stage: usize, slot: Slot, value: Range) {
+        let cur = &self.stages[stage];
+        let same = match slot {
+            Slot::Uniform(index) => cur.bindings.ubo[index] == value,
+            Slot::Storage(index) => cur.bindings.ssbo[index] == value,
+            _ => unreachable!("typed buffer binding setter"),
+        };
+        if !same {
+            let current = Arc::make_mut(&mut self.stages[stage]);
+            match slot {
+                Slot::Uniform(index) => current.bindings.ubo[index] = value,
+                Slot::Storage(index) => current.bindings.ssbo[index] = value,
+                _ => unreachable!(),
             }
-            (Value::Program(source), Slot::Program) => current.source.clone_from(source),
-            (Value::Buffer(value), Slot::Uniform(index)) => {
-                if current.bindings.ubo[index] != *value {
-                    current.bindings.ubo[index] = *value;
-                }
-            }
-            (Value::Buffer(value), Slot::Storage(index)) => {
-                if current.bindings.ssbo[index] != *value {
-                    current.bindings.ssbo[index] = *value;
-                }
-            }
-            (Value::Handle(value), Slot::Texture(index)) => {
-                current.bindings.textures.set(index, *value);
-            }
-            (Value::Handle(value), Slot::Sampler(index)) => {
-                current.bindings.samplers.set(index, *value);
-            }
-            (Value::Handle(value), Slot::Image(index)) => {
-                if current.bindings.images[index] != *value {
-                    current.bindings.images[index] = *value;
-                }
-            }
-            (Value::Word(value), Slot::Constant(bank, index)) => {
-                if current.bindings.roots[bank][index] != *value {
-                    current.bindings.roots[bank][index] = *value;
-                }
-            }
-            _ => unreachable!("typed shader binding setter"),
         }
         self.patch.mark_slot(stage, slot);
+    }
+
+    #[inline]
+    fn set_handle(&mut self, stage: usize, slot: Slot, value: u64) {
+        let cur = &self.stages[stage];
+        let deferred = cur.deferred_tables & Stage::table_bit(slot) != 0
+            && cur.deferred.as_ref().is_some_and(|s| s.contains_key(&slot));
+        let same = !deferred
+            && match slot {
+                Slot::Texture(index) => cur.bindings.textures[index] == value,
+                Slot::Sampler(index) => cur.bindings.samplers[index] == value,
+                Slot::Image(index) => cur.bindings.images[index] == value,
+                _ => unreachable!("typed handle binding setter"),
+            };
+        if !same {
+            let current = Arc::make_mut(&mut self.stages[stage]);
+            if deferred {
+                Self::clear_deferred_slot(current, slot);
+            }
+            match slot {
+                Slot::Texture(index) => current.bindings.textures.set(index, value),
+                Slot::Sampler(index) => current.bindings.samplers.set(index, value),
+                Slot::Image(index) => {
+                    if current.bindings.images[index] != value {
+                        current.bindings.images[index] = value;
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+        self.patch.mark_slot(stage, slot);
+    }
+
+    #[inline]
+    fn set_program(&mut self, stage: usize, source: Option<Arc<Source>>) {
+        let same = match (&self.stages[stage].source, &source) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            Arc::make_mut(&mut self.stages[stage]).source = source;
+        }
+        self.patch.mark_slot(stage, Slot::Program);
     }
 
     pub fn resolve(
@@ -468,15 +464,10 @@ impl Registers {
                     current.deferred_tables = 0;
                 }
                 for (&slot, address) in symbols.iter() {
-                    out.set(
-                        stage,
-                        slot,
-                        Value::Handle(
-                            *values
-                                .get(address)
-                                .ok_or_else(|| fault("missing submit-time NVN handle"))?,
-                        ),
-                    );
+                    let handle = *values
+                        .get(address)
+                        .ok_or_else(|| fault("missing submit-time NVN handle"))?;
+                    out.set_handle(stage, slot, handle);
                 }
             }
         }
@@ -518,7 +509,7 @@ impl Registers {
             let mask = patch.writes[stage].as_ref().unwrap();
             let written = mask.as_ref();
             let have = self.patch.writes[stage].as_deref().unwrap_or(&Mask::EMPTY);
-            if have.without(written) == Mask::EMPTY {
+            if have.is_subset_of(written) {
                 self.stages[stage] = Arc::clone(&other.stages[stage]);
                 self.patch.writes[stage] = Some(Arc::clone(mask));
                 self.patch.written_stages |= 1u8 << stage;
@@ -531,8 +522,12 @@ impl Registers {
                     self.patch.writes[stage] = Some(Arc::new(combined));
                     self.patch.written_stages |= 1u8 << stage;
                 }
-                for slot in unresolved.slots() {
-                    self.set(stage, slot, other.stages[stage].value(slot));
+                if !unresolved.is_empty() {
+                    Self::merge_stage_words(
+                        &mut self.stages[stage],
+                        &other.stages[stage],
+                        unresolved.words(),
+                    );
                 }
             }
         }
@@ -541,6 +536,218 @@ impl Registers {
         }
         if let Some(pool) = &patch.sampler_pool {
             self.patch.sampler_pool = Some(pool.clone());
+        }
+    }
+
+    /// Batch-merge `unresolved` word bits from `src` into `dst_arc`, taking
+    /// `Arc::make_mut` on `Stage` and each modified table at most once.
+    fn merge_stage_words(dst_arc: &mut Arc<Stage>, src: &Stage, words: &[u64; 14]) {
+        let dst = Arc::make_mut(dst_arc);
+        let w0 = words[0];
+        if w0 != 0 {
+            if w0 & 1 != 0 {
+                dst.source.clone_from(&src.source);
+            }
+            let ubo_bits = (w0 >> 1) & ((1 << 18) - 1);
+            if ubo_bits != 0 {
+                let src_ubo = &*src.bindings.ubo;
+                let cur_ubo = &*dst.bindings.ubo;
+                let mut rem = ubo_bits;
+                let mut diff = None;
+                while rem != 0 {
+                    let i = rem.trailing_zeros() as usize;
+                    rem &= rem - 1;
+                    if cur_ubo[i] != src_ubo[i] {
+                        diff = Some((i, rem));
+                        break;
+                    }
+                }
+                if let Some((first, mut rem)) = diff {
+                    let dst_ubo = &mut *dst.bindings.ubo;
+                    dst_ubo[first] = src_ubo[first];
+                    while rem != 0 {
+                        let i = rem.trailing_zeros() as usize;
+                        rem &= rem - 1;
+                        dst_ubo[i] = src_ubo[i];
+                    }
+                }
+            }
+            let ssbo_bits = (w0 >> 19) & ((1 << 16) - 1);
+            if ssbo_bits != 0 {
+                let src_ssbo = &*src.bindings.ssbo;
+                let cur_ssbo = &*dst.bindings.ssbo;
+                let mut rem = ssbo_bits;
+                let mut diff = None;
+                while rem != 0 {
+                    let i = rem.trailing_zeros() as usize;
+                    rem &= rem - 1;
+                    if cur_ssbo[i] != src_ssbo[i] {
+                        diff = Some((i, rem));
+                        break;
+                    }
+                }
+                if let Some((first, mut rem)) = diff {
+                    let dst_ssbo = &mut *dst.bindings.ssbo;
+                    dst_ssbo[first] = src_ssbo[first];
+                    while rem != 0 {
+                        let i = rem.trailing_zeros() as usize;
+                        rem &= rem - 1;
+                        dst_ssbo[i] = src_ssbo[i];
+                    }
+                }
+            }
+        }
+        let any_deferred = dst.deferred_tables | src.deferred_tables;
+        let w1 = words[1] & 0xffff_ffff;
+        if w1 != 0 {
+            if any_deferred & DEFERRED_IMAGE != 0 {
+                Self::merge_deferred_group(dst, src, w1, Slot::Image, |d, s, i| {
+                    if d.bindings.images[i] != s.bindings.images[i] {
+                        d.bindings.images[i] = s.bindings.images[i];
+                    }
+                });
+            } else {
+                let src_img = &*src.bindings.images;
+                let cur_img = &*dst.bindings.images;
+                let mut rem = w1;
+                let mut diff = None;
+                while rem != 0 {
+                    let i = rem.trailing_zeros() as usize;
+                    rem &= rem - 1;
+                    if cur_img[i] != src_img[i] {
+                        diff = Some((i, rem));
+                        break;
+                    }
+                }
+                if let Some((first, mut rem)) = diff {
+                    let dst_img = &mut *dst.bindings.images;
+                    dst_img[first] = src_img[first];
+                    while rem != 0 {
+                        let i = rem.trailing_zeros() as usize;
+                        rem &= rem - 1;
+                        dst_img[i] = src_img[i];
+                    }
+                }
+            }
+        }
+        if (words[2] | words[3]) != 0 {
+            if any_deferred & DEFERRED_TEXTURE != 0 {
+                for half in 0..2 {
+                    let w = words[2 + half];
+                    if w != 0 {
+                        Self::merge_deferred_group(
+                            dst,
+                            src,
+                            w,
+                            |i| Slot::Texture(half * 64 + i),
+                            |d, s, i| {
+                                let idx = half * 64 + i;
+                                d.bindings.textures.set(idx, s.bindings.textures[idx]);
+                            },
+                        );
+                    }
+                }
+            } else {
+                let mut changed = false;
+                for chunk in 0..4 {
+                    let bits =
+                        ((words[2 + (chunk >> 1)] >> ((chunk & 1) * 32)) & 0xffff_ffff) as u32;
+                    changed |=
+                        dst.bindings
+                            .textures
+                            .merge_chunk_bits(chunk, bits, &src.bindings.textures);
+                }
+                if changed {
+                    dst.bindings.textures.bump_version();
+                }
+            }
+        }
+        if (words[4] | words[5]) != 0 {
+            if any_deferred & DEFERRED_SAMPLER != 0 {
+                for half in 0..2 {
+                    let w = words[4 + half];
+                    if w != 0 {
+                        Self::merge_deferred_group(
+                            dst,
+                            src,
+                            w,
+                            |i| Slot::Sampler(half * 64 + i),
+                            |d, s, i| {
+                                let idx = half * 64 + i;
+                                d.bindings.samplers.set(idx, s.bindings.samplers[idx]);
+                            },
+                        );
+                    }
+                }
+            } else {
+                let mut changed = false;
+                for chunk in 0..4 {
+                    let bits =
+                        ((words[4 + (chunk >> 1)] >> ((chunk & 1) * 32)) & 0xffff_ffff) as u32;
+                    changed |=
+                        dst.bindings
+                            .samplers
+                            .merge_chunk_bits(chunk, bits, &src.bindings.samplers);
+                }
+                if changed {
+                    dst.bindings.samplers.bump_version();
+                }
+            }
+        }
+        for (bank, &bits) in words[6..].iter().enumerate() {
+            if bits == 0 {
+                continue;
+            }
+            if bits == u64::MAX {
+                if !dst.bindings.roots[bank].same_ptr(&src.bindings.roots[bank])
+                    && dst.bindings.roots[bank] != src.bindings.roots[bank]
+                {
+                    dst.bindings.roots[bank] = src.bindings.roots[bank].clone();
+                }
+                continue;
+            }
+            let src_bank = &*src.bindings.roots[bank];
+            let cur_bank = &*dst.bindings.roots[bank];
+            let mut rem = bits;
+            let mut diff = None;
+            while rem != 0 {
+                let i = rem.trailing_zeros() as usize;
+                rem &= rem - 1;
+                if cur_bank[i] != src_bank[i] {
+                    diff = Some((i, rem));
+                    break;
+                }
+            }
+            if let Some((first, mut rem)) = diff {
+                let dst_bank = &mut *dst.bindings.roots[bank];
+                dst_bank[first] = src_bank[first];
+                while rem != 0 {
+                    let i = rem.trailing_zeros() as usize;
+                    rem &= rem - 1;
+                    dst_bank[i] = src_bank[i];
+                }
+            }
+        }
+    }
+
+    fn merge_deferred_group(
+        dst: &mut Stage,
+        src: &Stage,
+        mut bits: u64,
+        slot_fn: impl Fn(usize) -> Slot,
+        mut copy_concrete: impl FnMut(&mut Stage, &Stage, usize),
+    ) {
+        while bits != 0 {
+            let i = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            let slot = slot_fn(i);
+            if let Some(&addr) = src.deferred.as_ref().and_then(|m| m.get(&slot)) {
+                Arc::make_mut(dst.deferred.get_or_insert_with(Default::default)).insert(slot, addr);
+                dst.deferred_tables |= Stage::table_bit(slot);
+            } else {
+                Self::clear_deferred_slot(dst, slot);
+                copy_concrete(dst, src, i);
+            }
         }
     }
 

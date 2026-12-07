@@ -3,6 +3,7 @@ use super::{BootFault, Buffer, Call, Launch, Part, Recorder, fault};
 use crate::graphics::guest_commands::{clear::Clear, compute::Dispatch, draw_args::Draw};
 use std::sync::Arc;
 
+#[derive(Clone, Copy)]
 pub(super) enum Kind {
     Clear,
     Dispatch,
@@ -11,19 +12,32 @@ pub(super) enum Kind {
 
 /// Decode before charging, then preserve the existing no-effect refill retry.
 /// A successful result counts an appended launch, never an attempted callback.
-pub(super) fn record(
+#[inline]
+pub(super) fn record_kind(
     buffer: &mut Buffer,
     call: &mut Call<'_>,
     name: &str,
+    kind: Kind,
 ) -> Result<Option<Kind>, BootFault> {
-    let (operation, bytes, kind) = if let Some(clear) = Clear::decode(call, name)? {
-        (Launch::Clear(clear), 32, Kind::Clear)
-    } else if let Some(dispatch) = Dispatch::decode(call, name)? {
-        (Launch::Dispatch(dispatch), 16, Kind::Dispatch)
-    } else if let Some(draw) = Draw::decode(call, name)? {
-        (Launch::Draw(draw), 32, Kind::Draw)
-    } else {
-        return Err(fault(("unsupported NVN recorder launch", name)));
+    let (operation, bytes) = match kind {
+        Kind::Draw => {
+            let Some(draw) = Draw::decode(call, name)? else {
+                return Err(fault(("unsupported NVN recorder launch", name)));
+            };
+            (Launch::Draw(draw), 32)
+        }
+        Kind::Dispatch => {
+            let Some(dispatch) = Dispatch::decode(call, name)? else {
+                return Err(fault(("unsupported NVN recorder launch", name)));
+            };
+            (Launch::Dispatch(dispatch), 16)
+        }
+        Kind::Clear => {
+            let Some(clear) = Clear::decode(call, name)? else {
+                return Err(fault(("unsupported NVN recorder launch", name)));
+            };
+            (Launch::Clear(clear), 32)
+        }
     };
     if !buffer.can_charge(bytes) {
         buffer.refill_command(call, bytes)?;
@@ -49,9 +63,15 @@ impl Recorder {
 
 impl Buffer {
     pub(super) fn launch(&mut self, operation: Launch) -> Result<(), BootFault> {
-        self.seal_chunk()?;
-        self.settle_scalars();
-        self.list()?;
+        if self.recording.is_some() {
+            self.seal_chunk()?;
+        }
+        if !self.scalars.is_empty() {
+            self.settle_scalars();
+        }
+        if self.open.is_none() {
+            return Err(fault("NVN command buffer is not recording"));
+        }
         let site = if matches!(operation, Launch::Draw(_)) {
             let ordinal = self.next_draw_site;
             if ordinal == self.draw_sites.len() {
@@ -74,7 +94,7 @@ impl Buffer {
         } else {
             None
         };
-        let draft = self.list()?;
+        let draft = self.open.as_mut().unwrap();
         draft.has_draw |= site.is_some();
         draft.parts.push(Part::Launch {
             operation,

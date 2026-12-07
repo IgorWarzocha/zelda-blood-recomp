@@ -688,7 +688,10 @@ impl AliasPrefix {
                         None
                     }
                 };
-                let producer = program.raw_producer(point.index);
+                let producer = summary
+                    .has_raw_producers
+                    .then(|| program.raw_producer(point.index))
+                    .flatten();
                 let event_value = producer.as_ref().and_then(|producer| {
                     cut.accepted
                         .words

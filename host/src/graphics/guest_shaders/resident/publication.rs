@@ -398,12 +398,15 @@ const THREAD_PACKET_WAYS: usize = 4;
 const THREAD_PACKET_LEN: usize = THREAD_PACKET_SETS * THREAD_PACKET_WAYS;
 
 struct ThreadPackets {
+    /// Compact 16 KB L1-hot SoA tags parallel to `entries` (`0` = empty).
+    tags: Vec<u64>,
     entries: Vec<Option<Arc<CachedPacket>>>,
 }
 
 impl ThreadPackets {
     const fn new() -> Self {
         Self {
+            tags: Vec::new(),
             entries: Vec::new(),
         }
     }
@@ -411,6 +414,7 @@ impl ThreadPackets {
     #[inline]
     fn ensure_init(&mut self) {
         if self.entries.is_empty() {
+            self.tags.resize(THREAD_PACKET_LEN, 0);
             self.entries.resize_with(THREAD_PACKET_LEN, || None);
         }
     }
@@ -554,23 +558,28 @@ fn cache_thread_packet_in(
     packets: &mut ThreadPackets,
     entry: Arc<CachedPacket>,
 ) -> Option<Arc<CachedPacket>> {
+    let tag = entry.template_key.max(1);
     let base = ((entry.template_key as usize) & (THREAD_PACKET_SETS - 1)) * THREAD_PACKET_WAYS;
     packets.ensure_init();
     let target = Arc::as_ptr(&entry);
     for way in 0..THREAD_PACKET_WAYS {
         let idx = base + way;
-        if packets.entries[idx]
-            .as_ref()
-            .is_some_and(|e| Arc::as_ptr(e) == target)
+        if packets.tags[idx] == tag
+            && packets.entries[idx]
+                .as_ref()
+                .is_some_and(|e| Arc::as_ptr(e) == target)
         {
             if way != 0 {
+                packets.tags[base..=idx].rotate_right(1);
                 packets.entries[base..=idx].rotate_right(1);
             }
             return None;
         }
     }
     let tail = packets.entries[base + THREAD_PACKET_WAYS - 1].take();
+    packets.tags[base..base + THREAD_PACKET_WAYS].rotate_right(1);
     packets.entries[base..base + THREAD_PACKET_WAYS].rotate_right(1);
+    packets.tags[base] = tag;
     packets.entries[base] = Some(entry);
     tail
 }
@@ -623,11 +632,16 @@ impl TemplateCache {
                 spans,
                 ..
             } = &mut *tl;
-            if packets.entries.is_empty() {
+            if packets.tags.is_empty() {
                 return None;
             }
+            let pkt_tag = key.max(1);
             for way in 0..THREAD_PACKET_WAYS {
-                if let Some(entry) = &packets.entries[base + way]
+                let idx = base + way;
+                if packets.tags[idx] != pkt_tag {
+                    continue;
+                }
+                if let Some(entry) = &packets.entries[idx]
                     && entry.template_key == key
                     && entry.matches_inputs(input, active_slots, device)
                     && entry.mappings_current_at(device, cut, mapping_revision)
@@ -783,8 +797,10 @@ impl TemplateCache {
                 }
             }
         }
-        // Drop evicted/dead `Arc<CachedPacket>`s after releasing the write lock.
-        drop(dropped);
+        // Offload evicted/dead `Arc<CachedPacket>` drops off the hot worker thread.
+        if !dropped.is_empty() {
+            crate::graphics::guest_commands::offload_drop(dropped);
+        }
     }
 }
 

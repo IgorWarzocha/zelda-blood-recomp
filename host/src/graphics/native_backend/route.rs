@@ -44,6 +44,8 @@ pub(crate) struct ProcMeta {
     pub special: SpecialProc,
     pub abi_op: guest_memory::ResourceAbiOp,
     pub buffer_op: Option<guest_memory::BufferOp>,
+    pub state_op: Option<guest_commands::StateObjectOp>,
+    pub local_op: guest_commands::LocalOp,
     pub recorder_resources: bool,
     pub recorder_event: bool,
     pub recorder_texture: bool,
@@ -97,6 +99,14 @@ pub(crate) const fn proc_meta(name: &'static str) -> ProcMeta {
         buffer_op: match owner {
             Owner::BufferObject => guest_memory::BufferOp::named(name),
             _ => None,
+        },
+        state_op: match owner {
+            Owner::StateObject => guest_commands::StateObjectOp::named(name),
+            _ => None,
+        },
+        local_op: match owner {
+            Owner::Recorder => guest_commands::LocalOp::named(name),
+            _ => guest_commands::LocalOp::Other,
         },
         recorder_resources: guest_commands::RecorderResources::owns(name),
         recorder_event: guest_commands::RecorderEvent::owns(name),

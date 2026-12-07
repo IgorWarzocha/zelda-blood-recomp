@@ -691,7 +691,7 @@ impl Descriptors<CheckedView> {
                 for (idx, group) in result.images.iter().enumerate() {
                     let is_wide = wide_groups.iter().any(|&(g, ..)| g == idx);
                     let elements = if is_wide {
-                        Rows::narrow()
+                        Rows::empty_placeholder()
                     } else {
                         match &group.elements {
                             Rows::Direct(entries) => Rows::Direct(entries.clone()),
@@ -876,10 +876,9 @@ impl Descriptors<CheckedView> {
                         format: 0,
                         texel_swizzle: decl.texel_swizzle,
                     };
-                    let mut elements = Rows::narrow();
                     // Unreachable 20-bit guest TIC sentinel: never matches any
                     // real handle (0..=0xfffff), preserves exact fault path.
-                    elements.insert(u32::MAX, n::ACCESS_READ, &CheckedView::NullSlot(0));
+                    let elements = Rows::canonical_null();
                     Group {
                         declaration: decl.clone(),
                         elements,

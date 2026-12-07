@@ -27,6 +27,12 @@ struct Ready {
     // Matches `Replicas::exclusive_identity` when an exclusive writer group
     // depends on this entry remaining clean (and Exclusive for writers).
     exclusive_gen: AtomicU64,
+    // Unique `AliasGeometry::id`s of writers whose immutable tiled footprint
+    // has already been fully marked into `damage` since last `Clean` admission.
+    applied_damagers: [u64; 4],
+    // Unique `AliasGeometry::id`s of bounding-box-overlapping writers proven
+    // strictly disjoint from this immutable geometry's tiled runs.
+    disjoint_writers: [u64; 4],
 }
 
 struct SizeClass {
@@ -109,6 +115,16 @@ impl Default for Replicas {
             membership_slots: 0,
             group_admissions: 0,
         }
+    }
+}
+
+#[inline]
+fn record_recent_id(slots: &mut [u64; 4], id: u64) {
+    if !slots.contains(&id) {
+        slots[3] = slots[2];
+        slots[2] = slots[1];
+        slots[1] = slots[0];
+        slots[0] = id;
     }
 }
 
@@ -376,6 +392,7 @@ impl Replicas {
         if let Some(ready) = self.ready.get_mut(&id) {
             if ready.surface == image.surface.identity() {
                 ready.damage = Damage::Clean;
+                ready.applied_damagers = [0; 4];
                 return;
             }
             self.remove(id);
@@ -426,6 +443,8 @@ impl Replicas {
                 damage: Damage::Clean,
                 readers: Vec::new(),
                 exclusive_gen: AtomicU64::new(0),
+                applied_damagers: [0; 4],
+                disjoint_writers: [0; 4],
             },
         );
         self.admissions += 1;
@@ -471,6 +490,9 @@ impl Replicas {
         });
         let writing_surface = writing.map(|(surface, _)| surface);
         let writing_id = writing.map(|(_, id)| id);
+        let writer_geom_id = (!retire)
+            .then(|| writer.map(|image| image.geometry.id))
+            .flatten();
         let mut mask = self.classes_mask;
         while mask != 0 {
             let power = mask.trailing_zeros();
@@ -505,6 +527,16 @@ impl Replicas {
                 {
                     continue;
                 }
+                if let Some(wgid) = writer_geom_id
+                    && (r.disjoint_writers.contains(&wgid)
+                        || (!r.damage.is_clean()
+                            && r.producer == Producer::None
+                            && (excl_id == 0
+                                || r.exclusive_gen.load(Ordering::Relaxed) != excl_id)
+                            && r.applied_damagers.contains(&wgid)))
+                {
+                    continue;
+                }
                 debug_assert!(!matches!(r.damage, Damage::Full));
                 let Some(geometry) = r.geometry.upgrade() else {
                     stale.push(id);
@@ -526,6 +558,8 @@ impl Replicas {
                                 bump_exclusive = true;
                             }
                         }
+                    } else if let Some(wgid) = writer_geom_id {
+                        record_recent_id(&mut r.disjoint_writers, wgid);
                     }
                 } else {
                     let clean = r.damage.is_clean();
@@ -533,6 +567,9 @@ impl Replicas {
                         if matches!(r.damage, Damage::Full) {
                             stale.push(id);
                         } else {
+                            if let Some(wgid) = writer_geom_id {
+                                record_recent_id(&mut r.applied_damagers, wgid);
+                            }
                             if r.producer != Producer::None {
                                 r.producer = Producer::None;
                                 drop_producer(&mut self.producers, id);
@@ -544,6 +581,12 @@ impl Replicas {
                                 r.clear_readers(self.identity);
                                 damaged_any = true;
                             }
+                        }
+                    } else if let Some(wgid) = writer_geom_id {
+                        if clean {
+                            record_recent_id(&mut r.disjoint_writers, wgid);
+                        } else {
+                            record_recent_id(&mut r.applied_damagers, wgid);
                         }
                     }
                 }

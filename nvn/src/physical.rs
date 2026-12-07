@@ -293,11 +293,18 @@ impl Recorder<'_> {
         }
     }
 
+    #[inline]
     pub(crate) fn admit_mapping(&mut self, mapping: &Arc<Mapping>) -> Result<(), Error> {
         let ptr = Arc::as_ptr(mapping) as usize;
         if self.recent_mappings.contains(ptr) {
             return Ok(());
         }
+        self.admit_mapping_slow(mapping, ptr)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn admit_mapping_slow(&mut self, mapping: &Arc<Mapping>, ptr: usize) -> Result<(), Error> {
         if self.used.capacity() == 0 {
             self.used.reserve(32);
         }
@@ -385,6 +392,7 @@ impl Recorder<'_> {
 
     /// Admit a validated sub-range `[sub_offset .. sub_offset + sub_len]` of `s`
     /// without cloning and dropping a throwaway `PhysicalSlice` (`Arc<Buffer>` + `Origin`).
+    #[inline]
     pub(crate) fn admit_physical_subslice(
         &mut self,
         s: &PhysicalSlice,
@@ -400,28 +408,40 @@ impl Recorder<'_> {
         if write && !s.writable {
             return Err(Error::Invalid("write to immutable GPU data"));
         }
-        if let Origin::Prepared(prepared) = &s.origin {
-            self.admit_upload(prepared);
-        }
-        if let [first, ..] = s.origin.mappings() {
-            for m in s.origin.mappings() {
+        let first = match &s.origin {
+            Origin::Anonymous => return Ok(()),
+            Origin::Prepared(prepared) => {
+                self.admit_upload(prepared);
+                return Ok(());
+            }
+            Origin::Row(m) => {
                 self.admit_mapping(m)?;
+                m
             }
-            let va = first
-                .guest_at(s.span.offset + sub_offset)
-                .ok_or(Error::Invalid("affine mapping origin"))?;
-            if let Some(journal) = &mut self.detached {
-                journal.uses.push(crate::commands::LogicalUse::Operand(
-                    va,
-                    va + sub_len,
-                    read,
-                    write,
-                    overwrite,
-                ));
-            } else {
-                self.footprint
-                    .use_operand(va, va + sub_len, read, write, overwrite);
+            Origin::Affine(rows) => {
+                let Some(first) = rows.first() else {
+                    return Ok(());
+                };
+                for m in rows.iter() {
+                    self.admit_mapping(m)?;
+                }
+                first
             }
+        };
+        let va = first
+            .guest_at(s.span.offset + sub_offset)
+            .ok_or(Error::Invalid("affine mapping origin"))?;
+        if let Some(journal) = &mut self.detached {
+            journal.uses.push(crate::commands::LogicalUse::Operand(
+                va,
+                va + sub_len,
+                read,
+                write,
+                overwrite,
+            ));
+        } else {
+            self.footprint
+                .use_operand(va, va + sub_len, read, write, overwrite);
         }
         Ok(())
     }

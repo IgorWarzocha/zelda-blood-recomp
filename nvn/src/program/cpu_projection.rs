@@ -38,8 +38,12 @@ impl CpuInputs {
         mut mappings: &[Arc<Mapping>],
     ) -> Self {
         let mut product = Self::default();
-        let mut owners = FastHashMap::default();
+        let mut owners: Option<FastHashMap<_, usize>> = None;
         let mut reads = Projected::default();
+        let hint = accesses.size_hint().0;
+        if hint != 0 {
+            reads.spans.reserve(hint.min(64));
+        }
         let mut writes = Projected::default();
         // Positive rows lend their already-projected base and original owner.
         // Unregistered pools can acquire a CPU origin before this sealing cut.
@@ -63,11 +67,36 @@ impl CpuInputs {
                     let key = Arc::as_ptr(origin);
                     let pool = match last_owner {
                         Some((old, pool)) if old == key => pool,
-                        _ => *owners.entry(key).or_insert_with(|| {
-                            let index = product.owners.len();
-                            product.owners.push(CpuPool(origin.clone()));
-                            index
-                        }),
+                        _ => match &mut owners {
+                            Some(map) => *map.entry(key).or_insert_with(|| {
+                                let index = product.owners.len();
+                                product.owners.push(CpuPool(origin.clone()));
+                                index
+                            }),
+                            None => {
+                                if let Some(index) = product
+                                    .owners
+                                    .iter()
+                                    .position(|existing| Arc::as_ptr(&existing.0) == key)
+                                {
+                                    index
+                                } else {
+                                    let index = product.owners.len();
+                                    product.owners.push(CpuPool(origin.clone()));
+                                    if product.owners.len() == 16 {
+                                        let mut map = FastHashMap::with_capacity_and_hasher(
+                                            32,
+                                            Default::default(),
+                                        );
+                                        for (i, existing) in product.owners.iter().enumerate() {
+                                            map.insert(Arc::as_ptr(&existing.0), i);
+                                        }
+                                        owners = Some(map);
+                                    }
+                                    index
+                                }
+                            }
+                        },
                     };
                     last_owner = Some((key, pool));
                     Some((pool, base, product.owners[pool].serial()))

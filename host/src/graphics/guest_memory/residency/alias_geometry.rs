@@ -2,7 +2,15 @@
 use super::*;
 use crate::graphics::guest_memory::pool::StorageSpan;
 
+#[inline]
+fn next_geometry_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 pub(super) struct AliasGeometry {
+    /// Globally unique monotonic geometry identity (prevents ABA across drops).
+    pub id: u64,
     /// Positive coverage by the committed byte ledger. Overwrites replace
     /// producers but only retirement can remove coverage. A pending-only
     /// producer must never publish this receipt.
@@ -79,6 +87,7 @@ impl Owner {
                     let backing = span.pool.physical(span.offset, span.bytes)?;
                     let start = backing.address();
                     Ok(Arc::new(AliasGeometry {
+                        id: next_geometry_id(),
                         committed_coverage: AtomicU64::default(),
                         backing,
                         cpu: None,
@@ -121,6 +130,7 @@ impl Owner {
             vec![base..base + span.bytes]
         };
         let geometry = Arc::new(AliasGeometry {
+            id: next_geometry_id(),
             committed_coverage: AtomicU64::default(),
             ranges,
             cpu: span

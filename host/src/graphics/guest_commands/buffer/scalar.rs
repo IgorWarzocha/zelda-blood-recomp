@@ -33,6 +33,11 @@ impl Segment {
         }
     }
 
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
     fn full(&self) -> bool {
         self.len == SEGMENT
     }

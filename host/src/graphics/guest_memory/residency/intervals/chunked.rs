@@ -65,6 +65,16 @@ impl<T: Clone + PartialEq> Chunked<T> {
             .and_then(|ch| flat::at_covering(ch, range))
     }
 
+    pub(super) fn at_covering_or_hole(&self, range: &Range<u64>) -> super::CoveringSpan<'_, T> {
+        let c = self.ends.partition_point(|&e| e <= range.start);
+        let prev_bound = if c > 0 { self.ends[c - 1] } else { 0 };
+        let next_bound = self.starts.get(c + 1).copied().unwrap_or(u64::MAX);
+        match self.chunks.get(c) {
+            Some(ch) => flat::at_covering_or_hole(ch, range, prev_bound, next_bound),
+            None => super::CoveringSpan::Hole(prev_bound..u64::MAX),
+        }
+    }
+
     pub(super) fn any_overlap(&self, range: &Range<u64>) -> bool {
         let c = self.ends.partition_point(|&e| e <= range.start);
         self.chunks
@@ -127,7 +137,7 @@ impl<T: Clone + PartialEq> Chunked<T> {
         }
     }
 
-    fn rebuild_span(&mut self, lo_c: usize, hi_c: usize, merged: Flat<T>) {
+    fn rebuild_span(&mut self, lo_c: usize, hi_c: usize, mut merged: Flat<T>) {
         if merged.is_empty() {
             self.starts.drain(lo_c..hi_c);
             self.ends.drain(lo_c..hi_c);
@@ -136,27 +146,40 @@ impl<T: Clone + PartialEq> Chunked<T> {
         }
         let n = merged.len();
         let num_chunks = n.div_ceil(CHUNK_TARGET);
-        let per = n.div_ceil(num_chunks);
-        let mut new_starts = Vec::with_capacity(num_chunks);
-        let mut new_ends = Vec::with_capacity(num_chunks);
-        let mut new_chunks = Vec::with_capacity(num_chunks);
-        let mut s_it = merged.starts.into_iter();
-        let mut e_it = merged.ends.into_iter();
-        let mut v_it = merged.values.into_iter();
-        for _ in 0..num_chunks {
-            let starts: Vec<u64> = s_it.by_ref().take(per).collect();
-            if starts.is_empty() {
-                break;
+        if num_chunks == 1 {
+            let s = merged.first_start();
+            let e = merged.last_end();
+            if hi_c == lo_c + 1 {
+                self.starts[lo_c] = s;
+                self.ends[lo_c] = e;
+                self.chunks[lo_c] = merged;
+            } else {
+                self.starts.splice(lo_c..hi_c, std::iter::once(s));
+                self.ends.splice(lo_c..hi_c, std::iter::once(e));
+                self.chunks.splice(lo_c..hi_c, std::iter::once(merged));
             }
-            let ends: Vec<u64> = e_it.by_ref().take(per).collect();
-            let values: Vec<T> = v_it.by_ref().take(per).collect();
-            new_starts.push(starts[0]);
-            new_ends.push(*ends.last().unwrap());
-            new_chunks.push(Flat {
-                starts,
-                ends,
-                values,
-            });
+            return;
+        }
+        let per = n.div_ceil(num_chunks);
+        let mut new_chunks = Vec::with_capacity(num_chunks);
+        // Split from back to front so the first chunk reuses `merged`'s allocations
+        // and each tail chunk copies contiguous slices instead of element-by-element collect.
+        let mut split_points = smallvec::SmallVec::<[usize; 16]>::new();
+        let mut at = per;
+        while at < n {
+            split_points.push(at);
+            at += per;
+        }
+        for &sp in split_points.iter().rev() {
+            new_chunks.push(merged.split_off(sp));
+        }
+        new_chunks.push(merged);
+        new_chunks.reverse();
+        let mut new_starts = Vec::with_capacity(new_chunks.len());
+        let mut new_ends = Vec::with_capacity(new_chunks.len());
+        for ch in &new_chunks {
+            new_starts.push(ch.first_start());
+            new_ends.push(ch.last_end());
         }
         self.starts.splice(lo_c..hi_c, new_starts);
         self.ends.splice(lo_c..hi_c, new_ends);
@@ -346,9 +369,22 @@ impl<T: Clone + PartialEq> Chunked<T> {
     }
 
     pub(super) fn merge_overlay(&mut self, overlay: Flat<T>, keep: &impl Fn(&T) -> bool) {
+        self.merge_overlay_impl(overlay, keep, false);
+    }
+
+    pub(super) fn merge_overlay_all(&mut self, overlay: Flat<T>) -> bool {
+        self.merge_overlay_impl(overlay, &|_| true, true)
+    }
+
+    fn merge_overlay_impl(
+        &mut self,
+        overlay: Flat<T>,
+        keep: &impl Fn(&T) -> bool,
+        skip_covered: bool,
+    ) -> bool {
         let total_overlay = overlay.len();
         if total_overlay == 0 {
-            return;
+            return false;
         }
         let span_of = |starts: &[u64], ends: &[u64], s: u64, e: u64| -> (usize, usize) {
             let lo = ends.partition_point(|&end| end < s);
@@ -364,12 +400,13 @@ impl<T: Clone + PartialEq> Chunked<T> {
         let o_ends = overlay.ends;
         let mut o_values = overlay.values.into_iter();
         let mut i = 0;
+        let mut changed = false;
         while i < total_overlay {
             if self.chunks.is_empty() {
                 let mut rest = Flat::with_capacity(total_overlay - i);
                 flat::merge_overlay_iter(&mut rest, &o_starts[i..], &o_ends[i..], o_values, keep);
                 self.rebuild_span(0, 0, rest);
-                return;
+                return true;
             }
             let (chunk_lo, mut chunk_hi) =
                 span_of(&self.starts, &self.ends, o_starts[i], o_ends[i]);
@@ -395,6 +432,20 @@ impl<T: Clone + PartialEq> Chunked<T> {
             }
             let batch_len = i - batch_start;
             if chunk_hi == chunk_lo + 1 {
+                if skip_covered
+                    && flat::covers_overlay(
+                        &self.chunks[chunk_lo],
+                        &o_starts[batch_start..i],
+                        &o_ends[batch_start..i],
+                        &o_values.as_slice()[..batch_len],
+                    )
+                {
+                    for _ in 0..batch_len {
+                        let _ = o_values.next();
+                    }
+                    continue;
+                }
+                changed = true;
                 flat::merge_overlay_iter(
                     &mut self.chunks[chunk_lo],
                     &o_starts[batch_start..i],
@@ -414,6 +465,7 @@ impl<T: Clone + PartialEq> Chunked<T> {
                     self.ends[chunk_lo] = self.chunks[chunk_lo].last_end();
                 }
             } else {
+                changed = true;
                 let cap: usize = self.chunks[chunk_lo..chunk_hi]
                     .iter()
                     .map(Flat::len)
@@ -433,6 +485,7 @@ impl<T: Clone + PartialEq> Chunked<T> {
                 self.rebuild_span(chunk_lo, chunk_hi, merged);
             }
         }
+        changed
     }
 
     pub(super) fn overlapping_chunks(&self, start: u64, end: u64) -> &[Flat<T>] {

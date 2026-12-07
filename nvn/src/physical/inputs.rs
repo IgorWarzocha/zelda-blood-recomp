@@ -212,6 +212,7 @@ enum Inputs {
 
 pub(crate) enum GroupRows {
     One(PhysicalUse),
+    Two([PhysicalUse; 2]),
     Many(Box<[PhysicalUse]>),
 }
 
@@ -220,6 +221,7 @@ impl GroupRows {
     pub(crate) fn as_slice(&self) -> &[PhysicalUse] {
         match self {
             Self::One(row) => std::slice::from_ref(row),
+            Self::Two(rows) => rows.as_slice(),
             Self::Many(rows) => rows,
         }
     }
@@ -228,6 +230,7 @@ impl GroupRows {
     pub(crate) fn len(&self) -> usize {
         match self {
             Self::One(_) => 1,
+            Self::Two(_) => 2,
             Self::Many(rows) => rows.len(),
         }
     }
@@ -236,6 +239,7 @@ impl GroupRows {
     pub(crate) fn last(&self) -> Option<&PhysicalUse> {
         match self {
             Self::One(row) => Some(row),
+            Self::Two(rows) => Some(&rows[1]),
             Self::Many(rows) => rows.last(),
         }
     }
@@ -255,14 +259,15 @@ impl<'a> IntoIterator for &'a GroupRows {
     }
 }
 
-const FLAG_PURE_PRIVATE: u8 = 1 << 0;
-const FLAG_HAS_GUEST_ACCESS: u8 = 1 << 1;
-const FLAG_HAS_GUEST_WRITES: u8 = 1 << 2;
-const FLAG_HAS_FAST_ADMIT: u8 = 1 << 3;
-const FLAG_HAS_ENVELOPE: u8 = 1 << 4;
-const FLAG_POOLS_COMPLETE: u8 = 1 << 5;
-const FLAG_HAS_PLAN: u8 = 1 << 6;
-const FLAG_SINGLE_ROW: u8 = 1 << 7;
+const FLAG_PURE_PRIVATE: u16 = 1 << 0;
+const FLAG_HAS_GUEST_ACCESS: u16 = 1 << 1;
+const FLAG_HAS_GUEST_WRITES: u16 = 1 << 2;
+const FLAG_HAS_FAST_ADMIT: u16 = 1 << 3;
+const FLAG_HAS_ENVELOPE: u16 = 1 << 4;
+const FLAG_POOLS_COMPLETE: u16 = 1 << 5;
+const FLAG_HAS_PLAN: u16 = 1 << 6;
+const FLAG_SINGLE_ROW: u16 = 1 << 7;
+const FLAG_HAS_NON_GUEST_EFFECT: u16 = 1 << 8;
 
 pub(crate) struct AliasQuery<'a> {
     pub accepted_gen: u64,
@@ -276,7 +281,7 @@ pub(crate) struct AliasQuery<'a> {
 /// Hot admission & alias metadata sit in the first two cache lines so hit-path
 /// `admit_group` and clean `visit_alias_rows` never chase `Box<Plan>` or `rows`.
 pub(crate) struct Group {
-    flags: u8,
+    flags: u16,
     guest_pools_len: u8,
     scope: Effects,
     ctx_ptr: usize,
@@ -636,6 +641,11 @@ impl Group {
     }
 
     #[inline]
+    pub(crate) fn has_non_guest_effect(&self) -> bool {
+        (self.flags & FLAG_HAS_NON_GUEST_EFFECT) != 0
+    }
+
+    #[inline]
     pub(crate) fn guest_envelope(&self) -> Option<Range<u64>> {
         self.has_envelope()
             .then_some(self.guest_min..self.guest_max)
@@ -911,10 +921,16 @@ impl From<Vec<PhysicalUse>> for PhysicalInputs {
         if rows.len() == 1 {
             return Self::single(rows.pop().unwrap());
         }
-        let rows = rows.into_boxed_slice();
-        let first_ctx = &rows[0].range.span.buffer.ctx;
+        let group_rows = if rows.len() == 2 {
+            let mut it = rows.into_iter();
+            GroupRows::Two([it.next().unwrap(), it.next().unwrap()])
+        } else {
+            GroupRows::Many(rows.into_boxed_slice())
+        };
+        let rows_slice = group_rows.as_slice();
+        let first_ctx = &rows_slice[0].range.span.buffer.ctx;
         let ctx_ptr = Arc::as_ptr(first_ctx) as usize;
-        if rows
+        if rows_slice
             .iter()
             .all(|row| is_pure_private(row) && Arc::ptr_eq(&row.range.span.buffer.ctx, first_ctx))
         {
@@ -929,17 +945,18 @@ impl From<Vec<PhysicalUse>> for PhysicalInputs {
                 guest_buckets: [0; 4],
                 guest_pools: [0; 4],
                 plan: None,
-                rows: GroupRows::Many(rows),
+                rows: group_rows,
                 guest_chunks: smallvec::SmallVec::new(),
             })));
         }
-        let plan = Plan::new(&rows).map(Box::new);
+        let plan = Plan::new(rows_slice).map(Box::new);
         let (
             guest_envelope,
             guest_buckets,
             guest_chunks,
             has_guest_access,
             has_guest_writes,
+            has_non_guest_effect,
             scope,
         ) = match &plan {
             Some(plan) => (
@@ -948,31 +965,46 @@ impl From<Vec<PhysicalUse>> for PhysicalInputs {
                 spans_guest_chunks(&plan.guest_spans),
                 !plan.guest_spans.is_empty(),
                 plan.guest_writes,
+                plan.effects.iter().any(|e| e.guest_span == u32::MAX),
                 plan.scope,
             ),
             None => {
-                let has = rows.iter().any(|row| {
+                let has = rows_slice.iter().any(|row| {
                     plan::effect(row) && row.range.span.buffer.guest_origin.get().is_some()
                 });
+                let has_non_guest = rows_slice.iter().any(|row| {
+                    plan::effect(row) && row.range.span.buffer.guest_origin.get().is_none()
+                });
                 let chunks = if has {
-                    rows_guest_chunks(&rows)
+                    rows_guest_chunks(rows_slice)
                 } else {
                     smallvec::SmallVec::new()
                 };
-                (None, [u64::MAX; 4], chunks, has, has, Effects::default())
+                (
+                    None,
+                    [u64::MAX; 4],
+                    chunks,
+                    has,
+                    has,
+                    has_non_guest,
+                    Effects::default(),
+                )
             }
         };
         let (guest_pools, guest_pools_len, guest_pools_complete) = if has_guest_access {
-            collect_guest_pools(&rows)
+            collect_guest_pools(rows_slice)
         } else {
             ([0; 4], 0, true)
         };
-        let mut flags = 0u8;
+        let mut flags = 0u16;
         if has_guest_access {
             flags |= FLAG_HAS_GUEST_ACCESS;
         }
         if has_guest_writes {
             flags |= FLAG_HAS_GUEST_WRITES;
+        }
+        if has_non_guest_effect {
+            flags |= FLAG_HAS_NON_GUEST_EFFECT;
         }
         if plan.is_some() {
             flags |= FLAG_HAS_PLAN | FLAG_HAS_FAST_ADMIT;
@@ -998,7 +1030,7 @@ impl From<Vec<PhysicalUse>> for PhysicalInputs {
             guest_buckets,
             guest_pools,
             plan,
-            rows: GroupRows::Many(rows),
+            rows: group_rows,
             guest_chunks,
         })))
     }
@@ -1090,6 +1122,8 @@ impl PhysicalInputs {
         let mut flags = FLAG_HAS_FAST_ADMIT | FLAG_SINGLE_ROW;
         if pure_private {
             flags |= FLAG_PURE_PRIVATE;
+        } else if plan::effect(&row) && !has_guest_access {
+            flags |= FLAG_HAS_NON_GUEST_EFFECT;
         }
         if guest_pools_complete {
             flags |= FLAG_POOLS_COMPLETE;
@@ -1130,7 +1164,6 @@ impl PhysicalInputs {
     ) -> Result<Self, crate::Error> {
         let slice_size = slice.size();
         let mut ranges: smallvec::SmallVec<[Range<u64>; 8]> = smallvec::SmallVec::new();
-        let mut sorted_disjoint = true;
         for r in fixed_reads {
             let start = u64::from(r.start);
             let end = u64::from(r.end).min(slice_size);
@@ -1138,31 +1171,43 @@ impl PhysicalInputs {
                 continue;
             }
             if let Some(last) = ranges.last_mut() {
-                if start < last.start {
-                    sorted_disjoint = false;
-                } else if start <= last.end {
-                    last.end = last.end.max(end);
+                if start > last.end {
+                    ranges.push(start..end);
                     continue;
                 }
+                if start >= last.start {
+                    if end > last.end {
+                        last.end = end;
+                    }
+                    continue;
+                }
+            } else {
+                ranges.push(start..end);
+                continue;
             }
-            ranges.push(start..end);
+            // Out-of-order range: keep `ranges` sorted & merged inline without sorting later.
+            let mut idx = ranges.len();
+            while idx > 0 && ranges[idx - 1].end >= start {
+                idx -= 1;
+            }
+            if idx < ranges.len() && ranges[idx].start <= end {
+                let merged_start = ranges[idx].start.min(start);
+                let mut merged_end = ranges[idx].end.max(end);
+                let mut merge_end = idx + 1;
+                while merge_end < ranges.len() && ranges[merge_end].start <= merged_end {
+                    merged_end = merged_end.max(ranges[merge_end].end);
+                    merge_end += 1;
+                }
+                ranges[idx] = merged_start..merged_end;
+                if merge_end > idx + 1 {
+                    ranges.drain(idx + 1..merge_end);
+                }
+            } else {
+                ranges.insert(idx, start..end);
+            }
         }
         if ranges.is_empty() {
             return Ok(Self::default());
-        }
-        if !sorted_disjoint {
-            ranges.sort_unstable_by_key(|r| r.start);
-            let mut write = 0usize;
-            for read in 1..ranges.len() {
-                let r = ranges[read].clone();
-                if r.start <= ranges[write].end {
-                    ranges[write].end = ranges[write].end.max(r.end);
-                } else {
-                    write += 1;
-                    ranges[write] = r;
-                }
-            }
-            ranges.truncate(write + 1);
         }
         if ranges.len() == 1 {
             let r = &ranges[0];
@@ -1177,22 +1222,30 @@ impl PhysicalInputs {
                 read_role,
             }));
         }
-        let mut rows = Vec::with_capacity(ranges.len());
-        for r in &ranges {
+        let make_use = |r: &Range<u64>| -> Result<PhysicalUse, crate::Error> {
             let range = if r.start == 0 && r.end == slice_size {
                 slice.clone()
             } else {
                 slice.slice(r.start, r.end - r.start)?
             };
-            rows.push(PhysicalUse {
+            Ok(PhysicalUse {
                 range,
                 write: false,
                 read_role,
-            });
-        }
-        let rows = rows.into_boxed_slice();
+            })
+        };
+        let group_rows = if ranges.len() == 2 {
+            GroupRows::Two([make_use(&ranges[0])?, make_use(&ranges[1])?])
+        } else {
+            let mut rows = Vec::with_capacity(ranges.len());
+            for r in &ranges {
+                rows.push(make_use(r)?);
+            }
+            GroupRows::Many(rows.into_boxed_slice())
+        };
+        let rows_slice = group_rows.as_slice();
         let ctx_ptr = Arc::as_ptr(&slice.span.buffer.ctx) as usize;
-        if is_pure_private(&rows[0]) {
+        if is_pure_private(&rows_slice[0]) {
             return Ok(Self::from_groups(Inputs::One(Arc::new(Group {
                 flags: FLAG_PURE_PRIVATE | FLAG_HAS_FAST_ADMIT | FLAG_POOLS_COMPLETE,
                 guest_pools_len: 0,
@@ -1204,29 +1257,47 @@ impl PhysicalInputs {
                 guest_buckets: [0; 4],
                 guest_pools: [0; 4],
                 plan: None,
-                rows: GroupRows::Many(rows),
+                rows: group_rows,
                 guest_chunks: smallvec::SmallVec::new(),
             }))));
         }
-        let plan = Plan::from_single_slice_reads(slice, &rows).map(Box::new);
-        let (guest_envelope, guest_buckets, guest_chunks, has_guest_access, scope) = match &plan {
+        let plan = Plan::from_single_slice_reads(slice, rows_slice).map(Box::new);
+        let (
+            guest_envelope,
+            guest_buckets,
+            guest_chunks,
+            has_guest_access,
+            has_non_guest_effect,
+            scope,
+        ) = match &plan {
             Some(plan) => (
                 spans_envelope(&plan.guest_spans),
                 spans_buckets(&plan.guest_spans),
                 spans_guest_chunks(&plan.guest_spans),
                 !plan.guest_spans.is_empty(),
+                plan.effects.iter().any(|e| e.guest_span == u32::MAX),
                 plan.scope,
             ),
             None => {
-                let has = rows.iter().any(|row| {
+                let has = rows_slice.iter().any(|row| {
                     plan::effect(row) && row.range.span.buffer.guest_origin.get().is_some()
                 });
+                let has_non_guest = rows_slice.iter().any(|row| {
+                    plan::effect(row) && row.range.span.buffer.guest_origin.get().is_none()
+                });
                 let chunks = if has {
-                    rows_guest_chunks(&rows)
+                    rows_guest_chunks(rows_slice)
                 } else {
                     smallvec::SmallVec::new()
                 };
-                (None, [u64::MAX; 4], chunks, has, Effects::default())
+                (
+                    None,
+                    [u64::MAX; 4],
+                    chunks,
+                    has,
+                    has_non_guest,
+                    Effects::default(),
+                )
             }
         };
         let (guest_pools, guest_pools_len, guest_pools_complete) = if has_guest_access {
@@ -1243,9 +1314,12 @@ impl PhysicalInputs {
         } else {
             ([0; 4], 0, true)
         };
-        let mut flags = 0u8;
+        let mut flags = 0u16;
         if has_guest_access {
             flags |= FLAG_HAS_GUEST_ACCESS;
+        }
+        if has_non_guest_effect {
+            flags |= FLAG_HAS_NON_GUEST_EFFECT;
         }
         if plan.is_some() {
             flags |= FLAG_HAS_PLAN | FLAG_HAS_FAST_ADMIT;
@@ -1271,7 +1345,7 @@ impl PhysicalInputs {
             guest_buckets,
             guest_pools,
             plan,
-            rows: GroupRows::Many(rows),
+            rows: group_rows,
             guest_chunks,
         }))))
     }
@@ -1610,6 +1684,10 @@ impl PhysicalInputs {
                 inline.len = 0;
                 Self::from_groups(Inputs::One(unsafe { inline.buf[0].assume_init_read() }))
             }
+            2..=4 if total_len <= u32::MAX as usize => {
+                inline.rows = total_len as u32;
+                Self::from_groups(Inputs::Inline(inline))
+            }
             len => {
                 let count = usize::from(len);
                 inline.len = 0;
@@ -1682,7 +1760,7 @@ impl PhysicalInputs {
                     std::mem::size_of::<Group>()
                         + 2 * std::mem::size_of::<usize>()
                         + match &group.rows {
-                            GroupRows::One(_) => 0,
+                            GroupRows::One(_) | GroupRows::Two(_) => 0,
                             GroupRows::Many(rows) => std::mem::size_of_val(rows.as_ref()),
                         }
                         + if group.plan.is_none() {

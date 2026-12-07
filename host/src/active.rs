@@ -188,6 +188,38 @@ pub(crate) fn write_guest(addr: u64, data: &[u8]) -> Result<(), memory::Error> {
     with_space(|space| space.write(memory::GuestAddr::new(addr), data))
 }
 
+/// Fast-path guest little-endian read-modify-write (`width <= 8`) bypassing
+/// `SharedSpace` via a single `CpuGuard::try_fast_update_le` RCU lookup.
+#[inline]
+pub(crate) fn update_guest_le(
+    addr: u64,
+    width: usize,
+    update: impl FnOnce(u64) -> u64,
+) -> Result<(), memory::Error> {
+    if width == 0 {
+        return Ok(());
+    }
+    let mut update = Some(update);
+    let boot = current();
+    // SAFETY: `install` holds the exclusive `Boot` for this thread; reference
+    // ends before any fallback `with_space` call.
+    if unsafe {
+        (*boot).rest.cpu_guard.as_ref().is_some_and(|guard| {
+            guard.try_fast_update_le(addr, width, |word| update.take().unwrap()(word))
+        })
+    } {
+        return Ok(());
+    }
+    let update = update.take().unwrap();
+    with_space(|space| {
+        let address = memory::GuestAddr::new(addr);
+        let mut raw = [0u8; 8];
+        space.read(address, &mut raw[..width])?;
+        let next = update(u64::from_le_bytes(raw)).to_le_bytes();
+        space.write(address, &next[..width])
+    })
+}
+
 /// Raw pointer to the thread's immutable `Owners` allocation, valid for the
 /// lifetime of the active `Boot` frame without bouncing `Arc<Owners>` refcounts.
 #[inline(always)]

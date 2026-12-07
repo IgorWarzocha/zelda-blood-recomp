@@ -64,7 +64,7 @@ mod read;
 mod tables;
 pub(super) use payload::Payload;
 pub(in crate::graphics) use read::{BindingRead, BufferOwners, BufferProof};
-use std::sync::OnceLock;
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 pub(in crate::graphics) use tables::{BindingTable, DeferredHandles, TableSources};
 
@@ -72,13 +72,55 @@ static NEXT_TABLE_VERSION: AtomicU64 = AtomicU64::new(1);
 
 #[inline]
 fn next_table_version() -> u64 {
-    NEXT_TABLE_VERSION.fetch_add(1, Ordering::Relaxed)
+    const BLOCK: u64 = 1 << 16;
+    thread_local! {
+        static RANGE: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    }
+    RANGE.with(|cell| {
+        let (mut cur, mut end) = cell.get();
+        if cur == end {
+            cur = NEXT_TABLE_VERSION.fetch_add(BLOCK, Ordering::Relaxed);
+            end = cur + BLOCK;
+        }
+        cell.set((cur + 1, end));
+        cur
+    })
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub(crate) struct Range {
     pub address: u64,
     pub size: u64,
+}
+
+pub(crate) trait EmptyArray<const N: usize>: Sized + 'static {
+    const EMPTY: &'static [Self; N];
+}
+
+impl EmptyArray<18> for Range {
+    const EMPTY: &'static [Self; 18] = &[Range {
+        address: 0,
+        size: 0,
+    }; 18];
+}
+
+impl EmptyArray<16> for Range {
+    const EMPTY: &'static [Self; 16] = &[Range {
+        address: 0,
+        size: 0,
+    }; 16];
+}
+
+impl EmptyArray<32> for u64 {
+    const EMPTY: &'static [Self; 32] = &[0; 32];
+}
+
+impl EmptyArray<64> for u32 {
+    const EMPTY: &'static [Self; 64] = &[0; 64];
+}
+
+impl EmptyArray<8> for Table<u32, 64> {
+    const EMPTY: &'static [Self; 8] = &[const { Table::empty() }; 8];
 }
 
 #[derive(Clone, PartialEq)]
@@ -91,10 +133,11 @@ pub(crate) struct Bindings {
     pub roots: Table<Table<u32, 64>, 8>,
 }
 
-// Recorded launches retain snapshots. A write forks only its own table;
-// unchanged tables carry their identity into the next operand capture.
+// Recorded launches retain snapshots. `None` represents the immutable all-zero
+// version-0 table with zero heap allocations and zero refcount traffic on clone
+// or drop; mutating forks only the touched table.
 #[derive(Clone)]
-pub(crate) struct Table<T, const N: usize>(Arc<TableData<T, N>>);
+pub(crate) struct Table<T, const N: usize>(Option<Arc<TableData<T, N>>>);
 
 struct TableData<T, const N: usize> {
     values: [T; N],
@@ -111,64 +154,83 @@ impl<T: Clone, const N: usize> Clone for TableData<T, N> {
 }
 
 impl<T, const N: usize> Table<T, N> {
+    pub(crate) const fn empty() -> Self {
+        Self(None)
+    }
+
     // A capture pins only this monotonic version. Mutating a uniquely writable
     // table advances its version without cloning its inline values or allocating.
     #[inline]
     fn version(&self) -> u64 {
-        self.0.version
+        self.0.as_ref().map_or(0, |t| t.version)
     }
 
     #[inline]
     pub(crate) fn same_ptr(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-
-    fn zero_version(values: [T; N]) -> Self {
-        Self(Arc::new(TableData { values, version: 0 }))
+        match (&self.0, &other.0) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
     }
 }
 
-impl<T: Default, const N: usize> Default for Table<T, N> {
+impl<T: EmptyArray<N>, const N: usize> Default for Table<T, N> {
+    #[inline]
     fn default() -> Self {
-        Self(Arc::new(TableData {
-            values: std::array::from_fn(|_| T::default()),
-            version: next_table_version(),
-        }))
+        Self(None)
     }
 }
 
-impl<T: PartialEq, const N: usize> PartialEq for Table<T, N> {
+impl<T: PartialEq + EmptyArray<N>, const N: usize> PartialEq for Table<T, N> {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || self.0.values == other.0.values
+        self.same_ptr(other) || **self == **other
     }
 }
 
-impl<T, const N: usize> std::ops::Deref for Table<T, N> {
+impl<T: EmptyArray<N>, const N: usize> std::ops::Deref for Table<T, N> {
     type Target = [T; N];
     #[inline]
     fn deref(&self) -> &Self::Target {
-        &self.0.values
+        match &self.0 {
+            Some(table) => &table.values,
+            None => T::EMPTY,
+        }
     }
 }
 
-impl<T: Clone, const N: usize> std::ops::DerefMut for Table<T, N> {
+impl<T: Clone + EmptyArray<N>, const N: usize> std::ops::DerefMut for Table<T, N> {
     #[inline]
     fn deref_mut(&mut self) -> &mut Self::Target {
-        let table = Arc::make_mut(&mut self.0);
+        let arc = self.0.get_or_insert_with(|| {
+            Arc::new(TableData {
+                values: T::EMPTY.clone(),
+                version: 0,
+            })
+        });
+        let table = Arc::make_mut(arc);
         table.version = next_table_version();
         &mut table.values
     }
 }
 
 /// 2-level COW table for 128-entry descriptor tables (4 chunks × 32 entries =
-/// 256 bytes per COW copy instead of 1032 bytes).
+/// 256 bytes per COW copy instead of 1032 bytes). Untouched chunks stay `None`
+/// so Stage clone/drop avoids bouncing global empty-chunk Arc refcounts.
 #[derive(Clone)]
 pub(crate) struct ChunkedTable<T, const CHUNK: usize, const CHUNKS: usize> {
-    chunks: [Arc<[T; CHUNK]>; CHUNKS],
+    chunks: [Option<Arc<[T; CHUNK]>>; CHUNKS],
     version: u64,
 }
 
 impl<T, const CHUNK: usize, const CHUNKS: usize> ChunkedTable<T, CHUNK, CHUNKS> {
+    pub(crate) const fn empty() -> Self {
+        Self {
+            chunks: [const { None }; CHUNKS],
+            version: 0,
+        }
+    }
+
     #[inline]
     fn version(&self) -> u64 {
         self.version
@@ -176,17 +238,31 @@ impl<T, const CHUNK: usize, const CHUNKS: usize> ChunkedTable<T, CHUNK, CHUNKS> 
 
     #[inline]
     pub(crate) fn same_chunk(&self, other: &Self, chunk: usize) -> bool {
-        Arc::ptr_eq(&self.chunks[chunk], &other.chunks[chunk])
+        match (&self.chunks[chunk], &other.chunks[chunk]) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
     }
 }
 
-impl<T: Clone + PartialEq, const CHUNK: usize, const CHUNKS: usize> ChunkedTable<T, CHUNK, CHUNKS> {
+impl<T: EmptyArray<CHUNK>, const CHUNK: usize, const CHUNKS: usize> ChunkedTable<T, CHUNK, CHUNKS> {
+    #[inline]
+    pub(crate) fn chunk_slice(&self, chunk: usize) -> &[T; CHUNK] {
+        self.chunks[chunk].as_deref().unwrap_or(T::EMPTY)
+    }
+}
+
+impl<T: Copy + PartialEq + EmptyArray<CHUNK>, const CHUNK: usize, const CHUNKS: usize>
+    ChunkedTable<T, CHUNK, CHUNKS>
+{
     #[inline]
     pub(crate) fn set(&mut self, index: usize, value: T) {
         let chunk = index / CHUNK;
         let offset = index % CHUNK;
-        if self.chunks[chunk][offset] != value {
-            Arc::make_mut(&mut self.chunks[chunk])[offset] = value;
+        if self.chunk_slice(chunk)[offset] != value {
+            let arc = self.chunks[chunk].get_or_insert_with(|| Arc::new(*T::EMPTY));
+            Arc::make_mut(arc)[offset] = value;
             self.version = next_table_version();
         }
     }
@@ -202,9 +278,9 @@ impl<T: Clone + PartialEq, const CHUNK: usize, const CHUNKS: usize> ChunkedTable
             let offset = cursor % CHUNK;
             let take = (CHUNK - offset).min(remaining.len());
             let slice = &remaining[..take];
-            if &self.chunks[chunk][offset..offset + take] != slice {
-                Arc::make_mut(&mut self.chunks[chunk])[offset..offset + take]
-                    .clone_from_slice(slice);
+            if &self.chunk_slice(chunk)[offset..offset + take] != slice {
+                let arc = self.chunks[chunk].get_or_insert_with(|| Arc::new(*T::EMPTY));
+                Arc::make_mut(arc)[offset..offset + take].copy_from_slice(slice);
                 changed = true;
             }
             cursor += take;
@@ -214,55 +290,83 @@ impl<T: Clone + PartialEq, const CHUNK: usize, const CHUNKS: usize> ChunkedTable
             self.version = next_table_version();
         }
     }
+
+    /// Merge masked slots of `chunk` from `other` with at most one COW fork.
+    /// Returns `true` if any slot in this chunk changed.
+    #[inline]
+    pub(crate) fn merge_chunk_bits(&mut self, chunk: usize, bits: u32, other: &Self) -> bool {
+        if bits == 0 || self.same_chunk(other, chunk) {
+            return false;
+        }
+        if bits == u32::MAX {
+            if self.chunk_slice(chunk) == other.chunk_slice(chunk) {
+                return false;
+            }
+            self.chunks[chunk] = other.chunks[chunk].clone();
+            return true;
+        }
+        let src = other.chunk_slice(chunk);
+        let cur = self.chunk_slice(chunk);
+        let mut rem = bits;
+        let mut first_diff = None;
+        while rem != 0 {
+            let idx = rem.trailing_zeros() as usize;
+            rem &= rem - 1;
+            if cur[idx] != src[idx] {
+                first_diff = Some((idx, rem));
+                break;
+            }
+        }
+        let Some((idx, mut rem)) = first_diff else {
+            return false;
+        };
+        let arc = self.chunks[chunk].get_or_insert_with(|| Arc::new(*T::EMPTY));
+        let dst = Arc::make_mut(arc);
+        dst[idx] = src[idx];
+        while rem != 0 {
+            let i = rem.trailing_zeros() as usize;
+            rem &= rem - 1;
+            dst[i] = src[i];
+        }
+        true
+    }
+
+    #[inline]
+    pub(crate) fn bump_version(&mut self) {
+        self.version = next_table_version();
+    }
 }
 
-impl<T, const CHUNK: usize, const CHUNKS: usize> std::ops::Index<usize>
+impl<T: EmptyArray<CHUNK>, const CHUNK: usize, const CHUNKS: usize> std::ops::Index<usize>
     for ChunkedTable<T, CHUNK, CHUNKS>
 {
     type Output = T;
     #[inline]
     fn index(&self, index: usize) -> &Self::Output {
-        &self.chunks[index / CHUNK][index % CHUNK]
+        &self.chunk_slice(index / CHUNK)[index % CHUNK]
     }
 }
 
-impl<T: PartialEq, const CHUNK: usize, const CHUNKS: usize> PartialEq
+impl<T: PartialEq + EmptyArray<CHUNK>, const CHUNK: usize, const CHUNKS: usize> PartialEq
     for ChunkedTable<T, CHUNK, CHUNKS>
 {
     fn eq(&self, other: &Self) -> bool {
-        self.chunks
-            .iter()
-            .zip(&other.chunks)
-            .all(|(a, b)| Arc::ptr_eq(a, b) || a == b)
+        (0..CHUNKS)
+            .all(|i| self.same_chunk(other, i) || self.chunk_slice(i) == other.chunk_slice(i))
     }
-}
-
-fn empty_bindings() -> &'static Bindings {
-    static EMPTY: OnceLock<Bindings> = OnceLock::new();
-    EMPTY.get_or_init(|| {
-        let chunk = Arc::new([0u64; 32]);
-        let root = Table::zero_version([0u32; 64]);
-        Bindings {
-            ubo: Table::zero_version([Range::default(); 18]),
-            ssbo: Table::zero_version([Range::default(); 16]),
-            textures: ChunkedTable {
-                chunks: std::array::from_fn(|_| Arc::clone(&chunk)),
-                version: 0,
-            },
-            samplers: ChunkedTable {
-                chunks: std::array::from_fn(|_| Arc::clone(&chunk)),
-                version: 0,
-            },
-            images: Table::zero_version([0u64; 32]),
-            roots: Table::zero_version(std::array::from_fn(|_| root.clone())),
-        }
-    })
 }
 
 impl Default for Bindings {
     #[inline]
     fn default() -> Self {
-        empty_bindings().clone()
+        Self {
+            ubo: Table::empty(),
+            ssbo: Table::empty(),
+            textures: ChunkedTable::empty(),
+            samplers: ChunkedTable::empty(),
+            images: Table::empty(),
+            roots: Table::empty(),
+        }
     }
 }
 

@@ -1,5 +1,5 @@
 //! The same typed immediate binding write serves both SDK entry routes.
-use super::{Registers, Slot, Value};
+use super::{Registers, Slot};
 use crate::graphics::guest_commands::arguments::{self, Invalid};
 use crate::graphics::guest_shaders::Range;
 
@@ -101,11 +101,11 @@ impl Write {
         }
     }
 
+    #[inline]
     pub(in crate::graphics::guest_commands) fn apply(self, registers: &mut Registers) {
-        let value = match self.value {
-            Scalar::Buffer(v) => Value::Buffer(v),
-            Scalar::Handle(v) => Value::Handle(v),
-        };
-        registers.set(self.stage, self.slot, value);
+        match self.value {
+            Scalar::Buffer(v) => registers.set_buffer(self.stage, self.slot, v),
+            Scalar::Handle(v) => registers.set_handle(self.stage, self.slot, v),
+        }
     }
 }

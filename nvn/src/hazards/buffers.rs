@@ -74,6 +74,7 @@ impl Buffer {
 pub(crate) struct Hazards {
     buffers: HashMap<vk::Buffer, Buffer, BuildHasherDefault<HandleHasher>>,
     has_writers: bool,
+    read_only_stream: bool,
 }
 
 thread_local! {
@@ -128,6 +129,16 @@ impl Hazards {
         self.has_writers
     }
 
+    #[inline]
+    pub(crate) fn set_read_only_stream(&mut self, read_only: bool) {
+        self.read_only_stream = read_only;
+    }
+
+    #[inline]
+    pub(crate) fn is_read_only_stream(&self) -> bool {
+        self.read_only_stream
+    }
+
     pub(crate) fn access(
         &mut self,
         visit: impl FnMut(&mut dyn FnMut(&Span, Scope)),
@@ -153,7 +164,7 @@ impl Hazards {
         barriers: &mut BufferBarriers,
     ) {
         debug_assert!(!scope.write);
-        if span.len == 0 {
+        if self.read_only_stream || span.len == 0 {
             return;
         }
         let prior = self.buffers.entry(span.buffer.handle).or_default();
@@ -321,6 +332,9 @@ impl Hazards {
     /// An original helper already emitted the acquire for this exact read.
     pub(crate) fn acquired_read(&mut self, span: &Span, scope: Scope) {
         debug_assert!(!scope.write);
+        if self.read_only_stream || span.len == 0 {
+            return;
+        }
         let prior = self.buffers.entry(span.buffer.handle).or_default();
         let (a, b) = (span.offset, span.offset + span.len);
         if !prior.writers.is_empty() {
@@ -332,5 +346,6 @@ impl Hazards {
     pub(crate) fn clear(&mut self) {
         self.buffers.clear();
         self.has_writers = false;
+        self.read_only_stream = false;
     }
 }

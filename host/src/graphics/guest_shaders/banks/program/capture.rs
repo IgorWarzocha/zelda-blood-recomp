@@ -7,6 +7,7 @@ use std::hash::Hasher;
 const THREAD_SPARSE_CACHE_SETS: usize = 512;
 const THREAD_SPARSE_CACHE_WAYS: usize = 4;
 const THREAD_SPARSE_CACHE_LEN: usize = THREAD_SPARSE_CACHE_SETS * THREAD_SPARSE_CACHE_WAYS;
+const THREAD_SPARSE_SEEN_LEN: usize = 256;
 
 struct SparseCacheEntry {
     hash: u64,
@@ -15,20 +16,30 @@ struct SparseCacheEntry {
 
 struct ThreadSparse {
     scratch: Vec<(u16, u32)>,
+    /// Compact 16 KB L1-hot SoA tags parallel to `entries` (`0` = empty).
+    tags: Vec<u64>,
     entries: Vec<Option<SparseCacheEntry>>,
+    /// 2-hit admission filter preventing 1-shot per-object sparse banks from
+    /// evicting warm multi-hit entries and dropping `Arc<sparse::Value>` on workers.
+    seen: [u64; THREAD_SPARSE_SEEN_LEN],
+    retired: Vec<nvn::SparseData>,
 }
 
 impl ThreadSparse {
     const fn new() -> Self {
         Self {
             scratch: Vec::new(),
+            tags: Vec::new(),
             entries: Vec::new(),
+            seen: [0; THREAD_SPARSE_SEEN_LEN],
+            retired: Vec::new(),
         }
     }
 
     #[inline]
     fn ensure_init(&mut self) {
         if self.entries.is_empty() {
+            self.tags.resize(THREAD_SPARSE_CACHE_LEN, 0);
             self.entries.resize_with(THREAD_SPARSE_CACHE_LEN, || None);
         }
     }
@@ -61,13 +72,17 @@ fn sparse_words_hash(len: usize, words: &[(u16, u32)]) -> u64 {
 /// Intern `words` and return the scratch buffer in a single `THREAD_SPARSE` borrow.
 fn intern_and_return_sparse_data(len: usize, words: Vec<(u16, u32)>) -> nvn::SparseData {
     let hash = sparse_words_hash(len, &words);
+    let tag = hash.max(1);
     let base = ((hash as usize) & (THREAD_SPARSE_CACHE_SETS - 1)) * THREAD_SPARSE_CACHE_WAYS;
-    let mut evicted = None;
+    let mut flush_retired: Option<Vec<nvn::SparseData>> = None;
     let data = THREAD_SPARSE.with(|cell| {
         let mut tl = cell.borrow_mut();
-        if !tl.entries.is_empty() {
+        if !tl.tags.is_empty() {
             for way in 0..THREAD_SPARSE_CACHE_WAYS {
                 let idx = base + way;
+                if tl.tags[idx] != tag {
+                    continue;
+                }
                 if let Some(entry) = &tl.entries[idx]
                     && entry.hash == hash
                     && entry.data.len() == len
@@ -75,6 +90,7 @@ fn intern_and_return_sparse_data(len: usize, words: Vec<(u16, u32)>) -> nvn::Spa
                 {
                     let data = entry.data.clone();
                     if way != 0 {
+                        tl.tags.swap(base, idx);
                         tl.entries.swap(base, idx);
                     }
                     tl.put_scratch(words);
@@ -83,17 +99,31 @@ fn intern_and_return_sparse_data(len: usize, words: Vec<(u16, u32)>) -> nvn::Spa
             }
         }
         let data = nvn::SparseData::new_prevalidated_sorted(len, words.to_vec());
-        tl.ensure_init();
-        evicted = tl.entries[base + THREAD_SPARSE_CACHE_WAYS - 1].take();
-        tl.entries[base..base + THREAD_SPARSE_CACHE_WAYS].rotate_right(1);
-        tl.entries[base] = Some(SparseCacheEntry {
-            hash,
-            data: data.clone(),
-        });
+        let seen_slot = (hash as usize) & (THREAD_SPARSE_SEEN_LEN - 1);
+        let promote = tl.seen[seen_slot] == tag;
+        tl.seen[seen_slot] = tag;
+        if promote {
+            tl.ensure_init();
+            if let Some(evicted) = tl.entries[base + THREAD_SPARSE_CACHE_WAYS - 1].take() {
+                tl.retired.push(evicted.data);
+                if tl.retired.len() >= 32 {
+                    flush_retired = Some(std::mem::take(&mut tl.retired));
+                }
+            }
+            tl.tags[base..base + THREAD_SPARSE_CACHE_WAYS].rotate_right(1);
+            tl.entries[base..base + THREAD_SPARSE_CACHE_WAYS].rotate_right(1);
+            tl.tags[base] = tag;
+            tl.entries[base] = Some(SparseCacheEntry {
+                hash,
+                data: data.clone(),
+            });
+        }
         tl.put_scratch(words);
         data
     });
-    drop(evicted);
+    if let Some(batch) = flush_retired {
+        crate::graphics::guest_commands::offload_drop(batch);
+    }
     data
 }
 
@@ -288,7 +318,11 @@ impl Bytes {
                         } else {
                             // Overlapping dense destinations must replay the
                             // prefix; each run cannot borrow its own words.
-                            unchanged.write(&mut rebuilt, &unchanged.sources(input, sparse))?;
+                            unchanged.write(
+                                &mut rebuilt,
+                                &unchanged.sources(input, sparse),
+                                None,
+                            )?;
                         }
                     }
                     out = Some(rebuilt);
@@ -301,7 +335,7 @@ impl Bytes {
                 if same && let Some(prior) = prior {
                     run.copy_sparse(out, prior, &mut prior_cursor);
                 } else {
-                    run.write(out, &sources)?;
+                    run.write(out, &sources, proof.as_ref().map(|p| p.symbols()))?;
                 }
             }
         }

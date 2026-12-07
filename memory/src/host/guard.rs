@@ -1069,6 +1069,60 @@ impl CpuGuard {
         true
     }
 
+    /// Lock-free RCU single-lookup canonical little-endian read-modify-write
+    /// (`width <= 8`) bypassing `SharedSpace` when unguarded and outside
+    /// watched / pending-generation ranges.
+    #[inline]
+    pub fn try_fast_update_le(
+        &self,
+        address: u64,
+        width: usize,
+        update: impl FnOnce(u64) -> u64,
+    ) -> bool {
+        if width == 0 {
+            return true;
+        }
+        if width > 8 {
+            return false;
+        }
+        let size = width as u64;
+        let Some(end) = address.checked_add(size) else {
+            return false;
+        };
+        let Ok((page_start, page_end)) = span(address, size) else {
+            return false;
+        };
+        let Some(guard) = self.enter_fast_read() else {
+            return false;
+        };
+        let snap = guard.snap;
+        if snap.overlaps_guarded(page_start, page_end)
+            || snap.overlaps_pending_generations(page_start, page_end)
+            || snap.overlaps_watched(page_start, page_end)
+        {
+            return false;
+        }
+        let Some(region) = snap.find_region_cached(self.0.guard_id, address, end) else {
+            return false;
+        };
+        if !region.readable || !region.writable {
+            return false;
+        }
+        let target = if region.native {
+            let Some(canon) = region.canonical else {
+                return false;
+            };
+            canon + (address - region.start)
+        } else {
+            address
+        };
+        let mut raw = [0u8; 8];
+        unsafe { super::cpu_io::atomic_read_bytes(target, &mut raw[..width]) };
+        let next = update(u64::from_le_bytes(raw)).to_le_bytes();
+        unsafe { super::cpu_io::atomic_write_bytes(target, &next[..width]) };
+        true
+    }
+
     pub fn overlaps(&self, address: u64, size: u64) -> bool {
         if !self.may_overlap_fast(address, size) {
             return false;

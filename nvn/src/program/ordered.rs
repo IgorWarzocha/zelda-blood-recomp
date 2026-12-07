@@ -392,13 +392,41 @@ pub(super) fn collect(
     ops: &[Op],
     raw: &Arc<super::accesses::Rows>,
 ) -> (Vec<AccessPoint>, Publication, Vec<usize>, bool) {
+    #[inline]
+    fn insert_small<T: Copy + Eq + std::hash::Hash, const N: usize>(
+        inline: &mut smallvec::SmallVec<[T; N]>,
+        overflow: &mut Option<FastHashSet<T>>,
+        value: T,
+    ) -> bool {
+        if let Some(set) = overflow {
+            return set.insert(value);
+        }
+        if inline.contains(&value) {
+            return false;
+        }
+        if inline.len() < N {
+            inline.push(value);
+        } else {
+            let mut set = FastHashSet::with_capacity_and_hasher(N * 2, Default::default());
+            for &existing in inline.iter() {
+                set.insert(existing);
+            }
+            set.insert(value);
+            *overflow = Some(set);
+        }
+        true
+    }
+
     let mut publication = Publication::default();
     let mut writes = ImageFootprint::default();
-    let mut local = FastHashSet::default();
+    let mut local_inline = smallvec::SmallVec::<[u64; 16]>::new();
+    let mut local_overflow = None;
     let mut step = ImageFootprint::default();
-    let mut seen_materials = FastHashSet::default();
-    let mut seen_imports = FastHashSet::default();
-    let mut points = Vec::new();
+    let mut seen_materials_inline = smallvec::SmallVec::<[usize; 16]>::new();
+    let mut seen_materials_overflow = None;
+    let mut seen_imports_inline = smallvec::SmallVec::<[(usize, usize); 8]>::new();
+    let mut seen_imports_overflow = None;
+    let mut points = Vec::with_capacity(ops.len());
     let mut late_launches = Vec::new();
     let mut has_scene = false;
     let mut cursor = 0;
@@ -416,15 +444,10 @@ pub(super) fn collect(
         };
         let has_materials = match op {
             Op::Launch(launch) => {
-                let late = launch.needs_materials();
-                if late {
+                if launch.needs_materials() {
                     late_launches.push(index);
                 }
-                late || launch
-                    .materials()
-                    .iter()
-                    .flatten()
-                    .any(|m| m.texture_accesses().len() != 0)
+                launch.has_materials()
             }
             _ => false,
         };
@@ -456,14 +479,21 @@ pub(super) fn collect(
         }
         // Publication needs membership at surface granularity and geometry
         // only for writes. Alias planning still gets *every* use at its op.
-        for group in point
-            .materials()
-            .iter()
-            .flatten()
-            .filter(|g| seen_materials.insert(g.identity()))
-        {
+        for group in point.materials().iter().flatten().filter(|g| {
+            insert_small(
+                &mut seen_materials_inline,
+                &mut seen_materials_overflow,
+                g.identity(),
+            )
+        }) {
             for surfaces in group.import_surfaces() {
-                if !surfaces.is_empty() && seen_imports.insert(surfaces.dedup_key()) {
+                if !surfaces.is_empty()
+                    && insert_small(
+                        &mut seen_imports_inline,
+                        &mut seen_imports_overflow,
+                        surfaces.dedup_key(),
+                    )
+                {
                     publication.import_materials.push(surfaces);
                 }
             }
@@ -478,7 +508,11 @@ pub(super) fn collect(
             }
         }
         for access in images.into_iter().flat_map(|effects| effects.iter()) {
-            if local.insert(access.surface.identity()) {
+            if insert_small(
+                &mut local_inline,
+                &mut local_overflow,
+                access.surface.identity(),
+            ) {
                 publication.local.push(access.surface.clone());
             }
             if access.write {

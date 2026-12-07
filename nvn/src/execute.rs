@@ -107,6 +107,7 @@ pub(crate) struct GuestSummary {
     pub(crate) known_complete: bool,
     pub(crate) writes: bool,
     pub(crate) any_access: bool,
+    pub(crate) has_non_guest: bool,
 }
 
 fn fold_guest_operands(summary: &mut GuestSummary, operands: &[crate::hazards::Use]) {
@@ -128,7 +129,11 @@ fn fold_guest_operands(summary: &mut GuestSummary, operands: &[crate::hazards::U
                     );
                     summary.has_envelope = true;
                 }
+            } else if operand.span.len != 0 {
+                summary.has_non_guest = true;
             }
+        } else if operand.span.len != 0 {
+            summary.has_non_guest = true;
         }
     }
 }
@@ -142,8 +147,12 @@ fn summarize_guest(packet: &ShaderPacket, operands: &[crate::hazards::Use]) -> G
         known_complete: true,
         writes: false,
         any_access: false,
+        has_non_guest: false,
     };
     for group in buffers::groups(packet) {
+        if group.has_non_guest_effect() {
+            summary.has_non_guest = true;
+        }
         if !group.has_guest_access() {
             continue;
         }
@@ -167,6 +176,22 @@ fn summarize_guest(packet: &ShaderPacket, operands: &[crate::hazards::Use]) -> G
     summary
 }
 
+fn classify_materials(packet: &ShaderPacket) -> (bool, bool) {
+    let mut needs = false;
+    let mut has = false;
+    for m in packet.materials.iter().flatten() {
+        if m.ordered_count() != 0 {
+            needs = true;
+            has = true;
+            break;
+        }
+        if !has && m.texture_accesses().len() != 0 {
+            has = true;
+        }
+    }
+    (needs, has)
+}
+
 pub(crate) struct Launch {
     pub samples: Option<crate::Samples>,
     pipeline: Pipeline,
@@ -174,6 +199,8 @@ pub(crate) struct Launch {
     action: Action,
     buffer_stages: vk::PipelineStageFlags2,
     buffer_writes: bool,
+    needs_materials: bool,
+    has_materials: bool,
     buffer_scope: crate::hazards::BufferScope,
     buffer_operands: smallvec::SmallVec<[crate::hazards::Use; 4]>,
     guest_summary: GuestSummary,
@@ -233,12 +260,14 @@ impl Launch {
     pub(crate) fn qualifiers(&self) -> &[Arc<dyn crate::TextureQualifier>] {
         &self.packet.qualifiers
     }
+    #[inline]
     pub(crate) fn needs_materials(&self) -> bool {
-        self.packet
-            .materials
-            .iter()
-            .flatten()
-            .any(|m| m.ordered_count() != 0)
+        self.needs_materials
+    }
+
+    #[inline]
+    pub(crate) fn has_materials(&self) -> bool {
+        self.has_materials
     }
 
     pub(crate) fn bind_materials(&self, resolved: &[MaterialBinding]) -> Result<Arc<Self>, Error> {
@@ -262,6 +291,7 @@ impl Launch {
             self.resources
                 .rebind(plan.as_ref(), &self.pipeline, &packet, &self.action)?;
         let guest_summary = summarize_guest(&packet, self.buffer_operands());
+        let (needs_materials, has_materials) = classify_materials(&packet);
         Ok(Arc::new(Self {
             resources,
             plan: self.plan.clone(),
@@ -273,6 +303,8 @@ impl Launch {
             action: self.action.clone(),
             buffer_stages: self.buffer_stages,
             buffer_writes: self.buffer_writes,
+            needs_materials,
+            has_materials,
             buffer_scope: self.buffer_scope,
             buffer_operands: self.buffer_operands.clone(),
             guest_summary,
@@ -500,6 +532,7 @@ impl Recorder<'_> {
         }
         let resources = LaunchPlan::prepare(plan, p, &packet, &action)?;
         fold_guest_operands(&mut guest_summary, &operands);
+        let (needs_materials, has_materials) = classify_materials(&packet);
         let launch = Arc::new(Launch {
             resources,
             plan: plan.map(LaunchPlan::downgrade),
@@ -511,6 +544,8 @@ impl Recorder<'_> {
             action,
             buffer_stages,
             buffer_writes,
+            needs_materials,
+            has_materials,
             buffer_scope,
             buffer_operands: operands,
             guest_summary,

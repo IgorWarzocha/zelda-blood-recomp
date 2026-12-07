@@ -219,7 +219,7 @@ impl<'a> TableSources<'a> {
             }
             return false;
         }
-        let mut symbols: SmallVec<[(usize, u64); 8]> = SmallVec::new();
+        let mut symbols: SmallVec<[(usize, u64); 16]> = SmallVec::new();
         if self.deferred != 0
             && let Some(values) = self.values
         {
@@ -244,7 +244,14 @@ impl<'a> TableSources<'a> {
 
 pub(super) struct TableProof {
     parts: OwnerProof,
-    symbols: SmallVec<[(usize, u64); 8]>,
+    symbols: SmallVec<[(usize, u64); 16]>,
+}
+
+impl TableProof {
+    #[inline]
+    pub(super) fn symbols(&self) -> &[(usize, u64)] {
+        &self.symbols
+    }
 }
 
 pub(super) type OwnerProof = SmallVec<[(u128, u64); 3]>;

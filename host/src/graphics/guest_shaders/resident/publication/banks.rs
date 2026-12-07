@@ -37,6 +37,7 @@ struct ThreadSpanEntry {
     checked_revision: u64,
 }
 
+#[derive(Clone)]
 struct QualifiedBanksMemo {
     banks: std::sync::Weak<Banks>,
     extents_ptr: usize,
@@ -55,6 +56,8 @@ fn qualified_memo_tag(banks_ptr: usize, extents_ptr: usize) -> u64 {
 }
 
 pub(super) struct ThreadSpans {
+    /// Inline L1-hot MRU memo checked before probing the 8 KB `memo_tags` table.
+    last_memo: Option<QualifiedBanksMemo>,
     /// Compact L1-hot `(start, end)` bounds parallel to `spans` (`EMPTY_SPAN_BOUND`
     /// when empty) so span scans never chase `Arc` pointers inside `BindingSpan`.
     bounds: [(u64, u64); THREAD_SPAN_CACHE_LEN],
@@ -68,6 +71,7 @@ pub(super) struct ThreadSpans {
 impl ThreadSpans {
     pub(super) const fn new() -> Self {
         Self {
+            last_memo: None,
             bounds: [EMPTY_SPAN_BOUND; THREAD_SPAN_CACHE_LEN],
             spans: [const { None }; THREAD_SPAN_CACHE_LEN],
             len: 0,
@@ -77,6 +81,7 @@ impl ThreadSpans {
     }
 
     pub(super) fn clear(&mut self) {
+        self.last_memo = None;
         for i in 0..self.len {
             self.bounds[i] = EMPTY_SPAN_BOUND;
             self.spans[i] = None;
@@ -102,12 +107,14 @@ impl ThreadSpans {
         if i == 0 {
             return;
         }
-        if i <= 3 {
+        if i <= 7 {
             self.bounds[..=i].rotate_right(1);
             self.spans[..=i].rotate_right(1);
         } else {
-            self.bounds.swap(0, i);
-            self.spans.swap(0, i);
+            self.bounds.swap(7, i);
+            self.spans.swap(7, i);
+            self.bounds[..=7].rotate_right(1);
+            self.spans[..=7].rotate_right(1);
         }
     }
 
@@ -188,6 +195,7 @@ impl ThreadSpans {
     }
 
     fn insert_memo(&mut self, memo_base: usize, tag: u64, fresh: QualifiedBanksMemo) {
+        self.last_memo = Some(fresh.clone());
         self.ensure_memo();
         for way in 0..THREAD_QUALIFIED_MEMO_WAYS {
             let idx = memo_base + way;
@@ -242,6 +250,16 @@ pub(in crate::graphics::guest_shaders) fn user_banks_qualified(
     let mut mask = 0u32;
     let mut misses: smallvec::SmallVec<[(u8, Range, u64); 8]> = smallvec::SmallVec::new();
     let memo_hit = super::with_thread_spans_for_device(device, |cache| {
+        if let Some(m) = &cache.last_memo
+            && m.banks.as_ptr() == banks_ptr
+            && m.extents_ptr == extents_ptr
+            && m.extents_len == extents_len
+            && m.page_table == page_table
+            && m.cut == cut
+            && m.revision == revision
+        {
+            return Some(m.mask);
+        }
         if !cache.memo_tags.is_empty() {
             for way in 0..THREAD_QUALIFIED_MEMO_WAYS {
                 let idx = memo_base + way;
@@ -257,6 +275,7 @@ pub(in crate::graphics::guest_shaders) fn user_banks_qualified(
                     && m.revision == revision
                 {
                     let hit = m.mask;
+                    cache.last_memo = Some(m.clone());
                     if way != 0 {
                         cache.memo_tags.swap(memo_base, idx);
                         cache.qualified_memo.swap(memo_base, idx);

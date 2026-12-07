@@ -254,6 +254,18 @@ impl Footprint {
         let groups = std::mem::take(&mut self.groups);
         recycle_groups_map(groups);
         coalesce(&mut self.input);
+        if self.writes.is_empty() {
+            let cpu = crate::CpuInputs::project(
+                self.input.into_iter().map(|(start, end)| BufferAccess {
+                    address: start,
+                    size: end - start,
+                    read: true,
+                    write: false,
+                }),
+                mappings,
+            );
+            return (cpu, 0);
+        }
         coalesce(&mut self.writes);
         let mut writers = 0;
         let cpu = crate::CpuInputs::project(

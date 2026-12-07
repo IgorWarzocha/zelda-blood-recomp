@@ -156,6 +156,7 @@ mod program {
                 picks: Vec::new(),
                 dependencies: BTreeSet::new(),
                 scalar: self.scalar.clone(),
+                compiled_picks: std::sync::OnceLock::new(),
             };
             for (index, group) in descriptors.images.iter().enumerate() {
                 if group.declaration.kind != n::ImageKind::Sampled {
@@ -588,6 +589,9 @@ pub(in crate::graphics::guest_shaders) struct Plan {
     picks: Vec<Pick>,
     dependencies: BTreeSet<BankWord>,
     scalar: n::ScalarProgram,
+    /// Compiled pick expressions depend only on `self.dependencies` and `self.picks`,
+    /// never on descriptor rows; cache once per `Plan` across wide-material refreshes.
+    compiled_picks: std::sync::OnceLock<Arc<[CompiledPick]>>,
 }
 
 #[derive(PartialEq)]
@@ -650,87 +654,99 @@ impl Plan {
         if first == fixed.len() {
             return None;
         }
-        let dep_words: Vec<BankWord> = self.dependencies.iter().copied().collect();
-        let compiled_picks: Box<[CompiledPick]> = self
-            .picks
-            .iter()
-            .enumerate()
-            .map(|(pick_idx, pick)| match &pick.source {
-                PickSource::Handle(n::ImageHandleValue::Scalar(expr)) => CompiledPick::Scalar(
-                    compile_term(&dep_words, expr, scalar_expr_id(pick_idx, 0, 0)),
-                ),
-                PickSource::Handle(n::ImageHandleValue::Loaded(loads)) => CompiledPick::Loaded(
-                    loads
-                        .iter()
-                        .enumerate()
-                        .map(|(load_idx, load)| {
-                            let root = &load.root;
-                            let low_idx = dep_word_index(&dep_words, (root.bank, root.byte));
-                            let high_idx = root
-                                .byte
-                                .checked_add(4)
-                                .and_then(|b| dep_word_index(&dep_words, (root.bank, b)));
-                            let terms: Box<[CompiledTerm]> = root
-                                .extent
-                                .displacement
-                                .as_ref()
-                                .map(|disp| {
-                                    disp.terms
-                                        .iter()
-                                        .enumerate()
-                                        .map(|(term_idx, term)| {
-                                            compile_term(
-                                                &dep_words,
-                                                term,
-                                                scalar_expr_id(pick_idx, load_idx, term_idx),
-                                            )
-                                        })
-                                        .collect()
-                                })
-                                .unwrap_or_default();
-                            CompiledLoad {
-                                low_idx,
-                                high_idx,
-                                terms,
-                            }
-                        })
-                        .collect(),
-                ),
-                PickSource::Strided {
-                    load,
-                    written_bounds,
-                } => {
-                    let lo_idx = dep_word_index(&dep_words, (0, load.ssbo_byte));
-                    let hi_idx = load
-                        .ssbo_byte
-                        .checked_add(4)
-                        .and_then(|b| dep_word_index(&dep_words, (0, b)));
-                    let sz_idx = load
-                        .ssbo_byte
-                        .checked_add(8)
-                        .and_then(|b| dep_word_index(&dep_words, (0, b)));
-                    let wb = written_bounds
-                        .iter()
-                        .map(|&(w_byte, min_size)| {
-                            let wl = dep_word_index(&dep_words, (0, w_byte));
-                            let wh = w_byte
+        let compiled_picks = self
+            .compiled_picks
+            .get_or_init(|| {
+                let dep_words: Vec<BankWord> = self.dependencies.iter().copied().collect();
+                self.picks
+                    .iter()
+                    .enumerate()
+                    .map(|(pick_idx, pick)| match &pick.source {
+                        PickSource::Handle(n::ImageHandleValue::Scalar(expr)) => {
+                            CompiledPick::Scalar(compile_term(
+                                &dep_words,
+                                expr,
+                                scalar_expr_id(pick_idx, 0, 0),
+                            ))
+                        }
+                        PickSource::Handle(n::ImageHandleValue::Loaded(loads)) => {
+                            CompiledPick::Loaded(
+                                loads
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(load_idx, load)| {
+                                        let root = &load.root;
+                                        let low_idx =
+                                            dep_word_index(&dep_words, (root.bank, root.byte));
+                                        let high_idx = root.byte.checked_add(4).and_then(|b| {
+                                            dep_word_index(&dep_words, (root.bank, b))
+                                        });
+                                        let terms: Box<[CompiledTerm]> = root
+                                            .extent
+                                            .displacement
+                                            .as_ref()
+                                            .map(|disp| {
+                                                disp.terms
+                                                    .iter()
+                                                    .enumerate()
+                                                    .map(|(term_idx, term)| {
+                                                        compile_term(
+                                                            &dep_words,
+                                                            term,
+                                                            scalar_expr_id(
+                                                                pick_idx, load_idx, term_idx,
+                                                            ),
+                                                        )
+                                                    })
+                                                    .collect()
+                                            })
+                                            .unwrap_or_default();
+                                        CompiledLoad {
+                                            low_idx,
+                                            high_idx,
+                                            terms,
+                                        }
+                                    })
+                                    .collect(),
+                            )
+                        }
+                        PickSource::Strided {
+                            load,
+                            written_bounds,
+                        } => {
+                            let lo_idx = dep_word_index(&dep_words, (0, load.ssbo_byte));
+                            let hi_idx = load
+                                .ssbo_byte
                                 .checked_add(4)
                                 .and_then(|b| dep_word_index(&dep_words, (0, b)));
-                            let ws = w_byte
+                            let sz_idx = load
+                                .ssbo_byte
                                 .checked_add(8)
                                 .and_then(|b| dep_word_index(&dep_words, (0, b)));
-                            (wl, wh, ws, min_size)
-                        })
-                        .collect();
-                    CompiledPick::Strided {
-                        lo_idx,
-                        hi_idx,
-                        sz_idx,
-                        written_bounds: wb,
-                    }
-                }
+                            let wb = written_bounds
+                                .iter()
+                                .map(|&(w_byte, min_size)| {
+                                    let wl = dep_word_index(&dep_words, (0, w_byte));
+                                    let wh = w_byte
+                                        .checked_add(4)
+                                        .and_then(|b| dep_word_index(&dep_words, (0, b)));
+                                    let ws = w_byte
+                                        .checked_add(8)
+                                        .and_then(|b| dep_word_index(&dep_words, (0, b)));
+                                    (wl, wh, ws, min_size)
+                                })
+                                .collect();
+                            CompiledPick::Strided {
+                                lo_idx,
+                                hi_idx,
+                                sz_idx,
+                                written_bounds: wb,
+                            }
+                        }
+                    })
+                    .collect()
             })
-            .collect();
+            .clone();
         Some(Arc::new(Selector {
             plan: self.clone(),
             material: material.identity(),
@@ -797,7 +813,7 @@ pub(super) struct Selector {
     material: usize,
     groups: Vec<GroupSlots>,
     fixed: Vec<usize>,
-    compiled_picks: Box<[CompiledPick]>,
+    compiled_picks: Arc<[CompiledPick]>,
 }
 
 struct GroupSlots {

@@ -510,7 +510,7 @@ impl Authority {
         state
             .versions
             .set_disjoint(&guards, WriteReceipt(receipt.clone()));
-        state.raw.merge_overlay(pending.raw, |_| true);
+        state.raw.merge_overlay_all(pending.raw);
         state.insert_direct_writes(receipt, direct_writes);
         for (page, recorded) in images {
             let row = state.images.entry(page).or_default();

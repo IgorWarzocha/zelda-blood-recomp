@@ -194,7 +194,7 @@ mod settings {
 pub(in crate::graphics) use lifecycle::initialize as initialize_native;
 pub(in crate::graphics) use lifecycle::initialize_shared as initialize_native_shared;
 pub(in crate::graphics) use lifecycle::offload_drop;
-pub(in crate::graphics) use local::record_local;
+pub(in crate::graphics) use local::{LocalOp, record_local};
 pub(super) use owner::Counts;
 pub(crate) use owner::Recorder;
 pub(in crate::graphics) use owner::RecorderOwner;

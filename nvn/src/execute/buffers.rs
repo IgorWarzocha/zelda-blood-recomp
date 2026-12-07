@@ -92,6 +92,7 @@ pub(super) fn admit(
         known_complete: true,
         writes: false,
         any_access: false,
+        has_non_guest: false,
     };
     #[cold]
     #[inline(never)]
@@ -117,6 +118,9 @@ pub(super) fn admit(
             effects.join(scope);
         } else {
             admit_group_fallback(recorder, group, effects)?;
+        }
+        if group.has_non_guest_effect() {
+            summary.has_non_guest = true;
         }
         if group.has_guest_access() {
             summary.any_access = true;
@@ -197,7 +201,15 @@ pub(super) fn try_visit_uses<B>(
     let write_scope = shader_scope(stages, true);
     for product in packet.uses.products() {
         let (a, b) = product.group_slices();
-        for group in a.iter().chain(b) {
+        for group in a {
+            group.try_visit_effect_rows(|span, write| {
+                visit(UseRef {
+                    span,
+                    scope: if write { write_scope } else { read_scope },
+                })
+            })?;
+        }
+        for group in b {
             group.try_visit_effect_rows(|span, write| {
                 visit(UseRef {
                     span,
@@ -209,7 +221,15 @@ pub(super) fn try_visit_uses<B>(
     for material in &packet.materials {
         let Some(material) = material else { continue };
         let (a, b) = material.buffers().group_slices();
-        for group in a.iter().chain(b) {
+        for group in a {
+            group.try_visit_effect_rows(|span, write| {
+                visit(UseRef {
+                    span,
+                    scope: if write { write_scope } else { read_scope },
+                })
+            })?;
+        }
+        for group in b {
             group.try_visit_effect_rows(|span, write| {
                 visit(UseRef {
                     span,

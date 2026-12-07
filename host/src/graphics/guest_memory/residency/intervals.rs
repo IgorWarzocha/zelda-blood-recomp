@@ -15,6 +15,12 @@ pub(in crate::graphics::guest_memory) enum Covering<'a, T> {
     Partial,
 }
 
+pub(in crate::graphics::guest_memory) enum CoveringSpan<'a, T> {
+    Covered(Range<u64>, &'a T),
+    Hole(Range<u64>),
+    Partial,
+}
+
 enum Backing<T> {
     Flat(flat::Flat<T>),
     Chunked(chunked::Chunked<T>),
@@ -154,6 +160,22 @@ impl<T: Clone + PartialEq> Intervals<T> {
         }
     }
 
+    pub fn at_covering_or_hole(&self, range: &Range<u64>) -> CoveringSpan<'_, T> {
+        if range.is_empty() || !self.any() {
+            return CoveringSpan::Hole(0..u64::MAX);
+        }
+        if range.end <= self.min {
+            return CoveringSpan::Hole(0..self.min);
+        }
+        if range.start >= self.max {
+            return CoveringSpan::Hole(self.max..u64::MAX);
+        }
+        match &self.backing {
+            Backing::Flat(v) => flat::at_covering_or_hole(v, range, 0, u64::MAX),
+            Backing::Chunked(c) => c.at_covering_or_hole(range),
+        }
+    }
+
     /// Single-search classification of `range` against this interval map:
     /// completely disjoint, completely covered by one interval, or partially overlapping.
     pub fn probe_covering(&self, range: &Range<u64>) -> Covering<'_, T> {
@@ -274,6 +296,38 @@ impl<T: Clone + PartialEq> Intervals<T> {
                     c.set_disjoint(ranges, value);
                 }
             }
+        }
+    }
+
+    /// Merge a disjoint overlay keeping every entry (`keep = |_| true`),
+    /// skipping any chunk batch already identically covered in `self`.
+    pub fn merge_overlay_all(&mut self, overlay: Intervals<T>) {
+        if !overlay.any() {
+            return;
+        }
+        let overlay_flat = match overlay.backing {
+            Backing::Flat(f) => f,
+            Backing::Chunked(c) => c.into_flat(),
+        };
+        let changed = match &mut self.backing {
+            Backing::Flat(v) => {
+                if flat::covers_overlay(
+                    v,
+                    &overlay_flat.starts,
+                    &overlay_flat.ends,
+                    &overlay_flat.values,
+                ) {
+                    false
+                } else {
+                    flat::merge_overlay(v, overlay_flat, &|_| true);
+                    self.maybe_promote();
+                    true
+                }
+            }
+            Backing::Chunked(c) => c.merge_overlay_all(overlay_flat),
+        };
+        if changed {
+            self.refresh_envelope();
         }
     }
 

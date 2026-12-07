@@ -1,6 +1,6 @@
 //! Stage values live in Bindings. The mask distinguishes inheritance from
 //! an explicit write of the default value, without storing that value twice.
-use super::{Patch, Registers, Slot, Stage, Value};
+use super::{Patch, Registers, Slot, Stage};
 use crate::graphics::guest_memory::DescriptorPool;
 use std::sync::Arc;
 
@@ -16,20 +16,6 @@ impl Slot {
             Self::Image(i) => 64 + i,
             Self::Texture(i) => 128 + i,
             Self::Sampler(i) => 256 + i,
-            Self::Constant(bank, i) => 384 + 64 * bank + i,
-        }
-    }
-
-    fn from_bit(bit: usize) -> Self {
-        match bit {
-            0 => Self::Program,
-            1..19 => Self::Uniform(bit - 1),
-            19..35 => Self::Storage(bit - 19),
-            64..96 => Self::Image(bit - 64),
-            128..256 => Self::Texture(bit - 128),
-            256..384 => Self::Sampler(bit - 256),
-            384..896 => Self::Constant((bit - 384) / 64, bit % 64),
-            _ => unreachable!("only qualified SDK slots can be marked"),
         }
     }
 }
@@ -56,26 +42,6 @@ impl Stage {
             Slot::Image(i) => self.bindings.images[i] == other.bindings.images[i],
             Slot::Texture(i) => self.bindings.textures[i] == other.bindings.textures[i],
             Slot::Sampler(i) => self.bindings.samplers[i] == other.bindings.samplers[i],
-            Slot::Constant(bank, i) => {
-                self.bindings.roots[bank][i] == other.bindings.roots[bank][i]
-            }
-        }
-    }
-
-    pub(super) fn value(&self, slot: Slot) -> Value {
-        if self.deferred_tables & Stage::table_bit(slot) != 0
-            && let Some(at) = self.deferred.as_ref().and_then(|s| s.get(&slot))
-        {
-            return Value::Deferred(*at);
-        }
-        match slot {
-            Slot::Program => Value::Program(self.source.clone()),
-            Slot::Uniform(i) => Value::Buffer(self.bindings.ubo[i]),
-            Slot::Storage(i) => Value::Buffer(self.bindings.ssbo[i]),
-            Slot::Image(i) => Value::Handle(self.bindings.images[i]),
-            Slot::Texture(i) => Value::Handle(self.bindings.textures[i]),
-            Slot::Sampler(i) => Value::Handle(self.bindings.samplers[i]),
-            Slot::Constant(bank, i) => Value::Word(self.bindings.roots[bank][i]),
         }
     }
 }
@@ -133,24 +99,19 @@ impl Mask {
             left -= take;
         }
     }
+    #[inline]
+    pub(super) fn is_subset_of(&self, other: &Self) -> bool {
+        self.0.iter().zip(&other.0).all(|(&a, &b)| a & !b == 0)
+    }
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.iter().all(|&w| w == 0)
+    }
     pub(super) fn without(&self, other: &Self) -> Self {
         Self(std::array::from_fn(|i| self.0[i] & !other.0[i]))
     }
     pub(super) fn union(&self, other: &Self) -> Self {
         Self(std::array::from_fn(|i| self.0[i] | other.0[i]))
-    }
-    pub(super) fn slots(&self) -> impl Iterator<Item = Slot> + '_ {
-        self.0.iter().enumerate().flat_map(|(word, &bits)| {
-            let mut remaining = bits;
-            std::iter::from_fn(move || {
-                if remaining == 0 {
-                    return None;
-                }
-                let bit = remaining.trailing_zeros() as usize;
-                remaining &= remaining - 1;
-                Some(Slot::from_bit(word * 64 + bit))
-            })
-        })
     }
     // Identical owners prove equality for a whole group. Different owners
     // prove nothing: consumers still compare or apply their actual values.
@@ -217,8 +178,139 @@ impl Mask {
         }
         out
     }
+
     pub(super) fn equal_values(&self, a: &Stage, b: &Stage) -> bool {
-        self.unresolved(a, b).slots().all(|slot| a.slot_eq(b, slot))
+        if std::ptr::eq(a, b) {
+            return true;
+        }
+        let (x, y) = (&a.bindings, &b.bindings);
+        let w0 = self.0[0];
+        if w0 != 0 {
+            if w0 & 1 != 0
+                && a.source.as_ref().map(Arc::as_ptr) != b.source.as_ref().map(Arc::as_ptr)
+            {
+                return false;
+            }
+            let mut ubo_bits = (w0 >> 1) & ((1 << 18) - 1);
+            if ubo_bits != 0 && !x.ubo.same_ptr(&y.ubo) {
+                let (au, bu) = (&*x.ubo, &*y.ubo);
+                while ubo_bits != 0 {
+                    let i = ubo_bits.trailing_zeros() as usize;
+                    ubo_bits &= ubo_bits - 1;
+                    if au[i] != bu[i] {
+                        return false;
+                    }
+                }
+            }
+            let mut ssbo_bits = (w0 >> 19) & ((1 << 16) - 1);
+            if ssbo_bits != 0 && !x.ssbo.same_ptr(&y.ssbo) {
+                let (as_, bs) = (&*x.ssbo, &*y.ssbo);
+                while ssbo_bits != 0 {
+                    let i = ssbo_bits.trailing_zeros() as usize;
+                    ssbo_bits &= ssbo_bits - 1;
+                    if as_[i] != bs[i] {
+                        return false;
+                    }
+                }
+            }
+        }
+        let any_deferred = a.deferred_tables | b.deferred_tables;
+        let same_deferred =
+            a.deferred.as_ref().map(Arc::as_ptr) == b.deferred.as_ref().map(Arc::as_ptr);
+        let mut w1 = self.0[1] & 0xffff_ffff;
+        if w1 != 0 {
+            if any_deferred & super::DEFERRED_IMAGE != 0 && !same_deferred {
+                while w1 != 0 {
+                    let i = w1.trailing_zeros() as usize;
+                    w1 &= w1 - 1;
+                    if !a.slot_eq(b, Slot::Image(i)) {
+                        return false;
+                    }
+                }
+            } else if !x.images.same_ptr(&y.images) {
+                let (ai, bi) = (&*x.images, &*y.images);
+                while w1 != 0 {
+                    let i = w1.trailing_zeros() as usize;
+                    w1 &= w1 - 1;
+                    if ai[i] != bi[i] {
+                        return false;
+                    }
+                }
+            }
+        }
+        if (self.0[2] | self.0[3]) != 0 {
+            let check_deferred = any_deferred & super::DEFERRED_TEXTURE != 0 && !same_deferred;
+            for chunk in 0..4 {
+                let mut bits =
+                    ((self.0[2 + (chunk >> 1)] >> ((chunk & 1) * 32)) & 0xffff_ffff) as u32;
+                if bits == 0 {
+                    continue;
+                }
+                if check_deferred {
+                    while bits != 0 {
+                        let off = bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        if !a.slot_eq(b, Slot::Texture(chunk * 32 + off)) {
+                            return false;
+                        }
+                    }
+                } else if !x.textures.same_chunk(&y.textures, chunk) {
+                    let (ac, bc) = (x.textures.chunk_slice(chunk), y.textures.chunk_slice(chunk));
+                    while bits != 0 {
+                        let off = bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        if ac[off] != bc[off] {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        if (self.0[4] | self.0[5]) != 0 {
+            let check_deferred = any_deferred & super::DEFERRED_SAMPLER != 0 && !same_deferred;
+            for chunk in 0..4 {
+                let mut bits =
+                    ((self.0[4 + (chunk >> 1)] >> ((chunk & 1) * 32)) & 0xffff_ffff) as u32;
+                if bits == 0 {
+                    continue;
+                }
+                if check_deferred {
+                    while bits != 0 {
+                        let off = bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        if !a.slot_eq(b, Slot::Sampler(chunk * 32 + off)) {
+                            return false;
+                        }
+                    }
+                } else if !x.samplers.same_chunk(&y.samplers, chunk) {
+                    let (ac, bc) = (x.samplers.chunk_slice(chunk), y.samplers.chunk_slice(chunk));
+                    while bits != 0 {
+                        let off = bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        if ac[off] != bc[off] {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        if !x.roots.same_ptr(&y.roots) {
+            for (bank, &word) in self.0[6..].iter().enumerate() {
+                let mut bits = word;
+                if bits == 0 || x.roots[bank].same_ptr(&y.roots[bank]) {
+                    continue;
+                }
+                let (ar, br) = (&*x.roots[bank], &*y.roots[bank]);
+                while bits != 0 {
+                    let i = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    if ar[i] != br[i] {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
     }
 }
 

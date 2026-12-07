@@ -73,6 +73,9 @@ impl Variants {
 #[derive(Default)]
 pub(in crate::graphics) struct StageProcedures {
     current: Option<Arc<StageProcedure>>,
+    /// Second inline MRU slot so alternating 2-variant draw sites swap lock-free
+    /// without touching the global `alternate.budget.store` mutex or dropping `Arc`s.
+    previous: Option<Arc<StageProcedure>>,
     alternates: Option<Ordinal>,
 }
 
@@ -80,6 +83,11 @@ impl StageProcedures {
     pub fn extend_sites(&self, sites: &mut Vec<StageSite>) {
         if let Some(current) = &self.current {
             sites.push(current.site.clone());
+            if let Some(prev) = &self.previous
+                && !Arc::ptr_eq(prev, current)
+            {
+                sites.push(prev.site.clone());
+            }
             if let Some(alternate) = &self.alternates
                 && let Some(variants) = alternate.budget.store.lock().unwrap().peek(alternate.id)
             {
@@ -88,7 +96,13 @@ impl StageProcedures {
                         .sources
                         .values()
                         .flatten()
-                        .filter(|owner| !Arc::ptr_eq(owner, current))
+                        .filter(|owner| {
+                            !Arc::ptr_eq(owner, current)
+                                && self
+                                    .previous
+                                    .as_ref()
+                                    .is_none_or(|prev| !Arc::ptr_eq(owner, prev))
+                        })
                         .map(|owner| owner.site.clone()),
                 );
             }
@@ -99,6 +113,10 @@ impl StageProcedures {
         self.current
             .as_ref()
             .is_some_and(|owner| Arc::ptr_eq(&owner.program.source, source))
+            || self
+                .previous
+                .as_ref()
+                .is_some_and(|owner| Arc::ptr_eq(&owner.program.source, source))
             || self.alternates.as_ref().is_some_and(|alternate| {
                 alternate
                     .budget
@@ -133,14 +151,33 @@ impl StageProcedures {
             } else {
                 current.clone()
             }
+        } else if self
+            .previous
+            .as_ref()
+            .is_some_and(|prev| prev.program.qualifies(source, graphics))
+        {
+            std::mem::swap(&mut self.current, &mut self.previous);
+            let promoted = self.current.as_ref().unwrap();
+            if promoted.site.is_cold() {
+                let warm = Arc::new(StageProcedure {
+                    program: promoted.program.clone(),
+                    site: StageSite::warm(),
+                });
+                self.current = Some(warm.clone());
+                warm
+            } else {
+                promoted.clone()
+            }
         } else {
             let alternate = self.alternates.as_ref()?;
             let store = alternate.budget.store.lock().unwrap();
             let owner = store.get(alternate.id)?.lend(source, graphics)?;
+            drop(store);
             if platform::frame_trace::configured() {
                 owner.program.counts.site_returns.fetch_add(1, Relaxed);
             }
-            self.current = Some(owner.clone());
+            let displaced = self.current.replace(owner.clone());
+            self.previous = displaced;
             owner
         };
         if platform::frame_trace::configured() {
@@ -177,6 +214,7 @@ impl StageProcedures {
         let Some(previous) = self.current.replace(owner.clone()) else {
             return (owner, retired);
         };
+        self.previous = Some(previous.clone());
         let had_ordinal = self.alternates.is_some();
         let alternate = self
             .alternates

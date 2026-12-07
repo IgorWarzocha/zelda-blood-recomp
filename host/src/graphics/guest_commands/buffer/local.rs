@@ -34,6 +34,95 @@ impl Buffer {
     }
 }
 
+/// Compile-time classified local recorder operation avoiding runtime prefix
+/// stripping and cascaded string matches on hot Bind/Draw/Graphics/Call ops.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::graphics) enum LocalOp {
+    RegisterLocal,
+    GraphicsLocal,
+    Draw,
+    Dispatch,
+    Clear,
+    DeferHandles,
+    CallOrCopy,
+    EndRecording,
+    BeginRecording,
+    Barrier,
+    Lifecycle,
+    Other,
+}
+
+impl LocalOp {
+    pub(in crate::graphics) const fn named(name: &str) -> Self {
+        use LocalOp as O;
+        match name.as_bytes() {
+            b"nvnCommandBufferBindUniformBuffers"
+            | b"nvnCommandBufferBindStorageBuffers"
+            | b"nvnCommandBufferBindUniformBuffersDeferred"
+            | b"nvnCommandBufferBindStorageBuffersDeferred"
+            | b"nvnCommandBufferBindTextures"
+            | b"nvnCommandBufferBindImages"
+            | b"nvnCommandBufferBindSeparateTextures"
+            | b"nvnCommandBufferBindSeparateSamplers"
+            | b"nvnCommandBufferPushComputeConstants"
+            | b"nvnCommandBufferPushGraphicsConstants" => O::RegisterLocal,
+            b"nvnCommandBufferDrawElements"
+            | b"nvnCommandBufferDrawArrays"
+            | b"nvnCommandBufferDrawElementsInstanced"
+            | b"nvnCommandBufferDrawArraysInstanced"
+            | b"nvnCommandBufferDrawElementsBaseVertex"
+            | b"nvnCommandBufferDrawElementsIndirect"
+            | b"nvnCommandBufferDrawArraysIndirect"
+            | b"nvnCommandBufferDrawMeshTasks"
+            | b"nvnCommandBufferDrawMeshTasks3D"
+            | b"nvnCommandBufferDrawMeshTasksIndirect"
+            | b"nvnCommandBufferDrawMeshTasks3DIndirect" => O::Draw,
+            b"nvnCommandBufferDispatchCompute" | b"nvnCommandBufferDispatchComputeIndirect" => {
+                O::Dispatch
+            }
+            b"nvnCommandBufferClearColor"
+            | b"nvnCommandBufferClearColori"
+            | b"nvnCommandBufferClearColorui"
+            | b"nvnCommandBufferClearDepthStencil" => O::Clear,
+            b"nvnCommandBufferBindBlendState"
+            | b"nvnCommandBufferBindDepthStencilState"
+            | b"nvnCommandBufferBindColorState"
+            | b"nvnCommandBufferBindChannelMaskState"
+            | b"nvnCommandBufferBindPolygonState"
+            | b"nvnCommandBufferBindMultisampleState"
+            | b"nvnCommandBufferBindVertexBuffers"
+            | b"nvnCommandBufferBindVertexAttribState"
+            | b"nvnCommandBufferBindVertexStreamState"
+            | b"nvnCommandBufferSetViewport"
+            | b"nvnCommandBufferSetViewports"
+            | b"nvnCommandBufferSetScissors"
+            | b"nvnCommandBufferSetDepthRange"
+            | b"nvnCommandBufferSetDepthRanges"
+            | b"nvnCommandBufferSetDepthBounds"
+            | b"nvnCommandBufferSetBlendColor"
+            | b"nvnCommandBufferSetAlphaRef"
+            | b"nvnCommandBufferSetLineWidth"
+            | b"nvnCommandBufferSetPointSize"
+            | b"nvnCommandBufferSetPolygonOffsetClamp"
+            | b"nvnCommandBufferSetStencilValueMask"
+            | b"nvnCommandBufferSetStencilMask"
+            | b"nvnCommandBufferSetStencilRef"
+            | b"nvnCommandBufferSetRenderEnableConditional"
+            | b"nvnCommandBufferShadingRateImagePalette" => O::GraphicsLocal,
+            b"nvnCommandBufferBindTexturesDeferred"
+            | b"nvnCommandBufferBindImagesDeferred"
+            | b"nvnCommandBufferBindSeparateTexturesDeferred"
+            | b"nvnCommandBufferBindSeparateSamplersDeferred" => O::DeferHandles,
+            b"nvnCommandBufferCallCommands" | b"nvnCommandBufferCopyCommands" => O::CallOrCopy,
+            b"nvnCommandBufferEndRecording" => O::EndRecording,
+            b"nvnCommandBufferBeginRecording" => O::BeginRecording,
+            b"nvnCommandBufferBarrier" => O::Barrier,
+            b"nvnCommandBufferFinalize" | b"nvnCommandBufferAddControlMemory" => O::Lifecycle,
+            _ => O::Other,
+        }
+    }
+}
+
 pub(in crate::graphics) fn record_local(
     recorder: &mut Recorder,
     book: &std::sync::Mutex<Recorders>,
@@ -42,103 +131,62 @@ pub(in crate::graphics) fn record_local(
     call: &mut Call<'_>,
     name: &str,
     scalar: Option<ScalarOperation>,
+    local_op: LocalOp,
 ) -> Result<(), BootFault> {
     if let Some(operation) = scalar {
         return operation.record(recorder.buffer(call.cpu.x[0])?, call);
     }
-    let Some(op) = name.strip_prefix("nvnCommandBuffer") else {
-        return Err(fault(("unsupported NVN recorder operation", name)));
-    };
-    // Dispatch directly on the stripped suffix so hot Bind/Draw/Set/Call ops
-    // never cascade through 16-byte prefix comparisons or unrelated sub-matches.
-    match op {
-        "Finalize" | "AddControlMemory" => {
-            if lifecycle::local(recorder, book, expected, call, name)? {
-                return Ok(());
-            }
-        }
-        "CallCommands" | "CopyCommands" | "EndRecording" => {
-            if calls::local(recorder, book, lists, call, name)? {
-                return Ok(());
-            }
-        }
-        _ => {}
-    }
-    let x = call.cpu.x;
-    let address = x[0];
-    let buffer = recorder.buffer(address)?;
-    let result = match op {
-        "BindUniformBuffers"
-        | "BindStorageBuffers"
-        | "BindUniformBuffersDeferred"
-        | "BindStorageBuffersDeferred"
-        | "BindTextures"
-        | "BindImages"
-        | "BindSeparateTextures"
-        | "BindSeparateSamplers"
-        | "PushComputeConstants"
-        | "PushGraphicsConstants" => {
+    match local_op {
+        LocalOp::RegisterLocal => {
+            let op = &name["nvnCommandBuffer".len()..];
+            let buffer = recorder.buffer(call.cpu.x[0])?;
             buffer.set(call, |context, call| {
                 bindings::Registers::record_local_cow(&mut context.registers, call, op)
             })?;
-            None
+            return Ok(());
         }
-        "DrawElements"
-        | "DrawArrays"
-        | "DrawElementsInstanced"
-        | "DrawArraysInstanced"
-        | "DrawElementsBaseVertex"
-        | "DrawElementsIndirect"
-        | "DrawArraysIndirect"
-        | "DispatchCompute"
-        | "DispatchComputeIndirect"
-        | "DrawMeshTasks"
-        | "DrawMeshTasks3D"
-        | "DrawMeshTasksIndirect"
-        | "DrawMeshTasks3DIndirect"
-        | "ClearColor"
-        | "ClearColori"
-        | "ClearColorui"
-        | "ClearDepthStencil" => {
-            if let Some(kind) = launch::record(buffer, call, name)? {
+        LocalOp::GraphicsLocal => {
+            let op = &name["nvnCommandBuffer".len()..];
+            let buffer = recorder.buffer(call.cpu.x[0])?;
+            buffer.set(call, |context, call| {
+                super::super::graphics::Graphics::record_cow(&mut context.graphics, call, op)
+            })?;
+            return Ok(());
+        }
+        LocalOp::Draw => {
+            let buffer = recorder.buffer(call.cpu.x[0])?;
+            if let Some(kind) = launch::record_kind(buffer, call, name, launch::Kind::Draw)? {
                 recorder.counts.note_launch(kind);
             }
             return Ok(());
         }
-        "BindBlendState"
-        | "BindDepthStencilState"
-        | "BindColorState"
-        | "BindChannelMaskState"
-        | "BindPolygonState"
-        | "BindMultisampleState"
-        | "BindVertexBuffers"
-        | "BindVertexAttribState"
-        | "BindVertexStreamState"
-        | "SetViewport"
-        | "SetViewports"
-        | "SetScissors"
-        | "SetDepthRange"
-        | "SetDepthRanges"
-        | "SetDepthBounds"
-        | "SetBlendColor"
-        | "SetAlphaRef"
-        | "SetLineWidth"
-        | "SetPointSize"
-        | "SetPolygonOffsetClamp"
-        | "SetStencilValueMask"
-        | "SetStencilMask"
-        | "SetStencilRef"
-        | "SetRenderEnableConditional"
-        | "ShadingRateImagePalette" => {
-            buffer.set(call, |context, call| {
-                super::super::graphics::Graphics::record_cow(&mut context.graphics, call, op)
-            })?;
-            None
+        LocalOp::Dispatch => {
+            let buffer = recorder.buffer(call.cpu.x[0])?;
+            if let Some(kind) = launch::record_kind(buffer, call, name, launch::Kind::Dispatch)? {
+                recorder.counts.note_launch(kind);
+            }
+            return Ok(());
         }
-        "BindTexturesDeferred"
-        | "BindImagesDeferred"
-        | "BindSeparateTexturesDeferred"
-        | "BindSeparateSamplersDeferred" => {
+        LocalOp::Clear => {
+            let buffer = recorder.buffer(call.cpu.x[0])?;
+            if let Some(kind) = launch::record_kind(buffer, call, name, launch::Kind::Clear)? {
+                recorder.counts.note_launch(kind);
+            }
+            return Ok(());
+        }
+        LocalOp::CallOrCopy | LocalOp::EndRecording => {
+            if calls::local(recorder, book, lists, call, name)? {
+                return Ok(());
+            }
+        }
+        LocalOp::Lifecycle => {
+            if lifecycle::local(recorder, book, expected, call, name)? {
+                return Ok(());
+            }
+        }
+        LocalOp::DeferHandles => {
+            let op = &name["nvnCommandBuffer".len()..];
+            let buffer = recorder.buffer(call.cpu.x[0])?;
             if !buffer.can_charge(16) {
                 return buffer.refill_command(call, 16);
             }
@@ -150,9 +198,11 @@ pub(in crate::graphics) fn record_local(
                 op,
                 &mut list.sources,
             )?;
-            None
+            return Ok(());
         }
-        "Barrier" => {
+        LocalOp::Barrier => {
+            let x = call.cpu.x;
+            let buffer = recorder.buffer(x[0])?;
             if !buffer.can_charge(32) {
                 return buffer.refill_command(call, 32);
             }
@@ -160,8 +210,37 @@ pub(in crate::graphics) fn record_local(
             if x[1] as u32 != 0 {
                 buffer.ordered_barrier(nvn::Barrier::guest(x[1] as u32))?;
             }
-            None
+            return Ok(());
         }
+        LocalOp::BeginRecording => {
+            let address = call.cpu.x[0];
+            let buffer = recorder.buffer(address)?;
+            if buffer.open.is_some() {
+                return Err(fault(("NVN command buffer is already recording", address)));
+            }
+            call.write(add(address, 4)?, &1u32.to_le_bytes())?;
+            buffer.open = Some(Draft::default());
+            buffer.next_draw_site = 0;
+            buffer.next_compute_site = 0;
+            let engine = buffer.engine;
+            buffer
+                .list()?
+                .parts
+                .push(Part::Point(Point::Engine(engine)));
+            if buffer.command_size == 0 && buffer.command_callback && buffer.callback != 0 {
+                call.defer_callback(buffer.callback, buffer.callback_args(address, false))?;
+            }
+            return Ok(());
+        }
+        LocalOp::Other => {}
+    }
+    let Some(op) = name.strip_prefix("nvnCommandBuffer") else {
+        return Err(fault(("unsupported NVN recorder operation", name)));
+    };
+    let x = call.cpu.x;
+    let address = x[0];
+    let buffer = recorder.buffer(address)?;
+    let result = match op {
         "SetRecordingMode"
         | "SetComputeOverlapMode"
         | "SetComputeWorkloadPriority"
@@ -200,24 +279,6 @@ pub(in crate::graphics) fn record_local(
             buffer.charge(8)?;
             if let Some(action) = action {
                 buffer.ordered_barrier(action)?;
-            }
-            None
-        }
-        "BeginRecording" => {
-            if buffer.open.is_some() {
-                return Err(fault(("NVN command buffer is already recording", address)));
-            }
-            call.write(add(address, 4)?, &1u32.to_le_bytes())?;
-            buffer.open = Some(Draft::default());
-            buffer.next_draw_site = 0;
-            buffer.next_compute_site = 0;
-            let engine = buffer.engine;
-            buffer
-                .list()?
-                .parts
-                .push(Part::Point(Point::Engine(engine)));
-            if buffer.command_size == 0 && buffer.command_callback && buffer.callback != 0 {
-                call.defer_callback(buffer.callback, buffer.callback_args(address, false))?;
             }
             None
         }

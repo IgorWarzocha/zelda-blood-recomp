@@ -113,25 +113,28 @@ fn next_image_gen() -> u64 {
     NEXT_IMAGE_GEN.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Compact zero-allocation set of pool serials (`0..128` stored inline as a `u128`
-/// bitmask; rare serials `>= 128` spill to an optional small sorted vector).
+/// Compact zero-allocation set of pool serials (`0..512` stored inline as an
+/// 8-word bitmask; rare serials `>= 512` spill to an optional sorted `Vec`).
 #[derive(Clone, Default)]
 pub(super) struct PoolSet {
-    low: u128,
-    high: Option<Box<[u64]>>,
+    bits: [u64; 8],
+    high: Option<Box<Vec<u64>>>,
 }
 
 impl PoolSet {
     #[inline]
     pub(super) fn clear(&mut self) {
-        self.low = 0;
-        self.high = None;
+        self.bits = [0; 8];
+        if let Some(high) = &mut self.high {
+            high.clear();
+        }
     }
 
     #[inline]
     pub(super) fn insert(&mut self, serial: u64) {
-        if serial < 128 {
-            self.low |= 1u128 << serial;
+        if serial < 512 {
+            let w = (serial >> 6) as usize;
+            self.bits[w] |= 1u64 << (serial & 63);
             return;
         }
         self.insert_high(serial);
@@ -139,32 +142,54 @@ impl PoolSet {
 
     #[cold]
     fn insert_high(&mut self, serial: u64) {
-        let mut v: Vec<u64> = self.high.take().map(|b| b.into_vec()).unwrap_or_default();
+        let v = self
+            .high
+            .get_or_insert_with(|| Box::new(Vec::with_capacity(8)));
         if let Err(pos) = v.binary_search(&serial) {
             v.insert(pos, serial);
         }
-        self.high = Some(v.into_boxed_slice());
     }
 
     #[inline]
     pub(super) fn union_from(&mut self, other: &Self) {
-        self.low |= other.low;
-        if let Some(other_high) = &other.high {
-            for &s in other_high.iter() {
-                self.insert_high(s);
+        for i in 0..8 {
+            self.bits[i] |= other.bits[i];
+        }
+        if let Some(other_high) = &other.high
+            && !other_high.is_empty()
+        {
+            self.union_high(other_high);
+        }
+    }
+
+    #[cold]
+    fn union_high(&mut self, other_high: &[u64]) {
+        let v = self
+            .high
+            .get_or_insert_with(|| Box::new(Vec::with_capacity(other_high.len())));
+        if v.is_empty() {
+            v.extend_from_slice(other_high);
+            return;
+        }
+        for &s in other_high {
+            if let Err(pos) = v.binary_search(&s) {
+                v.insert(pos, s);
             }
         }
     }
 
     #[inline]
     pub(super) fn all_empty_in(&self, pool_live_images: &[u32]) -> bool {
-        let mut bits = self.low;
         let len = pool_live_images.len();
-        while bits != 0 {
-            let idx = bits.trailing_zeros() as usize;
-            bits &= bits - 1;
-            if idx < len && pool_live_images[idx] != 0 {
-                return false;
+        for (w, &word) in self.bits.iter().enumerate() {
+            let mut bits = word;
+            let base = w << 6;
+            while bits != 0 {
+                let idx = base + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                if idx < len && pool_live_images[idx] != 0 {
+                    return false;
+                }
             }
         }
         if let Some(high) = &self.high {
@@ -457,10 +482,10 @@ pub(super) struct Planes {
     image_buckets: [u64; 4],
     // Per-pool live image interval count indexed by `pool_serial as usize`.
     pool_live_images: Vec<u32>,
-    // Inner approximation of up to 16 disjoint `OwnerPlane::Raw` spans per pool.
-    // Precisely trimmed on overlapping non-Raw writes so unrelated images in a
-    // mega-pool never wipe raw buffer coverage.
-    pool_raw_span: Vec<Option<smallvec::SmallVec<[Range<u64>; 16]>>>,
+    // Inner approximation of up to 512 sorted, coalesced `OwnerPlane::Raw` spans
+    // per pool. Precisely trimmed on overlapping non-Raw writes so unrelated images
+    // in a mega-pool never wipe raw buffer coverage.
+    pool_raw_span: Vec<Option<Vec<Range<u64>>>>,
     // Images whose backing pool was not registered in `PoolIndex` at insertion time.
     unmapped_image_count: u32,
     stale_removes: u32,
@@ -485,6 +510,9 @@ pub(super) struct Planes {
     live_image_pools_overflow: bool,
     // True iff `all` may contain any non-`OwnerPlane::Image` entry (`Raw`/`CpuSeed`/`Mirrored`).
     has_non_image: bool,
+    // 2 MiB-chunk occupancy of non-`OwnerPlane::Image` entries so `Planes::commit`
+    // skips scanning `overlay.all` when raw writes don't touch accepted live-image chunks.
+    non_image_chunks: ImageChunkMap,
 }
 
 impl Default for Planes {
@@ -511,6 +539,7 @@ impl Default for Planes {
             live_image_pools: smallvec::SmallVec::new(),
             live_image_pools_overflow: false,
             has_non_image: false,
+            non_image_chunks: ImageChunkMap::default(),
         }
     }
 }
@@ -561,22 +590,29 @@ impl std::ops::Deref for Planes {
 
 const MERGE_GAP: u64 = 4096;
 const STALE_REFRESH_THRESHOLD: u32 = 512;
-const MAX_POOL_RAW_SPANS: usize = 64;
+const MAX_POOL_RAW_SPANS: usize = 512;
 
 impl Planes {
     #[inline]
-    pub fn at_covering_fast(&self, range: &Range<u64>) -> Option<(Range<u64>, &OwnerPlane)> {
-        let bounds = self.all_bounds.as_ref()?;
-        if range.start < bounds.start || range.end > bounds.end {
-            return None;
+    pub fn at_covering_or_hole_fast(
+        &self,
+        range: &Range<u64>,
+    ) -> super::super::intervals::CoveringSpan<'_, OwnerPlane> {
+        let Some(bounds) = self.all_bounds.as_ref() else {
+            return super::super::intervals::CoveringSpan::Hole(0..u64::MAX);
+        };
+        if range.end <= bounds.start {
+            return super::super::intervals::CoveringSpan::Hole(0..bounds.start);
         }
-        if !buckets_intersect(self.all_buckets, range_buckets(range.start, range.end)) {
-            return None;
+        if range.start >= bounds.end {
+            return super::super::intervals::CoveringSpan::Hole(bounds.end..u64::MAX);
         }
-        if !self.all_chunks.may_overlap_range(range.start, range.end) {
-            return None;
+        if !buckets_intersect(self.all_buckets, range_buckets(range.start, range.end))
+            || !self.all_chunks.may_overlap_range(range.start, range.end)
+        {
+            return super::super::intervals::CoveringSpan::Hole(range.clone());
         }
-        self.all.at_covering(range)
+        self.all.at_covering_or_hole(range)
     }
 
     #[inline]
@@ -770,7 +806,7 @@ impl Planes {
     }
 
     /// Maintain sorted, disjoint, maximally-coalesced raw spans up to `MAX_POOL_RAW_SPANS`.
-    fn push_raw_span(spans: &mut smallvec::SmallVec<[Range<u64>; 16]>, range: &Range<u64>) {
+    fn push_raw_span(spans: &mut Vec<Range<u64>>, range: &Range<u64>) {
         if range.is_empty() {
             return;
         }
@@ -823,7 +859,7 @@ impl Planes {
                 Self::push_raw_span(spans, range);
             }
             slot => {
-                let mut spans = smallvec::SmallVec::new();
+                let mut spans = Vec::with_capacity(16);
                 spans.push(range.clone());
                 *slot = Some(spans);
             }
@@ -833,7 +869,7 @@ impl Planes {
         }
     }
 
-    fn trim_raw_spans(spans: &mut smallvec::SmallVec<[Range<u64>; 16]>, range: &Range<u64>) {
+    fn trim_raw_spans(spans: &mut Vec<Range<u64>>, range: &Range<u64>) {
         if range.is_empty() || spans.is_empty() {
             return;
         }
@@ -1134,6 +1170,7 @@ impl Planes {
             }
             OwnerPlane::Raw => {
                 self.has_non_image = true;
+                self.non_image_chunks.mark_range(range.start, range.end);
                 let serial = precomputed_serial
                     .unwrap_or_else(|| pool_index.serial_for_range(range.start, range.end));
                 if self.may_have_image(&range) {
@@ -1152,6 +1189,7 @@ impl Planes {
             }
             _ => {
                 self.has_non_image = true;
+                self.non_image_chunks.mark_range(range.start, range.end);
                 self.note_non_raw(&range);
                 let serial = precomputed_serial
                     .unwrap_or_else(|| pool_index.serial_for_range(range.start, range.end));
@@ -1199,6 +1237,9 @@ impl Planes {
             }
         } else if let (Some(first), Some(last)) = (ranges.first(), ranges.last()) {
             self.has_non_image = true;
+            for r in ranges {
+                self.non_image_chunks.mark_range(r.start, r.end);
+            }
             let span = first.start..last.end;
             let serial = pool_index.serial_for_range(span.start, span.end);
             if !matches!(value, OwnerPlane::Raw) {
@@ -1249,6 +1290,7 @@ impl Planes {
             self.non_raw_ranges.clear();
             self.non_raw_overflow = false;
             self.has_non_image = false;
+            self.non_image_chunks.clear();
         }
     }
 
@@ -1323,7 +1365,7 @@ impl Planes {
                         }
                     }
                     slot => {
-                        let mut dst = smallvec::SmallVec::new();
+                        let mut dst = Vec::with_capacity(ov_spans.len());
                         for ov_raw in ov_spans {
                             Self::push_raw_span(&mut dst, ov_raw);
                         }
@@ -1340,17 +1382,10 @@ impl Planes {
         let had_live_images = self.live_images.any();
         let may_overlap_live_images = had_live_images
             && overlay.has_non_image
-            && overlay.all_bounds.as_ref().is_some_and(|bounds| {
-                buckets_intersect(self.image_buckets, overlay.all_buckets)
-                    && self.image_chunks.intersects(&overlay.all_chunks)
-                    && self.may_have_image(bounds)
-            });
+            && self.image_chunks.intersects(&overlay.non_image_chunks);
         if may_overlap_live_images {
             for (cut, plane) in overlay.all.ranges() {
-                if !matches!(plane, OwnerPlane::Image(_))
-                    && self.image_chunks.may_overlap_range(cut.start, cut.end)
-                    && self.may_have_image(&cut)
-                {
+                if !matches!(plane, OwnerPlane::Image(_)) && self.may_have_image(&cut) {
                     self.live_images.remove(cut);
                     if !self.live_images.any() {
                         break;
@@ -1359,9 +1394,11 @@ impl Planes {
             }
         }
         self.has_non_image |= overlay.has_non_image;
+        if !overlay.non_image_chunks.is_empty() {
+            self.non_image_chunks.union_from(&overlay.non_image_chunks);
+        }
         if overlay.live_images.any() {
-            self.live_images
-                .merge_overlay(overlay.live_images, |_| true);
+            self.live_images.merge_overlay_all(overlay.live_images);
         }
         if let Some(bounds) = overlay.all_bounds {
             match &mut self.all_bounds {
@@ -1396,7 +1433,7 @@ impl Planes {
                 }
             }
         }
-        self.all.merge_overlay(overlay.all, |_| true);
+        self.all.merge_overlay_all(overlay.all);
         if !self.live_images.any() {
             self.image_extents.clear();
             self.image_chunks.clear();

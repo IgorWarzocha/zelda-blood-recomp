@@ -105,7 +105,7 @@ pub(super) fn local(
                     let mut retired = Vec::new();
                     for key in keys {
                         for handle in state.control_owners.remove(&key).unwrap() {
-                            if let Some(list) = state.lists.0.write().unwrap().remove(&handle) {
+                            if let Some(list) = state.lists.remove(handle) {
                                 state.retired_handles += 1;
                                 let prior = state.procedures.retire(handle, &list);
                                 retired.push((list, prior));
@@ -186,7 +186,7 @@ pub(super) fn finish(
             state.control_owners.entry(owner).or_default().insert(id);
         }
         buffer.control_used = used;
-        state.lists.0.write().unwrap().insert(
+        state.lists.insert(
             id,
             Arc::new(buffer.open.take().unwrap().finish(
                 id,

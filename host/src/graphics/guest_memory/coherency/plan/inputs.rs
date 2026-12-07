@@ -31,8 +31,9 @@ struct AdmittedInputs {
     /// batch (using `Weak<Plan>` to prevent ABA without pinning VRAM).
     admitted_plans: smallvec::SmallVec<[(usize, Weak<Plan>); 16]>,
     /// Deduplicate repeated identical `grouped_image_raw_writes` targets across
-    /// consecutive chunks in the same render pass.
-    admitted_image_groups: smallvec::SmallVec<[(u64, Weak<Plan>, usize); 16]>,
+    /// consecutive chunks in the same render pass:
+    /// `(pool_serial, first_start, last_end, ranges_len, plan_weak, group_idx)`.
+    admitted_image_groups: smallvec::SmallVec<[(u64, u64, u64, usize, Weak<Plan>, usize); 16]>,
     sources: sources::Sources,
     operations: usize,
     counts: InputCounts,
@@ -292,13 +293,21 @@ impl IssueInputs {
         let mut any_new_image_group = false;
         for (group_idx, (pool, ranges)) in plan.grouped_image_raw_writes.iter().enumerate() {
             let serial = pool.serial;
+            let r_len = ranges.len();
+            let (first_start, last_end) = match (ranges.first(), ranges.last()) {
+                (Some(f), Some(l)) => (f.start, l.end),
+                _ => continue,
+            };
             let already_admitted = self.admitted.admitted_image_groups.iter().any(
-                |(prev_serial, prev_weak, prev_idx)| {
-                    *prev_serial == serial
+                |&(prev_serial, prev_first, prev_last, prev_len, ref prev_weak, prev_idx)| {
+                    prev_serial == serial
+                        && prev_first == first_start
+                        && prev_last == last_end
+                        && prev_len == r_len
                         && prev_weak.upgrade().is_some_and(|prev_plan| {
                             prev_plan
                                 .grouped_image_raw_writes
-                                .get(*prev_idx)
+                                .get(prev_idx)
                                 .is_some_and(|(_, prev_ranges)| {
                                     prev_ranges.as_ref() == ranges.as_ref()
                                 })
@@ -309,15 +318,22 @@ impl IssueInputs {
                 continue;
             }
             any_new_image_group = true;
-            if self.admitted.admitted_image_groups.len() < 64 {
-                self.admitted
-                    .admitted_image_groups
-                    .push((serial, Arc::downgrade(plan), group_idx));
+            if self.admitted.admitted_image_groups.len() < 256 {
+                self.admitted.admitted_image_groups.push((
+                    serial,
+                    first_start,
+                    last_end,
+                    r_len,
+                    Arc::downgrade(plan),
+                    group_idx,
+                ));
             }
-            if ranges.len() > 1 {
+            if r_len > 1 {
                 self.writers.raw.set_disjoint(ranges, Backing(pool.clone()));
-            } else if let Some(r) = ranges.first() {
-                self.writers.raw.set(r.clone(), Backing(pool.clone()));
+            } else {
+                self.writers
+                    .raw
+                    .set(ranges[0].clone(), Backing(pool.clone()));
             }
         }
         let mut any_new_converted_image = false;

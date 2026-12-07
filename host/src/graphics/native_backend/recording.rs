@@ -21,8 +21,7 @@ mod native {
         can_retry: bool,
     ) -> Result<Option<Deferred>, BootFault> {
         if meta.special == SpecialProc::CommandBufferInitialize {
-            let device_ref =
-                super::super::devices::lookup_shared(&owners.device_abi, cpu.x[1])?;
+            let device_ref = super::super::devices::lookup_shared(&owners.device_abi, cpu.x[1])?;
             let sealing = owners.sealing.clone();
             return with_owner_marked(
                 cpu,
@@ -35,11 +34,7 @@ mod native {
                         can_retry,
                     };
                     guest_commands::initialize_native_shared(
-                        device_ref,
-                        sealing,
-                        book,
-                        &mut call,
-                        waited,
+                        device_ref, sealing, book, &mut call, waited,
                     )?;
                     Ok(call.deferred)
                 },
@@ -225,6 +220,7 @@ pub(super) fn invoke(
                     &mut call,
                     meta.name,
                     meta.scalar,
+                    meta.local_op,
                 )?;
                 Ok(Admission::Recorded(call.deferred))
             },

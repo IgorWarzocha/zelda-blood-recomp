@@ -47,13 +47,17 @@ pub(super) fn record_op<'a>(
         && !launch.buffer_scope().scope.write
     {
         let mut barriers = smallvec::SmallVec::new();
-        launch.visit_buffer_uses(|use_| {
-            seen.read_only_span(use_.span, use_.scope, &mut barriers);
-        });
-        if let Some(use_) = gate.and_then(|gate| gate.read_for(op)) {
-            seen.read_only_span(&use_.span, use_.scope, &mut barriers);
+        if !seen.is_read_only_stream() {
+            launch.visit_buffer_uses(|use_| {
+                seen.read_only_span(use_.span, use_.scope, &mut barriers);
+            });
+            if let Some(use_) = gate.and_then(|gate| gate.read_for(op)) {
+                seen.read_only_span(&use_.span, use_.scope, &mut barriers);
+            }
         }
         barriers
+    } else if seen.is_read_only_stream() {
+        smallvec::SmallVec::new()
     } else {
         let visit = |visit: &mut dyn FnMut(&crate::allocation::Span, crate::hazards::Scope)| {
             buffers::visit_execution(op, gate, &mut *visit);

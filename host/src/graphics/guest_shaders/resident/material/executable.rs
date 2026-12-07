@@ -60,12 +60,15 @@ struct ThreadMatExecEntry {
 }
 
 struct ThreadMatExecs {
+    /// Compact 8 KB L1-hot SoA tags parallel to `entries` (`0` = empty).
+    tags: Vec<u64>,
     entries: Vec<Option<ThreadMatExecEntry>>,
 }
 
 impl ThreadMatExecs {
     const fn new() -> Self {
         Self {
+            tags: Vec::new(),
             entries: Vec::new(),
         }
     }
@@ -73,6 +76,7 @@ impl ThreadMatExecs {
     #[inline]
     fn ensure_init(&mut self) {
         if self.entries.is_empty() {
+            self.tags.resize(THREAD_MAT_EXEC_LEN, 0);
             self.entries.resize_with(THREAD_MAT_EXEC_LEN, || None);
         }
     }
@@ -84,11 +88,20 @@ thread_local! {
 }
 
 #[inline]
-fn mat_exec_set(material_ptr: usize, source_ptr: usize, readonly: u32, qualified: u32) -> usize {
+fn mat_exec_set_and_tag(
+    material_ptr: usize,
+    source_ptr: usize,
+    readonly: u32,
+    qualified: u32,
+) -> (usize, u64) {
     let mut h = (material_ptr as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
     h ^= (source_ptr as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     h ^= (u64::from(readonly) << 32) | u64::from(qualified);
-    (((h ^ (h >> 32)) as usize) & (THREAD_MAT_EXEC_SETS - 1)) * THREAD_MAT_EXEC_WAYS
+    let mixed = h ^ (h >> 32);
+    (
+        ((mixed as usize) & (THREAD_MAT_EXEC_SETS - 1)) * THREAD_MAT_EXEC_WAYS,
+        mixed.max(1),
+    )
 }
 
 fn remember_thread_mat_exec(
@@ -104,7 +117,7 @@ fn remember_thread_mat_exec(
 ) {
     let mat_ptr = Arc::as_ptr(material);
     let src_ptr = Arc::as_ptr(source);
-    let base = mat_exec_set(
+    let (base, tag) = mat_exec_set_and_tag(
         mat_ptr as usize,
         src_ptr as usize,
         readonly_constant_banks,
@@ -124,12 +137,16 @@ fn remember_thread_mat_exec(
     let evicted = THREAD_MATERIAL_EXECUTABLES.with(|cell| {
         let mut cache = cell.borrow_mut();
         cache.ensure_init();
-        if cache.entries[base]
-            .as_ref()
-            .is_none_or(|e| e.material.strong_count() == 0 || e.artifact.strong_count() == 0)
+        if cache.tags[base] == 0
+            || cache.entries[base]
+                .as_ref()
+                .is_none_or(|e| e.material.strong_count() == 0 || e.artifact.strong_count() == 0)
         {
+            cache.tags[base] = tag;
             return cache.entries[base].replace(fresh);
         }
+        let prev_tag = std::mem::replace(&mut cache.tags[base], tag);
+        cache.tags[base + 1] = prev_tag;
         let prev = cache.entries[base].replace(fresh);
         std::mem::replace(&mut cache.entries[base + 1], prev)
     });
@@ -153,7 +170,7 @@ impl Material {
         let mat_ptr = Arc::as_ptr(self);
         let src_ptr = Arc::as_ptr(source);
         let gfx_ptr = graphics.map(Arc::as_ptr);
-        let base = mat_exec_set(
+        let (base, tag) = mat_exec_set_and_tag(
             mat_ptr as usize,
             src_ptr as usize,
             readonly_constant_banks,
@@ -161,11 +178,14 @@ impl Material {
         );
         let tls_hit = THREAD_MATERIAL_EXECUTABLES.with(|cell| {
             let mut cache = cell.borrow_mut();
-            if cache.entries.is_empty() {
+            if cache.tags.is_empty() {
                 return None;
             }
             for way in 0..THREAD_MAT_EXEC_WAYS {
                 let idx = base + way;
+                if cache.tags[idx] != tag {
+                    continue;
+                }
                 let mut clear = false;
                 if let Some(entry) = &cache.entries[idx]
                     && entry.material.as_ptr() == mat_ptr
@@ -183,6 +203,7 @@ impl Material {
                     if let Some(artifact) = entry.artifact.upgrade() {
                         let link = entry.link.clone();
                         if way != 0 {
+                            cache.tags.swap(base, idx);
                             cache.entries.swap(base, idx);
                         }
                         return Some((artifact, link));
@@ -190,6 +211,7 @@ impl Material {
                     clear = true;
                 }
                 if clear {
+                    cache.tags[idx] = 0;
                     cache.entries[idx] = None;
                 }
             }

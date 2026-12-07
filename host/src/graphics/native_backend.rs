@@ -845,14 +845,15 @@ fn invoke_checked(meta: &'static ProcMeta, cpu: &mut cpu::Cpu) -> Result<(), Boo
             return finish_deferred(meta, cpu, device, deferred);
         }
         Owner::StateObject => {
+            let Some(op) = meta.state_op else {
+                return Err(unsupported());
+            };
             let mut call = Call {
                 cpu,
                 deferred: None,
                 can_retry: false,
             };
-            return guest_commands::invoke_state_object(&mut call, name)?
-                .then_some(())
-                .ok_or_else(unsupported);
+            return guest_commands::invoke_state_object_op(&mut call, op);
         }
         Owner::Device => {
             let mut call = Call {

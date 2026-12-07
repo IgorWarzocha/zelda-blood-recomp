@@ -262,10 +262,11 @@ mod state {
         pub(super) accepted_gap_mru: [(u64, u64); 8],
         pub(super) pending_gap_mru: [(u64, u64); 8],
         pub(super) pending_gap_gen: u64,
-        // O(1) 64-entry direct-mapped cache + 4-entry large-span MRU for
-        // `accepted.current.covers(&range, &Raw)` (tag: 0=empty, 1=covered, 2=not-covered).
+        // O(1) 64-entry direct-mapped cache + 4-entry large-span MRUs for
+        // `accepted.current` raw vs non-raw/hole coverage (tag: 0=empty, 1=raw, 2=non-raw/hole).
         pub(super) accepted_raw_cache: [(u64, u64, u8); 64],
         pub(super) accepted_raw_spans: [(u64, u64); 4],
+        pub(super) accepted_non_raw_spans: [(u64, u64); 4],
         // O(1) 2-way set-associative (32x2 = 64 entries) cache + 2-entry large-span MRU
         // of `(start, end, epoch)` for already-applied `OwnerPlane::Raw` + `pending.words = None`
         // writes in this cut. `raw_write_epoch` bumps in O(1) on invalidation or `admit_gen` change.
@@ -292,6 +293,7 @@ mod state {
                 pending_gap_gen: 0,
                 accepted_raw_cache: [(0, 0, 0); 64],
                 accepted_raw_spans: [(0, 0); 4],
+                accepted_non_raw_spans: [(0, 0); 4],
                 raw_write_cache: [[(0, 0, 0); 2]; 32],
                 raw_write_spans: [(0, 0, 0); 2],
                 raw_write_epoch: 1,

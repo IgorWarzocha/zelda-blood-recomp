@@ -95,19 +95,7 @@ fn spans_overlap(list: &[(vk::Buffer, u64, u64)], buf: vk::Buffer, start: u64, e
 }
 
 fn same_draw_target(a: &crate::draw::Draw, b: &crate::draw::Draw) -> bool {
-    let same_view = |x: &Option<crate::TextureView>, y: &Option<crate::TextureView>| {
-        x.as_ref().map(|v| v.0.handle) == y.as_ref().map(|v| v.0.handle)
-    };
-    let same_rate = match (&a.rate, &b.rate) {
-        (None, None) => true,
-        (Some(x), Some(y)) => x.same_plan(y),
-        _ => false,
-    };
-    same_rate
-        && a.area == b.area
-        && a.colors.same_slots_by(&b.colors, same_view)
-        && same_view(&a.depth, &b.depth)
-        && same_view(&a.stencil, &b.stencil)
+    a.same_target(b)
 }
 
 fn plan_rp_open_stores(
@@ -774,6 +762,9 @@ fn record_prepared<'a>(
     let mut outputs = outputs::Pending::default();
     let mut dependencies = dependencies::Pending::default();
     let mut seen = Hazards::scratch();
+    if !buffers.scope.write {
+        seen.set_read_only_stream(true);
+    }
     let mut images = Images::scratch();
     let mut rendering = Rendering::ordinary(true);
     if pass_timing::active()

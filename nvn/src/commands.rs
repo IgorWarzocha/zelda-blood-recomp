@@ -81,31 +81,32 @@ pub(crate) enum Op {
     HostRaw(Box<[Span]>),
 }
 
-/// Small inline cache of recently admitted `Arc<Mapping>` pointers in `used`.
+/// Direct-mapped inline cache of recently admitted `Arc<Mapping>` pointers in `used`.
 /// Avoids hashing on consecutive identical mappings; cleared on detached rollback.
 #[derive(Default)]
 pub(crate) struct RecentMappings {
-    ptrs: [usize; 8],
-    next: u8,
+    ptrs: [usize; 16],
 }
 
 impl RecentMappings {
     #[inline]
+    fn slot(ptr: usize) -> usize {
+        (ptr.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (usize::BITS - 4)) as usize
+    }
+
+    #[inline]
     pub(crate) fn contains(&self, ptr: usize) -> bool {
-        self.ptrs.contains(&ptr)
+        self.ptrs[Self::slot(ptr)] == ptr
     }
 
     #[inline]
     pub(crate) fn remember(&mut self, ptr: usize) {
-        let idx = usize::from(self.next & 7);
-        self.ptrs[idx] = ptr;
-        self.next = self.next.wrapping_add(1);
+        self.ptrs[Self::slot(ptr)] = ptr;
     }
 
     #[inline]
     pub(crate) fn clear(&mut self) {
-        self.ptrs = [0; 8];
-        self.next = 0;
+        self.ptrs = [0; 16];
     }
 }
 

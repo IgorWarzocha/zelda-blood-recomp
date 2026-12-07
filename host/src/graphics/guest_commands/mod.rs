@@ -424,10 +424,61 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 pub(crate) use worker::Worker;
 
-#[derive(Clone, Default)]
-pub(in crate::graphics) struct ListMap(
-    pub(super) Arc<std::sync::RwLock<platform::fast_hash::FastHashMap<u64, Arc<List>>>>,
-);
+const LIST_SHARDS: usize = 64;
+
+#[repr(align(64))]
+struct ListShard(std::sync::RwLock<platform::fast_hash::FastHashMap<u64, Arc<List>>>);
+
+impl Default for ListShard {
+    fn default() -> Self {
+        Self(std::sync::RwLock::new(
+            platform::fast_hash::FastHashMap::default(),
+        ))
+    }
+}
+
+/// 64-way cache-line-padded sharded command-list map so concurrent guest
+/// `CallCommands` / `EndRecording` / `AddControlMemory` threads avoid global
+/// RwLock contention.
+#[derive(Clone)]
+pub(in crate::graphics) struct ListMap(Arc<[ListShard; LIST_SHARDS]>);
+
+impl Default for ListMap {
+    fn default() -> Self {
+        Self(Arc::new(std::array::from_fn(|_| ListShard::default())))
+    }
+}
+
+impl ListMap {
+    #[inline]
+    fn shard(&self, handle: u64) -> &ListShard {
+        &self.0[(handle as usize) & (LIST_SHARDS - 1)]
+    }
+
+    #[inline]
+    fn get(&self, handle: u64) -> Option<Arc<List>> {
+        self.shard(handle).0.read().unwrap().get(&handle).cloned()
+    }
+
+    #[inline]
+    fn contains(&self, handle: u64) -> bool {
+        self.shard(handle).0.read().unwrap().contains_key(&handle)
+    }
+
+    #[inline]
+    fn insert(&self, handle: u64, list: Arc<List>) {
+        self.shard(handle).0.write().unwrap().insert(handle, list);
+    }
+
+    #[inline]
+    fn remove(&self, handle: u64) -> Option<Arc<List>> {
+        self.shard(handle).0.write().unwrap().remove(&handle)
+    }
+
+    fn len(&self) -> usize {
+        self.0.iter().map(|s| s.0.read().unwrap().len()).sum()
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Recorders {
@@ -499,9 +550,9 @@ pub(crate) fn invoke(
     Ok(false)
 }
 
-pub(super) use state_objects::invoke as invoke_state_object;
+pub(super) use state_objects::{StateObjectOp, invoke_op as invoke_state_object_op};
 
-pub(super) use buffer::record_local;
+pub(super) use buffer::{LocalOp, record_local};
 pub(in crate::graphics) use buffer::{initialize_native_shared, offload_drop};
 
 pub(in crate::graphics) struct RetiredHandle {
@@ -538,7 +589,7 @@ impl Recorders {
                 self.sealed_handles,
                 self.retired_handles,
                 self.buffers.len(),
-                self.lists.0.read().unwrap().len(),
+                self.lists.len(),
                 self.procedures,
             ),
         );
@@ -550,10 +601,7 @@ impl Recorders {
     ) -> Result<RetiredHandle, BootFault> {
         let list = self
             .lists
-            .0
-            .write()
-            .unwrap()
-            .remove(&id)
+            .remove(id)
             .ok_or_else(|| fault(("invalid NVN command handle", id)))?;
         if let Some(control) = list.control {
             let entries = self
@@ -583,9 +631,8 @@ pub(in crate::graphics) fn validate_handles(
     call: &Call<'_>,
 ) -> Result<(), BootFault> {
     with_handle_ids(call, |ids| {
-        let map = state.lists.0.read().unwrap();
         for &handle in ids {
-            if !map.contains_key(&handle) {
+            if !state.lists.contains(handle) {
                 return Err(fault(("invalid NVN command handle", handle)));
             }
         }
@@ -597,13 +644,24 @@ fn handles_from_map(
     lists: &ListMap,
     call: &Call<'_>,
 ) -> Result<smallvec::SmallVec<[Arc<List>; 8]>, BootFault> {
-    with_handle_ids(call, |ids| {
-        let map = lists.0.read().unwrap();
+    let n = count(call.cpu.x[1], 65536)?;
+    if n == 0 {
+        return Ok(smallvec::SmallVec::new());
+    }
+    if n == 1 {
+        let handle = u64::from_le_bytes(call.read_array::<8>(call.cpu.x[2])?);
+        let list = lists
+            .get(handle)
+            .ok_or_else(|| fault(("invalid NVN command handle", handle)))?;
+        let mut out = smallvec::SmallVec::new();
+        out.push(list);
+        return Ok(out);
+    }
+    with_handle_ids_n(call, n, |ids| {
         let mut out = smallvec::SmallVec::with_capacity(ids.len());
         for &handle in ids {
-            let list = map
-                .get(&handle)
-                .cloned()
+            let list = lists
+                .get(handle)
                 .ok_or_else(|| fault(("invalid NVN command handle", handle)))?;
             out.push(list);
         }
@@ -623,6 +681,14 @@ fn with_handle_ids<T>(
         let single = [u64::from_le_bytes(call.read_array::<8>(call.cpu.x[2])?)];
         return body(&single);
     }
+    with_handle_ids_n(call, n, body)
+}
+
+fn with_handle_ids_n<T>(
+    call: &Call<'_>,
+    n: usize,
+    body: impl FnOnce(&[u64]) -> Result<T, BootFault>,
+) -> Result<T, BootFault> {
     let mut stack = [0u64; 8];
     let heap;
     let ids: &[u64] = if n <= stack.len() {

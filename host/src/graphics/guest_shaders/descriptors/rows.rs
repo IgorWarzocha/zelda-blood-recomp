@@ -70,7 +70,7 @@ impl<V> CatalogueRows<V> {
 }
 
 pub(in crate::graphics::guest_shaders) enum Rows<V> {
-    Direct(Entries<V>),
+    Direct(Arc<Entries<V>>),
     Catalogue(Arc<CatalogueRows<V>>),
 }
 
@@ -112,13 +112,20 @@ impl<V: Clone> Rows<V> {
 
     pub fn ordinal_keys(&self) -> Arc<[u32]> {
         match self {
-            Self::Direct(entries) => entries.keys().copied().collect(),
+            Self::Direct(entries) => {
+                if entries.len() == 1 && entries.contains_key(&u32::MAX) {
+                    static SENTINEL: std::sync::OnceLock<Arc<[u32]>> = std::sync::OnceLock::new();
+                    SENTINEL.get_or_init(|| Arc::from([u32::MAX])).clone()
+                } else {
+                    entries.keys().copied().collect()
+                }
+            }
             Self::Catalogue(rows) => rows.keys.clone(),
         }
     }
 
     pub fn narrow() -> Self {
-        Self::Direct(BTreeMap::new())
+        Self::Direct(Arc::new(BTreeMap::new()))
     }
 
     pub fn insert(&mut self, id: u32, access: u32, view: &V) {
@@ -174,17 +181,17 @@ impl<V: Clone> Rows<V> {
 
     fn owned(&mut self) -> &mut Entries<V> {
         if let Self::Catalogue(rows) = self {
-            *self = Self::Direct(
+            *self = Self::Direct(Arc::new(
                 rows.entries
                     .iter()
                     .map(|(&id, value)| (id, value.clone()))
                     .collect(),
-            );
+            ));
         }
         let Self::Direct(entries) = self else {
             unreachable!()
         };
-        entries
+        Arc::make_mut(entries)
     }
 
     pub(super) fn block(&self, binding: u32) -> super::directory_map::Block {
@@ -208,5 +215,27 @@ fn encode(ids: impl Iterator<Item = u32>, binding: u32, out: &mut Vec<u8>) {
         for word in [guest_handle, binding, element as u32, 0] {
             out.extend_from_slice(&word.to_le_bytes());
         }
+    }
+}
+
+impl Rows<super::CheckedView> {
+    pub fn empty_placeholder() -> Self {
+        static EMPTY: std::sync::OnceLock<Arc<Entries<super::CheckedView>>> =
+            std::sync::OnceLock::new();
+        Self::Direct(EMPTY.get_or_init(|| Arc::new(BTreeMap::new())).clone())
+    }
+
+    pub fn canonical_null() -> Self {
+        static SENTINEL: std::sync::OnceLock<Arc<Entries<super::CheckedView>>> =
+            std::sync::OnceLock::new();
+        Self::Direct(
+            SENTINEL
+                .get_or_init(|| {
+                    let mut map = BTreeMap::new();
+                    map.insert(u32::MAX, (super::CheckedView::NullSlot(0), n::ACCESS_READ));
+                    Arc::new(map)
+                })
+                .clone(),
+        )
     }
 }

@@ -86,7 +86,7 @@ impl CompactSsboHint {
     }
 }
 
-pub(super) type DenseSsboList = smallvec::SmallVec<[CompactSsboHint; 4]>;
+pub(super) type DenseSsboList = smallvec::SmallVec<[CompactSsboHint; 8]>;
 
 /// Per-stage dynamic physical inputs. Each declared window contributes its own
 /// single-window group, so the inline capacity covers every bound UBO and SSBO
@@ -129,6 +129,9 @@ struct SingleWindowEntry {
     write: bool,
     cut: (u64, u64),
     checked_revision: u64,
+    /// Cached exact-size physical address (`0` when size mismatches) so SSBO hint
+    /// collection skips chasing `PhysicalInputs -> PhysicalSlice` on cache hits.
+    phys_address: u64,
     uses: nvn::PhysicalInputs,
 }
 
@@ -719,7 +722,7 @@ pub(super) fn resolve_dynamic_in(
         0
     };
     let mut ssbo_dense = DenseSsboList::new();
-    let mut dup_phys: smallvec::SmallVec<[(Range, u64); 8]> = smallvec::SmallVec::new();
+    let mut dup_phys: smallvec::SmallVec<[(Range, u64); 16]> = smallvec::SmallVec::new();
     let base_out_len = out_uses.len();
     let mut rows_begun = false;
 
@@ -744,7 +747,7 @@ pub(super) fn resolve_dynamic_in(
                         || e.uses.iter().all(|u| u.range.mappings_current())
                     {
                         e.checked_revision = revision;
-                        hit = Some((way, e.uses.clone()));
+                        hit = Some((way, e.uses.clone(), e.phys_address));
                         break;
                     }
                     stale = true;
@@ -755,17 +758,12 @@ pub(super) fn resolve_dynamic_in(
                 }
             }
         }
-        if let Some((way, uses)) = hit {
+        if let Some((way, uses, phys)) = hit {
             if way != 0 {
                 tl.single_tags.swap(set_base, set_base + way);
                 tl.single.swap(set_base, set_base + way);
             }
-            if collect_hints
-                && (ssbo_slot < 16 || dup_ssbo)
-                && let Some(u) = uses.iter().next()
-                && u.range.size() == range.size
-            {
-                let phys = u.range.address();
+            if collect_hints && (ssbo_slot < 16 || dup_ssbo) && phys != 0 {
                 if dup_ssbo {
                     dup_phys.push((range, phys));
                 } else if let Some(hint) = CompactSsboHint::from_window(
@@ -827,17 +825,21 @@ pub(super) fn resolve_dynamic_in(
                 }
             }
         };
-        if collect_hints && (ssbo_slot < 16 || dup_ssbo) && slice.size() == range.size {
-            let phys = slice.address();
+        let phys_address = if slice.size() == range.size {
+            slice.address()
+        } else {
+            0
+        };
+        if collect_hints && (ssbo_slot < 16 || dup_ssbo) && phys_address != 0 {
             if dup_ssbo {
-                dup_phys.push((range, phys));
+                dup_phys.push((range, phys_address));
             } else if let Some(hint) = CompactSsboHint::from_window(
                 &roots::Window {
                     range,
                     access,
                     ssbo_slot,
                 },
-                phys,
+                phys_address,
                 pt_limit,
             ) {
                 ssbo_dense.push(hint);
@@ -857,6 +859,7 @@ pub(super) fn resolve_dynamic_in(
                 write,
                 cut,
                 checked_revision: revision,
+                phys_address,
                 uses: uses.clone(),
             },
             dropped_uses,
