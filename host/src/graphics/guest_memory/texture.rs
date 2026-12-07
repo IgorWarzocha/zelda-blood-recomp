@@ -9,7 +9,7 @@ use super::{pool::Pool, residency, *};
 use nvn::guest_layout::{self as layout, Layout, TexDesc};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
 };
 
 pub(in crate::graphics) use image::{PreparedTextureView, TextureUsage};
@@ -208,6 +208,9 @@ struct Texture {
     packaged: bool,
     external_epoch: u64,
     needs_storage: AtomicBool,
+    direct_base: AtomicU32,
+    direct_count: AtomicU32,
+    direct_tic: AtomicU32,
     image: std::sync::Mutex<image::State>,
     registry: residency::Registry,
 }
@@ -230,6 +233,24 @@ impl TextureBinding {
         if !self.owner.needs_storage.load(Ordering::Acquire) {
             self.owner.needs_storage.store(true, Ordering::Release);
         }
+    }
+
+    pub(in crate::graphics) fn note_direct(&self, base: u32, count: u32, tic: u32) {
+        self.owner.direct_base.store(base, Ordering::Release);
+        self.owner.direct_count.store(count, Ordering::Release);
+        self.owner.direct_tic.store(tic, Ordering::Release);
+    }
+
+    pub(in crate::graphics) fn direct_ids(&self) -> Option<(u32, u32, u32)> {
+        let tic = self.owner.direct_tic.load(Ordering::Acquire);
+        if tic == u32::MAX {
+            return None;
+        }
+        Some((
+            self.owner.direct_base.load(Ordering::Acquire),
+            self.owner.direct_count.load(Ordering::Acquire),
+            tic,
+        ))
     }
 
     pub(super) fn is_storage(&self) -> bool {

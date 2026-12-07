@@ -54,6 +54,24 @@ impl RetainedDevice {
         )
     }
 
+    /// Request Vulkan's null sampler encoding, not zero bytes.
+    pub fn encode_heap_null_sampler(&self) -> Result<HeapDescriptor, Error> {
+        if !self.owner.logical.null_descriptor {
+            return Err(Error::Unsupported);
+        }
+        let heap = self.graphics_heap()?;
+        let kind = vk::DescriptorType::SAMPLER;
+        let (size, _) = descriptor_geometry(&heap.properties, kind)?;
+        let mut bytes = Bytes::new(size)?;
+        heap.null_sampler(self.device(), bytes.as_mut_slice())?;
+        Ok(HeapDescriptor {
+            owner: self.trace_owner(),
+            kind,
+            bytes: Arc::new(bytes),
+            resident: Arc::new(OnceLock::new()),
+        })
+    }
+
     /// Request Vulkan's null sampled-image encoding, not zero bytes or a dummy view.
     pub fn encode_heap_null_sampled_image(&self) -> Result<HeapDescriptor, Error> {
         if !self.owner.logical.null_descriptor {

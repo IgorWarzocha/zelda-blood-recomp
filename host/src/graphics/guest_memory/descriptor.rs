@@ -381,6 +381,32 @@ struct Directory {
     offset: u64,
     count: u32,
     sampler: bool,
+    /// Sampled base, or the float sampler base. Array and storage slices follow.
+    direct_base: u32,
+    sideband: std::sync::atomic::AtomicU64,
+}
+
+fn direct_directory(
+    pool: Arc<Pool>,
+    identity: u64,
+    offset: u64,
+    count: u32,
+    sampler: bool,
+) -> Directory {
+    let direct_base = if sampler {
+        nvn::direct_heap::reserve_samplers(count)
+    } else {
+        nvn::direct_heap::reserve_images(count)
+    };
+    Directory {
+        pool,
+        identity,
+        offset,
+        count,
+        sampler,
+        direct_base,
+        sideband: std::sync::atomic::AtomicU64::new(0),
+    }
 }
 
 type Sampler = [u8; 44];
@@ -661,13 +687,7 @@ impl Descriptors {
                 call.write(x[0], &object)?;
                 let replaced = self.objects.write().unwrap().insert(
                     x[0],
-                    DescriptorPool(Arc::new(Directory {
-                        pool,
-                        identity,
-                        offset: x[2],
-                        count,
-                        sampler,
-                    })),
+                    DescriptorPool(Arc::new(direct_directory(pool, identity, x[2], count, sampler))),
                 );
                 drop(replaced);
                 call.cpu.x[0] = 1;
@@ -702,6 +722,7 @@ impl Descriptors {
                     if op == "RegisterImage" {
                         texture.mark_storage();
                     }
+                    texture.note_direct(d.direct_base, d.count, index);
                     Registered::Texture(texture)
                 };
                 self.register(Some(call.cpu), slot, entry)?;
@@ -723,6 +744,32 @@ impl DescriptorPool {
 
     pub fn count(&self) -> u32 {
         self.0.count
+    }
+
+    pub fn direct_base(&self) -> u32 {
+        self.0.direct_base
+    }
+
+    /// Device address of this pool's `tic_meta` or `tsc_policy` table.
+    pub fn ensure_sideband(&self, device: &nvn::Preparation) -> Result<u64, BootFault> {
+        use std::sync::atomic::Ordering;
+        let existing = self.0.sideband.load(Ordering::Acquire);
+        if existing != 0 {
+            return Ok(existing);
+        }
+        let bytes = u64::from(self.0.count) * if self.0.sampler { 4 } else { 16 };
+        let addr = device
+            .direct_sideband(self.0.sampler, self.0.direct_base, bytes)
+            .map_err(fault)?;
+        match self.0.sideband.compare_exchange(
+            0,
+            addr,
+            Ordering::Release,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => Ok(addr),
+            Err(current) => Ok(current),
+        }
     }
 }
 
@@ -901,13 +948,7 @@ impl Resources {
                 call.write(x[0], &object)?;
                 let replaced = self.descriptors.objects.write().unwrap().insert(
                     x[0],
-                    DescriptorPool(Arc::new(Directory {
-                        pool,
-                        identity,
-                        offset: x[2],
-                        count,
-                        sampler,
-                    })),
+                    DescriptorPool(Arc::new(direct_directory(pool, identity, x[2], count, sampler))),
                 );
                 drop(replaced);
                 call.cpu.x[0] = 1;
@@ -931,6 +972,7 @@ impl Resources {
                     if op == "RegisterImage" {
                         texture.mark_storage();
                     }
+                    texture.note_direct(pool.direct_base(), pool.count(), x[1] as u32);
                     Registered::Texture(texture)
                 };
                 self.descriptors.register(None, slot, entry)?;

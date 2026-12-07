@@ -151,6 +151,41 @@ impl Preparation {
         self.0.page_table.page_count()
     }
 
+    pub fn direct_sideband(&self, sampler: bool, base: u32, bytes: u64) -> Result<u64, Error> {
+        self.context()
+            .renderer
+            .direct_sideband(sampler, base, bytes)
+            .map_err(|e| Error::Loader(format!("retained graphics descriptor heap: {e:?}")))
+    }
+
+    pub fn direct_sideband_write(
+        &self,
+        sampler: bool,
+        base: u32,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<(), Error> {
+        self.context()
+            .renderer
+            .direct_sideband_write(sampler, base, offset, bytes)
+            .map_err(|e| Error::Loader(format!("retained graphics descriptor heap: {e:?}")))
+    }
+
+    pub fn place_direct_image(
+        &self,
+        index: u32,
+        view: &crate::TextureView,
+        storage: bool,
+    ) -> Result<(), Error> {
+        let Some(desc) = view.0.heap[usize::from(storage)].as_ref() else {
+            return Ok(());
+        };
+        self.context()
+            .renderer
+            .direct_place(false, index, desc)
+            .map_err(|e| Error::Loader(format!("retained graphics descriptor heap: {e:?}")))
+    }
+
     pub fn page_table(&self) -> &Arc<crate::PageTable> {
         &self.0.page_table
     }

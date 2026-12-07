@@ -94,7 +94,30 @@ fn key(info: &vk::SamplerCreateInfo<'_>, options: SamplerOptions) -> Key {
     )
 }
 
+impl crate::Preparation {
+    pub fn place_direct_sampler(&self, index: u32, sampler: &Sampler) -> Result<(), Error> {
+        let Some(desc) = sampler.0.heap.as_ref() else {
+            return Ok(());
+        };
+        self.context()
+            .renderer
+            .direct_place(true, index, desc)
+            .map_err(|e| Error::Loader(format!("retained graphics descriptor heap: {e:?}")))
+    }
+}
+
 impl Device {
+    pub fn place_direct_sampler(&self, index: u32, sampler: &Sampler) -> Result<(), Error> {
+        let Some(desc) = sampler.0.heap.as_ref() else {
+            return Ok(());
+        };
+        self.preparation
+            .context()
+            .renderer
+            .direct_place(true, index, desc)
+            .map_err(|e| Error::Loader(format!("retained graphics descriptor heap: {e:?}")))
+    }
+
     pub fn sampler(&self, info: &vk::SamplerCreateInfo<'_>) -> Result<Sampler, Error> {
         self.preparation.sampler(info)
     }

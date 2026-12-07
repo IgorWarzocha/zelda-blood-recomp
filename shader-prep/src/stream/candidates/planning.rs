@@ -101,19 +101,8 @@ impl Candidates {
                         let outcome = (|| -> Result<Option<Job>, Error> {
                             let source = n::Source::load_original(root, &original)?;
                             let spec = match kind {
-                                OriginalVariant::MixedSampled => Some(
-                                    target
-                                        .original_domain(
-                                            &source,
-                                            n::CanonicalSampledDomain::FloatAndUint2D,
-                                        )?
-                                        .ok_or("nominated archive stage has no mixed sampled domain")?,
-                                ),
                                 OriginalVariant::GuardedConstants => {
                                     target.original_guarded_constants(&source)?
-                                }
-                                OriginalVariant::SplitSampledSlots => {
-                                    target.original_split_sampled_slots(&source)?
                                 }
                             };
                             let Some(spec) = spec else {

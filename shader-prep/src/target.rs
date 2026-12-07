@@ -50,7 +50,7 @@ impl CpuPreparationTarget {
         if !self.may_need_guarded_constants(analysis.program, &analysis.native_constants) {
             return Ok(None);
         }
-        let Some(mut spec) = self.original_domain(source, n::CanonicalSampledDomain::Float)? else {
+        let Some(mut spec) = self.original_fixed(source)? else {
             return Ok(None);
         };
         let user_cbuf_end = match analysis.program.stage {
@@ -68,8 +68,21 @@ impl CpuPreparationTarget {
     }
 
     pub fn original_specialization(self, source: &n::Source) -> Result<n::Specialization, String> {
-        self.original_domain(source, n::CanonicalSampledDomain::Float)?
+        self.original_fixed(source)?
             .ok_or_else(|| "source image uses are not eligible for canonical sampled layout".into())
+    }
+
+    /// The single direct heap layout for this source.
+    pub fn original_fixed(
+        self,
+        source: &n::Source,
+    ) -> Result<Option<n::Specialization>, String> {
+        let info = source.info().map_err(|e| e.to_string())?;
+        let analysis = source.analysis().map_err(|e| e.to_string())?;
+        let Some(spec) = n::archive_shader_fixed(&analysis, self.sampled_limit)? else {
+            return Ok(None);
+        };
+        self.project_original(source, info, spec).map(Some)
     }
 
     /// The same healthy constant domain as the original, with the two

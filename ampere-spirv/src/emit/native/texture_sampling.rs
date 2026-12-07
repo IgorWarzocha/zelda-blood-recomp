@@ -167,7 +167,10 @@ impl Gen {
                     image.binding.count,
                     non_uniform,
                 );
-                let sampler_element = if sampler.numeric == SamplerNumeric::Mixed {
+                let sampler_element = if sampler.lookup.runtime() {
+                    let kind = self.uconst(u32::from(image.binding.component != Scalar::Float));
+                    spv_binary!(self.module, OpIAdd, self.uint_ty, sampler_element, kind)
+                } else if sampler.numeric == SamplerNumeric::Mixed {
                     let two = self.uconst(2);
                     let base = spv_binary!(self.module, OpIMul, self.uint_ty, sampler_element, two);
                     let kind = self.uconst(u32::from(image.binding.component != Scalar::Float));
@@ -275,7 +278,10 @@ impl Gen {
                     image.binding.count,
                     non_uniform,
                 );
-                let sampler_element = if sampler.numeric == SamplerNumeric::Mixed {
+                let sampler_element = if sampler.lookup.runtime() {
+                    let kind = self.uconst(u32::from(image.binding.component != Scalar::Float));
+                    spv_binary!(self.module, OpIAdd, self.uint_ty, sampler_element, kind)
+                } else if sampler.numeric == SamplerNumeric::Mixed {
                     let two = self.uconst(2);
                     let base = spv_binary!(self.module, OpIMul, self.uint_ty, sampler_element, two);
                     let kind = self.uconst(u32::from(image.binding.component != Scalar::Float));

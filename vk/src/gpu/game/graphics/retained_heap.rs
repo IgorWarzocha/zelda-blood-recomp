@@ -6,6 +6,7 @@ mod indexed;
 mod product;
 pub use product::GraphicsHeapBindingProduct;
 pub(in crate::gpu::game) mod resident;
+pub use resident::{reserve_image_pool, reserve_sampler_pool};
 mod snapshot;
 pub use array::{GraphicsHeapArray, GraphicsHeapArrayOwner};
 pub use binding_array::GraphicsHeapBindingArray;
@@ -104,20 +105,21 @@ impl RetainedDevice {
     /// ordinary uniform/storage buffers. Combined and texel kinds are rejected.
     pub fn graphics_heap_plan(
         &self,
-        rows: &[(vk::ShaderStageFlags, u32, vk::DescriptorType)],
+        rows: &[(vk::ShaderStageFlags, u32, vk::DescriptorType, bool)],
     ) -> Result<GraphicsHeapPlan, Error> {
         let props = &self.graphics_heap()?.properties;
         let mut schema = BTreeMap::new();
         let mut stages = vk::ShaderStageFlags::empty();
-        for &(stage, binding, kind) in rows {
+        for &(stage, binding, kind, runtime) in rows {
             stage_index(stage)?;
-            let (expected_kind, users) = schema
+            let (expected_kind, users, direct) = schema
                 .entry(binding)
-                .or_insert((kind, vk::ShaderStageFlags::empty()));
+                .or_insert((kind, vk::ShaderStageFlags::empty(), runtime));
             if *expected_kind != kind || users.contains(stage) {
                 return Err(Error::Pipeline);
             }
             *users |= stage;
+            *direct |= runtime;
             stages |= stage;
         }
         if stages.contains(vk::ShaderStageFlags::COMPUTE) && stages != vk::ShaderStageFlags::COMPUTE
@@ -127,7 +129,7 @@ impl RetainedDevice {
 
         let mut counts = [0usize; 3];
         let mut all_partitioned = true;
-        for &(kind, users) in schema.values() {
+        for &(kind, users, _) in schema.values() {
             let _ = kind;
             match stage_window(users) {
                 Some(StageWindow::Fragment) => counts[0] += 1,
@@ -147,7 +149,7 @@ impl RetainedDevice {
         let mut next = [FRAGMENT_HEAP_BASE, PRERASTER_HEAP_BASE, TASK_HEAP_BASE];
         let mut max_push_end = u64::from(NATIVE_HEAP_BASE);
         let mut entries = Vec::with_capacity(schema.len());
-        for (index, (binding, (kind, users))) in schema.into_iter().enumerate() {
+        for (index, (binding, (kind, users, runtime))) in schema.into_iter().enumerate() {
             let push = if use_windows {
                 let slot = match stage_window(users).expect("partitioned window") {
                     StageWindow::Fragment => &mut next[0],
@@ -165,7 +167,7 @@ impl RetainedDevice {
                     .ok_or(Error::Memory)?
             };
             max_push_end = max_push_end.max(u64::from(push) + u64::from(RECORD_BYTES));
-            entries.push((index, binding, kind, users, push));
+            entries.push((index, binding, kind, users, push, runtime));
         }
 
         let resident = if !entries.is_empty() && max_push_end <= props.max_push_data {
@@ -189,7 +191,7 @@ impl RetainedDevice {
         let mut mappings: [Vec<_>; STAGES] = std::array::from_fn(|_| Vec::new());
         let mut bindings = BTreeMap::new();
         let (mut resources, mut samplers) = (false, false);
-        for (index, binding, kind, users, window_push) in entries {
+        for (index, binding, kind, users, window_push, runtime) in entries {
             let record = u32::try_from(index)
                 .ok()
                 .and_then(|index| index.checked_mul(RECORD_BYTES))
@@ -206,7 +208,21 @@ impl RetainedDevice {
             while users != 0 {
                 let stage = users.trailing_zeros();
                 users &= users - 1;
-                mappings[stage as usize].push(if resident.is_some() {
+                let direct = resident.is_some()
+                    && runtime
+                    && matches!(
+                        kind,
+                        vk::DescriptorType::SAMPLER
+                            | vk::DescriptorType::SAMPLED_IMAGE
+                            | vk::DescriptorType::STORAGE_IMAGE
+                            | vk::DescriptorType::UNIFORM_TEXEL_BUFFER
+                            | vk::DescriptorType::STORAGE_TEXEL_BUFFER
+                    );
+                mappings[stage as usize].push(if direct {
+                    let (origin, stride) =
+                        resident::direct_map(props, kind == vk::DescriptorType::SAMPLER)?;
+                    Mapping::constant_offset(binding, kind, origin, stride)?
+                } else if resident.is_some() {
                     Mapping::indirect_array(binding, kind, push, props)?
                 } else {
                     Mapping::indirect_at(

@@ -35,9 +35,19 @@ struct IndirectIndexArray {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+struct ConstantOffset {
+    heap_offset: u32,
+    heap_array_stride: u32,
+    embedded_sampler: *const vk::SamplerCreateInfo<'static>,
+    sampler_heap_offset: u32,
+    sampler_heap_array_stride: u32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
 union MappingData {
     indirect: IndirectIndex,
     array: IndirectIndexArray,
+    constant: ConstantOffset,
     storage: [u64; 7],
 }
 #[repr(C)]
@@ -136,5 +146,42 @@ impl Mapping {
             },
         };
         Ok(mapping)
+    }
+
+    /// Shader index `i` selects heap byte `heap_offset + i * stride`.
+    pub(in crate::gpu) fn constant_offset(
+        binding: u32,
+        kind: vk::DescriptorType,
+        heap_offset: u32,
+        stride: u32,
+    ) -> Result<Self, Error> {
+        let mask = match kind {
+            vk::DescriptorType::SAMPLER => 1,
+            vk::DescriptorType::SAMPLED_IMAGE | vk::DescriptorType::UNIFORM_TEXEL_BUFFER => {
+                (1 << 1) | (1 << 2)
+            }
+            vk::DescriptorType::STORAGE_TEXEL_BUFFER | vk::DescriptorType::STORAGE_IMAGE => {
+                (1 << 2) | (1 << 3)
+            }
+            _ => return Err(Error::Unsupported),
+        };
+        Ok(Self {
+            s_type: tag(5),
+            p_next: std::ptr::null(),
+            set: 0,
+            binding,
+            count: 1,
+            resource_mask: mask,
+            source: 0,
+            data: MappingData {
+                constant: ConstantOffset {
+                    heap_offset,
+                    heap_array_stride: stride,
+                    embedded_sampler: std::ptr::null(),
+                    sampler_heap_offset: 0,
+                    sampler_heap_array_stride: 0,
+                },
+            },
+        })
     }
 }

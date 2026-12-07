@@ -10,7 +10,32 @@ use crate::{
     },
 };
 use ash::vk;
-use std::sync::{Arc, Mutex, OnceLock, RwLock, atomic::AtomicU64};
+use std::collections::BTreeMap;
+use std::sync::{
+    Arc, Mutex, OnceLock, RwLock,
+    atomic::{AtomicU32, AtomicU64, Ordering},
+};
+
+static IMAGE_SLOTS: AtomicU32 = AtomicU32::new(0);
+static SAMPLER_SLOTS: AtomicU32 = AtomicU32::new(0);
+
+/// Reserve three slices (sampled, array, storage) and return the sampled base.
+pub fn reserve_image_pool(count: u32) -> u32 {
+    IMAGE_SLOTS.fetch_add(count.saturating_mul(3), Ordering::Relaxed)
+}
+
+/// Reserve float and integer slots and return the float base.
+pub fn reserve_sampler_pool(count: u32) -> u32 {
+    SAMPLER_SLOTS.fetch_add(count.saturating_mul(2), Ordering::Relaxed)
+}
+
+fn image_slots() -> u32 {
+    IMAGE_SLOTS.load(Ordering::Relaxed)
+}
+
+fn sampler_slots() -> u32 {
+    SAMPLER_SLOTS.load(Ordering::Relaxed)
+}
 
 const RESOURCE_BYTES: u64 = 128 * 1024 * 1024;
 const SAMPLER_BYTES: u64 = 16 * 1024 * 1024;
@@ -85,6 +110,10 @@ pub(in crate::gpu::game) struct ResidentHeap {
     bases: [u64; 2],
     pub(super) empty_indices: u64,
     arenas: Mutex<[Arena; 2]>,
+    direct_origin: [u64; 2],
+    direct_limit: Mutex<[u64; 2]>,
+    null_bytes: Mutex<[Option<Arc<[u8]>>; 2]>,
+    sidebands: Mutex<BTreeMap<(u8, u32), Sideband>>,
     array_slabs: RwLock<Vec<ArraySlab>>,
     pub(super) arrays: AtomicU64,
     pub(super) shared: bool,
@@ -188,6 +217,33 @@ impl Drop for Cell {
             .push(self.offset);
     }
 }
+pub(super) fn direct_map(
+    props: &crate::gpu::descriptor_heap::Properties,
+    sampler: bool,
+) -> Result<(u32, u32), Error> {
+    let stride = if sampler {
+        props.sampler_size
+    } else {
+        align(
+            props.image_size.max(props.buffer_size),
+            props.image_descriptor_alignment
+                .max(props.buffer_descriptor_alignment),
+        )?
+    };
+    let first = if sampler {
+        props.sampler_reserved
+    } else {
+        align(props.resource_reserved, 4)?
+            .checked_add(4)
+            .ok_or(Error::Memory)?
+    };
+    let origin = align(first, stride)?;
+    Ok((
+        u32::try_from(origin).map_err(|_| Error::Memory)?,
+        u32::try_from(stride).map_err(|_| Error::Memory)?,
+    ))
+}
+
 fn align(value: u64, alignment: u64) -> Result<u64, Error> {
     value
         .checked_add(alignment - 1)
@@ -214,6 +270,7 @@ impl RetainedDevice {
             true,
         )?;
         *slot = Arc::downgrade(&heap);
+        heap.ensure_direct(self)?;
         eprintln!(
             "vk.resident_heap max_push_data={} resource_bytes={} sampler_bytes={} array_budget_bytes={ARRAY_BYTES} image_descriptor_bytes={} sampler_descriptor_bytes={} buffer_descriptor_bytes={}",
             p.max_push_data,
@@ -224,6 +281,32 @@ impl RetainedDevice {
             p.buffer_size
         );
         Ok(heap)
+    }
+
+    pub fn direct_place(
+        &self,
+        sampler: bool,
+        index: u32,
+        descriptor: &HeapDescriptor,
+    ) -> Result<(), Error> {
+        self.resident_heap()?
+            .direct_place(self, sampler, index, descriptor)
+    }
+
+    pub fn direct_sideband(&self, sampler: bool, base: u32, bytes: u64) -> Result<u64, Error> {
+        self.resident_heap()?
+            .direct_sideband(self, sampler, base, bytes)
+    }
+
+    pub fn direct_sideband_write(
+        &self,
+        sampler: bool,
+        base: u32,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<(), Error> {
+        self.resident_heap()?
+            .direct_sideband_write(self, sampler, base, offset, bytes)
     }
 }
 impl ResidentHeap {
@@ -262,6 +345,10 @@ impl ResidentHeap {
                 end: 0,
                 free: Vec::new(),
             })),
+            direct_origin: [0; 2],
+            direct_limit: Mutex::new([0; 2]),
+            null_bytes: Mutex::new([None, None]),
+            sidebands: Mutex::new(BTreeMap::new()),
             array_slabs: RwLock::new(array_slabs),
             arrays: AtomicU64::new(0),
             shared,
@@ -306,12 +393,15 @@ impl ResidentHeap {
             } else {
                 reserved[i]
             };
+            let origin = align(first, strides[i])?;
             heap.arenas.get_mut().unwrap()[i] = Arena {
-                next: align(first, strides[i])?,
+                next: origin,
                 stride: strides[i],
                 end: size,
                 free: Vec::new(),
             };
+            heap.direct_origin[i] = origin;
+            heap.direct_limit.get_mut().unwrap()[i] = origin;
         }
         Ok(Arc::new(heap))
     }
@@ -439,6 +529,7 @@ impl ResidentHeap {
             return Ok(Some(cell.clone()));
         }
         let i = usize::from(descriptor.kind == vk::DescriptorType::SAMPLER);
+        self.extend_direct()?;
         let mut arenas = self.arenas.lock().unwrap_or_else(|p| p.into_inner());
         let arena = &mut arenas[i];
         let offset = if let Some(offset) = arena.free.pop() {
@@ -479,10 +570,190 @@ impl ResidentHeap {
         }
     }
 }
+struct Sideband {
+    buffer: Option<Buffer>,
+    address: u64,
+    base_offset: u64,
+    size: u64,
+}
+
+impl ResidentHeap {
+    fn ensure_direct(&self, device: &RetainedDevice) -> Result<(), Error> {
+        let patterns = [
+            device.encode_heap_null_sampled_image()?.bytes.as_slice().to_vec(),
+            device.encode_heap_null_sampler()?.bytes.as_slice().to_vec(),
+        ];
+        let mut cached = self.null_bytes.lock().unwrap_or_else(|p| p.into_inner());
+        for (i, pattern) in patterns.into_iter().enumerate() {
+            if cached[i].is_none() {
+                cached[i] = Some(pattern.into());
+            }
+        }
+        drop(cached);
+        self.extend_direct()
+    }
+
+    fn extend_direct(&self) -> Result<(), Error> {
+        for (sampler, slots) in [(false, image_slots()), (true, sampler_slots())] {
+            if slots == 0 {
+                continue;
+            }
+            let i = usize::from(sampler);
+            let pattern = self.null_bytes.lock().unwrap_or_else(|p| p.into_inner())[i].clone();
+            let Some(pattern) = pattern else {
+                continue;
+            };
+            let (from, to) = {
+                let mut arenas = self.arenas.lock().unwrap_or_else(|p| p.into_inner());
+                let arena = &mut arenas[i];
+                let origin = self.direct_origin[i];
+                let want = origin
+                    .checked_add(u64::from(slots).checked_mul(arena.stride).ok_or(Error::Memory)?)
+                    .ok_or(Error::Memory)?;
+                if want > arena.end {
+                    return Err(Error::Memory);
+                }
+                let mut limit = self.direct_limit.lock().unwrap_or_else(|p| p.into_inner());
+                if arena.next > limit[i] {
+                    eprintln!(
+                        "vk.direct_slot: bump entered the direct region sampler={sampler} next={} origin={} limit={}",
+                        arena.next, origin, limit[i]
+                    );
+                    limit[i] = arena.next;
+                }
+                if want <= arena.next {
+                    limit[i] = want.max(limit[i]);
+                    continue;
+                }
+                let from = arena.next;
+                arena.next = want;
+                limit[i] = want;
+                (from, want)
+            };
+            self.null_fill(i, from, to, &pattern)?;
+        }
+        Ok(())
+    }
+
+    fn null_fill(&self, heap: usize, from: u64, to: u64, pattern: &[u8]) -> Result<(), Error> {
+        if pattern.is_empty() || from >= to {
+            return Ok(());
+        }
+        let chunk_bytes = pattern.len() * 4096;
+        let mut chunk = Vec::with_capacity(chunk_bytes.min((to - from) as usize));
+        while chunk.len() + pattern.len() <= chunk_bytes {
+            chunk.extend_from_slice(pattern);
+        }
+        let buffer = self.buffers[heap].as_ref().unwrap();
+        let mut at = from;
+        while at < to {
+            let n = ((to - at) as usize).min(chunk.len());
+            let n = n - n % pattern.len();
+            if n == 0 {
+                break;
+            }
+            buffer.upload(self.bases[heap] + at, &chunk[..n])?;
+            at += n as u64;
+        }
+        Ok(())
+    }
+
+    pub fn direct_place(
+        &self,
+        device: &RetainedDevice,
+        sampler: bool,
+        index: u32,
+        descriptor: &HeapDescriptor,
+    ) -> Result<(), Error> {
+        self.ensure_direct(device)?;
+        let i = usize::from(sampler);
+        let origin = self.direct_origin[i];
+        let stride = {
+            let arenas = self.arenas.lock().unwrap_or_else(|p| p.into_inner());
+            arenas[i].stride
+        };
+        let byte = origin
+            .checked_add(u64::from(index).checked_mul(stride).ok_or(Error::Memory)?)
+            .ok_or(Error::Memory)?;
+        let end = self.direct_limit.lock().unwrap_or_else(|p| p.into_inner())[i];
+        if byte + stride > end {
+            eprintln!(
+                "vk.direct_slot: index={index} byte={byte} stride={stride} limit={end} sampler={sampler}"
+            );
+            return Err(Error::Memory);
+        }
+        self.buffers[i].as_ref().unwrap().upload(
+            self.bases[i] + byte,
+            descriptor.bytes.as_slice(),
+        )
+    }
+
+    pub fn direct_sideband(
+        &self,
+        device: &RetainedDevice,
+        sampler: bool,
+        base: u32,
+        bytes: u64,
+    ) -> Result<u64, Error> {
+        let key = (u8::from(sampler), base);
+        let mut bands = self.sidebands.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(band) = bands.get(&key)
+            && band.size >= bytes
+        {
+            return Ok(band.address);
+        }
+        let size = bytes.max(256);
+        let allocation = size.checked_add(16).ok_or(Error::Memory)?;
+        let buffer = device
+            .owner
+            .descriptor_heap_buffer(device.physical, allocation)?;
+        let raw = buffer.device_address(device.device());
+        if raw == 0 {
+            device.owner.recycle_buffer(Kind::DescriptorHeap, buffer);
+            return Err(Error::Memory);
+        }
+        let address = align(raw, 16)?;
+        let base_offset = address - raw;
+        if let Some(previous) = bands.insert(
+            key,
+            Sideband {
+                buffer: Some(buffer),
+                address,
+                base_offset,
+                size,
+            },
+        ) && let Some(buffer) = previous.buffer
+        {
+            device.owner.recycle_buffer(Kind::DescriptorHeap, buffer);
+        }
+        Ok(address)
+    }
+
+    pub fn direct_sideband_write(
+        &self,
+        device: &RetainedDevice,
+        sampler: bool,
+        base: u32,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<(), Error> {
+        let need = offset.checked_add(bytes.len() as u64).ok_or(Error::Memory)?;
+        self.direct_sideband(device, sampler, base, need)?;
+        let bands = self.sidebands.lock().unwrap_or_else(|p| p.into_inner());
+        let band = bands.get(&(u8::from(sampler), base)).ok_or(Error::Memory)?;
+        band.buffer.as_ref().unwrap().upload(band.base_offset + offset, bytes)
+    }
+}
+
 impl Drop for ResidentHeap {
     fn drop(&mut self) {
         for slab in self.array_slabs.get_mut().unwrap_or_else(|p| p.into_inner()) {
             if let Some(buffer) = slab.buffer.take() {
+                self.owner.recycle_buffer(Kind::DescriptorHeap, buffer);
+            }
+        }
+        for sideband in self.sidebands.get_mut().unwrap_or_else(|p| p.into_inner()).values_mut() {
+            if let Some(buffer) = sideband.buffer.take() {
                 self.owner.recycle_buffer(Kind::DescriptorHeap, buffer);
             }
         }

@@ -94,6 +94,31 @@ pub(crate) struct RootWords {
     pub flags: u32,
     pub alpha_reference: u32,
     pub first_mesh_group: u32,
+    pub image_pool_base: u32,
+    pub image_pool_count: u32,
+    pub sampler_pool_base: u32,
+    pub tic_meta: u64,
+    pub tsc_policy: u64,
+}
+
+impl RootWords {
+    pub(in crate::graphics) fn with_pools(
+        mut self,
+        textures: Option<&crate::graphics::guest_memory::DescriptorPool>,
+        samplers: Option<&crate::graphics::guest_memory::DescriptorPool>,
+        device: &nvn::Preparation,
+    ) -> Result<Self, crate::graphics::BootFault> {
+        if let Some(pool) = textures {
+            self.image_pool_base = pool.direct_base();
+            self.image_pool_count = pool.count();
+            self.tic_meta = pool.ensure_sideband(device)?;
+        }
+        if let Some(pool) = samplers {
+            self.sampler_pool_base = pool.direct_base();
+            self.tsc_policy = pool.ensure_sideband(device)?;
+        }
+        Ok(self)
+    }
 }
 
 #[derive(Default)]

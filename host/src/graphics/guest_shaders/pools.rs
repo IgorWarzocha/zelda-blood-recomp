@@ -420,6 +420,14 @@ impl<'a> Pools<'a> {
             .map_or_else(Vec::new, Catalogue::ids))
     }
 
+    pub fn sampler_base(&self) -> u32 {
+        self.samplers.map(|pool| pool.direct_base()).unwrap_or(0)
+    }
+
+    pub fn sampler_count(&self) -> u32 {
+        self.samplers.map(|pool| pool.count()).unwrap_or(0)
+    }
+
     pub fn sampler(&self, id: u32) -> Result<Option<[u8; 44]>, BootFault> {
         let Some(pool) = self.samplers.filter(|p| id < p.count()) else {
             return Ok(None);

@@ -720,18 +720,41 @@ impl Material {
             if native.get().is_none() {
                 let values = rows
                     .entries
-                    .values()
-                    .flat_map(|params| {
+                    .iter()
+                    .zip(rows.modes.iter())
+                    .flat_map(|((&id, params), modes)| {
                         numeric
                             .variants()
                             .iter()
-                            .map(move |&integer| (params, integer))
+                            .map(move |&integer| (id, params, integer, *modes))
                     })
-                    .map(|(params, integer)| {
+                    .map(|(id, params, integer, modes)| {
                         let sampler = params.native(integer)?;
-                        device
+                        let created = device
                             .sampler_with_options(&sampler.info, sampler.options)
-                            .map_err(fault)
+                            .map_err(fault)?;
+                        if id != u32::MAX && rows.pool_count > id {
+                            let slot = rows.pool_base + id * 2 + u32::from(integer);
+                            device.place_direct_sampler(slot, &created).map_err(fault)?;
+                            let word = n::SamplerBinding::encode_policy(modes);
+                            let bytes = word.to_le_bytes();
+                            device
+                                .direct_sideband(
+                                    true,
+                                    rows.pool_base,
+                                    u64::from(rows.pool_count) * 4,
+                                )
+                                .map_err(fault)?;
+                            device
+                                .direct_sideband_write(
+                                    true,
+                                    rows.pool_base,
+                                    u64::from(id) * 4,
+                                    &bytes,
+                                )
+                                .map_err(fault)?;
+                        }
+                        Ok(created)
                     })
                     .collect::<Result<Arc<[Sampler]>, _>>()?;
                 let array = nvn::SamplerArray::new(values).map_err(fault)?;

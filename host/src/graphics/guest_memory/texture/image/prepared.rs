@@ -73,13 +73,125 @@ impl PreparedTextureView {
         device: &mut nvn::Device,
     ) -> Result<nvn::TextureView, BootFault> {
         if let Some(view) = self.realized.get() {
+            publish_direct(self, view, device)?;
             return Ok(view.clone());
         }
         // The texture incarnation never replaces an installed view. A receipt
         // doesn't authorize selection: the descriptor generation still does.
         let view = self.binding.realize_view(device, self.usage, &self.info)?;
-        Ok(self.realized.get_or_init(|| view).clone())
+        let view = self.realized.get_or_init(|| view).clone();
+        publish_direct(self, &view, device)?;
+        if let Some(array) = self.sampled_array_view() {
+            let _ = array.realize(device)?;
+        }
+        Ok(view)
     }
+}
+
+pub(super) fn publish_direct(
+    view: &PreparedTextureView,
+    native: &nvn::TextureView,
+    device: &nvn::Device,
+) -> Result<(), BootFault> {
+    let Some((base, count, tic)) = view.binding.direct_ids() else {
+        return Ok(());
+    };
+    if tic >= count {
+        return Ok(());
+    }
+    let storage = view.usage == TextureUsage::Storage;
+    let arrayed = matches!(
+        view.info.kind,
+        vk::ImageViewType::TYPE_2D_ARRAY | vk::ImageViewType::CUBE_ARRAY
+    );
+    let slice = if storage { 2 } else if arrayed { 1 } else { 0 };
+    device
+        .place_direct_image(base + slice * count + tic, native, storage)
+        .map_err(fault)?;
+    if storage {
+        return Ok(());
+    }
+    let [w, h, d] = view.query_lod0();
+    let levels = (view.info.levels.len() as u32).min(15);
+    let swizzle = view.info.swizzle.into_iter().enumerate().fold(0, |bits, (i, component)| {
+        let code = match component {
+            vk::ComponentSwizzle::ZERO => 0,
+            vk::ComponentSwizzle::ONE => 1,
+            vk::ComponentSwizzle::R => 2,
+            vk::ComponentSwizzle::G => 3,
+            vk::ComponentSwizzle::B => 4,
+            vk::ComponentSwizzle::A => 5,
+            _ => 2 + i as u32,
+        };
+        bits | (code << (i * 3))
+    });
+    let tag = 1 | (swizzle << 16) | (levels << 28);
+    let words = [tag, w, h, d];
+    let mut bytes = [0u8; 16];
+    for (i, word) in words.into_iter().enumerate() {
+        bytes[i * 4..i * 4 + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    device
+        .direct_sideband(false, base, u64::from(count) * 16)
+        .map_err(fault)?;
+    device
+        .direct_sideband_write(false, base, u64::from(tic) * 16, &bytes)
+        .map_err(fault)
+}
+
+pub(super) fn publish_direct_prepared(
+    view: &PreparedTextureView,
+    native: &nvn::TextureView,
+    device: &nvn::Preparation,
+) -> Result<(), BootFault> {
+    let Some((base, count, tic)) = view.binding.direct_ids() else {
+        return Ok(());
+    };
+    if tic >= count {
+        return Ok(());
+    }
+    let storage = view.usage == TextureUsage::Storage;
+    let arrayed = matches!(
+        view.info.kind,
+        vk::ImageViewType::TYPE_2D_ARRAY | vk::ImageViewType::CUBE_ARRAY
+    );
+    let slice = if storage { 2 } else if arrayed { 1 } else { 0 };
+    device
+        .place_direct_image(base + slice * count + tic, native, storage)
+        .map_err(fault)?;
+    if storage {
+        return Ok(());
+    }
+    let [w, h, d] = view.query_lod0();
+    let levels = (view.info.levels.len() as u32).min(15);
+    let swizzle = view
+        .info
+        .swizzle
+        .into_iter()
+        .enumerate()
+        .fold(0u32, |bits, (i, component)| {
+            let code = match component {
+                vk::ComponentSwizzle::ZERO => 0,
+                vk::ComponentSwizzle::ONE => 1,
+                vk::ComponentSwizzle::R => 2,
+                vk::ComponentSwizzle::G => 3,
+                vk::ComponentSwizzle::B => 4,
+                vk::ComponentSwizzle::A => 5,
+                _ => 2 + i as u32,
+            };
+            bits | (code << (i * 3))
+        });
+    let words = [1 | (swizzle << 16) | (levels << 28), w, h, d];
+    let mut bytes = [0u8; 16];
+    for (i, word) in words.into_iter().enumerate() {
+        bytes[i * 4..i * 4 + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    device
+        .direct_sideband(false, base, u64::from(count) * 16)
+        .map_err(fault)?;
+    device
+        .direct_sideband_write(false, base, u64::from(tic) * 16, &bytes)
+        .map_err(fault)
 }
 
 impl nvn::SampledImage for PreparedTextureView {

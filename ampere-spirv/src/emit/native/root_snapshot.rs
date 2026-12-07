@@ -35,6 +35,24 @@ impl Gen {
             snapshot
                 .words64
                 .insert(ROOT_IMAGES_WORD, self.native_root64(ROOT_IMAGES_WORD));
+            snapshot.words32.insert(
+                ROOT_IMAGE_POOL_WORD,
+                self.native_root32(ROOT_IMAGE_POOL_WORD),
+            );
+            snapshot.words32.insert(
+                ROOT_IMAGE_POOL_COUNT_WORD,
+                self.native_root32(ROOT_IMAGE_POOL_COUNT_WORD),
+            );
+            snapshot.words32.insert(
+                ROOT_SAMPLER_POOL_WORD,
+                self.native_root32(ROOT_SAMPLER_POOL_WORD),
+            );
+            snapshot
+                .words64
+                .insert(ROOT_TIC_META_WORD, self.native_root64(ROOT_TIC_META_WORD));
+            snapshot
+                .words64
+                .insert(ROOT_TSC_POLICY_WORD, self.native_root64(ROOT_TSC_POLICY_WORD));
         }
         if self.stage == Stage::Fragment && alpha_test {
             snapshot.words32.insert(3, self.native_root32(3));

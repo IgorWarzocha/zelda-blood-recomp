@@ -108,6 +108,7 @@ pub use command_capacity::CommandCapacity;
 mod commands;
 mod context;
 mod descriptor;
+pub mod direct_heap;
 mod event;
 mod execute;
 pub use execute::LaunchPlan;

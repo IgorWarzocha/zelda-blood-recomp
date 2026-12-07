@@ -415,23 +415,11 @@ fn prepare_candidates(
         Some((target.graphics_subgroups, target.sampled_limit)),
         |done, total| progress(VERTEX_INPUTS, done, total),
     )?;
-    for (kind, roster, label) in [
-        (
-            OriginalVariant::MixedSampled,
-            &report.mixed_sampled,
-            "Planning archive sampled layouts",
-        ),
-        (
-            OriginalVariant::GuardedConstants,
-            &report.guarded_constants,
-            "Planning guarded vertex constant banks",
-        ),
-        (
-            OriginalVariant::SplitSampledSlots,
-            &report.split_sampled_slots,
-            "Planning split vertex sampled slots",
-        ),
-    ] {
+    for (kind, roster, label) in [(
+        OriginalVariant::GuardedConstants,
+        &report.guarded_constants,
+        "Planning guarded vertex constant banks",
+    )] {
         candidates.append_originals(root, &roster.sources, target, kind, |done, total| {
             progress(label, done, total)
         })?;
@@ -469,9 +457,7 @@ fn prepare_candidates(
                     report.candidate_products += 1;
                     if let Some((kind, original)) = candidates.original_variant(index) {
                         match kind {
-                            OriginalVariant::MixedSampled => &mut report.mixed_sampled,
                             OriginalVariant::GuardedConstants => &mut report.guarded_constants,
-                            OriginalVariant::SplitSampledSlots => &mut report.split_sampled_slots,
                         }
                         .ready
                         .push(original);

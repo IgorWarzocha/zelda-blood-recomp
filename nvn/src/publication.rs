@@ -12,7 +12,7 @@ pub(crate) use storage::{PhysicalCharge, Registry, Store, release_thread_local};
 
 const STACK_SCRATCH_BYTES: usize = 4096;
 
-const INLINE_ROOT_WORDS: usize = 90;
+const INLINE_ROOT_WORDS: usize = 98;
 
 #[derive(Clone)]
 enum RootWords {

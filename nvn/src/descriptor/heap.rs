@@ -213,7 +213,12 @@ impl HeapPlans {
                     }
                     let stage = 1 << stages.trailing_zeros();
                     stages &= !stage;
-                    Some((vk::ShaderStageFlags::from_raw(stage), b.binding, b.kind))
+                    Some((
+                        vk::ShaderStageFlags::from_raw(stage),
+                        b.binding,
+                        b.kind,
+                        b.runtime,
+                    ))
                 })
             })
             .collect();

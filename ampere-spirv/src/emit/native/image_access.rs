@@ -104,8 +104,8 @@ impl Gen {
         Ok(())
     }
 
-    fn native_query_lod0(&mut self, word: Word, handle: u32, key: u32, row: usize) {
-        let table = self.native_root64(ROOT_QUERY_WORD);
+    fn native_query_lod0(&mut self, word: Word, handle: u32, key: u32, _row: usize) {
+        let table = self.native_root64(ROOT_TIC_META_WORD);
         let zero = self.native_u64(0);
         let present = spv_binary!(self.module, OpINotEqual, self.bool_ty, table, zero);
         let entry = self.module.current_block();
@@ -116,10 +116,15 @@ impl Gen {
         self.module.selection_merge(joined);
         self.module.branch_cond(present, named, joined);
         self.module.label_id(named);
-        let offset = self.native_u64(row as u64 * 16);
-        let address = self.native_add(table, offset);
-        let tic = self.native_metadata32(address);
-        let matches = spv_binary!(self.module, OpIEqual, self.bool_ty, key, tic);
+        let ty = self.native.as_ref().unwrap().uint64;
+        let wide = self.native_widen(key);
+        let shift = self.native_u64(4);
+        let byte = spv_shift!(self.module, OpShiftLeftLogical, ty, wide, shift);
+        let address = self.native_add(table, byte);
+        let tag = self.native_metadata32(address);
+        let one = self.uconst(1);
+        let bit = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, tag, one);
+        let matches = spv_binary!(self.module, OpINotEqual, self.bool_ty, bit, self.zero);
         self.module.selection_merge(finish);
         self.module.branch_cond(matches, body, finish);
         self.module.label_id(body);

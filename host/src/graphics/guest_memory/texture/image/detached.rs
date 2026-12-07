@@ -49,10 +49,16 @@ impl PreparedTextureView {
         device: &Preparation,
     ) -> Result<nvn::TextureView, BootFault> {
         if let Some(view) = self.realized.get() {
+            super::prepared::publish_direct_prepared(self, view, device)?;
             return Ok(view.clone());
         }
         let view = self.binding.view_prepared(device, self.usage, &self.info)?;
-        Ok(self.realized.get_or_init(|| view).clone())
+        let view = self.realized.get_or_init(|| view).clone();
+        super::prepared::publish_direct_prepared(self, &view, device)?;
+        if let Some(array) = self.sampled_array_view() {
+            let _ = array.realize_prepared(device)?;
+        }
+        Ok(view)
     }
 
     pub(in crate::graphics) fn detached_admitted(&self) -> Result<bool, BootFault> {

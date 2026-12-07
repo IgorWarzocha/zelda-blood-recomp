@@ -29,9 +29,7 @@ struct Job {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum OriginalVariant {
-    MixedSampled,
     GuardedConstants,
-    SplitSampledSlots,
 }
 
 #[derive(Default)]

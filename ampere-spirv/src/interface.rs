@@ -10,7 +10,9 @@
 
 use crate::program::Stage;
 
-pub const ABI_VERSION: u32 = 4;
+pub const ABI_VERSION: u32 = 5;
+pub const TIC_MASK: u32 = (1 << 20) - 1;
+pub const TSC_SHIFT: u32 = 20;
 pub const PTE_VALID: u64 = 0x1;
 pub const PTE_LARGE_16M: u64 = 0x2;
 pub const PTE_READ: u64 = 0x4;
@@ -34,7 +36,20 @@ pub const ROOT_HINT_COUNT_WORD: u32 = 86;
 /// Optional pointer to source-ordered 16-byte TXQ rows: [TIC, X, Y, Z].
 /// The unreachable TIC u32::MAX marks an unbound row.
 pub const ROOT_QUERY_WORD: u32 = 88;
-pub const ROOT_WORDS: usize = 90;
+/// Heap index of the bound texture pool's slot 0, and that pool's capacity.
+/// Sampled views live at `base + tic`. Array views live at `base + count + tic`.
+/// Storage views live at `base + 2 * count + tic`.
+pub const ROOT_IMAGE_POOL_WORD: u32 = 90;
+pub const ROOT_IMAGE_POOL_COUNT_WORD: u32 = 91;
+/// `sampler_pool_base + 2 * tsc + {0 float, 1 int}`.
+pub const ROOT_SAMPLER_POOL_WORD: u32 = 92;
+/// 16-byte `tic_meta[tic]`: tag, width, height, depth_or_layers.
+/// Bit 0 of tag is valid. Bits 8..15 are the scalar tag.
+/// Bits 16..27 are the 4×3 texel swizzle. Bits 28..31 are mip levels.
+pub const ROOT_TIC_META_WORD: u32 = 94;
+/// 4-byte `tsc_policy[tsc]`, NVN wrap modes from `SamplerBinding::encode_policy`.
+pub const ROOT_TSC_POLICY_WORD: u32 = 96;
+pub const ROOT_WORDS: usize = 98;
 /// Optional per-stage queue-state specialization. Defaults retain live root
 /// metadata; addresses, guest contents and executed verdicts never specialize.
 pub const STATE_SPECIALIZATION_ENABLE: u32 = 0x5354_0000;
@@ -223,6 +238,11 @@ pub struct RootState {
     pub hint_address: u64,
     pub hint_count: u32,
     pub query_address: u64,
+    pub image_pool_base: u32,
+    pub image_pool_count: u32,
+    pub sampler_pool_base: u32,
+    pub tic_meta: u64,
+    pub tsc_policy: u64,
 }
 
 impl Default for RootState {
@@ -240,6 +260,11 @@ impl Default for RootState {
             hint_address: 0,
             hint_count: 0,
             query_address: 0,
+            image_pool_base: 0,
+            image_pool_count: 0,
+            sampler_pool_base: 0,
+            tic_meta: 0,
+            tsc_policy: 0,
         }
     }
 }
@@ -263,6 +288,8 @@ impl RootState {
             (ROOT_FAULT_WORD, self.fault_address),
             (ROOT_HINTS_WORD, self.hint_address),
             (ROOT_QUERY_WORD, self.query_address),
+            (ROOT_TIC_META_WORD, self.tic_meta),
+            (ROOT_TSC_POLICY_WORD, self.tsc_policy),
         ] {
             words[offset as usize] = address as u32;
             words[offset as usize + 1] = (address >> 32) as u32;
@@ -270,6 +297,9 @@ impl RootState {
         words[82] = self.alpha_reference;
         words[83] = self.first_mesh_group;
         words[ROOT_HINT_COUNT_WORD as usize] = self.hint_count;
+        words[ROOT_IMAGE_POOL_WORD as usize] = self.image_pool_base;
+        words[ROOT_IMAGE_POOL_COUNT_WORD as usize] = self.image_pool_count;
+        words[ROOT_SAMPLER_POOL_WORD as usize] = self.sampler_pool_base;
         words
     }
 }

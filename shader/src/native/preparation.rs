@@ -134,8 +134,52 @@ pub fn archive_shader_base(
     analysis: &Analysis,
     sampled_limit: u32,
 ) -> Result<Specialization, String> {
-    archive_shader_base_for_domain(analysis, sampled_limit, CanonicalSampledDomain::Float)?
-        .ok_or_else(|| "source image uses are not eligible for canonical sampled layout".into())
+    archive_shader_fixed(analysis, sampled_limit)?.ok_or_else(|| {
+        "source image uses are not eligible for canonical sampled layout".into()
+    })
+}
+
+/// One sampled layout: unsigned 2D views when the source uses them, and the
+/// two direct vertex slots when either one can be the null. Mixed and split
+/// products are this layout, not a second descriptor shape.
+pub fn archive_shader_fixed(
+    analysis: &Analysis,
+    sampled_limit: u32,
+) -> Result<Option<Specialization>, String> {
+    let uint = matches!(analysis.program.stage, Stage::Vertex | Stage::Fragment)
+        && analysis
+            .images
+            .iter()
+            .any(|usage| usage.supports_canonical_uint());
+    let domain = if uint {
+        CanonicalSampledDomain::FloatAndUint2D
+    } else {
+        CanonicalSampledDomain::Float
+    };
+    let Some(mut spec) = archive_shader_base_for_domain(analysis, sampled_limit, domain)? else {
+        return Ok(None);
+    };
+    if sampled_limit >= 2
+        && let Some(slots) = vertex_sampled_slot_split(analysis.program, &analysis.images)
+        && !spec.images.is_empty()
+    {
+        let color = spec.images[0].clone();
+        spec.images = slots
+            .into_iter()
+            .enumerate()
+            .map(|(index, handle)| ImageBinding {
+                binding: color.binding + index as u32,
+                instructions: analysis
+                    .images
+                    .iter()
+                    .filter(|usage| usage.handle == handle)
+                    .map(|usage| usage.instruction)
+                    .collect(),
+                ..color.clone()
+            })
+            .collect();
+    }
+    Ok(Some(spec))
 }
 
 /// A finite optional archive executable, sharing the ordinary device/ABI
@@ -210,7 +254,12 @@ pub fn archive_vertex_sampled_slot_split(
     if sampled_limit < 2 {
         return Ok(None);
     }
-    let mut spec = archive_shader_base(analysis, sampled_limit)?;
+    let mut spec = archive_shader_base_for_domain(
+        analysis,
+        sampled_limit,
+        CanonicalSampledDomain::Float,
+    )?
+    .ok_or_else(|| "source image uses are not eligible for canonical sampled layout".to_string())?;
     // The eligibility check above admits only ordinary noncomparison D2 TEX.
     let color = &spec.images[0];
     spec.images = slots

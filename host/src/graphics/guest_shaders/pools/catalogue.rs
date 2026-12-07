@@ -208,6 +208,8 @@ impl Catalogues {
         }
         let rows = Arc::new(SamplerRows::retained(
             resources.sampler_descriptors(pool)?.into_iter().collect(),
+            pool.direct_base(),
+            pool.count(),
         )?);
         let mut inner = self.inner.write().unwrap();
         for (candidate, entry) in &inner.samplers {

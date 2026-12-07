@@ -615,7 +615,14 @@ impl Descriptors<CheckedView> {
                 modes.push(SamplerRows::modes(id, &params)?);
                 entries.insert(id, params);
             }
-            (!entries.is_empty()).then(|| Arc::new(SamplerRows::direct(entries, modes)))
+            (!entries.is_empty()).then(|| {
+                Arc::new(SamplerRows::direct(
+                    entries,
+                    modes,
+                    directory.sampler_base(),
+                    directory.sampler_count(),
+                ))
+            })
         };
         result.samplers = samplers
             .filter(|rows| !rows.entries.is_empty())
@@ -897,7 +904,7 @@ impl Descriptors<CheckedView> {
             params[6] = 1;
             let mut entries = BTreeMap::new();
             entries.insert(u32::MAX, params);
-            let rows = Arc::new(SamplerRows::direct(entries, vec![[7; 3]]));
+            let rows = Arc::new(SamplerRows::direct(entries, vec![[7; 3]], 0, 0));
             self.samplers = Some((sampler.binding, rows));
         }
         true

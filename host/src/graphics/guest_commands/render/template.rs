@@ -297,6 +297,8 @@ impl DrawTemplate {
                     self.stage(input.output, &input.source, interface, owner.shaders)
                 })?;
                 let bindings = operands.bindings(input.slot);
+                let textures = operands.textures();
+                let samplers = operands.samplers();
                 let mut stage = runtime.run(|owner| {
                     owner.shaders.capture_template(
                         &procedure.program,
@@ -310,9 +312,11 @@ impl DrawTemplate {
                                 flags: alpha_flags,
                                 alpha_reference: graphics.alpha_ref().unwrap_or_default().to_bits(),
                                 first_mesh_group: input.first_mesh_group,
-                            },
-                            textures: operands.textures(),
-                            samplers: operands.samplers(),
+                                ..RootWords::default()
+                            }
+                            .with_pools(textures, samplers, owner.device)?,
+                            textures,
+                            samplers,
                         },
                         owner.recording_pool,
                     )
@@ -694,7 +698,9 @@ impl DrawTemplate {
                             flags: alpha_flags,
                             alpha_reference,
                             first_mesh_group: input.first_mesh_group,
-                        },
+                            ..RootWords::default()
+                        }
+                        .with_pools(textures, samplers, device)?,
                         textures,
                         samplers,
                     },

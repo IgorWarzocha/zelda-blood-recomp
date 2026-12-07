@@ -28,6 +28,10 @@ impl Range {
     pub(super) fn singleton(self) -> bool {
         self.header.is_none() && self.end - self.first == 1
     }
+
+    pub(in crate::emit::native) fn runtime(self) -> bool {
+        self.header.is_some()
+    }
 }
 
 pub(super) fn ranges(spec: &Specialization) -> Result<BTreeMap<u32, Range>, Error> {

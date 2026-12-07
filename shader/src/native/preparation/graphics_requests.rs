@@ -89,9 +89,6 @@ impl GraphicsRequest {
         spec.preserved_float16 = preserved_float16;
         spec.shader_fma = shader_fma;
         spec.denorm_flush_32 = denorm_flush_32;
-        // The current renderer selects its actual heap route separately.
-        // Retained occupancy remains available to a descriptor-set fallback.
-        spec.runtime_sampled_images = false;
         spec.fault_capture = false;
         spec.fault_reporting = false;
         spec

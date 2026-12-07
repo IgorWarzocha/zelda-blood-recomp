@@ -281,6 +281,19 @@ impl Heap {
             .result()
             .map_err(|_| Error::Unsupported)
     }
+    pub(super) fn null_sampler(
+        &self,
+        device: &ash::Device,
+        bytes: &mut [u8],
+    ) -> Result<(), Error> {
+        let range = HostRange {
+            address: bytes.as_mut_ptr().cast(),
+            size: bytes.len(),
+        };
+        unsafe { (self.write_samplers)(device.handle(), 1, std::ptr::null(), &range) }
+            .result()
+            .map_err(|_| Error::Unsupported)
+    }
     pub(super) unsafe fn bind_ranges(
         &self,
         command: vk::CommandBuffer,

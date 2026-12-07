@@ -1,6 +1,6 @@
 //! Prepare ordinary GPL stage data, never device-lifetime handles.
 use super::*;
-use n::CanonicalSampledDomain::{self, Float, FloatAndUint2D};
+use n::CanonicalSampledDomain::{self, Float};
 use shader_prep::{ArchivePair, ArchiveStageReport, CpuPreparationTarget};
 
 #[derive(Clone, Copy)]
@@ -13,7 +13,6 @@ enum Job {
 enum Variant {
     Original(CanonicalSampledDomain),
     GuardedConstants,
-    SplitSampledSlots,
 }
 
 impl Job {
@@ -80,30 +79,17 @@ impl State {
             );
             return Ok(false);
         }
-        let mixed = stages.mixed_sampled_candidates();
         let guarded = stages.guarded_constants_candidates();
-        let split = stages.split_sampled_slot_candidates();
         let jobs: Vec<_> = roster
             .candidates()
             .iter()
             .flat_map(|id| {
                 let base = Job::Independent(*id, Variant::Original(Float));
-                let mixed = mixed
-                    .binary_search(id)
-                    .ok()
-                    .map(|_| Job::Independent(*id, Variant::Original(FloatAndUint2D)));
                 let guarded = guarded
                     .binary_search(id)
                     .ok()
                     .map(|_| Job::Independent(*id, Variant::GuardedConstants));
-                let split = split
-                    .binary_search(id)
-                    .ok()
-                    .map(|_| Job::Independent(*id, Variant::SplitSampledSlots));
-                std::iter::once(base)
-                    .chain(mixed)
-                    .chain(guarded)
-                    .chain(split)
+                std::iter::once(base).chain(guarded)
             })
             .chain(roster.paired_candidates().iter().copied().map(Job::Pair))
             .collect();
@@ -128,9 +114,9 @@ impl State {
                 let mut layout = Vec::new();
                 let mut add = |source: &n::Source, variant| {
                     let spec = match variant {
+                        Variant::Original(Float) => target.original_fixed(source),
                         Variant::Original(domain) => target.original_domain(source, domain),
                         Variant::GuardedConstants => target.original_guarded_constants(source),
-                        Variant::SplitSampledSlots => target.original_split_sampled_slots(source),
                     }
                     .map_err(fault)?
                     .ok_or_else(|| fault("checked GPL candidate lost its executable domain"))?;
@@ -294,10 +280,7 @@ impl State {
             .iter()
             .filter(|job| matches!(job, Job::Independent(_, Variant::GuardedConstants)))
             .count();
-        let split = jobs
-            .iter()
-            .filter(|job| matches!(job, Job::Independent(_, Variant::SplitSampledSlots)))
-            .count();
+        let split = 0;
         let [report, pair_report] = reports;
         let rss_after = platform::memory::memory_pressure().and_then(|p| p.rss_bytes);
         let device_local_after = device.local_memory_budget();

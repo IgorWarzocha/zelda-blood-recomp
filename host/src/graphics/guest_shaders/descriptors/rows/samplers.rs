@@ -44,6 +44,8 @@ impl SamplerEntry {
 pub(in crate::graphics::guest_shaders) struct SamplerRows {
     pub entries: BTreeMap<u32, SamplerEntry>,
     pub modes: Vec<[u8; 3]>,
+    pub pool_base: u32,
+    pub pool_count: u32,
     pub(super) packed: Option<Arc<PackedRows>>,
     pub native: [OnceLock<nvn::SamplerArray>; 3],
     uses_required: bool,
@@ -65,6 +67,8 @@ impl SamplerRows {
         entries: BTreeMap<u32, [u8; 44]>,
         modes: Vec<[u8; 3]>,
         packed: Option<Arc<PackedRows>>,
+        pool_base: u32,
+        pool_count: u32,
     ) -> Self {
         let uses_required = entries.values().any(|p| {
             p[7] != 0
@@ -77,6 +81,8 @@ impl SamplerRows {
                 .map(|(id, p)| (id, SamplerEntry::new(p)))
                 .collect(),
             modes,
+            pool_base,
+            pool_count,
             packed,
             native: Default::default(),
             uses_required,
@@ -84,17 +90,32 @@ impl SamplerRows {
         }
     }
 
-    pub fn direct(entries: BTreeMap<u32, [u8; 44]>, modes: Vec<[u8; 3]>) -> Self {
-        Self::new(entries, modes, None)
+    pub fn direct(
+        entries: BTreeMap<u32, [u8; 44]>,
+        modes: Vec<[u8; 3]>,
+        pool_base: u32,
+        pool_count: u32,
+    ) -> Self {
+        Self::new(entries, modes, None, pool_base, pool_count)
     }
 
-    pub fn retained(entries: BTreeMap<u32, [u8; 44]>) -> Result<Self, BootFault> {
+    pub fn retained(
+        entries: BTreeMap<u32, [u8; 44]>,
+        pool_base: u32,
+        pool_count: u32,
+    ) -> Result<Self, BootFault> {
         let modes = entries
             .iter()
             .map(|(&id, params)| Self::modes(id, params))
             .collect::<Result<Vec<_>, _>>()?;
         let packed = PackedRows::samplers(entries.keys().copied(), &modes);
-        Ok(Self::new(entries, modes, Some(packed)))
+        Ok(Self::new(
+            entries,
+            modes,
+            Some(packed),
+            pool_base,
+            pool_count,
+        ))
     }
 
     pub fn uses_required(&self) -> bool {

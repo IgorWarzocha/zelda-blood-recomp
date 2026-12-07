@@ -1,5 +1,8 @@
 //! O(1) direct-indexed runtime descriptor lookup using entry-hoisted ImageMapSlice v4 headers.
 use super::*;
+use crate::interface::{
+    ROOT_IMAGE_POOL_COUNT_WORD, ROOT_IMAGE_POOL_WORD, ROOT_SAMPLER_POOL_WORD, ROOT_TSC_POLICY_WORD,
+};
 use rspirv2::operand::IdRef;
 
 impl Gen {
@@ -8,7 +11,7 @@ impl Gen {
     pub(super) fn native_runtime_image_lookup(
         &mut self,
         binding: u32,
-        _header: lookup::Header,
+        header: lookup::Header,
         handle: u32,
         policy: bool,
     ) -> (u32, Option<u32>) {
@@ -35,7 +38,11 @@ impl Gen {
             .as_ref()
             .expect("runtime directory opened at shader entry")
             .groups[&binding];
-        let result = self.native_direct_table_lookup(group, handle, policy).0;
+        let result = if matches!(header.count, lookup::Count::Runtime { .. }) {
+            self.native_direct_index(group, binding, handle, policy).0
+        } else {
+            self.native_direct_table_lookup(group, handle, policy).0
+        };
         // Record under the post-lookup merge block so subsequent lookups in the
         // same straight-line block (e.g., TXQ + TEX or multi-tap PCF) reuse it.
         let exit_block = self.module.current_block();
@@ -45,6 +52,78 @@ impl Gen {
             .image_lookup_cache
             .push((binding, handle, policy, result.0, result.1));
         result
+    }
+
+    /// Guest id plus the pool slice. Runtime arrays do not consult ImageMapSlice.
+    fn native_direct_index(
+        &mut self,
+        group: cache::DirectGroup,
+        binding: u32,
+        handle: u32,
+        policy: bool,
+    ) -> ((u32, Option<u32>), u32) {
+        let (arrayed, storage) = {
+            let images = &self.native.as_ref().unwrap().images;
+            let image = images.iter().find(|image| image.binding.binding == binding);
+            (
+                image.is_some_and(|image| image.binding.arrayed),
+                image.is_some_and(|image| image.binding.kind == ImageKind::Storage),
+            )
+        };
+        if group.sampler {
+            let base = self.native_root32(ROOT_SAMPLER_POOL_WORD);
+            let two = self.uconst(2);
+            let scaled = spv_binary!(self.module, OpIMul, self.uint_ty, handle, two);
+            let element = spv_binary!(self.module, OpIAdd, self.uint_ty, base, scaled);
+            let pol = if policy {
+                Some(self.native_tsc_policy(handle))
+            } else {
+                None
+            };
+            return ((element, pol), self.module.current_block());
+        }
+        let base = self.native_root32(ROOT_IMAGE_POOL_WORD);
+        let mut element = spv_binary!(self.module, OpIAdd, self.uint_ty, base, handle);
+        if arrayed || storage {
+            let count = self.native_root32(ROOT_IMAGE_POOL_COUNT_WORD);
+            let slices = self.uconst(if storage { 2 } else { 1 });
+            let shift = spv_binary!(self.module, OpIMul, self.uint_ty, count, slices);
+            element = spv_binary!(self.module, OpIAdd, self.uint_ty, element, shift);
+        }
+        ((element, None), self.module.current_block())
+    }
+
+    fn native_tsc_policy(&mut self, tsc: u32) -> u32 {
+        let table = self.native_root64(ROOT_TSC_POLICY_WORD);
+        let zero64 = self.native_u64(0);
+        let present = spv_binary!(self.module, OpINotEqual, self.bool_ty, table, zero64);
+        let hit = self.module.id();
+        let miss = self.module.id();
+        let done = self.module.id();
+        self.module.selection_merge(done);
+        self.module.branch_cond(present, hit, miss);
+        self.module.label_id(hit);
+        let ty = self.native.as_ref().unwrap().uint64;
+        let wide = self.native_widen(tsc);
+        let shift = self.native_u64(2);
+        let byte = spv_shift!(self.module, OpShiftLeftLogical, ty, wide, shift);
+        let at = self.native_add(table, byte);
+        let word = self.native_metadata32(at);
+        self.module.branch(done);
+        self.module.label_id(miss);
+        self.module.branch(done);
+        self.module.label_id(done);
+        spv_result!(
+            self.module,
+            OpPhi,
+            self.uint_ty,
+            pair_id_ref_id_ref: [
+                (IdRef::from(word), IdRef::from(hit)),
+                (IdRef::from(self.zero), IdRef::from(miss)),
+            ]
+            .into_iter()
+            .collect()
+        )
     }
 
     fn native_direct_table_lookup(

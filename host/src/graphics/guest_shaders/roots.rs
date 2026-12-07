@@ -132,6 +132,11 @@ pub(super) fn state(
         hint_address: 0,
         hint_count: 0,
         query_address,
+        image_pool_base: driver.image_pool_base,
+        image_pool_count: driver.image_pool_count,
+        sampler_pool_base: driver.sampler_pool_base,
+        tic_meta: driver.tic_meta,
+        tsc_policy: driver.tsc_policy,
     }
 }
 
