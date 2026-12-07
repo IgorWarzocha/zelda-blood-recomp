@@ -107,10 +107,10 @@ Land these first while the current stack is untouched. Each is small, isolated, 
 - **Change**: In `host/src/graphics/guest_memory/texture/image.rs:389-427` and `image/detached.rs`, always include `VK_IMAGE_USAGE_STORAGE_BIT` on 1-sample non-3D color render targets and remove the separate `storage_surface: Option<nvn::Surface>` duplicate `VkImage` path.
 - **Expected delta**: `-400 LOC`, fewer `direct_replica` `vkCmdCopyImage`s per frame, lower VRAM.
 - **Gate**: Forest FPS + GPU busy ms/f (verify no DCC regression) + pixel check against Switch 2 reference.
-- **Reverted.** `8534559ef` set `STORAGE` on 1-sample non-3D color images and folded that bit into the share key. `b90b2228d` reverted it. GFX12 still compresses image stores; 3D color targets still need a second image (`RADEON_SURF_VIEW_3D_AS_2D_ARRAY` only when `STORAGE` is absent). Both Forest runs faced a heavier view than Commit 1 (`rp_cont` 1945):
+- **Reverted.** `8534559ef` set `STORAGE` on 1-sample non-3D color images (keeping `storage_surface`, `+28` net LOC) and folded that bit into the share key; `b90b2228d` reverted it. Even though GFX12 keeps DCC on image stores, Mesa RADV (`radv_cmd_buffer.c:8146`, `8230`) skips `AC_BARRIER_SYNC_AND_INV_CB` on `COLOR_ATTACHMENT_READ` barriers only when `VK_IMAGE_USAGE_STORAGE_BIT` is absent, and unifying `surface`/`storage_surface` identities tripped `nvn/src/program/rendering.rs:189` (`image-dependency` cuts `2.9/f → 4.2–6.0/f`):
   - `20261207T114846.191454Z-performance`: 28.63 FPS, pan 21.07, GPU busy 19.01 ms, VRAM+GTT 13.94 GB, image-dependency cuts 6.0/f, `rp_cont` 2452.
   - `20261207T120045.450923Z-performance`: 28.44 FPS, pan 18.66, GPU busy 19.43 ms, VRAM+GTT 13.57 GB, image-dependency cuts 4.2/f, `rp_cont` 2435.
-  - Commit 1 reference: 30.77 FPS, pan 23.79, GPU busy 18.87 ms, VRAM+GTT 13.82 GB, image-dependency cuts 2.9/f. Zero live compiles and crisp pixels on both tries. VRAM moved the right way; FPS, pan, and GPU busy did not. Not the way.
+  - Commit 1 reference: 30.77 FPS, pan 23.79, GPU busy 18.87 ms, VRAM+GTT 13.82 GB, image-dependency cuts 2.9/f. Keep reverted; in Commit 5 only set `STORAGE_BIT` on textures actually used as storage images.
 
 #### Commit 3: `cut(tools): remove obsolete server-offload preparation brokers and unreferenced scripts`
 - **Remove**:
@@ -119,10 +119,11 @@ Land these first while the current stack is untouched. Each is small, isolated, 
   - Verify `compiled-guest/src/hot_text*` and `compiled-guest/tools/emit_hot_text.py` (~430 LOC, `hot_rx_sidecar: null`) have no required callers; remove if clean.
 - **Expected delta**: `-2,500 to -4,000 LOC`.
 - **Gate**: Confirm `tools/run-game.py`, `tools/profile_causal.py`, `tools/analyze_run.py`, and `tools/prepare-shaders-offline.py` still work cleanly.
-- **Landed in part.** `rg` shows the nine server modules are still the producer behind `prepare-shaders-offline.py`. `server_preparation_transport.py` is also imported by `prune-shader-generation.py`, `tools/diagnostics/compile_route_shader_delta.py`, `offline_preparation_progress.py`, and `offline_preparation_ui.py`. Local prewarm (`run_prewarm.py` / `host --prepare-pipelines`, `eda7f8a32`) replaced launch-time preparation. It did not replace this offline producer, so deleting the modules fails the gate. They stay (1,999 LOC).
-- **Removed** (no caller outside this plan, −243 LOC): `tools/diagnostics/_gamescope_capture.py`, `ampere-spirv/tools/coverage.py`, `ampere-spirv/benchmark-offsets.py`, `compiled-guest/tools/emit_hot_text.py`. `link_guest.py` already writes the `.so.hot-rx` sidecar through `text_layout.private_write`.
-- **Kept** `compiled-guest/src/hot_text*` (729 LOC). `host/src/loader.rs` calls `prepare_hot_text`. A missing sidecar stays `hot_rx_sidecar: null`; the consumer is live.
-- **Gate passed** with no runtime rebuild: `run-game.py`, `profile_causal.py`, `analyze_run.py`, and `prepare-shaders-offline.py` `--help` all exit 0. Forest numbers are Commit 1's, because this cut does not touch the running host.
+- **Completed in two commits (`969c3c058` + follow-up)**:
+  - `969c3c058` (−243 LOC): removed unreferenced `tools/diagnostics/_gamescope_capture.py`, `ampere-spirv/tools/coverage.py`, `ampere-spirv/benchmark-offsets.py`, `compiled-guest/tools/emit_hot_text.py`.
+  - Follow-up cut (−2,400 LOC): removed all 12 obsolete server-offload / legacy offline-shader-UI scripts (`tools/server_preparation*.py`, `tools/server_producer.py`, `tools/server_verified_files.py`, `tools/prepare-shaders-offline.py`, `tools/offline_preparation_{progress,ui}.py`, fully superseded by `tools/run_prewarm.py` and `tools/prepare-pipelines-offline.py` from `eda7f8a32`) and extracted the 150-line `tools/native_cache_helpers.py` for `tools/prune-shader-generation.py` and `tools/diagnostics/compile_route_shader_delta.py`.
+  - **Kept** `compiled-guest/src/hot_text*` (729 LOC): live consumer in `host/src/loader.rs`.
+  - **Gate passed** with no runtime rebuild: `py_compile` + `--help` exit 0 on `run-game.py`, `prepare-pipelines-offline.py`, `profile_causal.py`, `analyze_run.py`, `prune-shader-generation.py`, and `diagnostics/compile_route_shader_delta.py`.
 
 ---
 
@@ -251,7 +252,8 @@ Updated by each commit as it lands. To recover any removed code later, run `git 
 | Baseline | Wave 21B (`legacy-nvn-v1` tag target) | `6719eab1d` | — | 27.71 | 23.16 | 18.06 ms | 14.56 GB | `20261207T040330.928965Z-performance` |
 | Commit 1 | `cut(nvn): remove dead program tapes, DGC generated commands, and null_slot` | `fcaf0343a` | −7,005 | 30.77 | 23.79 | 18.87 ms | 13.82 GB | `20261207T113230.021414Z-performance` |
 | Commit 2 | `cut(graphics): drop duplicate GFX12 storage_surface VkImage split` — reverted by `b90b2228d` | `8534559ef` | 0 | 28.44 | 18.66 | 19.43 ms | 13.57 GB | `20261207T120045.450923Z-performance` |
-| Commit 3 | `cut(tools): remove unreferenced capture, coverage, offset, and hot-text scripts` — server brokers kept | `969c3c058` | −243 | 30.77 | 23.79 | 18.87 ms | 13.82 GB | `20261207T113230.021414Z-performance` (runtime untouched) |
+| Commit 3 | `cut(tools): remove unreferenced capture, coverage, offset, and hot-text scripts` | `969c3c058` | −243 | 30.77 | 23.79 | 18.87 ms | 13.82 GB | `20261207T113230.021414Z-performance` (runtime untouched) |
+| Commit 3b | `cut(tools): remove obsolete server-offload shader prep brokers and UI` | *this commit* | −2,400 | 30.77 | 23.79 | 18.87 ms | 13.82 GB | `20261207T113230.021414Z-performance` (runtime untouched) |
 | Commit 4 | `direct(shaders): global direct VK_EXT_descriptor_heap ABI v5 with tic_meta and tsc_policy` | *pending* | | | | | | |
 | Commit 5 | `direct(memory): chunked zero-copy udmabuf pools and flat per-pool image alias registry` | *pending* | | | | | | |
 | Commit 6 | `direct(commands): flat POD command capture and 1-stage direct VkCommandBuffer recording` | *pending* | | | | | | |

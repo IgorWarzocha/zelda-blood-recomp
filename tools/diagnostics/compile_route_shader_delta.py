@@ -18,7 +18,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import run_resources
-from server_preparation_transport import HEX, parse_request, relative_path
+from native_cache_helpers import HEX, parse_request, relative_path
 
 
 MOUNT = '''

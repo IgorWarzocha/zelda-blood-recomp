@@ -12,7 +12,7 @@ import re
 import sqlite3
 import stat
 
-from server_preparation_transport import (
+from native_cache_helpers import (
     HEX, NATIVE_PRODUCTS, product_locator, product_payload, revoke_archive_stage_pass,
     safe_destination,
 )
