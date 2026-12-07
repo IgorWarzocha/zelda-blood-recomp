@@ -54,21 +54,6 @@ pub(super) struct PoolPlanes<'a> {
 }
 
 impl<'a> PoolPlanes<'a> {
-    pub(super) fn exact_seed(self, range: &Range<u64>) -> Option<&'a CpuSourceStamp> {
-        // Even an unstamped pending update shadows the accepted witness.
-        if let Some(overlay) = self.overlay {
-            if let Some((_, witness)) = overlay.at_covering(range) {
-                return witness.stamp.as_deref();
-            }
-            if overlay.any_overlap(range.clone()) {
-                return None;
-            }
-        }
-        self.committed?
-            .at_covering(range)
-            .and_then(|(_, witness)| witness.stamp.as_deref())
-    }
-
     pub(super) fn visit(
         self,
         range: Range<u64>,

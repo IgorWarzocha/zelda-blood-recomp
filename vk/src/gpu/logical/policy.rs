@@ -179,7 +179,6 @@ pub(super) mod extensions {
         pub attachment_feedback: bool,
         pub index_type_uint8: bool,
         pub cooperative_matrix: bool,
-        pub host_import: bool,
         pub dma_buf_storage: bool,
         pub calibrated_timestamps: bool,
         pub provoking_last: bool,
@@ -218,7 +217,6 @@ pub(super) mod extensions {
                 ),
                 (self.index_type_uint8, ash::ext::index_type_uint8::NAME),
                 (self.cooperative_matrix, ash::khr::cooperative_matrix::NAME),
-                (self.host_import, ash::ext::external_memory_host::NAME),
                 (self.dma_buf_storage, ash::khr::external_memory_fd::NAME),
                 (
                     self.dma_buf_storage,

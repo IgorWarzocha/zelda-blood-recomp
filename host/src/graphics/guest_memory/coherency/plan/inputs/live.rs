@@ -160,8 +160,6 @@ impl Resources {
             reused: staged.reused_bytes,
             copies: staged.runs.len(),
             direct: staged.direct_bytes,
-            first_write_bytes: staged.first_write_bytes,
-            first_write_pages: staged.first_write_pages,
         });
         let seed = self.coherence.seed(device, space, staged)?;
         let report_demands = if device.can_nominate_report_points()

@@ -4,16 +4,13 @@ use std::sync::Arc;
 mod checkpoint;
 mod epochs;
 mod generation;
-mod receipts;
 mod source;
 pub use checkpoint::CpuWriteCheckpoint;
 pub(super) use epochs::PageEpochs;
 pub(crate) use generation::ReadGeneration;
 pub(in crate::host) use generation::{GenerationMapping, Retirements};
 pub(super) use source::CanonicalEpochs;
-pub use source::{
-    CpuSourceBytes, CpuSourceChanges, CpuSourceLease, CpuSourceStamp, CpuSourceStatus,
-};
+pub use source::{CpuSourceBytes, CpuSourceChanges, CpuSourceStamp, CpuSourceStatus};
 
 /// Page-level observation, not a lock or permission to defer CPU visibility.
 /// Native stores after the observation can still race a consumer.
@@ -31,8 +28,6 @@ pub struct CpuWriteStamp {
 #[derive(Default)]
 pub struct CpuWriteObservation {
     mappings: Vec<ObservedMapping>,
-    watch: WatchCapture,
-    watch_active: bool,
     last_hit: Option<LastHit>,
 }
 
@@ -43,98 +38,6 @@ struct LastHit {
     topology: u64,
     covered_lo: u64,
     covered_hi: u64,
-}
-
-/// Diagnostic counts from the real first-touch harvest. Pages are
-/// observation occurrences, not unique backing or store counts.
-#[derive(Clone, Copy, Default)]
-pub struct CpuWatchCounts {
-    pub async_spans: u64,
-    pub async_pages: u64,
-    pub async_dirty_pages: u64,
-    pub async_ns: u64,
-    pub sync_spans: u64,
-    pub sync_pages: u64,
-    pub sync_dirty_pages: u64,
-}
-
-/// One actual first-touch async harvest. Mapping identity is valid during the
-/// captured process, and the span is not widened to the enclosing CPU input.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CpuAsyncWatchSpan {
-    pub start: u64,
-    pub end: u64,
-    pub mapping: usize,
-    pub map_base: u64,
-    pub shared: bool,
-}
-
-#[derive(Default)]
-pub(super) struct WatchCapture {
-    pub(super) counts: CpuWatchCounts,
-    pub(super) geometry: Option<[Option<CpuAsyncWatchSpan>; 2]>,
-}
-
-impl WatchCapture {
-    pub(super) fn async_span(&mut self, start: u64, end: u64, mapping: Option<(usize, u64, bool)>) {
-        if let Some(geometry) = &mut self.geometry
-            && let Some((mapping, map_base, shared)) = mapping
-            && let Some(slot) = geometry.get_mut(self.counts.async_spans as usize)
-        {
-            *slot = Some(CpuAsyncWatchSpan {
-                start,
-                end,
-                mapping,
-                map_base,
-                shared,
-            });
-        }
-        self.counts.async_spans += 1;
-        self.counts.async_pages += (end - start) / PAGE_SIZE;
-    }
-}
-
-impl CpuWatchCounts {
-    pub fn add(&mut self, other: Self) {
-        self.async_spans += other.async_spans;
-        self.async_pages += other.async_pages;
-        self.async_dirty_pages += other.async_dirty_pages;
-        self.async_ns += other.async_ns;
-        self.sync_spans += other.sync_spans;
-        self.sync_pages += other.sync_pages;
-        self.sync_dirty_pages += other.sync_dirty_pages;
-    }
-}
-
-impl CpuWriteObservation {
-    pub fn record_watch_counts(&mut self) {
-        if !self.watch_active {
-            self.watch = WatchCapture::default();
-            self.watch_active = true;
-        }
-    }
-
-    pub fn take_watch_counts(&mut self) -> Option<CpuWatchCounts> {
-        if !self.watch_active {
-            return None;
-        }
-        self.watch_active = false;
-        Some(std::mem::take(&mut self.watch).counts)
-    }
-
-    pub fn record_async_watch_spans(&mut self) {
-        if self.watch_active {
-            self.watch.geometry = Some([None; 2]);
-        }
-    }
-
-    pub fn take_async_watch_spans(&mut self) -> [Option<CpuAsyncWatchSpan>; 2] {
-        if self.watch_active {
-            self.watch.geometry.take().unwrap_or_default()
-        } else {
-            Default::default()
-        }
-    }
 }
 
 struct ObservedMapping {
@@ -203,16 +106,6 @@ impl HostMap {
     /// Every kernel reset records both guest dirty bits and independent CPU
     /// epochs. Guest `written_pages` reset cannot erase a CpuWriteStamp update.
     pub(super) fn harvest(&mut self, index: usize, addr: u64, len: u64) -> Result<(), Fail> {
-        self.harvest_counted(index, addr, len, None)
-    }
-
-    fn harvest_counted(
-        &mut self,
-        index: usize,
-        addr: u64,
-        len: u64,
-        watch: Option<&mut WatchCapture>,
-    ) -> Result<(), Fail> {
         if self.maps[index].watch_failed {
             return Err(Fail { addr, size: len });
         }
@@ -224,18 +117,8 @@ impl HostMap {
             .as_ref()
             .expect("registered native write watch");
         let mapping = &mut self.maps[index];
-        let trace_mapping = watch
-            .as_ref()
-            .filter(|watch| watch.geometry.is_some())
-            .map(|_| {
-                (
-                    Arc::as_ptr(&mapping.identity) as usize,
-                    mapping.addr,
-                    mapping.shared.is_some(),
-                )
-            });
-        let result = watcher
-            .harvest(addr, len, watch, trace_mapping, |region| {
+        watcher
+            .harvest(addr, len, |region| {
                 let first = ((region.start - mapping.addr) / PAGE_SIZE) as usize;
                 let count = ((region.end - region.start) / PAGE_SIZE) as usize;
                 mapping.cpu_written_range(first, count);
@@ -248,12 +131,7 @@ impl HostMap {
                 mapping.watch_failed = true;
                 eprintln!("memory: native write watch scan {addr:#x}+{len:#x} failed: {error}");
                 Fail { addr, size: len }
-            });
-        if result.is_err() {
-            let (start, end) = (mapping.addr, mapping.addr + mapping.len);
-            self.invalidate_source_receipts(start, end);
-        }
-        result
+            })
     }
 
     pub fn cpu_write_stamp(&mut self, addr: u64, len: u64) -> Result<Option<CpuWriteStamp>, Fail> {
@@ -406,12 +284,7 @@ impl HostMap {
                 break;
             }
             if lo > at {
-                self.harvest_counted(
-                    index,
-                    at,
-                    lo - at,
-                    observation.watch_active.then_some(&mut observation.watch),
-                )?;
+                self.harvest(index, at, lo - at)?;
             }
             at = hi.min(end);
             if at == end {
@@ -419,12 +292,7 @@ impl HostMap {
             }
         }
         if at < end {
-            self.harvest_counted(
-                index,
-                at,
-                end - at,
-                observation.watch_active.then_some(&mut observation.watch),
-            )?;
+            self.harvest(index, at, end - at)?;
         }
         let mut last = first;
         let (mut lo, mut hi) = (addr, end);
@@ -502,15 +370,8 @@ impl HostMap {
 
     fn record_write_pages(&mut self, addr: u64, end: u64, canonical: bool) {
         let selected = self.overlapping_maps(addr, end);
-        let reason = if canonical {
-            "canonical-write-admission"
-        } else {
-            "tracked-cpu-write-admission"
-        };
-        self.invalidate_source_receipts_in(selected.clone(), addr, end, reason);
-        let has_receipts = self.has_cpu_source_receipts;
         for mapping in &mut self.maps[selected] {
-            if !canonical && !mapping.has_watched_pages && !has_receipts {
+            if !canonical && !mapping.has_watched_pages {
                 continue;
             }
             let lo = addr.max(mapping.addr);

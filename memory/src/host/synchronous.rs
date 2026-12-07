@@ -10,9 +10,7 @@ use std::{io, mem::MaybeUninit, sync::Arc};
 mod dirty;
 mod generations;
 mod preservation;
-mod receipts;
 mod registration;
-mod source_reuse;
 
 #[derive(Default)]
 pub(super) struct Synchronous {
@@ -21,10 +19,8 @@ pub(super) struct Synchronous {
     // Conservative PTE permission state, separate from unharvested writes.
     writable: dirty::DirtyRanges,
     generations: generations::PendingGenerations,
-    source_readers: receipts::Readers,
     promoted_bytes: u64,
     copied_generation_bytes: u64,
-    source_reuse: source_reuse::Watched,
     prepared: dirty::DirtyRanges,
 }
 
@@ -68,7 +64,6 @@ impl Synchronous {
             .ok_or_else(|| io::Error::other("COW write overflow"))?;
         for (lo, hi, sync) in Spans::new(&self.ranges, addr & !(PAGE_SIZE - 1), round_end(end)?) {
             if sync {
-                self.expire_first_write(lo, hi);
                 self.dirty.insert(lo, hi);
                 self.writable.insert(lo, hi);
             }
@@ -78,9 +73,7 @@ impl Synchronous {
 
     fn protect_writable(&mut self, fd: i32, start: u64, end: u64) -> io::Result<()> {
         for (lo, hi) in self.writable.intersections(start, end) {
-            let source = self.source_reuse.for_protection(lo, hi);
             native_watch::write_protect(fd, lo, hi - lo, true)?;
-            self.source_reuse.reprotected(lo, hi, source);
             // A failed or partial ioctl leaves its entire interval pending.
             // Successful protection does not consume unharvested dirty epochs.
             self.writable.remove(lo, hi);
@@ -92,18 +85,6 @@ impl Synchronous {
         // Called under history ownership after successful PTE revocation.
         // Native writes still require the broker before a writable PTE returns.
         self.writable.remove(start, end);
-    }
-
-    pub(super) fn harvest_source_cut(
-        &mut self,
-        fd: i32,
-        start: u64,
-        end: u64,
-    ) -> io::Result<Vec<(u64, u64)>> {
-        self.protect_writable(fd, start, end)?;
-        let dirty = self.dirty.intersections(start, end);
-        self.dirty.remove(start, end);
-        Ok(dirty)
     }
 }
 
@@ -248,7 +229,6 @@ impl CpuGuard {
             // Account stores before WP release, including any partially
             // successful ioctl. Retain history and dirtiness on failure; no
             // copy executes and no GPU guard or missing PTE is released here.
-            state.sync.expire_first_write(start, end);
             state.sync.dirty.insert(start, end);
             state.sync.writable.insert(start, end);
             native_watch::write_protect(self.fd(true), start, end - start, false)?;

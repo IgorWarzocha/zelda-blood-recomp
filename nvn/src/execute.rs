@@ -163,18 +163,6 @@ impl Launch {
         self.buffer_writes || self.resources.shader_writes()
     }
 
-    pub(crate) fn imported_readonly_storage(&self) -> impl Iterator<Item = &PhysicalSlice> + '_ {
-        self.packet.uses.iter().filter_map(|usage| {
-            let range = &usage.range;
-            range
-                .span
-                .buffer
-                .memory
-                .imported_readonly()
-                .then_some(range)
-        })
-    }
-
     pub(crate) fn materials(&self) -> &[Option<DescriptorMaterial>; 8] {
         &self.packet.materials
     }

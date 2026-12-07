@@ -50,20 +50,6 @@ impl Synchronous {
         }
         self.ranges.splice(first..limit, [(start, end)]);
     }
-
-    pub(super) fn demote(&mut self, sync_fd: i32, async_fd: i32, start: u64, end: u64) {
-        let first = self.ranges.partition_point(|&(_, hi)| hi <= start);
-        let (lo, hi) = self.ranges[first];
-        assert!(lo <= start && end <= hi);
-        native_watch::migrate(sync_fd, async_fd, start, end - start);
-        self.ranges.splice(
-            first..first + 1,
-            [(lo, start), (end, hi)].into_iter().filter(|&(a, b)| a < b),
-        );
-        self.writable.remove(start, end);
-        self.dirty.remove(start, end);
-        self.promoted_bytes -= end - start;
-    }
 }
 
 // Borrow the original sorted synchronous registration without a projection Vec.

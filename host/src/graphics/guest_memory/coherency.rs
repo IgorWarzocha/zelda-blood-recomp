@@ -11,7 +11,6 @@ pub(in crate::graphics) use events::EventValue;
 mod fault_cut;
 pub(in crate::graphics) use fault_cut::FaultCutLoan;
 mod fault_release;
-mod first_write;
 mod image_seed {
     use super::*;
 
@@ -105,7 +104,6 @@ pub(super) struct Coherence {
     small_seeds: SmallSeeds,
     fault_cuts: fault_cut::FaultCuts,
     fault_releases: fault_release::Demand,
-    first_write: first_write::Policy,
     capture_holes: Vec<(usize, Range<u64>)>,
 }
 
@@ -156,15 +154,6 @@ fn mem(detail: memory::Error) -> BootFault {
 
 impl Coherence {
     pub fn retire(&mut self, serial: u64) -> Result<(), BootFault> {
-        if self.first_write.owns_pool(serial) {
-            active::with_space(|space| {
-                self.first_write.retire_pool(space, serial);
-                Ok(())
-            })
-            .map_err(mem)?;
-        } else {
-            self.first_write.forget_pool(serial);
-        }
         self.sources.retire(serial);
         self.plans.retire(serial);
         self.fault_releases.retire(serial);

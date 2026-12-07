@@ -17,12 +17,6 @@ enum Backing {
     Vma {
         _lease: native_vk::GpuAllocation,
     },
-    Imported {
-        device: ash::Device,
-        raw: vk::DeviceMemory,
-        #[cfg(target_os = "linux")]
-        _credit: Option<super::dma_buf::Credit>,
-    },
     /// Direct-coherent `VK_EXT_external_memory_dma_buf` pool backing for a single-chunk pool.
     /// `_chunk` drops BEFORE `_pool_pin` so `vkFreeMemory` runs before unpinning.
     HostImported {
@@ -39,9 +33,6 @@ enum Backing {
 impl Drop for Memory {
     fn drop(&mut self) {
         match &self.backing {
-            Backing::Imported { device, raw, .. } => {
-                unsafe { device.free_memory(*raw, None) };
-            }
             Backing::HostImportedSparse { sparse } => {
                 sparse.mark_retired();
             }
@@ -66,19 +57,6 @@ impl Memory {
         match &self.backing {
             Backing::HostImportedSparse { sparse } => Some(sparse),
             _ => None,
-        }
-    }
-
-    pub(crate) fn imported_readonly(&self) -> bool {
-        matches!(self.backing, Backing::Imported { .. })
-    }
-
-    pub(crate) fn imported_memory(&self) -> Option<vk::DeviceMemory> {
-        match self.backing {
-            Backing::Imported { raw, .. } => Some(raw),
-            Backing::Vma { .. }
-            | Backing::HostImported { .. }
-            | Backing::HostImportedSparse { .. } => None,
         }
     }
 
@@ -111,32 +89,6 @@ impl Memory {
             flags: gpu.flags,
             mapped: gpu.mapped,
             backing: Backing::Vma { _lease: gpu },
-            _device: ctx.renderer.allocation_owner(),
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(super) fn imported(
-        ctx: &Context,
-        raw: vk::DeviceMemory,
-        bytes: u64,
-        index: u32,
-        _site: &'static std::panic::Location<'static>,
-        credit: Option<super::dma_buf::Credit>,
-    ) -> Self {
-        let kind = ctx.heaps.memory_types[index as usize];
-        Self {
-            bytes,
-            host_cached: kind
-                .property_flags
-                .contains(vk::MemoryPropertyFlags::HOST_CACHED),
-            flags: kind.property_flags,
-            mapped: None,
-            backing: Backing::Imported {
-                device: ctx.vk.clone(),
-                raw,
-                _credit: credit,
-            },
             _device: ctx.renderer.allocation_owner(),
         }
     }

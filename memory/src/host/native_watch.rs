@@ -4,8 +4,6 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::raw::{c_int, c_long, c_ulong};
 
-use super::cpu_watch::WatchCapture;
-
 const FAULT_LOCATION: u64 = (1 << 8) | (1 << 11); // THREAD_ID and EXACT_ADDRESS
 const FEATURES: u64 = (1 << 15) | (1 << 13) | (1 << 12) | (1 << 10) | FAULT_LOCATION;
 const WRITTEN: u64 = 1 << 1;
@@ -258,27 +256,13 @@ impl NativeWatch {
     /// invalidation for its entire range even when no pages are written;
     /// imported GPU host memory can therefore wait for GPU use on a clean scan.
     /// Re-arm only written ranges, recording every reset before proceeding.
-    pub fn harvest(
-        &self,
-        addr: u64,
-        len: u64,
-        mut watch: Option<&mut WatchCapture>,
-        mapping: Option<(usize, u64, bool)>,
-        mut record: impl FnMut(Region),
-    ) -> io::Result<()> {
+    pub fn harvest(&self, addr: u64, len: u64, mut record: impl FnMut(Region)) -> io::Result<()> {
         // The caller holds AddressSpace through source-epoch accounting.
         // Guarded async pages have their own history-locked observation point;
         // later broker resumes do not extend that observation's freshness.
         for (start, end, sync) in self.guard.harvest_spans(addr, len)? {
             if sync {
-                if let Some(counts) = watch.as_deref_mut().map(|watch| &mut watch.counts) {
-                    counts.sync_spans += 1;
-                    counts.sync_pages += (end - start) / super::PAGE_SIZE;
-                }
                 for (start, end) in self.guard.harvest_sync(start, end)? {
-                    if let Some(counts) = watch.as_deref_mut().map(|watch| &mut watch.counts) {
-                        counts.sync_dirty_pages += (end - start) / super::PAGE_SIZE;
-                    }
                     record(Region {
                         start,
                         end,
@@ -286,26 +270,12 @@ impl NativeWatch {
                     });
                 }
             } else {
-                let started = watch.is_some().then(std::time::Instant::now);
-                if let Some(watch) = watch.as_deref_mut() {
-                    watch.async_span(start, end, mapping);
-                }
                 self.scan(start, end - start, 0, &mut |dirty| {
                     self.scan(dirty.start, dirty.end - dirty.start, 3, &mut |reset| {
-                        if let Some(counts) = watch.as_deref_mut().map(|watch| &mut watch.counts) {
-                            counts.async_dirty_pages +=
-                                (reset.end - reset.start) / super::PAGE_SIZE;
-                        }
                         record(reset);
                         Ok(())
                     })
                 })?;
-                if let Some((started, watch)) = started.zip(watch.as_deref_mut()) {
-                    watch.counts.async_ns = watch
-                        .counts
-                        .async_ns
-                        .saturating_add(started.elapsed().as_nanos().min(u64::MAX as u128) as u64);
-                }
             }
         }
         Ok(())

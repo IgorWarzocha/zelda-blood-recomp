@@ -96,11 +96,7 @@ pub(in crate::program) fn nominations(
 }
 
 pub(in crate::program) fn supported(op: &Op) -> bool {
-    match op {
-        Op::Scene(_) => false,
-        Op::Launch(launch) => launch.imported_readonly_storage().next().is_none(),
-        _ => true,
-    }
+    !matches!(op, Op::Scene(_))
 }
 
 /// Bind source-relative selected intervals to the same original allocations

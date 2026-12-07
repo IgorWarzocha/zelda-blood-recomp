@@ -644,7 +644,6 @@ impl SubmitWorker {
                 ),
             );
         }
-        super::submit::imports_accepted(&self.ctx, value, &samples.programs);
         platform::frame_trace::event(
             "nvn_command_chain_submit",
             format_args!(

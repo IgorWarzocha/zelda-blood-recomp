@@ -49,8 +49,6 @@ pub(super) struct Staging<'a> {
     device: &'a nvn::Device,
     pub(super) reused_bytes: u64,
     pub(super) direct_bytes: u64,
-    pub(super) first_write_bytes: u64,
-    pub(super) first_write_pages: u64,
     pub(super) runs: Vec<Run>,
     pub(super) stamps: sources::Updates,
 }
@@ -68,8 +66,6 @@ impl<'a> Staging<'a> {
             device,
             reused_bytes: 0,
             direct_bytes: 0,
-            first_write_bytes: 0,
-            first_write_pages: 0,
             runs: Vec::new(),
             stamps: Vec::new(),
         }
@@ -77,84 +73,6 @@ impl<'a> Staging<'a> {
 
     pub(super) fn copied(&self) -> u64 {
         self.runs.iter().map(|run| run.payload.len()).sum()
-    }
-
-    pub(super) fn promote_seed(
-        &mut self,
-        space: &mut memory::AddressSpace,
-        pool: &Arc<Pool>,
-        range: Range<u64>,
-    ) -> Result<Option<(memory::CpuSourceLease, u64)>, BootFault> {
-        let size = length(range.end - range.start)?;
-        let at = GuestAddr::new(range.start);
-        if platform::memory::memory_headroom()
-            .is_none_or(|sample| sample.available_bytes < (4 << 30) + size as u64)
-        {
-            platform::frame_trace::event(
-                "nvn_source_watch",
-                format_args!("pool={} bytes={size} result=host-headroom", pool.serial),
-            );
-            return Ok(None);
-        }
-        let mut lease = None;
-        let mut proof = None;
-        let started = std::time::Instant::now();
-        let _attempt = platform::frame_trace::Span::begin(
-            "nvn_source_promotion",
-            format_args!("pool={} bytes={size}", pool.serial),
-        );
-        // Reserve the real upload before migrating native WP. An
-        // optional reservation decline cannot turn a seed hit into a fault.
-        let upload = self.device.capture_upload(
-            size,
-            |error| Some(fault(error)),
-            |out| {
-                let Some((source, stamp)) = space.promote_cpu_source(range.clone()) else {
-                    return Err(None);
-                };
-                lease = stamp.watch_lease();
-                let bytes = source.capture(at, out).map_err(|error| Some(mem(error)))?;
-                proof = Some(Arc::new(stamp));
-                Ok(bytes)
-            },
-        );
-        let src = match upload {
-            Ok(src) => src,
-            Err(Some(error)) if lease.is_some() => {
-                let _ = space.retire_cpu_source(&range, lease.as_ref().unwrap());
-                return Err(error);
-            }
-            Err(error) => {
-                let reason = if error.is_some() { "upload" } else { "memory" };
-                platform::frame_trace::event(
-                    "nvn_source_watch",
-                    format_args!("pool={} bytes={size} result={reason}-declined", pool.serial),
-                );
-                return Ok(None);
-            }
-        };
-        let stamp = proof.expect("native promotion completed the original seed capture");
-        let upload_allocation_bytes = src.allocation_witness().bytes();
-        let capture_ns = started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-        self.retain_upload(pool, range.clone(), src, Some(&stamp));
-        self.stamps.push((pool.serial, range, Some(stamp)));
-        eprintln!(
-            "nvn: adaptive source pool={} captured_bytes={size} capture_ns={capture_ns} cpu={:#x} upload_allocation_bytes={upload_allocation_bytes}",
-            pool.serial,
-            at.get(),
-        );
-        platform::frame_trace::event(
-            "nvn_source_watch",
-            format_args!(
-                "pool={} cpu={:#x} bytes={size} capture_ns={capture_ns} upload_allocation_bytes={upload_allocation_bytes} result=captured",
-                pool.serial,
-                at.get()
-            ),
-        );
-        Ok(Some((
-            lease.expect("captured source owns its original watch"),
-            capture_ns,
-        )))
     }
 
     pub(super) fn capture(

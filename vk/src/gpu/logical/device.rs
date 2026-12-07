@@ -50,7 +50,6 @@ pub(in crate::gpu) struct Logical {
     pub(in crate::gpu) depth_clip_control: bool,
     pub(in crate::gpu) calibrated_timestamps: bool,
     pub(in crate::gpu) memory_budget: bool,
-    pub(in crate::gpu) dma_buf_storage: Option<super::dma_buf::GraphicsStorageImport>,
     pub(in crate::gpu) host_import_alignment: Option<u64>,
     pub(in crate::gpu) external_memory_fd: Option<ash::khr::external_memory_fd::Device>,
     pub(in crate::gpu) cooperative_matrix: bool,

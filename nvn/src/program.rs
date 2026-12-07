@@ -210,18 +210,6 @@ impl Program {
             .map(|meta| meta.publication.raw_writers.ranges())
     }
 
-    pub(crate) fn imported_readonly_storage(
-        &self,
-    ) -> impl Iterator<Item = &crate::PhysicalSlice> + '_ {
-        self.0
-            .ops()
-            .filter_map(|op| match op {
-                Op::Launch(launch) => Some(launch.imported_readonly_storage()),
-                _ => None,
-            })
-            .flatten()
-    }
-
     pub fn refers_to(&self, query: &impl crate::ResourceQuery) -> bool {
         self.0.streams().any(|stream| {
             stream.source.refers_to(query)

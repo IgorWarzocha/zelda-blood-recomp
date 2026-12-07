@@ -181,12 +181,6 @@ fn graphics_heap(logical: &Logical) -> Option<&Heap> {
 }
 
 impl RetainedDevice {
-    /// Exact physical buffer class on the successfully enabled logical device.
-    /// It does not qualify a particular fd, memory type, backing or lifetime.
-    pub fn graphics_storage_dma_buf(&self) -> Option<&super::GraphicsStorageImport> {
-        self.owner.logical.dma_buf_storage.as_ref()
-    }
-
     /// Required alignment (bytes) for `/dev/udmabuf` + `VK_EXT_external_memory_dma_buf`
     /// direct guest pool imports, or `None` if unavailable on this device.
     pub fn host_import_alignment(&self) -> Option<u64> {
@@ -318,26 +312,6 @@ impl RetainedDevice {
             return Err(error);
         }
         Ok(handle)
-    }
-
-    /// Import a single `memfd` slice via `/dev/udmabuf` and bind a `vk::Buffer` at offset 0.
-    ///
-    /// # Safety
-    /// `memfd` must remain open and `[ptr, ptr + size)` must stay mapped read-write
-    /// and committed until `owner` drops after `vkFreeMemory`.
-    pub unsafe fn import_host_buffer(
-        &self,
-        memfd: i32,
-        file_offset: u64,
-        ptr: NonNull<u8>,
-        size: u64,
-        usage: vk::BufferUsageFlags,
-        owner: Arc<dyn Any + Send + Sync>,
-    ) -> Result<(vk::Buffer, HostImportedMemory), vk::Result> {
-        let memory =
-            unsafe { self.import_host_memory(memfd, file_offset, ptr, size, usage, owner) }?;
-        let handle = self.bind_host_buffer(&memory, 0, size, usage)?;
-        Ok((handle, memory))
     }
 
     pub fn graphics_descriptor_heap(&self) -> bool {

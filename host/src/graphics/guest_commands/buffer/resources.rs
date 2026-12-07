@@ -1,6 +1,6 @@
 //! Retain immutable registry results before waiting for the original recorder.
 //! Deferred errors preserve its tombstone, recording and command-budget order.
-use super::{Buffer, COMMAND_MIN, Call, GuestDevice, Recorder, fault};
+use super::{Buffer, COMMAND_MIN, Call, Recorder, fault};
 use crate::{fault::BootFault, graphics::guest_commands::bindings::RetainedBinding};
 
 pub(in crate::graphics) enum Resources {
@@ -53,29 +53,6 @@ impl Resources {
         }
     }
 
-    /// No byte read, analysis nomination, recorder mutation or guest callback.
-    pub(in crate::graphics) fn capture(guest: &GuestDevice, x: &[u64], name: &str) -> Self {
-        match name {
-            "nvnCommandBufferAddCommandMemory" => Self::CommandMemory {
-                size: x[3],
-                capacity: command_capacity(guest, x),
-            },
-            "nvnCommandBufferSetShaderScratchMemory" => Self::Scratch(if x[1] != 0 {
-                guest.resources.pool_range(x[1], x[2], x[3]).map(|_| ())
-            } else if x[2] != 0 || x[3] != 0 {
-                Err(fault("NVN shader scratch range has no memory pool"))
-            } else {
-                Ok(())
-            }),
-            _ => Self::Binding(RetainedBinding::capture(
-                &guest.shaders,
-                &guest.resources,
-                x,
-                name,
-            )),
-        }
-    }
-
     pub(in crate::graphics) fn record(
         self,
         recorder: &mut Recorder,
@@ -122,24 +99,6 @@ fn command_capacity_shared(
     }
     let checked = if x[3] == COMMAND_MIN { 1 } else { x[3] };
     Ok(Some(buffers.pool_remaining(x[1], x[2], checked)?.min(x[3])))
-}
-
-fn command_capacity(guest: &GuestDevice, x: &[u64]) -> Result<Option<u64>, BootFault> {
-    if x[1] == 0 {
-        // Pool-free recording measures a future allocation, with no byte cap.
-        return Ok(None);
-    }
-    if !x[2].is_multiple_of(4) {
-        return Err(fault(("unaligned NVN command memory offset", x[2])));
-    }
-    // The SDK minimum is a logical recorder budget, not a guest byte lease.
-    let checked = if x[3] == COMMAND_MIN { 1 } else { x[3] };
-    Ok(Some(
-        guest
-            .resources
-            .pool_remaining(x[1], x[2], checked)?
-            .min(x[3]),
-    ))
 }
 
 fn charge_scratch(buffer: &mut Buffer, call: &mut Call<'_>) -> Result<(), BootFault> {

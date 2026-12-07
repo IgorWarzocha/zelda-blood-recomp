@@ -330,21 +330,6 @@ pub(super) mod properties {
     //! Capture device limits once, without retaining Vulkan pNext pointers.
     use ash::vk;
 
-    pub(in crate::gpu::logical) fn host_import_alignment(
-        instance: &ash::Instance,
-        physical: vk::PhysicalDevice,
-        available: bool,
-    ) -> Option<u64> {
-        if !available {
-            return None;
-        }
-        let mut host = vk::PhysicalDeviceExternalMemoryHostPropertiesEXT::default();
-        let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut host);
-        unsafe { instance.get_physical_device_properties2(physical, &mut properties) };
-        let alignment = host.min_imported_host_pointer_alignment;
-        (alignment.is_power_of_two() && usize::try_from(alignment).is_ok()).then_some(alignment)
-    }
-
     pub(in crate::gpu) struct MeshLimits {
         pub task_count: [u32; 3],
         pub task_total: u32,

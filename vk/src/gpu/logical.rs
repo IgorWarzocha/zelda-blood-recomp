@@ -101,7 +101,6 @@ impl Logical {
         let has_clip = has(ash::ext::depth_clip_control::NAME);
         let calibrated_timestamps = has(ash::ext::calibrated_timestamps::NAME);
         let memory_budget = has(ash::ext::memory_budget::NAME);
-        let _ = properties::host_import_alignment(loaded.instance(), adapter.physical, false);
         query = policy::select(query, has_provoking, &mut provoking);
         query = policy::select(query, has_mesh, &mut mesh);
         query = policy::select(query, has_clip, &mut clip);
@@ -262,7 +261,6 @@ impl Logical {
             );
         }
         let dma_buf_extensions = dma_buf::extensions_available(has);
-        let dma_buf_storage = dma_buf::enabled(has);
         let matrix_enabled = cooperative_matrix || (fsr_enabled && fsr_requirements.facts.fp8);
         let mut extensions = extensions::Enabled {
             dynamic_texture_offsets,
@@ -277,7 +275,6 @@ impl Logical {
             attachment_feedback,
             index_type_uint8,
             cooperative_matrix: matrix_enabled,
-            host_import: false,
             dma_buf_storage: dma_buf_extensions,
             calibrated_timestamps,
             provoking_last,
@@ -534,7 +531,6 @@ impl Logical {
             depth_clip_control,
             calibrated_timestamps,
             memory_budget,
-            dma_buf_storage: dma_buf::qualify(loaded, adapter, dma_buf_storage, bda),
             host_import_alignment,
             external_memory_fd,
             cooperative_matrix,

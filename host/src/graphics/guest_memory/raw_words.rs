@@ -390,19 +390,6 @@ mod direct_coherent {
         }
     }
 
-    pub(in crate::graphics::guest_memory) fn is_direct_coherent_bda(bda: u64, size: u64) -> bool {
-        if POOL_COUNT.load(Ordering::Acquire) == 0 || size == 0 {
-            return false;
-        }
-        let Some(end) = bda.checked_add(size) else {
-            return false;
-        };
-        let guard = registry().read().unwrap_or_else(|e| e.into_inner());
-        guard
-            .find_pool(bda)
-            .is_some_and(|(_, pool)| end <= pool.phys_end)
-    }
-
     pub(in crate::graphics) fn has_in_flight_direct_cpu_write(address: u64, size: u64) -> bool {
         if POOL_COUNT.load(Ordering::Acquire) == 0
             || IN_FLIGHT_COUNT.load(Ordering::Acquire) == 0
@@ -741,8 +728,8 @@ mod direct_coherent {
 pub(in crate::graphics) use direct_coherent::has_in_flight_direct_cpu_write;
 pub(in crate::graphics::guest_memory) use direct_coherent::{
     clear_direct_image_shadows, clear_direct_shadows, clear_direct_shadows_by_cpu,
-    is_direct_coherent_bda, record_direct_image_writes_batch, record_direct_raw_writes_batch,
-    register_direct_pool, unregister_direct_pool,
+    record_direct_image_writes_batch, record_direct_raw_writes_batch, register_direct_pool,
+    unregister_direct_pool,
 };
 
 mod events {

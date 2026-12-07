@@ -521,7 +521,6 @@ struct Inner {
     reader_slots: Box<[ReaderSlot; MAX_READER_SLOTS]>,
     running: AtomicBool,
     has_pending_generations: AtomicBool,
-    has_cpu_source_receipts: AtomicBool,
     bounds_seq: AtomicU64,
     min_page: AtomicU64,
     max_page_end: AtomicU64,
@@ -560,7 +559,6 @@ impl CpuGuard {
             reader_slots: Box::new([const { ReaderSlot::new() }; MAX_READER_SLOTS]),
             running: AtomicBool::new(false),
             has_pending_generations: AtomicBool::new(false),
-            has_cpu_source_receipts: AtomicBool::new(false),
             bounds_seq: AtomicU64::new(0),
             min_page: AtomicU64::new(u64::MAX),
             max_page_end: AtomicU64::new(0),
@@ -635,28 +633,6 @@ impl CpuGuard {
         self.0
             .has_pending_generations
             .store(active, Ordering::Release);
-    }
-
-    #[inline]
-    pub(super) fn has_cpu_source_receipts(&self) -> bool {
-        self.0.has_cpu_source_receipts.load(Ordering::Acquire)
-    }
-
-    #[inline]
-    pub(super) fn set_has_cpu_source_receipts(&self, active: bool) {
-        self.0
-            .has_cpu_source_receipts
-            .store(active, Ordering::Release);
-    }
-
-    /// Linearizability barrier draining any concurrent `try_fast_read` / `try_fast_write` readers.
-    #[inline]
-    pub(super) fn sync_fast_readers(&self) {
-        let mut writer = self.0.fast_writer.lock().unwrap_or_else(|e| e.into_inner());
-        let new_epoch = writer.epoch + 1;
-        writer.epoch = new_epoch;
-        self.0.fast_epoch.store(new_epoch, Ordering::Release);
-        self.drain_readers(new_epoch);
     }
 
     pub(super) fn set_fast_region(&self, region: FastRegion) {
@@ -799,15 +775,6 @@ impl CpuGuard {
         Ok(())
     }
 
-    pub(super) fn invalidate_source_receipts(&self, start: u64, end: u64, reason: &'static str) {
-        self.0
-            .state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .sync
-            .invalidate_source_receipts_for(start, end, reason);
-    }
-
     pub(super) fn fd(&self, synchronous: bool) -> std::os::fd::RawFd {
         if synchronous {
             self.0.sync_fd.as_raw_fd()
@@ -833,7 +800,6 @@ impl CpuGuard {
             .unwrap_or_else(|error| error.into_inner());
         if let Some(index) = state.views.iter().position(|view| view.start == start) {
             let end = state.views.remove(index).end;
-            state.sync.invalidate_source_receipts(start, end);
             state.pages.remove(start, end);
             self.publish_bounds(&state.pages);
         }
@@ -868,9 +834,6 @@ impl CpuGuard {
             .checked_add(1)
             .ok_or_else(|| io::Error::other("native CPU guard generation exhausted"))?;
         state.generation = generation;
-        state
-            .sync
-            .invalidate_source_receipts_for(start, end, "gpu-guard");
         state.pages.assign(start, end, generation);
         self.publish_bounds(&state.pages);
         let mut index = 0;

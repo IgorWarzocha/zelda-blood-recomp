@@ -31,11 +31,6 @@ unsafe extern "C" {
     fn lseek(fd: std::os::raw::c_int, offset: i64, whence: std::os::raw::c_int) -> i64;
 }
 
-fn disabled_by_env() -> bool {
-    static DISABLED: OnceLock<bool> = OnceLock::new();
-    *DISABLED.get_or_init(|| std::env::var_os("ZELDA_DISABLE_HOST_IMPORT").is_some())
-}
-
 static LIVE_BOS: AtomicUsize = AtomicUsize::new(0);
 static PEAK_BOS: AtomicUsize = AtomicUsize::new(0);
 static SOFT_WARNED: AtomicBool = AtomicBool::new(false);
@@ -602,9 +597,6 @@ impl Buffer {
         slab_owner: Arc<dyn Any + Send + Sync>,
         pool_pin: Arc<dyn Any + Send + Sync>,
     ) -> Result<Option<Arc<Self>>, Error> {
-        if disabled_by_env() {
-            return Ok(None);
-        }
         if size == 0 {
             return Err(Error::Invalid("empty allocation"));
         }

@@ -31,7 +31,6 @@ mod shading_rate {
 pub(in crate::gpu::game) mod texture;
 mod upload;
 
-pub use crate::gpu::logical::dma_buf::GraphicsStorageImport;
 #[cfg(target_os = "linux")]
 pub use crate::gpu::logical::dma_buf::{SealedStorage, StorageExporter};
 pub use crate::gpu::logical::dynamic_state3::DynamicState3Caps;

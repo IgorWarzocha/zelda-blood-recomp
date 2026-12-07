@@ -29,7 +29,7 @@ impl Coherence {
         &mut self,
         space: &mut memory::AddressSpace,
         reads: &[(Arc<Pool>, Range<u64>)],
-        writes: &[CpuSpan],
+        _writes: &[CpuSpan],
         holes: &mut Vec<(usize, Range<u64>)>,
         staged: &mut Staging,
         pending: &plan::IssueInputs,
@@ -45,15 +45,7 @@ impl Coherence {
             Some(observation) => observation,
             None => local_observation.as_mut().unwrap(),
         };
-        let Self {
-            sources,
-            first_write,
-            ..
-        } = self;
-        let adaptive = first_write::enabled();
-        if adaptive {
-            first_write.maintain(space);
-        }
+        let Self { sources, .. } = self;
         let pending_sources = pending.sources();
         let mut cached_planes: Option<(u64, sources::PoolPlanes<'_>)> = None;
         holes.drain(..).try_for_each(|(row, range)| {
@@ -66,145 +58,8 @@ impl Coherence {
                     planes
                 }
             };
-            let eligible = adaptive && first_write::Key::eligible(pool, &range);
-            let active = eligible
-                .then(|| first_write.active(pool.serial, &range))
-                .flatten();
-            let promote = (eligible && active.is_none())
-                .then(|| first_write.nomination(pool.serial, &range))
-                .flatten();
-            let selection = active.or(promote).and_then(|key| {
-                let writer = key.writer(writes);
-                (active.is_some() || !writer).then_some((key, writer))
-            });
-            let learn = eligible && selection.is_none();
-            if learn {
-                observation.record_watch_counts();
-                observation.record_async_watch_spans();
-            }
-            let old_stamps = staged.stamps.len();
-            if let Some((key, writer)) = selection {
-                Self::capture_first_write(
-                    first_write,
-                    space,
-                    pool,
-                    &range,
-                    key,
-                    active.is_some(),
-                    writer,
-                    observation,
-                    staged,
-                    planes,
-                )?;
-            } else {
-                Self::capture_gap_with_planes(
-                    space,
-                    pool,
-                    range.clone(),
-                    false,
-                    observation,
-                    staged,
-                    planes,
-                )?;
-            }
-            if learn {
-                let scans = observation.take_async_watch_spans();
-                if let Some(counts) = observation.take_watch_counts() {
-                    first_write.observe(
-                        pool.serial,
-                        &range,
-                        &staged.stamps,
-                        old_stamps,
-                        writes,
-                        &scans,
-                        counts.async_pages,
-                        counts.async_ns,
-                    );
-                }
-            }
-            Ok(())
+            Self::capture_gap_with_planes(space, pool, range, false, observation, staged, planes)
         })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn capture_first_write(
-        first_write: &mut first_write::Policy,
-        space: &mut memory::AddressSpace,
-        pool: &Arc<Pool>,
-        input: &Range<u64>,
-        key: first_write::Key,
-        reuse: bool,
-        writer: bool,
-        observation: &mut CpuWriteObservation,
-        staged: &mut Staging,
-        planes: sources::PoolPlanes<'_>,
-    ) -> Result<(), BootFault> {
-        let watched = key.range();
-        // Preserve first faults before the selected interior watch.
-        Self::capture_gap_with_planes(
-            space,
-            pool,
-            input.start..watched.start,
-            false,
-            observation,
-            staged,
-            planes,
-        )?;
-        let handled = if reuse {
-            if !writer
-                && let Some(stamp) = planes.exact_seed(&watched)
-                && space
-                    .reuse_cpu_source_first_write(&watched, stamp)
-                    .is_some()
-            {
-                let bytes = watched.end - watched.start;
-                staged.reused_bytes += bytes;
-                staged.first_write_bytes += bytes;
-                staged.first_write_pages += key.pages();
-                first_write.lent(key);
-                true
-            } else {
-                first_write.abandon(
-                    space,
-                    key,
-                    if writer {
-                        "writer-overlap"
-                    } else {
-                        "revoked-or-shadowed"
-                    },
-                );
-                false
-            }
-        } else if let Some((lease, capture_ns)) =
-            staged.promote_seed(space, pool, watched.clone())?
-        {
-            first_write.admitted(key, lease, capture_ns);
-            true
-        } else {
-            first_write.declined(key);
-            false
-        };
-        if !handled {
-            Self::capture_gap_with_planes(
-                space,
-                pool,
-                watched.clone(),
-                false,
-                observation,
-                staged,
-                planes,
-            )?;
-        }
-        Self::capture_gap_with_planes(
-            space,
-            pool,
-            watched.end..input.end,
-            false,
-            observation,
-            staged,
-            planes,
-        )?;
-        Ok(())
     }
 
     fn capture_gap_with_planes(

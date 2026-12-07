@@ -27,8 +27,8 @@ pub(crate) use bytes::{
 pub use canonical::{CanonicalView, HostImportLease};
 pub(crate) use cpu_watch::ReadGeneration;
 pub use cpu_watch::{
-    CpuAsyncWatchSpan, CpuSourceBytes, CpuSourceChanges, CpuSourceLease, CpuSourceStamp,
-    CpuSourceStatus, CpuWatchCounts, CpuWriteCheckpoint, CpuWriteObservation, CpuWriteStamp,
+    CpuSourceBytes, CpuSourceChanges, CpuSourceStamp, CpuSourceStatus, CpuWriteCheckpoint,
+    CpuWriteObservation, CpuWriteStamp,
 };
 pub use guard::{
     CpuGuard, CpuGuardBroker, CpuGuardFault, CpuGuardOwner, CpuGuardProgress, CpuGuardWake,
@@ -95,7 +95,6 @@ struct Mapping {
     identity: std::sync::Arc<()>,
     observation_topology: u64,
     cpu_epochs: cpu_watch::PageEpochs,
-    cpu_receipt_bounds: Option<(u64, u64)>,
     source_epochs: cpu_watch::PageEpochs,
     canonical_epochs: cpu_watch::CanonicalEpochs,
     shared: Option<std::sync::Arc<shared::Shared>>,
@@ -107,7 +106,6 @@ pub struct HostMap {
     // Sorted, disjoint reservations. Permission changes never move a mapping.
     maps: Vec<Mapping>,
     pins: std::collections::HashMap<u64, (u64, u64, bool)>,
-    has_cpu_source_receipts: bool,
     next_pin: u64,
     native_watch: Option<native_watch::NativeWatch>,
     watch_attempted: bool,
@@ -235,7 +233,6 @@ impl HostMap {
                 identity: std::sync::Arc::new(()),
                 observation_topology: 0,
                 cpu_epochs: Default::default(),
-                cpu_receipt_bounds: None,
                 source_epochs: Default::default(),
                 canonical_epochs: Default::default(),
                 shared,

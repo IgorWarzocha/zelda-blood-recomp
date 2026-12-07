@@ -5,11 +5,8 @@ use std::ops::{Bound, Range};
 use std::{
     collections::BTreeMap,
     mem::MaybeUninit,
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::atomic::{AtomicU64, Ordering},
 };
-
-mod first_write;
-pub use first_write::CpuSourceLease;
 
 /// Not CPU ownership: pair with the consumer's original GPU-content lineage.
 /// Canonical stores invalidate exactly their bytes; native/host stores and ABA
@@ -24,7 +21,6 @@ pub struct CpuSourceStamp {
     // untouched PageEpochs groups and identical checkpoints in O(1).
     verified_native: AtomicU64,
     verified_canonical: AtomicU64,
-    first_write: Option<Arc<AtomicBool>>,
 }
 
 impl Clone for CpuSourceStamp {
@@ -36,16 +32,11 @@ impl Clone for CpuSourceStamp {
             canonical: self.canonical,
             verified_native: AtomicU64::new(self.verified_native.load(Ordering::Relaxed)),
             verified_canonical: AtomicU64::new(self.verified_canonical.load(Ordering::Relaxed)),
-            first_write: self.first_write.clone(),
         }
     }
 }
 
 impl CpuSourceStamp {
-    pub fn watch_lease(&self) -> Option<CpuSourceLease> {
-        self.first_write.clone().map(CpuSourceLease::from_witness)
-    }
-
     pub fn range(&self) -> (crate::GuestAddr, u64) {
         (crate::GuestAddr::new(self.addr), self.len)
     }
@@ -149,7 +140,7 @@ impl CpuSourceBytes<'_> {
         verified: Option<(&AtomicU64, &AtomicU64, bool)>,
     ) -> CpuSourceChanges {
         assert!(self.start <= range.start && range.start < range.end && range.end <= self.end);
-        let stamp = || self.stamp(&range, None);
+        let stamp = || self.stamp(&range);
         let Some(original) = original.filter(|original| {
             range.start >= original.addr
                 && range.end <= original.addr + original.len
@@ -168,7 +159,7 @@ impl CpuSourceBytes<'_> {
         }
     }
 
-    fn stamp(self, range: &Range<u64>, first_write: Option<Arc<AtomicBool>>) -> CpuSourceStamp {
+    fn stamp(self, range: &Range<u64>) -> CpuSourceStamp {
         let addr = range.start & !(PAGE_SIZE - 1);
         let end = range.end.next_multiple_of(PAGE_SIZE);
         let native_clock = self.mapping.source_epochs.checkpoint();
@@ -186,7 +177,6 @@ impl CpuSourceBytes<'_> {
             canonical: canonical_clock,
             verified_native: AtomicU64::new(native_clock),
             verified_canonical: AtomicU64::new(canonical_clock),
-            first_write,
         }
     }
 
@@ -347,7 +337,6 @@ impl HostMap {
             canonical: canonical_clock,
             verified_native: AtomicU64::new(native_clock),
             verified_canonical: AtomicU64::new(canonical_clock),
-            first_write: None,
         }))
     }
 

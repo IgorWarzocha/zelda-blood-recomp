@@ -347,7 +347,7 @@ impl HostMap {
         {
             return None;
         }
-        let end = addr.checked_add(len)?;
+        addr.checked_add(len)?;
         let (index, first, count) = self.find_span(addr, len).ok()?;
         if !self.maps[index].state.allow(first, count, true) {
             return None;
@@ -359,7 +359,6 @@ impl HostMap {
             return None;
         }
         let _ = self.preserve_cpu_generations(addr, len);
-        self.invalidate_source_receipts_for(addr, end, "host-import-lease");
         let canonical_base = NonNull::new(shared.address(0) as *mut u8)?;
         let canonical_ptr = NonNull::new(shared.address(file_offset) as *mut u8)?;
         let memfd_len = shared.len();

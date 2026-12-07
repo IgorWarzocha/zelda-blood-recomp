@@ -48,8 +48,6 @@ struct InputCounts {
     reused: u64,
     copies: usize,
     direct: u64,
-    first_write_bytes: u64,
-    first_write_pages: u64,
 }
 
 #[derive(Default)]
@@ -142,8 +140,6 @@ impl IssueInputs {
             self.admitted.counts.reused += counts.reused;
             self.admitted.counts.copies += counts.copies;
             self.admitted.counts.direct += counts.direct;
-            self.admitted.counts.first_write_bytes += counts.first_write_bytes;
-            self.admitted.counts.first_write_pages += counts.first_write_pages;
         }
         if let Some(seed) = input.seed.take() {
             self.admit_physical_seed(seed);
@@ -418,8 +414,6 @@ impl Resources {
                             reused,
                             copies,
                             direct,
-                            first_write_bytes,
-                            first_write_pages,
                         },
                     compares:
                         CompareCounts {
@@ -554,7 +548,7 @@ impl Resources {
             platform::frame_trace::event(
                 "nvn_input_bytes",
                 format_args!(
-                    "batch={} programs={operations} copied={copied} unchanged={reused} copies={copies} direct={direct} first_write_bytes={first_write_bytes} first_write_pages={first_write_pages} inline_compares={inline_compares} compare_pending_words={compare_pending_words} compare_committed_words={compare_committed_words}",
+                    "batch={} programs={operations} copied={copied} unchanged={reused} copies={copies} direct={direct} inline_compares={inline_compares} compare_pending_words={compare_pending_words} compare_committed_words={compare_committed_words}",
                     receipt.value(),
                 ),
             );

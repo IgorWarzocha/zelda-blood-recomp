@@ -1,39 +1,11 @@
 //! Exact canonical-byte and native-page validity for retained GPU sources.
 use super::AddressSpace;
 use crate::{
-    CpuSourceBytes, CpuSourceLease, CpuSourceStamp, CpuSourceStatus, CpuWriteObservation, Error,
-    GuestAddr,
+    CpuSourceBytes, CpuSourceStamp, CpuSourceStatus, CpuWriteObservation, Error, GuestAddr,
 };
 use std::ops::Range;
 
 impl AddressSpace {
-    /// The new checked capture cut, never authority across migration.
-    pub fn promote_cpu_source(
-        &mut self,
-        range: Range<u64>,
-    ) -> Option<(CpuSourceBytes<'_>, CpuSourceStamp)> {
-        self.ready().ok()?;
-        self.host.promote_cpu_source(range)
-    }
-
-    /// Revoke the lease now. Retry asynchronous migration only while a live
-    /// CPU/GPU observer, pin or history obligation still prevents it.
-    pub fn retire_cpu_source(&mut self, range: &Range<u64>, lease: &CpuSourceLease) -> Option<u64> {
-        self.ready().ok()?;
-        self.host.retire_cpu_source(range, lease)
-    }
-
-    /// Only the original, still-resident GPU seed can supply this witness.
-    /// Failure keeps the caller's ordinary checked source observation.
-    pub fn reuse_cpu_source_first_write(
-        &self,
-        range: &Range<u64>,
-        stamp: &CpuSourceStamp,
-    ) -> Option<CpuSourceBytes<'_>> {
-        self.ready().ok()?;
-        self.host.reuse_cpu_source_first_write(range, stamp)
-    }
-
     /// Admit one current CPU-owned hole. The borrowed owner can classify and
     /// copy multiple witness fragments after a single address-space harvest.
     pub fn cpu_source_observe(
