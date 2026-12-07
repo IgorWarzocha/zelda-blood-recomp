@@ -97,11 +97,12 @@ impl TextureBinding {
             if let Some(bytes) = &image.initial {
                 let want_storage = self.is_storage();
                 let (native, info) = self.native_texture_with_storage(want_storage)?;
+                let has_storage = native.usage.contains(vk::ImageUsageFlags::STORAGE);
                 let surface = self.prepare_initial_surface(device, native, bytes, info)?;
                 self.install_surface(&surface, false, None)?;
                 image.initial = None;
                 image.surface = Some(surface.clone());
-                image.surface_has_storage = want_storage;
+                image.surface_has_storage = has_storage;
                 return Ok(surface);
             }
         }
@@ -125,6 +126,11 @@ impl TextureBinding {
             if let Some(surface) = &image.storage_surface {
                 return Ok(surface.clone());
             }
+            if let Some(surface) = &image.surface
+                && !self.records_storage(true)?
+            {
+                return Ok(surface.clone());
+            }
             if image.surface.is_none() {
                 true
             } else {
@@ -138,7 +144,7 @@ impl TextureBinding {
         if needs_materialize {
             let surface = self.surface_prepared(device)?;
             let image = self.owner.image.lock().map_err(fault)?;
-            if image.surface_has_storage {
+            if image.surface_has_storage || !self.records_storage(true)? {
                 return Ok(surface);
             }
         }
@@ -162,9 +168,10 @@ impl TextureBinding {
         // lease excludes packaged initialization and pool retirement; the cache
         // still qualifies its external epoch and original weak surface owner.
         let want_storage = self.is_storage();
+        let has_storage = self.records_storage(want_storage)?;
         let surface = self.lend_device_surface_for(device, want_storage)?;
         if surface.is_some() {
-            image.surface_has_storage = want_storage;
+            image.surface_has_storage = has_storage;
         }
         image.surface = surface.clone();
         Ok(surface)

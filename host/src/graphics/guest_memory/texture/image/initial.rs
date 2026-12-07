@@ -68,15 +68,17 @@ impl CpuSeed {
             Packed::Ram(bytes) => {
                 let want_storage = owner.is_storage();
                 let (native, info) = owner.native_texture_with_storage(want_storage)?;
+                let has_storage = native.usage.contains(vk::ImageUsageFlags::STORAGE);
                 (
                     owner.prepare_initial_surface(device, native, bytes, info)?,
-                    want_storage,
+                    has_storage,
                 )
             }
             Packed::Mapped(seed) => (mapped_surface(device, seed)?, self.mapped_storage),
             Packed::History(history) => {
                 let want_storage = owner.is_storage();
                 let (native, info) = owner.native_texture_with_storage(want_storage)?;
+                let has_storage = native.usage.contains(vk::ImageUsageFlags::STORAGE);
                 let mut error = None;
                 let seed = match device.reserve_packed_texture_seed(
                     native.clone(),
@@ -109,7 +111,7 @@ impl CpuSeed {
                         owner.prepare_initial_surface(device, native, &bytes, info)?
                     }
                 };
-                (surface, want_storage)
+                (surface, has_storage)
             }
         };
         let linear = residency::LinearInput::from_cpu_seed(
@@ -179,6 +181,7 @@ impl TextureBinding {
         let base = add(source, self.storage - self.owner.pool.address)?;
         let size = self.layout.size;
         let want_storage = self.is_storage();
+        let has_storage = self.records_storage(want_storage)?;
         // Optional storage only. Reserve outside SharedSpace so allocation,
         // placement and Vulkan mapping cannot extend the canonical read loan.
         // Geometry/fallback faults still belong to the original use.
@@ -232,7 +235,7 @@ impl TextureBinding {
                     match found {
                         sharing::Shared::Surface(image) => {
                             state.surface = Some(image);
-                            state.surface_has_storage = want_storage;
+                            state.surface_has_storage = has_storage;
                         }
                         sharing::Shared::Packed(seed) => state.captured = Some(seed),
                     }
@@ -284,7 +287,7 @@ impl TextureBinding {
         let seed = Arc::new(CpuSeed {
             key,
             stamp,
-            mapped_storage: want_storage,
+            mapped_storage: has_storage,
             state: Mutex::new(SeedState::Packed(packed)),
         });
         platform::frame_trace::event(

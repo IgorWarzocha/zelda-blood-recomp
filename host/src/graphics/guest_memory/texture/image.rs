@@ -52,6 +52,17 @@ fn shape(target: u32) -> Result<(vk::ImageType, vk::ImageViewType), BootFault> {
     })
 }
 
+/// GFX12 keeps DCC on image stores. 1-sample non-3D color targets always
+/// include `STORAGE` so one `VkImage` covers attachment and storage.
+/// 3D color targets include it only when requested: RADV selects
+/// `RADEON_SURF_VIEW_3D_AS_2D_ARRAY` only when storage is absent.
+fn storage_usage(desc: &TexDesc, info: layout::FormatInfo, requested: bool) -> bool {
+    if info.depth || info.stencil || info.block.width != 1 || desc.samples > 1 {
+        return false;
+    }
+    desc.target != 2 || requested
+}
+
 fn extent(desc: &TexDesc, level: u32) -> [u32; 3] {
     let dim = |n: u32| (n >> level).max(1);
     [
@@ -289,8 +300,9 @@ impl TextureBinding {
         if state.surface.is_none() {
             return self.materialize(device, state, false);
         }
-        if state.surface_has_storage
-            && let Some(surface) = &state.surface
+        // A second image remains only for a 3D color target created without STORAGE.
+        if let Some(surface) = &state.surface
+            && (state.surface_has_storage || !self.records_storage(true)?)
         {
             return Ok(surface.clone());
         }
@@ -337,6 +349,7 @@ impl TextureBinding {
         }
         let want_storage = self.is_storage();
         let (native, info) = self.native_texture_with_storage(want_storage)?;
+        let created_storage = native.usage.contains(vk::ImageUsageFlags::STORAGE);
         let guarded = self.owner.pool.source.is_some()
             && state.initial.is_none()
             && !complete_overwrite
@@ -355,7 +368,7 @@ impl TextureBinding {
                 self.owner.shared.lock().map_err(fault)?.reuse(*key, None)
         {
             state.surface = Some(hit.clone());
-            state.surface_has_storage = want_storage;
+            state.surface_has_storage = created_storage;
             return Ok(hit);
         }
         let (surface, has_storage) = if let Some(captured) = &state.captured {
@@ -370,7 +383,7 @@ impl TextureBinding {
                 _ => device.create_texture(native).map_err(fault)?,
             };
             self.install_surface(&surface, guarded, None)?;
-            (surface, want_storage)
+            (surface, created_storage)
         };
         if let Some((key, witnesses)) = key_witnesses {
             self.owner
@@ -407,9 +420,7 @@ impl TextureBinding {
             usage |= vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT;
         } else if info.block.width == 1 {
             usage |= vk::ImageUsageFlags::COLOR_ATTACHMENT;
-            // Omit VK_IMAGE_USAGE_STORAGE_BIT on non-storage color render targets
-            // so RADV keeps full GFX12 DCC compression on 32-bit mutable targets.
-            if desc.samples <= 1 && storage {
+            if storage_usage(desc, info, storage) {
                 usage |= vk::ImageUsageFlags::STORAGE;
             }
         }
@@ -424,6 +435,11 @@ impl TextureBinding {
             flags,
         };
         Ok((native, info))
+    }
+
+    pub(super) fn records_storage(&self, requested: bool) -> Result<bool, BootFault> {
+        let info = layout::format_info(self.desc.format).map_err(fault)?;
+        Ok(storage_usage(&self.desc, info, requested))
     }
 
     fn install_surface(
