@@ -119,6 +119,10 @@ Land these first while the current stack is untouched. Each is small, isolated, 
   - Verify `compiled-guest/src/hot_text*` and `compiled-guest/tools/emit_hot_text.py` (~430 LOC, `hot_rx_sidecar: null`) have no required callers; remove if clean.
 - **Expected delta**: `-2,500 to -4,000 LOC`.
 - **Gate**: Confirm `tools/run-game.py`, `tools/profile_causal.py`, `tools/analyze_run.py`, and `tools/prepare-shaders-offline.py` still work cleanly.
+- **Landed in part.** `rg` shows the nine server modules are still the producer behind `prepare-shaders-offline.py`. `server_preparation_transport.py` is also imported by `prune-shader-generation.py`, `tools/diagnostics/compile_route_shader_delta.py`, `offline_preparation_progress.py`, and `offline_preparation_ui.py`. Local prewarm (`run_prewarm.py` / `host --prepare-pipelines`, `eda7f8a32`) replaced launch-time preparation. It did not replace this offline producer, so deleting the modules fails the gate. They stay (1,999 LOC).
+- **Removed** (no caller outside this plan, −243 LOC): `tools/diagnostics/_gamescope_capture.py`, `ampere-spirv/tools/coverage.py`, `ampere-spirv/benchmark-offsets.py`, `compiled-guest/tools/emit_hot_text.py`. `link_guest.py` already writes the `.so.hot-rx` sidecar through `text_layout.private_write`.
+- **Kept** `compiled-guest/src/hot_text*` (729 LOC). `host/src/loader.rs` calls `prepare_hot_text`. A missing sidecar stays `hot_rx_sidecar: null`; the consumer is live.
+- **Gate passed** with no runtime rebuild: `run-game.py`, `profile_causal.py`, `analyze_run.py`, and `prepare-shaders-offline.py` `--help` all exit 0. Forest numbers are Commit 1's, because this cut does not touch the running host.
 
 ---
 
@@ -247,7 +251,7 @@ Updated by each commit as it lands. To recover any removed code later, run `git 
 | Baseline | Wave 21B (`legacy-nvn-v1` tag target) | `6719eab1d` | — | 27.71 | 23.16 | 18.06 ms | 14.56 GB | `20261207T040330.928965Z-performance` |
 | Commit 1 | `cut(nvn): remove dead program tapes, DGC generated commands, and null_slot` | `fcaf0343a` | −7,005 | 30.77 | 23.79 | 18.87 ms | 13.82 GB | `20261207T113230.021414Z-performance` |
 | Commit 2 | `cut(graphics): drop duplicate GFX12 storage_surface VkImage split` — reverted by `b90b2228d` | `8534559ef` | 0 | 28.44 | 18.66 | 19.43 ms | 13.57 GB | `20261207T120045.450923Z-performance` |
-| Commit 3 | `cut(tools): remove obsolete server-offload preparation brokers and unreferenced scripts` | *pending* | | | | | | |
+| Commit 3 | `cut(tools): remove unreferenced capture, coverage, offset, and hot-text scripts` — server brokers kept | *pending* | −243 | 30.77 | 23.79 | 18.87 ms | 13.82 GB | `20261207T113230.021414Z-performance` (runtime untouched) |
 | Commit 4 | `direct(shaders): global direct VK_EXT_descriptor_heap ABI v5 with tic_meta and tsc_policy` | *pending* | | | | | | |
 | Commit 5 | `direct(memory): chunked zero-copy udmabuf pools and flat per-pool image alias registry` | *pending* | | | | | | |
 | Commit 6 | `direct(commands): flat POD command capture and 1-stage direct VkCommandBuffer recording` | *pending* | | | | | | |
