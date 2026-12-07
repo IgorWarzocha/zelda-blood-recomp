@@ -1,5 +1,6 @@
 //! The original qualified tone/composite, run on a private full canvas.
 use super::{BootFault, fault};
+use crate::graphics::guest_shaders::{SceneDirectPool, StagePacket};
 use nvn::{
     DescriptorMaterial, DescriptorValue, Device, Draw, ShaderPacket, Surface, TextureInfo,
     TextureView, TextureViewInfo, abi as vk, scene::SceneFrame,
@@ -93,10 +94,12 @@ impl Effects {
 
 pub(super) fn plan(
     cache: &mut Cache,
+    direct: &mut SceneDirectPool,
     device: &mut Device,
     frame: &SceneFrame,
     draw: &Draw,
     shader: &ShaderPacket,
+    fragment: &StagePacket,
     effects: Effects,
 ) -> Result<Option<Composite>, BootFault> {
     let input = frame.input_extent();
@@ -165,6 +168,13 @@ pub(super) fn plan(
     let mut shaders = shader.clone();
     shaders.materials = materials;
     shaders.qualifiers = Default::default();
+    fragment.fork_composite_root(
+        device,
+        direct,
+        &mut shaders,
+        frame.sampled_output(),
+        hdr,
+    )?;
     if input == output {
         let target = original.surface().clone();
         return Ok(Some(Composite {

@@ -12,7 +12,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
-pub(in crate::graphics) use image::{PreparedTextureView, TextureUsage};
+pub(in crate::graphics) use image::{PreparedTextureView, TextureUsage, encode_tic_meta};
 pub(in crate::graphics) use initialise::UnpackagedTexture;
 pub(in crate::graphics) use region::ClearRegion;
 pub(super) use region::native_raw_layout;

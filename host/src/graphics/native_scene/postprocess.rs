@@ -6,7 +6,9 @@ use super::{
     buffers::{Compaction, Dispatch, Prelude},
     fault,
 };
-use crate::graphics::guest_shaders::{SceneCompaction, SceneImage, ScenePatch, StagePacket};
+use crate::graphics::guest_shaders::{
+    SceneCompaction, SceneDirectPool, SceneImage, ScenePatch, StagePacket,
+};
 use nvn::{
     DescriptorValue, Device, Pipeline, Recording, Surface, TextureInfo, TextureRegion, TextureView,
     TextureViewInfo, abi as vk,
@@ -288,6 +290,7 @@ impl Compute {
         recording: &mut Recording,
         original: &StagePacket,
         pipeline: &Pipeline,
+        direct: &mut SceneDirectPool,
     ) -> Result<(), BootFault> {
         let groups = match &self.dispatch {
             Dispatch::Direct(groups) => Some(*groups),
@@ -295,6 +298,7 @@ impl Compute {
         };
         let fork = original.fork_scene(
             device,
+            direct,
             ScenePatch {
                 stage: self.stage,
                 words: &self.words,

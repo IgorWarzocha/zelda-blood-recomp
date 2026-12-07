@@ -65,13 +65,14 @@ impl Gen {
         handle: u32,
         policy: bool,
     ) -> ((u32, Option<u32>), u32) {
-        let (arrayed, storage, component) = {
+        let (arrayed, storage, component, shape) = {
             let images = &self.native.as_ref().unwrap().images;
             let image = images.iter().find(|image| image.binding.binding == binding);
             (
                 image.is_some_and(|image| image.binding.arrayed),
                 image.is_some_and(|image| image.binding.kind == ImageKind::Storage),
                 image.map(|image| image.binding.component),
+                image.map(|image| image.binding.shape),
             )
         };
         let absent = self.uconst(u32::MAX);
@@ -139,8 +140,10 @@ impl Gen {
             let shift = spv_binary!(self.module, OpIMul, self.uint_ty, count, slices);
             element = spv_binary!(self.module, OpIAdd, self.uint_ty, element, shift);
         }
-        if !storage && let Some(component) = component {
-            element = self.native_tic_scalar(handle, component, element, absent);
+        if !storage
+            && let (Some(component), Some(shape)) = (component, shape)
+        {
+            element = self.native_tic_meta_match(handle, component, shape, element, absent);
         }
         let hit_block = self.module.current_block();
         self.module.branch(done);
@@ -161,8 +164,16 @@ impl Gen {
         ((element, None), done)
     }
 
-    /// `tic_meta` tag: bit 0 valid, bits 8..15 are Float=0, Uint=1, Sint=2.
-    fn native_tic_scalar(&mut self, tic: u32, component: Scalar, element: u32, absent: u32) -> u32 {
+    /// `tic_meta` tag: bit 0 valid, bits 1..3 shape (D1=0, D2=1, D3=2, Cube=3),
+    /// bits 8..15 scalar (Float=0, Uint=1, Sint=2).
+    fn native_tic_meta_match(
+        &mut self,
+        tic: u32,
+        component: Scalar,
+        shape: ImageShape,
+        element: u32,
+        absent: u32,
+    ) -> u32 {
         let table = self.native_root64(ROOT_TIC_META_WORD);
         let zero64 = self.native_u64(0);
         let present = spv_binary!(self.module, OpINotEqual, self.bool_ty, table, zero64);
@@ -178,20 +189,22 @@ impl Gen {
         let byte = spv_shift!(self.module, OpShiftLeftLogical, ty, wide, shift);
         let address = self.native_add(table, byte);
         let tag = self.native_metadata32(address);
-        let one = self.uconst(1);
-        let valid_bit = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, tag, one);
-        let valid = spv_binary!(self.module, OpINotEqual, self.bool_ty, valid_bit, self.zero);
-        let eight = self.uconst(8);
-        let shifted = spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, tag, eight);
-        let mask = self.uconst(0xff);
-        let scalar = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, shifted, mask);
-        let want = self.uconst(match component {
-            Scalar::Float => 0,
-            Scalar::Uint => 1,
-            Scalar::Sint => 2,
-        });
-        let same = spv_binary!(self.module, OpIEqual, self.bool_ty, scalar, want);
-        let ok = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, valid, same);
+        let shape_bits = match shape {
+            ImageShape::D1 => 0u32,
+            ImageShape::D2 => 1u32,
+            ImageShape::D3 => 2u32,
+            ImageShape::Cube => 3u32,
+            ImageShape::Buffer => 4u32,
+        };
+        let scalar_bits = match component {
+            Scalar::Float => 0u32,
+            Scalar::Uint => 1u32,
+            Scalar::Sint => 2u32,
+        };
+        let mask = self.uconst(0xff0f);
+        let masked = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, tag, mask);
+        let want = self.uconst(1 | (shape_bits << 1) | (scalar_bits << 8));
+        let ok = spv_binary!(self.module, OpIEqual, self.bool_ty, masked, want);
         let chosen = self.module.select(self.uint_ty, ok, element, absent);
         let hit_block = self.module.current_block();
         self.module.branch(done);

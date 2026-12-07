@@ -261,6 +261,29 @@ impl Material {
         Some((entry, query, uses))
     }
 
+    pub(super) fn image_slots(&self) -> Box<[scene::ImageSlot]> {
+        let total: usize = self
+            .descriptors
+            .images
+            .iter()
+            .map(|group| group.elements.len())
+            .sum();
+        let mut slots = Vec::with_capacity(total);
+        for group in &self.descriptors.images {
+            let binding = group.declaration.binding;
+            let storage = group.declaration.kind == n::ImageKind::Storage;
+            for (element, (&tic, _)) in group.elements.iter().enumerate() {
+                slots.push(scene::ImageSlot {
+                    binding,
+                    element: element as u32,
+                    tic,
+                    storage,
+                });
+            }
+        }
+        slots.into_boxed_slice()
+    }
+
     /// Refresh after lazy realization, not on every unchanged recipe hit.
     pub(in crate::graphics::guest_shaders) fn metadata_revision(&self) -> usize {
         self.metadata_revision.load(Ordering::Acquire)

@@ -253,8 +253,8 @@ Updated by each commit as it lands. To recover any removed code later, run `git 
 | Commit 1 | `cut(nvn): remove dead program tapes, DGC generated commands, and null_slot` | `fcaf0343a` | −7,005 | 30.77 | 23.79 | 18.87 ms | 13.82 GB | `20261207T113230.021414Z-performance` |
 | Commit 2 | `cut(graphics): drop duplicate GFX12 storage_surface VkImage split` — reverted by `b90b2228d` | `8534559ef` | 0 | 28.44 | 18.66 | 19.43 ms | 13.57 GB | `20261207T120045.450923Z-performance` |
 | Commit 3 | `cut(tools): remove unreferenced capture, coverage, offset, and hot-text scripts` | `969c3c058` | −243 | 30.77 | 23.79 | 18.87 ms | 13.82 GB | `20261207T113230.021414Z-performance` (runtime untouched) |
-| Commit 3b | `cut(tools): remove obsolete server-offload shader prep brokers and UI` | *this commit* | −2,400 | 30.77 | 23.79 | 18.87 ms | 13.82 GB | `20261207T113230.021414Z-performance` (runtime untouched) |
-| Commit 4 | `direct(shaders): global direct VK_EXT_descriptor_heap ABI v5 with tic_meta and tsc_policy` | *pending* | | | | | | |
+| Commit 3b | `cut(tools): remove obsolete server-offload shader prep brokers and UI` | `fb2049466` | −2,398 | 30.77 | 23.79 | 18.87 ms | 13.82 GB | `20261207T113230.021414Z-performance` (runtime untouched) |
+| Commit 4 | `direct(shaders): global direct VK_EXT_descriptor_heap ABI v5 with tic_meta and tsc_policy` | *this commit* | +1,631 | 28.79 (Quality) / 27.60 (Native pan) | 27.60 | 16.42 ms | 13.25 GB | `20261207T154313.239200Z-performance` (Native AA) + `20261207T160536.237480Z-performance` (Quality) |
 | Commit 5 | `direct(memory): chunked zero-copy udmabuf pools and flat per-pool image alias registry` | *pending* | | | | | | |
 | Commit 6 | `direct(commands): flat POD command capture and 1-stage direct VkCommandBuffer recording` | *pending* | | | | | | |
 | Commit 7 | `cut(shaders): remove legacy CPU shader qualification, packet publication & descriptor catalogues` | *pending* | | | | | | |

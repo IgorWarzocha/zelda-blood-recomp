@@ -18,9 +18,144 @@ pub(super) fn uses_indirect_driver_header(stage: Stage) -> bool {
     stage != Stage::TileResolve
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ImageSlot {
+    pub binding: u32,
+    pub element: u32,
+    pub tic: u32,
+    pub storage: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct SceneDirectPool {
+    banks: Vec<DirectBank>,
+}
+
+struct DirectBank {
+    base: u32,
+    count: u32,
+    tic_meta: u64,
+    written: BTreeMap<(u32, bool), (u64, u64)>,
+    meta: BTreeMap<u32, [u8; 16]>,
+    frame_reads: BTreeMap<(u32, bool), (u64, u64)>,
+    frame_meta: BTreeMap<u32, [u8; 16]>,
+}
+
+impl SceneDirectPool {
+    /// Call only after the owning frame slot's previous submission has retired on GPU.
+    pub(crate) fn reset(&mut self) {
+        for bank in &mut self.banks {
+            bank.frame_reads.clear();
+            bank.frame_meta.clear();
+        }
+    }
+
+    fn bind(
+        &mut self,
+        device: &Device,
+        entries: &[(u32, Option<&TextureView>)],
+        max_pool_count: u32,
+    ) -> Result<Option<(u32, u32, u64)>, BootFault> {
+        let Some(max_tic) = entries
+            .iter()
+            .filter_map(|&(tic, _)| (tic < max_pool_count).then_some(tic))
+            .max()
+        else {
+            return Ok(None);
+        };
+        let need_count = max_tic
+            .checked_add(1)
+            .ok_or_else(|| fault("native scene direct TIC overflow"))?;
+        let mut prepared = Vec::with_capacity(entries.len());
+        for &(tic, view_opt) in entries {
+            if tic >= max_pool_count {
+                continue;
+            }
+            let (arrayed, key, meta) = match view_opt {
+                Some(view) => {
+                    let info = view.info();
+                    let arrayed = matches!(
+                        info.kind,
+                        nvn::abi::ImageViewType::TYPE_1D_ARRAY
+                            | nvn::abi::ImageViewType::TYPE_2D_ARRAY
+                            | nvn::abi::ImageViewType::CUBE_ARRAY
+                    );
+                    let meta = crate::graphics::guest_memory::encode_tic_meta(
+                        info,
+                        view.query_lod0(),
+                    );
+                    (arrayed, Some(view.handle_key()), meta)
+                }
+                None => (false, None, [0u8; 16]),
+            };
+            prepared.push((tic, arrayed, view_opt, key, meta));
+        }
+        let bank_idx = self.banks.iter().position(|bank| {
+            bank.count >= need_count
+                && prepared.iter().all(|&(tic, arrayed, _, key, meta)| {
+                    key.is_none_or(|k| {
+                        bank.frame_reads
+                            .get(&(tic, arrayed))
+                            .is_none_or(|&prev| prev == k)
+                    }) && bank
+                        .frame_meta
+                        .get(&tic)
+                        .is_none_or(|&prev| prev == meta)
+                })
+        });
+        let bank = match bank_idx {
+            Some(idx) => &mut self.banks[idx],
+            None => {
+                let cap = max_pool_count.max(need_count);
+                let count = need_count
+                    .checked_next_power_of_two()
+                    .unwrap_or(cap)
+                    .max(1024)
+                    .min(cap);
+                let slots = count
+                    .checked_mul(2)
+                    .ok_or_else(|| fault("native scene direct heap slot overflow"))?;
+                let base = nvn::direct_heap::reserve_image_slots(slots);
+                let tic_meta = device
+                    .direct_sideband(false, base, u64::from(count) * 16)
+                    .map_err(fault)?;
+                self.banks.push(DirectBank {
+                    base,
+                    count,
+                    tic_meta,
+                    written: BTreeMap::new(),
+                    meta: BTreeMap::new(),
+                    frame_reads: BTreeMap::new(),
+                    frame_meta: BTreeMap::new(),
+                });
+                self.banks.last_mut().unwrap()
+            }
+        };
+        for &(tic, arrayed, view_opt, key_opt, meta) in &prepared {
+            if let (Some(view), Some(key)) = (view_opt, key_opt) {
+                if bank.written.get(&(tic, arrayed)) != Some(&key) {
+                    let slot = bank.base + if arrayed { bank.count } else { 0 } + tic;
+                    device.place_direct_image(slot, view, false).map_err(fault)?;
+                    bank.written.insert((tic, arrayed), key);
+                }
+                bank.frame_reads.insert((tic, arrayed), key);
+            }
+            if bank.meta.get(&tic) != Some(&meta) {
+                device
+                    .direct_sideband_write(false, bank.base, u64::from(tic) * 16, &meta)
+                    .map_err(fault)?;
+                bank.meta.insert(tic, meta);
+            }
+            bank.frame_meta.insert(tic, meta);
+        }
+        Ok(Some((bank.base, bank.count, bank.tic_meta)))
+    }
+}
+
 pub(super) struct Original {
     stage: Stage,
     root: n::RootState,
+    image_slots: Box<[ImageSlot]>,
     driver: Option<Arc<[u8]>>,
     driver_use: Option<usize>,
     global_uses: std::ops::Range<usize>,
@@ -30,6 +165,7 @@ impl Original {
     pub fn retain(
         stage: Stage,
         banks: &Banks,
+        image_slots: Box<[ImageSlot]>,
         root: n::RootState,
         driver_use: Option<usize>,
         global_uses: std::ops::Range<usize>,
@@ -41,6 +177,7 @@ impl Original {
         Box::new(Self {
             stage,
             root,
+            image_slots,
             driver,
             driver_use,
             global_uses,
@@ -125,9 +262,76 @@ impl StagePacket {
             .ok_or_else(|| fault("NVN scene stage has no original C0 owner"))
     }
 
+    pub fn fork_composite_root(
+        &self,
+        device: &Device,
+        direct: &mut SceneDirectPool,
+        shaders: &mut ShaderPacket,
+        replacement: &TextureView,
+        hdr_identity: u64,
+    ) -> Result<(), BootFault> {
+        let original = self
+            .scene
+            .as_ref()
+            .filter(|scene| scene.stage == Stage::Composite)
+            .ok_or_else(|| fault("native scene composite source identity"))?;
+        if original.root.image_pool_count == 0 || original.root.tic_meta == 0 {
+            return Ok(());
+        }
+        let mut entries = Vec::with_capacity(original.image_slots.len());
+        for (idx, desc) in self.descriptors().iter().enumerate() {
+            let Some(slot) = find_image_slot(&original.image_slots, idx, desc.binding, desc.element)
+            else {
+                continue;
+            };
+            if slot.storage || desc.write {
+                continue;
+            }
+            match &desc.value {
+                DescriptorValue::Texture(view)
+                | DescriptorValue::OrderedSampled(view)
+                | DescriptorValue::Combined(view, _) => {
+                    let chosen = if view.surface().identity() == hdr_identity {
+                        replacement
+                    } else {
+                        view
+                    };
+                    entries.push((slot.tic, Some(chosen)));
+                }
+                DescriptorValue::NullSampledImage => entries.push((slot.tic, None)),
+                DescriptorValue::DeferredSampled(_) => {
+                    return Err(fault(
+                        "native scene composite encountered deferred sampled image",
+                    ));
+                }
+                DescriptorValue::Sampler(_) | DescriptorValue::Buffer(_) => {}
+            }
+        }
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let Some((base, count, tic_meta)) =
+            direct.bind(device, &entries, original.root.image_pool_count)?
+        else {
+            return Ok(());
+        };
+        let mut root = original.root.clone();
+        root.image_pool_base = base;
+        root.image_pool_count = count;
+        root.tic_meta = tic_meta;
+        let slice = device
+            .constant(&roots::words(root.words()))
+            .map_err(fault)?;
+        shaders.roots[self.artifact.stage.native_index()] = slice.address();
+        shaders.immutable_roots = Default::default();
+        shaders.uses = shaders.uses.with_private_slice(1, slice);
+        Ok(())
+    }
+
     pub fn fork_scene(
         &self,
         device: &Device,
+        direct: &mut SceneDirectPool,
         request: ScenePatch<'_>,
     ) -> Result<ShaderPacket, BootFault> {
         let original = self
@@ -169,6 +373,42 @@ impl StagePacket {
             uses.push(use_.clone());
         }
         let material = replace_images(self, &request)?;
+        if original.root.image_pool_count > 0 && original.root.tic_meta != 0 {
+            let descriptors = material
+                .as_ref()
+                .map_or(&[][..], DescriptorMaterial::descriptors);
+            let mut entries = Vec::with_capacity(original.image_slots.len());
+            for (idx, desc) in descriptors.iter().enumerate() {
+                let Some(slot) =
+                    find_image_slot(&original.image_slots, idx, desc.binding, desc.element)
+                else {
+                    continue;
+                };
+                if slot.storage || desc.write {
+                    continue;
+                }
+                match &desc.value {
+                    DescriptorValue::Texture(view)
+                    | DescriptorValue::OrderedSampled(view)
+                    | DescriptorValue::Combined(view, _) => entries.push((slot.tic, Some(view))),
+                    DescriptorValue::NullSampledImage => entries.push((slot.tic, None)),
+                    DescriptorValue::DeferredSampled(_) => {
+                        return Err(fault(
+                            "native scene fork encountered deferred sampled image",
+                        ));
+                    }
+                    DescriptorValue::Sampler(_) | DescriptorValue::Buffer(_) => {}
+                }
+            }
+            if !entries.is_empty()
+                && let Some((base, count, tic_meta)) =
+                    direct.bind(device, &entries, original.root.image_pool_count)?
+            {
+                root.image_pool_base = base;
+                root.image_pool_count = count;
+                root.tic_meta = tic_meta;
+            }
+        }
         match (request.stage, request.compaction) {
             (Stage::TileClassify | Stage::TileResolve, Some(compaction)) => {
                 compaction.bind(
@@ -348,6 +588,24 @@ fn replace_images(
             .ok_or_else(|| fault("native scene replacement has no original material"))?;
         Some(material.with_replaced_descriptors(output).map_err(fault)?)
     })
+}
+
+fn find_image_slot(
+    slots: &[ImageSlot],
+    hint: usize,
+    binding: u32,
+    element: u32,
+) -> Option<ImageSlot> {
+    if let Some(&slot) = slots.get(hint)
+        && slot.binding == binding
+        && slot.element == element
+    {
+        return Some(slot);
+    }
+    slots
+        .iter()
+        .copied()
+        .find(|slot| slot.binding == binding && slot.element == element)
 }
 
 fn compatible(old: &TextureView, new: &TextureView) -> bool {

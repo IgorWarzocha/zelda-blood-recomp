@@ -10,7 +10,7 @@ pub enum FsrPreset {
 }
 
 impl FsrPreset {
-    pub(crate) const DEFAULT: Self = Self::Quality;
+    pub(crate) const DEFAULT: Self = Self::Native;
 
     pub fn from_settings(settings: &Settings) -> Result<Self> {
         let configured = settings
@@ -43,7 +43,7 @@ impl FsrPreset {
             }
             Ok(preset)
         } else {
-            Ok(if enabled { Self::Quality } else { Self::Off })
+            Ok(if enabled { Self::DEFAULT } else { Self::Off })
         }
     }
 

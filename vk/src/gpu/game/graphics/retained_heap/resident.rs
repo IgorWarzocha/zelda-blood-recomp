@@ -24,6 +24,11 @@ pub fn reserve_image_pool(count: u32) -> u32 {
     IMAGE_SLOTS.fetch_add(count.saturating_mul(3), Ordering::Relaxed)
 }
 
+/// Reserve an exact number of contiguous direct image descriptor slots.
+pub fn reserve_image_slots(slots: u32) -> u32 {
+    IMAGE_SLOTS.fetch_add(slots, Ordering::Relaxed)
+}
+
 /// Reserve float and integer slots and return the float base.
 pub fn reserve_sampler_pool(count: u32) -> u32 {
     SAMPLER_SLOTS.fetch_add(count.saturating_mul(2), Ordering::Relaxed)
@@ -260,8 +265,8 @@ impl RetainedDevice {
             .resident_descriptors
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        if let Some(heap) = slot.upgrade() {
-            return Ok(heap);
+        if let Some(heap) = slot.as_ref() {
+            return Ok(heap.clone());
         }
         let p = &self.graphics_heap()?.properties;
         let heap = ResidentHeap::new(
@@ -272,8 +277,8 @@ impl RetainedDevice {
             ],
             true,
         )?;
-        *slot = Arc::downgrade(&heap);
         heap.ensure_direct(self)?;
+        *slot = Some(heap.clone());
         eprintln!(
             "vk.resident_heap max_push_data={} resource_bytes={} sampler_bytes={} array_budget_bytes={ARRAY_BYTES} image_descriptor_bytes={} sampler_descriptor_bytes={} buffer_descriptor_bytes={}",
             p.max_push_data,
@@ -584,17 +589,22 @@ struct Sideband {
 
 impl ResidentHeap {
     fn ensure_direct(&self, device: &RetainedDevice) -> Result<(), Error> {
-        let patterns = [
-            device.encode_heap_null_sampled_image()?.bytes.as_slice().to_vec(),
-            device.encode_heap_null_sampler()?.bytes.as_slice().to_vec(),
-        ];
-        let mut cached = self.null_bytes.lock().unwrap_or_else(|p| p.into_inner());
-        for (i, pattern) in patterns.into_iter().enumerate() {
-            if cached[i].is_none() {
-                cached[i] = Some(pattern.into());
+        let needs_init = {
+            let cached = self.null_bytes.lock().unwrap_or_else(|p| p.into_inner());
+            cached[0].is_none() || cached[1].is_none()
+        };
+        if needs_init {
+            let patterns = [
+                device.encode_heap_null_sampled_image()?.bytes.as_slice().to_vec(),
+                device.encode_heap_null_sampler()?.bytes.as_slice().to_vec(),
+            ];
+            let mut cached = self.null_bytes.lock().unwrap_or_else(|p| p.into_inner());
+            for (i, pattern) in patterns.into_iter().enumerate() {
+                if cached[i].is_none() {
+                    cached[i] = Some(pattern.into());
+                }
             }
         }
-        drop(cached);
         self.extend_direct()
     }
 
@@ -658,12 +668,11 @@ impl ResidentHeap {
 
     pub fn direct_place(
         &self,
-        device: &RetainedDevice,
+        _device: &RetainedDevice,
         sampler: bool,
         index: u32,
         descriptor: &HeapDescriptor,
     ) -> Result<(), Error> {
-        self.ensure_direct(device)?;
         let i = usize::from(sampler);
         let origin = self.direct_origin[i];
         let stride = {
@@ -673,7 +682,11 @@ impl ResidentHeap {
         let byte = origin
             .checked_add(u64::from(index).checked_mul(stride).ok_or(Error::Memory)?)
             .ok_or(Error::Memory)?;
-        let end = self.direct_limit.lock().unwrap_or_else(|p| p.into_inner())[i];
+        let mut end = self.direct_limit.lock().unwrap_or_else(|p| p.into_inner())[i];
+        if byte + stride > end {
+            self.extend_direct()?;
+            end = self.direct_limit.lock().unwrap_or_else(|p| p.into_inner())[i];
+        }
         if byte + stride > end {
             eprintln!(
                 "vk.direct_slot: index={index} byte={byte} stride={stride} limit={end} sampler={sampler}"

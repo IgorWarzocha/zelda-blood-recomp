@@ -53,7 +53,8 @@ pub use retained_device::{GeneratedCommandsCaps, GpuCaps, HostImportedMemory, Re
 pub use retained_heap::{
     GraphicsHeapArray, GraphicsHeapArrayOwner, GraphicsHeapBindingArray,
     GraphicsHeapBindingProduct, GraphicsHeapIdentity, GraphicsHeapPlan, GraphicsHeapSnapshot,
-    HeapDescriptor, OrdinalOperand, TAPE_ORDINAL_END, reserve_image_pool, reserve_sampler_pool,
+    HeapDescriptor, OrdinalOperand, TAPE_ORDINAL_END, reserve_image_pool, reserve_image_slots,
+    reserve_sampler_pool,
 };
 pub use samplers::{QualifiedSampler, RetainedSampler, SamplerOptions, SamplerViewRequirements};
 pub use shading_rate::palette as rate_palette;

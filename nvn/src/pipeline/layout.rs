@@ -1,21 +1,22 @@
 use super::*;
 
 impl BindingLayout {
-    /// Sampled launch counts are not part of the executable. Fixed storage
-    /// slots keep their exact cardinality in both heap schema and material.
+    /// Sampled launch counts are not part of the executable. Any compute shader
+    /// with a runtime direct-indexed binding must stay on the descriptor heap.
     pub(crate) fn compute_heap(rows: &[Self], caps: &crate::GpuCaps) -> bool {
         use vk::DescriptorType as T;
         caps.graphics_descriptor_heap
-            && rows
-                .iter()
-                .any(|row| row.runtime && row.kind == T::SAMPLED_IMAGE)
+            && rows.iter().any(|row| row.runtime)
             && rows.iter().all(|row| {
                 row.stages == vk::ShaderStageFlags::COMPUTE
-                    && match row.kind {
-                        T::SAMPLED_IMAGE | T::SAMPLER => row.runtime,
-                        T::STORAGE_IMAGE => !row.runtime && row.count == 1,
-                        _ => false,
-                    }
+                    && matches!(
+                        row.kind,
+                        T::SAMPLED_IMAGE
+                            | T::STORAGE_IMAGE
+                            | T::SAMPLER
+                            | T::UNIFORM_BUFFER
+                            | T::STORAGE_BUFFER
+                    )
             })
     }
 

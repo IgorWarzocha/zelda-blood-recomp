@@ -1781,6 +1781,7 @@ impl Publication {
             scene::Original::retain(
                 stage,
                 &input.operands.banks,
+                input.material.image_slots(),
                 state.clone(),
                 scene_driver_use,
                 scene_windows,

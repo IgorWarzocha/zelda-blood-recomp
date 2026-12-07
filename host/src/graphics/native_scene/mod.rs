@@ -65,6 +65,7 @@ mod origin {
 mod postprocess;
 
 use super::{BootFault, fault};
+use crate::graphics::guest_shaders::{SceneDirectPool, StagePacket};
 use nvn::{
     Device, Draw, Pipeline, Recording, ShaderPacket, Submission, Surface, TextureView,
     scene::{FRAME_SLOTS, Scene, SceneAdmission, SceneFrame, SceneOrigin, SceneSettings},
@@ -83,6 +84,7 @@ pub(crate) struct State {
     branch: Option<Branch>,
     lineages: [postprocess::Lineage; FRAME_SLOTS],
     composites: [composite::Cache; FRAME_SLOTS],
+    direct: [SceneDirectPool; FRAME_SLOTS],
 }
 
 struct Branch {
@@ -144,6 +146,7 @@ impl State {
             branch: None,
             lineages: std::array::from_fn(|_| Default::default()),
             composites: std::array::from_fn(|_| Default::default()),
+            direct: std::array::from_fn(|_| Default::default()),
         })
     }
 
@@ -173,6 +176,7 @@ impl State {
             SceneAdmission::Retire(receipt) => Ok(Capture::SlotBusy(receipt)),
             SceneAdmission::Frame(frame) => {
                 self.lineages[frame.slot()].reset();
+                self.direct[frame.slot()].reset();
                 self.branch = Some(Branch {
                     frame: frame.clone(),
                     phase: Phase::Composite,
@@ -180,6 +184,16 @@ impl State {
                 Ok(Capture::Ready(frame))
             }
         }
+    }
+
+    pub(crate) fn direct_pool_mut(&mut self) -> Result<&mut SceneDirectPool, BootFault> {
+        let slot = self
+            .branch
+            .as_ref()
+            .ok_or_else(|| fault("FSR direct pool has no active epoch"))?
+            .frame
+            .slot();
+        Ok(&mut self.direct[slot])
     }
 
     /// Qualify only the known original composite that actually samples this
@@ -190,6 +204,7 @@ impl State {
         device: &mut Device,
         draw: &Draw,
         shaders: &ShaderPacket,
+        fragment: &StagePacket,
         effects: Effects,
     ) -> Result<Option<Composite>, BootFault> {
         let Some(branch) = &self.branch else {
@@ -198,12 +213,15 @@ impl State {
         if !matches!(branch.phase, Phase::Composite) {
             return Ok(None);
         }
+        let slot = branch.frame.slot();
         let Some(companion) = composite::plan(
-            &mut self.composites[branch.frame.slot()],
+            &mut self.composites[slot],
+            &mut self.direct[slot],
             device,
             &branch.frame,
             draw,
             shaders,
+            fragment,
             effects,
         )? else {
             return Ok(None);

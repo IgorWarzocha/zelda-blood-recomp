@@ -18,6 +18,7 @@ pub(crate) enum Marker {
     Composite {
         draw: Box<Draw>,
         shaders: ShaderPacket,
+        fragment: Arc<StagePacket>,
         pipeline: Pipeline,
         effects: Effects,
     },
@@ -92,6 +93,7 @@ impl Marker {
             Self::Composite {
                 draw,
                 shaders,
+                fragment,
                 pipeline,
                 effects,
             } => {
@@ -102,7 +104,8 @@ impl Marker {
                         return Ok(Materialize::CameraPending(receipt));
                     }
                 }
-                let Some(companion) = scene.compose(device, draw, shaders, *effects)? else {
+                let Some(companion) = scene.compose(device, draw, shaders, fragment, *effects)?
+                else {
                     return Ok(Materialize::Unrelated);
                 };
                 let publishes_canvas = companion.in_place;
@@ -130,7 +133,13 @@ impl Marker {
                     return Ok(Materialize::Unrelated);
                 };
                 let mut recording = device.begin_recording();
-                companion.encode(device, &mut recording, packet, pipeline)?;
+                companion.encode(
+                    device,
+                    &mut recording,
+                    packet,
+                    pipeline,
+                    scene.direct_pool_mut()?,
+                )?;
                 let program = device.finish(recording).map_err(fault)?;
                 let publishes_canvas = companion.canvas.is_some();
                 scene.computed(*stage, companion.canvas)?;

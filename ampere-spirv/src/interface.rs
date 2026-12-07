@@ -46,8 +46,9 @@ pub const ROOT_SAMPLER_POOL_WORD: u32 = 92;
 /// Guest sampler-pool capacity. `tsc_policy[tsc]` is in range only for `tsc < count`.
 pub const ROOT_SAMPLER_POOL_COUNT_WORD: u32 = 93;
 /// 16-byte `tic_meta[tic]`: tag, width, height, depth_or_layers.
-/// Bit 0 of tag is valid. Bits 8..15 are the scalar tag.
-/// Bits 16..27 are the 4×3 texel swizzle. Bits 28..31 are mip levels.
+/// Bit 0 of tag is valid. Bits 1..3 are shape (D1=0, D2=1, D3=2, Cube=3).
+/// Bits 8..15 are the scalar tag. Bits 16..27 are the 4×3 texel swizzle.
+/// Bits 28..31 are mip levels.
 pub const ROOT_TIC_META_WORD: u32 = 94;
 /// 4-byte `tsc_policy[tsc]`, NVN wrap modes from `SamplerBinding::encode_policy`.
 pub const ROOT_TSC_POLICY_WORD: u32 = 96;

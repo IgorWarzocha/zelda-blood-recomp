@@ -30,7 +30,7 @@ pub(in crate::gpu::game) struct DeviceLifetime {
     pub(in crate::gpu::game) buffer_pool: Mutex<BufferPool>,
     pub(in crate::gpu::game) capacity_samples: Arc<CapacitySamples>,
     pub(in crate::gpu::game) image_pool: Arc<Mutex<Pool>>,
-    pub(in crate::gpu::game) resident_descriptors: Mutex<std::sync::Weak<ResidentHeap>>,
+    pub(in crate::gpu::game) resident_descriptors: Mutex<Option<Arc<ResidentHeap>>>,
 }
 impl DeviceLifetime {
     pub(in crate::gpu::game) fn check_device_faults(&self) -> Result<(), Error> {
@@ -105,7 +105,7 @@ impl DeviceLifetime {
             buffer_pool: Mutex::new(Default::default()),
             capacity_samples: Arc::default(),
             image_pool: Arc::new(Mutex::new(Default::default())),
-            resident_descriptors: Mutex::new(std::sync::Weak::new()),
+            resident_descriptors: Mutex::new(None),
         }
     }
     pub(in crate::gpu::game) fn presentation_peer(

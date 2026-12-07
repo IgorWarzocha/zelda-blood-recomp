@@ -328,7 +328,9 @@ fn prewarm_stage_libraries(
                             skipped.fetch_add(1, Ordering::Relaxed);
                         }
                         Err(error) => {
-                            if errors.fetch_add(1, Ordering::Relaxed) == 0 {
+                            if format!("{error:?}").contains("graphics request ABI mismatch") {
+                                skipped.fetch_add(1, Ordering::Relaxed);
+                            } else if errors.fetch_add(1, Ordering::Relaxed) == 0 {
                                 eprintln!("nvn: graphics stage library prewarm error: {error:?}");
                             }
                         }

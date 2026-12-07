@@ -353,6 +353,9 @@ impl Cache {
             Some(Arc::new(Marker::Composite {
                 draw: Box::new(draw.clone()),
                 shaders: assembly.packet.clone(),
+                fragment: assembly.stages[1]
+                    .clone()
+                    .ok_or_else(|| fault("FSR composite missing fragment stage"))?,
                 pipeline: pipeline.original.clone(),
                 effects,
             }))

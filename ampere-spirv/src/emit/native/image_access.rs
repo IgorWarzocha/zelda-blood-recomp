@@ -28,7 +28,7 @@ impl Gen {
             self.native_query_lod0(word, handle, key, row);
             return Ok(());
         }
-        let candidates: Vec<_> = self
+        let mut candidates: Vec<_> = self
             .native
             .as_ref()
             .unwrap()
@@ -37,19 +37,28 @@ impl Gen {
             .filter(|i| i.binding.instructions.contains(&site))
             .cloned()
             .collect();
+        candidates.sort_by_key(|i| i.binding.depth);
         let fault_reporting = self.native_fault_reporting();
-        let mut matched = self.false_id;
-        for image in candidates {
+        let count_candidates = candidates.len();
+        let mut merges = Vec::with_capacity(count_candidates);
+        for (index, image) in candidates.into_iter().enumerate() {
             let element = self.native_image_element(image.lookup, key);
-            let count = self.uconst(image.binding.count);
+            let count = self.uconst(if image.lookup.runtime() {
+                u32::MAX
+            } else {
+                image.binding.count
+            });
             let valid = spv_binary!(self.module, OpULessThan, self.bool_ty, element, count);
-            if fault_reporting {
-                matched = spv_binary!(self.module, OpLogicalOr, self.bool_ty, matched, valid);
-            }
+            let last_without_fault = !fault_reporting && index + 1 == count_candidates;
             let body = self.module.id();
             let merge = self.module.id();
+            let miss = if last_without_fault {
+                merge
+            } else {
+                self.module.id()
+            };
             self.module.selection_merge(merge);
-            self.module.branch_cond(valid, body, merge);
+            self.module.branch_cond(valid, body, miss);
             self.module.label_id(body);
             match word.opcode() {
                 0x593 | 0x59f => {
@@ -89,15 +98,17 @@ impl Gen {
                 }
             }
             self.module.branch(merge);
-            self.module.label_id(merge);
+            if last_without_fault {
+                self.module.label_id(merge);
+            } else {
+                self.module.label_id(miss);
+                merges.push(merge);
+            }
         }
         if fault_reporting {
-            let fault = self.module.id();
-            let merge = self.module.id();
-            self.module.selection_merge(merge);
-            self.module.branch_cond(matched, merge, fault);
-            self.module.label_id(fault);
             self.native_image_fault(handle, use_.access);
+        }
+        for merge in merges.into_iter().rev() {
             self.module.branch(merge);
             self.module.label_id(merge);
         }

@@ -426,7 +426,9 @@ impl Registered {
     fn same_binding(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Sampler(a), Self::Sampler(b)) => a == b,
-            (Self::Texture(a), Self::Texture(b)) => a.same_descriptor(b),
+            (Self::Texture(a), Self::Texture(b)) => {
+                a.same_descriptor(b) && a.direct_ids() == b.direct_ids()
+            }
             _ => false,
         }
     }

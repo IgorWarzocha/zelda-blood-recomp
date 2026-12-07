@@ -125,6 +125,12 @@ impl ShaderInputs {
     pub(crate) fn products(&self) -> impl Iterator<Item = &PhysicalInputs> + Clone {
         self.0.iter()
     }
+
+    pub fn with_private_slice(&self, stage: usize, slice: PhysicalSlice) -> Self {
+        let mut out = self.clone();
+        out.0[stage] = PhysicalInputs::join_with_private_slices(&out.0[stage], &mut [], &[slice]);
+        out
+    }
 }
 
 impl From<PhysicalInputs> for ShaderInputs {

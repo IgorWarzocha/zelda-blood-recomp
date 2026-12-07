@@ -204,7 +204,11 @@ impl<'a> Dispatcher<'a> {
             self.stages.remove(&key);
         }
         if let Some(bad) = bad {
-            self.count_error(InstallError::State(fault(bad)))?;
+            if bad.contains("graphics request ABI mismatch") {
+                self.totals.incompatible += 1;
+            } else {
+                self.count_error(InstallError::State(fault(bad)))?;
+            }
         } else if missing {
             self.totals.missing += 1;
         } else if incompatible

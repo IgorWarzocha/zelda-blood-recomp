@@ -102,7 +102,7 @@ pub(super) use program::Program;
 pub(super) use resident::StagePacket;
 pub(super) use sampler::{invoke as invoke_sampler, parameters as sampler_parameters};
 pub(super) use scene::scene_boundary;
-pub(super) use scene::{SceneCompaction, SceneImage, ScenePatch};
+pub(super) use scene::{SceneCompaction, SceneDirectPool, SceneImage, ScenePatch};
 pub(super) use stages::{
     RootWords, StageInvocation, StageInvocationRequest, StagePackets, StageProcedure,
     StageProcedures, StageSite, StageTemplate,

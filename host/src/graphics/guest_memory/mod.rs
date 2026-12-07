@@ -470,7 +470,9 @@ pub(super) use pool::EventWord;
 pub(in crate::graphics) use pool::{BufferDirectory, BufferObjects, PoolObjects};
 pub(in crate::graphics) use raw_words::has_in_flight_direct_cpu_write;
 pub(super) use residency::SceneImageKey;
-pub(super) use texture::{ClearRegion, PreparedTextureView, TextureBinding, TextureUsage};
+pub(super) use texture::{
+    ClearRegion, PreparedTextureView, TextureBinding, TextureUsage, encode_tic_meta,
+};
 pub(in crate::graphics) use texture::{TextureObjects, UnpackagedTexture};
 
 pub(super) fn invoke(

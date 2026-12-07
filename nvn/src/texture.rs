@@ -135,6 +135,26 @@ impl TextureView {
     pub fn surface(&self) -> &Surface {
         &self.0.surface
     }
+    pub fn handle_key(&self) -> (u64, u64) {
+        use vk::Handle;
+        (self.0.surface.identity(), self.0.handle.as_raw())
+    }
+    pub fn query_lod0(&self) -> [u32; 3] {
+        let base = self.0.surface.0.info.extent;
+        let level = self.0.info.levels.start;
+        let mip = |n: u32| n.checked_shr(level).unwrap_or(0).max(1);
+        let (w, h, d) = (mip(base[0]), mip(base[1]), mip(base[2]));
+        let layers = self.0.info.layers.len() as u32;
+        match self.0.info.kind {
+            vk::ImageViewType::TYPE_1D => [w, 1, 1],
+            vk::ImageViewType::TYPE_1D_ARRAY => [w, layers, 1],
+            vk::ImageViewType::TYPE_2D | vk::ImageViewType::CUBE => [w, h, 1],
+            vk::ImageViewType::TYPE_2D_ARRAY => [w, h, layers],
+            vk::ImageViewType::CUBE_ARRAY => [w, h, layers / 6],
+            vk::ImageViewType::TYPE_3D => [w, h, d],
+            _ => [w, h, d],
+        }
+    }
     pub fn is_identity_color_attachment(&self) -> bool {
         let info = self.info();
         let image = &self.surface().0;

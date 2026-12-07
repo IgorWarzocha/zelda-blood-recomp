@@ -6,7 +6,7 @@ mod indexed;
 mod product;
 pub use product::GraphicsHeapBindingProduct;
 pub(in crate::gpu::game) mod resident;
-pub use resident::{reserve_image_pool, reserve_sampler_pool};
+pub use resident::{reserve_image_pool, reserve_image_slots, reserve_sampler_pool};
 mod snapshot;
 pub use array::{GraphicsHeapArray, GraphicsHeapArrayOwner};
 pub use binding_array::GraphicsHeapBindingArray;

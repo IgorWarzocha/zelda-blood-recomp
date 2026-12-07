@@ -34,7 +34,7 @@ impl Gen {
             shift
         );
         let n = self.native.as_ref().unwrap();
-        let candidates: Vec<_> = n
+        let mut candidates: Vec<_> = n
             .images
             .iter()
             .filter(|i| {
@@ -43,6 +43,7 @@ impl Gen {
             })
             .cloned()
             .collect();
+        candidates.sort_by_key(|i| i.binding.depth);
         let samplers = if candidates.is_empty() {
             Vec::new()
         } else {
@@ -120,7 +121,11 @@ impl Gen {
             let mut merges = Vec::with_capacity(count_candidates);
             for (index, image) in candidates.into_iter().enumerate() {
                 let element = self.native_image_element(image.lookup, texture);
-                let count = self.uconst(image.binding.count);
+                let count = self.uconst(if image.lookup.runtime() {
+                    u32::MAX
+                } else {
+                    image.binding.count
+                });
                 let image_valid =
                     spv_binary!(self.module, OpULessThan, self.bool_ty, element, count);
                 let directory_valid = spv_binary!(
@@ -218,10 +223,16 @@ impl Gen {
             }
             return Ok(());
         }
-        let mut matched = self.false_id;
+        let total_pairs = candidates.len() * samplers.len();
+        let mut pair_index = 0usize;
+        let mut merges = Vec::with_capacity(total_pairs);
         for image in candidates {
             let element = self.native_image_element(image.lookup, texture);
-            let count = self.uconst(image.binding.count);
+            let count = self.uconst(if image.lookup.runtime() {
+                u32::MAX
+            } else {
+                image.binding.count
+            });
             let image_valid = spv_binary!(self.module, OpULessThan, self.bool_ty, element, count);
             for (sampler, sampler_element, sampler_valid, policy) in &samplers {
                 let (sampler_element, sampler_valid) = (*sampler_element, *sampler_valid);
@@ -237,39 +248,36 @@ impl Gen {
                     image_valid,
                     sampler_valid
                 );
-                if fault_reporting {
-                    matched = spv_binary!(
-                        self.module,
-                        OpLogicalOr,
-                        self.bool_ty,
-                        matched,
-                        directory_valid
-                    );
-                }
+                let last_without_fault = !fault_reporting && pair_index + 1 == total_pairs;
+                pair_index += 1;
+                let hit = self.module.id();
+                let merge = self.module.id();
+                let miss = if last_without_fault {
+                    merge
+                } else {
+                    self.module.id()
+                };
+                self.module.selection_merge(merge);
+                self.module.branch_cond(directory_valid, hit, miss);
+                self.module.label_id(hit);
                 let supported = self.native_sampler_supported(
                     word,
                     &image,
                     *policy,
                     offset,
-                    directory_valid,
+                    self.true_id,
                     sampler_handle,
                 );
-                let valid = if supported == self.true_id {
-                    directory_valid
+                let hit_done = if supported == self.true_id {
+                    None
                 } else {
-                    spv_binary!(
-                        self.module,
-                        OpLogicalAnd,
-                        self.bool_ty,
-                        directory_valid,
-                        supported
-                    )
+                    let run_body = self.module.id();
+                    let hit_done = self.module.id();
+                    self.module.selection_merge(hit_done);
+                    self.module.branch_cond(supported, run_body, hit_done);
+                    self.module.label_id(run_body);
+                    Some(hit_done)
                 };
-                let body = self.module.id();
-                let merge = self.module.id();
-                self.module.selection_merge(merge);
-                self.module.branch_cond(valid, body, merge);
-                self.module.label_id(body);
                 let image_id = self.native_descriptor(
                     image.variable,
                     image.pointer,
@@ -310,17 +318,23 @@ impl Gen {
                         self.native_sample(word, &operands, &image, sampled, gradients, *policy)?
                     }
                 }
+                if let Some(hit_done) = hit_done {
+                    self.module.branch(hit_done);
+                    self.module.label_id(hit_done);
+                }
                 self.module.branch(merge);
-                self.module.label_id(merge);
+                if last_without_fault {
+                    self.module.label_id(merge);
+                } else {
+                    self.module.label_id(miss);
+                    merges.push(merge);
+                }
             }
         }
         if fault_reporting {
-            let fault = self.module.id();
-            let merge = self.module.id();
-            self.module.selection_merge(merge);
-            self.module.branch_cond(matched, merge, fault);
-            self.module.label_id(fault);
             self.native_image_fault(handle, ACCESS_READ);
+        }
+        for merge in merges.into_iter().rev() {
             self.module.branch(merge);
             self.module.label_id(merge);
         }

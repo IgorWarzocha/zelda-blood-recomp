@@ -21,6 +21,9 @@ impl PipelineCompiler {
             return Err(Error::Invalid("non-compute stage in compute pipeline"));
         }
         let heap = BindingLayout::compute_heap(bindings, self.caps());
+        if !heap && bindings.iter().any(|row| row.runtime) {
+            eprintln!("nvn.compute_heap declined runtime bindings={bindings:?}");
+        }
         let schema;
         let bindings = if heap && bindings.iter().any(|row| row.runtime && row.count != 0) {
             schema = bindings

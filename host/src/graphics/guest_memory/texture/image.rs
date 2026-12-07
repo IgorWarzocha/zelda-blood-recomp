@@ -6,7 +6,7 @@ mod initial;
 mod prepared;
 mod sampled_history;
 pub(super) use initial::CpuSeed;
-pub(in crate::graphics) use prepared::PreparedTextureView;
+pub(in crate::graphics) use prepared::{PreparedTextureView, encode_tic_meta};
 pub(super) use sampled_history::HistoryBudget;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]

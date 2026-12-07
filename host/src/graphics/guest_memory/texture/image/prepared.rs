@@ -171,39 +171,16 @@ pub(super) fn publish_direct(
     let storage = view.usage == TextureUsage::Storage;
     let arrayed = matches!(
         view.info.kind,
-        vk::ImageViewType::TYPE_2D_ARRAY | vk::ImageViewType::CUBE_ARRAY
+        vk::ImageViewType::TYPE_1D_ARRAY
+            | vk::ImageViewType::TYPE_2D_ARRAY
+            | vk::ImageViewType::CUBE_ARRAY
     );
     let slice = if storage { 2 } else if arrayed { 1 } else { 0 };
     device
         .place_image(base + slice * count + tic, native, storage)
         .map_err(fault)?;
     if !storage {
-        let [w, h, d] = view.query_lod0();
-        let levels = (view.info.levels.len() as u32).min(15);
-        let swizzle = view
-            .info
-            .swizzle
-            .into_iter()
-            .enumerate()
-            .fold(0u32, |bits, (i, component)| {
-                let code = match component {
-                    vk::ComponentSwizzle::ZERO => 0,
-                    vk::ComponentSwizzle::ONE => 1,
-                    vk::ComponentSwizzle::R => 2,
-                    vk::ComponentSwizzle::G => 3,
-                    vk::ComponentSwizzle::B => 4,
-                    vk::ComponentSwizzle::A => 5,
-                    _ => 2 + i as u32,
-                };
-                bits | (code << (i * 3))
-            });
-        let scalar = meta_scalar(view.info.format);
-        let tag = 1 | (scalar << 8) | (swizzle << 16) | (levels << 28);
-        let words = [tag, w, h, d];
-        let mut bytes = [0u8; 16];
-        for (i, word) in words.into_iter().enumerate() {
-            bytes[i * 4..i * 4 + 4].copy_from_slice(&word.to_le_bytes());
-        }
+        let bytes = encode_tic_meta(&view.info, view.query_lod0());
         device
             .sideband(false, base, u64::from(count) * 16)
             .map_err(fault)?;
@@ -216,6 +193,45 @@ pub(super) fn publish_direct(
     Ok(())
 }
 
+pub(in crate::graphics) fn encode_tic_meta(
+    info: &nvn::TextureViewInfo,
+    extent: [u32; 3],
+) -> [u8; 16] {
+    let [w, h, d] = extent;
+    let levels = (info.levels.len() as u32).min(15);
+    let swizzle = info
+        .swizzle
+        .into_iter()
+        .enumerate()
+        .fold(0u32, |bits, (i, component)| {
+            let code = match component {
+                vk::ComponentSwizzle::ZERO => 0,
+                vk::ComponentSwizzle::ONE => 1,
+                vk::ComponentSwizzle::R => 2,
+                vk::ComponentSwizzle::G => 3,
+                vk::ComponentSwizzle::B => 4,
+                vk::ComponentSwizzle::A => 5,
+                _ => 2 + i as u32,
+            };
+            bits | (code << (i * 3))
+        });
+    let shape = match info.kind {
+        vk::ImageViewType::TYPE_1D | vk::ImageViewType::TYPE_1D_ARRAY => 0u32,
+        vk::ImageViewType::TYPE_2D | vk::ImageViewType::TYPE_2D_ARRAY => 1u32,
+        vk::ImageViewType::TYPE_3D => 2u32,
+        vk::ImageViewType::CUBE | vk::ImageViewType::CUBE_ARRAY => 3u32,
+        _ => 4u32,
+    };
+    let scalar = meta_scalar(info.format, info.aspects);
+    let tag = 1 | (shape << 1) | (scalar << 8) | (swizzle << 16) | (levels << 28);
+    let words = [tag, w, h, d];
+    let mut bytes = [0u8; 16];
+    for (i, word) in words.into_iter().enumerate() {
+        bytes[i * 4..i * 4 + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    bytes
+}
+
 pub(super) fn publish_direct_prepared(
     view: &PreparedTextureView,
     native: &nvn::TextureView,
@@ -225,7 +241,10 @@ pub(super) fn publish_direct_prepared(
 }
 
 /// `tic_meta` bits 8..15. Float is 0, Uint is 1, Sint is 2.
-fn meta_scalar(format: nvn::abi::Format) -> u32 {
+fn meta_scalar(format: nvn::abi::Format, aspects: vk::ImageAspectFlags) -> u32 {
+    if aspects == vk::ImageAspectFlags::STENCIL {
+        return 1;
+    }
     use nvn::abi::Format as F;
     match format {
         F::S8_UINT

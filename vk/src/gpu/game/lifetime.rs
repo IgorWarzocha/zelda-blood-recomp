@@ -24,6 +24,12 @@ impl Drop for GameRenderer {
             return;
         }
         self.graphics.destroy(&self.logical.device);
+        let _ = self
+            .lifetime
+            .resident_descriptors
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
         if peer {
             unsafe {
                 self.logical
