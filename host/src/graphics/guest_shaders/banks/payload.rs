@@ -25,22 +25,6 @@ impl Payload {
         }
     }
 
-    pub fn publish(
-        &self,
-        publication: &mut nvn::DataPublication,
-        device: &nvn::Preparation,
-        prefix: usize,
-        fixed: Option<&Arc<[std::ops::Range<u32>]>>,
-        ignored: [u32; 3],
-    ) -> Result<nvn::PhysicalSlice, nvn::Error> {
-        match self {
-            Self::Dense(bytes) => publication.publish_bytes(device, bytes, prefix, fixed, ignored),
-            Self::Sparse(patch) => {
-                publication.publish_sparse(device, patch, prefix, fixed, ignored)
-            }
-        }
-    }
-
     pub fn len(&self) -> usize {
         match self {
             Self::Dense(bytes) => bytes.len(),

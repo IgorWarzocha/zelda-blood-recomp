@@ -239,11 +239,8 @@ pub mod metadata {
 mod physical;
 mod texture_copy;
 pub use descriptor::{
-    Descriptor, DescriptorLayout, DescriptorMaterial, DescriptorValue, MaterialBinding,
-    SampledArray, SampledArrayOwner, SampledBinding, SampledGroup, SampledImage, SampledPage,
-    SampledRow, SampledRows, Sampler, SamplerArray, SamplerGroup, SamplerOptions,
-    SamplerViewDevice, SamplerViewRequirements, ShaderPacket, TextureInput, TextureInputOrigin,
-    TextureQualifier, TextureWordReader,
+    Sampler, SamplerOptions, SamplerViewDevice, SamplerViewRequirements, ShaderPacket,
+    StorageImageBinding,
 };
 pub use texture_copy::ImageReplica;
 mod pipeline;
@@ -307,7 +304,7 @@ pub use allocation::{CpuPool, GuestRegistration, Pool};
 pub use commands::{Recorder, Recording};
 pub use device::Device;
 pub use program::{
-    AccessPoint, AliasTransfer, BatchRecording, CpuInputs, CpuRange, LaunchMaterials, LinkedBatch,
+    AccessPoint, AliasTransfer, BatchRecording, CpuInputs, CpuRange, LinkedBatch,
     OrderedBatch, PhysicalAccess, PhysicalAccesses, PredicateMetadata, PredicatePreparation,
     PredicateSource, PreparedMetadata, Program, RawProducer, RecordingPool,
 };

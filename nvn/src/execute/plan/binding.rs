@@ -1,11 +1,8 @@
 //! Idle native binding products keep encoding and exact weak role recipes.
 //! Only active borrowers keep the physical image owners.
-use super::{
-    Action, Bound, DescriptorMaterial, Error, ImageUse, Local, Pipeline, ShaderPacket, images,
-};
+use super::{Action, Bound, Error, ImageUse, Local, Pipeline, ShaderPacket, images};
 use crate::{
-    descriptor::{HeapPlan, WeakMaterial},
-    execute::ImageRole,
+    StorageImageBinding, descriptor::HeapPlan, execute::ImageRole, texture::View as TextureViewImpl,
 };
 use ash::vk;
 use std::sync::{Arc, Mutex, Weak};
@@ -39,9 +36,6 @@ impl Interface {
     pub fn matches(&self, p: &Pipeline) -> bool {
         match self {
             Self::Heap { schema, stages } => {
-                // HeapPlans publishes a schema only within its creating Context,
-                // keyed on every BindingLayout field. This is also the original
-                // native mapping and push-data layout used by the snapshot.
                 *stages == p.0.stages
                     && p.0
                         .heap
@@ -53,10 +47,39 @@ impl Interface {
     }
 }
 
+struct StorageKey {
+    binding: u32,
+    element: u32,
+    write: bool,
+    view: Weak<TextureViewImpl>,
+}
+
+impl StorageKey {
+    fn from(b: &StorageImageBinding) -> Self {
+        Self {
+            binding: b.binding,
+            element: b.element,
+            write: b.write,
+            view: Arc::downgrade(&b.view.0),
+        }
+    }
+
+    fn matches(&self, other: &StorageImageBinding) -> bool {
+        self.binding == other.binding
+            && self.element == other.element
+            && self.write == other.write
+            && self.view.strong_count() != 0
+            && self.view.as_ptr() == Arc::as_ptr(&other.view.0)
+    }
+
+    fn is_live(&self) -> bool {
+        self.view.strong_count() != 0
+    }
+}
+
 pub(in crate::execute) struct Binding {
     pub(super) interface: Interface,
-    materials: [Option<WeakMaterial>; 8],
-    layouts: Option<crate::DescriptorLayout>,
+    storage: Box<[StorageKey]>,
     pub(super) local: Arc<Local>,
     live: Mutex<Weak<Ready>>,
     pub(super) bound: Option<Arc<Bound>>,
@@ -79,16 +102,12 @@ impl Binding {
     ) -> Result<Arc<Ready>, Error> {
         let (images, stores) = images::collect(p, packet, action);
         let shader_writes = images.iter().any(|u| u.writes() && !u.attachment_only);
-        let bound = p.bind(&packet.materials, action.binding_layouts())?;
+        let bound = p.bind(&packet.storage_images)?;
         let local = local();
         Ok(Arc::new_cyclic(|live| Ready {
             product: Arc::new(Self {
                 interface: Interface::new(p),
-                materials: packet
-                    .materials
-                    .each_ref()
-                    .map(|row| row.as_ref().map(DescriptorMaterial::downgrade)),
-                layouts: action.binding_layouts().cloned(),
+                storage: packet.storage_images.iter().map(StorageKey::from).collect(),
                 bound,
                 roles: images.iter().map(ImageRole::capture).collect(),
                 live: Mutex::new(live.clone()),
@@ -105,9 +124,6 @@ impl Binding {
         if let Some(ready) = current.upgrade() {
             return Ok(ready);
         }
-        // Only a matched current Action and material tuple enter here. They
-        // own every original incarnation; these upgrades grant no mapping or
-        // byte authority. No target/descriptor/effect union is recomputed.
         let images = self
             .roles
             .iter()
@@ -125,52 +141,31 @@ impl Binding {
     pub(super) fn matches(
         &self,
         p: &Pipeline,
-        materials: &[Option<DescriptorMaterial>; 8],
-        layouts: Option<&crate::DescriptorLayout>,
+        storage_images: &[StorageImageBinding],
         action: &Action,
     ) -> bool {
         self.interface.matches(p)
             && self.local.matches(p, action)
-            && self.layouts.as_ref() == layouts
+            && self.storage.len() == storage_images.len()
             && self
-                .materials
+                .storage
                 .iter()
-                .zip(materials)
-                .all(|(old, current)| match (old, current) {
-                    (Some(old), Some(current)) => old.matches(current),
-                    (None, None) => true,
-                    _ => false,
-                })
+                .zip(storage_images)
+                .all(|(old, current)| old.matches(current))
     }
 
-    pub(super) fn expired_material(&self) -> bool {
-        self.materials
-            .iter()
-            .flatten()
-            .any(|material| !material.is_live())
+    pub(super) fn expired_storage(&self) -> bool {
+        self.storage.iter().any(|s| !s.is_live())
     }
 
     pub(super) fn set_backing(&self) -> bool {
         matches!(self.bound.as_deref(), Some(Bound::Set(_)))
     }
 
-    pub(super) fn bytes(&self, packet: &ShaderPacket) -> usize {
+    pub(super) fn bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + self.local.metadata_bytes()
             + std::mem::size_of_val(self.roles.as_ref())
-            + self
-                .layouts
-                .as_ref()
-                .map_or(0, |l| std::mem::size_of_val(l.as_ref()))
-            + if self.set_backing() {
-                packet
-                    .materials
-                    .iter()
-                    .flatten()
-                    .map(DescriptorMaterial::retained_metadata_bytes)
-                    .sum()
-            } else {
-                0
-            }
+            + std::mem::size_of_val(self.storage.as_ref())
     }
 }

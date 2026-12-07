@@ -74,8 +74,6 @@ pub(super) fn prepare(
         heap: physical.0.heap.clone(),
         physical,
         surface: surface.clone(),
-        effects: Default::default(),
-        heap_singletons: Default::default(),
     }));
     current.view = Arc::downgrade(&view.0);
     Ok(view)

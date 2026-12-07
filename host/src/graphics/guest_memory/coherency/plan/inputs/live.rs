@@ -45,9 +45,7 @@ impl Resources {
         let mut staged = Staging::new(device);
         let reads = &plan.buffers.reads;
         let has_shadow_reads = reads.iter().any(|(pool, _)| !pool.is_direct_coherent());
-        let needs_loan = has_shadow_reads
-            || (plan.aliases.has_word_selectors() && self.pools.has_shadow_cpu_pools());
-        let mut memory = needs_loan.then(|| locked_space(space)).transpose()?;
+        let mut memory = has_shadow_reads.then(|| locked_space(space)).transpose()?;
         let mut holes = std::mem::take(&mut self.coherence.capture_holes);
         let admitted = (|| -> Result<_, InputFailure> {
             // SharedSpace excludes detached publication from changing the

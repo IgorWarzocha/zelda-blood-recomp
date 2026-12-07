@@ -147,12 +147,6 @@ impl Default for DrawTemplate {
 }
 
 impl DrawTemplate {
-    pub(in crate::graphics::guest_commands) fn knows_fragment(&self, source: &Arc<Source>) -> bool {
-        self.state
-            .try_lock()
-            .map_or(true, |state| state.stages[1].knows_source(source))
-    }
-
     pub(in crate::graphics::guest_commands) fn preview_fragment(
         &self,
         source: &Arc<Source>,
@@ -183,30 +177,9 @@ impl DrawTemplate {
         let Ok(procedure) = self.stage(1, source, interface, owner.shaders) else {
             return;
         };
-        owner.shaders.preview_fragment(
-            &procedure,
-            owner.resources,
-            &operands.bindings(1),
-            launch,
-            operands.textures(),
-            operands.samplers(),
-            owner.device.caps(),
-            owner.recording_pool,
-        );
-    }
-
-    pub(in crate::graphics::guest_commands) fn nominate_inputs(
-        &self,
-        generation: u64,
-        receipt: std::sync::Weak<nvn::DormantReceipt>,
-    ) {
-        let mut sites = Vec::new();
-        for stage in &self.state.lock().unwrap().stages {
-            stage.extend_sites(&mut sites);
-        }
-        for site in sites {
-            site.nominate(generation, receipt.clone());
-        }
+        owner
+            .shaders
+            .preview_fragment(&procedure, launch, owner.device.caps());
     }
 
     fn stage(
@@ -299,7 +272,7 @@ impl DrawTemplate {
                 let bindings = operands.bindings(input.slot);
                 let textures = operands.textures();
                 let samplers = operands.samplers();
-                let mut stage = runtime.run(|owner| {
+                let stage = runtime.run(|owner| {
                     owner.shaders.capture_template(
                         &procedure.program,
                         owner.device,
@@ -314,16 +287,15 @@ impl DrawTemplate {
                                 first_mesh_group: input.first_mesh_group,
                                 ..RootWords::default()
                             }
-                            .with_pools(textures, samplers, owner.device)?,
+                            .with_pools(
+                                textures,
+                                samplers,
+                                owner.device,
+                            )?,
                             textures,
-                            samplers,
                         },
-                        owner.recording_pool,
                     )
                 })?;
-                stage
-                    .admit_ordered_images(runtime.device, runtime.queue, runtime.reservation)
-                    .await;
                 stages[input.output] = Some(stage);
                 if input.output == 1 && procedure.program.scene_origin_reader() {
                     // These are the scene reader's two actual operands. GPU byte
@@ -375,7 +347,7 @@ impl DrawTemplate {
         resources: &Resources,
         render: &Cache,
         shaders: &guest_shaders::State,
-        recording_pool: &nvn::RecordingPool,
+        _recording_pool: &nvn::RecordingPool,
     ) -> Result<Option<DrawInvocation>, BootFault> {
         if !sources.active {
             return Ok(None);
@@ -686,7 +658,7 @@ impl DrawTemplate {
                     }
                 };
                 let bindings = operands.bindings(input.slot);
-                let mut stage = shaders.capture_template(
+                let stage = shaders.capture_template(
                     &procedure.program,
                     device,
                     resources,
@@ -702,11 +674,8 @@ impl DrawTemplate {
                         }
                         .with_pools(textures, samplers, device)?,
                         textures,
-                        samplers,
                     },
-                    recording_pool,
                 )?;
-                stage.admit_ordered_images_inline(device);
                 stages[input.output] = Some(stage);
                 if input.output == 1 && procedure.program.scene_origin_reader() {
                     origin = Some(Origin {

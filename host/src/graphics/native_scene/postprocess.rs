@@ -10,8 +10,8 @@ use crate::graphics::guest_shaders::{
     SceneCompaction, SceneDirectPool, SceneImage, ScenePatch, StagePacket,
 };
 use nvn::{
-    DescriptorValue, Device, Pipeline, Recording, Surface, TextureInfo, TextureRegion, TextureView,
-    TextureViewInfo, abi as vk,
+    Device, Pipeline, Recording, Surface, TextureInfo, TextureRegion, TextureView, TextureViewInfo,
+    abi as vk,
     scene::{SceneFrame, whole_2d_extent},
 };
 use shader::{
@@ -160,10 +160,9 @@ impl Lineage {
         let groups = params.groups.unwrap_or(groups);
         let mut writer = None;
         let mut replacements = Vec::new();
-        for item in packet.descriptors() {
-            let view = match &item.value {
-                DescriptorValue::Texture(image) | DescriptorValue::Combined(image, _) => image,
-                _ => continue,
+        for item in packet.scene_images() {
+            let Some(view) = &item.view else {
+                continue;
             };
             if item.write {
                 if writer.replace((item, view)).is_some() {
@@ -321,12 +320,8 @@ impl Compute {
                 }
                 self.prelude.encode(r)?;
                 match &self.dispatch {
-                    Dispatch::Direct(groups) => {
-                        r.dispatch(pipeline, &fork, *groups, Some(&original.layout))
-                    }
-                    Dispatch::Indirect(args) => {
-                        r.dispatch_indirect(pipeline, &fork, args, &original.layout)
-                    }
+                    Dispatch::Direct(groups) => r.dispatch(pipeline, &fork, *groups),
+                    Dispatch::Indirect(args) => r.dispatch_indirect(pipeline, &fork, args),
                 }
             })
             .map_err(fault)

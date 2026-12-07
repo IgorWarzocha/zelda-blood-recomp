@@ -67,6 +67,11 @@ impl PhysicalAccesses {
             .flat_map(Launch::buffer_uses)
     }
 
+    /// True when this access point belongs to a shader draw or compute launch.
+    pub fn is_launch(&self) -> bool {
+        self.launch_owner().is_some()
+    }
+
     pub(super) fn launch_owner(&self) -> Option<&Launch> {
         match &self.0 {
             Owner::Launch(launch) => Some(launch),

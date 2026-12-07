@@ -20,18 +20,6 @@ pub(in crate::graphics::guest_commands) struct CapturedDispatch {
 }
 
 impl Template {
-    pub(in crate::graphics::guest_commands) fn nominate_inputs(
-        &self,
-        generation: u64,
-        receipt: std::sync::Weak<nvn::DormantReceipt>,
-    ) {
-        let mut sites = Vec::new();
-        self.procedure.lock().unwrap().extend_sites(&mut sites);
-        for site in sites {
-            site.nominate(generation, receipt.clone());
-        }
-    }
-
     fn program(
         &self,
         source: &Arc<Source>,
@@ -57,7 +45,7 @@ impl Template {
         })?;
         let (program, site, retained) = runtime.run(|owner| self.program(source, owner.shaders))?;
         let bindings = operands.bindings(5);
-        let mut invocation = runtime.run(|owner| {
+        let invocation = runtime.run(|owner| {
             owner.shaders.capture_template(
                 &program,
                 owner.device,
@@ -72,14 +60,9 @@ impl Template {
                         owner.device,
                     )?,
                     textures: operands.textures(),
-                    samplers: operands.samplers(),
                 },
-                owner.recording_pool,
             )
         })?;
-        invocation
-            .admit_ordered_images(runtime.device, runtime.queue, runtime.reservation)
-            .await;
         let packets = runtime.run(|owner| {
             owner.shaders.stream_invocations(
                 owner.device,
@@ -106,14 +89,14 @@ impl Template {
         device: &mut Device,
         resources: &crate::graphics::guest_memory::ReadResources,
         shaders: &guest_shaders::State,
-        recording_pool: &nvn::RecordingPool,
+        _recording_pool: &nvn::RecordingPool,
     ) -> Result<(guest_shaders::StageInvocation, nvn::LaunchPlan), BootFault> {
         let source = operands.source(5).ok_or_else(|| {
             fault("NVN dispatch has no compute program in its resolved queue state")
         })?;
         let (program, site, retained) = self.program(source, shaders)?;
         let bindings = operands.bindings(5);
-        let mut invocation = shaders.capture_template(
+        let invocation = shaders.capture_template(
             &program,
             device,
             resources,
@@ -127,11 +110,8 @@ impl Template {
                     device,
                 )?,
                 textures: operands.textures(),
-                samplers: operands.samplers(),
             },
-            recording_pool,
         )?;
-        invocation.admit_ordered_images_inline(device);
         platform::frame_trace::event(
             "nvn_projected_launch",
             format_args!("kind=compute retained_program={retained}"),

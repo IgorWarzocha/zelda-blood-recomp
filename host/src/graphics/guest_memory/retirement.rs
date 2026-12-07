@@ -16,7 +16,6 @@ pub(in crate::graphics) struct PoolUse<'a> {
     pools: &'a Pools,
     images: MutexGuard<'a, residency::Entries>,
     checked_images: RefCell<FastHashMap<u64, bool>>,
-    checked_materials: RefCell<FastHashMap<usize, bool>>,
     closing_cuts: Option<usize>,
 }
 
@@ -83,14 +82,6 @@ impl nvn::ResourceQuery for PoolUse<'_> {
                 .filter(|owner| owner.serial == image.pool)
                 .is_some_and(|owner| self.same_backing(owner, image.address, image.bytes))
     }
-
-    fn material(&self, material: &nvn::DescriptorMaterial) -> bool {
-        *self
-            .checked_materials
-            .borrow_mut()
-            .entry(material.identity())
-            .or_insert_with(|| material.refers_to(self))
-    }
 }
 
 impl Resources {
@@ -139,7 +130,6 @@ impl Resources {
             pools: &self.pools,
             images: self.images.entries()?,
             checked_images: RefCell::default(),
-            checked_materials: RefCell::default(),
             closing_cuts: None,
         })
     }

@@ -107,19 +107,15 @@ impl List {
                 .variants
                 .lock()
                 .map_err(|_| fault("poisoned native list variants"))?;
-            Ok::<_, BootFault>(variants.iter_mut().find_map(|variant| {
-                variant
-                    .with_scope(owner.resources.descriptor_scope(), |entry| {
-                        entry.matches(self, inputs, incoming, owner).then(|| {
-                            let outgoing = if incoming.identity() == entry.incoming.identity() {
-                                Ok(entry.outgoing.clone())
-                            } else {
-                                incoming.applied(&self.patch, owner.values)
-                            };
-                            outgoing.map(|outgoing| (entry.native.clone(), outgoing))
-                        })
-                    })
-                    .flatten()
+            Ok::<_, BootFault>(variants.iter_mut().find_map(|entry| {
+                entry.matches(self, inputs, incoming, owner).then(|| {
+                    let outgoing = if incoming.identity() == entry.incoming.identity() {
+                        Ok(entry.outgoing.clone())
+                    } else {
+                        incoming.applied(&self.patch, owner.values)
+                    };
+                    outgoing.map(|outgoing| (entry.native.clone(), outgoing))
+                })
             }))
         })
     }
@@ -147,11 +143,7 @@ impl List {
             modes: native.requirements.modes,
             native: native.clone(),
         };
-        variants.push_front(DescriptorCached::new(
-            variant,
-            native.requirements.descriptor_witnesses(),
-            owner.resources.descriptor_scope(),
-        ));
+        variants.push_front(variant);
         variants.truncate(4);
         Ok(())
     }

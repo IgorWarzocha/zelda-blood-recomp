@@ -44,7 +44,7 @@ struct Stage {
 
 enum StageState {
     Preparing(Vec<usize>),
-    Ready(Result<Option<(Arc<n::Artifact>, nvn::DescriptorLayout)>, String>),
+    Ready(Result<Option<(Arc<n::Artifact>, Arc<[nvn::BindingLayout]>)>, String>),
 }
 
 struct Candidate {
@@ -166,7 +166,7 @@ impl<'a> Dispatcher<'a> {
 
     fn ready(&mut self, input: Input) -> Result<(), BootFault> {
         let mut artifacts: Artifacts = Default::default();
-        let mut layouts: StageSet<nvn::DescriptorLayout> = Default::default();
+        let mut layouts: StageSet<Arc<[nvn::BindingLayout]>> = Default::default();
         let mut bad = None;
         let mut missing = false;
         let mut incompatible = false;

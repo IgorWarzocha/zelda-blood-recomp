@@ -1,14 +1,12 @@
 //! Only live mutations of inputs consumed by this sealed list can revoke it.
 use super::{BootFault, DeviceModes, fault};
-use crate::graphics::guest_memory::{
-    DescriptorIdentity, DescriptorWitness, ReadResources as Resources,
-};
+use crate::graphics::guest_memory::ReadResources as Resources;
 use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(super) struct Requirements {
     pub modes: Option<DeviceModes>,
-    pools: BTreeMap<DescriptorIdentity, DescriptorWitness>,
+    storage_generation: Option<u64>,
     holes: BTreeMap<usize, nvn::MapVacancy>,
     mappings: BTreeMap<usize, nvn::MapWitness>,
     contextual: bool,
@@ -36,26 +34,10 @@ impl Requirements {
         Ok(())
     }
 
-    pub fn bind(&mut self, inputs: &[DescriptorWitness]) -> Result<(), BootFault> {
-        if self.streaming {
-            return Ok(());
+    pub fn storage_descriptor_gen(&mut self, generation: u64) {
+        if !self.streaming {
+            self.storage_generation = Some(generation);
         }
-        for input in inputs {
-            let key = input.key();
-            use std::collections::btree_map::Entry;
-            match self.pools.entry(input.identity()) {
-                Entry::Vacant(entry) => {
-                    entry.insert(input.clone());
-                }
-                Entry::Occupied(entry) if entry.get().key() != key => {
-                    return Err(fault(
-                        "NVN descriptor dependency changed while recording a list",
-                    ));
-                }
-                Entry::Occupied(_) => {}
-            }
-        }
-        Ok(())
     }
 
     pub fn holes(&mut self, holes: &[nvn::MapVacancy]) {
@@ -91,23 +73,19 @@ impl Requirements {
             self.mappings(child.mappings.values().cloned());
             self.holes
                 .extend(child.holes.iter().map(|(&id, v)| (id, v.clone())));
+            if let Some(generation) = child.storage_generation {
+                self.storage_generation = Some(generation);
+            }
         }
         if let Some(modes) = child.modes {
             self.modes(modes)?;
         }
-        if !self.streaming {
-            for proof in child.pools.values() {
-                self.bind(std::slice::from_ref(proof))?;
-            }
-        }
         Ok(())
     }
 
-    pub fn current(&self, _resources: &Resources) -> bool {
-        self.holes.values().all(nvn::MapVacancy::current)
-    }
-
-    pub fn descriptor_witnesses(&self) -> impl Iterator<Item = &DescriptorWitness> {
-        self.pools.values()
+    pub fn current(&self, resources: &Resources) -> bool {
+        self.storage_generation
+            .is_none_or(|generation| generation == resources.storage_descriptor_gen())
+            && self.holes.values().all(nvn::MapVacancy::current)
     }
 }

@@ -44,12 +44,12 @@ pub struct PipelineCompiler(Arc<Context>);
 pub(crate) struct Installed {
     pub heap: Option<Arc<crate::descriptor::HeapPlan>>,
     pub output: Option<crate::output::Output>,
-    pub cache: std::sync::Mutex<crate::descriptor::BindingCache>,
     pub ctx: Arc<Context>,
     executable: OnceLock<Result<vk::Pipeline, Error>>,
     pub layout: vk::PipelineLayout,
     pub set: vk::DescriptorSetLayout,
     pub bindings: BTreeMap<u32, BindingLayout>,
+    pub reads_sampled_images: bool,
     pub point: vk::PipelineBindPoint,
     pub stages: vk::ShaderStageFlags,
     pub dynamic_vertex_input: bool,
@@ -211,6 +211,9 @@ impl PipelineCompiler {
         } else {
             sets_layout(ctx, &slots, stages)?
         };
+        let reads_sampled_images = slots
+            .values()
+            .any(|b| b.kind == vk::DescriptorType::SAMPLED_IMAGE);
         Ok(Pipeline(Arc::new(Installed {
             heap,
             ctx: ctx.clone(),
@@ -218,6 +221,7 @@ impl PipelineCompiler {
             layout,
             set,
             bindings: slots,
+            reads_sampled_images,
             point,
             stages,
             dynamic_vertex_input,
@@ -226,7 +230,6 @@ impl PipelineCompiler {
             graphics_fingerprint: None,
             shader_identities: OnceLock::new(),
             output,
-            cache: Default::default(),
         })))
     }
     pub fn compute_artifact(

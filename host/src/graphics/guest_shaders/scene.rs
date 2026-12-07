@@ -1,10 +1,11 @@
 //! Fork the known postprocess stages without touching their original roots.
-use super::{banks::Bank, resident::StagePacket, roots, *};
-use n::ScenePostprocessStage as Stage;
-use nvn::{
-    Descriptor, DescriptorMaterial, DescriptorValue, Device, PhysicalSlice, PhysicalUse,
-    ShaderPacket, TextureView,
+use super::{
+    banks::Bank,
+    resident::{SceneSlot, StagePacket},
+    roots, *,
 };
+use n::ScenePostprocessStage as Stage;
+use nvn::{Device, PhysicalSlice, PhysicalUse, ShaderPacket, StorageImageBinding, TextureView};
 use std::collections::BTreeMap;
 mod compaction;
 pub(crate) use compaction::SceneCompaction;
@@ -16,14 +17,6 @@ pub(super) const ORIGIN_SOURCE: u64 = 0x2407_c9a1_4d62_a1d6;
 /// only launch coordinates are local X and group X, supplied by the dispatch.
 pub(super) fn uses_indirect_driver_header(stage: Stage) -> bool {
     stage != Stage::TileResolve
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct ImageSlot {
-    pub binding: u32,
-    pub element: u32,
-    pub tic: u32,
-    pub storage: bool,
 }
 
 #[derive(Default)]
@@ -80,10 +73,8 @@ impl SceneDirectPool {
                             | nvn::abi::ImageViewType::TYPE_2D_ARRAY
                             | nvn::abi::ImageViewType::CUBE_ARRAY
                     );
-                    let meta = crate::graphics::guest_memory::encode_tic_meta(
-                        info,
-                        view.query_lod0(),
-                    );
+                    let meta =
+                        crate::graphics::guest_memory::encode_tic_meta(info, view.query_lod0());
                     (arrayed, Some(view.handle_key()), meta)
                 }
                 None => (false, None, [0u8; 16]),
@@ -97,10 +88,7 @@ impl SceneDirectPool {
                         bank.frame_reads
                             .get(&(tic, arrayed))
                             .is_none_or(|&prev| prev == k)
-                    }) && bank
-                        .frame_meta
-                        .get(&tic)
-                        .is_none_or(|&prev| prev == meta)
+                    }) && bank.frame_meta.get(&tic).is_none_or(|&prev| prev == meta)
                 })
         });
         let bank = match bank_idx {
@@ -135,7 +123,9 @@ impl SceneDirectPool {
             if let (Some(view), Some(key)) = (view_opt, key_opt) {
                 if bank.written.get(&(tic, arrayed)) != Some(&key) {
                     let slot = bank.base + if arrayed { bank.count } else { 0 } + tic;
-                    device.place_direct_image(slot, view, false).map_err(fault)?;
+                    device
+                        .place_direct_image(slot, view, false)
+                        .map_err(fault)?;
                     bank.written.insert((tic, arrayed), key);
                 }
                 bank.frame_reads.insert((tic, arrayed), key);
@@ -155,7 +145,7 @@ impl SceneDirectPool {
 pub(super) struct Original {
     stage: Stage,
     root: n::RootState,
-    image_slots: Box<[ImageSlot]>,
+    pub(super) slots: Box<[SceneSlot]>,
     driver: Option<Arc<[u8]>>,
     driver_use: Option<usize>,
     global_uses: std::ops::Range<usize>,
@@ -165,7 +155,7 @@ impl Original {
     pub fn retain(
         stage: Stage,
         banks: &Banks,
-        image_slots: Box<[ImageSlot]>,
+        slots: Box<[SceneSlot]>,
         root: n::RootState,
         driver_use: Option<usize>,
         global_uses: std::ops::Range<usize>,
@@ -177,7 +167,7 @@ impl Original {
         Box::new(Self {
             stage,
             root,
-            image_slots,
+            slots,
             driver,
             driver_use,
             global_uses,
@@ -189,44 +179,47 @@ impl Original {
     /// y=(lane>>3)+16*groupY. The two stores (0xb60, 0xbd0) are
     /// bounded against C0+0x68/0x6c and shifted by +0x70/+0x74.
     /// Qualify complete tiles only: no edge dispatch, indirect geometry,
-    /// shifted output, multi-view writer, or unresolved material access.
-    pub(super) fn pack_overwrites(
-        &self,
-        material: &DescriptorMaterial,
-    ) -> Option<DescriptorMaterial> {
+    /// shifted output, or multi-view writer.
+    pub(super) fn apply_pack_overwrites(&self, storage_images: &mut [StorageImageBinding]) {
         use nvn::abi as vk;
-        let driver = self
-            .driver
-            .as_deref()
-            .filter(|_| self.stage == Stage::Pack)?;
-        let word = |at: usize| Some(u32::from_le_bytes(driver.get(at..at + 4)?.try_into().ok()?));
-        let mut writers = material.descriptors().iter().filter(|desc| desc.write);
-        let DescriptorValue::Texture(output) = &writers.next()?.value else {
-            return None;
+        let Some(driver) = self.driver.as_deref().filter(|_| self.stage == Stage::Pack) else {
+            return;
         };
-        if writers.next().is_some() || output.info().format != vk::Format::R32_UINT {
-            return None;
+        let word = |at: usize| Some(u32::from_le_bytes(driver.get(at..at + 4)?.try_into().ok()?));
+        let mut writers = storage_images.iter_mut().filter(|desc| desc.write);
+        let Some(writer) = writers.next() else {
+            return;
+        };
+        if writers.next().is_some() || writer.view.info().format != vk::Format::R32_UINT {
+            return;
         }
-        let [w, h] = nvn::scene::whole_2d_extent(output).ok()?;
-        if w == 0
-            || h == 0
-            || w > 65535
-            || h > 65535
-            || w % 16 != 0
-            || h % 16 != 0
-            || [word(4)?, word(8)?, word(12)?] != [w / 16, h / 16, 1]
-            || [
-                word(0x60)?,
-                word(0x64)?,
-                word(0x68)?,
-                word(0x6c)?,
-                word(0x70)?,
-                word(0x74)?,
-            ] != [0, 0, w - 1, h - 1, 0, 0]
-        {
-            return None;
+        let Ok([w, h]) = nvn::scene::whole_2d_extent(&writer.view) else {
+            return;
+        };
+        let Some(checks_ok) = (|| {
+            Some(
+                w != 0
+                    && h != 0
+                    && w <= 65535
+                    && h <= 65535
+                    && w % 16 == 0
+                    && h % 16 == 0
+                    && [word(4)?, word(8)?, word(12)?] == [w / 16, h / 16, 1]
+                    && [
+                        word(0x60)?,
+                        word(0x64)?,
+                        word(0x68)?,
+                        word(0x6c)?,
+                        word(0x70)?,
+                        word(0x74)?,
+                    ] == [0, 0, w - 1, h - 1, 0, 0],
+            )
+        })() else {
+            return;
+        };
+        if checks_ok {
+            writer.overwrite = true;
         }
-        material.with_storage_overwrite(output)
     }
 }
 
@@ -278,34 +271,17 @@ impl StagePacket {
         if original.root.image_pool_count == 0 || original.root.tic_meta == 0 {
             return Ok(());
         }
-        let mut entries = Vec::with_capacity(original.image_slots.len());
-        for (idx, desc) in self.descriptors().iter().enumerate() {
-            let Some(slot) = find_image_slot(&original.image_slots, idx, desc.binding, desc.element)
-            else {
+        let mut entries = Vec::with_capacity(original.slots.len());
+        for slot in &original.slots {
+            if slot.storage || slot.write {
                 continue;
+            }
+            let chosen = match &slot.view {
+                Some(view) if view.surface().identity() == hdr_identity => Some(replacement),
+                Some(view) => Some(view),
+                None => None,
             };
-            if slot.storage || desc.write {
-                continue;
-            }
-            match &desc.value {
-                DescriptorValue::Texture(view)
-                | DescriptorValue::OrderedSampled(view)
-                | DescriptorValue::Combined(view, _) => {
-                    let chosen = if view.surface().identity() == hdr_identity {
-                        replacement
-                    } else {
-                        view
-                    };
-                    entries.push((slot.tic, Some(chosen)));
-                }
-                DescriptorValue::NullSampledImage => entries.push((slot.tic, None)),
-                DescriptorValue::DeferredSampled(_) => {
-                    return Err(fault(
-                        "native scene composite encountered deferred sampled image",
-                    ));
-                }
-                DescriptorValue::Sampler(_) | DescriptorValue::Buffer(_) => {}
-            }
+            entries.push((slot.tic, chosen));
         }
         if entries.is_empty() {
             return Ok(());
@@ -372,42 +348,16 @@ impl StagePacket {
             }
             uses.push(use_.clone());
         }
-        let material = replace_images(self, &request)?;
-        if original.root.image_pool_count > 0 && original.root.tic_meta != 0 {
-            let descriptors = material
-                .as_ref()
-                .map_or(&[][..], DescriptorMaterial::descriptors);
-            let mut entries = Vec::with_capacity(original.image_slots.len());
-            for (idx, desc) in descriptors.iter().enumerate() {
-                let Some(slot) =
-                    find_image_slot(&original.image_slots, idx, desc.binding, desc.element)
-                else {
-                    continue;
-                };
-                if slot.storage || desc.write {
-                    continue;
-                }
-                match &desc.value {
-                    DescriptorValue::Texture(view)
-                    | DescriptorValue::OrderedSampled(view)
-                    | DescriptorValue::Combined(view, _) => entries.push((slot.tic, Some(view))),
-                    DescriptorValue::NullSampledImage => entries.push((slot.tic, None)),
-                    DescriptorValue::DeferredSampled(_) => {
-                        return Err(fault(
-                            "native scene fork encountered deferred sampled image",
-                        ));
-                    }
-                    DescriptorValue::Sampler(_) | DescriptorValue::Buffer(_) => {}
-                }
-            }
-            if !entries.is_empty()
-                && let Some((base, count, tic_meta)) =
-                    direct.bind(device, &entries, original.root.image_pool_count)?
-            {
-                root.image_pool_base = base;
-                root.image_pool_count = count;
-                root.tic_meta = tic_meta;
-            }
+        let (storage_images, sampled_entries) = replace_images(self, original, &request)?;
+        if original.root.image_pool_count > 0
+            && original.root.tic_meta != 0
+            && !sampled_entries.is_empty()
+            && let Some((base, count, tic_meta)) =
+                direct.bind(device, &sampled_entries, original.root.image_pool_count)?
+        {
+            root.image_pool_base = base;
+            root.image_pool_count = count;
+            root.tic_meta = tic_meta;
         }
         match (request.stage, request.compaction) {
             (Stage::TileClassify | Stage::TileResolve, Some(compaction)) => {
@@ -452,8 +402,6 @@ impl StagePacket {
             .map_err(fault)?;
         let mut roots = [0; n::STAGE_COUNT];
         roots[self.artifact.stage.native_index()] = slice.address();
-        let mut materials = [const { None }; 8];
-        materials[0] = material;
         uses.push(PhysicalUse {
             range: slice,
             write: false,
@@ -468,8 +416,7 @@ impl StagePacket {
             rate_palette_push: false,
             immutable_roots: Default::default(),
             uses: uses.into(),
-            materials,
-            qualifiers: Default::default(),
+            storage_images,
             global_writes: request.stage != Stage::Pack
                 && self.artifact.interface.global_access & n::ACCESS_WRITE != 0,
         })
@@ -508,10 +455,17 @@ fn overlay(original: &Original, request: &ScenePatch<'_>) -> Result<Option<Vec<u
     Ok(Some(driver))
 }
 
-fn replace_images(
-    original: &StagePacket,
-    request: &ScenePatch<'_>,
-) -> Result<Option<DescriptorMaterial>, BootFault> {
+fn replace_images<'a>(
+    packet: &'a StagePacket,
+    original: &'a Original,
+    request: &'a ScenePatch<'a>,
+) -> Result<
+    (
+        smallvec::SmallVec<[StorageImageBinding; 4]>,
+        Vec<(u32, Option<&'a TextureView>)>,
+    ),
+    BootFault,
+> {
     let mut replacements = BTreeMap::new();
     for image in request.images {
         if replacements
@@ -521,15 +475,15 @@ fn replace_images(
             return Err(fault("duplicate native scene descriptor replacement"));
         }
     }
-    let writers = original
-        .descriptors()
+    let writers = packet
+        .storage_images
         .iter()
         .filter(|desc| desc.write)
         .count();
     if request.canonical_output
         && (request.stage != Stage::Neural
             || writers != 1
-            || original.artifact.interface.global_access & n::ACCESS_WRITE != 0)
+            || packet.artifact.interface.global_access & n::ACCESS_WRITE != 0)
     {
         return Err(fault(
             "native scene canonical writer is not qualified Neural",
@@ -539,73 +493,59 @@ fn replace_images(
         return Err(fault("native scene compute does not have one exact writer"));
     }
     let identities: std::collections::BTreeSet<_> = original
-        .descriptors()
+        .slots
         .iter()
-        .filter_map(|d| match &d.value {
-            DescriptorValue::Texture(view) => Some(view.surface().identity()),
-            _ => None,
-        })
+        .filter_map(|slot| slot.view.as_ref().map(|view| view.surface().identity()))
         .collect();
-    let mut output = Vec::with_capacity(original.descriptors().len());
-    for descriptor in original.descriptors() {
-        let Some(replacement) = replacements.remove(&(descriptor.binding, descriptor.element))
-        else {
-            if descriptor.write && !request.canonical_output {
+
+    let mut storage_images = packet.storage_images.clone();
+    for desc in &mut storage_images {
+        let Some(replacement) = replacements.remove(&(desc.binding, desc.element)) else {
+            if desc.write && !request.canonical_output {
                 return Err(fault("native scene fork leaves an original image writable"));
             }
-            output.push(descriptor.clone());
             continue;
         };
-        let DescriptorValue::Texture(view) = &descriptor.value else {
-            return Err(fault(
-                "native scene descriptor replacement is not a separate image",
-            ));
-        };
-        if (descriptor.write
+        if (desc.write
             && (request.canonical_output || identities.contains(&replacement.surface().identity())))
-            || !compatible(view, replacement)
+            || !compatible(&desc.view, replacement)
         {
             return Err(fault(
                 "native scene replacement image authority or view class",
             ));
         }
-        output.push(Descriptor {
-            value: DescriptorValue::Texture(replacement.clone()),
-            ..descriptor.clone()
-        });
+        desc.view = replacement.clone();
+        desc.overwrite = false;
     }
+
+    let mut sampled_entries = Vec::with_capacity(original.slots.len());
+    for slot in &original.slots {
+        if slot.storage || slot.write {
+            continue;
+        }
+        if let Some(replacement) = replacements.remove(&(slot.binding, slot.element)) {
+            let Some(old) = &slot.view else {
+                return Err(fault(
+                    "native scene descriptor replacement has no original sampled view",
+                ));
+            };
+            if !compatible(old, replacement) {
+                return Err(fault(
+                    "native scene replacement image authority or view class",
+                ));
+            }
+            sampled_entries.push((slot.tic, Some(replacement)));
+        } else {
+            sampled_entries.push((slot.tic, slot.view.as_ref()));
+        }
+    }
+
     if !replacements.is_empty() {
         return Err(fault(
             "native scene descriptor replacement has no original slot",
         ));
     }
-    Ok(if request.images.is_empty() {
-        original.material.clone()
-    } else {
-        let material = original
-            .material
-            .as_ref()
-            .ok_or_else(|| fault("native scene replacement has no original material"))?;
-        Some(material.with_replaced_descriptors(output).map_err(fault)?)
-    })
-}
-
-fn find_image_slot(
-    slots: &[ImageSlot],
-    hint: usize,
-    binding: u32,
-    element: u32,
-) -> Option<ImageSlot> {
-    if let Some(&slot) = slots.get(hint)
-        && slot.binding == binding
-        && slot.element == element
-    {
-        return Some(slot);
-    }
-    slots
-        .iter()
-        .copied()
-        .find(|slot| slot.binding == binding && slot.element == element)
+    Ok((storage_images, sampled_entries))
 }
 
 fn compatible(old: &TextureView, new: &TextureView) -> bool {

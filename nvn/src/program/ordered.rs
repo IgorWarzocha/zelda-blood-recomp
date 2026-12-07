@@ -3,8 +3,8 @@ use super::{
     fusion::{CacheKey, DeferredLink, Fragment, Linked, PreparedLink},
 };
 use crate::{
-    DescriptorMaterial, Device, Error, MaterialBinding, PhysicalAccesses, PhysicalSlice, Program,
-    Surface, TextureAccess, TextureEffectRows, TextureEffects, allocation::Span, commands::Op,
+    Device, Error, PhysicalAccesses, PhysicalSlice, Program, Surface, TextureAccess,
+    TextureEffectRows, TextureEffects, allocation::Span, commands::Op,
     image_footprint::ImageFootprint, tiling,
 };
 use platform::fast_hash::FastHashSet;
@@ -70,7 +70,6 @@ pub struct AccessPoint {
     // commands need a separately accumulated image effect.
     pub physical: PhysicalAccesses,
     step_images: Option<Arc<TextureEffects>>,
-    has_materials: bool,
 }
 
 impl AccessPoint {
@@ -78,20 +77,6 @@ impl AccessPoint {
         match self.physical.launch_owner() {
             Some(launch) => launch.local_accesses(),
             None => self.step_images.as_ref().map(TextureEffectRows::from),
-        }
-    }
-
-    pub fn materials(&self) -> &[Option<DescriptorMaterial>] {
-        match self.physical.launch_owner() {
-            Some(launch) if self.has_materials => launch.materials(),
-            _ => &[],
-        }
-    }
-
-    pub fn qualifiers(&self) -> &[Arc<dyn crate::TextureQualifier>] {
-        match self.physical.launch_owner() {
-            Some(launch) => launch.qualifiers(),
-            None => &[],
         }
     }
 }
@@ -108,20 +93,12 @@ pub struct AliasTransfer<'a> {
     pub replica: Option<&'a crate::ImageReplica>,
 }
 
-#[derive(Clone)]
-pub struct LaunchMaterials {
-    pub at: usize,
-    pub bindings: Vec<MaterialBinding>,
-}
-
 impl Device {
-    /// Link operation-local material receipts and alias bridges without
-    /// recording a physical buffer on a miss.
+    /// Link alias bridges without recording a physical buffer on a miss.
     pub(super) fn link_ordered(
         &self,
         original: &Program,
         transfers: &[AliasTransfer<'_>],
-        launches: &[LaunchMaterials],
         report_demands: &[PhysicalSlice],
     ) -> Result<Linked, Error> {
         let program = &original.0;
@@ -134,18 +111,7 @@ impl Device {
                 .last()
                 .is_some_and(|t| t.before >= program.source.ops.len())
             || transfers.windows(2).any(|w| w[0].before > w[1].before)
-            || if program.owns_predicate_selection() {
-                !launches.is_empty()
-            } else {
-                !program._launches.is_empty()
-                    || !program
-                        .source
-                        .metadata()
-                        .late_launches
-                        .iter()
-                        .copied()
-                        .eq(launches.iter().map(|l| l.at))
-            }
+            || (!program.owns_predicate_selection() && !program._launches.is_empty())
         {
             return Err(Error::Invalid("invalid native alias positions"));
         }
@@ -155,7 +121,7 @@ impl Device {
             && !program.source.metadata().has_scene
             && let super::Product::Linking(Some(cache)) = &program.product
         {
-            let key = Encodings::key(launches, report_cuts.clone());
+            let key = Encodings::key(report_cuts.clone());
             if cache.is_populated()
                 && let Some(bound) = cache.lookup(&key)?
             {
@@ -165,17 +131,16 @@ impl Device {
         } else {
             None
         };
-        self.link_variant(program, transfers, launches, report_cuts)
+        self.link_variant(program, transfers, report_cuts)
             .map(|fragment| Linked::New(fragment, key))
     }
 
     /// Validate positions, mapping cut and encoding cache synchronously, then
-    /// defer `Launch::bind_materials` + `r.insert_alias` onto `RecordingPool`.
+    /// defer `r.insert_alias` onto `RecordingPool`.
     pub(super) fn prepare_link_ordered(
         &self,
         original: &Program,
         transfers: Vec<tiling::OwnedAliasTransfer>,
-        launches: Vec<LaunchMaterials>,
         report_demands: &[PhysicalSlice],
     ) -> Result<PreparedLink, Error> {
         let program = &original.0;
@@ -188,18 +153,7 @@ impl Device {
                 .last()
                 .is_some_and(|t| t.before >= program.source.ops.len())
             || transfers.windows(2).any(|w| w[0].before > w[1].before)
-            || if program.owns_predicate_selection() {
-                !launches.is_empty()
-            } else {
-                !program._launches.is_empty()
-                    || !program
-                        .source
-                        .metadata()
-                        .late_launches
-                        .iter()
-                        .copied()
-                        .eq(launches.iter().map(|l| l.at))
-            }
+            || (!program.owns_predicate_selection() && !program._launches.is_empty())
         {
             return Err(Error::Invalid("invalid native alias positions"));
         }
@@ -210,7 +164,7 @@ impl Device {
             && let super::Product::Linking(Some(cache)) = &program.product
         {
             if cache.is_populated() {
-                let key = Encodings::key(&launches, report_cuts.clone());
+                let key = Encodings::key(report_cuts.clone());
                 if let Some(bound) = cache.lookup(&key)? {
                     return Ok(PreparedLink::Cached(bound));
                 }
@@ -225,7 +179,6 @@ impl Device {
             DeferredLink {
                 program: original.clone(),
                 transfers,
-                launches,
                 report_cuts,
             },
             key,
@@ -236,16 +189,9 @@ impl Device {
         &self,
         program: &super::Compiled,
         transfers: &[AliasTransfer<'_>],
-        launches: &[LaunchMaterials],
         report_cuts: Box<[super::observation::ReportSelection]>,
     ) -> Result<Fragment, Error> {
-        link_variant_with_shared(
-            &self.preparation.0,
-            program,
-            transfers,
-            launches,
-            report_cuts,
-        )
+        link_variant_with_shared(&self.preparation.0, program, transfers, report_cuts)
     }
 }
 
@@ -258,37 +204,19 @@ pub(super) fn link_variant_shared(
         .iter()
         .map(tiling::OwnedAliasTransfer::as_transfer)
         .collect();
-    link_variant_with_shared(
-        prep,
-        &deferred.program.0,
-        &transfers,
-        &deferred.launches,
-        deferred.report_cuts,
-    )
+    link_variant_with_shared(prep, &deferred.program.0, &transfers, deferred.report_cuts)
 }
 
 fn link_variant_with_shared(
     prep: &crate::preparation::Shared,
     program: &super::Compiled,
     transfers: &[AliasTransfer<'_>],
-    launches: &[LaunchMaterials],
     report_cuts: Box<[super::observation::ReportSelection]>,
 ) -> Result<Fragment, Error> {
     let replacements = if program.owns_predicate_selection() {
-        // An all-Run batch still owns its operation-local material
-        // selections. Condition presence is not the binding witness.
         program._launches.lend_gate()?
     } else {
-        let bound = launches
-            .iter()
-            .map(|choice| {
-                let Op::Launch(launch) = &program.source.ops[choice.at] else {
-                    return Err(Error::Invalid("ordered material is not a launch"));
-                };
-                launch.bind_materials(&choice.bindings).map(Op::Launch)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        super::LaunchOps::Ordered(bound)
+        super::LaunchOps::Ordered(Vec::new())
     };
     let mut parts = Vec::new();
     for group in transfers.chunk_by(|a, b| a.before == b.before) {
@@ -347,16 +275,9 @@ fn link_variant_with_shared(
 pub(super) fn interleaved_positions<'a>(
     source: &'a super::Source,
     parts: &'a [(usize, Vec<Op>)],
-    replacements: &'a [Op],
+    _replacements: &'a [Op],
 ) -> impl Iterator<Item = (&'a Op, bool, usize)> {
     let mut parts = parts.iter().peekable();
-    let mut replacements = source
-        .metadata()
-        .late_launches
-        .iter()
-        .copied()
-        .zip(replacements)
-        .peekable();
     source
         .ops
         .iter()
@@ -365,15 +286,12 @@ pub(super) fn interleaved_positions<'a>(
             let prefix = parts
                 .next_if(|(at, _)| *at == index)
                 .map_or(&[][..], |(_, ops)| ops.as_slice());
-            let op = replacements
-                .next_if(|(at, _)| *at == index)
-                .map_or(original, |(_, op)| op);
             // Bridges preserve representations before the original action.
             // They must run even when a guest condition skips that action.
             prefix
                 .iter()
                 .map(move |op| (op, false, index))
-                .chain(std::iter::once((op, true, index)))
+                .chain(std::iter::once((original, true, index)))
         })
 }
 
@@ -383,20 +301,18 @@ pub(super) struct Publication {
     pub timestamps: Vec<usize>,
     pub report_outputs: OnceLock<super::observation::ReportOutputs>,
     pub local: Vec<Surface>,
-    pub materials: Vec<Arc<[Surface]>>,
-    pub import_materials: Vec<crate::descriptor::SurfaceSlice>,
     pub writes: Vec<TextureAccess>,
 }
 
 pub(super) fn collect(
     ops: &[Op],
     raw: &Arc<super::accesses::Rows>,
-) -> (Vec<AccessPoint>, Publication, Vec<usize>, bool) {
+) -> (Vec<AccessPoint>, Publication, bool) {
     #[inline]
-    fn insert_small<T: Copy + Eq + std::hash::Hash, const N: usize>(
-        inline: &mut smallvec::SmallVec<[T; N]>,
-        overflow: &mut Option<FastHashSet<T>>,
-        value: T,
+    fn insert_small(
+        inline: &mut smallvec::SmallVec<[u64; 16]>,
+        overflow: &mut Option<FastHashSet<u64>>,
+        value: u64,
     ) -> bool {
         if let Some(set) = overflow {
             return set.insert(value);
@@ -404,10 +320,10 @@ pub(super) fn collect(
         if inline.contains(&value) {
             return false;
         }
-        if inline.len() < N {
+        if inline.len() < 16 {
             inline.push(value);
         } else {
-            let mut set = FastHashSet::with_capacity_and_hasher(N * 2, Default::default());
+            let mut set = FastHashSet::with_capacity_and_hasher(32, Default::default());
             for &existing in inline.iter() {
                 set.insert(existing);
             }
@@ -422,12 +338,7 @@ pub(super) fn collect(
     let mut local_inline = smallvec::SmallVec::<[u64; 16]>::new();
     let mut local_overflow = None;
     let mut step = ImageFootprint::default();
-    let mut seen_materials_inline = smallvec::SmallVec::<[usize; 16]>::new();
-    let mut seen_materials_overflow = None;
-    let mut seen_imports_inline = smallvec::SmallVec::<[(usize, usize); 8]>::new();
-    let mut seen_imports_overflow = None;
     let mut points = Vec::with_capacity(ops.len());
-    let mut late_launches = Vec::new();
     let mut has_scene = false;
     let mut cursor = 0;
     for (index, op) in ops.iter().enumerate() {
@@ -441,15 +352,6 @@ pub(super) fn collect(
             (!rows.is_empty()).then(|| Arc::new(TextureEffects::new(rows)))
         } else {
             None
-        };
-        let has_materials = match op {
-            Op::Launch(launch) => {
-                if launch.needs_materials() {
-                    late_launches.push(index);
-                }
-                launch.has_materials()
-            }
-            _ => false,
         };
         let begin = cursor;
         while raw.get(cursor).is_some_and(|row| row.index == index) {
@@ -471,41 +373,10 @@ pub(super) fn collect(
             index,
             physical,
             step_images,
-            has_materials,
         };
         let images = point.images();
-        if point.physical.is_empty() && images.is_none() && !has_materials {
+        if point.physical.is_empty() && images.is_none() {
             continue;
-        }
-        // Publication needs membership at surface granularity and geometry
-        // only for writes. Alias planning still gets *every* use at its op.
-        for group in point.materials().iter().flatten().filter(|g| {
-            insert_small(
-                &mut seen_materials_inline,
-                &mut seen_materials_overflow,
-                g.identity(),
-            )
-        }) {
-            for surfaces in group.import_surfaces() {
-                if !surfaces.is_empty()
-                    && insert_small(
-                        &mut seen_imports_inline,
-                        &mut seen_imports_overflow,
-                        surfaces.dedup_key(),
-                    )
-                {
-                    publication.import_materials.push(surfaces);
-                }
-            }
-            for surfaces in group
-                .mandatory_surfaces()
-                .filter(|surfaces| !surfaces.is_empty())
-            {
-                publication.materials.push(surfaces.clone());
-            }
-            for access in group.texture_writes() {
-                writes.add(&access.surface, access.region, false, true, false);
-            }
         }
         for access in images.into_iter().flat_map(|effects| effects.iter()) {
             if insert_small(
@@ -523,5 +394,5 @@ pub(super) fn collect(
     }
     debug_assert_eq!(cursor, raw.len(), "footprint has no consuming operation");
     publication.writes = writes.finish();
-    (points, publication, late_launches, has_scene)
+    (points, publication, has_scene)
 }

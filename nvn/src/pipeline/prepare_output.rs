@@ -295,7 +295,6 @@ impl GraphicsPriming {
             scissor: area,
             raster_values: Some(raster),
             vertices: Arc::from([]),
-            binding_layouts: Default::default(),
             vertex_input: None,
             index: None,
             args: DrawArgs::Mesh { groups: [1; 3] },
@@ -505,7 +504,6 @@ impl crate::Preparation {
             scissor: area,
             raster_values: Some(profile.raster),
             vertices,
-            binding_layouts: Default::default(),
             vertex_input,
             index: None,
             args: if mesh {
@@ -591,15 +589,11 @@ fn record_fragment_draw(
         .as_ref()
         .expect("priming raster operands");
     declaration.check(raster, &ctx.caps)?;
-    let snapshot = ctx
-        .renderer
-        .graphics_heap_snapshot(&heap.vk, &[], &[], &[], &[])
-        .map_err(|e| Error::Loader(format!("fragment output descriptor heap: {e:?}")))?;
     let d = &ctx.vk;
     unsafe {
         d.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default())?;
         d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, executable);
-        snapshot.bind(cmd, &[0; 64], false);
+        heap.vk.bind_direct(cmd, &[0; 64], false);
         for target in draw
             .colors
             .iter()

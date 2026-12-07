@@ -180,9 +180,19 @@ impl Preparation {
         let Some(desc) = view.0.heap[usize::from(storage)].as_ref() else {
             return Ok(());
         };
+        if view.surface().pending_seed().is_some() {
+            self.context().push_direct_seed(view.surface());
+        }
         self.context()
             .renderer
             .direct_place(false, index, desc)
+            .map_err(|e| Error::Loader(format!("retained graphics descriptor heap: {e:?}")))
+    }
+
+    pub fn clear_direct_image(&self, index: u32) -> Result<(), Error> {
+        self.context()
+            .renderer
+            .direct_clear(false, index)
             .map_err(|e| Error::Loader(format!("retained graphics descriptor heap: {e:?}")))
     }
 

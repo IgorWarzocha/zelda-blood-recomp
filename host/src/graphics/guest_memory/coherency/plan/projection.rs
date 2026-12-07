@@ -29,9 +29,6 @@ impl PlanProjection {
             format_args!("source={source} role={role}"),
         );
         let inputs = program.sealed_cpu_inputs()?;
-        if !self.pools.mapping.current() {
-            return None;
-        }
         let pools = self.pools.geometry();
         let buffers = buffers::Buffers::new(pools.index, inputs).ok()?;
         let epoch = self.images.install_epoch();
@@ -42,7 +39,6 @@ impl PlanProjection {
             Arc::new(buffers),
             lifetime,
             epoch,
-            true,
         );
         plan.ok().map(|plan| (source, plan))
     }

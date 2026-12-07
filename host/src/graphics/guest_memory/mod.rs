@@ -426,6 +426,10 @@ impl Resources {
             .drain(&self.coherence.authority, &mut self.aliases);
     }
 
+    pub(in crate::graphics) fn attach_preparation(&self, prep: nvn::Preparation) {
+        self.descriptors.attach_preparation(prep);
+    }
+
     pub(in crate::graphics) fn descriptor_objects(&self) -> descriptor::DescriptorObjects {
         self.descriptors.objects.clone()
     }
@@ -440,18 +444,17 @@ pub(in crate::graphics) struct ReadOwners {
     pools: pool::ReadPools,
     descriptors: std::sync::Arc<descriptor::Book>,
     images: residency::Registry,
-    scope: std::sync::Arc<descriptor::Scope>,
+    storage_generation: u64,
 }
 
 impl Resources {
     pub(in crate::graphics) fn read_owners(&self) -> Result<ReadOwners, BootFault> {
-        let descriptors = self.descriptors.reader()?;
-        let scope = descriptors.scope(&self.pools.descriptor_map.stamp())?;
+        let (descriptors, storage_generation) = self.descriptors.reader()?;
         Ok(ReadOwners {
             pools: self.pools.reader(),
             descriptors,
             images: self.images.clone(),
-            scope,
+            storage_generation,
         })
     }
 }
@@ -462,9 +465,7 @@ pub(in crate::graphics) use coherency::{
 };
 pub(in crate::graphics) use descriptor::Descriptors;
 pub(super) use descriptor::{
-    Cached as DescriptorCached, DescriptorIdentity, DescriptorObjects, DescriptorPool,
-    DescriptorStamp, DescriptorTexture, DescriptorWitness, Scope as DescriptorScope, TexturePage,
-    TexturePageKey, TexturePageSource, lookup_descriptor_pool,
+    DescriptorObjects, DescriptorPool, DescriptorTexture, lookup_descriptor_pool,
 };
 pub(super) use pool::EventWord;
 pub(in crate::graphics) use pool::{BufferDirectory, BufferObjects, PoolObjects};
@@ -490,7 +491,7 @@ pub(super) fn invoke(
     if state.texture_call(&mut guest.device, call, name)? {
         return Ok(true);
     }
-    state.descriptor_call(call, name)
+    state.descriptor_call(&guest.device, call, name)
 }
 
 fn unsupported(name: &str, feature: impl std::fmt::Display) -> BootFault {

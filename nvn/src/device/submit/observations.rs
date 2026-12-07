@@ -107,7 +107,7 @@ impl Device {
     /// Scheduling permission only. The accepted physical sequence and current
     /// CPU publication still have to establish their own exact proofs.
     pub fn can_nominate_report_points(&self) -> bool {
-        self.new_images.is_empty() && !self.preparation.0.fault.tracing()
+        self.ctx.new_images_is_empty() && !self.preparation.0.fault.tracing()
     }
 }
 

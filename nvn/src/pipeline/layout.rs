@@ -41,6 +41,28 @@ impl BindingLayout {
         rows.into()
     }
 
+    /// Compute pipeline schema: runtime bindings collapse to count 0 when the
+    /// compute heap route applies; storage-only compute keeps exact counts.
+    pub fn compute_schema(rows: &[Self], caps: &crate::GpuCaps) -> Arc<[Self]> {
+        if !Self::compute_heap(rows, caps) {
+            return Arc::from(rows);
+        }
+        rows.iter().map(|row| row.heap_row()).collect()
+    }
+
+    /// Combine per-stage graphics binding layouts into one executable schema.
+    pub fn graphics_combination(
+        stages: [Option<&[Self]>; 4],
+        caps: &crate::GpuCaps,
+    ) -> Arc<[Self]> {
+        let rows: Vec<_> = stages
+            .into_iter()
+            .flatten()
+            .flat_map(|stage| stage.iter().copied())
+            .collect();
+        Self::graphics_schema(&rows, caps)
+    }
+
     /// Reserve capacity once in the original stage combination's scalar schema.
     /// The invocation directory, not this reservation, controls lookup.
     pub fn bucket_arrays(rows: &mut [Self], caps: &crate::GpuCaps) {

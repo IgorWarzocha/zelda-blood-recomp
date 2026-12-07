@@ -129,31 +129,6 @@ impl Index {
         }
         Ok(spans)
     }
-    pub fn descriptor_spans(
-        &self,
-        pool: &Pool,
-        offset: u64,
-        size: u64,
-    ) -> Vec<(u64, u64, u64, u64)> {
-        let address = pool.address + offset;
-        if !pool.is_virtual() {
-            return vec![(address, pool.serial, offset, size)];
-        }
-        let end = address + size;
-        self.pages
-            .range((address & !(PAGE - 1))..end)
-            .map(|(&va, (p, backing))| {
-                let start = va.max(address);
-                (
-                    start,
-                    p.serial,
-                    backing + start - va,
-                    end.min(va + PAGE) - start,
-                )
-            })
-            .collect()
-    }
-
     /// Native validation establishes complete mappings, including virtual
     /// aliases. Coherency only selects independently CPU-backed intersections.
     pub fn cpu_aliases(
@@ -205,6 +180,6 @@ impl Index {
 
 impl Pools {
     pub fn descriptor_map_revision(&self) -> u64 {
-        self.descriptor_map.number()
+        self.descriptor_map
     }
 }

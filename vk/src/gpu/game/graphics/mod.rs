@@ -50,9 +50,7 @@ pub use packet::{
 };
 pub use retained_device::{GeneratedCommandsCaps, GpuCaps, HostImportedMemory, RetainedDevice};
 pub use retained_heap::{
-    GraphicsHeapArray, GraphicsHeapArrayOwner, GraphicsHeapBindingArray,
-    GraphicsHeapBindingProduct, GraphicsHeapIdentity, GraphicsHeapPlan, GraphicsHeapSnapshot,
-    HeapDescriptor, OrdinalOperand, TAPE_ORDINAL_END, reserve_image_pool, reserve_image_slots,
+    DirectHeapBinding, GraphicsHeapPlan, HeapDescriptor, reserve_image_pool, reserve_image_slots,
     reserve_sampler_pool,
 };
 pub use samplers::{QualifiedSampler, RetainedSampler, SamplerOptions, SamplerViewRequirements};

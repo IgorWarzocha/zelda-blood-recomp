@@ -84,6 +84,7 @@ impl Surface {
         debug_assert!(slot.is_none());
         *slot = Some(initial);
         self.0.seed.store(INLINE_SEED, Ordering::Release);
+        self.0.ctx.push_direct_seed(self);
     }
 
     pub(crate) fn initial_command(&self) -> vk::CommandBuffer {

@@ -49,28 +49,13 @@ mod diagnostic {
 
     pub(crate) fn ops_match(ops: &[Op], query: &impl ResourceQuery) -> Option<ResourceMatch> {
         for (index, op) in ops.iter().enumerate() {
-            if let Op::Launch(launch) = op {
-                if launch
+            if let Op::Launch(launch) = op
+                && launch
                     .physical_accesses()
                     .iter()
                     .any(|r| query.physical(r.address, r.size))
-                {
-                    return Some(ResourceMatch::at("physical_access", Some(index), None, ops));
-                }
-                if let Some((material, owner)) = launch
-                    .materials()
-                    .iter()
-                    .flatten()
-                    .enumerate()
-                    .find(|(_, m)| query.material(m))
-                {
-                    return Some(ResourceMatch::at(
-                        owner.resource_role(query),
-                        Some(index),
-                        Some(material),
-                        ops,
-                    ));
-                }
+            {
+                return Some(ResourceMatch::at("physical_access", Some(index), None, ops));
             }
             let mut images = ImageFootprint::default();
             images.op(op);
@@ -84,9 +69,7 @@ mod diagnostic {
 pub use diagnostic::ResourceMatch;
 pub(crate) use diagnostic::ops_match;
 
-use crate::{
-    DescriptorMaterial, Draw, ShaderPacket, Surface, commands::Op, image_footprint::ImageFootprint,
-};
+use crate::{Draw, ShaderPacket, Surface, commands::Op, image_footprint::ImageFootprint};
 
 #[derive(Clone, Copy)]
 pub struct ImageStorage {
@@ -100,26 +83,15 @@ pub trait ResourceQuery {
     fn physical(&self, address: u64, bytes: u64) -> bool;
     fn logical(&self, address: u64, bytes: u64) -> bool;
     fn storage(&self, image: ImageStorage) -> bool;
-    fn material(&self, material: &DescriptorMaterial) -> bool
-    where
-        Self: Sized,
-    {
-        material.refers_to(self)
-    }
 }
 
 pub(crate) fn ops_refer(ops: &[Op], query: &impl ResourceQuery) -> bool {
     ops.iter().any(|op| {
         if let Op::Launch(launch) = op
-            && (launch
+            && launch
                 .physical_accesses()
                 .iter()
                 .any(|r| query.physical(r.address, r.size))
-                || launch
-                    .materials()
-                    .iter()
-                    .flatten()
-                    .any(|material| query.material(material)))
         {
             return true;
         }
@@ -134,10 +106,9 @@ pub(crate) fn ops_refer(ops: &[Op], query: &impl ResourceQuery) -> bool {
 
 impl ShaderPacket {
     pub fn refers_to(&self, query: &impl ResourceQuery) -> bool {
-        self.materials
+        self.storage_images
             .iter()
-            .flatten()
-            .any(|material| query.material(material))
+            .any(|img| query.surface(img.view.surface()))
             || self
                 .uses
                 .iter()

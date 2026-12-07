@@ -155,7 +155,6 @@ impl Plans {
             buffers,
             lifetime,
             image_epoch,
-            false,
         )?;
         if !program.set_client_plan(plan.clone()) {
             self.inserted = self.inserted.wrapping_add(1);
@@ -209,7 +208,6 @@ impl Plan {
         buffers: Arc<buffers::Buffers>,
         lifetime: Weak<dyn Send + Sync>,
         image_epoch: u64,
-        preselect: bool,
     ) -> Result<Arc<Self>, BootFault> {
         let mut plan = Self {
             lifetime,
@@ -248,20 +246,13 @@ impl Plan {
                 Default::default()
             };
             // Drop the global `images.entries()` mutex immediately before physical
-            // pool classification, WriterProof::admit, and selector preselection.
+            // pool classification and WriterProof::admit.
             drop(entries);
             (writes_mapping, alias_meta)
         } else {
             (residency::MappingProof::default(), Default::default())
         };
-        let aliases = residency::AliasPoints::finalize(
-            pools,
-            images,
-            program,
-            alias_meta,
-            image_epoch,
-            preselect,
-        );
+        let aliases = residency::AliasPoints::finalize(pools, program, alias_meta);
         plan.aliases = aliases.points;
         plan.missing_image = aliases.missing;
         plan.missing_surfaces = aliases.missing_surfaces;

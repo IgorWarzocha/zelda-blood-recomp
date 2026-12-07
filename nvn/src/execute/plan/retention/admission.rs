@@ -57,33 +57,17 @@ impl Cache {
             return hit.lend();
         }
         if let Some(entry) = state.rows.get(&key) {
-            if !entry.value.expired_material() {
+            if !entry.value.expired_storage() {
                 return Ok(result);
             }
-            // A weak original wrapper is no longer qualified. A newly
-            // admitted exact key may replace that inactive nomination.
             retired.extend(state.remove(key));
         }
-        if result.product.bound.as_deref().is_some_and(
-            |bound| matches!(bound, Bound::Heap(heap) if !heap.snapshot.optionally_retainable()),
-        ) {
-            // Execute the already built result. Return a cached table loan
-            // rather than rebuilding or stranding the budget in dead recipes.
-            self.reclaim_one(key, &mut state, &mut retired, Pressure::Tables);
-            return Ok(result);
-        }
-        let host = result.product.bytes(packet);
-        let heap = result
-            .product
-            .bound
-            .as_ref()
-            .map_or(0, |b| b.retained_heap_bytes());
+        let host = result.product.bytes();
+        let heap = 0u64;
         let host_limit = self.host_limit() / SHARDS;
-        if host > host_limit || heap > HEAP_LIMIT {
+        if host > host_limit {
             return Ok(result);
         }
-        // A pressure shrink is retired in bounded maintenance cohorts, not
-        // by the first required draw arriving at an over-limit shard.
         if state.host > host_limit {
             return Ok(result);
         }
@@ -92,12 +76,9 @@ impl Cache {
             watch.image_identity(&image.surface);
         }
         let retains_backing = result.product.set_backing();
-        for material in packet.materials.iter().flatten() {
-            material.watch_launch_plan(&mut watch, retains_backing);
-            if retains_backing {
-                for surface in material.read_surfaces().chain(material.written_surfaces()) {
-                    watch.image(surface);
-                }
+        if retains_backing {
+            for img in &packet.storage_images {
+                watch.image(img.view.surface());
             }
         }
         // Include conservative bucket slack and recency nodes, not just the
@@ -168,16 +149,9 @@ impl Cache {
         let use_clock = self.tick();
         state.host += host;
         state.heap += heap;
-        let has_shared_products = matches!(
-            result.product.bound.as_deref(),
-            Some(Bound::Heap(heap)) if heap.snapshot.has_shared_products()
-        );
         state.order.insert((use_clock, key));
         if backing.is_some() {
             state.backing_order.insert((use_clock, key));
-        }
-        if has_shared_products {
-            state.tables_order.insert((use_clock, key));
         }
         state.rows.insert(
             key,
@@ -187,7 +161,6 @@ impl Cache {
                 use_clock,
                 host,
                 heap,
-                has_shared_products,
                 watch,
                 _backing: backing,
             },

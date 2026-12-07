@@ -308,7 +308,7 @@ impl State {
     pub(in crate::graphics) fn publish_graphics_startup(
         &mut self,
         result: Option<GraphicsStartupProduct>,
-    ) -> Option<(Arc<n::Artifact>, nvn::DescriptorLayout)> {
+    ) -> Option<(Arc<n::Artifact>, Arc<[nvn::BindingLayout]>)> {
         let prepared = result?;
         let layout = stage_layout(prepared.artifact.stage, &prepared.spec);
         self.compilation.get_mut().unwrap().install_startup(

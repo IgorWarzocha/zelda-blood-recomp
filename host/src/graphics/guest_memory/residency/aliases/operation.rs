@@ -7,7 +7,7 @@ pub(super) enum Raw<'a> {
 }
 
 pub(super) enum Images<'a> {
-    Point(&'a AliasPoint, Option<&'a selection::Prepared>),
+    Point(&'a AliasPoint),
     Single(rows::Group<'a>),
 }
 
@@ -282,7 +282,7 @@ impl Cut<'_> {
         raw_writes.clear();
         if *program_raw_clean {
             let has_writes = match &images {
-                Images::Point(point, _) => point.has_raw_writes,
+                Images::Point(point) => point.has_raw_writes,
                 Images::Single(_) => matches!(raw, Raw::Program(_)),
             };
             if has_writes && let Raw::Program(program) = raw {
@@ -302,7 +302,7 @@ impl Cut<'_> {
                 0
             };
             let (accepted_clean, pending_clean) = match &images {
-                Images::Point(point, _) => {
+                Images::Point(point) => {
                     if point.raw_envelope.is_none() {
                         (true, true)
                     } else {
@@ -367,7 +367,7 @@ impl Cut<'_> {
             };
             if accepted_clean && pending_clean {
                 let has_writes = match &images {
-                    Images::Point(point, _) => point.has_raw_writes,
+                    Images::Point(point) => point.has_raw_writes,
                     Images::Single(_) => matches!(raw, Raw::Program(_)),
                 };
                 if has_writes && let Raw::Program(program) = raw {
@@ -493,7 +493,7 @@ impl Cut<'_> {
                 if !accepted_clean
                     && !any_bridge_candidate.get()
                     && accepted_gen != 0
-                    && let Images::Point(point, _) = &images
+                    && let Images::Point(point) = &images
                 {
                     point
                         .clean_accepted_gen
@@ -511,18 +511,17 @@ impl Cut<'_> {
         let mut cpu_inputs = smallvec::SmallVec::<[&rows::CpuInput; 2]>::new();
         let allow_exclusive_skip = raw_writes.is_empty() || writers.is_some();
         match images {
-            Images::Point(point, selected) => {
-                point.visit_groups_cached(selected, &self.state.replicas, |group| {
+            Images::Point(point) => {
+                point.visit_groups(|group| {
                     cpu_inputs.extend(&group.effect.cpu_inputs);
                     if self.state.replicas.group_ready(group) {
-                        return true;
+                        return;
                     }
                     if allow_exclusive_skip && self.state.replicas.group_exclusive_ready(group) {
                         exclusive_skipped.push(group);
-                        return false;
+                        return;
                     }
                     unready.push(group);
-                    false
                 });
             }
             Images::Single(group) => {
@@ -639,20 +638,14 @@ impl Cut<'_> {
                 });
                 if bridged && diag::active() {
                     let dst_fmt = image.geometry.region.as_deref().ok().map(|r| r.vk_format());
-                    let (op_index, has_selection, materials_len) = match &images {
-                        Images::Point(point, _) => {
-                            (point.index, point.selection, point.materials().len())
-                        }
-                        Images::Single(_) => (usize::MAX, false, 0),
+                    let op_index = match &images {
+                        Images::Point(point) => point.index,
+                        Images::Single(_) => usize::MAX,
                     };
                     let group_len = group.all().count();
-                    self.state.diag.record_op_bridge(
-                        op_index,
-                        has_selection,
-                        materials_len,
-                        group_len,
-                        dst_fmt,
-                    );
+                    self.state
+                        .diag
+                        .record_op_bridge(op_index, false, 0, group_len, dst_fmt);
                     if let Some(reason) = reject {
                         self.state.diag.record_direct_reject(reason);
                         let src_fmt = image
@@ -851,6 +844,97 @@ impl Cut<'_> {
         }
         if words_mutated {
             self.state.words_gen = self.state.words_gen.wrapping_add(1);
+        }
+        Ok(work)
+    }
+
+    /// Synchronize live direct-heap-registered surfaces from any overlapping
+    /// authoritative image/raw/CPU producer in the current alias plane.
+    pub(super) fn sync_direct_images(
+        &mut self,
+        targets: &[Image],
+    ) -> Result<SealedCopies, BootFault> {
+        let mut work = Copies::default();
+        let mut synced = smallvec::SmallVec::<[usize; 4]>::new();
+        for (idx, image) in targets.iter().enumerate() {
+            let (needed, whole) = match self.state.replicas.demand(image) {
+                replicas::Demand::Ready => continue,
+                replicas::Demand::First | replicas::Demand::Full => {
+                    (image.geometry.ranges.as_slice(), true)
+                }
+                replicas::Demand::Partial(stale) => (stale, false),
+            };
+            let mut bridged = false;
+            work.acquire_image(image, !whole, |runs| {
+                if let Ok((prior, replica)) = self.direct_replica(image) {
+                    bridged = true;
+                    return Some((prior.clone(), replica));
+                }
+                self.accepted.current.visible_ranges(
+                    &self.state.pending.current,
+                    needed,
+                    |part, source| {
+                        match source {
+                            OwnerPlane::Image(prior)
+                                if prior.surface.identity() == image.surface.identity() =>
+                            {
+                                return;
+                            }
+                            OwnerPlane::Mirrored(prior) if prior.matches(&image.surface) => {
+                                return;
+                            }
+                            OwnerPlane::Image(prior) => {
+                                runs.raw(prior, part.clone());
+                            }
+                            _ => {}
+                        }
+                        bridged = true;
+                        runs.image(part);
+                    },
+                );
+                None
+            });
+            if bridged {
+                synced.push(idx);
+            }
+        }
+        let work = work.seal(self);
+        if work.is_empty() {
+            return Ok(work);
+        }
+        if diag::active() {
+            work.record_diag(&mut self.state.diag);
+        }
+        for (image, spans, to_raw) in work.groups() {
+            if to_raw {
+                self.state.pending.words.invalidate_disjoint(spans);
+            }
+            self.state.replicas.represented_elsewhere(spans, to_raw);
+            if !to_raw {
+                continue;
+            }
+            let mirror = OwnerPlane::Mirrored(image.surface.downgrade());
+            self.state.clear_raw_write_mru();
+            self.state
+                .pending
+                .current
+                .set_disjoint(spans, mirror, &self.accepted.pool_index);
+        }
+        for idx in synced {
+            let image = &targets[idx];
+            let serial = image
+                .geometry
+                .cpu
+                .as_ref()
+                .map(|(p, _)| p.serial)
+                .or_else(|| {
+                    let first = image.geometry.ranges.first()?;
+                    let last = image.geometry.ranges.last()?;
+                    self.accepted
+                        .pool_index
+                        .serial_for_range(first.start, last.end)
+                });
+            self.state.replicas.admit(image, serial);
         }
         Ok(work)
     }

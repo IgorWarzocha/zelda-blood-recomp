@@ -18,7 +18,6 @@ pub(super) struct Metadata {
     pub points: Vec<AccessPoint>,
     pub buffer_writers: usize,
     pub cpu: crate::CpuInputs,
-    pub late_launches: Vec<usize>,
     pub has_scene: bool,
 }
 
@@ -112,14 +111,13 @@ impl Source {
 
     pub fn seal(&self, footprint: Footprint) {
         let raw = self.raw.lock().unwrap().as_ref().unwrap().clone();
-        let (points, publication, late_launches, has_scene) = ordered::collect(&self.ops, &raw);
+        let (points, publication, has_scene) = ordered::collect(&self.ops, &raw);
         let (cpu, buffer_writers) = footprint.seal(&self.mappings);
         let metadata = Metadata {
             cpu,
             publication,
             points,
             buffer_writers,
-            late_launches,
             has_scene,
         };
         assert!(self.metadata.set(metadata).is_ok());
@@ -226,30 +224,6 @@ impl Source {
                     .map(|point| point.index);
                 return Some(ResourceMatch::at("local_image", operation, None, &self.ops));
             }
-            if let Some(images) = p
-                .import_materials
-                .iter()
-                .find(|images| images.iter().any(|image| query.surface(image)))
-            {
-                let owner = metadata.points.iter().find_map(|point| {
-                    point
-                        .materials()
-                        .iter()
-                        .flatten()
-                        .position(|material| {
-                            material
-                                .import_surfaces()
-                                .any(|group| group.dedup_key() == images.dedup_key())
-                        })
-                        .map(|material| (point.index, material))
-                });
-                return Some(ResourceMatch::at(
-                    "import_candidate",
-                    owner.map(|(op, _)| op),
-                    owner.map(|(_, m)| m),
-                    &self.ops,
-                ));
-            }
             for point in &metadata.points {
                 if point
                     .physical
@@ -260,20 +234,6 @@ impl Source {
                         "physical_access",
                         Some(point.index),
                         None,
-                        &self.ops,
-                    ));
-                }
-                if let Some((material, owner)) = point
-                    .materials()
-                    .iter()
-                    .flatten()
-                    .enumerate()
-                    .find(|(_, m)| query.material(m))
-                {
-                    return Some(ResourceMatch::at(
-                        owner.resource_role(query),
-                        Some(point.index),
-                        Some(material),
                         &self.ops,
                     ));
                 }
@@ -311,20 +271,12 @@ impl Source {
         let published = || {
             let metadata = self.metadata();
             let p = &metadata.publication;
-            p.local
-                .iter()
-                .chain(p.import_materials.iter().flat_map(|m| m.iter()))
-                .any(|image| query.surface(image))
+            p.local.iter().any(|image| query.surface(image))
                 || metadata.points.iter().any(|point| {
                     point
                         .physical
                         .iter()
                         .any(|r| query.physical(r.address, r.size))
-                        || point
-                            .materials()
-                            .iter()
-                            .flatten()
-                            .any(|m| query.material(m))
                 })
         };
         if self.metadata.get().is_some() {
@@ -339,72 +291,6 @@ impl Source {
                 || crate::resource_use::ops_refer(&self.ops, query)
         })
     }
-
-    /// Mandatory-only dependency query for new-submission closing-pool checks:
-    /// checks mappings, local/mandatory surfaces, physical accesses, and
-    /// mandatory material dependencies while excluding unproven bindless
-    /// ordered-slot alternatives.
-    pub fn refers_to_mandatory(&self, query: &impl ResourceQuery) -> bool {
-        if self
-            .mappings
-            .iter()
-            .any(|mapping| mapping.referred_by(query))
-        {
-            return true;
-        }
-        let published = || {
-            let metadata = self.metadata();
-            let p = &metadata.publication;
-            p.local
-                .iter()
-                .chain(p.materials.iter().flat_map(|m| m.iter()))
-                .any(|image| query.surface(image))
-                || metadata.points.iter().any(|point| {
-                    point
-                        .physical
-                        .iter()
-                        .any(|r| query.physical(r.address, r.size))
-                        || point
-                            .materials()
-                            .iter()
-                            .flatten()
-                            .any(|m| m.refers_to_mandatory(query))
-                })
-        };
-        if self.metadata.get().is_some() {
-            return published();
-        }
-        let raw = self.raw.lock().unwrap().clone();
-        raw.map_or_else(published, |raw| {
-            raw.iter()
-                .any(|r| query.physical(r.access.address, r.access.size))
-                || ops_refer_mandatory(&self.ops, query)
-        })
-    }
-}
-
-fn ops_refer_mandatory(ops: &[Op], query: &impl ResourceQuery) -> bool {
-    ops.iter().any(|op| {
-        if let Op::Launch(launch) = op
-            && (launch
-                .physical_accesses()
-                .iter()
-                .any(|r| query.physical(r.address, r.size))
-                || launch
-                    .materials()
-                    .iter()
-                    .flatten()
-                    .any(|material| material.refers_to_mandatory(query)))
-        {
-            return true;
-        }
-        let mut images = crate::image_footprint::ImageFootprint::default();
-        images.op(op);
-        images
-            .finish()
-            .iter()
-            .any(|image| query.surface(&image.surface))
-    })
 }
 
 fn next_identity() -> u64 {

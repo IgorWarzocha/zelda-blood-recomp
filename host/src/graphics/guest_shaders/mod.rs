@@ -4,9 +4,7 @@ mod artifact_flights;
 mod banks;
 mod cold_startup;
 mod compilation;
-mod descriptors;
 mod graphics;
-mod pools;
 mod prediction;
 mod program;
 mod resident;
@@ -100,7 +98,9 @@ pub(super) use graphics::GraphicsInterface;
 pub(in crate::graphics) use prediction::Nomination as ShaderLead;
 pub(super) use program::Program;
 pub(super) use resident::StagePacket;
-pub(super) use sampler::{invoke as invoke_sampler, parameters as sampler_parameters};
+pub(super) use sampler::{
+    invoke as invoke_sampler, native as sampler_native, parameters as sampler_parameters,
+};
 pub(super) use scene::scene_boundary;
 pub(super) use scene::{SceneCompaction, SceneDirectPool, SceneImage, ScenePatch};
 pub(super) use stages::{
@@ -157,10 +157,10 @@ struct Product {
     from_startup: bool,
 }
 
-/// Exact live descriptor ABI and inventory link, independent of the material
-/// rows, root address, and borrowed native pipeline.
+/// Exact live descriptor ABI and inventory link, independent of the root
+/// address and borrowed native pipeline.
 struct StageLink {
-    layout: nvn::DescriptorLayout,
+    layout: Arc<[nvn::BindingLayout]>,
     graphics_request: Option<GraphicsRequestLink>,
     runtime_directory: bool,
     rate_selector: nvn::graphics::rate_palette::Selector,

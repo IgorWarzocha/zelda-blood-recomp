@@ -424,6 +424,9 @@ impl Lane {
             },
             Ordering::Release,
         );
+        if family != ctx.family {
+            ctx.push_direct_seed(&image);
+        }
         self.pending.push_back(Producer {
             value,
             cmd,

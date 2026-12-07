@@ -60,7 +60,7 @@ impl Encoding {
             Self::waits_before(&mut self.waits, device, batch, at)?;
             if step.bridges.is_empty() && step.report_demands.is_empty() && !program.needs_linking()
             {
-                return batch.append(device, program, &[], &[]).map(|_| ());
+                return batch.append(device, program, &[]).map(|_| ());
             }
             let transfers: Vec<_> = step
                 .bridges
@@ -73,25 +73,13 @@ impl Encoding {
                 .collect();
             let transfer_count = transfers.len();
             self.count += transfer_count;
-            let launch_count = step.launches.len();
-            let reused = batch.append_observed_owned(
-                device,
-                program,
-                transfers,
-                step.launches,
-                &step.report_demands,
-            )?;
-            if platform::frame_trace::event_enabled("nvn_ordered_encoding") {
-                let bound = program.bound_launch_count();
-                let launches = launch_count + bound;
-                if launches != 0 {
-                    platform::frame_trace::event(
-                        "nvn_ordered_encoding",
-                        format_args!(
-                            "launches={launches} bound={bound} bridges={transfer_count} reused={reused}",
-                        ),
-                    );
-                }
+            let reused =
+                batch.append_observed_owned(device, program, transfers, &step.report_demands)?;
+            if platform::frame_trace::event_enabled("nvn_ordered_encoding") && transfer_count != 0 {
+                platform::frame_trace::event(
+                    "nvn_ordered_encoding",
+                    format_args!("bridges={transfer_count} reused={reused}"),
+                );
             }
             Ok(())
         })();

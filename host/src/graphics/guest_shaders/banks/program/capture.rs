@@ -160,7 +160,7 @@ impl CapturedBanks {
         program: &Program,
         input: &dyn BindingRead,
         launch: Launch,
-    ) -> Result<(Arc<Banks>, u32, SparseWrites), BootFault> {
+    ) -> Result<(Arc<Banks>, u32), BootFault> {
         let result = self.update(program, input, launch);
         if result.is_err() {
             // A later run may fault after an earlier run renewed its proof.
@@ -175,12 +175,11 @@ impl CapturedBanks {
         program: &Program,
         input: &dyn BindingRead,
         launch: Launch,
-    ) -> Result<(Arc<Banks>, u32, SparseWrites), BootFault> {
+    ) -> Result<(Arc<Banks>, u32), BootFault> {
         self.runs.resize_with(program.runs, || None);
         let mut proofs = self.runs.as_mut_slice();
         let mut changed = None;
         let mut changed_slots = 0;
-        let mut sparse = SparseWrites::default();
         let mut driver = None;
         let guest_sources = (program.guest_uniforms != 0)
             .then(|| input.table_sources(BindingTable::Uniform, program.guest_uniforms, false));
@@ -221,7 +220,6 @@ impl CapturedBanks {
                         old,
                         words,
                         *slot != 0 || self.driver == driver,
-                        &mut sparse,
                     )?;
                     let Some(bank) = bank.map(Bank::Bytes) else {
                         continue;
@@ -242,7 +240,7 @@ impl CapturedBanks {
         }
         self.driver = driver;
         let banks = self.banks.get_or_insert_with(|| Arc::new(empty())).clone();
-        Ok((banks, changed_slots, sparse))
+        Ok((banks, changed_slots))
     }
 }
 
@@ -260,7 +258,6 @@ impl Bytes {
         previous: Option<&Bank>,
         launch: [u32; 6],
         same_launch: bool,
-        stats: &mut SparseWrites,
     ) -> Result<(Option<Payload>, bool, bool), BootFault> {
         let sparse = self.sparse && input.sparse_tables();
         let prior = match previous {
@@ -363,9 +360,6 @@ impl Bytes {
                 return_sparse_scratch(words);
                 return Ok((None, false, false));
             }
-            stats.banks += 1;
-            stats.dense_bytes += self.len as u64;
-            stats.words += words.len() as u64;
             let data = intern_and_return_sparse_data(self.len, words);
             return Ok((Some(Payload::Sparse(data)), data_changed, prior.is_some()));
         }

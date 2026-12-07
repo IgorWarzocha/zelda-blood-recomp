@@ -1,7 +1,7 @@
 //! A sealed draw site owns resource shape; roots, arguments and query effects
 //! belong to each invocation. Ordered sampled choices are bound at their byte cut.
 use super::{Action, ImageUse, Pipeline, ShaderPacket, images};
-use crate::{DescriptorMaterial, Draw, Error, TextureEffectRows, descriptor::Bound};
+use crate::{Draw, Error, TextureEffectRows, descriptor::Bound};
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, Weak},
@@ -17,19 +17,6 @@ pub(crate) use retention::Cache;
 
 #[derive(Clone, Default)]
 pub struct LaunchPlan(Arc<Mutex<State>>);
-
-#[derive(Clone)]
-pub(super) struct WeakPlan(Weak<Mutex<State>>);
-impl WeakPlan {
-    pub fn upgrade(&self) -> Option<LaunchPlan> {
-        self.0.upgrade().map(LaunchPlan)
-    }
-
-    fn matches(&self, plan: &LaunchPlan) -> bool {
-        // The weak owner holds this allocation even after its State dies.
-        std::ptr::eq(self.0.as_ptr(), Arc::as_ptr(&plan.0))
-    }
-}
 
 #[derive(Default)]
 struct State {
@@ -53,12 +40,7 @@ impl Admission<'_> {
     }
 
     fn matches(&self, binding: &Binding) -> bool {
-        binding.matches(
-            self.pipeline,
-            &self.packet.materials,
-            self.action.binding_layouts(),
-            self.action,
-        )
+        binding.matches(self.pipeline, &self.packet.storage_images, self.action)
     }
 }
 
@@ -72,30 +54,18 @@ impl LaunchPlan {
         Self::default()
     }
 
-    pub(super) fn downgrade(&self) -> WeakPlan {
-        WeakPlan(Arc::downgrade(&self.0))
-    }
-
     pub(super) fn prepare(
         plan: Option<&Self>,
         p: &Pipeline,
         packet: &ShaderPacket,
         action: &Action,
     ) -> Result<Invocation, Error> {
-        let (local, binding) = if packet
-            .materials
-            .iter()
-            .flatten()
-            .any(|m| m.ordered_count() != 0)
-        {
-            let local =
-                plan.map_or_else(|| Local::capture(p, action), |site| site.local(p, action));
-            (local, None)
-        } else {
-            let binding = Self::bind(plan, p, packet, action, None)?;
-            (binding.product.local.clone(), Some(binding))
-        };
-        Ok(Invocation { local, binding })
+        let binding = Self::bind(plan, p, packet, action, None)?;
+        let local = binding.product.local.clone();
+        Ok(Invocation {
+            local,
+            binding: Some(binding),
+        })
     }
 
     fn local(&self, p: &Pipeline, action: &Action) -> Arc<Local> {
@@ -142,7 +112,6 @@ impl LaunchPlan {
             action,
             ..
         } = admission;
-        let layouts = action.binding_layouts();
         // The working set or an admitted invocation owns this binding. Current
         // material, layout, targets and device schema still qualify the loan.
         let candidates: [Option<Arc<Ready>>; 15] = {
@@ -202,14 +171,15 @@ impl LaunchPlan {
         }
         let mut key = FastHash::default();
         use std::hash::{Hash, Hasher};
-        (
-            Local::key(p, action),
-            Interface::key(p),
-            layouts.map(crate::DescriptorLayout::launch_key),
-        )
-            .hash(&mut key);
-        for material in packet.materials.iter().flatten() {
-            material.launch_key().hash(&mut key);
+        (Local::key(p, action), Interface::key(p)).hash(&mut key);
+        for img in &packet.storage_images {
+            (
+                img.binding,
+                img.element,
+                img.write,
+                Arc::as_ptr(&img.view.0) as usize,
+            )
+                .hash(&mut key);
         }
         let binding = cache.binding(key.finish(), admission)?;
         let mut site = self.0.lock().unwrap();
@@ -230,21 +200,6 @@ fn device_cache(p: &Pipeline) -> Option<Arc<Cache>> {
 }
 
 impl Invocation {
-    pub(super) fn rebind(
-        &self,
-        plan: Option<&LaunchPlan>,
-        p: &Pipeline,
-        packet: &ShaderPacket,
-        action: &Action,
-    ) -> Result<Self, Error> {
-        // Ordered resolution changes only read-only sampled rows. Attachment
-        // effects remain with their original binding owner.
-        let binding = LaunchPlan::bind(plan, p, packet, action, Some(&self.local))?;
-        Ok(Self {
-            local: self.local.clone(),
-            binding: Some(binding),
-        })
-    }
     pub(super) fn accesses<'a>(&'a self, draw: Option<&'a Draw>) -> Option<TextureEffectRows<'a>> {
         let draw = draw?;
         (!self.local.is_empty()).then(|| TextureEffectRows::attachment(&self.local, draw))

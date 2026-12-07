@@ -186,10 +186,10 @@ impl Launch {
         let mut details = String::new();
         self.pipeline.append_shader_identities(&mut details);
         match &self.action {
-            Action::Dispatch(groups, _) => {
+            Action::Dispatch(groups) => {
                 let _ = write!(details, " groups={groups:?}");
             }
-            Action::Indirect(args, _) => {
+            Action::Indirect(args) => {
                 let _ = write!(details, " indirect_args=0x{:x}", args.address());
             }
             Action::Draw(draw) => {

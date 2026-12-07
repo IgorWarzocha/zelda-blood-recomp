@@ -56,7 +56,6 @@ impl Fragment {
 pub(super) struct DeferredLink {
     pub program: Program,
     pub transfers: Vec<crate::tiling::OwnedAliasTransfer>,
-    pub launches: Vec<super::LaunchMaterials>,
     pub report_cuts: Box<[super::observation::ReportSelection]>,
 }
 
@@ -191,9 +190,8 @@ impl OrderedBatch {
         device: &Device,
         original: &Program,
         transfers: &[super::AliasTransfer<'_>],
-        launches: &[super::LaunchMaterials],
     ) -> Result<bool, Error> {
-        self.append_observed(device, original, transfers, launches, &[])
+        self.append_observed(device, original, transfers, &[])
     }
 
     /// Hints from previously blocked native reads select original report cuts.
@@ -203,10 +201,9 @@ impl OrderedBatch {
         device: &Device,
         original: &Program,
         transfers: &[super::AliasTransfer<'_>],
-        launches: &[super::LaunchMaterials],
         report_demands: &[crate::PhysicalSlice],
     ) -> Result<bool, Error> {
-        match self.append_inner(device, original, transfers, launches, report_demands) {
+        match self.append_inner(device, original, transfers, report_demands) {
             Ok(reused) => Ok(reused),
             Err(error) => {
                 self.failed = true;
@@ -253,17 +250,15 @@ impl OrderedBatch {
         Ok(())
     }
 
-    /// Owned variant that offloads `Launch::bind_materials` and `r.insert_alias`
-    /// onto `RecordingPool` worker threads when a pool is present.
+    /// Owned variant that offloads `r.insert_alias` onto `RecordingPool` worker threads.
     pub fn append_observed_owned(
         &mut self,
         device: &Device,
         original: &Program,
         transfers: Vec<crate::tiling::OwnedAliasTransfer>,
-        launches: Vec<super::LaunchMaterials>,
         report_demands: &[crate::PhysicalSlice],
     ) -> Result<bool, Error> {
-        match self.append_inner_owned(device, original, transfers, launches, report_demands) {
+        match self.append_inner_owned(device, original, transfers, report_demands) {
             Ok(reused) => Ok(reused),
             Err(error) => {
                 self.failed = true;
@@ -278,6 +273,15 @@ impl OrderedBatch {
     /// `SkipReadonly` pre-encoded chunk in a readonly run, and resets tracking
     /// after any non-readonly program.
     pub fn lend_preencoded(&mut self, device: &Device, original: &Program) -> Result<(), Error> {
+        self.lend_preencoded_step(device, original, true)
+    }
+
+    fn lend_preencoded_step(
+        &mut self,
+        device: &Device,
+        original: &Program,
+        advance_logical: bool,
+    ) -> Result<(), Error> {
         self.check_cut(device)?;
         self.flush(device, false)?;
         let readonly = original.0._bridges.is_empty()
@@ -311,10 +315,59 @@ impl OrderedBatch {
         } else if !readonly {
             self.readonly_entry_published = false;
         }
-        self.logical += 1;
+        if advance_logical {
+            self.logical += 1;
+        }
         self.summary.observe_program(original);
         self.recording.lend(original.clone());
         Ok(())
+    }
+
+    /// Scene programs (`Op::Scene`) hold single-use temporal frame leases and are
+    /// already encoded (`Product::Ready`); re-encoding them would rerun `SceneOp::record`
+    /// for the same live epoch. Compile any leading alias transfers separately first.
+    fn lend_scene_program(
+        &mut self,
+        device: &Device,
+        original: &Program,
+        transfers: &[super::AliasTransfer<'_>],
+        report_demands: &[crate::PhysicalSlice],
+    ) -> Result<(), Error> {
+        let program = &original.0;
+        if !Arc::ptr_eq(&self.context, &program.ctx) {
+            return Err(Error::WrongDevice);
+        }
+        if !matches!(program.product, super::Product::Ready(_))
+            || !program._bridges.is_empty()
+            || !program.tail.is_empty()
+            || transfers
+                .last()
+                .is_some_and(|t| t.before >= program.source.ops.len())
+            || transfers.windows(2).any(|w| w[0].before > w[1].before)
+            || (!program.owns_predicate_selection() && !program._launches.is_empty())
+        {
+            return Err(Error::Invalid("invalid native alias positions"));
+        }
+        program.validate(&device.maps)?;
+        if original.has_observation_writes()
+            && !super::observation::report_nominations(program, report_demands).is_empty()
+        {
+            return Err(Error::Invalid(
+                "scene program cannot be re-encoded for report cuts",
+            ));
+        }
+        if !transfers.is_empty() {
+            let prefix = device.compile(|r| {
+                for transfer in transfers {
+                    r.insert_alias(transfer, crate::tiling::AliasFootprint::ORDERED_ALIAS_PLAN)?;
+                }
+                Ok(())
+            })?;
+            if !prefix.0.source.ops.is_empty() {
+                self.lend_preencoded_step(device, &prefix, false)?;
+            }
+        }
+        self.lend_preencoded_step(device, original, true)
     }
 
     fn append_inner_owned(
@@ -322,12 +375,10 @@ impl OrderedBatch {
         device: &Device,
         original: &Program,
         transfers: Vec<crate::tiling::OwnedAliasTransfer>,
-        launches: Vec<super::LaunchMaterials>,
         report_demands: &[crate::PhysicalSlice],
     ) -> Result<bool, Error> {
         self.check_cut(device)?;
         if transfers.is_empty()
-            && launches.is_empty()
             && matches!(original.0.product, super::Product::Ready(_))
             && (report_demands.is_empty()
                 || !original.has_observation_writes()
@@ -336,8 +387,15 @@ impl OrderedBatch {
             self.lend_preencoded(device, original)?;
             return Ok(false);
         }
-        let prepared =
-            device.prepare_link_ordered(original, transfers, launches, report_demands)?;
+        if original.has_scene_ops() {
+            let borrowed: Vec<_> = transfers
+                .iter()
+                .map(crate::tiling::OwnedAliasTransfer::as_transfer)
+                .collect();
+            self.lend_scene_program(device, original, &borrowed, report_demands)?;
+            return Ok(false);
+        }
+        let prepared = device.prepare_link_ordered(original, transfers, report_demands)?;
         self.cut.get_or_insert_with(|| device.maps.revision());
         match prepared {
             PreparedLink::Cached(program) => {
@@ -360,12 +418,10 @@ impl OrderedBatch {
         device: &Device,
         original: &Program,
         transfers: &[super::AliasTransfer<'_>],
-        launches: &[super::LaunchMaterials],
         report_demands: &[crate::PhysicalSlice],
     ) -> Result<bool, Error> {
         self.check_cut(device)?;
         if transfers.is_empty()
-            && launches.is_empty()
             && matches!(original.0.product, super::Product::Ready(_))
             && (report_demands.is_empty()
                 || !original.has_observation_writes()
@@ -374,7 +430,11 @@ impl OrderedBatch {
             self.lend_preencoded(device, original)?;
             return Ok(false);
         }
-        let linked = device.link_ordered(original, transfers, launches, report_demands)?;
+        if original.has_scene_ops() {
+            self.lend_scene_program(device, original, transfers, report_demands)?;
+            return Ok(false);
+        }
+        let linked = device.link_ordered(original, transfers, report_demands)?;
         self.cut.get_or_insert_with(|| device.maps.revision());
         match linked {
             Linked::Cached(program) => {
@@ -450,10 +510,9 @@ impl OrderedBatch {
                 let key = match key {
                     CacheKey::Ready(key) => key,
                     CacheKey::Deferred => match &first {
-                        FragmentSpec::Deferred(deferred) => super::encodings::Encodings::key(
-                            &deferred.launches,
-                            deferred.report_cuts.clone(),
-                        ),
+                        FragmentSpec::Deferred(deferred) => {
+                            super::encodings::Encodings::key(deferred.report_cuts.clone())
+                        }
                         FragmentSpec::Ready(_) => return None,
                     },
                 };

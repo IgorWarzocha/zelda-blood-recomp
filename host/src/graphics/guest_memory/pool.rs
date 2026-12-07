@@ -73,7 +73,7 @@ mod read {
     #[derive(Clone)]
     pub(in crate::graphics::guest_memory) struct ReadPools {
         index: Arc<Index>,
-        pub(in crate::graphics::guest_memory) mapping: super::super::descriptor::GenerationStamp,
+        pub(in crate::graphics::guest_memory) revision: u64,
     }
 
     impl std::ops::Deref for ReadPools {
@@ -95,7 +95,7 @@ mod read {
         pub fn geometry(&self) -> GeometryPools<'_> {
             GeometryPools {
                 index: self,
-                revision: self.mapping.number,
+                revision: self.revision,
             }
         }
     }
@@ -104,14 +104,14 @@ mod read {
         pub fn geometry(&self) -> GeometryPools<'_> {
             GeometryPools {
                 index: self,
-                revision: self.descriptor_map.number(),
+                revision: self.descriptor_map,
             }
         }
 
         pub(in crate::graphics::guest_memory) fn reader(&self) -> ReadPools {
             ReadPools {
                 index: self.index.clone(),
-                mapping: self.descriptor_map.stamp(),
+                revision: self.descriptor_map,
             }
         }
     }
@@ -273,7 +273,7 @@ pub(super) struct Pools {
     index: Arc<Index>,
     next_va: u64,
     shadow_cpu_pools: usize,
-    pub(super) descriptor_map: super::descriptor::Generation,
+    pub(super) descriptor_map: u64,
 }
 
 /// Original pool address metadata is lent unchanged at admission. New pools
@@ -545,10 +545,10 @@ impl Pools {
         pool.live.store(false, Ordering::Release);
         descriptors.retire(pool.serial)?;
         for va in self.retirement_pages(&pool) {
-            let next = add(self.descriptor_map.number(), 1)?;
+            let next = add(self.descriptor_map, 1)?;
             device.unmap(va).map_err(fault)?;
             self.remove_page(va);
-            self.descriptor_map.advance(next);
+            self.descriptor_map = next;
         }
         if pool.directly_mapped {
             device.unmap(pool.address).map_err(fault)?;
@@ -621,7 +621,7 @@ impl Pools {
             for offset in (0..size).step_by(PAGE as usize) {
                 let va = start + offset;
                 let at = src + offset;
-                let next = add(self.descriptor_map.number(), 1)?;
+                let next = add(self.descriptor_map, 1)?;
                 if let Some((old, old_at)) = self.pages.get(&va) {
                     if source
                         .as_ref()
@@ -633,7 +633,7 @@ impl Pools {
                     device.unmap(va).map_err(fault)?;
                     self.remove_page(va);
                     // A failed replacement still removed the old page.
-                    self.descriptor_map.advance(next);
+                    self.descriptor_map = next;
                 }
                 if let Some(p) = &source {
                     images.mapping_changed(va..va + PAGE)?;
@@ -642,7 +642,7 @@ impl Pools {
                         .map_err(fault)?;
                     self.insert_page(va, p.clone(), at);
                 }
-                self.descriptor_map.advance(next);
+                self.descriptor_map = next;
             }
         }
         Ok(true)

@@ -1,13 +1,9 @@
-//! Resolve each bound material's immutable regions once per live mapping.
+//! Resolve each operation's immutable image regions once per live mapping.
 //! Only geometry is reusable; ordered alias authority is decided at submission.
 use super::*;
-use selection::Bound;
 use std::{
     ops::Deref,
-    sync::{
-        OnceLock,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 const MAX_PROGRAM_RAW_SPANS: usize = 32;
@@ -33,20 +29,6 @@ pub(super) struct ProgramRawSummary {
     /// Cached `accepted.current.image_insert_gen()` at which this program's raw
     /// spans were proven disjoint from all live accepted images (0 = uncached).
     pub clean_accepted_gen: AtomicU64,
-    /// Whole-chunk alias fast-path metadata precomputed once on `nvn-record-*`.
-    pub has_any_selection: bool,
-    /// True when `!has_any_selection` OR every selection `AliasPoint` carries a
-    /// `whole_program_safe` worker-built `Preselected` whose words, strided
-    /// ranges, epochs, and exact selected effects are summarized below.
-    pub all_selections_preselected: bool,
-    pub preselected_mapping_revision: AtomicU64,
-    pub preselected_image_epoch: AtomicU64,
-    pub preselected_mapping: MappingProof,
-    pub preselected_missing_surfaces: Box<[u64]>,
-    pub preselected_words: Box<[(u64, u32)]>,
-    pub preselected_strided: Box<[(u64, u32, u64)]>,
-    /// Indices into `AliasPoints::points` whose `Preselected` owns ordered bindings.
-    pub preselected_binding_points: smallvec::SmallVec<[usize; 8]>,
     pub has_cpu_image_inputs: bool,
     pub has_raw_producers: bool,
     pub all_writers_proved: bool,
@@ -74,19 +56,6 @@ impl Clone for ProgramRawSummary {
             raw_write_spans: self.raw_write_spans.clone(),
             raw_write_spans_complete: self.raw_write_spans_complete,
             clean_accepted_gen: AtomicU64::new(self.clean_accepted_gen.load(Ordering::Relaxed)),
-            has_any_selection: self.has_any_selection,
-            all_selections_preselected: self.all_selections_preselected,
-            preselected_mapping_revision: AtomicU64::new(
-                self.preselected_mapping_revision.load(Ordering::Relaxed),
-            ),
-            preselected_image_epoch: AtomicU64::new(
-                self.preselected_image_epoch.load(Ordering::Relaxed),
-            ),
-            preselected_mapping: self.preselected_mapping.clone(),
-            preselected_missing_surfaces: self.preselected_missing_surfaces.clone(),
-            preselected_words: self.preselected_words.clone(),
-            preselected_strided: self.preselected_strided.clone(),
-            preselected_binding_points: self.preselected_binding_points.clone(),
             has_cpu_image_inputs: self.has_cpu_image_inputs,
             has_raw_producers: self.has_raw_producers,
             all_writers_proved: self.all_writers_proved,
@@ -122,15 +91,6 @@ impl Default for ProgramRawSummary {
             raw_write_spans: smallvec::SmallVec::new(),
             raw_write_spans_complete: true,
             clean_accepted_gen: AtomicU64::new(0),
-            has_any_selection: false,
-            all_selections_preselected: true,
-            preselected_mapping_revision: AtomicU64::new(0),
-            preselected_image_epoch: AtomicU64::new(0),
-            preselected_mapping: MappingProof::default(),
-            preselected_missing_surfaces: Box::default(),
-            preselected_words: Box::default(),
-            preselected_strided: Box::default(),
-            preselected_binding_points: smallvec::SmallVec::new(),
             has_cpu_image_inputs: false,
             has_raw_producers: false,
             all_writers_proved: true,
@@ -233,8 +193,6 @@ fn record_program_raw_span(
 #[derive(Default)]
 pub(in crate::graphics::guest_memory) struct AliasPoints {
     points: Vec<AliasPoint>,
-    writers: OnceLock<ImageWriters>,
-    selectors: bool,
     raw_summary: ProgramRawSummary,
 }
 
@@ -250,8 +208,8 @@ impl AliasPoints {
         &self.raw_summary
     }
 
-    pub(in crate::graphics::guest_memory) fn has_word_selectors(&self) -> bool {
-        self.selectors
+    pub(in crate::graphics::guest_memory) fn has_cpu_image_inputs(&self) -> bool {
+        self.raw_summary.has_cpu_image_inputs
     }
 
     /// Returns `true` iff any skipped `AliasPoint` has any raw buffer write.
@@ -270,8 +228,7 @@ impl AliasPoints {
 
     /// Derive an `AliasPoints` plan for `filtered = original.without_cpu_skips(device, skips)`
     /// in O(N_points) by filtering retained `AliasPoint`s, remapping `index` and
-    /// `source_point`, and recomputing `ProgramRawSummary` without touching
-    /// `images.entries()`, `visit_launch_pool_spans`, `WriterProof::admit`, or `BoundSelector`.
+    /// `source_point`, and recomputing `ProgramRawSummary`.
     pub(in crate::graphics::guest_memory) fn derive_cpu_skips(
         &self,
         original: &nvn::Program,
@@ -292,7 +249,6 @@ impl AliasPoints {
         let mut pt_idx = 0usize;
         let mut filt_idx = 0usize;
 
-        let mut selectors = false;
         let mut program_raw_buckets = [0u64; 4];
         let mut program_raw_chunks = planes::ImageChunkMap::default();
         let mut program_raw_pools = planes::PoolSet::default();
@@ -300,7 +256,6 @@ impl AliasPoints {
         let mut program_has_raw_writes = false;
         let mut program_min_addr = u64::MAX;
         let mut program_max_addr = 0u64;
-        let mut has_any_selection = false;
         let mut has_raw_producers = false;
         let mut all_writers_proved = true;
 
@@ -326,7 +281,6 @@ impl AliasPoints {
                 return None;
             }
             debug_assert_eq!(filt_ap.physical.is_empty(), orig_ap.physical.is_empty());
-            debug_assert_eq!(filt_ap.materials().len(), orig_ap.materials().len());
             let new_source_point = filt_idx;
             filt_idx += 1;
             let Some(orig_pt) = matched_pt else {
@@ -336,7 +290,6 @@ impl AliasPoints {
                 return None;
             }
             let derived = orig_pt.clone_reindexed(new_index, new_source_point);
-            selectors |= derived.materials().iter().any(|g| g.qualifier.is_some());
             program_raw_buckets = planes::buckets_or(program_raw_buckets, derived.raw_buckets);
             if !derived.raw_chunks.is_empty() {
                 program_raw_chunks.union_from(&derived.raw_chunks);
@@ -351,7 +304,6 @@ impl AliasPoints {
             } else if program_raw_pools_complete {
                 program_raw_pools.union_from(&derived.raw_pools);
             }
-            has_any_selection |= derived.selection;
             if !has_raw_producers && filtered.raw_producer(derived.index).is_some() {
                 has_raw_producers = true;
             }
@@ -413,15 +365,6 @@ impl AliasPoints {
             raw_write_spans,
             raw_write_spans_complete,
             clean_accepted_gen: AtomicU64::new(0),
-            has_any_selection,
-            all_selections_preselected: !has_any_selection,
-            preselected_mapping_revision: AtomicU64::new(0),
-            preselected_image_epoch: AtomicU64::new(0),
-            preselected_mapping: MappingProof::default(),
-            preselected_missing_surfaces: Box::default(),
-            preselected_words: Box::default(),
-            preselected_strided: Box::default(),
-            preselected_binding_points: smallvec::SmallVec::new(),
             has_cpu_image_inputs: false,
             has_raw_producers,
             all_writers_proved,
@@ -436,11 +379,9 @@ impl AliasPoints {
         };
         let mut alias_points = AliasPoints {
             points: rows,
-            writers: OnceLock::new(),
-            selectors,
             raw_summary,
         };
-        alias_points.populate_summary(true);
+        alias_points.populate_summary();
         Some(alias_points)
     }
 
@@ -458,7 +399,7 @@ impl AliasPoints {
         let mut live_geoms: smallvec::SmallVec<[usize; 8]> = smallvec::SmallVec::new();
         for point in &self.points {
             if !is_skipped(point.index) {
-                point.visit_groups(None, |group| {
+                point.visit_groups(|group| {
                     for access in group.writes() {
                         let gptr = Arc::as_ptr(&access.image.geometry) as usize;
                         if !live_geoms.contains(&gptr) {
@@ -474,7 +415,7 @@ impl AliasPoints {
                     return false;
                 }
                 let mut covered = true;
-                point.visit_groups(None, |group| {
+                point.visit_groups(|group| {
                     for access in group.writes() {
                         let gptr = Arc::as_ptr(&access.image.geometry) as usize;
                         if !live_geoms.contains(&gptr) {
@@ -490,33 +431,17 @@ impl AliasPoints {
         true
     }
 
-    pub(super) fn image_writers(&self) -> &ImageWriters {
-        self.writers.get_or_init(|| {
-            let mut writers = Vec::new();
-            for point in &self.points {
-                point.visit_groups(None, |group| writers.extend(group.writes()));
-            }
-            ImageWriters::new(writers.into_iter())
-        })
-    }
-
     pub(in crate::graphics::guest_memory) fn needs_image_entries(program: &nvn::Program) -> bool {
-        program.access_points().iter().any(|point| {
-            point.images().is_some()
-                || point
-                    .materials()
-                    .iter()
-                    .flatten()
-                    .any(|dir| dir.texture_accesses().len() != 0 || dir.ordered_count() != 0)
-        })
+        program
+            .access_points()
+            .iter()
+            .any(|point| point.images().is_some())
     }
 
     pub(in crate::graphics::guest_memory) fn build(
         pools: GeometryPools<'_>,
         images: &super::Registry,
         program: &nvn::Program,
-        image_epoch: u64,
-        preselect: bool,
     ) -> Result<AliasGeometryPlan, BootFault> {
         let metadata = if Self::needs_image_entries(program) {
             let mut entries = images.entries()?;
@@ -524,28 +449,17 @@ impl AliasPoints {
         } else {
             AliasMetadata::default()
         };
-        Ok(Self::finalize(
-            pools,
-            images,
-            program,
-            metadata,
-            image_epoch,
-            preselect,
-        ))
+        Ok(Self::finalize(pools, program, metadata))
     }
 
     pub(in crate::graphics::guest_memory) fn finalize(
         pools: GeometryPools<'_>,
-        images: &super::Registry,
         program: &nvn::Program,
         metadata: AliasMetadata,
-        image_epoch: u64,
-        preselect: bool,
     ) -> AliasGeometryPlan {
         let pool_phys = pools.index.physical_ranges();
         let access_points = program.access_points();
         let mut rows = Vec::with_capacity(access_points.len());
-        let mut selectors = false;
         let mut meta_points = metadata.points;
         let mut meta_idx = 0usize;
         let mut last_pool: (u64, u64, u64) = (0, 0, 0);
@@ -558,31 +472,20 @@ impl AliasPoints {
         let mut program_max_addr = 0u64;
         let mut program_raw_spans: smallvec::SmallVec<[Range<u64>; 8]> = smallvec::SmallVec::new();
         let mut program_raw_spans_complete = true;
-        let mut has_any_selection = false;
         let mut has_raw_producers = false;
         let mut all_writers_proved = true;
         let mut last_writer_proof: Option<(usize, replicas::WriterProof)> = None;
         for (source_point, point) in access_points.iter().enumerate() {
-            let (point_images, materials, writers_complete) = if meta_idx < meta_points.len()
+            let (point_images, writers_complete) = if meta_idx < meta_points.len()
                 && meta_points[meta_idx].source_point == source_point
             {
                 let m = &mut meta_points[meta_idx];
                 meta_idx += 1;
-                (
-                    m.images.take(),
-                    std::mem::take(&mut m.materials),
-                    m.writers_complete,
-                )
+                (m.images.take(), m.writers_complete)
             } else {
-                (None, Vec::new(), true)
+                (None, true)
             };
-            if !point.physical.is_empty() || point_images.is_some() || !materials.is_empty() {
-                let word_selectors = materials.iter().any(|group| group.qualifier.is_some());
-                let selection = word_selectors
-                    || materials
-                        .iter()
-                        .any(|group| group.material.ordered_count() != 0);
-                selectors |= word_selectors;
+            if !point.physical.is_empty() || point_images.is_some() {
                 let mut raw_buckets = [0u64; 4];
                 let mut raw_pools = planes::PoolSet::default();
                 let mut raw_chunks = planes::ImageChunkMap::default();
@@ -661,12 +564,8 @@ impl AliasPoints {
                 let mut derived = AliasPoint {
                     index: point.index,
                     source_point,
-                    raw_writers: OnceLock::new(),
-                    selection,
                     images: point_images,
-                    materials: (!materials.is_empty()).then(|| Arc::from(materials)),
                     writers: None,
-                    selector_writers: OnceLock::new(),
                     raw_buckets,
                     raw_pools,
                     raw_chunks,
@@ -674,47 +573,20 @@ impl AliasPoints {
                     has_raw_writes,
                     raw_envelope,
                     clean_accepted_gen: AtomicU64::new(0),
-                    preselected: std::sync::Mutex::new(None),
                 };
-                // Concrete writers are already retained in material rows.
-                // Ordered/deferred linking can add only read-only sampled
-                // views, and rejects an ordered writable descriptor. Prove
-                // the full writer set once, before any optional selection.
-                // A failed full proof is not a fault until the actual subset
-                // reaches issue; keep that existing operation-time check.
                 if writers_complete {
                     let cached_proof = (!has_raw_writes)
                         .then(|| {
                             let img_eff = derived.images.as_ref()?;
                             let img_ptr = Arc::as_ptr(img_eff) as usize;
                             let (prev_ptr, prev_proof) = last_writer_proof.as_ref()?;
-                            if *prev_ptr != img_ptr {
-                                return None;
-                            }
-                            // Verify no material carries any writer before reusing.
-                            let mats_read_only = derived
-                                .materials()
-                                .iter()
-                                .all(|m| m.effects.iter().all(|e| rows::Group::new(e).read_only()));
-                            mats_read_only.then(|| prev_proof.clone())
+                            (*prev_ptr == img_ptr).then(|| prev_proof.clone())
                         })
                         .flatten();
                     let proof = if let Some(proof) = cached_proof {
                         Some(proof)
                     } else {
-                        // Prove a superset, independent of current registration.
-                        // The ordered cut still consumes only live guest bytes.
-                        let mut mat_has_writer = false;
                         let mut writers: smallvec::SmallVec<[_; 8]> = smallvec::SmallVec::new();
-                        for m in derived.materials() {
-                            for eff in m.effects.iter() {
-                                let group = rows::Group::new(eff);
-                                if !group.read_only() {
-                                    mat_has_writer = true;
-                                    writers.extend(group.writes());
-                                }
-                            }
-                        }
                         if let Some(eff) = &derived.images {
                             let group = rows::Group::new(eff);
                             if !group.read_only() {
@@ -740,7 +612,6 @@ impl AliasPoints {
                             replicas::WriterProof::admit_ranges(&raw_w, writers.into_iter())
                         };
                         if !has_raw_writes
-                            && !mat_has_writer
                             && let (Some(img_eff), Some(proof)) =
                                 (derived.images.as_ref(), admitted.as_ref())
                         {
@@ -751,7 +622,6 @@ impl AliasPoints {
                     };
                     derived.writers = proof;
                 }
-                has_any_selection |= derived.selection;
                 if !has_raw_producers && program.raw_producer(derived.index).is_some() {
                     has_raw_producers = true;
                 }
@@ -793,15 +663,6 @@ impl AliasPoints {
             raw_write_spans,
             raw_write_spans_complete,
             clean_accepted_gen: AtomicU64::new(0),
-            has_any_selection,
-            all_selections_preselected: !has_any_selection,
-            preselected_mapping_revision: AtomicU64::new(0),
-            preselected_image_epoch: AtomicU64::new(0),
-            preselected_mapping: MappingProof::default(),
-            preselected_missing_surfaces: Box::default(),
-            preselected_words: Box::default(),
-            preselected_strided: Box::default(),
-            preselected_binding_points: smallvec::SmallVec::new(),
             has_cpu_image_inputs: false,
             has_raw_producers,
             all_writers_proved,
@@ -816,18 +677,9 @@ impl AliasPoints {
         };
         let mut alias_points = AliasPoints {
             points: rows,
-            writers: OnceLock::new(),
-            selectors,
             raw_summary,
         };
-        if preselect && selectors {
-            for point in &alias_points.points {
-                if point.selection {
-                    point.preselect(pools, images, program, &alias_points, image_epoch);
-                }
-            }
-        }
-        alias_points.populate_summary(preselect || !has_any_selection);
+        alias_points.populate_summary();
         AliasGeometryPlan {
             points: alias_points,
             mapping: MappingProof::join(metadata.mappings),
@@ -836,11 +688,7 @@ impl AliasPoints {
         }
     }
 
-    /// Summarize exact read/write effects across the whole chunk. When every
-    /// selection point has a `whole_program_safe` worker-built `Preselected`,
-    /// aggregate its deduplicated selector words, strided spans, and exact
-    /// selected effects so `append_plan` can bypass the per-point loop in O(1).
-    fn populate_summary(&mut self, preselected_possible: bool) {
+    fn populate_summary(&mut self) {
         let mut has_cpu_image_inputs = false;
         let mut seen_read_effects: smallvec::SmallVec<[usize; 16]> = smallvec::SmallVec::new();
         let mut seen_read_set: Option<platform::fast_hash::FastHashSet<usize>> = None;
@@ -851,288 +699,151 @@ impl AliasPoints {
         let mut seen_write_geoms: smallvec::SmallVec<[usize; 4]> = smallvec::SmallVec::new();
         let mut unique_write_geometries: smallvec::SmallVec<[Arc<AliasGeometry>; 4]> =
             smallvec::SmallVec::new();
-        let mut all_selections_preselected = preselected_possible;
-        let mut preselected_mapping_revision = u64::MAX;
-        let mut preselected_image_epoch = u64::MAX;
-        let mut preselected_epoch_set = false;
-        let mut preselected_mappings: Vec<MappingProof> = Vec::new();
-        let mut preselected_missing_surfaces: Vec<u64> = Vec::new();
-        let mut preselected_words: Vec<(u64, u32)> = Vec::new();
-        let mut preselected_strided: Vec<(u64, u32, u64)> = Vec::new();
-        let mut preselected_binding_points: smallvec::SmallVec<[usize; 8]> =
-            smallvec::SmallVec::new();
-        if all_selections_preselected {
-            let mut record_effect = |effect: &Arc<rows::Effect>| {
-                if !effect.cpu_inputs.is_empty() {
-                    has_cpu_image_inputs = true;
-                }
-                let ptr = Arc::as_ptr(effect) as usize;
-                let group = rows::Group::new(effect);
-                if group.read_only() {
-                    let is_new = if let Some(set) = seen_read_set.as_mut() {
-                        set.insert(ptr)
-                    } else if seen_read_effects.contains(&ptr) {
-                        false
-                    } else if seen_read_effects.len() < 16 {
-                        seen_read_effects.push(ptr);
-                        true
-                    } else {
-                        let mut set = platform::fast_hash::FastHashSet::default();
-                        set.reserve(32);
-                        for &old in &seen_read_effects {
-                            set.insert(old);
-                        }
-                        set.insert(ptr);
-                        seen_read_set = Some(set);
-                        true
-                    };
-                    if is_new {
-                        unique_read_effects.push(effect.clone());
-                    }
-                } else if !seen_write_effects.contains(&ptr) {
-                    seen_write_effects.push(ptr);
-                    unique_write_effects.push(effect.clone());
-                    for access in group.writes() {
-                        let gptr = Arc::as_ptr(&access.image.geometry) as usize;
-                        if !seen_write_geoms.contains(&gptr) {
-                            seen_write_geoms.push(gptr);
-                            unique_write_geometries.push(access.image.geometry.clone());
-                        }
-                    }
-                }
+
+        for point in &self.points {
+            let Some(effect) = &point.images else {
+                continue;
             };
-            let mut last_word: Option<(u64, u32)> = None;
-            for (pt_idx, point) in self.points.iter_mut().enumerate() {
-                if !point.selection {
-                    point.visit_effect_arcs(None, &mut record_effect);
-                    continue;
-                }
-                let Ok(slot) = point.preselected.get_mut() else {
-                    all_selections_preselected = false;
-                    break;
+            if !effect.cpu_inputs.is_empty() {
+                has_cpu_image_inputs = true;
+            }
+            let ptr = Arc::as_ptr(effect) as usize;
+            let group = rows::Group::new(effect);
+            if group.read_only() {
+                let is_new = if let Some(set) = seen_read_set.as_mut() {
+                    set.insert(ptr)
+                } else if seen_read_effects.contains(&ptr) {
+                    false
+                } else if seen_read_effects.len() < 16 {
+                    seen_read_effects.push(ptr);
+                    true
+                } else {
+                    let mut set = platform::fast_hash::FastHashSet::default();
+                    set.reserve(32);
+                    for &old in &seen_read_effects {
+                        set.insert(old);
+                    }
+                    set.insert(ptr);
+                    seen_read_set = Some(set);
+                    true
                 };
-                let Some(pre) = slot.as_ref() else {
-                    all_selections_preselected = false;
-                    break;
-                };
-                if !pre.whole_program_safe {
-                    all_selections_preselected = false;
-                    break;
+                if is_new {
+                    unique_read_effects.push(effect.clone());
                 }
-                let rev = pre.mapping_revision.load(Ordering::Relaxed);
-                let ep = pre.image_epoch.load(Ordering::Relaxed);
-                preselected_mapping_revision = preselected_mapping_revision.min(rev);
-                preselected_image_epoch = preselected_image_epoch.min(ep);
-                preselected_epoch_set = true;
-                if pre.mapping.has_dependencies() {
-                    preselected_mappings.push(pre.mapping.clone());
-                }
-                if !pre.missing_surfaces.is_empty() {
-                    preselected_missing_surfaces.extend_from_slice(&pre.missing_surfaces);
-                }
-                for &(bda, word) in &pre.words {
-                    if let Some((prev_bda, prev_word)) = last_word
-                        && prev_bda == bda
-                    {
-                        if prev_word != word {
-                            all_selections_preselected = false;
-                            break;
-                        }
-                        continue;
-                    }
-                    last_word = Some((bda, word));
-                    preselected_words.push((bda, word));
-                }
-                if !all_selections_preselected {
-                    break;
-                }
-                if !pre.strided.is_empty() {
-                    preselected_strided.extend_from_slice(&pre.strided);
-                }
-                if pre.ordered_slots.is_some() {
-                    preselected_binding_points.push(pt_idx);
-                }
-                let groups = pre.groups.clone();
-                point.visit_effect_arcs(Some(&groups), &mut record_effect);
-            }
-            if all_selections_preselected && preselected_words.len() > 1 {
-                preselected_words.sort_unstable_by_key(|&(bda, _)| bda);
-                let mut out = 1usize;
-                for i in 1..preselected_words.len() {
-                    let (bda, word) = preselected_words[i];
-                    let (prev_bda, prev_word) = preselected_words[out - 1];
-                    if bda == prev_bda {
-                        if word != prev_word {
-                            all_selections_preselected = false;
-                            break;
-                        }
-                    } else {
-                        preselected_words[out] = (bda, word);
-                        out += 1;
+            } else if !seen_write_effects.contains(&ptr) {
+                seen_write_effects.push(ptr);
+                unique_write_effects.push(effect.clone());
+                for access in group.writes() {
+                    let gptr = Arc::as_ptr(&access.image.geometry) as usize;
+                    if !seen_write_geoms.contains(&gptr) {
+                        seen_write_geoms.push(gptr);
+                        unique_write_geometries.push(access.image.geometry.clone());
                     }
                 }
-                preselected_words.truncate(out);
             }
-            if all_selections_preselected && preselected_strided.len() > 1 {
-                preselected_strided.sort_unstable();
-                preselected_strided.dedup();
-            }
-        }
-        if !all_selections_preselected {
-            // Still populate `unique_write_geometries` for `preserves_gated_writes`;
-            // writers are fixed regardless of sampled-texture selection.
-            has_cpu_image_inputs = false;
-            unique_read_effects.clear();
-            unique_write_effects.clear();
-            preselected_mappings.clear();
-            preselected_missing_surfaces.clear();
-            preselected_words.clear();
-            preselected_strided.clear();
-            preselected_binding_points.clear();
-            seen_write_geoms.clear();
-            unique_write_geometries.clear();
-            for point in &self.points {
-                point.visit_groups(None, |group| {
-                    if group.read_only() {
-                        return;
-                    }
-                    for access in group.writes() {
-                        let gptr = Arc::as_ptr(&access.image.geometry) as usize;
-                        if !seen_write_geoms.contains(&gptr) {
-                            seen_write_geoms.push(gptr);
-                            unique_write_geometries.push(access.image.geometry.clone());
-                        }
-                    }
-                });
-            }
-        } else {
-            preselected_missing_surfaces.sort_unstable();
-            preselected_missing_surfaces.dedup();
         }
         let summary = &mut self.raw_summary;
-        summary.all_selections_preselected = all_selections_preselected;
-        summary.preselected_mapping_revision.store(
-            if preselected_epoch_set {
-                preselected_mapping_revision
-            } else {
-                0
-            },
-            Ordering::Relaxed,
-        );
-        summary.preselected_image_epoch.store(
-            if preselected_epoch_set {
-                preselected_image_epoch
-            } else {
-                0
-            },
-            Ordering::Relaxed,
-        );
-        summary.preselected_mapping = MappingProof::join(preselected_mappings);
-        summary.preselected_missing_surfaces = preselected_missing_surfaces.into_boxed_slice();
-        summary.preselected_words = preselected_words.into_boxed_slice();
-        summary.preselected_strided = preselected_strided.into_boxed_slice();
-        summary.preselected_binding_points = preselected_binding_points;
         summary.has_cpu_image_inputs = has_cpu_image_inputs;
         summary.unique_read_effects = unique_read_effects.into_boxed_slice();
         summary.unique_write_effects = unique_write_effects;
         summary.unique_write_geometries = unique_write_geometries;
-        if all_selections_preselected {
-            let mut raw_image_disjoint = summary
-                .unique_write_geometries
-                .iter()
-                .all(|geom| !summary.overlaps_any(&geom.ranges));
-            if raw_image_disjoint && summary.has_raw_writes {
-                if !summary.raw_write_spans_complete {
-                    raw_image_disjoint = false;
-                } else if let (Some(rw_first), Some(rw_last)) = (
-                    summary.raw_write_spans.first(),
-                    summary.raw_write_spans.last(),
-                ) {
-                    let rw_env = rw_first.start..rw_last.end;
-                    let rw_spans = summary.raw_write_spans.as_slice();
-                    'rw: for eff in summary
-                        .unique_read_effects
-                        .iter()
-                        .chain(summary.unique_write_effects.iter())
-                    {
-                        if !overlap(&eff.bounds, &rw_env) {
-                            continue;
-                        }
-                        for access in rows::Group::new(eff).all() {
-                            let a_bounds = replicas::bounds(&access.image);
-                            if !overlap(&a_bounds, &rw_env) {
-                                continue;
-                            }
-                            let pos = if rw_spans.len() <= 8 {
-                                let mut p = 0;
-                                while p < rw_spans.len() && rw_spans[p].end <= a_bounds.start {
-                                    p += 1;
-                                }
-                                p
-                            } else {
-                                rw_spans.partition_point(|r| r.end <= a_bounds.start)
-                            };
-                            for r in &rw_spans[pos..] {
-                                if r.start >= a_bounds.end {
-                                    break;
-                                }
-                                if replicas::geometry_intersects(&access.image.geometry, r) {
-                                    raw_image_disjoint = false;
-                                    break 'rw;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            summary.intra_raw_image_disjoint = raw_image_disjoint;
-            if !summary.unique_write_geometries.is_empty() {
-                let mut wr_disjoint = true;
-                'wr: for w_geom in &summary.unique_write_geometries {
-                    let (Some(w_first), Some(w_last)) =
-                        (w_geom.ranges.first(), w_geom.ranges.last())
-                    else {
+
+        let mut raw_image_disjoint = summary
+            .unique_write_geometries
+            .iter()
+            .all(|geom| !summary.overlaps_any(&geom.ranges));
+        if raw_image_disjoint && summary.has_raw_writes {
+            if !summary.raw_write_spans_complete {
+                raw_image_disjoint = false;
+            } else if let (Some(rw_first), Some(rw_last)) = (
+                summary.raw_write_spans.first(),
+                summary.raw_write_spans.last(),
+            ) {
+                let rw_env = rw_first.start..rw_last.end;
+                let rw_spans = summary.raw_write_spans.as_slice();
+                'rw: for eff in summary
+                    .unique_read_effects
+                    .iter()
+                    .chain(summary.unique_write_effects.iter())
+                {
+                    if !overlap(&eff.bounds, &rw_env) {
                         continue;
-                    };
-                    let w_bounds = w_first.start..w_last.end;
-                    for r_eff in summary.unique_read_effects.iter() {
-                        if !overlap(&w_bounds, &r_eff.bounds) {
-                            continue;
-                        }
-                        for access in rows::Group::new(r_eff).all() {
-                            let r_bounds = replicas::bounds(&access.image);
-                            if overlap(&w_bounds, &r_bounds)
-                                && w_geom.ranges.iter().any(|r| {
-                                    replicas::geometry_intersects(&access.image.geometry, r)
-                                })
-                            {
-                                wr_disjoint = false;
-                                break 'wr;
-                            }
-                        }
                     }
-                    for w_eff in summary.unique_write_effects.iter() {
-                        if !overlap(&w_bounds, &w_eff.bounds) {
+                    for access in rows::Group::new(eff).all() {
+                        let a_bounds = replicas::bounds(&access.image);
+                        if !overlap(&a_bounds, &rw_env) {
                             continue;
                         }
-                        for access in rows::Group::new(w_eff).all() {
-                            if !access.read || Arc::ptr_eq(&access.image.geometry, w_geom) {
-                                continue;
+                        let pos = if rw_spans.len() <= 8 {
+                            let mut p = 0;
+                            while p < rw_spans.len() && rw_spans[p].end <= a_bounds.start {
+                                p += 1;
                             }
-                            let r_bounds = replicas::bounds(&access.image);
-                            if overlap(&w_bounds, &r_bounds)
-                                && w_geom.ranges.iter().any(|r| {
-                                    replicas::geometry_intersects(&access.image.geometry, r)
-                                })
-                            {
-                                wr_disjoint = false;
-                                break 'wr;
+                            p
+                        } else {
+                            rw_spans.partition_point(|r| r.end <= a_bounds.start)
+                        };
+                        for r in &rw_spans[pos..] {
+                            if r.start >= a_bounds.end {
+                                break;
+                            }
+                            if replicas::geometry_intersects(&access.image.geometry, r) {
+                                raw_image_disjoint = false;
+                                break 'rw;
                             }
                         }
                     }
                 }
-                summary.intra_write_read_image_disjoint = wr_disjoint;
             }
+        }
+        summary.intra_raw_image_disjoint = raw_image_disjoint;
+        if !summary.unique_write_geometries.is_empty() {
+            let mut wr_disjoint = true;
+            'wr: for w_geom in &summary.unique_write_geometries {
+                let (Some(w_first), Some(w_last)) = (w_geom.ranges.first(), w_geom.ranges.last())
+                else {
+                    continue;
+                };
+                let w_bounds = w_first.start..w_last.end;
+                for r_eff in summary.unique_read_effects.iter() {
+                    if !overlap(&w_bounds, &r_eff.bounds) {
+                        continue;
+                    }
+                    for access in rows::Group::new(r_eff).all() {
+                        let r_bounds = replicas::bounds(&access.image);
+                        if overlap(&w_bounds, &r_bounds)
+                            && w_geom
+                                .ranges
+                                .iter()
+                                .any(|r| replicas::geometry_intersects(&access.image.geometry, r))
+                        {
+                            wr_disjoint = false;
+                            break 'wr;
+                        }
+                    }
+                }
+                for w_eff in summary.unique_write_effects.iter() {
+                    if !overlap(&w_bounds, &w_eff.bounds) {
+                        continue;
+                    }
+                    for access in rows::Group::new(w_eff).all() {
+                        if !access.read || Arc::ptr_eq(&access.image.geometry, w_geom) {
+                            continue;
+                        }
+                        let r_bounds = replicas::bounds(&access.image);
+                        if overlap(&w_bounds, &r_bounds)
+                            && w_geom
+                                .ranges
+                                .iter()
+                                .any(|r| replicas::geometry_intersects(&access.image.geometry, r))
+                        {
+                            wr_disjoint = false;
+                            break 'wr;
+                        }
+                    }
+                }
+            }
+            summary.intra_write_read_image_disjoint = wr_disjoint;
         }
     }
 }
@@ -1147,7 +858,6 @@ pub(in crate::graphics::guest_memory) struct AliasGeometryPlan {
 pub(super) struct PointMetadata {
     source_point: usize,
     images: Option<Arc<rows::Effect>>,
-    materials: Vec<Bound>,
     writers_complete: bool,
 }
 
@@ -1159,12 +869,6 @@ pub(in crate::graphics::guest_memory) struct AliasMetadata {
     missing_surfaces: Vec<u64>,
 }
 
-/// Single-pass launch raw chunk, pool, and span collector.
-/// Uses precomputed `visit_launch_guest_chunks` + `visit_launch_pool_serials`
-/// directly and avoids `visit_launch_pool_spans` completely whenever the launch
-/// envelope fits within 2 MiB (or `program_raw_spans` has already overflowed).
-/// For huge envelopes (> 2 MiB), runs at most one `visit_launch_pool_spans` pass
-/// and never retries or falls back to `physical.iter()` when `chunks_resolved`.
 #[allow(clippy::too_many_arguments)]
 fn collect_launch_raw_footprint(
     physical: &nvn::PhysicalAccesses,
@@ -1314,8 +1018,6 @@ fn find_pool_entry(pool_phys: &[(u64, u64, u64)], start: u64, end: u64) -> Optio
 }
 
 impl Entries {
-    /// Collect only registry-owned image/material metadata under the `Entries` lock.
-    /// Pool classification, `WriterProof`, and `preselect` run afterward lock-free.
     pub(in crate::graphics::guest_memory) fn collect_alias_metadata(
         &mut self,
         pools: GeometryPools<'_>,
@@ -1329,7 +1031,7 @@ impl Entries {
         for (source_point, point) in program.access_points().iter().enumerate() {
             let mut writers_complete = true;
             let images = if let Some(effects) = point.images() {
-                let product = self.effect_rows(pools, effects, false)?;
+                let product = self.effect_rows(pools, effects)?;
                 mappings.push(product.mapping);
                 writers_complete &= !product.missing_writer;
                 missing |= product.missing;
@@ -1340,48 +1042,10 @@ impl Entries {
             } else {
                 None
             };
-            let mut materials = Vec::new();
-            for dir in point
-                .materials()
-                .iter()
-                .flatten()
-                .filter(|dir| dir.texture_accesses().len() != 0 || dir.ordered_count() != 0)
-            {
-                let product = self.material(pools, dir)?;
-                mappings.push(product.mapping);
-                missing |= product.missing;
-                if !product.missing_surfaces.is_empty() {
-                    missing_surfaces.extend_from_slice(&product.missing_surfaces);
-                }
-                writers_complete &= !product.missing_writer;
-                if !product.effects.is_empty() || dir.ordered_count() != 0 {
-                    let qualifier = point
-                        .qualifiers()
-                        .iter()
-                        .find(|q| q.material() == dir.identity())
-                        .filter(|_| {
-                            point
-                                .materials()
-                                .iter()
-                                .flatten()
-                                .filter(|m| m.identity() == dir.identity())
-                                .count()
-                                == 1
-                        })
-                        .cloned();
-                    materials.push(Bound {
-                        material: dir.clone(),
-                        effects: product.effects,
-                        read_cache: product.read_cache,
-                        qualifier,
-                    });
-                }
-            }
-            if images.is_some() || !materials.is_empty() || !writers_complete {
+            if images.is_some() || !writers_complete {
                 points.push(PointMetadata {
                     source_point,
                     images,
-                    materials,
                     writers_complete,
                 });
             }
@@ -1393,6 +1057,7 @@ impl Entries {
             missing_surfaces,
         })
     }
+
     pub(super) fn collect_use(
         &mut self,
         pools: &Index,

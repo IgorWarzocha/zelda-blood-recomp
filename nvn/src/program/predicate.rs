@@ -1,7 +1,7 @@
 //! Qualify original render bodies whose guest writes are covered by a device gate.
 use super::{Compiled, Product, Program, Source, preparation::PreparationPoll};
 use crate::{
-    Device, DrawArgs, LaunchMaterials,
+    Device, DrawArgs,
     commands::{CopyOrigin, Op},
 };
 use std::sync::Arc;
@@ -178,75 +178,15 @@ impl PredicateSource {
         &self.0.0.source.metadata().cpu
     }
 
-    /// Validate operation-local material positions and source bindings without
-    /// running `Launch::bind_materials` synchronously. The caller retains
-    /// `choices` and forwards them to `OrderedBatch::append_observed_owned` so
-    /// `RecordingPool` workers resolve the bindings off the queue thread.
-    pub fn select_deferred(
-        self,
-        choices: &[LaunchMaterials],
-    ) -> Result<crate::PredicateDraw, &'static str> {
-        let body = &self.0.0;
-        let positions = &body.source.metadata().late_launches;
-        if positions.len() != choices.len() {
-            return Err("draw-selected-positions");
-        }
-        for (&position, choice) in positions.iter().zip(choices) {
-            if position != choice.at {
-                return Err("draw-selected-positions");
-            }
-            let Op::Launch(launch) = &body.source.ops[choice.at] else {
-                return Err("draw-selected-operation");
-            };
-            let mut bindings = choice.bindings.iter();
-            for material in launch.materials().iter().flatten() {
-                if material.ordered_count() != 0
-                    && !bindings.next().is_some_and(|b| b.matches_source(material))
-                {
-                    return Err("draw-selected-binding");
-                }
-            }
-            if bindings.next().is_some() {
-                return Err("draw-selected-binding");
-            }
-        }
+    pub fn select_deferred(self) -> Result<crate::PredicateDraw, &'static str> {
         Ok(crate::PredicateDraw {
             original: self.0,
             launches: Vec::new(),
         })
     }
 
-    pub fn select(
-        self,
-        choices: Vec<LaunchMaterials>,
-    ) -> Result<crate::PredicateDraw, &'static str> {
-        let body = &self.0.0;
-        let positions = &body.source.metadata().late_launches;
-        if positions.len() != choices.len() {
-            return Err("draw-selected-positions");
-        }
-        let launches = positions
-            .iter()
-            .zip(choices)
-            .map(|(&position, choice)| {
-                if position != choice.at {
-                    return Err("draw-selected-positions");
-                }
-                let Op::Launch(launch) = &body.source.ops[choice.at] else {
-                    return Err("draw-selected-operation");
-                };
-                launch
-                    .bind_materials(&choice.bindings)
-                    .map(Op::Launch)
-                    .map_err(|_| "draw-selected-binding")
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        // Every late launch is covered by the exact position check above.
-        // Other launches already own their checked binding from construction.
-        Ok(crate::PredicateDraw {
-            original: self.0,
-            launches,
-        })
+    pub fn select(self) -> Result<crate::PredicateDraw, &'static str> {
+        self.select_deferred()
     }
 }
 

@@ -1,15 +1,16 @@
 //! Shared immutable-product caches are independent of queue issue and ordered recipe capture.
 use super::*;
 use crate::graphics::pipeline_work::{DriverWork, Job, Words};
+use nvn::BindingLayout;
 use std::sync::{
     Mutex, RwLock,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, Ordering},
 };
 
 #[derive(Default)]
 struct ComputeCache {
     compute: HashMap<[u8; 32], Vec<InstalledCompute>>,
-    installed_compute: VecDeque<([u8; 32], nvn::DescriptorLayout)>,
+    installed_compute: VecDeque<([u8; 32], Arc<[BindingLayout]>)>,
 }
 
 #[derive(Default)]
@@ -20,84 +21,11 @@ pub(in crate::graphics::guest_shaders) struct StableCache {
 }
 
 #[derive(Default)]
-pub(in crate::graphics::guest_shaders) struct DirectoriesLock(
-    RwLock<super::super::descriptors::Directories>,
-);
-
-impl DirectoriesLock {
-    /// Read-only access for diagnostics (`stages.rs`) without taking a write lock.
-    pub fn lock(
-        &self,
-    ) -> std::sync::LockResult<std::sync::RwLockReadGuard<'_, super::super::descriptors::Directories>>
-    {
-        self.0.read()
-    }
-
-    pub fn read(
-        &self,
-    ) -> std::sync::LockResult<std::sync::RwLockReadGuard<'_, super::super::descriptors::Directories>>
-    {
-        self.0.read()
-    }
-
-    pub fn write(
-        &self,
-    ) -> std::sync::LockResult<
-        std::sync::RwLockWriteGuard<'_, super::super::descriptors::Directories>,
-    > {
-        self.0.write()
-    }
-}
-
-#[derive(Default)]
 pub(in crate::graphics::guest_shaders) struct NativeCache {
-    pub directories: DirectoriesLock,
-    pub native_rows: NativeRows,
-    /// Resolved declared-window products shared by every stage site.
-    pub(super) windows: super::publication::SharedWindows,
     constants: Mutex<VecDeque<([u8; 32], PhysicalSlice)>>,
-}
-
-#[derive(Default)]
-pub(in crate::graphics::guest_shaders) struct NativeRows {
-    classified: AtomicU64,
-    lent: AtomicU64,
-    expanded: AtomicU64,
-    complete: [AtomicU64; 6],
-}
-
-impl NativeRows {
-    pub fn classified(&self, rows: usize) {
-        self.classified.fetch_add(rows as u64, Ordering::Relaxed);
-    }
-    pub fn lent(&self, rows: usize) {
-        self.lent.fetch_add(rows as u64, Ordering::Relaxed);
-    }
-    pub fn expanded(&self, rows: usize) {
-        self.expanded.fetch_add(rows as u64, Ordering::Relaxed);
-    }
-    pub fn complete_page(&self, rows: usize) {
-        self.complete[0].fetch_add(1, Ordering::Relaxed);
-        self.complete[1].fetch_add(rows as u64, Ordering::Relaxed);
-    }
-    pub fn complete_build(&self, rows: usize) {
-        self.complete[2].fetch_add(1, Ordering::Relaxed);
-        self.complete[3].fetch_add(rows as u64, Ordering::Relaxed);
-    }
-    pub fn complete_lend(&self, rows: usize) {
-        self.complete[4].fetch_add(1, Ordering::Relaxed);
-        self.complete[5].fetch_add(rows as u64, Ordering::Relaxed);
-    }
-    pub fn complete_totals(&self) -> [u64; 6] {
-        std::array::from_fn(|i| self.complete[i].load(Ordering::Relaxed))
-    }
-    pub fn totals(&self) -> (u64, u64, u64) {
-        (
-            self.classified.load(Ordering::Relaxed),
-            self.lent.load(Ordering::Relaxed),
-            self.expanded.load(Ordering::Relaxed),
-        )
-    }
+    /// Single retained 4-byte `0u32` word used by ABI v5 mixed sampled+storage
+    /// compute headers (`ImageMapSlice` pointing to element 0).
+    zero_word: Mutex<Option<PhysicalSlice>>,
 }
 
 impl NativeCache {
@@ -108,24 +36,44 @@ impl NativeCache {
         len: usize,
         device: &Device,
     ) -> Result<PhysicalSlice, BootFault> {
-        cached(
-            &mut *self.constants.lock().map_err(fault)?,
-            source.identity(),
-            || {
-                let data = source
-                    .code()
-                    .get(offset..offset + len)
-                    .ok_or_else(|| fault("source constant-bank span"))?;
-                // Cached across frames in `NativeCache::constants` and `CachedPacket::static_uses`:
-                // must use compact retained pages, never 1 MiB transient upload pages.
-                device.retained_constant(data).map_err(fault)
-            },
-        )
+        let mut cache = self.constants.lock().map_err(fault)?;
+        let key = source.identity();
+        if let Some(index) = cache
+            .iter()
+            .position(|(candidate, slice)| *candidate == key && device.owns_physical(slice))
+        {
+            let entry = cache.remove(index).unwrap();
+            let value = entry.1.clone();
+            cache.push_front(entry);
+            return Ok(value);
+        }
+        let data = source
+            .code()
+            .get(offset..offset + len)
+            .ok_or_else(|| fault("source constant-bank span"))?;
+        let value = device.retained_constant(data).map_err(fault)?;
+        cache.push_front((key, value.clone()));
+        if cache.len() > CACHE_ENTRIES {
+            cache.pop_back();
+        }
+        Ok(value)
+    }
+
+    pub fn zero_word(&self, device: &Device) -> Result<PhysicalSlice, BootFault> {
+        let mut slot = self.zero_word.lock().map_err(fault)?;
+        if let Some(slice) = slot.as_ref()
+            && device.owns_physical(slice)
+        {
+            return Ok(slice.clone());
+        }
+        let slice = device.retained_constant(&[0u8; 4]).map_err(fault)?;
+        *slot = Some(slice.clone());
+        Ok(slice)
     }
 }
 
 struct InstalledCompute {
-    layout: nvn::DescriptorLayout,
+    layout: Arc<[BindingLayout]>,
     pipeline: Pipeline,
     startup: AtomicBool,
 }
@@ -135,17 +83,17 @@ impl StableCache {
         &self,
         device: &Device,
         artifact: &Arc<n::Artifact>,
-        stage_layout: &nvn::DescriptorLayout,
+        stage_layout: &[BindingLayout],
         stage: nvn::graphics::DeviceShaderStage<'_>,
     ) -> Result<Pipeline, BootFault> {
         let identity = artifact.fingerprint;
-        let schema = stage_layout.compute_schema(device.caps());
+        let schema = BindingLayout::compute_schema(stage_layout, device.caps());
         {
             let cache = self.compute.read().unwrap();
             if let Some(installed) = cache.compute.get(&identity).and_then(|entries| {
                 entries
                     .iter()
-                    .find(|entry| entry.layout.same_owner(&schema) || entry.layout == schema)
+                    .find(|entry| Arc::ptr_eq(&entry.layout, &schema) || entry.layout == schema)
             }) {
                 if installed.startup.load(Ordering::Relaxed)
                     && installed.startup.swap(false, Ordering::Relaxed)
@@ -190,7 +138,7 @@ impl StableCache {
     pub(in crate::graphics::guest_shaders) fn publish_compute(
         &self,
         identity: [u8; 32],
-        layout: nvn::DescriptorLayout,
+        layout: Arc<[BindingLayout]>,
         pipeline: Pipeline,
         startup: bool,
     ) {
@@ -208,29 +156,12 @@ impl StableCache {
         if cache.installed_compute.len() > CACHE_ENTRIES {
             let (identity, layout) = cache.installed_compute.pop_front().unwrap();
             let entries = cache.compute.get_mut(&identity).unwrap();
-            entries.retain(|entry| !entry.layout.same_owner(&layout));
+            entries.retain(|entry| !Arc::ptr_eq(&entry.layout, &layout) && entry.layout != layout);
             if entries.is_empty() {
                 cache.compute.remove(&identity);
             }
         }
     }
 }
-const CACHE_ENTRIES: usize = 256;
 
-fn cached<K: Eq, V: Clone>(
-    cache: &mut VecDeque<(K, V)>,
-    key: K,
-    create: impl FnOnce() -> Result<V, BootFault>,
-) -> Result<V, BootFault> {
-    let entry = if let Some(index) = cache.iter().position(|(candidate, _)| *candidate == key) {
-        cache.remove(index).unwrap()
-    } else {
-        (key, create()?)
-    };
-    let value = entry.1.clone();
-    cache.push_front(entry);
-    if cache.len() > CACHE_ENTRIES {
-        cache.pop_back();
-    }
-    Ok(value)
-}
+const CACHE_ENTRIES: usize = 256;

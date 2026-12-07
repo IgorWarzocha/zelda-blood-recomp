@@ -205,10 +205,7 @@ impl Cursor {
                             .filter(|p| p.needs_linking())
                             .flat_map(nvn::Program::texture_writes)
                             .count(),
-                        bodies
-                            .iter()
-                            .filter(|p| p.needs_linking())
-                            .any(nvn::Program::has_ordered_launches)
+                        false,
                     ),
                 );
             }

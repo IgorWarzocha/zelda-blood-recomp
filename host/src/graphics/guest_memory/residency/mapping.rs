@@ -154,8 +154,13 @@ impl Registry {
         let mut affected = std::collections::BTreeSet::new();
         entries.owner_index.virtual_overlaps(range, &mut affected);
         for id in affected {
+            let mut mark_dirty = false;
             if let Some(owner) = entries.owners.get_mut(&id) {
                 owner.mapping.change();
+                mark_dirty = owner.direct_registrations > 0 && owner.pool.is_virtual();
+            }
+            if mark_dirty && !entries.direct_virtual_dirty.contains(&id) {
+                entries.direct_virtual_dirty.push(id);
             }
         }
         Ok(())

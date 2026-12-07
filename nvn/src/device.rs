@@ -167,7 +167,6 @@ pub struct Device {
     submitted: u64,
     deferred_graphics_wait: Option<u64>,
     mapped_uploads: MappedUploads,
-    pub(crate) new_images: Vec<std::sync::Weak<crate::surface::Image>>,
     // Field drop order: drop submit_lane BEFORE retirement so the submit
     // worker finishes and joins while retirement is still running.
     submit_lane: submit_lane::SubmitLane,
@@ -176,10 +175,7 @@ pub struct Device {
 
 impl Device {
     pub fn direct_sideband(&self, sampler: bool, base: u32, bytes: u64) -> Result<u64, Error> {
-        self.ctx
-            .renderer
-            .direct_sideband(sampler, base, bytes)
-            .map_err(|e| Error::Loader(format!("retained graphics descriptor heap: {e:?}")))
+        self.preparation.direct_sideband(sampler, base, bytes)
     }
 
     pub fn direct_sideband_write(
@@ -189,10 +185,8 @@ impl Device {
         offset: u64,
         bytes: &[u8],
     ) -> Result<(), Error> {
-        self.ctx
-            .renderer
+        self.preparation
             .direct_sideband_write(sampler, base, offset, bytes)
-            .map_err(|e| Error::Loader(format!("retained graphics descriptor heap: {e:?}")))
     }
 
     pub fn place_direct_image(
@@ -201,13 +195,11 @@ impl Device {
         view: &crate::TextureView,
         storage: bool,
     ) -> Result<(), Error> {
-        let Some(desc) = view.0.heap[usize::from(storage)].as_ref() else {
-            return Ok(());
-        };
-        self.ctx
-            .renderer
-            .direct_place(false, index, desc)
-            .map_err(|e| Error::Loader(format!("retained graphics descriptor heap: {e:?}")))
+        self.preparation.place_direct_image(index, view, storage)
+    }
+
+    pub fn clear_direct_image(&self, index: u32) -> Result<(), Error> {
+        self.preparation.clear_direct_image(index)
     }
 
     pub fn on_renderer(renderer: &native_vk::GameRenderer) -> Result<Self, Error> {
@@ -272,7 +264,6 @@ impl Device {
             submitted: 0,
             deferred_graphics_wait: None,
             mapped_uploads: Default::default(),
-            new_images: Vec::new(),
             submit_lane,
             retirement,
         })

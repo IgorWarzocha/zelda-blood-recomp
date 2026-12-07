@@ -146,14 +146,8 @@ impl Product {
         // Frustum culling shifts draw indices between frames. Match warm draw
         // and compute cells sequentially by compatible cell kind/shape instead
         // of dropping the tail whenever one draw enters or leaves the list.
-        let mut prev_draw = self
-            .cells
-            .iter()
-            .filter(|c| matches!(c, Cell::Draw(..)));
-        let mut prev_compute = self
-            .cells
-            .iter()
-            .filter(|c| matches!(c, Cell::Compute(..)));
+        let mut prev_draw = self.cells.iter().filter(|c| matches!(c, Cell::Draw(..)));
+        let mut prev_compute = self.cells.iter().filter(|c| matches!(c, Cell::Compute(..)));
         for cell in &mut current.cells {
             let old = match cell {
                 Cell::Draw(..) => prev_draw.next(),
@@ -188,15 +182,6 @@ impl Product {
                     retired.push(Cell::Compute(index, old_site));
                 }
                 retired.push(std::mem::replace(cell, Cell::Compute(index, owner.clone())));
-            }
-        }
-    }
-
-    fn nominate_inputs(&self, generation: u64, receipt: std::sync::Weak<nvn::DormantReceipt>) {
-        for cell in &self.cells {
-            match cell {
-                Cell::Draw(_, owner) => owner.nominate_inputs(generation, receipt.clone()),
-                Cell::Compute(_, owner) => owner.nominate_inputs(generation, receipt.clone()),
             }
         }
     }

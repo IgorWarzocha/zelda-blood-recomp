@@ -2,10 +2,10 @@
 use super::{RetainedDevice, descriptor_geometry};
 use crate::{
     Error,
-    gpu::descriptor_heap::{AddressRange, Bytes, ImageInfo, ResourceInfo},
+    gpu::descriptor_heap::{Bytes, ImageInfo, ResourceInfo},
 };
 use ash::vk;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 /// Immutable descriptor bytes. The resource owner must outlive every use.
 #[derive(Clone)]
@@ -13,19 +13,12 @@ pub struct HeapDescriptor {
     pub(super) owner: u64,
     pub(super) kind: vk::DescriptorType,
     pub(super) bytes: Arc<Bytes>,
-    pub(super) resident: Arc<OnceLock<Arc<super::resident::Cell>>>,
 }
 
 impl HeapDescriptor {
     /// Separately owned immutable metadata; the shared GPU heap is budgeted once.
     pub fn metadata_bytes(&self) -> usize {
-        std::mem::size_of::<Bytes>()
-            + self.bytes.as_slice().len().div_ceil(8) * 8
-            + std::mem::size_of::<OnceLock<Arc<super::resident::Cell>>>()
-            + self
-                .resident
-                .get()
-                .map_or(0, |_| std::mem::size_of::<super::resident::Cell>())
+        std::mem::size_of::<Bytes>() + self.bytes.as_slice().len().div_ceil(8) * 8
     }
 }
 
@@ -80,54 +73,6 @@ impl RetainedDevice {
         )
     }
 
-    /// Encode an ordinary uniform or storage buffer descriptor.
-    ///
-    /// # Safety
-    /// The address range must belong to a live buffer on this device with the
-    /// corresponding uniform or storage usage and lie within its allocation.
-    pub unsafe fn encode_heap_buffer(
-        &self,
-        kind: vk::DescriptorType,
-        address: u64,
-        size: u64,
-    ) -> Result<HeapDescriptor, Error> {
-        self.validate_heap_buffer(kind, address, size)?;
-        self.encode_heap_resource(
-            kind,
-            &ResourceInfo::new(kind, &AddressRange { address, size }),
-        )
-    }
-
-    /// Qualify immutable buffer operands without creating descriptor bytes.
-    pub fn validate_heap_buffer(
-        &self,
-        kind: vk::DescriptorType,
-        address: u64,
-        size: u64,
-    ) -> Result<(), Error> {
-        let limits = &self.owner.logical.limits;
-        let (alignment, limit) = match kind {
-            vk::DescriptorType::UNIFORM_BUFFER => (
-                limits.min_uniform_buffer_offset_alignment,
-                limits.max_uniform_buffer_range,
-            ),
-            vk::DescriptorType::STORAGE_BUFFER => (
-                limits.min_storage_buffer_offset_alignment,
-                limits.max_storage_buffer_range,
-            ),
-            _ => return Err(Error::Unsupported),
-        };
-        if size == 0
-            || size > u64::from(limit)
-            || address == 0
-            || address % alignment.max(1) != 0
-            || address.checked_add(size).is_none()
-        {
-            return Err(Error::Memory);
-        }
-        Ok(())
-    }
-
     /// # Safety
     /// The raw sampler and its chain must be valid for heap encoding on this device.
     pub unsafe fn encode_heap_sampler(
@@ -143,7 +88,6 @@ impl RetainedDevice {
             owner: self.trace_owner(),
             kind,
             bytes: Arc::new(bytes),
-            resident: Arc::new(OnceLock::new()),
         })
     }
 
@@ -160,7 +104,6 @@ impl RetainedDevice {
             owner: self.trace_owner(),
             kind,
             bytes: Arc::new(bytes),
-            resident: Arc::new(OnceLock::new()),
         })
     }
 }

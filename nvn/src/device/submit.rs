@@ -129,7 +129,7 @@ impl Device {
         for p in lists {
             p.stamp_surface_writers(reserved_tail);
         }
-        let new_images = std::mem::take(&mut self.new_images);
+        let new_images = self.ctx.take_new_images();
         let mapped_uploads = std::mem::take(&mut self.mapped_uploads);
         let deferred_graphics_wait = self.deferred_graphics_wait.take();
         let receipt = Submission {
@@ -252,7 +252,7 @@ impl Device {
         if let Some(seed) = &leading_seed {
             seed.stamp_surface_writers(reserved_tail);
         }
-        let new_images = std::mem::take(&mut self.new_images);
+        let new_images = self.ctx.take_new_images();
         let mapped_uploads = std::mem::take(&mut self.mapped_uploads);
         let deferred_graphics_wait = self.deferred_graphics_wait.take();
         let receipt = Submission {

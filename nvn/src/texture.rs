@@ -1,9 +1,6 @@
 use crate::{Device, Error, Preparation, Surface, surface::Image};
 use ash::vk;
-use std::{
-    ops::Range,
-    sync::{Arc, OnceLock},
-};
+use std::{ops::Range, sync::Arc};
 mod effects;
 pub(crate) mod initial;
 pub(crate) mod packed;
@@ -118,8 +115,6 @@ pub(crate) struct View {
     pub handle: vk::ImageView,
     pub info: TextureViewInfo,
     pub heap: [Option<native_vk::graphics::HeapDescriptor>; 2],
-    pub heap_singletons: [OnceLock<native_vk::graphics::GraphicsHeapBindingArray>; 2],
-    effects: [OnceLock<Arc<TextureEffects>>; 2],
 }
 impl TextureView {
     /// A physical operand retains no current resource or alias authority.
@@ -188,10 +183,7 @@ pub(crate) fn aspects(f: vk::Format) -> vk::ImageAspectFlags {
 impl Device {
     /// Layout transitions for newly created images share the next queue submission.
     pub fn create_texture(&mut self, info: TextureInfo) -> Result<Surface, Error> {
-        let ctx = self.context();
-        let surface = ctx.allocate_required("texture-image", || Image::allocate(ctx, info))?;
-        self.new_images.push(Arc::downgrade(&surface.0));
-        Ok(surface)
+        self.preparation.create_texture(info)
     }
     pub fn texture_view(
         &self,
@@ -203,6 +195,14 @@ impl Device {
 }
 
 impl Preparation {
+    /// Layout transitions for newly created images share the next queue submission.
+    pub fn create_texture(&self, info: TextureInfo) -> Result<Surface, Error> {
+        let ctx = self.context();
+        let surface = ctx.allocate_required("texture-image", || Image::allocate(ctx, info))?;
+        ctx.push_new_image(&surface);
+        Ok(surface)
+    }
+
     pub fn formatless_storage_view_supported(
         &self,
         format: vk::Format,

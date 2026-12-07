@@ -158,13 +158,6 @@ enum Operation {
     Guest(usize),
 }
 
-#[derive(Default)]
-pub(in crate::graphics::guest_shaders) struct SparseWrites {
-    pub banks: u64,
-    pub dense_bytes: u64,
-    pub words: u64,
-}
-
 pub(in crate::graphics::guest_shaders) struct Program {
     operations: Box<[(usize, Operation)]>,
     pub policy: Policy,
@@ -266,19 +259,6 @@ impl Program {
             Launch::MeshIndirect { .. } => Ok([0; 6]),
             _ => Err(fault("compute launch supplied to NVN graphics")),
         }
-    }
-
-    pub fn retained_bytes(&self) -> usize {
-        std::mem::size_of_val(self)
-            + std::mem::size_of_val(self.operations.as_ref())
-            + self
-                .operations
-                .iter()
-                .map(|(_, operation)| match operation {
-                    Operation::Bytes(bytes) => std::mem::size_of_val(bytes.runs.as_ref()),
-                    _ => 0,
-                })
-                .sum::<usize>()
     }
 }
 

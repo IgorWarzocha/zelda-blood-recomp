@@ -32,6 +32,8 @@ struct ImageState {
     visible_to: P,
     /// True once written inside this stream (tracks `written()` for rate reopen).
     written_in_stream: bool,
+    /// `Images::sampled_epoch` when `last_write` was recorded (for direct-heap WAR).
+    write_epoch: u64,
 }
 
 #[derive(Default)]
@@ -40,6 +42,10 @@ pub(super) struct Images {
     // A later read changes visibility, never the earlier release obligation.
     writes: FastHashMap<vk::Image, Surface>,
     seeds: FastHashMap<vk::Image, Surface>,
+    /// Sampleable/storage images written in this stream not yet released to shaders.
+    unreleased_sampled_writes: smallvec::SmallVec<[vk::Image; 8]>,
+    sampled_epoch: u64,
+    sampled_readers: P,
 }
 
 thread_local! {
@@ -69,6 +75,9 @@ impl Drop for ScratchImages {
             images.state.clear();
             images.writes.clear();
             images.seeds.clear();
+            images.unreleased_sampled_writes.clear();
+            images.sampled_epoch = 0;
+            images.sampled_readers = P::empty();
             let _ = TLS_IMAGES.try_with(|cell| {
                 if let Ok(mut slot) = cell.try_borrow_mut()
                     && slot.is_none()
@@ -111,7 +120,9 @@ impl Images {
     ) {
         self.seed(surface);
         self.publish(surface);
+        self.note_sampled_write(surface);
         let write_access = write_access_only(access);
+        let epoch = self.sampled_epoch;
         match self.state.entry(surface.0.handle) {
             Entry::Occupied(mut slot) => {
                 let s = slot.get_mut();
@@ -124,6 +135,7 @@ impl Images {
                 s.readers = P::empty();
                 s.visible_to = P::empty();
                 s.written_in_stream = true;
+                s.write_epoch = epoch;
             }
             Entry::Vacant(slot) => {
                 slot.insert(ImageState {
@@ -134,9 +146,82 @@ impl Images {
                     readers: P::empty(),
                     visible_to: P::empty(),
                     written_in_stream: true,
+                    write_epoch: epoch,
                 });
             }
         }
+    }
+
+    fn note_sampled_write(&mut self, surface: &Surface) {
+        if surface
+            .0
+            .info
+            .usage
+            .intersects(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::STORAGE)
+            && !self.unreleased_sampled_writes.contains(&surface.0.handle)
+        {
+            self.unreleased_sampled_writes.push(surface.0.handle);
+        }
+    }
+
+    /// Release any sampleable/storage images written earlier in this stream to
+    /// shader stages before a new render pass or compute launch reads from the
+    /// global direct descriptor heap. Skips images written directly by `next_writes`
+    /// (which `Images::launch` synchronizes itself).
+    pub(super) fn publish_for_sampled_reads(
+        &mut self,
+        cmd: vk::CommandBuffer,
+        next_writes: &[ImageUse],
+    ) {
+        if self.unreleased_sampled_writes.is_empty() {
+            return;
+        }
+        let mut barriers: smallvec::SmallVec<[vk::ImageMemoryBarrier2<'static>; 4]> =
+            smallvec::SmallVec::new();
+        let mut barrier_ctx: Option<&crate::context::Context> = None;
+        let mut retained: smallvec::SmallVec<[vk::Image; 4]> = smallvec::SmallVec::new();
+        for handle in self.unreleased_sampled_writes.drain(..) {
+            if next_writes
+                .iter()
+                .any(|u| u.writes() && u.surface.0.handle == handle)
+            {
+                retained.push(handle);
+                continue;
+            }
+            let (Some(surface), Some(state)) =
+                (self.writes.get(&handle), self.state.get_mut(&handle))
+            else {
+                continue;
+            };
+            let shaders = shader_stages(&surface.0.ctx.caps);
+            if state.visible_to.contains(shaders) {
+                continue;
+            }
+            if let Some(lw) = state.last_write
+                && !lw.stages.is_empty()
+            {
+                barrier_ctx = Some(&surface.0.ctx);
+                barriers.push(surface.0.shader_read_release_exact(lw.stages, lw.access));
+                state.visible_to |= shaders;
+            }
+        }
+        self.unreleased_sampled_writes.extend(retained);
+        if let Some(ctx) = barrier_ctx
+            && !barriers.is_empty()
+        {
+            unsafe {
+                ctx.vk.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&barriers),
+                );
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn note_sampled_read(&mut self, stages: P) {
+        self.sampled_readers |= stages;
+        self.sampled_epoch += 1;
     }
 
     pub(super) fn reader_ready(&self, use_: &ImageUse) -> bool {
@@ -157,6 +242,8 @@ impl Images {
         let mut barriers: smallvec::SmallVec<[vk::ImageMemoryBarrier2<'static>; 4]> =
             smallvec::SmallVec::new();
         let mut barrier_ctx: Option<&crate::context::Context> = None;
+        let epoch = self.sampled_epoch;
+        let global_readers = self.sampled_readers;
         for use_ in uses {
             let image = &use_.surface.0;
             let write = use_.writes();
@@ -183,6 +270,7 @@ impl Images {
                             s.readers = P::empty();
                             s.visible_to = P::empty();
                             s.written_in_stream = true;
+                            s.write_epoch = epoch;
                         } else {
                             s.readers |= use_.stages;
                         }
@@ -200,6 +288,7 @@ impl Images {
                                 readers: P::empty(),
                                 visible_to: P::empty(),
                                 written_in_stream: true,
+                                write_epoch: epoch,
                             }
                         } else {
                             ImageState {
@@ -207,12 +296,16 @@ impl Images {
                                 readers: use_.stages,
                                 visible_to: use_.stages,
                                 written_in_stream: false,
+                                write_epoch: 0,
                             }
                         });
                     }
                 }
                 if need_publish {
                     self.publish(&use_.surface);
+                }
+                if write {
+                    self.note_sampled_write(&use_.surface);
                 }
                 continue;
             }
@@ -228,6 +321,7 @@ impl Images {
                         readers: use_.stages,
                         visible_to: shaders,
                         written_in_stream: false,
+                        write_epoch: 0,
                     });
                 }
                 Entry::Vacant(slot) => {
@@ -253,6 +347,7 @@ impl Images {
                             readers: P::empty(),
                             visible_to: P::empty(),
                             written_in_stream: true,
+                            write_epoch: epoch,
                         }
                     } else {
                         ImageState {
@@ -260,6 +355,7 @@ impl Images {
                             readers: use_.stages,
                             visible_to: use_.stages,
                             written_in_stream: false,
+                            write_epoch: 0,
                         }
                     });
                 }
@@ -300,6 +396,13 @@ impl Images {
                         };
                         // WAR only needs execution dependency on prior reader stages.
                         src_stages |= s.readers;
+                        if epoch > s.write_epoch
+                            && image.info.usage.intersects(
+                                vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::STORAGE,
+                            )
+                        {
+                            src_stages |= global_readers;
+                        }
                         if !src_stages.is_empty() {
                             barrier_ctx = Some(&image.ctx);
                             barriers.push(image.barrier_exact_info(
@@ -318,11 +421,15 @@ impl Images {
                         s.readers = P::empty();
                         s.visible_to = P::empty();
                         s.written_in_stream = true;
+                        s.write_epoch = epoch;
                     }
                 }
             }
             if need_publish {
                 self.publish(&use_.surface);
+            }
+            if write {
+                self.note_sampled_write(&use_.surface);
             }
         }
         if let Some(ctx) = barrier_ctx
@@ -349,8 +456,11 @@ impl Images {
     ) {
         self.seed(surface);
         self.publish(surface);
+        self.note_sampled_write(surface);
         let image = &surface.0;
         let ext_stages = image_all_stages(&image.ctx.caps);
+        let epoch = self.sampled_epoch;
+        let global_readers = self.sampled_readers;
         let (src_stages, src_access) = match self.state.get(&image.handle) {
             None => (ext_stages, IMAGE_WRITE_ACCESS),
             Some(s) => {
@@ -359,6 +469,14 @@ impl Images {
                     None => (ext_stages, IMAGE_WRITE_ACCESS),
                 };
                 st |= s.readers;
+                if epoch > s.write_epoch
+                    && image
+                        .info
+                        .usage
+                        .intersects(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::STORAGE)
+                {
+                    st |= global_readers;
+                }
                 (st, ac)
             }
         };
@@ -375,6 +493,7 @@ impl Images {
                 readers: P::empty(),
                 visible_to: P::empty(),
                 written_in_stream: true,
+                write_epoch: epoch,
             },
         );
     }
@@ -396,7 +515,9 @@ impl Images {
     pub(super) fn initialize(&mut self, surface: &Surface) {
         // Explicit initializers and retained publications own their seed cuts.
         self.publish(surface);
+        self.note_sampled_write(surface);
         let ext_stages = image_all_stages(&surface.0.ctx.caps);
+        let epoch = self.sampled_epoch;
         self.state.insert(
             surface.0.handle,
             ImageState {
@@ -407,6 +528,7 @@ impl Images {
                 readers: P::empty(),
                 visible_to: P::empty(),
                 written_in_stream: true,
+                write_epoch: epoch,
             },
         );
     }
@@ -414,6 +536,7 @@ impl Images {
     pub(super) fn initialize_undefined(&mut self, surface: &Surface) {
         self.publish(surface);
         let all = image_all_stages(&surface.0.ctx.caps);
+        let epoch = self.sampled_epoch;
         self.state.insert(
             surface.0.handle,
             ImageState {
@@ -424,6 +547,7 @@ impl Images {
                 readers: P::empty(),
                 visible_to: all,
                 written_in_stream: false,
+                write_epoch: epoch,
             },
         );
     }
@@ -431,6 +555,8 @@ impl Images {
     pub(super) fn write_with(&mut self, surface: &Surface, stages: P, access: A) {
         self.seed(surface);
         self.publish(surface);
+        self.note_sampled_write(surface);
+        let epoch = self.sampled_epoch;
         self.state.insert(
             surface.0.handle,
             ImageState {
@@ -441,6 +567,7 @@ impl Images {
                 readers: P::empty(),
                 visible_to: P::empty(),
                 written_in_stream: true,
+                write_epoch: epoch,
             },
         );
     }
@@ -474,6 +601,7 @@ impl Images {
                     readers: stages,
                     visible_to: stages,
                     written_in_stream: false,
+                    write_epoch: 0,
                 });
             }
         }

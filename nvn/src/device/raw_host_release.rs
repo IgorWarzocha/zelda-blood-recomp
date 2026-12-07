@@ -64,7 +64,7 @@ impl Device {
     fn raw_host_coverage(&self) -> Option<&Submission> {
         self.host_raw_cut.as_ref().filter(|_| {
             self.mapped_uploads.is_empty()
-                && self.new_images.is_empty()
+                && self.ctx.new_images_is_empty()
                 && self.deferred_graphics_wait.is_none()
         })
     }

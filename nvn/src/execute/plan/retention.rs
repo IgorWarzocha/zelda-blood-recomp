@@ -75,7 +75,6 @@ impl Default for Cache {
 struct Shard {
     order: BTreeSet<(u64, u64)>,
     backing_order: BTreeSet<(u64, u64)>,
-    tables_order: BTreeSet<(u64, u64)>,
     rows: FastMap<u64, Entry>,
     host: usize,
     heap: u64,
@@ -107,7 +106,6 @@ struct Entry {
     use_clock: u64,
     host: usize,
     heap: u64,
-    has_shared_products: bool,
     _backing: Option<BackingLease>,
     watch: WatchGuard,
 }
@@ -139,7 +137,6 @@ struct BackingLease {
 #[derive(Clone, Copy)]
 enum Pressure {
     Backing,
-    Tables,
 }
 
 impl Drop for BackingLease {
@@ -161,7 +158,6 @@ impl Shard {
     fn victim(&self, pressure: Pressure) -> Option<(u64, u64)> {
         match pressure {
             Pressure::Backing => self.backing_order.first().copied(),
-            Pressure::Tables => self.tables_order.first().copied(),
         }
     }
 
@@ -170,9 +166,6 @@ impl Shard {
         self.order.remove(&(entry.use_clock, key));
         if entry._backing.is_some() {
             self.backing_order.remove(&(entry.use_clock, key));
-        }
-        if entry.has_shared_products {
-            self.tables_order.remove(&(entry.use_clock, key));
         }
         self.host -= entry.host;
         self.heap -= entry.heap;
@@ -195,10 +188,6 @@ impl Shard {
         if entry._backing.is_some() {
             self.backing_order.remove(&(entry.use_clock, key));
             self.backing_order.insert((clock, key));
-        }
-        if entry.has_shared_products {
-            self.tables_order.remove(&(entry.use_clock, key));
-            self.tables_order.insert((clock, key));
         }
         entry.use_clock = clock;
         self.order.insert((clock, key));

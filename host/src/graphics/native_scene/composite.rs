@@ -2,8 +2,8 @@
 use super::{BootFault, fault};
 use crate::graphics::guest_shaders::{SceneDirectPool, StagePacket};
 use nvn::{
-    DescriptorMaterial, DescriptorValue, Device, Draw, ShaderPacket, Surface, TextureInfo,
-    TextureView, TextureViewInfo, abi as vk, scene::SceneFrame,
+    Device, Draw, ShaderPacket, Surface, TextureInfo, TextureView, TextureViewInfo, abi as vk,
+    scene::SceneFrame,
 };
 
 pub(super) struct Composite {
@@ -17,7 +17,6 @@ pub(super) struct Composite {
 #[derive(Default)]
 pub(super) struct Cache {
     targets: Option<Targets>,
-    descriptors: Option<Descriptors>,
 }
 
 struct Targets {
@@ -25,12 +24,6 @@ struct Targets {
     colors: nvn::ColorTargets,
     depth: Option<TextureView>,
     stencil: Option<TextureView>,
-}
-
-struct Descriptors {
-    hdr: u64,
-    original: [Option<DescriptorMaterial>; 8],
-    promoted: [Option<DescriptorMaterial>; 8],
 }
 
 #[derive(PartialEq)]
@@ -140,41 +133,11 @@ pub(super) fn plan(
         return Ok(None);
     }
     let hdr = frame.hdr_identity();
-    let materials = if let Some(known) = &cache.descriptors
-        && known.hdr == hdr
-        && known
-            .original
-            .iter()
-            .flatten()
-            .map(DescriptorMaterial::identity)
-            .eq(shader
-                .materials
-                .iter()
-                .flatten()
-                .map(DescriptorMaterial::identity))
-    {
-        known.promoted.clone()
-    } else {
-        let Some(promoted) = replace_descriptors(&shader.materials, frame)? else {
-            return Ok(None);
-        };
-        cache.descriptors = Some(Descriptors {
-            hdr,
-            original: shader.materials.clone(),
-            promoted: promoted.clone(),
-        });
-        promoted
-    };
+    if !matches_hdr_scene_input(fragment, hdr)? {
+        return Ok(None);
+    }
     let mut shaders = shader.clone();
-    shaders.materials = materials;
-    shaders.qualifiers = Default::default();
-    fragment.fork_composite_root(
-        device,
-        direct,
-        &mut shaders,
-        frame.sampled_output(),
-        hdr,
-    )?;
+    fragment.fork_composite_root(device, direct, &mut shaders, frame.sampled_output(), hdr)?;
     if input == output {
         let target = original.surface().clone();
         return Ok(Some(Composite {
@@ -224,45 +187,21 @@ pub(super) fn plan(
     }))
 }
 
-fn replace_descriptors(
-    original: &[Option<DescriptorMaterial>; 8],
-    frame: &SceneFrame,
-) -> Result<Option<[Option<DescriptorMaterial>; 8]>, BootFault> {
-    let mut replaced = false;
-    let mut materials = original.clone();
-    for stage in materials.iter_mut().flatten() {
-        if let Some(replacement) = replace_stage(stage, frame)? {
-            replaced = true;
-            *stage = replacement;
-        }
-    }
-    if !replaced {
-        return Ok(None);
-    }
-    Ok(Some(materials))
-}
-
-fn replace_stage(
-    original: &DescriptorMaterial,
-    frame: &SceneFrame,
-) -> Result<Option<DescriptorMaterial>, BootFault> {
+fn matches_hdr_scene_input(fragment: &StagePacket, hdr: u64) -> Result<bool, BootFault> {
     let checks = [
         vk::ComponentSwizzle::R,
         vk::ComponentSwizzle::G,
         vk::ComponentSwizzle::B,
     ];
-    let replacement = frame.sampled_output();
-    let mut edited = None;
-    let entries = original.descriptors();
-    for (index, entry) in entries.iter().enumerate() {
+    let mut matched = false;
+    for entry in fragment.scene_images() {
         if entry.write {
             return Err(fault("FSR composite has an original shader image writer"));
         }
-        let selected = match &entry.value {
-            DescriptorValue::Texture(image) | DescriptorValue::Combined(image, _) => image,
-            _ => continue,
+        let Some(selected) = &entry.view else {
+            continue;
         };
-        if selected.surface().identity() != frame.hdr_identity() {
+        if selected.surface().identity() != hdr {
             continue;
         }
         let info = selected.info();
@@ -287,17 +226,9 @@ fn replace_stage(
                 "FSR composite reads a different HDR view of the origin allocation",
             ));
         }
-        let updated = &mut edited.get_or_insert_with(|| entries.to_vec())[index];
-        let (DescriptorValue::Texture(view) | DescriptorValue::Combined(view, _)) =
-            &mut updated.value
-        else {
-            unreachable!("replacement retains descriptor kind");
-        };
-        *view = replacement.clone();
+        matched = true;
     }
-    edited
-        .map(|rows| original.with_replaced_descriptors(rows).map_err(fault))
-        .transpose()
+    Ok(matched)
 }
 
 fn make_targets(

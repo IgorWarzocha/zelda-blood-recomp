@@ -69,17 +69,11 @@ fn last_use(
     program: usize,
     point: usize,
     query: &PoolUse<'_>,
-    mandatory_only: bool,
+    _mandatory_only: bool,
 ) -> Option<usize> {
     let last_program = list.programs[program..]
         .iter()
-        .rposition(|p| {
-            if mandatory_only {
-                p.refers_to_mandatory(query)
-            } else {
-                p.refers_to(query)
-            }
-        })
+        .rposition(|p| p.refers_to(query))
         .map(|offset| {
             let position = list.program_base + program + offset;
             point + list.points[point..].partition_point(|(at, _)| *at <= position)
@@ -99,10 +93,7 @@ fn last_use(
 /// Inspect only after the original admission query has already rejected this
 /// list. Keep the last-consumer order and print typed positions, never addresses.
 fn failure_context(list: Commands<'_>, query: &PoolUse<'_>) -> String {
-    let program = list
-        .programs
-        .iter()
-        .rposition(|p| p.refers_to_mandatory(query));
+    let program = list.programs.iter().rposition(|p| p.refers_to(query));
     let program_cut = program.map(|position| {
         list.points
             .partition_point(|(at, _)| *at <= list.program_base + position)

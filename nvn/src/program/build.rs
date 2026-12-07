@@ -24,9 +24,8 @@ impl Compiled {
         mode: RecordingMode,
     ) -> Result<Program, Error> {
         source.seal(footprint);
-        if !source.metadata().late_launches.is_empty()
-            || matches!(mode, RecordingMode::Ordered)
-                && (source.can_record_independently() || !source.executables_admitted())
+        if matches!(mode, RecordingMode::Ordered)
+            && (source.can_record_independently() || !source.executables_admitted())
         {
             return Ok(Self::unencoded(
                 source,

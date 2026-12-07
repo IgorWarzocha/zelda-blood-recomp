@@ -12,9 +12,9 @@ use std::{
     time::Instant,
 };
 
-mod capabilities;
 mod archive_compute;
 mod archive_libraries;
+mod capabilities;
 
 pub(in crate::graphics) fn archive_target(
     caps: &nvn::GpuCaps,
@@ -107,7 +107,7 @@ pub(in crate::graphics) fn hex(key: [u8; 32]) -> String {
 pub(in crate::graphics) fn stage_layout(
     stage: n::Stage,
     spec: &n::Specialization,
-) -> nvn::DescriptorLayout {
+) -> Arc<[BindingLayout]> {
     use vk::DescriptorType as T;
     let stages = graphics::stage_flags(stage);
     let directory = spec.runtime_image_directory();
@@ -132,7 +132,8 @@ pub(in crate::graphics) fn stage_layout(
             stages,
             kind: T::SAMPLER,
         }))
-        .collect()
+        .collect::<Vec<_>>()
+        .into()
 }
 
 pub(in crate::graphics) fn device_stage<'a>(
@@ -352,7 +353,7 @@ impl State {
                                 })) => {
                                     self.stable.publish_compute(
                                         artifact.fingerprint,
-                                        layout.compute_schema(driver.caps()),
+                                        BindingLayout::compute_schema(&layout, driver.caps()),
                                         pipeline,
                                         true,
                                     );
@@ -409,7 +410,7 @@ impl State {
                             }) => {
                                 self.stable.publish_compute(
                                     artifact.fingerprint,
-                                    layout.compute_schema(driver.caps()),
+                                    BindingLayout::compute_schema(layout, driver.caps()),
                                     pipeline,
                                     true,
                                 );
@@ -444,11 +445,16 @@ impl State {
             started.elapsed().as_millis(),
             n::compiler_identity()
         );
-        self.compilation.get_mut().unwrap().startup_compute.sources.enqueue(
-            jobs.into_iter()
-                .map(|(source, _, _, _)| source)
-                .filter(|source| qualified_sources.remove(&source.identity())),
-        );
+        self.compilation
+            .get_mut()
+            .unwrap()
+            .startup_compute
+            .sources
+            .enqueue(
+                jobs.into_iter()
+                    .map(|(source, _, _, _)| source)
+                    .filter(|source| qualified_sources.remove(&source.identity())),
+            );
         Ok(errors == 0 && unsupported == 0 && missing == 0 && driver_deferred == 0)
     }
 }

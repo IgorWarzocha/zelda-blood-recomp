@@ -3,7 +3,7 @@
 use super::inputs::{InputFailure, IssueInputs, OperationInput};
 use super::preservation::Protection;
 use super::*;
-use residency::{AliasPrefix, Choices, LinkImages, LinkImagesCache};
+use residency::{AliasPrefix, LinkImages, LinkImagesCache};
 
 mod resident {
     //! Qualify the original compare operands without a seed or alias bridge.
@@ -110,7 +110,6 @@ impl IssuePreparation {
 
 struct GateInputs {
     input: SeedAdmitted,
-    chosen: Choices,
     protection: Option<Protection>,
     extra: Option<(seed::Seed, nvn::Program)>,
     predecessors: usize,
@@ -325,7 +324,7 @@ impl Resources {
         if !aliases.preserves_gated_writes(&self.aliases, &plan.aliases) {
             return Err("image-authority");
         }
-        let (input, mut capture_loan, preserved) = match self.capture_planned_input(
+        let (input, _capture_loan, preserved) = match self.capture_planned_input(
             device,
             space,
             program,
@@ -345,31 +344,16 @@ impl Resources {
         let input = self
             .append_issue_seed(device, preparation, input)
             .map_err(|_| "cpu-input-seed")?;
-        let mut link_images =
-            LinkImages::with_cache(&self.images, &self.pools, &mut preparation.link_cache);
-        let chosen = preparation
-            .aliases
-            .get_or_insert_with(|| self.aliases.prefix(preparation.workers.clone()))
-            .select_ready(
-                &self.aliases,
-                device,
-                program,
-                input.0.aliases(),
-                &mut link_images,
-                &mut capture_loan,
-            );
-        let chosen = chosen.map_err(|_| "selected-material")??;
-        if chosen.uses_cpu_images(input.0.aliases()) {
+        if input.0.aliases().has_cpu_image_inputs() {
             // A required CPU snapshot may fault. Keep that fault with the
             // original CPU condition, not an optional body that might skip.
             return Err("selected-cpu-image");
         }
-        let draw = source.select_deferred(chosen.launches())?;
+        let draw = source.select_deferred()?;
         Ok(GateCandidate {
             draw,
             inputs: GateInputs {
                 input,
-                chosen,
                 protection: preserved.protection,
                 extra: preserved.extra,
                 predecessors: preserved.predecessors,
@@ -424,7 +408,6 @@ impl Resources {
             preparation,
             &body,
             inputs.input,
-            Some(inputs.chosen),
         )?;
         for proof in residents {
             preparation.inputs.admit_inline_compare(proof);
@@ -483,7 +466,7 @@ impl Resources {
             return Err(fault("ordered input changed original programme"));
         }
         let input = self.append_issue_seed(device, preparation, input)?;
-        self.append_issue_body(device, loan, preparation, program, input, None)
+        self.append_issue_body(device, loan, preparation, program, input)
     }
 
     fn append_issue_body(
@@ -493,7 +476,6 @@ impl Resources {
         preparation: &mut IssuePreparation,
         program: &nvn::Program,
         SeedAdmitted(mut input): SeedAdmitted,
-        chosen: Option<Choices>,
     ) -> Result<(), BootFault> {
         let aliases = preparation
             .aliases
@@ -512,7 +494,6 @@ impl Resources {
             input.aliases(),
             &mut link_images,
             &mut loan,
-            chosen,
             report_demands,
             preparation.inputs.image_capture(
                 &self.coherence.authority,

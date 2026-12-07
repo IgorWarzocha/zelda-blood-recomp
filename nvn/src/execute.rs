@@ -1,6 +1,6 @@
 use crate::{
-    DescriptorMaterial, Draw, Error, MaterialBinding, PhysicalSlice, Pipeline, Recorder,
-    ShaderPacket, commands::Op, descriptor::Bound,
+    Draw, Error, PhysicalSlice, Pipeline, Recorder, ShaderPacket, TextureEffects, commands::Op,
+    descriptor::Bound, image_footprint::ImageFootprint,
 };
 use ash::vk;
 use std::sync::{
@@ -15,20 +15,14 @@ mod images;
 pub(crate) mod plan;
 pub(crate) use images::{ImageRole, ImageUse};
 pub use plan::LaunchPlan;
+
 #[derive(Clone)]
 enum Action {
-    Dispatch([u32; 3], Option<crate::DescriptorLayout>),
-    Indirect(PhysicalSlice, Option<crate::DescriptorLayout>),
+    Dispatch([u32; 3]),
+    Indirect(PhysicalSlice),
     Draw(Draw),
 }
-impl Action {
-    fn binding_layouts(&self) -> Option<&crate::DescriptorLayout> {
-        match self {
-            Self::Draw(draw) => Some(&draw.binding_layouts),
-            Self::Dispatch(_, layout) | Self::Indirect(_, layout) => layout.as_ref(),
-        }
-    }
-}
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct GuestSummary {
     pub(crate) min_addr: u64,
@@ -69,60 +63,6 @@ fn fold_guest_operands(summary: &mut GuestSummary, operands: &[crate::hazards::U
     }
 }
 
-fn summarize_guest(packet: &ShaderPacket, operands: &[crate::hazards::Use]) -> GuestSummary {
-    let mut summary = GuestSummary {
-        min_addr: u64::MAX,
-        max_addr: 0,
-        buckets: [0; 4],
-        has_envelope: false,
-        known_complete: true,
-        writes: false,
-        any_access: false,
-        has_non_guest: false,
-    };
-    for group in buffers::groups(packet) {
-        if group.has_non_guest_effect() {
-            summary.has_non_guest = true;
-        }
-        if !group.has_guest_access() {
-            continue;
-        }
-        summary.any_access = true;
-        if group.has_guest_writes() {
-            summary.writes = true;
-        }
-        summary.buckets =
-            crate::physical::inputs::buckets_or(summary.buckets, group.guest_buckets());
-        if let Some(env) = group.guest_envelope() {
-            if !env.is_empty() {
-                summary.min_addr = summary.min_addr.min(env.start);
-                summary.max_addr = summary.max_addr.max(env.end);
-                summary.has_envelope = true;
-            }
-        } else {
-            summary.known_complete = false;
-        }
-    }
-    fold_guest_operands(&mut summary, operands);
-    summary
-}
-
-fn classify_materials(packet: &ShaderPacket) -> (bool, bool) {
-    let mut needs = false;
-    let mut has = false;
-    for m in packet.materials.iter().flatten() {
-        if m.ordered_count() != 0 {
-            needs = true;
-            has = true;
-            break;
-        }
-        if !has && m.texture_accesses().len() != 0 {
-            has = true;
-        }
-    }
-    (needs, has)
-}
-
 pub(crate) struct Launch {
     pub samples: Option<crate::Samples>,
     pipeline: Pipeline,
@@ -130,15 +70,16 @@ pub(crate) struct Launch {
     action: Action,
     buffer_stages: vk::PipelineStageFlags2,
     buffer_writes: bool,
-    needs_materials: bool,
-    has_materials: bool,
     buffer_scope: crate::hazards::BufferScope,
     buffer_operands: smallvec::SmallVec<[crate::hazards::Use; 4]>,
     guest_summary: GuestSummary,
     clean_accepted_gen: AtomicU64,
     resources: plan::Invocation,
-    plan: Option<plan::WeakPlan>,
+    /// Present only when `packet.storage_images` is non-empty (includes any draw
+    /// attachments merged in so `local_accesses()` stays a single unified iterator).
+    storage_effects: Option<Arc<TextureEffects>>,
 }
+
 impl Launch {
     #[inline]
     pub(crate) fn guest_summary(&self) -> GuestSummary {
@@ -154,82 +95,39 @@ impl Launch {
     }
     pub(crate) fn kind(&self) -> &'static str {
         match self.action {
-            Action::Dispatch(..) => "dispatch",
-            Action::Indirect(..) => "dispatch_indirect",
+            Action::Dispatch(_) => "dispatch",
+            Action::Indirect(_) => "dispatch_indirect",
             Action::Draw(_) => "draw",
         }
     }
     pub(crate) fn shader_storage_writes(&self) -> bool {
         self.buffer_writes || self.resources.shader_writes()
     }
-
-    pub(crate) fn materials(&self) -> &[Option<DescriptorMaterial>; 8] {
-        &self.packet.materials
+    #[inline]
+    pub(crate) fn reads_sampled_images(&self) -> bool {
+        self.pipeline.0.reads_sampled_images
+    }
+    #[inline]
+    pub(crate) fn shader_stages(&self) -> vk::PipelineStageFlags2 {
+        self.buffer_stages
     }
 
     pub(crate) fn probe_pipeline(&self) -> (&Pipeline, Option<[u32; 3]>) {
         let groups = match self.action {
-            Action::Dispatch(groups, _) => Some(groups),
+            Action::Dispatch(groups) => Some(groups),
             _ => None,
         };
         (&self.pipeline, groups)
     }
-    pub(crate) fn qualifiers(&self) -> &[Arc<dyn crate::TextureQualifier>] {
-        &self.packet.qualifiers
-    }
-    #[inline]
-    pub(crate) fn needs_materials(&self) -> bool {
-        self.needs_materials
-    }
 
-    #[inline]
-    pub(crate) fn has_materials(&self) -> bool {
-        self.has_materials
-    }
-
-    pub(crate) fn bind_materials(&self, resolved: &[MaterialBinding]) -> Result<Arc<Self>, Error> {
-        let mut choices = resolved.iter();
-        let mut packet = self.packet.clone();
-        for material in packet.materials.iter_mut().flatten() {
-            if material.ordered_count() != 0 {
-                let binding = choices
-                    .next()
-                    .filter(|b| b.matches_source(material))
-                    .ok_or(Error::Invalid("missing ordered launch material"))?;
-                *material = binding.material().clone();
-            }
-        }
-        if choices.next().is_some() {
-            return Err(Error::Invalid("surplus ordered launch material"));
-        }
-        packet.qualifiers.clear();
-        let plan = self.plan.as_ref().and_then(plan::WeakPlan::upgrade);
-        let resources =
-            self.resources
-                .rebind(plan.as_ref(), &self.pipeline, &packet, &self.action)?;
-        let guest_summary = summarize_guest(&packet, self.buffer_operands());
-        let (needs_materials, has_materials) = classify_materials(&packet);
-        Ok(Arc::new(Self {
-            resources,
-            plan: self.plan.clone(),
-            samples: self.samples.clone(),
-            pipeline: self.pipeline.clone(),
-            packet,
-            action: self.action.clone(),
-            buffer_stages: self.buffer_stages,
-            buffer_writes: self.buffer_writes,
-            needs_materials,
-            has_materials,
-            buffer_scope: self.buffer_scope,
-            buffer_operands: self.buffer_operands.clone(),
-            guest_summary,
-            clean_accepted_gen: AtomicU64::new(0),
-        }))
-    }
     pub(crate) fn local_accesses(&self) -> Option<crate::TextureEffectRows<'_>> {
+        if let Some(effects) = &self.storage_effects {
+            return Some(crate::TextureEffectRows::from(effects));
+        }
         self.resources.accesses(self.draw())
     }
-    pub(crate) fn local_footprint(&self, f: &mut crate::image_footprint::ImageFootprint) {
+
+    pub(crate) fn local_footprint(&self, f: &mut ImageFootprint) {
         for access in self
             .local_accesses()
             .into_iter()
@@ -244,6 +142,7 @@ impl Launch {
             );
         }
     }
+
     pub(crate) fn buffer_uses(&self) -> impl Iterator<Item = crate::hazards::UseRef<'_>> + Clone {
         buffers::uses(&self.packet, self.buffer_stages).chain(
             self.buffer_operands()
@@ -290,7 +189,7 @@ impl Launch {
     }
     #[inline]
     pub(crate) fn is_indirect_compute(&self) -> bool {
-        matches!(self.action, Action::Indirect(..))
+        matches!(self.action, Action::Indirect(_))
     }
     #[inline]
     pub(crate) fn graphics_fingerprint(&self) -> Option<[u8; 8]> {
@@ -299,10 +198,8 @@ impl Launch {
     #[inline]
     pub(crate) fn compute_trace_info(&self) -> Option<(Option<[u8; 32]>, Option<[u32; 3]>)> {
         match &self.action {
-            Action::Dispatch(groups, _) => {
-                Some((self.pipeline.0.compute_fingerprint, Some(*groups)))
-            }
-            Action::Indirect(_, _) => Some((self.pipeline.0.compute_fingerprint, None)),
+            Action::Dispatch(groups) => Some((self.pipeline.0.compute_fingerprint, Some(*groups))),
+            Action::Indirect(_) => Some((self.pipeline.0.compute_fingerprint, None)),
             Action::Draw(_) => None,
         }
     }
@@ -319,8 +216,6 @@ impl Launch {
         self.resources.attachment_stores()
     }
 
-    /// Only actual admitted image descriptors and effective attachment roles,
-    /// not the merged whole-surface dependency summary.
     pub(crate) fn execution_outputs(
         &self,
         mut visit: impl FnMut(&crate::TextureView, Option<crate::output::AttachmentSlot>, String),
@@ -340,11 +235,13 @@ impl Launch {
                 }
             });
         }
-        for (stage, material) in self.packet.materials.iter().enumerate() {
-            if let Some(material) = material {
-                for (binding, element, view) in material.written_texture_descriptors() {
-                    visit(view, None, format!("storage-{stage}-{binding}-{element}"));
-                }
+        for img in &self.packet.storage_images {
+            if img.write {
+                visit(
+                    &img.view,
+                    None,
+                    format!("storage-{}-{}", img.binding, img.element),
+                );
             }
         }
     }
@@ -364,10 +261,9 @@ impl Launch {
     }
 
     pub(crate) fn resident_heap_identity(&self) -> Option<usize> {
-        match self.resources.bound().map(Arc::as_ref) {
-            Some(Bound::Heap(heap)) => heap.snapshot.resident_heap_identity(),
-            _ => None,
-        }
+        self.resources
+            .bound()
+            .and_then(|bound| bound.resident_heap_identity())
     }
 }
 
@@ -412,7 +308,7 @@ impl Recorder<'_> {
             buffers::admit(self, &packet, p, graphics)?;
         let mut operands: smallvec::SmallVec<[crate::hazards::Use; 4]> = smallvec::SmallVec::new();
         match &action {
-            Action::Indirect(s, _) => buffers::indirect(&mut operands, &mut buffer_scope, self, s)?,
+            Action::Indirect(s) => buffers::indirect(&mut operands, &mut buffer_scope, self, s)?,
             Action::Draw(d) => {
                 d.check()?;
                 if p.0.dynamic_vertex_input && d.vertex_input.is_none() {
@@ -443,19 +339,40 @@ impl Recorder<'_> {
             _ => {}
         }
         let resources = LaunchPlan::prepare(plan, p, &packet, &action)?;
+        let storage_effects = if packet.storage_images.is_empty() {
+            None
+        } else {
+            let mut footprint = ImageFootprint::default();
+            if let Action::Draw(draw) = &action
+                && let Some(rows) = resources.accesses(Some(draw))
+            {
+                for row in rows.iter() {
+                    footprint.add(row.surface, row.region, row.read, row.write, row.overwrite);
+                }
+            }
+            for img in &packet.storage_images {
+                footprint.view(
+                    &img.view,
+                    None,
+                    u32::MAX,
+                    img.view.info().aspects,
+                    img.write,
+                    img.overwrite,
+                );
+            }
+            let rows = footprint.finish();
+            (!rows.is_empty()).then(|| Arc::new(TextureEffects::new(rows)))
+        };
         fold_guest_operands(&mut guest_summary, &operands);
-        let (needs_materials, has_materials) = classify_materials(&packet);
         let launch = Arc::new(Launch {
             resources,
-            plan: plan.map(LaunchPlan::downgrade),
+            storage_effects,
             samples: samples.cloned(),
             pipeline: p.clone(),
             packet,
             action,
             buffer_stages,
             buffer_writes,
-            needs_materials,
-            has_materials,
             buffer_scope,
             buffer_operands: operands,
             guest_summary,
@@ -472,9 +389,11 @@ impl Recorder<'_> {
         }
         Ok(())
     }
+
     pub fn draw(&mut self, p: &Pipeline, packet: &ShaderPacket, d: &Draw) -> Result<(), Error> {
         self.launch(p, packet.clone(), Action::Draw(d.clone()), None, None)
     }
+
     pub fn guest_draw(
         &mut self,
         p: &Pipeline,
@@ -484,6 +403,7 @@ impl Recorder<'_> {
     ) -> Result<(), Error> {
         self.launch(p, packet.clone(), Action::Draw(d.clone()), samples, None)
     }
+
     /// Move an admitted invocation into the native source of its sealed draw site.
     pub fn guest_draw_planned(
         &mut self,
@@ -501,9 +421,8 @@ impl Recorder<'_> {
         p: &Pipeline,
         packet: &ShaderPacket,
         groups: [u32; 3],
-        layout: Option<&crate::DescriptorLayout>,
     ) -> Result<(), Error> {
-        self.dispatch_with_plan(None, p, packet, groups, layout)
+        self.dispatch_with_plan(None, p, packet, groups)
     }
 
     pub fn dispatch_planned(
@@ -512,9 +431,8 @@ impl Recorder<'_> {
         p: &Pipeline,
         packet: &ShaderPacket,
         groups: [u32; 3],
-        layout: &crate::DescriptorLayout,
     ) -> Result<(), Error> {
-        self.dispatch_with_plan(Some(plan), p, packet, groups, Some(layout))
+        self.dispatch_with_plan(Some(plan), p, packet, groups)
     }
 
     fn dispatch_with_plan(
@@ -523,7 +441,6 @@ impl Recorder<'_> {
         p: &Pipeline,
         packet: &ShaderPacket,
         groups: [u32; 3],
-        layout: Option<&crate::DescriptorLayout>,
     ) -> Result<(), Error> {
         if groups
             .into_iter()
@@ -532,22 +449,16 @@ impl Recorder<'_> {
         {
             return Err(Error::Invalid("dispatch exceeds device limits"));
         }
-        self.launch(
-            p,
-            packet.clone(),
-            Action::Dispatch(groups, layout.filter(|_| p.0.heap.is_some()).cloned()),
-            None,
-            plan,
-        )
+        self.launch(p, packet.clone(), Action::Dispatch(groups), None, plan)
     }
+
     pub fn dispatch_indirect(
         &mut self,
         p: &Pipeline,
         packet: &ShaderPacket,
         args: &PhysicalSlice,
-        layout: &crate::DescriptorLayout,
     ) -> Result<(), Error> {
-        self.dispatch_indirect_with_plan(None, p, packet, args, Some(layout))
+        self.dispatch_indirect_with_plan(None, p, packet, args)
     }
 
     pub fn dispatch_indirect_planned(
@@ -556,9 +467,8 @@ impl Recorder<'_> {
         p: &Pipeline,
         packet: &ShaderPacket,
         args: &PhysicalSlice,
-        layout: &crate::DescriptorLayout,
     ) -> Result<(), Error> {
-        self.dispatch_indirect_with_plan(Some(plan), p, packet, args, Some(layout))
+        self.dispatch_indirect_with_plan(Some(plan), p, packet, args)
     }
 
     fn dispatch_indirect_with_plan(
@@ -567,7 +477,6 @@ impl Recorder<'_> {
         p: &Pipeline,
         packet: &ShaderPacket,
         args: &PhysicalSlice,
-        layout: Option<&crate::DescriptorLayout>,
     ) -> Result<(), Error> {
         if args.span.offset % 4 != 0 {
             return Err(Error::Invalid("unaligned indirect dispatch"));
@@ -575,10 +484,7 @@ impl Recorder<'_> {
         self.launch(
             p,
             packet.clone(),
-            Action::Indirect(
-                args.slice(0, 12)?,
-                layout.filter(|_| p.0.heap.is_some()).cloned(),
-            ),
+            Action::Indirect(args.slice(0, 12)?),
             None,
             plan,
         )

@@ -161,10 +161,7 @@ use super::{
     texture_copy,
     transfer::Transfer,
 };
-use crate::graphics::{
-    guest_memory::{DescriptorCached, ReadResources},
-    guest_shaders,
-};
+use crate::graphics::{guest_memory::ReadResources, guest_shaders};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
     sync::{
@@ -281,7 +278,7 @@ pub(super) struct List {
     inputs: Option<Inputs>,
     // Hold the incoming context with a variant so identity comparisons cannot
     // confuse a retired allocation with a new SDK state at the same address.
-    variants: Mutex<VecDeque<DescriptorCached<Variant>>>,
+    variants: Mutex<VecDeque<Variant>>,
 }
 
 struct Variant {

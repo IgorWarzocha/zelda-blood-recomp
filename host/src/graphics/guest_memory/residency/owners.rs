@@ -64,9 +64,15 @@ impl Index {
 
 impl Entries {
     pub(super) fn insert_owner(&mut self, id: u64, owner: Owner) {
-        if let Some(old) = self.owners.remove(&id) {
+        if let Some(mut old) = self.owners.remove(&id) {
             old.mapping.retire();
             self.owner_index.remove(id, &old);
+            Self::remove_direct_from_pools(
+                &mut self.direct_by_pool,
+                &mut self.direct_virtual_dirty,
+                id,
+                &mut old.direct_backing_pools,
+            );
         }
         self.owner_index.insert(id, &owner);
         self.owners.insert(id, owner);
@@ -74,14 +80,26 @@ impl Entries {
 
     pub(super) fn prune_owners(&mut self) {
         let index = &mut self.owner_index;
+        let direct_by_pool = &mut self.direct_by_pool;
+        let direct_virtual_dirty = &mut self.direct_virtual_dirty;
         self.owners.retain(|&id, owner| {
             let live = owner.life.strong_count() != 0;
             if !live {
                 owner.mapping.retire();
                 index.remove(id, owner);
+                if owner.direct_registrations > 0 {
+                    Self::remove_direct_from_pools(
+                        direct_by_pool,
+                        direct_virtual_dirty,
+                        id,
+                        &mut owner.direct_backing_pools,
+                    );
+                }
             }
             live
         });
+        let owners = &self.owners;
+        self.linear_surfaces.retain(|id| owners.contains_key(id));
     }
 
     pub(in crate::graphics::guest_memory) fn retirement_candidates(

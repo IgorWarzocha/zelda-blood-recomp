@@ -3,20 +3,297 @@ use super::{alias_geometry::AliasGeometry, intervals::Intervals, *};
 use crate::graphics::guest_memory::raw_words::{SeedRange, WordLoan, Words};
 mod copies;
 use copies::{Copies, SealedCopies};
-mod material;
 mod operation;
 mod planes;
+pub(super) use planes::ImageChunkMap;
 mod points;
 use planes::Planes;
 pub(in crate::graphics::guest_memory) use points::AliasPoints;
 mod observation;
 mod publication;
 pub(in crate::graphics::guest_memory) use observation::{HostReleases, HostVisible};
-mod rows;
-pub(super) use material::MaterialPlans;
 mod prefix;
 mod replicas;
-mod selection;
+mod rows;
+
+const EFFECT_METADATA_LIMIT: usize = 64 * 1024 * 1024;
+const EFFECT_PRUNE_MIN_INTERVAL: u64 = 4096;
+
+#[derive(Clone)]
+struct EffectRows {
+    effect: Arc<rows::Effect>,
+    mapping: MappingProof,
+    missing: bool,
+    missing_writer: bool,
+    missing_surfaces: Arc<[u64]>,
+}
+
+struct ResolvedEffect {
+    source: Weak<dyn Send + Sync>,
+    product: EffectRows,
+    map: Option<u64>,
+    missing_at: Option<u64>,
+    checked_owner: u64,
+    charge: usize,
+}
+
+#[derive(Default)]
+pub(in crate::graphics::guest_memory::residency) struct EffectCache {
+    entries: platform::fast_hash::FastHashMap<usize, ResolvedEffect>,
+    bytes: usize,
+    builds: u64,
+    last_prune_builds: u64,
+}
+
+impl EffectCache {
+    fn maybe_prune(&mut self) {
+        if self.builds.wrapping_sub(self.last_prune_builds) < EFFECT_PRUNE_MIN_INTERVAL {
+            return;
+        }
+        self.last_prune_builds = self.builds;
+        let mut reclaimed = 0;
+        let dead: Vec<ResolvedEffect> = self
+            .entries
+            .extract_if(|_, known| {
+                let expired = known.source.strong_count() == 0;
+                if expired {
+                    reclaimed += known.charge;
+                }
+                expired
+            })
+            .map(|(_, known)| known)
+            .collect();
+        self.bytes -= reclaimed;
+        if !dead.is_empty() {
+            crate::graphics::guest_commands::offload_drop(dead);
+        }
+    }
+}
+
+impl Entries {
+    pub(in crate::graphics::guest_memory) fn retire_alias_effects(
+        &mut self,
+        surfaces: &std::collections::HashSet<u64>,
+    ) {
+        if surfaces.is_empty() {
+            return;
+        }
+        for id in surfaces {
+            if let Some(owner) = self.owners.get(id) {
+                owner.mapping.retire();
+            }
+        }
+        let effects = &mut self.effects;
+        let mut reclaimed = 0;
+        let dead_effects: Vec<ResolvedEffect> = effects
+            .entries
+            .extract_if(|_, known| {
+                if known.product.effect.touches(surfaces) {
+                    reclaimed += known.charge;
+                    true
+                } else {
+                    false
+                }
+            })
+            .map(|(_, known)| known)
+            .collect();
+        effects.bytes -= reclaimed;
+        if !dead_effects.is_empty() {
+            crate::graphics::guest_commands::offload_drop(dead_effects);
+        }
+        self.installs = self.installs.wrapping_add(1);
+        self.recent_installs.record(self.installs, 0);
+        self.published_epoch.store(self.installs, Ordering::Release);
+    }
+
+    fn effect_rows(
+        &mut self,
+        pools: GeometryPools<'_>,
+        source: nvn::TextureEffectRows<'_>,
+    ) -> Result<EffectRows, BootFault> {
+        use std::mem::size_of;
+        let key = source.identity();
+        if let Some(known) = self.effects.entries.get_mut(&key)
+            && known
+                .map
+                .is_none_or(|r| r == pools.revision || known.product.mapping.current())
+            && (known.missing_at.is_none_or(|n| n == self.installs)
+                || !known
+                    .product
+                    .missing_surfaces
+                    .iter()
+                    .any(|sid| self.owners.contains_key(sid)))
+            && (known.checked_owner == self.installs || known.product.mapping.current())
+        {
+            known.checked_owner = self.installs;
+            known.map = known.map.map(|_| pools.revision);
+            if known.missing_at.is_some() {
+                known.missing_at = Some(self.installs);
+            }
+            return Ok(known.product.clone());
+        }
+        if let Some(old) = self.effects.entries.remove(&key) {
+            self.effects.bytes -= old.charge;
+        }
+        if self.effects.builds.is_multiple_of(16384)
+            && self.effects.bytes > EFFECT_METADATA_LIMIT / 2
+        {
+            self.effects.maybe_prune();
+        }
+        let mut accesses = Vec::new();
+        let mut cpu_inputs: Vec<rows::CpuInput> = Vec::new();
+        let mut mappings = Vec::new();
+        let mut mapped = false;
+        let mut missing = false;
+        let mut missing_writer = false;
+        let mut missing_surfaces = Vec::new();
+        for access in source.iter() {
+            let first = accesses.len();
+            match self.collect_existing(pools.index, access, &mut accesses)? {
+                Some((virtual_owner, mapping)) => {
+                    mapped |= virtual_owner;
+                    mappings.push(mapping);
+                    if let Some(read) = accesses.get(first).filter(|a| a.read)
+                        && let Some(input) = &self.owners[&read.image.surface.identity()].linear
+                        && !cpu_inputs.iter().any(|r| Arc::ptr_eq(&r.input, input))
+                    {
+                        let start = read.image.geometry.backing.address();
+                        cpu_inputs.push(rows::CpuInput {
+                            surface: read.image.surface.clone(),
+                            input: input.clone(),
+                            physical: start..start + read.image.geometry.backing.size(),
+                        });
+                    }
+                }
+                None => {
+                    missing = true;
+                    missing_writer |= access.write;
+                    missing_surfaces.push(access.surface.identity());
+                }
+            }
+        }
+        missing_surfaces.sort_unstable();
+        missing_surfaces.dedup();
+        let mapping = MappingProof::join(mappings);
+        let mut effect = rows::Effect::new(accesses);
+        effect.cpu_inputs = cpu_inputs.into_boxed_slice();
+        let effect = Arc::new(effect);
+        let charge = size_of::<(usize, ResolvedEffect)>()
+            + 3 * size_of::<usize>()
+            + effect.bytes()
+            + mapping.composition_bytes()
+            + missing_surfaces.len() * size_of::<u64>();
+        let product = EffectRows {
+            effect,
+            mapping,
+            missing,
+            missing_writer,
+            missing_surfaces: missing_surfaces.into(),
+        };
+        let effects = &mut self.effects;
+        effects.builds += 1;
+        if charge > EFFECT_METADATA_LIMIT.saturating_sub(effects.bytes) {
+            effects.maybe_prune();
+        }
+        if charge <= EFFECT_METADATA_LIMIT.saturating_sub(effects.bytes) {
+            effects.bytes += charge;
+            effects.entries.insert(
+                key,
+                ResolvedEffect {
+                    source: source.downgrade(),
+                    product: product.clone(),
+                    map: mapped.then(|| pools.revision),
+                    missing_at: missing.then_some(self.installs),
+                    checked_owner: self.installs,
+                    charge,
+                },
+            );
+        }
+        Ok(product)
+    }
+}
+
+#[derive(Default)]
+pub(in crate::graphics::guest_memory) struct LinkImagesCache;
+
+pub(in crate::graphics::guest_memory) struct LinkImages<'a> {
+    pub(super) registry: &'a super::Registry,
+    pub(super) pools: &'a Pools,
+}
+
+impl<'a> LinkImages<'a> {
+    pub(in crate::graphics::guest_memory) fn new(
+        registry: &'a super::Registry,
+        pools: &'a Pools,
+    ) -> Self {
+        Self { registry, pools }
+    }
+
+    pub(in crate::graphics::guest_memory) fn with_cache(
+        registry: &'a super::Registry,
+        pools: &'a Pools,
+        _cache: &'a mut LinkImagesCache,
+    ) -> Self {
+        Self { registry, pools }
+    }
+}
+
+pub(in crate::graphics::guest_memory) struct AliasPoint {
+    index: usize,
+    source_point: usize,
+    images: Option<Arc<rows::Effect>>,
+    writers: Option<replicas::WriterProof>,
+    raw_buckets: [u64; 4],
+    raw_pools: planes::PoolSet,
+    raw_chunks: planes::ImageChunkMap,
+    raw_pools_complete: bool,
+    has_raw_writes: bool,
+    raw_envelope: Option<Range<u64>>,
+    clean_accepted_gen: AtomicU64,
+}
+
+impl AliasPoint {
+    pub(super) fn clone_reindexed(&self, new_index: usize, new_source_point: usize) -> Self {
+        Self {
+            index: new_index,
+            source_point: new_source_point,
+            images: self.images.clone(),
+            writers: self.writers.clone(),
+            raw_buckets: self.raw_buckets,
+            raw_pools: self.raw_pools.clone(),
+            raw_chunks: self.raw_chunks.clone(),
+            raw_pools_complete: self.raw_pools_complete,
+            has_raw_writes: self.has_raw_writes,
+            raw_envelope: self.raw_envelope.clone(),
+            clean_accepted_gen: AtomicU64::new(self.clean_accepted_gen.load(Ordering::Relaxed)),
+        }
+    }
+
+    pub(in crate::graphics::guest_memory) fn touches(
+        &self,
+        surfaces: &std::collections::HashSet<u64>,
+    ) -> bool {
+        self.images
+            .as_ref()
+            .is_some_and(|effect| effect.touches(surfaces))
+    }
+
+    fn visit_groups<'a>(&'a self, mut visit: impl FnMut(rows::Group<'a>)) {
+        if let Some(effect) = &self.images {
+            visit(rows::Group::new(effect));
+        }
+    }
+
+    fn writes_geometry(&self, surface_id: u64, geometry: &Arc<AliasGeometry>) -> bool {
+        let Some(effect) = &self.images else {
+            return false;
+        };
+        rows::Group::new(effect).writes().any(|access| {
+            access.image.surface.identity() == surface_id
+                && Arc::ptr_eq(&access.image.geometry, geometry)
+        })
+    }
+}
 mod diag {
     //! Opt-in bridge diagnostic gated strictly behind `ZELDA_LOG_ALIAS_BRIDGES=1`.
     //! Zero overhead when unset.
@@ -61,14 +338,6 @@ mod diag {
         pub other: usize,
     }
 
-    #[derive(Clone, Copy)]
-    pub(super) enum SelectMiss {
-        QualifierNone,
-        WordMiss,
-        Blocked,
-        TranslateFail,
-    }
-
     #[derive(Default)]
     pub(super) struct SelectMisses {
         pub qualifier_none: usize,
@@ -103,32 +372,6 @@ mod diag {
     }
 
     impl BridgeDiag {
-        pub(super) fn record_select_miss(&mut self, reason: SelectMiss) {
-            match reason {
-                SelectMiss::QualifierNone => self.select_miss.qualifier_none += 1,
-                SelectMiss::WordMiss => self.select_miss.word_miss += 1,
-                SelectMiss::Blocked => self.select_miss.blocked += 1,
-                SelectMiss::TranslateFail => self.select_miss.translate_fail += 1,
-            }
-        }
-
-        pub(super) fn record_miss_sample(
-            &mut self,
-            op_index: usize,
-            reason: &'static str,
-            effects_len: usize,
-            ordered_count: usize,
-        ) {
-            if let Some(entry) = self.miss_samples.iter_mut().find(|(op, r, el, oc, _)| {
-                *op == op_index && *r == reason && *el == effects_len && *oc == ordered_count
-            }) {
-                entry.4 += 1;
-            } else if self.miss_samples.len() < 12 {
-                self.miss_samples
-                    .push((op_index, reason, effects_len, ordered_count, 1));
-            }
-        }
-
         pub(super) fn record_op_bridge(
             &mut self,
             op_index: usize,
@@ -253,6 +496,9 @@ mod state {
         // Planner-local knowledge of which image representations can be reused
         // by the next operation. Not an accepted range/word or CPU-owner delta.
         pub(super) replicas: replicas::Replicas,
+        // Written `(surface_id, geometry)` entries whose overlapping direct-heap
+        // aliases must be synchronized once the writer ceases to be active.
+        pub(super) pending_writers: Vec<(u64, Arc<AliasGeometry>)>,
         // Incremented whenever an operation mutates raw/image word visibility.
         pub(super) words_gen: u64,
         pub(super) invalidated_words_overflow: bool,
@@ -285,6 +531,7 @@ mod state {
             Self {
                 pending: Pending::default(),
                 replicas: replicas::Replicas::default(),
+                pending_writers: Vec::new(),
                 words_gen: 0,
                 invalidated_words_overflow: false,
                 invalidated_words_ranges: smallvec::SmallVec::new(),
@@ -366,99 +613,19 @@ mod state {
 
         pub(super) fn finish_with_diag(
             mut self,
-        ) -> (Pending, replicas::Replicas, diag::BridgeDiag) {
+        ) -> (
+            Pending,
+            replicas::Replicas,
+            Vec<(u64, Arc<AliasGeometry>)>,
+            diag::BridgeDiag,
+        ) {
             self.pending.raw_writes.seal();
-            (self.pending, self.replicas, self.diag)
+            (self.pending, self.replicas, self.pending_writers, self.diag)
         }
     }
 }
-pub(in crate::graphics::guest_memory) use prefix::{AliasPrefix, Choices};
+pub(in crate::graphics::guest_memory) use prefix::AliasPrefix;
 use state::{Cut, CutState};
-mod writer_ranges {
-    //! Selector safety uses immutable writer geometry, never current byte authority.
-    //! Retain image geometry once and nominate only exact intersecting writers.
-    use super::*;
-    use platform::fast_hash::FastHashSet;
-
-    #[derive(Default)]
-    pub(super) struct ImageWriters(Box<[Entry]>);
-
-    struct Entry {
-        geometry: Arc<AliasGeometry>,
-        start: u64,
-        end: u64,
-        prefix_end: u64,
-    }
-
-    impl ImageWriters {
-        pub(super) fn new<'a>(accesses: impl Iterator<Item = &'a Access>) -> Self {
-            let mut seen = FastHashSet::default();
-            let mut entries: Vec<_> = accesses
-                .filter(|access| access.write)
-                .filter_map(|access| {
-                    let geometry = &access.image.geometry;
-                    if !seen.insert(Arc::as_ptr(geometry) as usize) {
-                        return None;
-                    }
-                    Some(Entry {
-                        geometry: geometry.clone(),
-                        start: geometry.ranges.first()?.start,
-                        end: geometry.ranges.last()?.end,
-                        prefix_end: 0,
-                    })
-                })
-                .collect();
-            entries.sort_unstable_by_key(|entry| entry.start);
-            let mut end = 0;
-            for entry in &mut entries {
-                end = end.max(entry.end);
-                entry.prefix_end = end;
-            }
-            Self(entries.into_boxed_slice())
-        }
-
-        pub(super) fn blocks(&self, at: u64) -> bool {
-            let Some(end) = at.checked_add(4) else {
-                return true;
-            };
-            self.blocks_range(at, end)
-        }
-
-        pub(super) fn blocks_range(&self, start: u64, end: u64) -> bool {
-            let last = self.0.partition_point(|entry| entry.start < end);
-            let first = self.0[..last].partition_point(|entry| entry.prefix_end <= start);
-            self.0[first..last].iter().any(|entry| {
-                entry.end > start && replicas::geometry_intersects(&entry.geometry, &(start..end))
-            })
-        }
-    }
-
-    /// The immutable physical writer superset can only deny optional selection.
-    /// Actual alias operations still qualify current guest registration per row.
-    pub(super) struct RawWriters(Box<[Range<u64>]>);
-
-    impl RawWriters {
-        pub(super) fn new(raw: impl Iterator<Item = nvn::PhysicalAccess>) -> Self {
-            let mut ranges = raw
-                .map(|access| access.address..access.address + access.size)
-                .collect();
-            writes::coalesce(&mut ranges);
-            Self(ranges.into_boxed_slice())
-        }
-
-        pub(super) fn blocks(&self, at: u64) -> bool {
-            let Some(end) = at.checked_add(4) else {
-                return true;
-            };
-            self.blocks_range(at, end)
-        }
-
-        pub(super) fn blocks_range(&self, start: u64, end: u64) -> bool {
-            let first = self.0.partition_point(|range| range.end <= start);
-            self.0.get(first).is_some_and(|range| range.start < end)
-        }
-    }
-}
 mod writes {
     //! Content changes remain observable when an image's producer plane is unchanged.
     //! Retain one exact geometry per cut instead of reinserting its runs per draw.
@@ -535,8 +702,6 @@ mod writes {
         ranges.truncate(count);
     }
 }
-pub(in crate::graphics::guest_memory) use selection::{AliasPoint, LinkImages, LinkImagesCache};
-use writer_ranges::{ImageWriters, RawWriters};
 
 #[derive(Clone)]
 pub(super) struct Image {
@@ -569,6 +734,8 @@ pub(in crate::graphics::guest_memory) struct Aliases {
     coverage_epoch: planes::CoverageEpoch,
     pub(in crate::graphics::guest_memory) host_visible: HostReleases,
     replicas: replicas::Replicas,
+    pending_writers: Vec<(u64, Arc<AliasGeometry>)>,
+    dirty_cpu_ranges: Vec<Range<u64>>,
     words: Words,
     reported: u8,
 }
@@ -592,6 +759,8 @@ pub(in crate::graphics::guest_memory) struct AliasBatch<Programs = nvn::LinkedBa
     programs: Programs,
     pending: Pending,
     replicas: replicas::Replicas,
+    pending_writers: Vec<(u64, Arc<AliasGeometry>)>,
+    dirty_cpu_ranges: Vec<Range<u64>>,
     bridges: usize,
     bytes: u64,
     direct: usize,
@@ -604,6 +773,8 @@ impl AliasBatch<nvn::BatchRecording> {
             programs: self.programs.finish().map_err(fault)?,
             pending: self.pending,
             replicas: self.replicas,
+            pending_writers: self.pending_writers,
+            dirty_cpu_ranges: self.dirty_cpu_ranges,
             bridges: self.bridges,
             bytes: self.bytes,
             direct: self.direct,
@@ -624,6 +795,8 @@ impl AliasBatch<nvn::BatchRecording> {
             programs,
             pending,
             replicas,
+            pending_writers,
+            dirty_cpu_ranges,
             bridges,
             bytes,
             direct,
@@ -653,6 +826,8 @@ impl AliasBatch<nvn::BatchRecording> {
                 programs: (),
                 pending,
                 replicas,
+                pending_writers,
+                dirty_cpu_ranges,
                 bridges,
                 bytes,
                 direct,
@@ -719,7 +894,7 @@ impl Resources {
     ) -> Result<(), BootFault> {
         self.import_guarded_images(device, work.texture_surfaces())?;
         self.aliases.sync_pools(&self.pools);
-        let plan = AliasPoints::build(self.pools.geometry(), &self.images, &work, 0, false)?;
+        let plan = AliasPoints::build(self.pools.geometry(), &self.images, &work)?;
         let programs = [work];
         let batch = self.aliases.prepare(
             device,
@@ -771,6 +946,10 @@ impl Aliases {
         }
         self.accept(batch.pending, Some(receipt));
         self.replicas = batch.replicas;
+        self.pending_writers = batch.pending_writers;
+        if !batch.dirty_cpu_ranges.is_empty() {
+            self.dirty_cpu_ranges.extend(batch.dirty_cpu_ranges);
+        }
         self.commit_host_releases(fault_releases, receipt);
         if diag::active() {
             batch.diag.maybe_log();
@@ -891,6 +1070,9 @@ impl Aliases {
         self.host_visible.lock().ranges.remove(range.clone());
         self.words.retire(range.clone());
         self.replicas.retire(&range);
+        self.pending_writers
+            .retain(|(_, geom)| !geom.ranges.iter().any(|r| overlap(r, &range)));
+        self.dirty_cpu_ranges.retain(|r| !overlap(r, &range));
         self.current.remove(range.clone(), &self.pool_index);
         self.pool_index.retire(&range);
         self.current.maybe_refresh_image_extents(&self.pool_index);
@@ -911,6 +1093,7 @@ impl Aliases {
     pub fn apply_cpu_seeds(&mut self, seeds: &[SeedRange]) {
         for seed in seeds {
             self.write_raw_plane(seed.range.clone(), OwnerPlane::CpuSeed);
+            self.dirty_cpu_ranges.push(seed.range.clone());
             self.words.seed(seed);
         }
         self.current.maybe_refresh_image_extents(&self.pool_index);
@@ -928,6 +1111,7 @@ impl Aliases {
             self.words.retire(range.clone());
             raw_words::clear_direct_image_shadows(&range);
             self.replicas.invalidate(&range, None);
+            self.dirty_cpu_ranges.push(range.clone());
             self.current
                 .set(range, OwnerPlane::CpuSeed, &self.pool_index);
         }
@@ -963,7 +1147,6 @@ impl Aliases {
                 points,
                 &mut images,
                 &mut loan,
-                None,
                 Vec::new(),
                 |_, _, _, _| Ok(false),
             )?;

@@ -1,12 +1,12 @@
-use crate::{Device, Error, Preparation, context::Context};
+use crate::{Device, Error, Preparation};
 use ash::vk;
-use native_vk::graphics::{GraphicsHeapBindingArray, HeapDescriptor, RetainedSampler};
+use native_vk::graphics::{HeapDescriptor, RetainedSampler};
 pub use native_vk::graphics::{SamplerOptions, SamplerViewRequirements};
 use platform::fast_hash::FastHashMap;
 use std::{
     collections::VecDeque,
     sync::{
-        Arc, OnceLock, Weak,
+        Arc, Weak,
         atomic::{AtomicBool, Ordering::Relaxed},
     },
 };
@@ -20,10 +20,7 @@ pub struct Sampler(pub(super) Arc<SampleState>);
 pub struct SamplerViewDevice(u64);
 
 pub(super) struct SampleState {
-    pub(super) ctx: Arc<Context>,
-    pub(super) handle: vk::Sampler,
     pub(super) heap: Option<HeapDescriptor>,
-    pub(super) heap_singleton: OnceLock<GraphicsHeapBindingArray>,
     _native: RetainedSampler,
 }
 
@@ -104,18 +101,22 @@ impl crate::Preparation {
             .direct_place(true, index, desc)
             .map_err(|e| Error::Loader(format!("retained graphics descriptor heap: {e:?}")))
     }
+
+    pub fn clear_direct_sampler(&self, index: u32) -> Result<(), Error> {
+        self.context()
+            .renderer
+            .direct_clear(true, index)
+            .map_err(|e| Error::Loader(format!("retained graphics descriptor heap: {e:?}")))
+    }
 }
 
 impl Device {
     pub fn place_direct_sampler(&self, index: u32, sampler: &Sampler) -> Result<(), Error> {
-        let Some(desc) = sampler.0.heap.as_ref() else {
-            return Ok(());
-        };
-        self.preparation
-            .context()
-            .renderer
-            .direct_place(true, index, desc)
-            .map_err(|e| Error::Loader(format!("retained graphics descriptor heap: {e:?}")))
+        self.preparation.place_direct_sampler(index, sampler)
+    }
+
+    pub fn clear_direct_sampler(&self, index: u32) -> Result<(), Error> {
+        self.preparation.clear_direct_sampler(index)
     }
 
     pub fn sampler(&self, info: &vk::SamplerCreateInfo<'_>) -> Result<Sampler, Error> {
@@ -207,12 +208,8 @@ impl Preparation {
             .create_qualified_sampler(&spec)
             .map_err(|_| Error::Invalid("native sampler creation or custom border capacity"))?;
         let heap = native.heap().cloned();
-        let handle = native.handle();
         let sampler = Sampler(Arc::new(SampleState {
-            ctx: ctx.clone(),
-            handle,
             heap,
-            heap_singleton: Default::default(),
             _native: native,
         }));
         let mut cache = self

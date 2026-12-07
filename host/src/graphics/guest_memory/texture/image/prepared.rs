@@ -14,6 +14,25 @@ impl PreparedTextureView {
         &self.info
     }
 
+    pub(in crate::graphics::guest_memory) fn regions(
+        &self,
+    ) -> smallvec::SmallVec<[nvn::TextureRegion; 2]> {
+        let mut out = smallvec::SmallVec::new();
+        for level in self.info.levels.clone() {
+            let ext = extent(&self.binding.desc, level);
+            for layer in self.info.layers.clone() {
+                out.push(nvn::TextureRegion {
+                    level,
+                    layer,
+                    offset: [0; 3],
+                    extent: ext,
+                    aspects: self.info.aspects,
+                });
+            }
+        }
+        out
+    }
+
     /// TXQ's first three components at view-relative LOD zero.
     pub(in crate::graphics) fn query_lod0(&self) -> [u32; 3] {
         use nvn::abi::ImageViewType as V;
@@ -28,25 +47,6 @@ impl PreparedTextureView {
             V::TYPE_3D => [w, h, extent(&self.binding.desc, self.info.levels.start)[2]],
             _ => unreachable!("sampled view already checked"),
         }
-    }
-
-    /// Inspect an existing native product without acquiring input or realizing
-    /// a new view. Captured rows retain this exact original view owner.
-    pub(in crate::graphics) fn matches_sampled(&self, row: &nvn::SampledRow) -> bool {
-        match row {
-            nvn::SampledRow::Captured(image) => {
-                std::ptr::addr_eq(self as *const Self, Arc::as_ptr(image))
-            }
-            nvn::SampledRow::Ready(view) => {
-                self.realized.get().is_some_and(|own| own.same_view(view))
-            }
-        }
-    }
-
-    pub(in crate::graphics) fn same_view(&self, other: &Self) -> bool {
-        self.usage == other.usage
-            && self.info.kind == other.info.kind
-            && self.binding.same_descriptor(&other.binding)
     }
 
     pub(in crate::graphics) fn sampled_array_view(&self) -> Option<Self> {
@@ -70,93 +70,30 @@ impl PreparedTextureView {
         })
     }
 
-    pub(in crate::graphics) fn realize(
+    pub(in crate::graphics) fn realize_on_preparation(
         &self,
-        device: &mut nvn::Device,
+        device: &nvn::Preparation,
     ) -> Result<nvn::TextureView, BootFault> {
         if let Some(view) = self.realized.get() {
             publish_direct(self, view, device)?;
             return Ok(view.clone());
         }
-        // The texture incarnation never replaces an installed view. A receipt
-        // doesn't authorize selection: the descriptor generation still does.
-        let view = self.binding.realize_view(device, self.usage, &self.info)?;
+        let view = self
+            .binding
+            .view_on_preparation(device, self.usage, &self.info)?;
         let view = self.realized.get_or_init(|| view).clone();
         publish_direct(self, &view, device)?;
         if let Some(array) = self.sampled_array_view() {
-            let _ = array.realize(device)?;
+            let _ = array.realize_on_preparation(device)?;
         }
         Ok(view)
     }
 }
 
-trait DirectSlot {
-    fn place_image(
-        &self,
-        index: u32,
-        view: &nvn::TextureView,
-        storage: bool,
-    ) -> Result<(), nvn::Error>;
-    fn sideband(&self, sampler: bool, base: u32, bytes: u64) -> Result<u64, nvn::Error>;
-    fn sideband_write(
-        &self,
-        sampler: bool,
-        base: u32,
-        offset: u64,
-        bytes: &[u8],
-    ) -> Result<(), nvn::Error>;
-}
-
-impl DirectSlot for nvn::Device {
-    fn place_image(
-        &self,
-        index: u32,
-        view: &nvn::TextureView,
-        storage: bool,
-    ) -> Result<(), nvn::Error> {
-        self.place_direct_image(index, view, storage)
-    }
-    fn sideband(&self, sampler: bool, base: u32, bytes: u64) -> Result<u64, nvn::Error> {
-        self.direct_sideband(sampler, base, bytes)
-    }
-    fn sideband_write(
-        &self,
-        sampler: bool,
-        base: u32,
-        offset: u64,
-        bytes: &[u8],
-    ) -> Result<(), nvn::Error> {
-        self.direct_sideband_write(sampler, base, offset, bytes)
-    }
-}
-
-impl DirectSlot for nvn::Preparation {
-    fn place_image(
-        &self,
-        index: u32,
-        view: &nvn::TextureView,
-        storage: bool,
-    ) -> Result<(), nvn::Error> {
-        self.place_direct_image(index, view, storage)
-    }
-    fn sideband(&self, sampler: bool, base: u32, bytes: u64) -> Result<u64, nvn::Error> {
-        self.direct_sideband(sampler, base, bytes)
-    }
-    fn sideband_write(
-        &self,
-        sampler: bool,
-        base: u32,
-        offset: u64,
-        bytes: &[u8],
-    ) -> Result<(), nvn::Error> {
-        self.direct_sideband_write(sampler, base, offset, bytes)
-    }
-}
-
-pub(super) fn publish_direct(
+fn publish_direct(
     view: &PreparedTextureView,
     native: &nvn::TextureView,
-    device: &impl DirectSlot,
+    device: &nvn::Preparation,
 ) -> Result<(), BootFault> {
     use std::sync::atomic::Ordering::Acquire;
     if view.published.load(Acquire) {
@@ -175,17 +112,23 @@ pub(super) fn publish_direct(
             | vk::ImageViewType::TYPE_2D_ARRAY
             | vk::ImageViewType::CUBE_ARRAY
     );
-    let slice = if storage { 2 } else if arrayed { 1 } else { 0 };
+    let slice = if storage {
+        2
+    } else if arrayed {
+        1
+    } else {
+        0
+    };
     device
-        .place_image(base + slice * count + tic, native, storage)
+        .place_direct_image(base + slice * count + tic, native, storage)
         .map_err(fault)?;
     if !storage {
         let bytes = encode_tic_meta(&view.info, view.query_lod0());
         device
-            .sideband(false, base, u64::from(count) * 16)
+            .direct_sideband(false, base, u64::from(count) * 16)
             .map_err(fault)?;
         device
-            .sideband_write(false, base, u64::from(tic) * 16, &bytes)
+            .direct_sideband_write(false, base, u64::from(tic) * 16, &bytes)
             .map_err(fault)?;
     }
     view.published
@@ -232,14 +175,6 @@ pub(in crate::graphics) fn encode_tic_meta(
     bytes
 }
 
-pub(super) fn publish_direct_prepared(
-    view: &PreparedTextureView,
-    native: &nvn::TextureView,
-    device: &nvn::Preparation,
-) -> Result<(), BootFault> {
-    publish_direct(view, native, device)
-}
-
 /// `tic_meta` bits 8..15. Float is 0, Uint is 1, Sint is 2.
 fn meta_scalar(format: nvn::abi::Format, aspects: vk::ImageAspectFlags) -> u32 {
     if aspects == vk::ImageAspectFlags::STENCIL {
@@ -283,40 +218,5 @@ fn meta_scalar(format: nvn::abi::Format, aspects: vk::ImageAspectFlags) -> u32 {
         | F::A2B10G10R10_SINT_PACK32
         | F::A2R10G10B10_SINT_PACK32 => 2,
         _ => 0,
-    }
-}
-
-impl nvn::SampledImage for PreparedTextureView {
-    fn ready_view(&self) -> Option<nvn::TextureView> {
-        if self.usage != TextureUsage::Sampled {
-            return None;
-        }
-        self.realized.get().cloned()
-    }
-
-    fn storage(&self) -> nvn::ImageStorage {
-        nvn::ImageStorage {
-            pool: self.binding.owner.pool.serial,
-            address: self.binding.storage,
-            bytes: self.binding.layout.size,
-        }
-    }
-
-    fn realize(&self, device: &mut nvn::Device) -> Result<nvn::TextureView, nvn::Error> {
-        let resource = |e: BootFault| nvn::Error::Resource(format!("{e:?}"));
-        let ready = {
-            let owner = &self.binding.owner;
-            let state = owner.image.lock().map_err(fault).map_err(resource)?;
-            self.usage == TextureUsage::Sampled
-                && (state.surface.is_some()
-                    || state.captured.is_some()
-                    || (owner.pool.source.is_none() && state.initial.is_none()))
-        };
-        if !ready {
-            return Err(nvn::Error::Invalid(
-                "ordered sampled view needs input capture",
-            ));
-        }
-        self.realize(device).map_err(resource)
     }
 }

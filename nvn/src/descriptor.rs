@@ -1,39 +1,28 @@
-use crate::{Error, PhysicalSlice, Pipeline, TextureView, context::Context};
+use crate::{BindingLayout, Error, Pipeline, TextureView, context::Context};
 use ash::vk;
+use native_vk::graphics::{DirectHeapBinding, GraphicsHeapPlan, HeapDescriptor};
 use platform::fast_hash::{FastHashMap, FastHashSet};
-use std::sync::Arc;
-mod heap;
-mod layout;
-pub use layout::DescriptorLayout;
-mod material;
-pub(crate) mod sampler;
-pub(crate) use heap::{HeapPlan, HeapPlans, image_heap_descriptors};
-pub use material::DescriptorMaterial;
-pub use material::{
-    MaterialBinding, SampledArray, SampledArrayOwner, SampledBinding, SampledGroup, SampledImage,
-    SampledPage, SampledRow, SampledRows, SamplerArray, SamplerGroup,
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
-pub(crate) use material::{SurfaceSlice, WeakMaterial};
+
+pub(crate) mod sampler;
 pub use sampler::{Sampler, SamplerOptions, SamplerViewDevice, SamplerViewRequirements};
 
+/// Fixed-slot storage image binding for ABI v5 shaders whose `STORAGE_IMAGE`
+/// binding is non-runtime (`runtime == false`). Sampled images and samplers
+/// use the global direct descriptor heap.
 #[derive(Clone)]
-pub enum DescriptorValue {
-    NullSampledImage,
-    DeferredSampled(Arc<dyn SampledImage>),
-    OrderedSampled(TextureView),
-    Texture(TextureView),
-    Sampler(Sampler),
-    Combined(TextureView, Sampler),
-    Buffer(PhysicalSlice),
-}
-#[derive(Clone)]
-pub struct Descriptor {
-    pub write: bool,
+pub struct StorageImageBinding {
     pub binding: u32,
     pub element: u32,
-    pub value: DescriptorValue,
+    pub view: TextureView,
+    pub write: bool,
+    pub overwrite: bool,
 }
-#[derive(Clone)]
+
+#[derive(Clone, Default)]
 pub struct ShaderPacket {
     /// Exact selected guest sources, absent outside bounded source diagnostics.
     pub diagnostic_sources: Option<Arc<[[u8; 32]]>>,
@@ -43,147 +32,186 @@ pub struct ShaderPacket {
     pub rate_palette_push: bool,
     pub immutable_roots: Arc<[(u8, crate::ImmutableRoot)]>,
     pub uses: crate::ShaderInputs,
-    /// Original immutable material owners, in guest order, without a second array owner.
-    pub materials: [Option<DescriptorMaterial>; 8],
-    pub qualifiers: Vec<Arc<dyn TextureQualifier>>,
+    /// Fixed storage-image bindings (empty for all sampled-only graphics/compute launches).
+    pub storage_images: smallvec::SmallVec<[StorageImageBinding; 4]>,
     /// Any shader stage in this launch emits global memory writes (`STG`/`ATOM`)
     /// through the 2-level page table.
     pub global_writes: bool,
 }
 
-/// A four-byte selector operand at its original guest and admitted physical address.
-#[derive(Clone, Copy, Debug)]
-pub struct TextureInput {
-    pub physical: u64,
-    pub guest: u64,
-    pub origin: TextureInputOrigin,
+#[derive(Default)]
+pub(crate) struct HeapPlans {
+    schemas: Mutex<FastHashMap<Vec<BindingLayout>, Weak<HeapPlan>>>,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub enum TextureInputOrigin {
-    ConstantBank {
-        bank: u8,
-        byte: u32,
-    },
-    GlobalLoad {
-        instruction: u32,
-        width: u32,
-        word_offset: u32,
-    },
+pub(crate) struct HeapPlan {
+    pub vk: GraphicsHeapPlan,
+    direct_bound: OnceLock<Arc<Bound>>,
 }
 
-/// Reader supplying authoritative, operation-local physical words to a `TextureQualifier`.
-pub trait TextureWordReader {
-    fn read_word(&mut self, input: TextureInput) -> Option<u32>;
-    /// Optional bulk fast path for contiguous strided reads at
-    /// `physical + k * step` (`k in 0..count`, 4 bytes each). When `key_range`
-    /// is `Some((lo, hi, mask))`, only words with `(word & mask) in lo..=hi`
-    /// need be delivered to `accept`. Returns `true` only when the entire range
-    /// is proven unblocked and directly readable; returns `false` without
-    /// invoking `accept` to fall back to per-word `read_word`.
-    fn visit_strided(
-        &mut self,
-        _physical: u64,
-        _step: u32,
-        _count: u64,
-        _key_range: Option<(u32, u32, u32)>,
-        _accept: Option<&mut dyn FnMut(u32)>,
-    ) -> bool {
-        false
+pub(super) fn heap_error(e: native_vk::Error) -> Error {
+    Error::Loader(format!("retained graphics descriptor heap: {e:?}"))
+}
+
+impl HeapPlans {
+    pub fn get(
+        &self,
+        ctx: &Context,
+        bindings: &BTreeMap<u32, BindingLayout>,
+    ) -> Result<Arc<HeapPlan>, Error> {
+        let key: Vec<_> = bindings.values().copied().collect();
+        let mut cache = self
+            .schemas
+            .lock()
+            .map_err(|_| Error::Invalid("heap schema cache poisoned"))?;
+        if let Some(plan) = cache.get(&key).and_then(Weak::upgrade) {
+            return Ok(plan);
+        }
+        let rows: Vec<_> = key
+            .iter()
+            .flat_map(|b| {
+                let mut stages = b.stages.as_raw();
+                std::iter::from_fn(move || {
+                    if stages == 0 {
+                        return None;
+                    }
+                    let stage = 1 << stages.trailing_zeros();
+                    stages &= !stage;
+                    Some((
+                        vk::ShaderStageFlags::from_raw(stage),
+                        b.binding,
+                        b.kind,
+                        b.runtime,
+                    ))
+                })
+            })
+            .collect();
+        let plan = Arc::new(HeapPlan {
+            vk: ctx.renderer.graphics_heap_plan(&rows).map_err(heap_error)?,
+            direct_bound: OnceLock::new(),
+        });
+        if cache.len() >= 256 && cache.len() % 64 == 0 {
+            cache.retain(|_, p| p.strong_count() != 0);
+        }
+        cache.insert(key, Arc::downgrade(&plan));
+        Ok(plan)
     }
 }
 
-/// Optional proof over the original queued shader inputs. It never replaces
-/// an executed guest read or changes shader-visible descriptor ordinals.
-pub trait TextureQualifier: Send + Sync {
-    fn material(&self) -> usize;
-    fn source(&self) -> &[u8; 32];
-    /// Visit candidate input words without resolving any descriptor rows.
-    fn project(&self, reader: &mut dyn TextureWordReader);
-    /// The reader supplies authoritative, operation-local physical words.
-    /// Returns sorted unique ordinals in the logical descriptor material, or
-    /// `None` to consume its complete footprint.
-    fn select(&self, reader: &mut dyn TextureWordReader) -> Option<Vec<usize>>;
+pub(crate) fn image_heap_descriptors(
+    ctx: &Context,
+    info: &vk::ImageViewCreateInfo<'_>,
+    usage: vk::ImageUsageFlags,
+) -> Result<[Option<HeapDescriptor>; 2], Error> {
+    let mut bytes = [None, None];
+    if ctx.caps.graphics_descriptor_heap {
+        for (i, (flag, ty)) in [
+            (
+                vk::ImageUsageFlags::SAMPLED,
+                vk::DescriptorType::SAMPLED_IMAGE,
+            ),
+            (
+                vk::ImageUsageFlags::STORAGE,
+                vk::DescriptorType::STORAGE_IMAGE,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if usage.contains(flag) {
+                bytes[i] = Some(
+                    unsafe {
+                        ctx.renderer
+                            .encode_heap_image(ty, info, vk::ImageLayout::GENERAL)
+                    }
+                    .map_err(heap_error)?,
+                );
+            }
+        }
+    }
+    Ok(bytes)
 }
 
 pub(crate) enum Bound {
+    DirectHeap(Arc<HeapPlan>),
+    IndirectHeap(DirectHeapBinding),
     Set(SetBound),
-    Heap(heap::HeapBound),
 }
+
 impl Bound {
-    pub(crate) fn retained_heap_bytes(&self) -> u64 {
+    pub(crate) fn resident_heap_identity(&self) -> Option<usize> {
         match self {
-            Self::Heap(heap) => heap.snapshot.allocation_bytes(),
-            Self::Set(_) => 0,
+            Self::DirectHeap(plan) => plan.vk.resident_heap_identity(),
+            Self::IndirectHeap(binding) => Some(binding.resident_heap_identity()),
+            Self::Set(_) => None,
         }
     }
 }
+
 pub(crate) struct SetBound {
     ctx: Arc<Context>,
     pool: vk::DescriptorPool,
     pub set: vk::DescriptorSet,
-    _materials: [Option<DescriptorMaterial>; 8],
+    _views: smallvec::SmallVec<[TextureView; 4]>,
 }
-#[derive(Default)]
-pub(crate) struct BindingCache {
-    // Retained commands, not an installed pipeline, own the bound resources.
-    live: FastHashMap<[usize; 8], std::sync::Weak<Bound>>,
-}
+
 impl Drop for SetBound {
     fn drop(&mut self) {
         unsafe { self.ctx.vk.destroy_descriptor_pool(self.pool, None) }
     }
 }
+
 impl Pipeline {
     pub(crate) fn bind(
         &self,
-        materials: &[Option<DescriptorMaterial>; 8],
-        draw_layout: Option<&crate::DescriptorLayout>,
+        storage_images: &[StorageImageBinding],
     ) -> Result<Option<Arc<Bound>>, Error> {
         let p = &self.0;
-        if materials
-            .iter()
-            .flatten()
-            .any(|stage| stage.ordered_count() != 0)
-        {
-            return Err(Error::Invalid("binding unresolved descriptor material"));
-        }
+        let ctx = &p.ctx;
         if let Some(plan) = &p.heap {
-            return plan
-                .bind(
-                    &p.ctx,
-                    &p.bindings,
-                    materials,
-                    draw_layout
-                        .ok_or(Error::Invalid("heap launch lacks live descriptor layout"))?,
-                )
-                .map(Some);
+            if !plan.vk.has_indirect_bindings() {
+                if !storage_images.is_empty() {
+                    return Err(Error::Invalid(
+                        "unexpected storage image on pure-direct heap pipeline",
+                    ));
+                }
+                let bound = plan
+                    .direct_bound
+                    .get_or_init(|| Arc::new(Bound::DirectHeap(plan.clone())))
+                    .clone();
+                return Ok(Some(bound));
+            }
+            let mut rows = Vec::with_capacity(storage_images.len());
+            for entry in storage_images {
+                let slot = p
+                    .bindings
+                    .get(&entry.binding)
+                    .ok_or(Error::Invalid("absent storage image descriptor slot"))?;
+                if slot.kind != vk::DescriptorType::STORAGE_IMAGE
+                    || slot.runtime
+                    || entry.element >= slot.count
+                {
+                    return Err(Error::Invalid("storage image slot mismatch"));
+                }
+                if !Arc::ptr_eq(ctx, &entry.view.surface().0.ctx) {
+                    return Err(Error::WrongDevice);
+                }
+                let desc = entry.view.0.heap[1]
+                    .as_ref()
+                    .ok_or(Error::Invalid("storage image view lacks heap descriptor"))?;
+                rows.push((entry.binding, entry.element, desc));
+            }
+            let binding = ctx
+                .renderer
+                .direct_heap_binding(&plan.vk, &rows)
+                .map_err(heap_error)?;
+            return Ok(Some(Arc::new(Bound::IndirectHeap(binding))));
         }
-        let count = materials
-            .iter()
-            .flatten()
-            .map(DescriptorMaterial::descriptor_count)
-            .sum();
-        if count == 0 && p.bindings.is_empty() {
+
+        if storage_images.is_empty() && p.bindings.is_empty() {
             return Ok(None);
         }
-        let mut key = [0; 8];
-        for (id, stage) in key.iter_mut().zip(materials.iter().flatten()) {
-            *id = stage.identity();
-        }
-        let mut cache = p
-            .cache
-            .lock()
-            .map_err(|_| Error::Invalid("descriptor cache poisoned"))?;
-        if let Some(b) = cache.live.get(&key).and_then(std::sync::Weak::upgrade) {
-            return Ok(Some(b));
-        }
-        let entries = || {
-            materials
-                .iter()
-                .flatten()
-                .flat_map(DescriptorMaterial::fallback_descriptors)
-        };
+
         let mut counts = FastHashMap::<vk::DescriptorType, u32>::default();
         for b in p.bindings.values() {
             *counts.entry(b.kind).or_default() += b.count;
@@ -195,7 +223,6 @@ impl Pipeline {
                 descriptor_count,
             })
             .collect::<Vec<_>>();
-        let ctx = &p.ctx;
         let pool = unsafe {
             ctx.vk.create_descriptor_pool(
                 &vk::DescriptorPoolCreateInfo::default()
@@ -208,7 +235,7 @@ impl Pipeline {
             ctx: ctx.clone(),
             pool,
             set: vk::DescriptorSet::null(),
-            _materials: materials.clone(),
+            _views: storage_images.iter().map(|s| s.view.clone()).collect(),
         };
         let layouts = [p.set];
         bound.set = unsafe {
@@ -218,110 +245,59 @@ impl Pipeline {
                     .set_layouts(&layouts),
             )
         }?[0];
-        let mut images = Vec::with_capacity(count);
-        let mut buffers = Vec::with_capacity(count);
+        let mut images = Vec::with_capacity(storage_images.len());
         let mut used = FastHashSet::default();
         let mut occupied = FastHashMap::<u32, (u32, u32)>::default();
-        for d in entries() {
+        for entry in storage_images {
             let b = p
                 .bindings
-                .get(&d.binding)
+                .get(&entry.binding)
                 .ok_or(Error::Invalid("absent descriptor slot"))?;
-            if d.element >= b.count || !used.insert((d.binding, d.element)) {
+            if b.kind != vk::DescriptorType::STORAGE_IMAGE
+                || entry.element >= b.count
+                || !used.insert((entry.binding, entry.element))
+            {
                 return Err(Error::Invalid("descriptor array element"));
             }
-            let (n, end) = occupied.entry(d.binding).or_default();
+            if !entry
+                .view
+                .info()
+                .usage
+                .contains(vk::ImageUsageFlags::STORAGE)
+            {
+                return Err(Error::Invalid("descriptor view usage"));
+            }
+            if !Arc::ptr_eq(ctx, &entry.view.surface().0.ctx) {
+                return Err(Error::WrongDevice);
+            }
+            let (n, end) = occupied.entry(entry.binding).or_default();
             *n += 1;
-            *end = (*end).max(d.element + 1);
-            use DescriptorValue as V;
-            use vk::DescriptorType as T;
-            if d.write && !matches!(b.kind, T::STORAGE_IMAGE | T::STORAGE_BUFFER) {
-                return Err(Error::Invalid("write through read-only descriptor"));
-            }
-            let mut img = vk::DescriptorImageInfo::default().image_layout(vk::ImageLayout::GENERAL);
-            let mut buf = vk::DescriptorBufferInfo::default();
-            match (&d.value, b.kind) {
-                (V::Texture(v), T::SAMPLED_IMAGE | T::STORAGE_IMAGE)
-                | (V::Combined(v, _), T::COMBINED_IMAGE_SAMPLER) => {
-                    let usage = if b.kind == T::STORAGE_IMAGE {
-                        vk::ImageUsageFlags::STORAGE
-                    } else {
-                        vk::ImageUsageFlags::SAMPLED
-                    };
-                    if !v.info().usage.contains(usage) {
-                        return Err(Error::Invalid("descriptor view usage"));
-                    }
-                    if !Arc::ptr_eq(ctx, &v.surface().0.ctx) {
-                        return Err(Error::WrongDevice);
-                    }
-                    img.image_view = v.0.handle;
-                }
-                (V::NullSampledImage, T::SAMPLED_IMAGE) if ctx.caps.null_descriptor => {}
-                (V::Sampler(_), T::SAMPLER) => {}
-                (V::Buffer(s), T::UNIFORM_BUFFER | T::STORAGE_BUFFER) => {
-                    if !Arc::ptr_eq(ctx, &s.span.buffer.ctx) {
-                        return Err(Error::WrongDevice);
-                    }
-                    buf = buf
-                        .buffer(s.span.buffer.handle)
-                        .offset(s.span.offset)
-                        .range(s.size());
-                }
-                _ => {
-                    return Err(Error::Invalid(
-                        "descriptor value does not match installed slot",
-                    ));
-                }
-            }
-            if let V::Sampler(s) | V::Combined(_, s) = &d.value {
-                if !Arc::ptr_eq(ctx, &s.0.ctx) {
-                    return Err(Error::WrongDevice);
-                }
-                img.sampler = s.0.handle;
-            }
-            images.push(img);
-            buffers.push(buf);
+            *end = (*end).max(entry.element + 1);
+            images.push(
+                vk::DescriptorImageInfo::default()
+                    .image_layout(vk::ImageLayout::GENERAL)
+                    .image_view(entry.view.0.handle),
+            );
         }
         for b in p.bindings.values() {
-            let sparse = materials.iter().flatten().any(|m| m.sparse(b.binding));
             let (n, end) = occupied.get(&b.binding).copied().unwrap_or_default();
-            if sparse {
-                if b.runtime
-                    && b.kind == vk::DescriptorType::SAMPLED_IMAGE
-                    && ctx.caps.partial_descriptors
-                {
-                    continue;
-                }
-                return Err(Error::Invalid(
-                    "sparse material requires a partially bound sampled array",
-                ));
-            }
-            if n == 0 || end != n || (n != b.count && !(b.runtime && ctx.caps.partial_descriptors))
-            {
+            if n == 0 || end != n || n != b.count {
                 return Err(Error::Invalid("descriptor packet missing bound prefix"));
             }
         }
-        let writes = entries()
+        let writes = storage_images
+            .iter()
             .enumerate()
-            .map(|(i, d)| {
-                let w = vk::WriteDescriptorSet::default()
+            .map(|(i, entry)| {
+                vk::WriteDescriptorSet::default()
                     .dst_set(bound.set)
-                    .dst_binding(d.binding)
-                    .dst_array_element(d.element)
-                    .descriptor_type(p.bindings[&d.binding].kind);
-                if matches!(d.value, DescriptorValue::Buffer(_)) {
-                    w.buffer_info(&buffers[i..=i])
-                } else {
-                    w.image_info(&images[i..=i])
-                }
+                    .dst_binding(entry.binding)
+                    .dst_array_element(entry.element)
+                    .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
+                    .image_info(&images[i..=i])
             })
             .collect::<Vec<_>>();
         unsafe { ctx.vk.update_descriptor_sets(&writes, &[]) };
-        let bound = Arc::new(Bound::Set(bound));
-        if cache.live.len() >= 128 && cache.live.len() % 64 == 0 {
-            cache.live.retain(|_, b| b.strong_count() != 0);
-        }
-        cache.live.insert(key, Arc::downgrade(&bound));
-        Ok(Some(bound))
+        Ok(Some(Arc::new(Bound::Set(bound))))
     }
 }

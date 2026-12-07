@@ -1,6 +1,6 @@
 //! Declared buffer owners and root-table state for page-table-backed shaders.
 use super::*;
-use crate::graphics::guest_shaders::{banks::BufferOwners, resident::WrittenSsbos};
+use crate::graphics::guest_shaders::banks::BufferOwners;
 use std::sync::OnceLock;
 
 const ACCESS: u32 = n::ACCESS_READ | n::ACCESS_WRITE;
@@ -30,11 +30,10 @@ pub(in crate::graphics::guest_shaders) fn empty_windows() -> Arc<[Window]> {
 pub(in crate::graphics::guest_shaders) struct AccessProgram {
     bounds: Box<[Bound]>,
     mask: u64,
-    written_ssbos: Option<WrittenSsbos>,
 }
 
 impl AccessProgram {
-    pub fn new(analysis: &n::Analysis, written_ssbos: Option<&WrittenSsbos>) -> Self {
+    pub fn new(analysis: &n::Analysis) -> Self {
         let access = analysis.global_access & ACCESS;
         let bounds: Box<[_]> = (0..usize::from(analysis.program.driver.uniform_buffers))
             .filter(|_| access & n::ACCESS_READ != 0)
@@ -51,11 +50,7 @@ impl AccessProgram {
                 Bound::Storage(i, _) => BufferOwners::storage_bit(i),
             }
         });
-        Self {
-            bounds,
-            mask,
-            written_ssbos: written_ssbos.cloned(),
-        }
+        Self { bounds, mask }
     }
 
     pub fn owner_mask(&self) -> u64 {
@@ -66,29 +61,12 @@ impl AccessProgram {
     /// caller retains a shared slice only when the captured windows change.
     pub fn capture_windows(&self, owners: &BufferOwners<'_>, windows: &mut WindowBuf) {
         windows.clear();
-        // Only narrow `ACCESS_WRITE` off non-written SSBO slots when every
-        // proven global store fits inside its target slot's declared window.
-        let narrow_mask = self.written_ssbos.as_ref().and_then(|written| {
-            let all_fit = written.bounds.iter().all(|&(slot, _, min_size)| {
-                let r = owners.storage(usize::from(slot));
-                r.address != 0
-                    && r.size >= u64::from(min_size)
-                    && r.address.checked_add(r.size).is_some()
-            });
-            all_fit.then_some(written.mask)
-        });
         for bound in &self.bounds {
             let (range, access, ssbo_slot) = match *bound {
                 Bound::Uniform(i, access) => (owners.uniform(i), access, u8::MAX),
                 Bound::Storage(i, access) => {
-                    let effective = match narrow_mask {
-                        Some(mask) if i < 32 && (mask & (1u32 << i)) == 0 => {
-                            access & !n::ACCESS_WRITE
-                        }
-                        _ => access,
-                    };
                     let slot = if i < 16 { i as u8 } else { u8::MAX };
-                    (owners.storage(i), effective, slot)
+                    (owners.storage(i), access, slot)
                 }
             };
             if access != 0 && range.address != 0 && range.size != 0 {
@@ -99,15 +77,6 @@ impl AccessProgram {
                 });
             }
         }
-    }
-
-    pub fn retained_bytes(&self) -> usize {
-        std::mem::size_of_val(self)
-            + std::mem::size_of_val(self.bounds.as_ref())
-            + self
-                .written_ssbos
-                .as_ref()
-                .map_or(0, |w| std::mem::size_of_val(w.bounds.as_ref()))
     }
 }
 

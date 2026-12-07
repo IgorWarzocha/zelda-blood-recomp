@@ -1,5 +1,5 @@
 //! A program's cached physical encodings, their exact key and retention charge.
-use super::{observation::ReportSelection, ordered::LaunchMaterials};
+use super::observation::ReportSelection;
 use crate::{Error, Program};
 use std::{
     collections::VecDeque,
@@ -22,13 +22,12 @@ pub(super) struct Encodings {
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Key {
-    materials: Vec<usize>,
     report_cuts: Box<[ReportSelection]>,
 }
 
 impl Key {
     pub(super) fn owned_bytes(&self) -> usize {
-        self.materials.capacity() * size_of::<usize>() + size_of_val(&*self.report_cuts)
+        size_of_val(&*self.report_cuts)
     }
 }
 
@@ -39,21 +38,8 @@ struct Selection {
 }
 
 impl Encodings {
-    pub(super) fn key(launches: &[LaunchMaterials], report_cuts: Box<[ReportSelection]>) -> Key {
-        let materials = launches
-            .iter()
-            .flat_map(|launch| {
-                launch
-                    .bindings
-                    .iter()
-                    .map(|b| b.material().identity())
-                    .chain(std::iter::once(0))
-            })
-            .collect();
-        Key {
-            materials,
-            report_cuts,
-        }
+    pub(super) fn key(report_cuts: Box<[ReportSelection]>) -> Key {
+        Key { report_cuts }
     }
 
     #[inline]

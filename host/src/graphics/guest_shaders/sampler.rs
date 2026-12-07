@@ -3,7 +3,7 @@ use nvn::abi as vk;
 
 const PARAMETERS: usize = 44;
 
-pub(super) fn native(
+pub(in crate::graphics) fn native(
     p: &[u8; PARAMETERS],
     integer: bool,
 ) -> Result<(vk::SamplerCreateInfo<'static>, nvn::SamplerOptions), BootFault> {

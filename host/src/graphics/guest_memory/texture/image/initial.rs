@@ -1,6 +1,5 @@
 //! A CPU texture seed owns the same packed bytes the eager path would read.
 //! Captured input is neither raw-pool authority nor a descriptor/view owner.
-use super::sampled_history::History;
 use super::*;
 use memory::{CpuSourceChanges, CpuSourceStamp, CpuWriteObservation, GuestAddr};
 use std::sync::Mutex;
@@ -20,36 +19,18 @@ enum SeedState {
 enum Packed {
     Ram(Vec<u8>),
     Mapped(nvn::tiling::PackedSeed),
-    History(Box<History>),
 }
 
 impl Packed {
-    fn packed_len(&self) -> u64 {
+    fn source_len(&self) -> u64 {
         match self {
             Self::Ram(bytes) => bytes.len() as u64,
             Self::Mapped(seed) => seed.bytes().len() as u64,
-            Self::History(_) => 0,
-        }
-    }
-
-    fn source_len(&self) -> u64 {
-        match self {
-            Self::History(history) => history.bytes(),
-            _ => self.packed_len(),
         }
     }
 }
 
 impl CpuSeed {
-    pub(super) fn history(history: History) -> Self {
-        Self {
-            key: None,
-            stamp: None,
-            mapped_storage: false,
-            state: Mutex::new(SeedState::Packed(Packed::History(Box::new(history)))),
-        }
-    }
-
     pub(super) fn realize(
         self: &Arc<Self>,
         owner: &TextureBinding,
@@ -74,43 +55,6 @@ impl CpuSeed {
                 )
             }
             Packed::Mapped(seed) => (mapped_surface(device, seed)?, self.mapped_storage),
-            Packed::History(history) => {
-                let want_storage = owner.is_storage();
-                let (native, info) = owner.native_texture_with_storage(want_storage)?;
-                let mut error = None;
-                let seed = match device.reserve_packed_texture_seed(
-                    native.clone(),
-                    &owner.desc,
-                    &owner.layout,
-                    length(history.bytes())?,
-                ) {
-                    Ok(slot) => slot
-                        .capture(|out| match history.fill(out) {
-                            Ok(bytes) => Some(bytes),
-                            Err(failure) => {
-                                error = Some(failure);
-                                None
-                            }
-                        })
-                        .map_err(|_| "seed-commit"),
-                    Err(reason) => Err(reason),
-                };
-                if let Some(failure) = error {
-                    return Err(failure);
-                }
-                let surface = match seed {
-                    Ok(seed) => {
-                        history.report_read("mapped", "mapped");
-                        mapped_surface(device, &seed)?
-                    }
-                    Err(placement) => {
-                        let bytes = history.read()?;
-                        history.report_read("ram", placement);
-                        owner.prepare_initial_surface(device, native, &bytes, info)?
-                    }
-                };
-                (surface, want_storage)
-            }
         };
         let linear = residency::LinearInput::from_cpu_seed(
             &owner.owner.pool,

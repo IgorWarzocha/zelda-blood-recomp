@@ -27,7 +27,7 @@ impl Launch {
         if p.heap.is_some()
             && !matches!(
                 self.resources.bound().map(Arc::as_ref),
-                Some(Bound::Heap(_))
+                Some(Bound::DirectHeap(_) | Bound::IndirectHeap(_))
             )
         {
             return Err(Error::Invalid(
@@ -72,7 +72,10 @@ impl Launch {
             }
             let roots = &*self.packet.roots.as_ptr().cast::<[u8; 64]>();
             match self.resources.bound().map(Arc::as_ref) {
-                Some(Bound::Heap(heap)) => heap.snapshot.bind(cmd, roots, same_resident_heap),
+                Some(Bound::DirectHeap(plan)) => {
+                    plan.vk.bind_direct(cmd, roots, same_resident_heap)
+                }
+                Some(Bound::IndirectHeap(binding)) => binding.bind(cmd, roots, same_resident_heap),
                 set => {
                     if let Some(Bound::Set(set)) = set {
                         vk.cmd_bind_descriptor_sets(cmd, p.point, p.layout, 0, &[set.set], &[]);
@@ -81,10 +84,10 @@ impl Launch {
                 }
             }
             match &self.action {
-                Action::Dispatch([x, y, z], _) => {
+                Action::Dispatch([x, y, z]) => {
                     execute(gate, cmd, probe, || vk.cmd_dispatch(cmd, *x, *y, *z));
                 }
-                Action::Indirect(s, _) => {
+                Action::Indirect(s) => {
                     execute(gate, cmd, probe, || {
                         vk.cmd_dispatch_indirect(cmd, s.span.buffer.handle, s.span.offset)
                     });

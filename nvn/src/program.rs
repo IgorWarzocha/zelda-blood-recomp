@@ -110,7 +110,7 @@ use crate::{
 use ash::vk;
 pub use fusion::{BatchRecording, LinkedBatch, OrderedBatch};
 pub(crate) use observation::{PointSupport, observation_supported, visit_buffers};
-pub use ordered::{AccessPoint, AliasTransfer, LaunchMaterials, PhysicalAccess};
+pub use ordered::{AccessPoint, AliasTransfer, PhysicalAccess};
 pub(crate) use ordered::{Positioned, note};
 pub use predicate::{PredicateMetadata, PredicatePreparation, PredicateSource};
 pub use preparation::{PreparedMetadata, RecordingPool};
@@ -219,18 +219,6 @@ impl Program {
         })
     }
 
-    /// Like `refers_to`, but excludes unproven bindless ordered-slot alternatives
-    /// in descriptor materials so unrelated new draws do not spuriously fault
-    /// against closing pools before late selection.
-    pub fn refers_to_mandatory(&self, query: &impl crate::ResourceQuery) -> bool {
-        self.0.streams().any(|stream| {
-            stream.source.refers_to_mandatory(query)
-                || stream
-                    .predicate_reads()
-                    .any(|slice| slice.referred_by(query))
-        })
-    }
-
     /// Explain an already rejected lifetime query from current source owners.
     pub fn resource_match(
         &self,
@@ -278,20 +266,11 @@ impl Program {
         &self.0.source.metadata().publication.writes
     }
     pub fn texture_surfaces(&self) -> impl Iterator<Item = &Surface> {
-        let publication = &self.0.source.metadata().publication;
-        publication
-            .local
-            .iter()
-            .chain(publication.materials.iter().flat_map(|m| m.iter()))
+        self.0.source.metadata().publication.local.iter()
     }
-    /// Candidate inventory for pre-cut guarded input imports. Residency
-    /// dependencies for ordered slots come from the linked material, not here.
+    /// Candidate inventory for pre-cut guarded input imports.
     pub fn texture_import_candidates(&self) -> impl Iterator<Item = &Surface> {
-        let publication = &self.0.source.metadata().publication;
-        publication
-            .local
-            .iter()
-            .chain(publication.import_materials.iter().flat_map(|m| m.iter()))
+        self.texture_surfaces()
     }
     pub fn access_points(&self) -> &[AccessPoint] {
         &self.0.source.metadata().points
@@ -313,21 +292,6 @@ impl Program {
 
     pub fn needs_linking(&self) -> bool {
         matches!(self.0.product, Product::Linking(_))
-    }
-
-    pub fn has_ordered_launches(&self) -> bool {
-        self.0
-            .source
-            .sealed_metadata()
-            .map_or(true, |meta| !meta.late_launches.is_empty())
-    }
-
-    pub fn bound_launch_count(&self) -> usize {
-        if self.0.owns_predicate_selection() {
-            self.0._launches.len()
-        } else {
-            0
-        }
     }
 
     pub fn predicate_read_ranges(&self) -> impl Iterator<Item = std::ops::Range<u64>> + '_ {

@@ -9,19 +9,17 @@ mod assembly {
             stages: pipelines::StageSet<Arc<StagePacket>>,
             caps: &nvn::GpuCaps,
         ) -> Self {
-            let (layouts, schema) = nvn::DescriptorLayout::graphics_combination(
+            let schema = nvn::BindingLayout::graphics_combination(
                 stages
                     .each_ref()
-                    .map(|stage| stage.as_ref().map(|stage| &stage.layout)),
+                    .map(|stage| stage.as_ref().map(|stage| stage.layout.as_ref())),
                 caps,
             );
             let selector = rate::selector(&stages);
-            let mut material_owners = stages.iter().flatten().filter_map(|s| s.material.clone());
-            let materials = std::array::from_fn(|_| material_owners.next());
-            let qualifiers = stages
+            let storage_images = stages
                 .iter()
                 .flatten()
-                .filter_map(|s| s.qualifier.clone())
+                .flat_map(|s| s.storage_images.iter().cloned())
                 .collect();
             let sources = stages
                 .iter()
@@ -66,11 +64,9 @@ mod assembly {
                         Arc::default()
                     },
                     uses,
-                    materials,
-                    qualifiers,
+                    storage_images,
                     global_writes,
                 },
-                layouts,
                 schema,
             }
         }
@@ -183,7 +179,6 @@ struct Assembly {
     selector: nvn::graphics::rate_palette::Selector,
     stages: pipelines::StageSet<Arc<StagePacket>>,
     packet: ShaderPacket,
-    layouts: nvn::DescriptorLayout,
     schema: Arc<[BindingLayout]>,
 }
 
@@ -229,7 +224,9 @@ impl Cache {
             mesh_words,
         } = geometry;
         for packet in stages.iter().flatten() {
-            requirements.bind(packet.descriptor_witnesses())?;
+            if !packet.storage_images.is_empty() {
+                requirements.storage_descriptor_gen(resources.storage_descriptor_gen());
+            }
             requirements.holes(&packet.holes);
         }
         let mut assembly = Assembly::new(stages, device.caps());
@@ -309,7 +306,6 @@ impl Cache {
             raster_values: Some(raster_values),
             index,
             vertices,
-            binding_layouts: assembly.layouts.clone(),
             vertex_input: inputs.vertex_input.clone(),
             args,
         };
@@ -321,8 +317,8 @@ impl Cache {
             let origin = origin
                 .ok_or_else(|| fault("scene reader invocation lost its original operands"))?;
             let directory = origin.directory;
-            if let Some(directory) = directory {
-                requirements.bind(&[resources.descriptor_witness(directory)?])?;
+            if directory.is_some() {
+                requirements.storage_descriptor_gen(resources.storage_descriptor_gen());
             }
             Marker::origin(
                 device,

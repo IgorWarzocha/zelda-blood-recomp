@@ -110,6 +110,9 @@ pub(super) fn record_op<'a>(
     }
     synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
     if let Op::Launch(l) = op {
+        if !continue_rendering {
+            images.publish_for_sampled_reads(cmd, l.image_uses());
+        }
         if let Some(clears) = load_clears {
             debug_assert!(!continue_rendering);
             for (surface, stages, access) in &clears.surfaces {
@@ -200,6 +203,9 @@ pub(super) fn record_op<'a>(
             rendering.accept(l, scope, heap, stores);
         } else {
             rendering.invalidate_heap();
+        }
+        if l.reads_sampled_images() {
+            images.note_sampled_read(l.shader_stages());
         }
         if let Some(capture) = capture {
             samples.end_draw(cmd);

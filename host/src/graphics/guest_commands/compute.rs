@@ -51,7 +51,6 @@ impl Dispatch {
         requirements: &mut Requirements,
         scene_enabled: bool,
     ) -> Result<Option<Arc<Marker>>, BootFault> {
-        requirements.bind(prepared.descriptor_witnesses())?;
         requirements.holes(&prepared.holes);
         let pipeline = shaders.compute_pipeline(device, &prepared)?;
         let packet = prepared.single_stage();
@@ -62,13 +61,9 @@ impl Dispatch {
         device
             .record(recording, |recorder| {
                 match self {
-                    Self::Direct(groups) => recorder.dispatch_planned(
-                        plan,
-                        &pipeline,
-                        &packet,
-                        groups,
-                        &prepared.layout,
-                    )?,
+                    Self::Direct(groups) => {
+                        recorder.dispatch_planned(plan, &pipeline, &packet, groups)?
+                    }
                     Self::Indirect(_) => {
                         let arguments = indirect.as_ref().expect("qualified indirect buffer");
                         if let Some(driver) = &prepared.indirect_driver {
@@ -88,13 +83,7 @@ impl Dispatch {
                                 recorder.copy_physical(&source, &target, bytes)?;
                             }
                         }
-                        recorder.dispatch_indirect_planned(
-                            plan,
-                            &pipeline,
-                            &packet,
-                            arguments,
-                            &prepared.layout,
-                        )?;
+                        recorder.dispatch_indirect_planned(plan, &pipeline, &packet, arguments)?;
                     }
                 }
                 Ok(())

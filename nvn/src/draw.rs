@@ -134,9 +134,6 @@ pub struct Draw {
     /// Fresh scalar operands for a guest pipeline's dynamic raster declaration.
     pub raster_values: Option<RasterValues>,
     pub vertices: Arc<[(u32, PhysicalSlice)]>,
-    /// Exact occupancy before executable capacity canonicalization. Kept
-    /// unchanged through ordered sparse descriptor resolution.
-    pub binding_layouts: crate::DescriptorLayout,
     pub vertex_input: Option<Arc<VertexInput>>,
     pub index: Option<(PhysicalSlice, vk::IndexType)>,
     pub args: DrawArgs,

@@ -12,8 +12,8 @@ pub(in crate::graphics) struct ArchiveCompute {
 }
 
 enum Job {
-    Ready(Arc<n::Artifact>, nvn::DescriptorLayout, Pipeline, bool),
-    Shared(([u8; 32], nvn::DescriptorLayout)),
+    Ready(Arc<n::Artifact>, Arc<[BindingLayout]>, Pipeline, bool),
+    Shared(([u8; 32], Arc<[BindingLayout]>)),
     Declined(&'static str),
 }
 
@@ -81,7 +81,10 @@ impl State {
                     .map_err(fault)?
                     .ok_or_else(|| fault("checked archive compute artifact no longer available"))?;
                 graphics::qualify(&artifact, driver.caps())?;
-                let layout = stage_layout(artifact.stage, &spec).compute_schema(driver.caps());
+                let layout = BindingLayout::compute_schema(
+                    &stage_layout(artifact.stage, &spec),
+                    driver.caps(),
+                );
                 // Live counts are positive; a zero runtime count is issued
                 // only by the compute heap schema. Fixed rows keep count one.
                 // A storage-only source uses the ordinary exact set ABI, not

@@ -174,7 +174,7 @@ impl Local {
 
     pub(super) fn matches(&self, p: &Pipeline, action: &Action) -> bool {
         match (&self.draw, action) {
-            (None, Action::Dispatch(..) | Action::Indirect(..)) => true,
+            (None, Action::Dispatch(_) | Action::Indirect(_)) => true,
             (Some(prior), Action::Draw(next)) => {
                 let roles = p.0.output.as_ref().unwrap().roles_for(next);
                 prior.area == next.area

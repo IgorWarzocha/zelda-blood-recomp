@@ -36,10 +36,7 @@ pub(super) fn shader_stages(stages: S) -> P {
 }
 
 fn inputs(packet: &ShaderPacket) -> impl Iterator<Item = &crate::PhysicalInputs> + Clone {
-    packet
-        .uses
-        .products()
-        .chain(packet.materials.iter().flatten().map(|m| m.buffers()))
+    packet.uses.products()
 }
 
 pub(super) fn groups(
@@ -58,16 +55,6 @@ pub(super) fn visit_groups(
 ) {
     for product in packet.uses.products() {
         let (a, b) = product.group_slices();
-        for group in a {
-            visit(group);
-        }
-        for group in b {
-            visit(group);
-        }
-    }
-    for material in &packet.materials {
-        let Some(material) = material else { continue };
-        let (a, b) = material.buffers().group_slices();
         for group in a {
             visit(group);
         }
@@ -155,16 +142,6 @@ pub(super) fn admit(
             admit_group(recorder, group, &mut effects, &mut summary)?;
         }
     }
-    for material in &packet.materials {
-        let Some(material) = material else { continue };
-        let (a, b) = material.buffers().group_slices();
-        for group in a {
-            admit_group(recorder, group, &mut effects, &mut summary)?;
-        }
-        for group in b {
-            admit_group(recorder, group, &mut effects, &mut summary)?;
-        }
-    }
     let stages = shader_stages(pipeline.0.stages);
     let write = effects.write || packet.global_writes;
     Ok((
@@ -201,26 +178,6 @@ pub(super) fn try_visit_uses<B>(
     let write_scope = shader_scope(stages, true);
     for product in packet.uses.products() {
         let (a, b) = product.group_slices();
-        for group in a {
-            group.try_visit_effect_rows(|span, write| {
-                visit(UseRef {
-                    span,
-                    scope: if write { write_scope } else { read_scope },
-                })
-            })?;
-        }
-        for group in b {
-            group.try_visit_effect_rows(|span, write| {
-                visit(UseRef {
-                    span,
-                    scope: if write { write_scope } else { read_scope },
-                })
-            })?;
-        }
-    }
-    for material in &packet.materials {
-        let Some(material) = material else { continue };
-        let (a, b) = material.buffers().group_slices();
         for group in a {
             group.try_visit_effect_rows(|span, write| {
                 visit(UseRef {

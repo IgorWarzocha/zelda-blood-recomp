@@ -134,6 +134,8 @@ pub(crate) struct Context {
     pub artifacts: std::sync::OnceLock<native_vk::graphics::DeviceArtifacts>,
     pub heap_plans: crate::descriptor::HeapPlans,
     pub launch_cache: std::sync::OnceLock<std::sync::Weak<crate::execute::plan::Cache>>,
+    pub new_images: std::sync::Mutex<Vec<std::sync::Weak<crate::surface::Image>>>,
+    pub pending_direct_seeds: std::sync::Mutex<Vec<std::sync::Weak<crate::surface::Image>>>,
     pub mesh: Option<ash::ext::mesh_shader::Device>,
     pub timestamps: Option<crate::timestamp::Support>,
     pub vk: ash::Device,
@@ -169,6 +171,8 @@ impl Context {
             artifacts: Default::default(),
             heap_plans: Default::default(),
             launch_cache: Default::default(),
+            new_images: Default::default(),
+            pending_direct_seeds: Default::default(),
             timestamps: crate::timestamp::Support::load(
                 lease.entry(),
                 &instance,
@@ -191,6 +195,45 @@ impl Context {
             heaps: lease.heaps,
             renderer: lease,
         })
+    }
+
+    pub(crate) fn push_new_image(&self, surface: &crate::Surface) {
+        self.new_images
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Arc::downgrade(&surface.0));
+    }
+
+    pub(crate) fn take_new_images(&self) -> Vec<std::sync::Weak<crate::surface::Image>> {
+        std::mem::take(&mut *self.new_images.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    pub(crate) fn new_images_is_empty(&self) -> bool {
+        self.new_images
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty()
+    }
+
+    pub(crate) fn push_direct_seed(&self, surface: &crate::Surface) {
+        self.pending_direct_seeds
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Arc::downgrade(&surface.0));
+    }
+
+    pub(crate) fn take_direct_seeds(&self) -> Vec<crate::Surface> {
+        let pending = std::mem::take(
+            &mut *self
+                .pending_direct_seeds
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()),
+        );
+        pending
+            .into_iter()
+            .filter_map(|w| w.upgrade().map(crate::Surface))
+            .filter(|s| s.pending_seed().is_some())
+            .collect()
     }
 }
 

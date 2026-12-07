@@ -123,7 +123,7 @@ pub(super) struct PoolSet {
 
 impl PoolSet {
     #[inline]
-    pub(super) fn clear(&mut self) {
+    pub(in crate::graphics::guest_memory::residency) fn clear(&mut self) {
         self.bits = [0; 8];
         if let Some(high) = &mut self.high {
             high.clear();
@@ -212,14 +212,14 @@ const IMAGE_SEG_BITS: u32 = 6;
 /// tracked range overlaps that 2 MiB chunk. `seg_mask` is a 64-bit bloom filter over
 /// `seg & 63` for 2-instruction disjoint rejection.
 #[derive(Clone, Default)]
-pub(super) struct ImageChunkMap {
+pub(in crate::graphics::guest_memory::residency) struct ImageChunkMap {
     seg_mask: u64,
     segs: smallvec::SmallVec<[(u64, u64); 16]>,
 }
 
 impl ImageChunkMap {
     #[inline]
-    pub(super) fn clear(&mut self) {
+    pub(in crate::graphics::guest_memory::residency) fn clear(&mut self) {
         self.seg_mask = 0;
         self.segs.clear();
     }
@@ -280,7 +280,11 @@ impl ImageChunkMap {
     }
 
     #[inline]
-    pub(super) fn mark_range(&mut self, start: u64, end: u64) {
+    pub(in crate::graphics::guest_memory::residency) fn mark_range(
+        &mut self,
+        start: u64,
+        end: u64,
+    ) {
         if start >= end {
             return;
         }
@@ -344,7 +348,11 @@ impl ImageChunkMap {
     }
 
     #[inline]
-    pub(super) fn may_overlap_range(&self, start: u64, end: u64) -> bool {
+    pub(in crate::graphics::guest_memory::residency) fn may_overlap_range(
+        &self,
+        start: u64,
+        end: u64,
+    ) -> bool {
         if self.seg_mask == 0 || start >= end {
             return false;
         }

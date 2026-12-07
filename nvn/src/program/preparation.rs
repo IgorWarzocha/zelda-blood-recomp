@@ -408,7 +408,6 @@ impl Preparation {
         source.seal(footprint);
         let eligible = ready
             && source.ops.len() >= MIN_PREENCODE_OPS
-            && source.metadata().late_launches.is_empty()
             && source.can_group()
             && chunk_can_preencode(&source)
             && source.uploads_ready()?;

@@ -448,11 +448,12 @@ impl SubmitWorker {
             timestamps |= encoding.has_timestamps();
             scene |= encoding.has_scene();
         }
-        let init = if job.new_images.is_empty() {
+        let mut new_images = job.new_images;
+        new_images.extend(self.ctx.take_new_images());
+        let init = if new_images.is_empty() {
             None
         } else {
-            let images: Vec<_> = job
-                .new_images
+            let images: Vec<_> = new_images
                 .iter()
                 .filter_map(std::sync::Weak::upgrade)
                 .collect();
@@ -503,7 +504,7 @@ impl SubmitWorker {
             &samples.programs[..observation_programs],
             nominated,
             job.reserved_tail,
-            job.new_images.is_empty(),
+            new_images.is_empty(),
         )?;
         let point_count = event_count
             + host_points
@@ -511,7 +512,11 @@ impl SubmitWorker {
                 .filter(|point| point.needs_timeline())
                 .count();
         let mut buffers = Vec::with_capacity(samples.programs.len());
+        let direct_seeds = self.ctx.take_direct_seeds();
         let mut seed_groups = Vec::new();
+        if !direct_seeds.is_empty() {
+            seed_groups.push((0usize, direct_seeds.as_slice()));
+        }
         let mut event_cuts = Cuts::default();
         {
             let mut position = waits.positions();

@@ -162,10 +162,7 @@ pub(super) fn collect(
     packet: &ShaderPacket,
     action: &Action,
 ) -> (Vec<ImageUse>, AttachmentStores) {
-    let mut cap = 0usize;
-    for material in packet.materials.iter().flatten() {
-        cap += material.surface_count();
-    }
+    let mut cap = packet.storage_images.len();
     if let Action::Draw(draw) = action {
         cap += usize::from(draw.rate.is_some())
             + draw.colors.iter().filter(|v| v.is_some()).count()
@@ -175,18 +172,9 @@ pub(super) fn collect(
     let mut uses = Uses::with_capacity(cap);
     let mut stores = AttachmentStores::default();
     let shaders = super::buffers::shader_stages(pipeline.0.stages);
-    for material in packet.materials.iter().flatten() {
-        for surface in material.read_surfaces() {
-            uses.add(
-                surface,
-                shaders,
-                A::SHADER_SAMPLED_READ | A::SHADER_STORAGE_READ,
-                true,
-                false,
-                false,
-            );
-        }
-        for surface in material.written_surfaces() {
+    for img in &packet.storage_images {
+        let surface = img.view.surface();
+        if img.write {
             uses.add(
                 surface,
                 shaders,
@@ -194,6 +182,15 @@ pub(super) fn collect(
                 false,
                 false,
                 true,
+            );
+        } else {
+            uses.add(
+                surface,
+                shaders,
+                A::SHADER_SAMPLED_READ | A::SHADER_STORAGE_READ,
+                true,
+                false,
+                false,
             );
         }
     }

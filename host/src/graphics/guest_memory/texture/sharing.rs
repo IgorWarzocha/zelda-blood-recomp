@@ -32,28 +32,6 @@ impl TextureBinding {
         Ok(Some((self.storage_key(image_storage), witnesses)))
     }
 
-    /// The admitted preparation lease keeps this original pool and external
-    /// initializer epoch fixed. This lends storage, never current byte authority.
-    pub(super) fn lend_device_surface_for(
-        &self,
-        _device: &nvn::Preparation,
-        image_storage: bool,
-    ) -> Result<Option<nvn::Surface>, BootFault> {
-        if self.owner.pool.source.is_some() {
-            return Ok(None);
-        }
-        // A matching virtual entry was published only after share_key proved
-        // the complete canonical binding and retained per-page weak witnesses.
-        // Unrelated virtual remaps leave this entry current; removing any of
-        // its own pages invalidates its witness immediately.
-        Ok(self
-            .owner
-            .shared
-            .lock()
-            .map_err(fault)?
-            .lend_device(self.storage_key(image_storage)))
-    }
-
     fn storage_key(&self, image_storage: bool) -> Key {
         Key {
             pool: self.owner.pool.serial,
@@ -102,26 +80,9 @@ pub(super) struct Cache {
     entries: FastHashMap<Key, Entry>,
     external: u64,
     installs: u64,
-    pub(super) sampled_history: Arc<super::image::HistoryBudget>,
 }
 
 impl Cache {
-    pub fn has_cpu_candidate(&self, key: Key) -> bool {
-        self.entries.get(&key).is_some_and(|entry| {
-            entry.external == self.external
-                && entry.witnesses_current()
-                && match &entry.owner {
-                    Owner::Packed(seed) => seed.strong_count() != 0,
-                    Owner::Surface {
-                        surface,
-                        seed: Seed::Cpu(_),
-                        ..
-                    } => surface.is_live(),
-                    _ => false,
-                }
-        })
-    }
-
     // Packaged GPU-only initializers write the raw allocation outside the
     // alias plan, potentially via another virtual wrapper.
     pub fn external_seed(&mut self) -> Result<(), BootFault> {
@@ -173,13 +134,6 @@ impl Cache {
             }
         };
         Some(Shared::Surface(surface))
-    }
-
-    fn lend_device(&mut self, key: Key) -> Option<nvn::Surface> {
-        match self.reuse(key, None) {
-            Some(Shared::Surface(surface)) => Some(surface),
-            _ => None,
-        }
     }
 
     pub fn enroll_cpu(

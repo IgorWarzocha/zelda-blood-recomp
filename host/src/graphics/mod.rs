@@ -68,6 +68,9 @@ mod bootstrap {
     ) -> Result<PathBuf, BootFault> {
         let root = cache.join("native-source");
         guest
+            .resources
+            .attach_preparation(guest.device.preparation());
+        guest
             .device
             .set_pipeline_cache_directory(&cache.join("vulkan-pipelines"))
             .map_err(fault)?;

@@ -521,11 +521,10 @@ fn admit_batch(
             .collect();
         match body.prepare_predicate_batch(gpu.device, &[]) {
             nvn::PredicatePreparation::Ready(source) => {
-                if !body.has_ordered_launches()
-                    && let Some(reused_plan) = gpu
-                        .resources
-                        .try_reuse_cpu_skip_plan(gpu.device, body, input_plan, &skips)?
-                    && let Ok(draw) = source.select_deferred(&[])
+                if let Some(reused_plan) = gpu
+                    .resources
+                    .try_reuse_cpu_skip_plan(gpu.device, body, input_plan, &skips)?
+                    && let Ok(draw) = source.select_deferred()
                 {
                     let entries: Vec<_> = choices
                         .into_iter()
