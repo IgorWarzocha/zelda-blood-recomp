@@ -7,6 +7,7 @@ Goal: isolate visual bugs to their true SASS/SPIR-V or NVN root cause against re
 
 ## 1. Visual verification discipline
 - Pair zoomed crops inspected via `read_file` with exact Python RGB / pixel-count measurements — never judge X-ray colors or shadow brightness by eyeballing alone.
+- For periodic stripes or tile artifacts, measure exact column/row luminance in Python and check the period in both internal scene and final output resolution (`output / screenshot` scale) to pinpoint whether the defect originates before or after FSR/postprocess and match it to the owning compute shader's tile stride.
 - Re-verify any suspected shader/pass before changing production code; confirm the executed route actually loaded the modified shader.
 
 ## 2. Shader X-ray isolation
@@ -19,7 +20,7 @@ Goal: isolate visual bugs to their true SASS/SPIR-V or NVN root cause against re
 - **Never** generate live game overlays with the standalone `ampere-spirv native` CLI — it omits live `Specialization` descriptor bindings (`Binding 1792/1793/2047`, dynamic offsets, fault capture). Use `prepare-shaders --graphics-requests` inside an unshared tmpfs overlay over `build/profile-rust/shader-cache/native-source`, or patch the existing `TKNSPV03` artifact in place, and verify descriptor bindings match the baseline before running.
 - Validate every overlay with `spirv-val --target-env vulkan1.4` (and `spirv-opt -O` when hand-patching SPIR-V).
 - Record exact overlay file paths in a manifest (e.g. `/tmp/*_overlays.txt`) and delete them with `xargs -a ... rm -f` immediately after each run. Avoid `rm -f native-artifacts/*.spv-cache` — legacy loose files in `native-artifacts/` can overflow shell `ARG_MAX`.
-- Batch all validated fixes, revert all temporary diagnostic edits, then rebuild `host` + `prepare-shaders` once and prepare observed route shaders with `tools/prepare-shaders-offline.py` before final qualification.
+- Batch all validated fixes, revert all temporary diagnostic edits, then rebuild `host` + `prepare-shaders` once and prepare observed route shaders with `tools/run_prewarm.py` (or `tools/prepare-pipelines-offline.py`) before final qualification.
 
 ## 4. Replaying recorded gamepad takes
 - `run_retention.py` prunes older source runs, which can break strict baseline replay checks on older takes in `build/gamepad-routes/`. For diagnostic A/B replays against a take's `npad-publication.tsv`, keep `strict` timing on leg 1 (reliable title-screen load) and non-strict sequential replay on legs 2+ so FPS or visual changes do not abort the capture.
