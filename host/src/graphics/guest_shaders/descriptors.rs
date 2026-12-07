@@ -722,9 +722,9 @@ impl<V: Clone> Descriptors<V> {
     }
 
     pub fn directory_map(&self, runtime: bool) -> Result<(usize, DirectoryMap), BootFault> {
-        let mut blocks = Vec::new();
+        let mut blocks = SmallVec::new();
         let mut headers = 0;
-        let mut groups = Vec::new();
+        let mut groups = SmallVec::new();
         if runtime {
             // Groups are assigned bindings in insertion order; the sampler
             // follows every image. Both the header and the entries use it.

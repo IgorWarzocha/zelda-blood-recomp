@@ -285,17 +285,30 @@ pub enum PhysicalReadRole {
 }
 impl Recorder<'_> {
     pub(crate) fn admit_upload(&mut self, upload: &Arc<crate::program::shader_data::Receipt>) {
+        if self.upload_ids.capacity() == 0 {
+            self.upload_ids.reserve(32);
+        }
         if self.upload_ids.insert(Arc::as_ptr(upload) as usize) {
             self.prepared_uploads.push(upload.clone());
         }
     }
 
     pub(crate) fn admit_mapping(&mut self, mapping: &Arc<Mapping>) -> Result<(), Error> {
+        let ptr = Arc::as_ptr(mapping) as usize;
+        if self.recent_mappings.contains(ptr) {
+            return Ok(());
+        }
+        if self.used.capacity() == 0 {
+            self.used.reserve(32);
+        }
         use std::collections::hash_map::Entry;
         match self.used.entry(mapping.start) {
-            Entry::Occupied(entry) if Arc::ptr_eq(entry.get(), mapping) => {}
+            Entry::Occupied(entry) if Arc::ptr_eq(entry.get(), mapping) => {
+                self.recent_mappings.remember(ptr);
+            }
             Entry::Vacant(entry) if mapping.current() => {
                 entry.insert(mapping.clone());
+                self.recent_mappings.remember(ptr);
                 if let Some(journal) = &mut self.detached {
                     journal.new_mappings.push(mapping.start);
                 }

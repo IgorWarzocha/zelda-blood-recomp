@@ -107,8 +107,10 @@ pub(super) struct Preselected {
     pub(super) words: smallvec::SmallVec<[(u64, u32); 8]>,
     pub(super) strided: smallvec::SmallVec<[(u64, u32, u64); 2]>,
     pub(super) whole_program_safe: bool,
-    pub(super) mapping_revision: u64,
-    pub(super) image_epoch: u64,
+    pub(super) mapping_revision: AtomicU64,
+    pub(super) image_epoch: AtomicU64,
+    pub(super) mapping: MappingProof,
+    pub(super) missing_surfaces: Box<[u64]>,
     pub(super) groups: Arc<[Operands]>,
     bindings: Vec<nvn::MaterialBinding>,
     /// `(material_index, chosen_slots)` for every group with `ordered_count() != 0`,
@@ -118,6 +120,35 @@ pub(super) struct Preselected {
 }
 
 impl Preselected {
+    #[inline]
+    pub(super) fn requalify(&self, images: &LinkImages<'_>) -> bool {
+        let rev = images.pools.descriptor_map_revision();
+        let epoch = images.registry.install_epoch();
+        let prev_rev = self.mapping_revision.load(Ordering::Relaxed);
+        let prev_epoch = self.image_epoch.load(Ordering::Relaxed);
+        if prev_rev == rev && prev_epoch == epoch {
+            return true;
+        }
+        if prev_epoch != epoch
+            && !self.missing_surfaces.is_empty()
+            && images
+                .registry
+                .any_installed_since(prev_epoch, epoch, &self.missing_surfaces)
+        {
+            return false;
+        }
+        if !self.mapping.current() {
+            return false;
+        }
+        if prev_rev != rev {
+            self.mapping_revision.store(rev, Ordering::Relaxed);
+        }
+        if prev_epoch != epoch {
+            self.image_epoch.store(epoch, Ordering::Relaxed);
+        }
+        true
+    }
+
     fn take_or_resolve_bindings(
         &mut self,
         materials: &[Bound],
@@ -160,16 +191,21 @@ pub(in crate::graphics::guest_memory) struct AliasPoint {
 struct CachedMaterial {
     source: std::sync::Weak<dyn Send + Sync>,
     effects: Arc<[Arc<Effect>]>,
+    mapping: MappingProof,
+    has_missing: bool,
+    checked_epoch: (u64, u64),
 }
 
 struct CachedSegment {
     source: std::sync::Weak<dyn Send + Sync>,
     effect: Option<Arc<Effect>>,
+    mapping: MappingProof,
+    has_missing: bool,
+    checked_epoch: (u64, u64),
 }
 
 #[derive(Default)]
 pub(in crate::graphics::guest_memory) struct LinkImagesCache {
-    epoch: (u64, u64),
     effects: platform::fast_hash::FastHashMap<usize, CachedMaterial>,
     segments: platform::fast_hash::FastHashMap<(usize, bool), CachedSegment>,
 }
@@ -209,27 +245,20 @@ impl<'a> LinkImages<'a> {
         pools: &'a Pools,
         cache: &'a mut LinkImagesCache,
     ) -> Self {
-        let epoch = (registry.install_epoch(), pools.descriptor_map_revision());
-        if cache.epoch != epoch {
-            cache.effects.clear();
-            cache.segments.clear();
-            cache.epoch = epoch;
-        } else {
+        if cache.effects.len() > 4096 {
+            cache
+                .effects
+                .retain(|_, entry| entry.source.strong_count() != 0 && entry.mapping.current());
             if cache.effects.len() > 4096 {
-                cache
-                    .effects
-                    .retain(|_, entry| entry.source.strong_count() != 0);
-                if cache.effects.len() > 4096 {
-                    cache.effects.clear();
-                }
+                cache.effects.clear();
             }
+        }
+        if cache.segments.len() > 8192 {
+            cache
+                .segments
+                .retain(|_, entry| entry.source.strong_count() != 0 && entry.mapping.current());
             if cache.segments.len() > 8192 {
-                cache
-                    .segments
-                    .retain(|_, entry| entry.source.strong_count() != 0);
-                if cache.segments.len() > 8192 {
-                    cache.segments.clear();
-                }
+                cache.segments.clear();
             }
         }
         Self {
@@ -247,16 +276,24 @@ impl<'a> LinkImages<'a> {
         if selected_surfaces == Some(&[]) {
             return Ok((Arc::from([]), true));
         }
+        let epoch = (
+            self.registry.install_epoch(),
+            self.pools.descriptor_map_revision(),
+        );
         let cache = self.cache.get_mut();
         if selected_surfaces.is_none()
-            && let Some(full) = cache.effects.get(&material.identity())
+            && let Some(full) = cache.effects.get_mut(&material.identity())
             && full.source.strong_count() != 0
+            && (full.checked_epoch == epoch || (!full.has_missing && full.mapping.current()))
         {
+            full.checked_epoch = epoch;
             return Ok((full.effects.clone(), false));
         }
         let writers_only = material.ordered_count() != 0;
         let mut matched = Vec::new();
         let mut missing = Vec::new();
+        let mut full_mappings = Vec::new();
+        let mut full_has_missing = false;
         for source_effect in material.texture_effects() {
             if let Some(surfaces) = selected_surfaces {
                 let Some(first) = source_effect.accesses().first() else {
@@ -268,11 +305,18 @@ impl<'a> LinkImages<'a> {
             }
             let rows = nvn::TextureEffectRows::from(source_effect);
             let key = (rows.identity(), writers_only);
-            if let Some(cached) = cache.segments.get(&key)
+            if let Some(cached) = cache.segments.get_mut(&key)
                 && cached.source.strong_count() != 0
+                && (cached.checked_epoch == epoch
+                    || (!cached.has_missing && cached.mapping.current()))
             {
+                cached.checked_epoch = epoch;
                 if let Some(effect) = &cached.effect {
                     matched.push(effect.clone());
+                }
+                if selected_surfaces.is_none() {
+                    full_mappings.push(cached.mapping.clone());
+                    full_has_missing |= cached.has_missing;
                 }
             } else {
                 missing.push((key, rows));
@@ -282,16 +326,23 @@ impl<'a> LinkImages<'a> {
             let mut entries = self.registry.0.lock().map_err(fault)?;
             let pools = self.pools.geometry();
             for (key, rows) in missing {
-                let effect = entries.effect_only(pools, rows, writers_only)?;
-                let stored = (effect.len() != 0).then_some(effect);
+                let product = entries.effect_rows(pools, rows, writers_only)?;
+                let stored = (product.effect.len() != 0).then_some(product.effect);
                 if let Some(effect) = &stored {
                     matched.push(effect.clone());
+                }
+                if selected_surfaces.is_none() {
+                    full_mappings.push(product.mapping.clone());
+                    full_has_missing |= product.missing;
                 }
                 cache.segments.insert(
                     key,
                     CachedSegment {
                         source: rows.downgrade(),
                         effect: stored,
+                        mapping: product.mapping,
+                        has_missing: product.missing,
+                        checked_epoch: epoch,
                     },
                 );
             }
@@ -303,6 +354,9 @@ impl<'a> LinkImages<'a> {
                 CachedMaterial {
                     source: material.lifetime_key().1,
                     effects: result.clone(),
+                    mapping: MappingProof::join(full_mappings),
+                    has_missing: full_has_missing,
+                    checked_epoch: epoch,
                 },
             );
             Ok((result, false))
@@ -569,6 +623,8 @@ impl AliasPoint {
         // actually requires `effect_only`, aborting without blocking if contended.
         let mut bindings = Vec::new();
         let mut ordered_slots = Vec::new();
+        let mut mappings = Vec::new();
+        let mut missing_surfaces = Vec::new();
         let mut groups = Vec::with_capacity(selected.len());
         let mut entries_guard: Option<std::sync::MutexGuard<'_, Entries>> = None;
         for (mat_idx, (group, chosen)) in self.materials.iter().zip(selected).enumerate() {
@@ -610,12 +666,16 @@ impl AliasPoint {
                                 }
                             },
                         };
-                        let Ok(effect) = entries.effect_only(pools, rows, writers_only) else {
+                        let Ok(product) = entries.effect_rows(pools, rows, writers_only) else {
                             all_ok = false;
                             break;
                         };
-                        if effect.len() != 0 {
-                            matched.push(effect);
+                        mappings.push(product.mapping);
+                        if !product.missing_surfaces.is_empty() {
+                            missing_surfaces.extend_from_slice(&product.missing_surfaces);
+                        }
+                        if product.effect.len() != 0 {
+                            matched.push(product.effect);
                         }
                     }
                 }
@@ -645,13 +705,17 @@ impl AliasPoint {
         if !all_ok {
             return;
         }
+        missing_surfaces.sort_unstable();
+        missing_surfaces.dedup();
         if let Ok(mut slot) = self.preselected.lock() {
             *slot = Some(Preselected {
                 words: recorded_words,
                 strided: recorded_strided,
                 whole_program_safe: whole_program_safe.get(),
-                mapping_revision: pools.revision,
-                image_epoch,
+                mapping_revision: AtomicU64::new(pools.revision),
+                image_epoch: AtomicU64::new(image_epoch),
+                mapping: MappingProof::join(mappings),
+                missing_surfaces: missing_surfaces.into_boxed_slice(),
                 groups: groups.into(),
                 bindings,
                 ordered_slots: ordered_slots.into_boxed_slice(),
@@ -869,9 +933,7 @@ impl AliasPoint {
     pub(super) fn take_preselected_prepared(&self, images: &LinkImages<'_>) -> Option<Prepared> {
         let mut guard = self.preselected.lock().ok()?;
         let pre = guard.as_mut()?;
-        if pre.mapping_revision != images.pools.descriptor_map_revision()
-            || pre.image_epoch != images.registry.install_epoch()
-        {
+        if !pre.requalify(images) {
             *guard = None;
             return None;
         }
@@ -888,9 +950,7 @@ impl AliasPoint {
     ) -> Option<Vec<nvn::MaterialBinding>> {
         let mut guard = self.preselected.lock().ok()?;
         let pre = guard.as_mut()?;
-        if pre.mapping_revision != images.pools.descriptor_map_revision()
-            || pre.image_epoch != images.registry.install_epoch()
-        {
+        if !pre.requalify(images) {
             *guard = None;
             return None;
         }
@@ -980,8 +1040,7 @@ impl Cut<'_> {
         let Some(pre) = guard.as_ref() else {
             return false;
         };
-        pre.mapping_revision == images.pools.descriptor_map_revision()
-            && pre.image_epoch == images.registry.install_epoch()
+        pre.requalify(images)
     }
 
     /// Validate a whole-chunk `ProgramRawSummary`'s deduplicated preselected
@@ -992,10 +1051,34 @@ impl Cut<'_> {
         images: &LinkImages<'_>,
         loan: &mut WordLoan<'_>,
     ) -> bool {
-        if summary.preselected_mapping_revision != images.pools.descriptor_map_revision()
-            || summary.preselected_image_epoch != images.registry.install_epoch()
-        {
-            return false;
+        let rev = images.pools.descriptor_map_revision();
+        let epoch = images.registry.install_epoch();
+        let prev_rev = summary.preselected_mapping_revision.load(Ordering::Relaxed);
+        let prev_epoch = summary.preselected_image_epoch.load(Ordering::Relaxed);
+        if prev_rev != rev || prev_epoch != epoch {
+            if prev_epoch != epoch
+                && !summary.preselected_missing_surfaces.is_empty()
+                && images.registry.any_installed_since(
+                    prev_epoch,
+                    epoch,
+                    &summary.preselected_missing_surfaces,
+                )
+            {
+                return false;
+            }
+            if !summary.preselected_mapping.current() {
+                return false;
+            }
+            if prev_rev != rev {
+                summary
+                    .preselected_mapping_revision
+                    .store(rev, Ordering::Relaxed);
+            }
+            if prev_epoch != epoch {
+                summary
+                    .preselected_image_epoch
+                    .store(epoch, Ordering::Relaxed);
+            }
         }
         let accepted_words = &self.accepted.words;
         let pending_words = &self.state.pending.words;
@@ -1031,9 +1114,7 @@ impl Cut<'_> {
         if require_whole_program && !pre.whole_program_safe {
             return None;
         }
-        if pre.mapping_revision != images.pools.descriptor_map_revision()
-            || pre.image_epoch != images.registry.install_epoch()
-        {
+        if !pre.requalify(images) {
             *guard = None;
             return None;
         }

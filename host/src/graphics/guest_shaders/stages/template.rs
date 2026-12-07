@@ -182,6 +182,7 @@ impl State {
                 bound_loan,
             },
             site_hit,
+            cold_site,
         ) = input.site.capture_and_lend(
             source,
             program,
@@ -204,7 +205,9 @@ impl State {
                 .materials
                 .lend(&words, dir_ids, device.caps().null_descriptor, scope)
         {
-            input.site.remember(&selected, scope, &words);
+            if !cold_site {
+                input.site.remember(&selected, scope, &words);
+            }
             if platform::frame_trace::configured() {
                 template
                     .counts
@@ -222,15 +225,14 @@ impl State {
                 device.caps(),
                 Some(&program.qualification),
             )?;
-            input.site.remember(&selected, scope, &words);
+            if !cold_site {
+                input.site.remember(&selected, scope, &words);
+            }
             template.materials.remember(&selected, scope, &words);
             selected
         };
         let (readonly, base_qualified) = program.banks.policy.project(input.launch, device.caps());
-        let user_mask = program
-            .user_cbuf_extents
-            .iter()
-            .fold(0u32, |m, &(slot, _)| m | (1u32 << slot));
+        let user_mask = program.user_cbuf_mask;
         let valid_users = if base_qualified & user_mask != 0 {
             resident::user_banks_qualified(&banks, &program.user_cbuf_extents, device)
         } else {

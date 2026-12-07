@@ -97,6 +97,9 @@ impl Pipeline {
     }
 
     pub(crate) fn primary_graphics_fingerprint(&self) -> Option<[u8; 8]> {
+        if let Some(fp) = self.0.graphics_fingerprint {
+            return Some(fp);
+        }
         let ids = self.0.shader_identities.get()?;
         let fp = ids
             .stages

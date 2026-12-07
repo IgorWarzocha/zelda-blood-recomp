@@ -284,6 +284,11 @@ impl InputsState {
 }
 
 impl Inputs {
+    #[inline]
+    pub fn is_site_owned(&self) -> bool {
+        !self.state.program.as_ptr().is_null()
+    }
+
     pub fn values(
         &mut self,
         source: &n::Source,

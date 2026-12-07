@@ -81,6 +81,7 @@ mod mappings {
 pub use mappings::BindingCoverage;
 mod recording;
 pub use recording::Sealing;
+pub(crate) use recording::recycle_used_map;
 
 /// Cloneable preparation capability. Every clone uses the same arenas and
 /// helper caches. Only `Device` changes mappings or accepts guest queue work.

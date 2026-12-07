@@ -27,6 +27,92 @@ struct Prior {
 /// (after frustum culling or new control-memory slots) avoid `recipes.select_material`.
 /// Hash-indexed by `(directories, null_descriptor, words)` for O(1) lookup with one upgrade.
 const TEMPLATE_MATERIALS_LIMIT: usize = 1024;
+const THREAD_TMPL_MAT_SETS: usize = 512;
+const THREAD_TMPL_MAT_WAYS: usize = 2;
+const THREAD_TMPL_MAT_LEN: usize = THREAD_TMPL_MAT_SETS * THREAD_TMPL_MAT_WAYS;
+
+struct ThreadTemplateMaterial {
+    owner_ptr: usize,
+    key_hash: u64,
+    prior: Prior,
+}
+
+struct ThreadTemplateMaterials {
+    entries: Vec<Option<ThreadTemplateMaterial>>,
+}
+
+impl ThreadTemplateMaterials {
+    const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn ensure_init(&mut self) {
+        if self.entries.is_empty() {
+            self.entries.resize_with(THREAD_TMPL_MAT_LEN, || None);
+        }
+    }
+}
+
+thread_local! {
+    static THREAD_TEMPLATE_MATERIALS: std::cell::RefCell<ThreadTemplateMaterials> =
+        const { std::cell::RefCell::new(ThreadTemplateMaterials::new()) };
+}
+
+#[inline]
+fn thread_tmpl_mat_set(owner_ptr: usize, key_hash: u64) -> usize {
+    let h = key_hash ^ (owner_ptr as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    (((h ^ (h >> 32)) as usize) & (THREAD_TMPL_MAT_SETS - 1)) * THREAD_TMPL_MAT_WAYS
+}
+
+fn remember_thread_tmpl_mat(
+    owner_ptr: usize,
+    key_hash: u64,
+    product: &Arc<materials::Product>,
+    scope: &Arc<DescriptorScope>,
+    words: &Arc<[Option<u32>]>,
+) {
+    let base = thread_tmpl_mat_set(owner_ptr, key_hash);
+    let fresh = ThreadTemplateMaterial {
+        owner_ptr,
+        key_hash,
+        prior: Prior {
+            product: Arc::downgrade(product),
+            scope: Arc::downgrade(scope),
+            words: Arc::downgrade(words),
+        },
+    };
+    THREAD_TEMPLATE_MATERIALS.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        cache.ensure_init();
+        let target = Arc::as_ptr(product);
+        for way in 0..THREAD_TMPL_MAT_WAYS {
+            let idx = base + way;
+            if let Some(e) = &cache.entries[idx]
+                && e.owner_ptr == owner_ptr
+                && e.key_hash == key_hash
+                && e.prior.product.as_ptr() == target
+            {
+                cache.entries[idx] = Some(fresh);
+                if way != 0 {
+                    cache.entries.swap(base, idx);
+                }
+                return;
+            }
+        }
+        if cache.entries[base]
+            .as_ref()
+            .is_none_or(|e| e.prior.product.strong_count() == 0)
+        {
+            cache.entries[base] = Some(fresh);
+        } else {
+            let prev = cache.entries[base].replace(fresh);
+            cache.entries[base + 1] = prev;
+        }
+    });
+}
 
 #[derive(Default)]
 struct TemplateMaterialTable {
@@ -67,32 +153,96 @@ impl TemplateMaterials {
         scope: &Arc<DescriptorScope>,
     ) -> Option<materials::Selected> {
         let key_hash = material_loan_key(words, directories, null_descriptor);
-        let table = self.entries.read().ok()?;
-        let bucket = table.buckets.get(&key_hash)?;
-        for entry in bucket.iter() {
-            let Some(product) = entry.product.upgrade() else {
-                continue;
-            };
-            let key = &product.cache_key;
-            if key.directories != directories || key.null_descriptor != null_descriptor {
-                continue;
+        let owner_ptr = self as *const Self as usize;
+        let base = thread_tmpl_mat_set(owner_ptr, key_hash);
+        let scope_ptr = Arc::as_ptr(scope);
+        let words_ptr = Arc::as_ptr(words);
+        let tls_hit = THREAD_TEMPLATE_MATERIALS.with(|cell| {
+            let mut cache = cell.borrow_mut();
+            if cache.entries.is_empty() {
+                return None;
             }
-            if !std::ptr::eq(entry.words.as_ptr(), Arc::as_ptr(words))
-                && !Arc::ptr_eq(&key.words, words)
-                && key.words != *words
-            {
-                continue;
+            for way in 0..THREAD_TMPL_MAT_WAYS {
+                let idx = base + way;
+                let mut clear = false;
+                if let Some(entry) = &mut cache.entries[idx]
+                    && entry.owner_ptr == owner_ptr
+                    && entry.key_hash == key_hash
+                {
+                    if let Some(product) = entry.prior.product.upgrade() {
+                        let key = &product.cache_key;
+                        if key.directories == directories && key.null_descriptor == null_descriptor
+                        {
+                            let words_match = std::ptr::eq(entry.prior.words.as_ptr(), words_ptr)
+                                || Arc::ptr_eq(&key.words, words)
+                                || key.words == *words;
+                            if words_match {
+                                if !std::ptr::eq(entry.prior.words.as_ptr(), words_ptr) {
+                                    entry.prior.words = Arc::downgrade(words);
+                                }
+                                let scope_ok = product.witnesses.is_empty()
+                                    || entry.prior.scope.as_ptr() == scope_ptr
+                                    || if scope.qualifies_witnesses(&product.witnesses) {
+                                        entry.prior.scope = Arc::downgrade(scope);
+                                        true
+                                    } else {
+                                        clear = true;
+                                        false
+                                    };
+                                if scope_ok {
+                                    if way != 0 {
+                                        cache.entries.swap(base, idx);
+                                    }
+                                    product.touch();
+                                    return Some(materials::Selected::loan(product));
+                                }
+                            }
+                        }
+                    } else {
+                        clear = true;
+                    }
+                }
+                if clear {
+                    cache.entries[idx] = None;
+                }
             }
-            if !product.witnesses.is_empty()
-                && entry.scope.as_ptr() != Arc::as_ptr(scope)
-                && !scope.qualifies_witnesses(&product.witnesses)
-            {
-                continue;
-            }
-            product.touch();
-            return Some(materials::Selected::loan(product));
+            None
+        });
+        if tls_hit.is_some() {
+            return tls_hit;
         }
-        None
+        let found = {
+            let table = self.entries.read().ok()?;
+            let bucket = table.buckets.get(&key_hash)?;
+            let mut matched = None;
+            for entry in bucket.iter() {
+                let Some(product) = entry.product.upgrade() else {
+                    continue;
+                };
+                let key = &product.cache_key;
+                if key.directories != directories || key.null_descriptor != null_descriptor {
+                    continue;
+                }
+                if !std::ptr::eq(entry.words.as_ptr(), words_ptr)
+                    && !Arc::ptr_eq(&key.words, words)
+                    && key.words != *words
+                {
+                    continue;
+                }
+                if !product.witnesses.is_empty()
+                    && entry.scope.as_ptr() != scope_ptr
+                    && !scope.qualifies_witnesses(&product.witnesses)
+                {
+                    continue;
+                }
+                product.touch();
+                matched = Some(product);
+                break;
+            }
+            matched?
+        };
+        remember_thread_tmpl_mat(owner_ptr, key_hash, &found, scope, words);
+        Some(materials::Selected::loan(found))
     }
 
     pub(super) fn remember(
@@ -106,6 +256,10 @@ impl TemplateMaterials {
             selected.cache_key.directories,
             selected.cache_key.null_descriptor,
         );
+        let owner_ptr = self as *const Self as usize;
+        if let Some(product) = selected.nominate().upgrade() {
+            remember_thread_tmpl_mat(owner_ptr, key_hash, &product, scope, words);
+        }
         let Ok(mut guard) = self.entries.write() else {
             return;
         };
@@ -213,17 +367,22 @@ impl StageSite {
         directories: [u64; 2],
         null_descriptor: bool,
         scope: &Arc<DescriptorScope>,
-    ) -> Result<(super::geometry::Capture, Option<materials::Selected>), BootFault> {
+    ) -> Result<(super::geometry::Capture, Option<materials::Selected>, bool), BootFault> {
         let mut guard = self.0.capture.lock().map_err(fault)?;
         let capture = guard.inputs.capture(source, program, bindings, launch)?;
-        let lent = Self::lend_from(
-            &mut guard.material,
-            &capture.words,
-            directories,
-            null_descriptor,
-            scope,
-        );
-        Ok((capture, lent))
+        let cold_site = !guard.inputs.is_site_owned();
+        let lent = if guard.material.is_empty() {
+            None
+        } else {
+            Self::lend_from(
+                &mut guard.material,
+                &capture.words,
+                directories,
+                null_descriptor,
+                scope,
+            )
+        };
+        Ok((capture, lent, cold_site))
     }
 
     fn lend_from(

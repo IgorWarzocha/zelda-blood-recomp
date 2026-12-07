@@ -7,7 +7,7 @@ use std::{
     ops::Range,
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -18,7 +18,14 @@ const PER_SUBMISSION: usize = 1024;
 const BLOCKED_PER_PAGE: usize = 16;
 
 #[derive(Clone, Default)]
-pub(super) struct Demand(Arc<Mutex<State>>);
+pub(super) struct Demand(Arc<DemandInner>);
+
+#[derive(Default)]
+struct DemandInner {
+    total_pages: AtomicUsize,
+    blocked_pages: AtomicUsize,
+    state: Mutex<State>,
+}
 
 #[derive(Default)]
 struct State {
@@ -103,7 +110,7 @@ struct WaitingRange {
 /// An exact native or SDK publication fragment, marked only when an actual
 /// consumer waits. Weak tokens cannot resurrect a pool.
 pub(super) struct BlockedRead {
-    state: Weak<Mutex<State>>,
+    inner: Weak<DemandInner>,
     waited: WaitingRange,
     marked: AtomicBool,
 }
@@ -113,10 +120,12 @@ impl BlockedRead {
         if self.marked.swap(true, Ordering::Relaxed) {
             return;
         }
-        let Some(state) = self.state.upgrade() else {
+        let Some(inner) = self.inner.upgrade() else {
             return;
         };
-        let Ok(mut state) = state.lock() else { return };
+        let Ok(mut state) = inner.state.lock() else {
+            return;
+        };
         let (serial, page_addr) = self.waited.key;
         let Some(pool_pages) = state.pools.get_mut(&serial) else {
             return;
@@ -140,6 +149,9 @@ impl BlockedRead {
         if first {
             pool_pages.blocked_pages += 1;
             state.blocked_pages += 1;
+            inner
+                .blocked_pages
+                .store(state.blocked_pages, Ordering::Release);
         }
     }
 }
@@ -189,7 +201,7 @@ impl Demand {
         ranges: &[(u64, Range<u64>)],
         blocked: bool,
     ) -> Vec<BlockedRead> {
-        let Ok(mut guard) = self.0.lock() else {
+        let Ok(mut guard) = self.0.state.lock() else {
             return Vec::new();
         };
         let state = &mut *guard;
@@ -244,6 +256,7 @@ impl Demand {
             })
             .collect::<Vec<_>>();
         let retained_pages = state.total_pages;
+        self.0.total_pages.store(retained_pages, Ordering::Release);
         drop(guard);
         if !ranges.is_empty() && platform::frame_trace::event_enabled("nvn_fault_release_demand") {
             platform::frame_trace::event(
@@ -257,7 +270,7 @@ impl Demand {
         waited
             .into_iter()
             .map(|waited| BlockedRead {
-                state: Arc::downgrade(&self.0),
+                inner: Arc::downgrade(&self.0),
                 waited,
                 marked: AtomicBool::new(false),
             })
@@ -265,10 +278,18 @@ impl Demand {
     }
 
     pub(super) fn retire(&mut self, serial: u64) {
-        let Ok(mut state) = self.0.lock() else { return };
+        let Ok(mut state) = self.0.state.lock() else {
+            return;
+        };
         if let Some(removed) = state.pools.remove(&serial) {
             state.total_pages -= removed.pages.len();
             state.blocked_pages -= removed.blocked_pages;
+            self.0
+                .total_pages
+                .store(state.total_pages, Ordering::Release);
+            self.0
+                .blocked_pages
+                .store(state.blocked_pages, Ordering::Release);
         }
     }
 
@@ -279,7 +300,10 @@ impl Demand {
         writes: impl Iterator<Item = (&'a Arc<Pool>, &'a Range<u64>)>,
     ) -> Vec<nvn::PhysicalSlice> {
         let mut selected = Vec::new();
-        let Ok(state) = self.0.lock() else {
+        if self.0.blocked_pages.load(Ordering::Acquire) == 0 {
+            return selected;
+        }
+        let Ok(state) = self.0.state.lock() else {
             return selected;
         };
         state.collect_blocked(
@@ -294,7 +318,10 @@ impl Demand {
         writes: &residency::Intervals<Backing>,
     ) -> (Vec<nvn::PhysicalSlice>, usize) {
         let mut selected = Vec::new();
-        let Ok(state) = self.0.lock() else {
+        if !writes.any() || self.0.total_pages.load(Ordering::Acquire) == 0 {
+            return (selected, 0);
+        }
+        let Ok(state) = self.0.state.lock() else {
             return (selected, 0);
         };
         if state.total_pages == 0 {

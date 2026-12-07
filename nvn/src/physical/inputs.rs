@@ -3,6 +3,7 @@
 use super::{PhysicalReadRole, PhysicalSlice, PhysicalUse};
 use crate::{commands::LogicalUse, footprint::Footprint};
 use std::{
+    mem::MaybeUninit,
     ops::Range,
     sync::{
         Arc,
@@ -57,14 +58,68 @@ impl From<Vec<PhysicalUse>> for ShaderInputs {
     }
 }
 
+const INLINE_GROUPS: usize = 12;
+
+struct InlineGroups {
+    buf: [MaybeUninit<Arc<Group>>; INLINE_GROUPS],
+    len: u8,
+    rows: u32,
+}
+
+impl InlineGroups {
+    #[inline]
+    fn empty(rows: u32) -> Self {
+        Self {
+            buf: [const { MaybeUninit::uninit() }; INLINE_GROUPS],
+            len: 0,
+            rows,
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, group: Arc<Group>) {
+        let idx = usize::from(self.len);
+        debug_assert!(idx < INLINE_GROUPS);
+        self.buf[idx].write(group);
+        self.len = (idx + 1) as u8;
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[Arc<Group>] {
+        unsafe {
+            std::slice::from_raw_parts(
+                self.buf.as_ptr().cast::<Arc<Group>>(),
+                usize::from(self.len),
+            )
+        }
+    }
+}
+
+impl Clone for InlineGroups {
+    fn clone(&self) -> Self {
+        let mut out = Self::empty(self.rows);
+        for g in self.as_slice() {
+            out.push(g.clone());
+        }
+        out
+    }
+}
+
+impl Drop for InlineGroups {
+    fn drop(&mut self) {
+        let len = usize::from(self.len);
+        for slot in &mut self.buf[..len] {
+            unsafe { slot.assume_init_drop() };
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 enum Inputs {
     #[default]
     Empty,
     One(Arc<Group>),
-    Two([Arc<Group>; 2], usize),
-    Three([Arc<Group>; 3], usize),
-    Four([Arc<Group>; 4], usize),
+    Inline(InlineGroups),
     Joined(Arc<[Arc<Group>]>, usize),
 }
 
@@ -119,12 +174,111 @@ pub(crate) struct Group {
     guest_span: Option<(Range<u64>, bool)>,
     guest_envelope: Option<Range<u64>>,
     guest_buckets: [u64; 4],
+    guest_chunks: smallvec::SmallVec<[(u64, u64); 4]>,
     guest_pools: [u64; 4],
     guest_pools_len: u8,
     guest_pools_complete: bool,
     clean_image_gen: AtomicU64,
     has_guest_access: bool,
     pure_private: bool,
+}
+
+/// 2 MiB chunk granularity (`1 << 21`), packed 64 chunks (128 MiB) per `u64` segment.
+/// Exact match with host `ImageChunkMap` (`seg = addr >> 27`, bit `(addr >> 21) & 63`).
+const GUEST_CHUNK_SHIFT: u32 = 21;
+const GUEST_SEG_BITS: u32 = 6;
+
+#[inline]
+pub(crate) fn visit_range_guest_chunks(
+    start: u64,
+    end: u64,
+    mut accept: impl FnMut(u64, u64) -> bool,
+) -> bool {
+    if start >= end {
+        return true;
+    }
+    let first_chunk = start >> GUEST_CHUNK_SHIFT;
+    let last_chunk = (end - 1) >> GUEST_CHUNK_SHIFT;
+    let first_seg = first_chunk >> GUEST_SEG_BITS;
+    let last_seg = last_chunk >> GUEST_SEG_BITS;
+    let first_bit = (first_chunk & 63) as u32;
+    let last_bit = (last_chunk & 63) as u32;
+    if first_seg == last_seg {
+        let count = last_bit - first_bit + 1;
+        let mask = if count == 64 {
+            u64::MAX
+        } else {
+            ((1u64 << count) - 1) << first_bit
+        };
+        return accept(first_seg, mask);
+    }
+    if !accept(first_seg, u64::MAX << first_bit) {
+        return false;
+    }
+    for seg in (first_seg + 1)..last_seg {
+        if !accept(seg, u64::MAX) {
+            return false;
+        }
+    }
+    let last_mask = if last_bit == 63 {
+        u64::MAX
+    } else {
+        (1u64 << (last_bit + 1)) - 1
+    };
+    accept(last_seg, last_mask)
+}
+
+#[inline]
+fn or_chunk_seg(segs: &mut smallvec::SmallVec<[(u64, u64); 4]>, seg: u64, bits: u64) {
+    if bits == 0 {
+        return;
+    }
+    if let Some(last) = segs.last_mut() {
+        if last.0 == seg {
+            last.1 |= bits;
+            return;
+        }
+        if last.0 < seg {
+            segs.push((seg, bits));
+            return;
+        }
+    } else {
+        segs.push((seg, bits));
+        return;
+    }
+    match segs.binary_search_by_key(&seg, |&(s, _)| s) {
+        Ok(idx) => segs[idx].1 |= bits,
+        Err(idx) => segs.insert(idx, (seg, bits)),
+    }
+}
+
+fn spans_guest_chunks(spans: &[Range<u64>]) -> smallvec::SmallVec<[(u64, u64); 4]> {
+    let mut segs = smallvec::SmallVec::new();
+    for span in spans {
+        visit_range_guest_chunks(span.start, span.end, |seg, bits| {
+            or_chunk_seg(&mut segs, seg, bits);
+            true
+        });
+    }
+    segs
+}
+
+fn rows_guest_chunks(rows: &[PhysicalUse]) -> smallvec::SmallVec<[(u64, u64); 4]> {
+    let mut segs = smallvec::SmallVec::new();
+    for row in rows {
+        if !plan::effect(row) || row.range.size() == 0 {
+            continue;
+        }
+        if row.range.span.buffer.guest_origin.get().is_none() {
+            continue;
+        }
+        let start = row.range.address();
+        visit_range_guest_chunks(start, start + row.range.size(), |seg, bits| {
+            or_chunk_seg(&mut segs, seg, bits);
+            true
+        });
+    }
+    segs
 }
 
 fn collect_guest_pools(rows: &[PhysicalUse]) -> ([u64; 4], u8, bool) {
@@ -355,6 +509,11 @@ impl Group {
     #[inline]
     pub(crate) fn guest_buckets(&self) -> [u64; 4] {
         self.guest_buckets
+    }
+
+    #[inline]
+    pub(crate) fn guest_chunks(&self) -> &[(u64, u64)] {
+        &self.guest_chunks
     }
 
     #[inline]
@@ -600,6 +759,7 @@ impl From<Vec<PhysicalUse>> for PhysicalInputs {
                 guest_span: None,
                 guest_envelope: None,
                 guest_buckets: [0; 4],
+                guest_chunks: smallvec::SmallVec::new(),
                 guest_pools: [0; 4],
                 guest_pools_len: 0,
                 guest_pools_complete: true,
@@ -609,19 +769,24 @@ impl From<Vec<PhysicalUse>> for PhysicalInputs {
             })));
         }
         let plan = Plan::new(&rows).map(Box::new);
-        let (guest_envelope, guest_buckets, has_guest_access) = match &plan {
+        let (guest_envelope, guest_buckets, guest_chunks, has_guest_access) = match &plan {
             Some(plan) => (
                 spans_envelope(&plan.guest_spans),
                 spans_buckets(&plan.guest_spans),
+                spans_guest_chunks(&plan.guest_spans),
                 !plan.guest_spans.is_empty(),
             ),
-            None => (
-                None,
-                [u64::MAX; 4],
-                rows.iter().any(|row| {
+            None => {
+                let has = rows.iter().any(|row| {
                     plan::effect(row) && row.range.span.buffer.guest_origin.get().is_some()
-                }),
-            ),
+                });
+                let chunks = if has {
+                    rows_guest_chunks(&rows)
+                } else {
+                    smallvec::SmallVec::new()
+                };
+                (None, [u64::MAX; 4], chunks, has)
+            }
         };
         let (guest_pools, guest_pools_len, guest_pools_complete) = if has_guest_access {
             collect_guest_pools(&rows)
@@ -634,6 +799,7 @@ impl From<Vec<PhysicalUse>> for PhysicalInputs {
             guest_span: None,
             guest_envelope,
             guest_buckets,
+            guest_chunks,
             guest_pools,
             guest_pools_len,
             guest_pools_complete,
@@ -722,6 +888,10 @@ impl PhysicalInputs {
         let guest_buckets = guest_span
             .as_ref()
             .map_or([0; 4], |(span, _)| range_buckets(span.start, span.end));
+        let guest_chunks = match &guest_span {
+            Some((span, _)) => spans_guest_chunks(std::slice::from_ref(span)),
+            None => smallvec::SmallVec::new(),
+        };
         let has_guest_access = guest_span.is_some();
         let (guest_pools, guest_pools_len, guest_pools_complete) = if has_guest_access {
             match row
@@ -744,6 +914,7 @@ impl PhysicalInputs {
             guest_span,
             guest_envelope,
             guest_buckets,
+            guest_chunks,
             guest_pools,
             guest_pools_len,
             guest_pools_complete,
@@ -802,6 +973,7 @@ impl PhysicalInputs {
                 guest_span: None,
                 guest_envelope: None,
                 guest_buckets: [0; 4],
+                guest_chunks: smallvec::SmallVec::new(),
                 guest_pools: [0; 4],
                 guest_pools_len: 0,
                 guest_pools_complete: true,
@@ -811,19 +983,24 @@ impl PhysicalInputs {
             }))));
         }
         let plan = Plan::from_single_slice_reads(slice, &rows).map(Box::new);
-        let (guest_envelope, guest_buckets, has_guest_access) = match &plan {
+        let (guest_envelope, guest_buckets, guest_chunks, has_guest_access) = match &plan {
             Some(plan) => (
                 spans_envelope(&plan.guest_spans),
                 spans_buckets(&plan.guest_spans),
+                spans_guest_chunks(&plan.guest_spans),
                 !plan.guest_spans.is_empty(),
             ),
-            None => (
-                None,
-                [u64::MAX; 4],
-                rows.iter().any(|row| {
+            None => {
+                let has = rows.iter().any(|row| {
                     plan::effect(row) && row.range.span.buffer.guest_origin.get().is_some()
-                }),
-            ),
+                });
+                let chunks = if has {
+                    rows_guest_chunks(&rows)
+                } else {
+                    smallvec::SmallVec::new()
+                };
+                (None, [u64::MAX; 4], chunks, has)
+            }
         };
         let (guest_pools, guest_pools_len, guest_pools_complete) = if has_guest_access {
             match slice
@@ -845,6 +1022,7 @@ impl PhysicalInputs {
             guest_span: None,
             guest_envelope,
             guest_buckets,
+            guest_chunks,
             guest_pools,
             guest_pools_len,
             guest_pools_complete,
@@ -855,34 +1033,24 @@ impl PhysicalInputs {
     }
 
     #[inline]
-    fn write_owned_groups(
-        input: Self,
-        dst: &mut [std::mem::MaybeUninit<Arc<Group>>],
+    fn move_groups_into_uninit(
+        groups: Inputs,
+        dst: &mut [MaybeUninit<Arc<Group>>],
         pos: &mut usize,
     ) {
-        match input.groups {
+        match groups {
             Inputs::Empty => {}
             Inputs::One(g) => {
                 dst[*pos].write(g);
                 *pos += 1;
             }
-            Inputs::Two([a, b], _) => {
-                dst[*pos].write(a);
-                dst[*pos + 1].write(b);
-                *pos += 2;
-            }
-            Inputs::Three([a, b, c], _) => {
-                dst[*pos].write(a);
-                dst[*pos + 1].write(b);
-                dst[*pos + 2].write(c);
-                *pos += 3;
-            }
-            Inputs::Four([a, b, c, d], _) => {
-                dst[*pos].write(a);
-                dst[*pos + 1].write(b);
-                dst[*pos + 2].write(c);
-                dst[*pos + 3].write(d);
-                *pos += 4;
+            Inputs::Inline(mut inline) => {
+                let len = usize::from(inline.len);
+                inline.len = 0;
+                for slot in &inline.buf[..len] {
+                    dst[*pos].write(unsafe { slot.assume_init_read() });
+                    *pos += 1;
+                }
             }
             Inputs::Joined(groups, _) => {
                 for g in groups.iter() {
@@ -894,67 +1062,44 @@ impl PhysicalInputs {
     }
 
     #[inline]
-    fn push_owned_groups(input: Self, out: &mut Vec<Arc<Group>>) {
-        match input.groups {
+    fn push_owned_groups(groups: Inputs, out: &mut Vec<Arc<Group>>) {
+        match groups {
             Inputs::Empty => {}
             Inputs::One(g) => out.push(g),
-            Inputs::Two([a, b], _) => {
-                out.push(a);
-                out.push(b);
-            }
-            Inputs::Three([a, b, c], _) => {
-                out.push(a);
-                out.push(b);
-                out.push(c);
-            }
-            Inputs::Four([a, b, c, d], _) => {
-                out.push(a);
-                out.push(b);
-                out.push(c);
-                out.push(d);
+            Inputs::Inline(mut inline) => {
+                let len = usize::from(inline.len);
+                inline.len = 0;
+                for slot in &inline.buf[..len] {
+                    out.push(unsafe { slot.assume_init_read() });
+                }
             }
             Inputs::Joined(groups, _) => out.extend(groups.iter().cloned()),
         }
     }
 
     #[inline]
-    fn push_owned_small(input: Self, small: &mut [Option<Arc<Group>>; 4], idx: &mut usize) {
-        match input.groups {
+    fn move_groups_into_inline(groups: Inputs, out: &mut InlineGroups) {
+        match groups {
             Inputs::Empty => {}
-            Inputs::One(g) => {
-                small[*idx] = Some(g);
-                *idx += 1;
-            }
-            Inputs::Two([a, b], _) => {
-                small[*idx] = Some(a);
-                small[*idx + 1] = Some(b);
-                *idx += 2;
-            }
-            Inputs::Three([a, b, c], _) => {
-                small[*idx] = Some(a);
-                small[*idx + 1] = Some(b);
-                small[*idx + 2] = Some(c);
-                *idx += 3;
-            }
-            Inputs::Four([a, b, c, d], _) => {
-                small[*idx] = Some(a);
-                small[*idx + 1] = Some(b);
-                small[*idx + 2] = Some(c);
-                small[*idx + 3] = Some(d);
-                *idx += 4;
+            Inputs::One(g) => out.push(g),
+            Inputs::Inline(mut inline) => {
+                let len = usize::from(inline.len);
+                inline.len = 0;
+                for slot in &inline.buf[..len] {
+                    out.push(unsafe { slot.assume_init_read() });
+                }
             }
             Inputs::Joined(groups, _) => {
                 for g in groups.iter() {
-                    small[*idx] = Some(g.clone());
-                    *idx += 1;
+                    out.push(g.clone());
                 }
             }
         }
     }
 
     /// Join `base` (borrowed) with owned `dynamic` items and attach transient
-    /// pure-private slices inline in one pass, avoiding intermediate clones and
-    /// stack zeroing.
+    /// pure-private slices inline in one pass, avoiding intermediate clones,
+    /// stack zeroing, and heap allocations for up to `INLINE_GROUPS` (12) groups.
     pub fn join_with_private_slices(
         base: &Self,
         dynamic: &mut [Self],
@@ -976,44 +1121,32 @@ impl PhysicalInputs {
             }
             if total_groups == 0 {
                 Self::default()
-            } else if total_groups <= 4 {
-                let mut small: [Option<Arc<Group>>; 4] = Default::default();
-                let mut idx = 0usize;
+            } else if total_groups == 1 {
+                if let [g] = base.groups() {
+                    Self::from_groups(Inputs::One(g.clone()))
+                } else {
+                    let mut single = None;
+                    for item in dynamic.iter_mut() {
+                        if !item.is_empty() {
+                            single = Some(std::mem::replace(&mut item.groups, Inputs::Empty));
+                            break;
+                        }
+                    }
+                    Self::from_groups(single.unwrap_or(Inputs::Empty))
+                }
+            } else if total_groups <= INLINE_GROUPS && total_len <= u32::MAX as usize {
+                let mut inline = InlineGroups::empty(total_len as u32);
                 for g in base.groups() {
-                    small[idx] = Some(g.clone());
-                    idx += 1;
+                    inline.push(g.clone());
                 }
                 for item in dynamic.iter_mut() {
                     if !item.is_empty() {
-                        Self::push_owned_small(std::mem::take(item), &mut small, &mut idx);
+                        let taken = std::mem::replace(&mut item.groups, Inputs::Empty);
+                        Self::move_groups_into_inline(taken, &mut inline);
                     }
                 }
-                match idx {
-                    0 => Self::default(),
-                    1 => Self::from_groups(Inputs::One(small[0].take().unwrap())),
-                    2 => Self::from_groups(Inputs::Two(
-                        [small[0].take().unwrap(), small[1].take().unwrap()],
-                        total_len,
-                    )),
-                    3 => Self::from_groups(Inputs::Three(
-                        [
-                            small[0].take().unwrap(),
-                            small[1].take().unwrap(),
-                            small[2].take().unwrap(),
-                        ],
-                        total_len,
-                    )),
-                    4 => Self::from_groups(Inputs::Four(
-                        [
-                            small[0].take().unwrap(),
-                            small[1].take().unwrap(),
-                            small[2].take().unwrap(),
-                            small[3].take().unwrap(),
-                        ],
-                        total_len,
-                    )),
-                    _ => unreachable!(),
-                }
+                debug_assert_eq!(usize::from(inline.len), total_groups);
+                Self::from_groups(Inputs::Inline(inline))
             } else {
                 let mut uninit = Arc::<[Arc<Group>]>::new_uninit_slice(total_groups);
                 let dst = Arc::get_mut(&mut uninit).unwrap();
@@ -1024,7 +1157,8 @@ impl PhysicalInputs {
                 }
                 for item in dynamic.iter_mut() {
                     if !item.is_empty() {
-                        Self::write_owned_groups(std::mem::take(item), dst, &mut pos);
+                        let taken = std::mem::replace(&mut item.groups, Inputs::Empty);
+                        Self::move_groups_into_uninit(taken, dst, &mut pos);
                     }
                 }
                 debug_assert_eq!(pos, total_groups);
@@ -1078,7 +1212,7 @@ impl PhysicalInputs {
         out
     }
 
-    /// Append `tail` to `base` without heap allocation for <= 4 groups.
+    /// Append `tail` to `base` without heap allocation for <= `INLINE_GROUPS` (12) groups.
     pub fn append(base: &Self, tail: Self) -> Self {
         if tail.is_empty() {
             return base.clone();
@@ -1090,38 +1224,14 @@ impl PhysicalInputs {
         let base_groups = base.groups();
         let total_groups = base_groups.len() + tail.groups().len();
         let total_len = base.len() + tail.len();
-        if total_groups <= 4 {
-            let mut small: [Option<Arc<Group>>; 4] = Default::default();
-            let mut idx = 0usize;
+        if total_groups <= INLINE_GROUPS && total_len <= u32::MAX as usize {
+            let mut inline = InlineGroups::empty(total_len as u32);
             for g in base_groups {
-                small[idx] = Some(g.clone());
-                idx += 1;
+                inline.push(g.clone());
             }
-            Self::push_owned_small(tail, &mut small, &mut idx);
-            return match idx {
-                2 => Self::from_groups(Inputs::Two(
-                    [small[0].take().unwrap(), small[1].take().unwrap()],
-                    total_len,
-                )),
-                3 => Self::from_groups(Inputs::Three(
-                    [
-                        small[0].take().unwrap(),
-                        small[1].take().unwrap(),
-                        small[2].take().unwrap(),
-                    ],
-                    total_len,
-                )),
-                4 => Self::from_groups(Inputs::Four(
-                    [
-                        small[0].take().unwrap(),
-                        small[1].take().unwrap(),
-                        small[2].take().unwrap(),
-                        small[3].take().unwrap(),
-                    ],
-                    total_len,
-                )),
-                _ => unreachable!(),
-            };
+            Self::move_groups_into_inline(tail.groups, &mut inline);
+            debug_assert_eq!(usize::from(inline.len), total_groups);
+            return Self::from_groups(Inputs::Inline(inline));
         }
         let mut uninit = Arc::<[Arc<Group>]>::new_uninit_slice(total_groups);
         let dst = Arc::get_mut(&mut uninit).unwrap();
@@ -1130,7 +1240,7 @@ impl PhysicalInputs {
             dst[pos].write(g.clone());
             pos += 1;
         }
-        Self::write_owned_groups(tail, dst, &mut pos);
+        Self::move_groups_into_uninit(tail.groups, dst, &mut pos);
         debug_assert_eq!(pos, total_groups);
         let joined = unsafe { uninit.assume_init() };
         Self::from_groups(Inputs::Joined(joined, total_len))
@@ -1139,8 +1249,7 @@ impl PhysicalInputs {
     /// Retain each original group in operand order. No row, mapping, upload
     /// owner or canonical effect is rebuilt when another stage is appended.
     pub fn join(inputs: impl IntoIterator<Item = Self>) -> Self {
-        let mut small: [Option<Arc<Group>>; 4] = Default::default();
-        let mut small_len = 0usize;
+        let mut inline = InlineGroups::empty(0);
         let mut vec_groups: Option<Vec<Arc<Group>>> = None;
         let mut total_len = 0usize;
         for input in inputs {
@@ -1150,47 +1259,37 @@ impl PhysicalInputs {
             debug_assert!(input.private_slabs[0].is_none());
             total_len += input.len();
             if let Some(groups) = &mut vec_groups {
-                Self::push_owned_groups(input, groups);
-            } else if small_len + input.groups().len() <= 4 {
-                Self::push_owned_small(input, &mut small, &mut small_len);
+                Self::push_owned_groups(input.groups, groups);
+            } else if usize::from(inline.len) + input.groups().len() <= INLINE_GROUPS
+                && total_len <= u32::MAX as usize
+            {
+                Self::move_groups_into_inline(input.groups, &mut inline);
             } else {
-                let mut groups = Vec::with_capacity((small_len + input.groups().len()).max(8));
-                for slot in &mut small[..small_len] {
-                    groups.push(slot.take().unwrap());
+                let mut groups = Vec::with_capacity(
+                    (usize::from(inline.len) + input.groups().len()).max(INLINE_GROUPS + 4),
+                );
+                let len = usize::from(inline.len);
+                inline.len = 0;
+                for slot in &inline.buf[..len] {
+                    groups.push(unsafe { slot.assume_init_read() });
                 }
-                small_len = 0;
-                Self::push_owned_groups(input, &mut groups);
+                Self::push_owned_groups(input.groups, &mut groups);
                 vec_groups = Some(groups);
             }
         }
         if let Some(groups) = vec_groups {
             return Self::from_groups(Inputs::Joined(Arc::from(groups), total_len));
         }
-        match small_len {
+        match inline.len {
             0 => Self::default(),
-            1 => Self::from_groups(Inputs::One(small[0].take().unwrap())),
-            2 => Self::from_groups(Inputs::Two(
-                [small[0].take().unwrap(), small[1].take().unwrap()],
-                total_len,
-            )),
-            3 => Self::from_groups(Inputs::Three(
-                [
-                    small[0].take().unwrap(),
-                    small[1].take().unwrap(),
-                    small[2].take().unwrap(),
-                ],
-                total_len,
-            )),
-            4 => Self::from_groups(Inputs::Four(
-                [
-                    small[0].take().unwrap(),
-                    small[1].take().unwrap(),
-                    small[2].take().unwrap(),
-                    small[3].take().unwrap(),
-                ],
-                total_len,
-            )),
-            _ => unreachable!(),
+            1 => {
+                inline.len = 0;
+                Self::from_groups(Inputs::One(unsafe { inline.buf[0].assume_init_read() }))
+            }
+            _ => {
+                inline.rows = total_len as u32;
+                Self::from_groups(Inputs::Inline(inline))
+            }
         }
     }
 
@@ -1198,7 +1297,7 @@ impl PhysicalInputs {
         match &self.groups {
             Inputs::Empty => 0,
             Inputs::One(group) => group.rows.len(),
-            Inputs::Two(_, len) | Inputs::Three(_, len) | Inputs::Four(_, len) => *len,
+            Inputs::Inline(inline) => inline.rows as usize,
             Inputs::Joined(_, len) => *len,
         }
     }
@@ -1219,9 +1318,7 @@ impl PhysicalInputs {
         match &self.groups {
             Inputs::Empty => &[],
             Inputs::One(group) => std::slice::from_ref(group),
-            Inputs::Two(groups, _) => groups,
-            Inputs::Three(groups, _) => groups,
-            Inputs::Four(groups, _) => groups,
+            Inputs::Inline(inline) => inline.as_slice(),
             Inputs::Joined(groups, _) => groups,
         }
     }

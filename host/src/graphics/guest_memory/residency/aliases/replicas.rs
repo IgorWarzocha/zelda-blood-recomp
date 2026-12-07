@@ -71,6 +71,7 @@ pub(super) struct Replicas {
     min_start: u64,
     max_end: u64,
     admissions: u64,
+    admit_gen: u64,
     identity: u64,
     exclusive_identity: u64,
     damage_epoch: u64,
@@ -97,6 +98,7 @@ impl Default for Replicas {
             min_start: u64::MAX,
             max_end: 0,
             admissions: 0,
+            admit_gen: 1,
             identity: 0,
             exclusive_identity: 0,
             damage_epoch: 1,
@@ -124,6 +126,11 @@ impl Replicas {
     #[inline]
     pub(super) fn owner_identity(&self) -> u64 {
         self.identity
+    }
+
+    #[inline]
+    pub(super) fn admit_gen(&self) -> u64 {
+        self.admit_gen
     }
 
     #[inline]
@@ -325,6 +332,7 @@ impl Replicas {
     }
 
     pub(super) fn admit(&mut self, image: &Image, pool_serial: Option<u64>) {
+        self.admit_gen = self.admit_gen.wrapping_add(1).max(1);
         let id = Arc::as_ptr(&image.geometry) as usize;
         if let Some(ready) = self.ready.get_mut(&id) {
             if ready.surface == image.surface.identity() {
@@ -646,11 +654,28 @@ pub(super) struct WriterProof {
 }
 
 impl WriterProof {
+    #[inline]
+    pub(super) fn empty() -> Self {
+        Self {
+            images: Box::default(),
+        }
+    }
+
     pub(super) fn admit<'a>(
         raw: impl Iterator<Item = nvn::PhysicalAccess> + Clone,
         writers: impl Iterator<Item = &'a Access>,
     ) -> Option<Self> {
         let images = check_writers(raw.map(|r| r.address..r.address + r.size), writers).ok()?;
+        Some(Self {
+            images: images.into_iter().cloned().collect(),
+        })
+    }
+
+    pub(super) fn admit_ranges<'a>(
+        raw: &[Range<u64>],
+        writers: impl Iterator<Item = &'a Access>,
+    ) -> Option<Self> {
+        let images = check_writers(raw.iter().cloned(), writers).ok()?;
         Some(Self {
             images: images.into_iter().cloned().collect(),
         })

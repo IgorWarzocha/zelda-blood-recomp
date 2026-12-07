@@ -374,7 +374,7 @@ impl HeapPlan {
                 }
             }
         }
-        let mut products = Vec::with_capacity(8);
+        let mut products: smallvec::SmallVec<[_; 8]> = smallvec::SmallVec::new();
         for material in materials {
             if material.binding_ids().is_empty() {
                 continue;

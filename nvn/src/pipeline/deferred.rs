@@ -60,7 +60,14 @@ impl PipelineCompiler {
         let flags = stages
             .iter()
             .fold(vk::ShaderStageFlags::empty(), |mask, s| mask | s.stage);
-        let pipeline = self.graphics_layout(recipe, bindings, flags, samples, true)?;
+        let mut pipeline = self.graphics_layout(recipe, bindings, flags, samples, true)?;
+        if let Some(fp) =
+            select_graphics_fingerprint(stages.iter().map(|s| (s.stage, &s.fingerprint)))
+        {
+            Arc::get_mut(&mut pipeline.0)
+                .expect("fresh deferred graphics pipeline")
+                .graphics_fingerprint = Some(fp);
+        }
         let dynamic_vertex_input = pipeline.0.dynamic_vertex_input;
         let job = GraphicsJob {
             pipeline: pipeline.clone(),

@@ -718,6 +718,9 @@ impl AliasPrefix {
                     });
                 }
                 if let Some(producer) = producer {
+                    if !self.raw_writes.is_empty() {
+                        cut.state.clear_raw_write_mru();
+                    }
                     for range in &self.raw_writes {
                         cut.state.pending.words.record(
                             &cut.accepted.words,

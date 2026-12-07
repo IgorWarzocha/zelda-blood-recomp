@@ -10,8 +10,8 @@ use std::{
     },
 };
 
-const MAX_PROGRAM_RAW_SPANS: usize = 16;
-const MAX_PROGRAM_RAW_WRITE_SPANS: usize = 16;
+const MAX_PROGRAM_RAW_SPANS: usize = 128;
+const MAX_PROGRAM_RAW_WRITE_SPANS: usize = 64;
 const RAW_SPAN_MERGE_GAP: u64 = 4096;
 
 pub(super) struct ProgramRawSummary {
@@ -38,8 +38,10 @@ pub(super) struct ProgramRawSummary {
     /// `whole_program_safe` worker-built `Preselected` whose words, strided
     /// ranges, epochs, and exact selected effects are summarized below.
     pub all_selections_preselected: bool,
-    pub preselected_mapping_revision: u64,
-    pub preselected_image_epoch: u64,
+    pub preselected_mapping_revision: AtomicU64,
+    pub preselected_image_epoch: AtomicU64,
+    pub preselected_mapping: MappingProof,
+    pub preselected_missing_surfaces: Box<[u64]>,
     pub preselected_words: smallvec::SmallVec<[(u64, u32); 16]>,
     pub preselected_strided: smallvec::SmallVec<[(u64, u32, u64); 2]>,
     /// Indices into `AliasPoints::points` whose `Preselected` owns ordered bindings.
@@ -73,8 +75,14 @@ impl Clone for ProgramRawSummary {
             clean_accepted_gen: AtomicU64::new(self.clean_accepted_gen.load(Ordering::Relaxed)),
             has_any_selection: self.has_any_selection,
             all_selections_preselected: self.all_selections_preselected,
-            preselected_mapping_revision: self.preselected_mapping_revision,
-            preselected_image_epoch: self.preselected_image_epoch,
+            preselected_mapping_revision: AtomicU64::new(
+                self.preselected_mapping_revision.load(Ordering::Relaxed),
+            ),
+            preselected_image_epoch: AtomicU64::new(
+                self.preselected_image_epoch.load(Ordering::Relaxed),
+            ),
+            preselected_mapping: self.preselected_mapping.clone(),
+            preselected_missing_surfaces: self.preselected_missing_surfaces.clone(),
             preselected_words: self.preselected_words.clone(),
             preselected_strided: self.preselected_strided.clone(),
             preselected_binding_points: self.preselected_binding_points.clone(),
@@ -115,8 +123,10 @@ impl Default for ProgramRawSummary {
             clean_accepted_gen: AtomicU64::new(0),
             has_any_selection: false,
             all_selections_preselected: true,
-            preselected_mapping_revision: 0,
-            preselected_image_epoch: 0,
+            preselected_mapping_revision: AtomicU64::new(0),
+            preselected_image_epoch: AtomicU64::new(0),
+            preselected_mapping: MappingProof::default(),
+            preselected_missing_surfaces: Box::default(),
             preselected_words: smallvec::SmallVec::new(),
             preselected_strided: smallvec::SmallVec::new(),
             preselected_binding_points: smallvec::SmallVec::new(),
@@ -371,86 +381,17 @@ impl AliasPoints {
                         if let Some(env) = envelope {
                             min_addr = env.start;
                             max_addr = env.end;
-                            const SPLIT_THRESHOLD: u64 = 2 * 1024 * 1024;
-                            let mut rejected_env: Option<(u64, u64)> = None;
-                            let chunks_ok = point.physical.visit_launch_pool_spans(|start, end| {
-                                let len = end.saturating_sub(start);
-                                if len > SPLIT_THRESHOLD
-                                    && !rejected_env.is_some_and(|(rs, re)| {
-                                        rs <= start && end <= re && (start, end) != (rs, re)
-                                    })
-                                {
-                                    rejected_env = Some((start, end));
-                                    return false;
-                                }
-                                raw_chunks.mark_range(start, end);
-                                true
-                            });
-                            if !chunks_ok {
-                                raw_chunks.clear();
-                                for access in point.physical.iter() {
-                                    if access.size != 0 {
-                                        let start = access.address;
-                                        let end = start.saturating_add(access.size);
-                                        raw_chunks.mark_range(start, end);
-                                    }
-                                }
-                            }
-                            if point.physical.visit_launch_pool_serials(|serial| {
-                                if !raw_pools.contains(&serial) {
-                                    raw_pools.push(serial);
-                                }
-                                true
-                            }) {
-                                // Fast path: pool serials came straight from GuestOrigin.
-                            } else if let Some(serial) =
-                                lookup_pool(pool_phys, &mut last_pool, env.start, env.end)
-                            {
-                                raw_pools.clear();
-                                raw_pools.push(serial);
-                            } else {
-                                raw_pools.clear();
-                                raw_pools_complete =
-                                    point.physical.visit_launch_pool_spans(|start, end| {
-                                        record_program_raw_span(
-                                            &mut program_raw_spans,
-                                            &mut program_raw_spans_complete,
-                                            start,
-                                            end,
-                                        );
-                                        if let Some(serial) =
-                                            lookup_pool(pool_phys, &mut last_pool, start, end)
-                                        {
-                                            if !raw_pools.contains(&serial) {
-                                                raw_pools.push(serial);
-                                            }
-                                            true
-                                        } else {
-                                            false
-                                        }
-                                    });
-                            }
-                            if program_raw_spans_complete && raw_pools_complete {
-                                // Also populate tight per-group/per-operand spans when the fast
-                                // pool-serial path bypassed `visit_launch_pool_spans` above.
-                                if !point.physical.visit_launch_pool_spans(|start, end| {
-                                    record_program_raw_span(
-                                        &mut program_raw_spans,
-                                        &mut program_raw_spans_complete,
-                                        start,
-                                        end,
-                                    );
-                                    program_raw_spans_complete
-                                }) && program_raw_spans_complete
-                                {
-                                    record_program_raw_span(
-                                        &mut program_raw_spans,
-                                        &mut program_raw_spans_complete,
-                                        env.start,
-                                        env.end,
-                                    );
-                                }
-                            }
+                            collect_launch_raw_footprint(
+                                &point.physical,
+                                &env,
+                                pool_phys,
+                                &mut last_pool,
+                                &mut raw_chunks,
+                                &mut raw_pools,
+                                &mut raw_pools_complete,
+                                &mut program_raw_spans,
+                                &mut program_raw_spans_complete,
+                            );
                         }
                     } else {
                         for access in point.physical.iter() {
@@ -532,12 +473,33 @@ impl AliasPoints {
                 if writers_complete {
                     // Prove a superset, independent of current registration.
                     // The ordered cut still consumes only live guest bytes.
-                    let mut writers: smallvec::SmallVec<[_; 8]> = smallvec::SmallVec::new();
-                    derived.visit_groups(None, |group| writers.extend(group.writes()));
-                    derived.writers = replicas::WriterProof::admit(
-                        point.physical.potential_writers(),
-                        writers.into_iter(),
-                    );
+                    let proof = {
+                        let mut writers: smallvec::SmallVec<[_; 8]> = smallvec::SmallVec::new();
+                        derived.visit_groups(None, |group| {
+                            if !group.read_only() {
+                                writers.extend(group.writes());
+                            }
+                        });
+                        if writers.is_empty() {
+                            Some(replicas::WriterProof::empty())
+                        } else if !has_raw_writes {
+                            replicas::WriterProof::admit_ranges(&[], writers.into_iter())
+                        } else if writers.len() == 1 {
+                            replicas::WriterProof::admit(
+                                point.physical.potential_writers(),
+                                writers.into_iter(),
+                            )
+                        } else {
+                            let raw_w: smallvec::SmallVec<[Range<u64>; 4]> = point
+                                .physical
+                                .potential_writers()
+                                .filter(|r| r.size != 0)
+                                .map(|r| r.address..r.address + r.size)
+                                .collect();
+                            replicas::WriterProof::admit_ranges(&raw_w, writers.into_iter())
+                        }
+                    };
+                    derived.writers = proof;
                 }
                 has_any_selection |= derived.selection;
                 if !has_raw_producers && program.raw_producer(derived.index).is_some() {
@@ -583,8 +545,10 @@ impl AliasPoints {
             clean_accepted_gen: AtomicU64::new(0),
             has_any_selection,
             all_selections_preselected: !has_any_selection,
-            preselected_mapping_revision: 0,
-            preselected_image_epoch: 0,
+            preselected_mapping_revision: AtomicU64::new(0),
+            preselected_image_epoch: AtomicU64::new(0),
+            preselected_mapping: MappingProof::default(),
+            preselected_missing_surfaces: Box::default(),
             preselected_words: smallvec::SmallVec::new(),
             preselected_strided: smallvec::SmallVec::new(),
             preselected_binding_points: smallvec::SmallVec::new(),
@@ -619,6 +583,7 @@ impl AliasPoints {
         // selected effects so `append_plan` can bypass the per-point loop in O(1).
         let mut has_cpu_image_inputs = false;
         let mut seen_read_effects: smallvec::SmallVec<[usize; 16]> = smallvec::SmallVec::new();
+        let mut seen_read_set: Option<platform::fast_hash::FastHashSet<usize>> = None;
         let mut unique_read_effects: Vec<Arc<rows::Effect>> = Vec::new();
         let mut seen_write_effects: smallvec::SmallVec<[usize; 4]> = smallvec::SmallVec::new();
         let mut unique_write_effects: smallvec::SmallVec<[Arc<rows::Effect>; 4]> =
@@ -630,7 +595,10 @@ impl AliasPoints {
         let mut preselected_mapping_revision = 0u64;
         let mut preselected_image_epoch = 0u64;
         let mut preselected_epoch_set = false;
+        let mut preselected_mappings: Vec<MappingProof> = Vec::new();
+        let mut preselected_missing_surfaces: Vec<u64> = Vec::new();
         let mut preselected_words: smallvec::SmallVec<[(u64, u32); 16]> = smallvec::SmallVec::new();
+        let mut preselected_words_map: Option<platform::fast_hash::FastHashMap<u64, u32>> = None;
         let mut preselected_strided: smallvec::SmallVec<[(u64, u32, u64); 2]> =
             smallvec::SmallVec::new();
         let mut preselected_binding_points: smallvec::SmallVec<[usize; 8]> =
@@ -643,8 +611,24 @@ impl AliasPoints {
                 let ptr = Arc::as_ptr(effect) as usize;
                 let group = rows::Group::new(effect);
                 if group.read_only() {
-                    if !seen_read_effects.contains(&ptr) {
+                    let is_new = if let Some(set) = seen_read_set.as_mut() {
+                        set.insert(ptr)
+                    } else if seen_read_effects.contains(&ptr) {
+                        false
+                    } else if seen_read_effects.len() < 16 {
                         seen_read_effects.push(ptr);
+                        true
+                    } else {
+                        let mut set = platform::fast_hash::FastHashSet::default();
+                        set.reserve(32);
+                        for &old in &seen_read_effects {
+                            set.insert(old);
+                        }
+                        set.insert(ptr);
+                        seen_read_set = Some(set);
+                        true
+                    };
+                    if is_new {
                         unique_read_effects.push(effect.clone());
                     }
                 } else if !seen_write_effects.contains(&ptr) {
@@ -676,25 +660,52 @@ impl AliasPoints {
                     all_selections_preselected = false;
                     break;
                 }
+                let rev = pre.mapping_revision.load(Ordering::Relaxed);
+                let ep = pre.image_epoch.load(Ordering::Relaxed);
                 if !preselected_epoch_set {
-                    preselected_mapping_revision = pre.mapping_revision;
-                    preselected_image_epoch = pre.image_epoch;
+                    preselected_mapping_revision = rev;
+                    preselected_image_epoch = ep;
                     preselected_epoch_set = true;
-                } else if preselected_mapping_revision != pre.mapping_revision
-                    || preselected_image_epoch != pre.image_epoch
-                {
+                } else if preselected_mapping_revision != rev || preselected_image_epoch != ep {
                     all_selections_preselected = false;
                     break;
                 }
+                preselected_mappings.push(pre.mapping.clone());
+                if !pre.missing_surfaces.is_empty() {
+                    preselected_missing_surfaces.extend_from_slice(&pre.missing_surfaces);
+                }
                 let mut words_ok = true;
                 for &(bda, word) in &pre.words {
-                    if let Some(&(_, prev)) = preselected_words.iter().find(|&&(a, _)| a == bda) {
+                    if let Some(map) = preselected_words_map.as_mut() {
+                        match map.entry(bda) {
+                            std::collections::hash_map::Entry::Occupied(e) => {
+                                if *e.get() != word {
+                                    words_ok = false;
+                                    break;
+                                }
+                            }
+                            std::collections::hash_map::Entry::Vacant(e) => {
+                                e.insert(word);
+                                preselected_words.push((bda, word));
+                            }
+                        }
+                    } else if let Some(&(_, prev)) =
+                        preselected_words.iter().find(|&&(a, _)| a == bda)
+                    {
                         if prev != word {
                             words_ok = false;
                             break;
                         }
                     } else {
                         preselected_words.push((bda, word));
+                        if preselected_words.len() >= 16 {
+                            let mut map = platform::fast_hash::FastHashMap::default();
+                            map.reserve(32);
+                            for &(a, w) in &preselected_words {
+                                map.insert(a, w);
+                            }
+                            preselected_words_map = Some(map);
+                        }
                     }
                 }
                 if !words_ok {
@@ -718,6 +729,8 @@ impl AliasPoints {
             has_cpu_image_inputs = false;
             unique_read_effects.clear();
             unique_write_effects.clear();
+            preselected_mappings.clear();
+            preselected_missing_surfaces.clear();
             preselected_words.clear();
             preselected_strided.clear();
             preselected_binding_points.clear();
@@ -725,6 +738,9 @@ impl AliasPoints {
             unique_write_geometries.clear();
             for point in &alias_points.points {
                 point.visit_groups(None, |group| {
+                    if group.read_only() {
+                        return;
+                    }
                     for access in group.writes() {
                         let gptr = Arc::as_ptr(&access.image.geometry) as usize;
                         if !seen_write_geoms.contains(&gptr) {
@@ -734,12 +750,21 @@ impl AliasPoints {
                     }
                 });
             }
+        } else {
+            preselected_missing_surfaces.sort_unstable();
+            preselected_missing_surfaces.dedup();
         }
         {
             let summary = &mut alias_points.raw_summary;
             summary.all_selections_preselected = all_selections_preselected;
-            summary.preselected_mapping_revision = preselected_mapping_revision;
-            summary.preselected_image_epoch = preselected_image_epoch;
+            summary
+                .preselected_mapping_revision
+                .store(preselected_mapping_revision, Ordering::Relaxed);
+            summary
+                .preselected_image_epoch
+                .store(preselected_image_epoch, Ordering::Relaxed);
+            summary.preselected_mapping = MappingProof::join(preselected_mappings);
+            summary.preselected_missing_surfaces = preselected_missing_surfaces.into_boxed_slice();
             summary.preselected_words = preselected_words;
             summary.preselected_strided = preselected_strided;
             summary.preselected_binding_points = preselected_binding_points;
@@ -845,6 +870,138 @@ pub(in crate::graphics::guest_memory) struct AliasMetadata {
     mappings: Vec<MappingProof>,
     missing: bool,
     missing_surfaces: Vec<u64>,
+}
+
+/// Single-pass launch raw chunk, pool, and span collector.
+/// Rejects coarse multi-buffer `group.guest_envelope()` spans > 2 MiB so
+/// `visit_launch_pool_spans` splits them into per-buffer `guest_spans()`, while
+/// recognizing indivisible > 2 MiB single-buffer spans without falling back to
+/// `point.physical.iter()`. Ready for Track 2's `visit_launch_guest_chunks` hook
+/// via `raw_chunks.or_seg(seg, bits)`.
+#[allow(clippy::too_many_arguments)]
+fn collect_launch_raw_footprint(
+    physical: &nvn::PhysicalAccesses,
+    env: &Range<u64>,
+    pool_phys: &[(u64, u64, u64)],
+    last_pool: &mut (u64, u64, u64),
+    raw_chunks: &mut planes::ImageChunkMap,
+    raw_pools: &mut smallvec::SmallVec<[u64; 4]>,
+    raw_pools_complete: &mut bool,
+    program_raw_spans: &mut smallvec::SmallVec<[Range<u64>; 8]>,
+    program_raw_spans_complete: &mut bool,
+) {
+    let mut pools_resolved = physical.visit_launch_pool_serials(|serial| {
+        if !raw_pools.contains(&serial) {
+            raw_pools.push(serial);
+        }
+        true
+    });
+    if !pools_resolved {
+        raw_pools.clear();
+        if let Some(serial) = lookup_pool(pool_phys, last_pool, env.start, env.end) {
+            raw_pools.push(serial);
+            pools_resolved = true;
+        }
+    }
+
+    let chunks_resolved = physical.visit_launch_guest_chunks(|seg, bits| {
+        raw_chunks.or_seg(seg, bits);
+        true
+    });
+    if chunks_resolved && pools_resolved && !*program_raw_spans_complete {
+        return;
+    }
+
+    const SPLIT_THRESHOLD: u64 = 2 * 1024 * 1024;
+    let mut indivisible: smallvec::SmallVec<[(u64, u64); 4]> = smallvec::SmallVec::new();
+    let mut spans_ok = false;
+    for _attempt in 0..5 {
+        if !chunks_resolved {
+            raw_chunks.clear();
+        }
+        if !pools_resolved {
+            raw_pools.clear();
+            *raw_pools_complete = true;
+        }
+        let mut rejected_env: Option<(u64, u64)> = None;
+        let mut pool_miss = false;
+        let ok = physical.visit_launch_pool_spans(|start, end| {
+            let len = end.saturating_sub(start);
+            if len > SPLIT_THRESHOLD
+                && !indivisible.contains(&(start, end))
+                && !rejected_env
+                    .is_some_and(|(rs, re)| rs <= start && end <= re && (start, end) != (rs, re))
+            {
+                rejected_env = Some((start, end));
+                return false;
+            }
+            if !chunks_resolved {
+                raw_chunks.mark_range(start, end);
+            }
+            if *program_raw_spans_complete {
+                record_program_raw_span(program_raw_spans, program_raw_spans_complete, start, end);
+            }
+            if !pools_resolved && !pool_miss {
+                if let Some(serial) = lookup_pool(pool_phys, last_pool, start, end) {
+                    if !raw_pools.contains(&serial) {
+                        raw_pools.push(serial);
+                    }
+                } else {
+                    pool_miss = true;
+                }
+            }
+            true
+        });
+        if ok {
+            if !pools_resolved {
+                *raw_pools_complete = !pool_miss;
+            }
+            spans_ok = true;
+            break;
+        }
+        // `visit_launch_pool_spans` returned `false` immediately after rejecting
+        // `rejected_env`: that span has `spans.len() <= 1` or is a single
+        // `buffer_operand` (no holes), so accept it directly on the next pass.
+        let Some(failed_span) = rejected_env else {
+            break;
+        };
+        if indivisible.len() < 4 && !indivisible.contains(&failed_span) {
+            indivisible.push(failed_span);
+        } else {
+            break;
+        }
+    }
+    if !spans_ok {
+        if !chunks_resolved {
+            raw_chunks.clear();
+        }
+        if !pools_resolved {
+            raw_pools.clear();
+            *raw_pools_complete = true;
+        }
+        for access in physical.iter() {
+            if access.size == 0 {
+                continue;
+            }
+            let start = access.address;
+            let end = start.saturating_add(access.size);
+            if !chunks_resolved {
+                raw_chunks.mark_range(start, end);
+            }
+            if *program_raw_spans_complete {
+                record_program_raw_span(program_raw_spans, program_raw_spans_complete, start, end);
+            }
+            if !pools_resolved && *raw_pools_complete {
+                if let Some(serial) = lookup_pool(pool_phys, last_pool, start, end) {
+                    if !raw_pools.contains(&serial) {
+                        raw_pools.push(serial);
+                    }
+                } else {
+                    *raw_pools_complete = false;
+                }
+            }
+        }
+    }
 }
 
 #[inline]

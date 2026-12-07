@@ -43,20 +43,161 @@ impl Executable {
     }
 }
 
+const THREAD_MAT_EXEC_SETS: usize = 512;
+const THREAD_MAT_EXEC_WAYS: usize = 2;
+const THREAD_MAT_EXEC_LEN: usize = THREAD_MAT_EXEC_SETS * THREAD_MAT_EXEC_WAYS;
+
+struct ThreadMatExecEntry {
+    material: Weak<Material>,
+    source: Weak<n::Source>,
+    graphics: Option<Weak<GraphicsInterface>>,
+    caps: startup::ShaderCaps,
+    readonly_constant_banks: u32,
+    qualified_constant_banks: u32,
+    touch_epoch: u64,
+    artifact: Weak<n::Artifact>,
+    link: Arc<StageLink>,
+}
+
+struct ThreadMatExecs {
+    entries: Vec<Option<ThreadMatExecEntry>>,
+}
+
+impl ThreadMatExecs {
+    const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn ensure_init(&mut self) {
+        if self.entries.is_empty() {
+            self.entries.resize_with(THREAD_MAT_EXEC_LEN, || None);
+        }
+    }
+}
+
+thread_local! {
+    static THREAD_MATERIAL_EXECUTABLES: std::cell::RefCell<ThreadMatExecs> =
+        const { std::cell::RefCell::new(ThreadMatExecs::new()) };
+}
+
+#[inline]
+fn mat_exec_set(material_ptr: usize, source_ptr: usize, readonly: u32, qualified: u32) -> usize {
+    let mut h = (material_ptr as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    h ^= (source_ptr as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    h ^= (u64::from(readonly) << 32) | u64::from(qualified);
+    (((h ^ (h >> 32)) as usize) & (THREAD_MAT_EXEC_SETS - 1)) * THREAD_MAT_EXEC_WAYS
+}
+
+fn remember_thread_mat_exec(
+    material: &Arc<Material>,
+    source: &Arc<n::Source>,
+    graphics: Option<&Arc<GraphicsInterface>>,
+    caps: startup::ShaderCaps,
+    readonly_constant_banks: u32,
+    qualified_constant_banks: u32,
+    touch_epoch: u64,
+    artifact: &Arc<n::Artifact>,
+    link: &Arc<StageLink>,
+) {
+    let mat_ptr = Arc::as_ptr(material);
+    let src_ptr = Arc::as_ptr(source);
+    let base = mat_exec_set(
+        mat_ptr as usize,
+        src_ptr as usize,
+        readonly_constant_banks,
+        qualified_constant_banks,
+    );
+    let fresh = ThreadMatExecEntry {
+        material: Arc::downgrade(material),
+        source: Arc::downgrade(source),
+        graphics: graphics.map(Arc::downgrade),
+        caps,
+        readonly_constant_banks,
+        qualified_constant_banks,
+        touch_epoch,
+        artifact: Arc::downgrade(artifact),
+        link: link.clone(),
+    };
+    let evicted = THREAD_MATERIAL_EXECUTABLES.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        cache.ensure_init();
+        if cache.entries[base]
+            .as_ref()
+            .is_none_or(|e| e.material.strong_count() == 0 || e.artifact.strong_count() == 0)
+        {
+            return cache.entries[base].replace(fresh);
+        }
+        let prev = cache.entries[base].replace(fresh);
+        std::mem::replace(&mut cache.entries[base + 1], prev)
+    });
+    drop(evicted);
+}
+
 impl Material {
     /// Returns `(artifact, link, touch_receipt)` where `touch_receipt` is `Some`
     /// only if the compiler's retention epoch advanced since this entry was last touched.
     pub(in crate::graphics::guest_shaders) fn cached_executable(
-        &self,
+        self: &Arc<Self>,
         source: &Arc<n::Source>,
         graphics: Option<&Arc<GraphicsInterface>>,
+        stage: n::Stage,
         readonly_constant_banks: u32,
         qualified_constant_banks: u32,
         caps: &nvn::GpuCaps,
         touch_epoch: u64,
     ) -> Result<Option<(Arc<n::Artifact>, Arc<StageLink>, Option<n::ArtifactUse>)>, BootFault> {
-        let stage = source.info().map_err(fault)?.stage;
         let caps = startup::ShaderCaps::from(caps);
+        let mat_ptr = Arc::as_ptr(self);
+        let src_ptr = Arc::as_ptr(source);
+        let gfx_ptr = graphics.map(Arc::as_ptr);
+        let base = mat_exec_set(
+            mat_ptr as usize,
+            src_ptr as usize,
+            readonly_constant_banks,
+            qualified_constant_banks,
+        );
+        let tls_hit = THREAD_MATERIAL_EXECUTABLES.with(|cell| {
+            let mut cache = cell.borrow_mut();
+            if cache.entries.is_empty() {
+                return None;
+            }
+            for way in 0..THREAD_MAT_EXEC_WAYS {
+                let idx = base + way;
+                let mut clear = false;
+                if let Some(entry) = &cache.entries[idx]
+                    && entry.material.as_ptr() == mat_ptr
+                    && entry.source.as_ptr() == src_ptr
+                    && entry.readonly_constant_banks == readonly_constant_banks
+                    && entry.qualified_constant_banks == qualified_constant_banks
+                    && entry.caps == caps
+                    && entry.touch_epoch == touch_epoch
+                    && match (&entry.graphics, gfx_ptr) {
+                        (None, None) => true,
+                        (Some(a), Some(b)) => a.as_ptr() == b,
+                        _ => false,
+                    }
+                {
+                    if let Some(artifact) = entry.artifact.upgrade() {
+                        let link = entry.link.clone();
+                        if way != 0 {
+                            cache.entries.swap(base, idx);
+                        }
+                        return Some((artifact, link));
+                    }
+                    clear = true;
+                }
+                if clear {
+                    cache.entries[idx] = None;
+                }
+            }
+            None
+        });
+        if let Some((artifact, link)) = tls_hit {
+            return Ok(Some((artifact, link, None)));
+        }
         let (index, artifact, link, touch) = {
             let entries = self.executables.0.read().map_err(fault)?;
             let hit = entries.iter().enumerate().find_map(|(index, entry)| {
@@ -102,6 +243,17 @@ impl Material {
             let entry = entries.remove(pos).unwrap();
             entries.push_front(entry);
         }
+        remember_thread_mat_exec(
+            self,
+            source,
+            graphics,
+            caps,
+            readonly_constant_banks,
+            qualified_constant_banks,
+            touch_epoch,
+            &artifact,
+            &link,
+        );
         Ok(Some((artifact, link, touch)))
     }
 

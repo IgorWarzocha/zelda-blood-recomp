@@ -2,10 +2,42 @@ use super::{Preparation, Shared};
 use crate::{
     Error, Program, Recorder, Recording,
     commands::LogicalUse,
-    map::Maps,
+    map::{Mapping, Maps},
     program::{Compiled, RecordingMode},
 };
-use std::sync::{Arc, atomic::Ordering};
+use platform::fast_hash::FastHashMap;
+use std::{
+    cell::RefCell,
+    sync::{Arc, atomic::Ordering},
+};
+
+const MAX_RECYCLED_USED_CAP: usize = 512;
+
+std::thread_local! {
+    static USED_MAP_POOL: RefCell<Option<FastHashMap<u64, Arc<Mapping>>>> = const { RefCell::new(None) };
+}
+
+fn take_used_map() -> FastHashMap<u64, Arc<Mapping>> {
+    USED_MAP_POOL
+        .try_with(|cell| cell.borrow_mut().take())
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+pub(crate) fn recycle_used_map(mut map: FastHashMap<u64, Arc<Mapping>>) {
+    let cap = map.capacity();
+    if cap == 0 || cap > MAX_RECYCLED_USED_CAP {
+        return;
+    }
+    map.clear();
+    let _ = USED_MAP_POOL.try_with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.as_ref().is_none_or(|old| old.capacity() < cap) {
+            *slot = Some(map);
+        }
+    });
+}
 
 impl Preparation {
     /// The queue-wide dependency has no guest addresses or mapping owner.
@@ -54,11 +86,12 @@ impl Preparation {
             timestamp_count: 0,
             ctx: self.context().clone(),
             revision: self.0.mappings.revision(),
-            used: Default::default(),
+            used: take_used_map(),
+            recent_mappings: Default::default(),
             ops: Default::default(),
             pending: Vec::new(),
             poisoned: false,
-            footprint: Default::default(),
+            footprint: crate::footprint::Footprint::new_recording(),
             physical: Vec::new(),
             uploads: Vec::new(),
             upload_ids: Default::default(),
@@ -105,6 +138,7 @@ impl Preparation {
             astc: &self.0.astc,
             tiling: &self.0.tiling,
             used: &mut owned.used,
+            recent_mappings: &mut owned.recent_mappings,
             ops: &mut owned.ops,
             pending: &mut owned.pending,
             footprint: &mut owned.footprint,
@@ -143,6 +177,7 @@ impl Preparation {
                 for start in owned.journal.new_mappings.drain(..) {
                     owned.used.remove(&start);
                 }
+                owned.recent_mappings.clear();
                 for key in owned.journal.new_inputs.drain(..) {
                     owned.footprint.forget_group(key);
                 }

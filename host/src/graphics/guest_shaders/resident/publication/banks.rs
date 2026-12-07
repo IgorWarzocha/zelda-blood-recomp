@@ -19,10 +19,31 @@ pub(super) fn read_prefixes(uses: &[n::ConstantUse]) -> [usize; n::CBUF_COUNT] {
 
 const SPAN_CACHE_LEN: usize = 8;
 const THREAD_SPAN_CACHE_LEN: usize = 64;
+const THREAD_QUALIFIED_MEMO_SETS: usize = 64;
+const THREAD_QUALIFIED_MEMO_WAYS: usize = 2;
+const THREAD_QUALIFIED_MEMO_LEN: usize = THREAD_QUALIFIED_MEMO_SETS * THREAD_QUALIFIED_MEMO_WAYS;
 const THREAD_GUEST_INPUTS_SETS: usize = 1024;
 const THREAD_GUEST_INPUTS_WAYS: usize = 4;
 const THREAD_GUEST_INPUTS_LEN: usize = THREAD_GUEST_INPUTS_SETS * THREAD_GUEST_INPUTS_WAYS;
 const MAPPED_CACHE_LEN: usize = 16;
+
+struct ThreadSpanEntry {
+    span: nvn::BindingSpan,
+    /// Cached `(phys_address - guest_address) & 3 == 0` proof for this span so
+    /// `user_banks_qualified` verifies liveness via `span.current(device)`
+    /// without cloning and immediately dropping a `PhysicalSlice` (`Arc<Buffer>` + `Arc<Mapping>`).
+    base_aligned_4: Option<bool>,
+}
+
+struct QualifiedBanksMemo {
+    banks: std::sync::Weak<Banks>,
+    extents_ptr: usize,
+    extents_len: usize,
+    page_table: u64,
+    cut: (u64, u64),
+    revision: u64,
+    mask: u32,
+}
 
 struct ThreadGuestInputsEntry {
     span_start: u64,
@@ -38,8 +59,9 @@ struct ThreadGuestInputsEntry {
 }
 
 struct ThreadSpans {
-    spans: [Option<nvn::BindingSpan>; THREAD_SPAN_CACHE_LEN],
+    spans: [Option<ThreadSpanEntry>; THREAD_SPAN_CACHE_LEN],
     len: usize,
+    qualified_memo: Vec<Option<QualifiedBanksMemo>>,
 }
 
 impl ThreadSpans {
@@ -47,6 +69,15 @@ impl ThreadSpans {
         Self {
             spans: [const { None }; THREAD_SPAN_CACHE_LEN],
             len: 0,
+            qualified_memo: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn ensure_memo(&mut self) {
+        if self.qualified_memo.is_empty() {
+            self.qualified_memo
+                .resize_with(THREAD_QUALIFIED_MEMO_LEN, || None);
         }
     }
 
@@ -99,34 +130,45 @@ thread_local! {
         const { std::cell::RefCell::new(ThreadGuestInputs::new()) };
 }
 
+#[inline]
+fn qualified_memo_set(banks_ptr: usize, extents_ptr: usize) -> usize {
+    let mut h = (banks_ptr as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    h ^= (extents_ptr as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    (((h ^ (h >> 32)) as usize) & (THREAD_QUALIFIED_MEMO_SETS - 1)) * THREAD_QUALIFIED_MEMO_WAYS
+}
+
 pub(super) fn remember_thread_span(span: nvn::BindingSpan) {
     let start = span.start();
     let end = span.end();
+    let fresh = ThreadSpanEntry {
+        span,
+        base_aligned_4: None,
+    };
     THREAD_SPANS.with(|cell| {
         let mut cache = cell.borrow_mut();
         let len = cache.len;
         if let Some(pos) = cache.spans[..len].iter().position(|entry| {
             entry
                 .as_ref()
-                .is_some_and(|s| s.start() == start && s.end() == end)
+                .is_some_and(|e| e.span.start() == start && e.span.end() == end)
         }) {
-            cache.spans[pos] = Some(span);
+            cache.spans[pos] = Some(fresh);
             cache.promote(pos);
             return;
         }
         if let Some(empty) = cache.spans[..len].iter().position(Option::is_none) {
-            cache.spans[empty] = Some(span);
+            cache.spans[empty] = Some(fresh);
             cache.promote(empty);
             return;
         }
         if len < THREAD_SPAN_CACHE_LEN {
-            cache.spans[len] = Some(span);
+            cache.spans[len] = Some(fresh);
             cache.len = len + 1;
             cache.promote(len);
             return;
         }
         cache.spans.rotate_right(1);
-        cache.spans[0] = Some(span);
+        cache.spans[0] = Some(fresh);
     });
 }
 
@@ -138,12 +180,20 @@ fn check_thread_span(device: &Device, range: Range, min_bytes: u64) -> Option<bo
         for i in 0..len {
             let matches = cache.spans[i]
                 .as_ref()
-                .is_some_and(|span| range.address >= span.start() && end <= span.end());
+                .is_some_and(|e| range.address >= e.span.start() && end <= e.span.end());
             if !matches {
                 continue;
             }
-            let span = cache.spans[i].as_ref().unwrap();
-            if let Some(slice) = span.bind(device, range.address, range.size) {
+            let entry = cache.spans[i].as_mut().unwrap();
+            if let Some(aligned) = entry.base_aligned_4 {
+                if entry.span.current(device) {
+                    let ok = range.size >= min_bytes && aligned && range.address.is_multiple_of(4);
+                    cache.promote(i);
+                    return Some(ok);
+                }
+            } else if let Some(slice) = entry.span.bind(device, range.address, range.size) {
+                let base_aligned = slice.address().wrapping_sub(range.address) & 3 == 0;
+                entry.base_aligned_4 = Some(base_aligned);
                 let ok = slice.size() >= min_bytes && slice.address().is_multiple_of(4);
                 cache.promote(i);
                 return Some(ok);
@@ -159,19 +209,46 @@ fn check_thread_span(device: &Device, range: Range, min_bytes: u64) -> Option<bo
 
 /// Return the bitmask of statically accessed user constant banks (`C3..user_cbuf_end`)
 /// backed by a dense, 4-byte-aligned mapping covering at least `min_bytes`.
-/// Batches all guest-bank lookups into one thread-local span borrow per draw.
+/// Batches all guest-bank lookups into one thread-local span borrow per draw and
+/// memoizes the resulting mask per `(Arc<Banks>, extents, page_table, cut, revision)`.
 pub(in crate::graphics::guest_shaders) fn user_banks_qualified(
-    banks: &Banks,
+    banks: &Arc<Banks>,
     extents: &[(u8, u32)],
     device: &mut Device,
 ) -> u32 {
     if extents.is_empty() {
         return 0;
     }
+    let banks_ptr = Arc::as_ptr(banks);
+    let extents_ptr = extents.as_ptr() as usize;
+    let extents_len = extents.len();
+    let page_table = device.page_table_bda();
+    let cut = device.mapping_cut();
+    let revision = device.mapping_revision();
+    let memo_base = qualified_memo_set(banks_ptr as usize, extents_ptr);
     let mut mask = 0u32;
     let mut misses: smallvec::SmallVec<[(u8, Range, u64); 8]> = smallvec::SmallVec::new();
-    THREAD_SPANS.with(|cell| {
+    let memo_hit = THREAD_SPANS.with(|cell| {
         let mut cache = cell.borrow_mut();
+        if !cache.qualified_memo.is_empty() {
+            for way in 0..THREAD_QUALIFIED_MEMO_WAYS {
+                let idx = memo_base + way;
+                if let Some(m) = &cache.qualified_memo[idx]
+                    && m.banks.as_ptr() == banks_ptr
+                    && m.extents_ptr == extents_ptr
+                    && m.extents_len == extents_len
+                    && m.page_table == page_table
+                    && m.cut == cut
+                    && m.revision == revision
+                {
+                    let hit = m.mask;
+                    if way != 0 {
+                        cache.qualified_memo.swap(memo_base, idx);
+                    }
+                    return Some(hit);
+                }
+            }
+        }
         for &(slot, min_bytes) in extents {
             let min = u64::from(min_bytes);
             match &banks.banks[usize::from(slot)] {
@@ -185,14 +262,24 @@ pub(in crate::graphics::guest_shaders) fn user_banks_qualified(
                     let mut found = None;
                     let len = cache.len;
                     for i in 0..len {
-                        let matches = cache.spans[i]
-                            .as_ref()
-                            .is_some_and(|span| range.address >= span.start() && end <= span.end());
+                        let matches = cache.spans[i].as_ref().is_some_and(|e| {
+                            range.address >= e.span.start() && end <= e.span.end()
+                        });
                         if !matches {
                             continue;
                         }
-                        let span = cache.spans[i].as_ref().unwrap();
-                        if let Some(slice) = span.bind(device, range.address, range.size) {
+                        let entry = cache.spans[i].as_mut().unwrap();
+                        if let Some(aligned) = entry.base_aligned_4 {
+                            if entry.span.current(device) {
+                                cache.promote(i);
+                                found = Some(aligned);
+                                break;
+                            }
+                        } else if let Some(slice) =
+                            entry.span.bind(device, range.address, range.size)
+                        {
+                            let base_aligned = slice.address().wrapping_sub(range.address) & 3 == 0;
+                            entry.base_aligned_4 = Some(base_aligned);
                             let ok = slice.size() >= min && slice.address().is_multiple_of(4);
                             cache.promote(i);
                             found = Some(ok);
@@ -222,7 +309,32 @@ pub(in crate::graphics::guest_shaders) fn user_banks_qualified(
                 Bank::Empty => {}
             }
         }
+        if misses.is_empty() {
+            cache.ensure_memo();
+            let fresh = QualifiedBanksMemo {
+                banks: Arc::downgrade(banks),
+                extents_ptr,
+                extents_len,
+                page_table,
+                cut,
+                revision,
+                mask,
+            };
+            if cache.qualified_memo[memo_base]
+                .as_ref()
+                .is_none_or(|m| m.banks.strong_count() == 0)
+            {
+                cache.qualified_memo[memo_base] = Some(fresh);
+            } else {
+                let prev = cache.qualified_memo[memo_base].replace(fresh);
+                cache.qualified_memo[memo_base + 1] = prev;
+            }
+        }
+        None
     });
+    if let Some(hit) = memo_hit {
+        return hit;
+    }
     if !misses.is_empty() {
         let mut holes = Vec::new();
         for (slot, range, min) in misses {
@@ -240,6 +352,28 @@ pub(in crate::graphics::guest_shaders) fn user_banks_qualified(
                 mask |= 1u32 << slot;
             }
         }
+        THREAD_SPANS.with(|cell| {
+            let mut cache = cell.borrow_mut();
+            cache.ensure_memo();
+            let fresh = QualifiedBanksMemo {
+                banks: Arc::downgrade(banks),
+                extents_ptr,
+                extents_len,
+                page_table,
+                cut,
+                revision,
+                mask,
+            };
+            if cache.qualified_memo[memo_base]
+                .as_ref()
+                .is_none_or(|m| m.banks.strong_count() == 0)
+            {
+                cache.qualified_memo[memo_base] = Some(fresh);
+            } else {
+                let prev = cache.qualified_memo[memo_base].replace(fresh);
+                cache.qualified_memo[memo_base + 1] = prev;
+            }
+        });
     }
     mask
 }
@@ -255,13 +389,17 @@ pub(super) fn bind_thread_span(
         for i in 0..len {
             let matches = cache.spans[i]
                 .as_ref()
-                .is_some_and(|span| range.address >= span.start() && end <= span.end());
+                .is_some_and(|e| range.address >= e.span.start() && end <= e.span.end());
             if !matches {
                 continue;
             }
-            let span = cache.spans[i].as_ref().unwrap();
-            if let Some(slice) = span.bind(device, range.address, range.size) {
-                let cloned = span.clone();
+            let entry = cache.spans[i].as_mut().unwrap();
+            if let Some(slice) = entry.span.bind(device, range.address, range.size) {
+                if entry.base_aligned_4.is_none() {
+                    entry.base_aligned_4 =
+                        Some(slice.address().wrapping_sub(range.address) & 3 == 0);
+                }
+                let cloned = entry.span.clone();
                 cache.promote(i);
                 return Some((cloned, slice));
             }

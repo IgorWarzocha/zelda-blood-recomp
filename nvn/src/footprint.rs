@@ -2,7 +2,38 @@
 use crate::hazards::Ranges;
 use crate::physical::InputGroup;
 use platform::fast_hash::FastHashMap;
-use std::sync::{Arc, Weak};
+use std::{
+    cell::RefCell,
+    sync::{Arc, Weak},
+};
+
+const MAX_RECYCLED_GROUPS_CAP: usize = 2048;
+
+std::thread_local! {
+    static GROUPS_POOL: RefCell<Option<FastHashMap<usize, Weak<InputGroup>>>> = const { RefCell::new(None) };
+}
+
+fn take_groups_map() -> FastHashMap<usize, Weak<InputGroup>> {
+    GROUPS_POOL
+        .try_with(|cell| cell.borrow_mut().take())
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+fn recycle_groups_map(mut map: FastHashMap<usize, Weak<InputGroup>>) {
+    let cap = map.capacity();
+    if cap == 0 || cap > MAX_RECYCLED_GROUPS_CAP {
+        return;
+    }
+    map.clear();
+    let _ = GROUPS_POOL.try_with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.as_ref().is_none_or(|old| old.capacity() < cap) {
+            *slot = Some(map);
+        }
+    });
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BufferAccess {
@@ -20,13 +51,25 @@ pub(crate) struct Footprint {
     writes_compact: usize,
     overwritten: Ranges,
     groups: FastHashMap<usize, Weak<InputGroup>>,
+    recent_groups: [usize; 4],
+    recent_groups_next: u8,
 }
 impl Footprint {
+    pub(crate) fn new_recording() -> Self {
+        Self {
+            groups: take_groups_map(),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn into_piece(mut self) -> Self {
         // This receipt will not admit another invocation.
         coalesce(&mut self.input);
         coalesce(&mut self.writes);
-        self.groups = FastHashMap::default();
+        let groups = std::mem::take(&mut self.groups);
+        recycle_groups_map(groups);
+        self.recent_groups = [0; 4];
+        self.recent_groups_next = 0;
         self
     }
 
@@ -48,21 +91,43 @@ impl Footprint {
         }
     }
 
-    pub(crate) fn has_group(&self, group: &Arc<InputGroup>) -> bool {
-        self.groups.contains_key(&(Arc::as_ptr(group) as usize))
+    #[inline]
+    fn note_recent_group(&mut self, key: usize) {
+        let idx = usize::from(self.recent_groups_next & 3);
+        self.recent_groups[idx] = key;
+        self.recent_groups_next = self.recent_groups_next.wrapping_add(1);
+    }
+
+    #[inline]
+    pub(crate) fn has_group(&mut self, group: &Arc<InputGroup>) -> bool {
+        let key = Arc::as_ptr(group) as usize;
+        if self.recent_groups.contains(&key) {
+            return true;
+        }
+        if self.groups.contains_key(&key) {
+            self.note_recent_group(key);
+            return true;
+        }
+        false
     }
 
     pub(crate) fn remember_group(&mut self, group: &Arc<InputGroup>) -> usize {
         let key = Arc::as_ptr(group) as usize;
-        if self.groups.is_empty() {
-            self.groups.reserve(64);
+        if self.groups.capacity() == 0 {
+            self.groups.reserve(128);
         }
         self.groups.insert(key, Arc::downgrade(group));
+        self.note_recent_group(key);
         key
     }
 
     pub(crate) fn forget_group(&mut self, key: usize) {
         self.groups.remove(&key);
+        for slot in &mut self.recent_groups {
+            if *slot == key {
+                *slot = 0;
+            }
+        }
     }
 
     pub(crate) fn use_group(&mut self, accesses: &[BufferAccess]) {
@@ -109,6 +174,8 @@ impl Footprint {
         mut self,
         mappings: &[Arc<crate::map::Mapping>],
     ) -> (crate::CpuInputs, usize) {
+        let groups = std::mem::take(&mut self.groups);
+        recycle_groups_map(groups);
         coalesce(&mut self.input);
         coalesce(&mut self.writes);
         let mut writers = 0;

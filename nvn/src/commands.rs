@@ -81,6 +81,34 @@ pub(crate) enum Op {
     HostRaw(Box<[Span]>),
 }
 
+/// Small inline cache of recently admitted `Arc<Mapping>` pointers in `used`.
+/// Avoids hashing on consecutive identical mappings; cleared on detached rollback.
+#[derive(Default)]
+pub(crate) struct RecentMappings {
+    ptrs: [usize; 4],
+    next: u8,
+}
+
+impl RecentMappings {
+    #[inline]
+    pub(crate) fn contains(&self, ptr: usize) -> bool {
+        self.ptrs.contains(&ptr)
+    }
+
+    #[inline]
+    pub(crate) fn remember(&mut self, ptr: usize) {
+        let idx = usize::from(self.next & 3);
+        self.ptrs[idx] = ptr;
+        self.next = self.next.wrapping_add(1);
+    }
+
+    #[inline]
+    pub(crate) fn clear(&mut self) {
+        self.ptrs = [0; 4];
+        self.next = 0;
+    }
+}
+
 /// Owned across guest SDK calls. Physical operands retain mapping incarnations
 /// and can be appended without borrowing the live address map.
 pub struct Recording {
@@ -88,6 +116,7 @@ pub struct Recording {
     pub(crate) ctx: Arc<Context>,
     pub(crate) revision: u64,
     pub(crate) used: FastHashMap<u64, Arc<Mapping>>,
+    pub(crate) recent_mappings: RecentMappings,
     pub(crate) ops: Vec<Op>,
     pub(crate) pending: Vec<crate::Pipeline>,
     pub(crate) poisoned: bool,
@@ -174,6 +203,7 @@ pub struct Recorder<'a> {
     pub(crate) ctx: &'a Arc<Context>,
     pub(crate) maps: Option<&'a Maps>,
     pub(crate) used: &'a mut FastHashMap<u64, Arc<Mapping>>,
+    pub(crate) recent_mappings: &'a mut RecentMappings,
     pub(crate) ops: &'a mut Vec<Op>,
     pub(crate) pending: &'a mut Vec<crate::Pipeline>,
     pub(crate) footprint: &'a mut crate::footprint::Footprint,

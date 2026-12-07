@@ -5,7 +5,7 @@ use std::{
     collections::HashSet,
     sync::{
         Weak,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -101,6 +101,7 @@ struct Plan {
     map_revision: Option<AtomicU64>,
     mapping: residency::MappingProof,
     image_epoch: AtomicU64,
+    stale: AtomicBool,
     missing_image: bool,
     missing_surfaces: Box<[u64]>,
     pools: Vec<u64>,
@@ -154,7 +155,7 @@ impl Plans {
             buffers,
             lifetime,
             image_epoch,
-            false,
+            true,
         )?;
         if !program.set_client_plan(plan.clone()) {
             self.inserted = self.inserted.wrapping_add(1);
@@ -169,6 +170,9 @@ impl Plans {
 
 impl Plan {
     fn requalify(&self, revision: u64, images: &residency::Registry) -> Option<bool> {
+        if self.stale.load(Ordering::Relaxed) {
+            return None;
+        }
         let image_epoch = images.install_epoch();
         let changed_map = self
             .map_revision
@@ -181,9 +185,11 @@ impl Plan {
             && self.missing_image
             && images.any_installed_since(prev_epoch, image_epoch, &self.missing_surfaces)
         {
+            self.stale.store(true, Ordering::Relaxed);
             return None;
         }
         if changed && !self.mapping.current() {
+            self.stale.store(true, Ordering::Relaxed);
             return None;
         }
         if let Some(known) = changed_map {
@@ -220,6 +226,7 @@ impl Plan {
             map_revision: None,
             mapping: residency::MappingProof::default(),
             image_epoch: AtomicU64::new(image_epoch),
+            stale: AtomicBool::new(false),
             missing_image: false,
             missing_surfaces: Box::default(),
             pools: Vec::new(),

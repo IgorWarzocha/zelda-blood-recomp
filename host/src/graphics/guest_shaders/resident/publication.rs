@@ -381,11 +381,23 @@ impl ThreadMaterializedGuestBanks {
     }
 }
 
+struct ThreadPublication {
+    packets: ThreadPackets,
+    guest_banks: ThreadMaterializedGuestBanks,
+}
+
+impl ThreadPublication {
+    const fn new() -> Self {
+        Self {
+            packets: ThreadPackets::new(),
+            guest_banks: ThreadMaterializedGuestBanks::new(),
+        }
+    }
+}
+
 thread_local! {
-    static THREAD_CACHED_PACKETS: std::cell::RefCell<ThreadPackets> =
-        const { std::cell::RefCell::new(ThreadPackets::new()) };
-    static THREAD_MATERIALIZED_GUEST_BANKS: std::cell::RefCell<ThreadMaterializedGuestBanks> =
-        const { std::cell::RefCell::new(ThreadMaterializedGuestBanks::new()) };
+    static THREAD_PUBLICATION: std::cell::RefCell<ThreadPublication> =
+        const { std::cell::RefCell::new(ThreadPublication::new()) };
 }
 
 #[inline]
@@ -397,28 +409,35 @@ fn guest_bank_set(range: Range, native_prefix: usize, fixed_ptr: usize) -> usize
     (((h ^ (h >> 32)) as usize) & (THREAD_MAT_GUEST_SETS - 1)) * THREAD_MAT_GUEST_WAYS
 }
 
-fn cache_thread_packet(entry: Arc<CachedPacket>) {
+fn cache_thread_packet_in(
+    packets: &mut ThreadPackets,
+    entry: Arc<CachedPacket>,
+) -> Option<Arc<CachedPacket>> {
     let base = ((entry.template_key as usize) & (THREAD_PACKET_SETS - 1)) * THREAD_PACKET_WAYS;
-    let evicted = THREAD_CACHED_PACKETS.with(|cell| {
-        let mut tl = cell.borrow_mut();
-        tl.ensure_init();
-        let target = Arc::as_ptr(&entry);
-        for way in 0..THREAD_PACKET_WAYS {
-            let idx = base + way;
-            if tl.entries[idx]
-                .as_ref()
-                .is_some_and(|e| Arc::as_ptr(e) == target)
-            {
-                if way != 0 {
-                    tl.entries[base..=idx].rotate_right(1);
-                }
-                return None;
+    packets.ensure_init();
+    let target = Arc::as_ptr(&entry);
+    for way in 0..THREAD_PACKET_WAYS {
+        let idx = base + way;
+        if packets.entries[idx]
+            .as_ref()
+            .is_some_and(|e| Arc::as_ptr(e) == target)
+        {
+            if way != 0 {
+                packets.entries[base..=idx].rotate_right(1);
             }
+            return None;
         }
-        let tail = tl.entries[base + THREAD_PACKET_WAYS - 1].take();
-        tl.entries[base..base + THREAD_PACKET_WAYS].rotate_right(1);
-        tl.entries[base] = Some(entry);
-        tail
+    }
+    let tail = packets.entries[base + THREAD_PACKET_WAYS - 1].take();
+    packets.entries[base..base + THREAD_PACKET_WAYS].rotate_right(1);
+    packets.entries[base] = Some(entry);
+    tail
+}
+
+fn cache_thread_packet(entry: Arc<CachedPacket>) {
+    let evicted = THREAD_PUBLICATION.with(|cell| {
+        let mut tl = cell.borrow_mut();
+        cache_thread_packet_in(&mut tl.packets, entry)
     });
     drop(evicted);
 }
@@ -441,22 +460,35 @@ impl TemplateCache {
             input.runtime_directory,
         );
         let base = ((key as usize) & (THREAD_PACKET_SETS - 1)) * THREAD_PACKET_WAYS;
-        let tls_result = THREAD_CACHED_PACKETS.with(|cell| {
-            let tl = cell.borrow();
-            if tl.entries.is_empty() {
+        let mut cleared_guests: Vec<MaterializedGuestBank> = Vec::new();
+        let tls_result = THREAD_PUBLICATION.with(|cell| {
+            let mut tl = cell.borrow_mut();
+            let ThreadPublication {
+                packets,
+                guest_banks,
+            } = &mut *tl;
+            if packets.entries.is_empty() {
                 return None;
             }
             for way in 0..THREAD_PACKET_WAYS {
-                if let Some(entry) = &tl.entries[base + way]
+                if let Some(entry) = &packets.entries[base + way]
                     && entry.template_key == key
                     && entry.matches_inputs(input, active_slots, device)
                     && entry.mappings_current(device)
                 {
-                    return Some(entry.materialize(input, cache.map(|c| &c.windows), device, None));
+                    return Some(entry.materialize_with(
+                        input,
+                        cache.map(|c| &c.windows),
+                        device,
+                        None,
+                        guest_banks,
+                        &mut cleared_guests,
+                    ));
                 }
             }
             None
         });
+        drop(cleared_guests);
         if let Some(packet) = tls_result {
             return packet;
         }
@@ -474,8 +506,23 @@ impl TemplateCache {
             }
             found?
         };
-        cache_thread_packet(matched.clone());
-        matched.materialize(input, cache.map(|c| &c.windows), device, None)
+        let mut evicted_pkt = None;
+        let mut cleared_guests: Vec<MaterializedGuestBank> = Vec::new();
+        let packet = THREAD_PUBLICATION.with(|cell| {
+            let mut tl = cell.borrow_mut();
+            evicted_pkt = cache_thread_packet_in(&mut tl.packets, matched.clone());
+            matched.materialize_with(
+                input,
+                cache.map(|c| &c.windows),
+                device,
+                None,
+                &mut tl.guest_banks,
+                &mut cleared_guests,
+            )
+        });
+        drop(evicted_pkt);
+        drop(cleared_guests);
+        packet
     }
 
     fn remember(&self, entry: Arc<CachedPacket>) {
@@ -708,12 +755,14 @@ impl CachedPacket {
         ) && self.guest_spans.iter().all(|g| g.span.current(device))
     }
 
-    fn materialize(
+    fn materialize_with(
         &self,
         input: &PacketInputs<'_>,
         shared_windows: Option<&SharedWindows>,
         device: &Device,
         qualifier_cache: Option<&mut qualifier::Qualifier>,
+        guest_banks: &mut ThreadMaterializedGuestBanks,
+        cleared_guests: &mut Vec<MaterializedGuestBank>,
     ) -> Option<Arc<StagePacket>> {
         let mut root_words = self.base_words;
         root_words[3] = input.words.flags;
@@ -734,33 +783,30 @@ impl CachedPacket {
         if !self.guest_spans.is_empty() {
             let mapping_revision = device.mapping_revision();
             let cut = device.mapping_cut();
-            let mut missed: smallvec::SmallVec<[usize; 4]> = smallvec::SmallVec::new();
-            let mut invalid = false;
-            let mut cleared: Vec<MaterializedGuestBank> = Vec::new();
-            THREAD_MATERIALIZED_GUEST_BANKS.with(|cell| {
-                let mut cache = cell.borrow_mut();
-                if cache.populated && mapping_revision.wrapping_sub(cache.rev) >= 64 {
-                    cache.rev = mapping_revision;
-                    for slot in &mut cache.entries {
-                        if let Some(entry) = slot {
-                            if entry.uses.iter().all(|u| u.range.mappings_current()) {
-                                entry.checked_revision = mapping_revision;
-                            } else if let Some(evicted) = slot.take() {
-                                cleared.push(evicted);
-                            }
+            if guest_banks.populated && mapping_revision.wrapping_sub(guest_banks.rev) >= 64 {
+                guest_banks.rev = mapping_revision;
+                for slot in &mut guest_banks.entries {
+                    if let Some(entry) = slot {
+                        if entry.uses.iter().all(|u| u.range.mappings_current()) {
+                            entry.checked_revision = mapping_revision;
+                        } else if let Some(evicted) = slot.take() {
+                            cleared_guests.push(evicted);
                         }
                     }
                 }
-                for (spec_idx, spec) in self.guest_spans.iter().enumerate() {
-                    let slot = spec.slot as usize;
-                    let Bank::Guest(range) = input.operands.banks.banks[slot] else {
-                        invalid = true;
-                        break;
-                    };
-                    if !cache.populated {
-                        missed.push(spec_idx);
-                        continue;
-                    }
+            }
+            for spec in &self.guest_spans {
+                let slot = spec.slot as usize;
+                let Bank::Guest(range) = input.operands.banks.banks[slot] else {
+                    return None;
+                };
+                let (fixed_ptr, fixed_len) = spec
+                    .fixed
+                    .as_ref()
+                    .map_or((0, 0), |f| (Arc::as_ptr(f) as *const () as usize, f.len()));
+                let base = guest_bank_set(range, spec.native_prefix, fixed_ptr);
+                let mut hit = None;
+                if guest_banks.populated {
                     let span_start = spec.span.start();
                     let span_end = spec.span.end();
                     let in_span = range.address >= span_start
@@ -768,106 +814,43 @@ impl CachedPacket {
                             .address
                             .checked_add(range.size)
                             .is_some_and(|end| end <= span_end);
-                    if !in_span {
-                        missed.push(spec_idx);
-                        continue;
-                    }
-                    let (fixed_ptr, fixed_len) = spec
-                        .fixed
-                        .as_ref()
-                        .map_or((0, 0), |f| (Arc::as_ptr(f) as *const () as usize, f.len()));
-                    let base = guest_bank_set(range, spec.native_prefix, fixed_ptr);
-                    let mut hit = None;
-                    for way in 0..THREAD_MAT_GUEST_WAYS {
-                        let idx = base + way;
-                        let mut stale = false;
-                        if let Some(e) = &mut cache.entries[idx]
-                            && e.span_start == span_start
-                            && e.span_end == span_end
-                            && e.range == range
-                            && e.native_prefix == spec.native_prefix
-                            && e.fixed_ptr == fixed_ptr
-                            && e.fixed_len == fixed_len
-                            && e.cut.0 <= cut.0
-                            && e.cut.1 <= cut.1
-                            && e.uses
-                                .iter()
-                                .next()
-                                .is_some_and(|u| device.owns_physical(&u.range))
-                        {
-                            if e.checked_revision == mapping_revision
-                                || e.uses.iter().all(|u| u.range.mappings_current())
+                    if in_span {
+                        for way in 0..THREAD_MAT_GUEST_WAYS {
+                            let idx = base + way;
+                            let mut stale = false;
+                            if let Some(e) = &mut guest_banks.entries[idx]
+                                && e.span_start == span_start
+                                && e.span_end == span_end
+                                && e.range == range
+                                && e.native_prefix == spec.native_prefix
+                                && e.fixed_ptr == fixed_ptr
+                                && e.fixed_len == fixed_len
+                                && e.cut.0 <= cut.0
+                                && e.cut.1 <= cut.1
+                                && e.uses
+                                    .iter()
+                                    .next()
+                                    .is_some_and(|u| device.owns_physical(&u.range))
                             {
-                                e.checked_revision = mapping_revision;
-                                hit = Some((way, e.bank, e.uses.clone()));
-                                break;
+                                if e.checked_revision == mapping_revision
+                                    || e.uses.iter().all(|u| u.range.mappings_current())
+                                {
+                                    e.checked_revision = mapping_revision;
+                                    hit = Some((way, e.bank, e.uses.clone()));
+                                    break;
+                                }
+                                stale = true;
                             }
-                            stale = true;
+                            if stale && let Some(evicted) = guest_banks.entries[idx].take() {
+                                cleared_guests.push(evicted);
+                            }
                         }
-                        if stale && let Some(evicted) = cache.entries[idx].take() {
-                            cleared.push(evicted);
-                        }
-                    }
-                    if let Some((way, bank, bank_uses)) = hit {
-                        if way != 0 {
-                            cache.entries[base..=base + way].rotate_right(1);
-                        }
-                        let at = n::ROOT_CBUF_WORD as usize + slot * 4;
-                        root_words[at] = bank.address as u32;
-                        root_words[at + 1] = (bank.address >> 32) as u32;
-                        root_words[at + 2] = bank.bytes;
-                        root_words[at + 3] = bank.flags;
-                        if let Some(constants) = &mut qualifier_constants {
-                            constants[slot] = bank;
-                        }
-                        if !bank_uses.is_empty() {
-                            dynamic_uses.push(bank_uses);
-                        }
-                    } else {
-                        missed.push(spec_idx);
                     }
                 }
-            });
-            drop(cleared);
-            if invalid {
-                return None;
-            }
-            if !missed.is_empty() {
-                let mut inserts: smallvec::SmallVec<[(usize, MaterializedGuestBank); 4]> =
-                    smallvec::SmallVec::new();
-                for spec_idx in missed {
-                    let spec = &self.guest_spans[spec_idx];
-                    let slot = spec.slot as usize;
-                    let Bank::Guest(range) = input.operands.banks.banks[slot] else {
-                        return None;
-                    };
-                    let (bound_span, slice) =
-                        if let Some(slice) = spec.span.bind(device, range.address, range.size) {
-                            (None, slice)
-                        } else if let Some((span, slice)) = banks::bind_thread_span(device, range) {
-                            (Some(span), slice)
-                        } else if let Some((span, slice)) =
-                            windows::bind_thread_window_span(device, range)
-                        {
-                            banks::remember_thread_span(span.clone());
-                            (Some(span), slice)
-                        } else {
-                            let mut holes = Vec::new();
-                            let coverage = device
-                                .binding_coverage(range.address, range.size, &mut holes)
-                                .ok()?;
-                            if !holes.is_empty() {
-                                return None;
-                            }
-                            let nvn::BindingCoverage::Dense((_, slice)) = coverage else {
-                                return None;
-                            };
-                            let span = slice.binding_span()?;
-                            banks::remember_thread_span(span.clone());
-                            (Some(span), slice)
-                        };
-                    let span_ref = bound_span.as_ref().unwrap_or(&spec.span);
-                    let bank = constant(slice.address(), slice.size()).ok()?;
+                if let Some((way, bank, bank_uses)) = hit {
+                    if way != 0 {
+                        guest_banks.entries[base..=base + way].rotate_right(1);
+                    }
                     let at = n::ROOT_CBUF_WORD as usize + slot * 4;
                     root_words[at] = bank.address as u32;
                     root_words[at + 1] = (bank.address >> 32) as u32;
@@ -876,65 +859,81 @@ impl CachedPacket {
                     if let Some(constants) = &mut qualifier_constants {
                         constants[slot] = bank;
                     }
-                    let bank_uses = banks::dynamic_guest_inputs(
-                        mapping_revision,
-                        span_ref,
-                        &slice,
-                        range,
-                        spec.native_prefix,
-                        spec.fixed.as_ref(),
-                    )
-                    .ok()?;
                     if !bank_uses.is_empty() {
-                        let (fixed_ptr, fixed_len, fixed_weak) =
-                            spec.fixed.as_ref().map_or((0, 0, None), |f| {
-                                (
-                                    Arc::as_ptr(f) as *const () as usize,
-                                    f.len(),
-                                    Some(Arc::downgrade(f)),
-                                )
-                            });
-                        let base = guest_bank_set(range, spec.native_prefix, fixed_ptr);
-                        inserts.push((
-                            base,
-                            MaterializedGuestBank {
-                                span_start: span_ref.start(),
-                                span_end: span_ref.end(),
-                                range,
-                                native_prefix: spec.native_prefix,
-                                fixed_ptr,
-                                fixed_len,
-                                _fixed_weak: fixed_weak,
-                                cut,
-                                checked_revision: mapping_revision,
-                                bank,
-                                uses: bank_uses.clone(),
-                            },
-                        ));
                         dynamic_uses.push(bank_uses);
                     }
+                    continue;
                 }
-                if !inserts.is_empty() {
-                    let mut displaced: smallvec::SmallVec<[MaterializedGuestBank; 4]> =
-                        smallvec::SmallVec::new();
-                    THREAD_MATERIALIZED_GUEST_BANKS.with(|cell| {
-                        let mut cache = cell.borrow_mut();
-                        cache.ensure_init();
-                        if !cache.populated {
-                            cache.rev = mapping_revision;
-                            cache.populated = true;
-                        }
-                        for (base, entry) in inserts {
-                            if let Some(evicted) =
-                                cache.entries[base + THREAD_MAT_GUEST_WAYS - 1].take()
-                            {
-                                displaced.push(evicted);
-                            }
-                            cache.entries[base..base + THREAD_MAT_GUEST_WAYS].rotate_right(1);
-                            cache.entries[base] = Some(entry);
-                        }
+                let (bound_span, slice) = if let Some(slice) =
+                    spec.span.bind(device, range.address, range.size)
+                {
+                    (None, slice)
+                } else if let Some((span, slice)) = banks::bind_thread_span(device, range) {
+                    (Some(span), slice)
+                } else if let Some((span, slice)) = windows::bind_thread_window_span(device, range)
+                {
+                    banks::remember_thread_span(span.clone());
+                    (Some(span), slice)
+                } else {
+                    let mut holes = Vec::new();
+                    let coverage = device
+                        .binding_coverage(range.address, range.size, &mut holes)
+                        .ok()?;
+                    if !holes.is_empty() {
+                        return None;
+                    }
+                    let nvn::BindingCoverage::Dense((_, slice)) = coverage else {
+                        return None;
+                    };
+                    let span = slice.binding_span()?;
+                    banks::remember_thread_span(span.clone());
+                    (Some(span), slice)
+                };
+                let span_ref = bound_span.as_ref().unwrap_or(&spec.span);
+                let bank = constant(slice.address(), slice.size()).ok()?;
+                let at = n::ROOT_CBUF_WORD as usize + slot * 4;
+                root_words[at] = bank.address as u32;
+                root_words[at + 1] = (bank.address >> 32) as u32;
+                root_words[at + 2] = bank.bytes;
+                root_words[at + 3] = bank.flags;
+                if let Some(constants) = &mut qualifier_constants {
+                    constants[slot] = bank;
+                }
+                let bank_uses = banks::dynamic_guest_inputs(
+                    mapping_revision,
+                    span_ref,
+                    &slice,
+                    range,
+                    spec.native_prefix,
+                    spec.fixed.as_ref(),
+                )
+                .ok()?;
+                if !bank_uses.is_empty() {
+                    guest_banks.ensure_init();
+                    if !guest_banks.populated {
+                        guest_banks.rev = mapping_revision;
+                        guest_banks.populated = true;
+                    }
+                    if let Some(evicted) =
+                        guest_banks.entries[base + THREAD_MAT_GUEST_WAYS - 1].take()
+                    {
+                        cleared_guests.push(evicted);
+                    }
+                    guest_banks.entries[base..base + THREAD_MAT_GUEST_WAYS].rotate_right(1);
+                    guest_banks.entries[base] = Some(MaterializedGuestBank {
+                        span_start: span_ref.start(),
+                        span_end: span_ref.end(),
+                        range,
+                        native_prefix: spec.native_prefix,
+                        fixed_ptr,
+                        fixed_len,
+                        _fixed_weak: spec.fixed.as_ref().map(Arc::downgrade),
+                        cut,
+                        checked_revision: mapping_revision,
+                        bank,
+                        uses: bank_uses.clone(),
                     });
-                    drop(displaced);
+                    dynamic_uses.push(bank_uses);
                 }
             }
         }
@@ -1132,8 +1131,23 @@ impl Publication {
             && first.matches_inputs(input, active_slots, device)
             && first.mappings_current(device)
         {
-            cache_thread_packet(first.clone());
-            return first.materialize(input, shared_windows, device, Some(qualifier));
+            let mut evicted_pkt = None;
+            let mut cleared_guests: Vec<MaterializedGuestBank> = Vec::new();
+            let packet = THREAD_PUBLICATION.with(|cell| {
+                let mut tl = cell.borrow_mut();
+                evicted_pkt = cache_thread_packet_in(&mut tl.packets, first.clone());
+                first.materialize_with(
+                    input,
+                    shared_windows,
+                    device,
+                    Some(qualifier),
+                    &mut tl.guest_banks,
+                    &mut cleared_guests,
+                )
+            });
+            drop(evicted_pkt);
+            drop(cleared_guests);
+            return packet;
         }
         let mut idx = 0;
         let hit = loop {
@@ -1156,8 +1170,23 @@ impl Publication {
         if hit != 0 {
             cached[..=hit].rotate_right(1);
         }
-        cache_thread_packet(cached[0].clone());
-        cached[0].materialize(input, shared_windows, device, Some(qualifier))
+        let mut evicted_pkt = None;
+        let mut cleared_guests: Vec<MaterializedGuestBank> = Vec::new();
+        let packet = THREAD_PUBLICATION.with(|cell| {
+            let mut tl = cell.borrow_mut();
+            evicted_pkt = cache_thread_packet_in(&mut tl.packets, cached[0].clone());
+            cached[0].materialize_with(
+                input,
+                shared_windows,
+                device,
+                Some(qualifier),
+                &mut tl.guest_banks,
+                &mut cleared_guests,
+            )
+        });
+        drop(evicted_pkt);
+        drop(cleared_guests);
+        packet
     }
 
     pub(in crate::graphics::guest_shaders) fn packet(

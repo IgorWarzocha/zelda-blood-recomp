@@ -151,10 +151,14 @@ impl StageProcedures {
         shaders: &State,
     ) -> (Arc<StageProcedure>, Retired) {
         let mut retired = Retired::default();
-        if let Some(owner) = self.lend(&program.source, program.graphics.as_ref()) {
+        if self.current.is_some()
+            && let Some(owner) = self.lend(&program.source, program.graphics.as_ref())
+        {
             return (owner, retired);
         }
-        program.counts.site_builds.fetch_add(1, Relaxed);
+        if platform::frame_trace::configured() {
+            program.counts.site_builds.fetch_add(1, Relaxed);
+        }
         let owner = Arc::new(StageProcedure {
             program,
             site: StageSite::default(),
@@ -167,11 +171,13 @@ impl StageProcedures {
             .alternates
             .get_or_insert_with(|| shaders.recipes.templates.sites.ordinal());
         let evicted = alternate.install(had_ordinal, previous, owner.clone(), &mut retired);
-        owner
-            .program
-            .counts
-            .site_evictions
-            .fetch_add(evicted, Relaxed);
+        if evicted != 0 && platform::frame_trace::configured() {
+            owner
+                .program
+                .counts
+                .site_evictions
+                .fetch_add(evicted, Relaxed);
+        }
         (owner, retired)
     }
 }

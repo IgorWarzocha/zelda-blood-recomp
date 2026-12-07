@@ -195,36 +195,82 @@ impl<T: Clone + PartialEq> Chunked<T> {
     }
 
     pub(super) fn set_disjoint(&mut self, ranges: &[Range<u64>], value: T) {
-        let Some(first) = ranges.first() else {
+        let total_ranges = ranges.len();
+        if total_ranges == 0 {
             return;
-        };
+        }
         if self.chunks.is_empty() {
-            let mut merged = Flat::with_capacity(ranges.len());
+            let mut merged = Flat::with_capacity(total_ranges);
             flat::set_disjoint(&mut merged, ranges, value);
             self.rebuild_span(0, 0, merged);
             return;
         }
-        let end = ranges.last().unwrap().end;
-        let (lo_c, hi_c) = self.span_for(first.start, end, &value);
-        if lo_c == hi_c {
-            let c = lo_c.min(self.chunks.len() - 1);
-            flat::set_disjoint(&mut self.chunks[c], ranges, value);
-            if self.chunks[c].len() > CHUNK_MAX {
-                let ch = std::mem::take(&mut self.chunks[c]);
-                self.rebuild_span(c, c + 1, ch);
+        let span_of = |starts: &[u64], ends: &[u64], s: u64, e: u64| -> (usize, usize) {
+            let lo = ends.partition_point(|&end| end < s);
+            let hi = flat::hi_le(starts, lo, e);
+            if lo == hi {
+                let c = lo.min(starts.len() - 1);
+                (c, c + 1)
             } else {
-                self.starts[c] = self.chunks[c].first_start();
-                self.ends[c] = self.chunks[c].last_end();
+                (lo, hi)
             }
-            return;
+        };
+        let mut value = Some(value);
+        let mut i = 0;
+        while i < total_ranges {
+            if ranges[i].is_empty() {
+                i += 1;
+                continue;
+            }
+            if self.chunks.is_empty() {
+                let mut rest = Flat::with_capacity(total_ranges - i);
+                flat::set_disjoint(&mut rest, &ranges[i..], value.take().unwrap());
+                self.rebuild_span(0, 0, rest);
+                return;
+            }
+            let (chunk_lo, mut chunk_hi) =
+                span_of(&self.starts, &self.ends, ranges[i].start, ranges[i].end);
+            let batch_start = i;
+            i += 1;
+            while i < total_ranges {
+                if ranges[i].is_empty() {
+                    i += 1;
+                    continue;
+                }
+                let (next_lo, next_hi) =
+                    span_of(&self.starts, &self.ends, ranges[i].start, ranges[i].end);
+                if next_lo < chunk_hi {
+                    chunk_hi = chunk_hi.max(next_hi);
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            let batch = &ranges[batch_start..i];
+            let val = if i == total_ranges {
+                value.take().unwrap()
+            } else {
+                value.as_ref().unwrap().clone()
+            };
+            if chunk_hi == chunk_lo + 1 {
+                flat::set_disjoint(&mut self.chunks[chunk_lo], batch, val);
+                if self.chunks[chunk_lo].len() > CHUNK_MAX {
+                    let ch = std::mem::take(&mut self.chunks[chunk_lo]);
+                    self.rebuild_span(chunk_lo, chunk_lo + 1, ch);
+                } else if !self.chunks[chunk_lo].is_empty() {
+                    self.starts[chunk_lo] = self.chunks[chunk_lo].first_start();
+                    self.ends[chunk_lo] = self.chunks[chunk_lo].last_end();
+                }
+            } else {
+                let total: usize = self.chunks[chunk_lo..chunk_hi].iter().map(Flat::len).sum();
+                let mut merged = Flat::with_capacity(total + batch.len());
+                for ch in &mut self.chunks[chunk_lo..chunk_hi] {
+                    merged.append(ch);
+                }
+                flat::set_disjoint(&mut merged, batch, val);
+                self.rebuild_span(chunk_lo, chunk_hi, merged);
+            }
         }
-        let total: usize = self.chunks[lo_c..hi_c].iter().map(Flat::len).sum();
-        let mut merged = Flat::with_capacity(total + ranges.len());
-        for ch in &mut self.chunks[lo_c..hi_c] {
-            merged.append(ch);
-        }
-        flat::set_disjoint(&mut merged, ranges, value);
-        self.rebuild_span(lo_c, hi_c, merged);
     }
 
     pub(super) fn remove(&mut self, range: Range<u64>) {

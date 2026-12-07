@@ -87,7 +87,7 @@ pub(in crate::graphics::guest_memory) use aliases::{HostReleases, HostVisible};
 pub(super) use packing::Packing;
 pub(in crate::graphics) use storage_identity::SceneImageKey;
 
-const RECENT_INSTALLS_CAP: usize = 64;
+const RECENT_INSTALLS_CAP: usize = 1024;
 
 pub(super) struct RecentInstalls {
     epochs: [AtomicU64; RECENT_INSTALLS_CAP],
@@ -114,34 +114,37 @@ impl RecentInstalls {
         self.epochs[slot].store(epoch, Ordering::Release);
     }
 
+    /// Returns `Some(true)` if any surface in `missing_surfaces` was installed in
+    /// `(since_epoch, current_epoch]`, `Some(false)` if proven none were, or `None`
+    /// if the ring buffer wrapped / raced and caller should check `owners`.
     pub(super) fn any_installed_since(
         &self,
         since_epoch: u64,
         current_epoch: u64,
         missing_surfaces: &[u64],
-    ) -> bool {
+    ) -> Option<bool> {
         if missing_surfaces.is_empty() || current_epoch <= since_epoch {
-            return false;
+            return Some(false);
         }
         let delta = current_epoch - since_epoch;
         if delta > RECENT_INSTALLS_CAP as u64 {
-            return true;
+            return None;
         }
         for e in (since_epoch + 1)..=current_epoch {
             let slot = (e as usize) & (RECENT_INSTALLS_CAP - 1);
             if self.epochs[slot].load(Ordering::Acquire) != e {
-                return true;
+                return None;
             }
             let surf = self.surfaces[slot].load(Ordering::Acquire);
             std::sync::atomic::fence(Ordering::Acquire);
             if self.epochs[slot].load(Ordering::Relaxed) != e {
-                return true;
+                return None;
             }
             if surf != 0 && missing_surfaces.binary_search(&surf).is_ok() {
-                return true;
+                return Some(true);
             }
         }
-        false
+        Some(false)
     }
 }
 
@@ -247,8 +250,20 @@ impl Registry {
         current_epoch: u64,
         missing_surfaces: &[u64],
     ) -> bool {
-        self.3
-            .any_installed_since(since_epoch, current_epoch, missing_surfaces)
+        if let Some(installed) =
+            self.3
+                .any_installed_since(since_epoch, current_epoch, missing_surfaces)
+        {
+            return installed;
+        }
+        // Ring buffer wrapped on a long-lived cached plan: check exact owners
+        // directly instead of triggering a full synchronous `Plan::build`.
+        match self.0.lock() {
+            Ok(entries) => missing_surfaces
+                .iter()
+                .any(|sid| entries.owners.contains_key(sid)),
+            Err(_) => true,
+        }
     }
 
     pub(super) fn entries(&self) -> Result<std::sync::MutexGuard<'_, Entries>, BootFault> {

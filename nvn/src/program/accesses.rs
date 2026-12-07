@@ -221,6 +221,46 @@ impl PhysicalAccesses {
         true
     }
 
+    /// Visit the precomputed 2 MiB `(seg, bits)` guest chunk segments for every
+    /// `Group` in `launch.input_groups()` and every guest-origin `operand` in
+    /// `launch.buffer_operands()`. Returns `true` when `self` is a complete
+    /// `Owner::Launch` and every segment was accepted.
+    pub fn visit_launch_guest_chunks(&self, mut accept: impl FnMut(u64, u64) -> bool) -> bool {
+        let Owner::Launch(launch) = &self.0 else {
+            return false;
+        };
+        if !launch.guest_summary().known_complete {
+            return false;
+        }
+        for group in launch.input_groups() {
+            if !group.has_guest_access() {
+                continue;
+            }
+            for &(seg, bits) in group.guest_chunks() {
+                if !accept(seg, bits) {
+                    return false;
+                }
+            }
+        }
+        for operand in launch.buffer_operands() {
+            if operand.span.len != 0
+                && let Some(origin) = operand.span.buffer.guest_origin.get()
+            {
+                let start = operand.span.buffer.address + operand.span.offset;
+                if origin.contains(start, operand.span.len)
+                    && !crate::physical::inputs::visit_range_guest_chunks(
+                        start,
+                        start + operand.span.len,
+                        &mut accept,
+                    )
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     pub fn visit_alias_rows(
         &self,
         accepted_gen: u64,

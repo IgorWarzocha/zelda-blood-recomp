@@ -71,6 +71,32 @@ impl PoolIndex {
     }
 
     #[inline]
+    pub(super) fn serial_for_range_cached(
+        &self,
+        cache: &mut (u64, u64, u64),
+        start: u64,
+        end: u64,
+    ) -> Option<u64> {
+        if start >= end {
+            return None;
+        }
+        if cache.0 < cache.1 && cache.0 <= start && end <= cache.1 {
+            return Some(cache.2);
+        }
+        if self.by_phys.is_empty() {
+            return None;
+        }
+        let pos = self.by_phys.partition_point(|&(_, e, _)| e <= start);
+        let &(s, e, serial) = self.by_phys.get(pos)?;
+        if s <= start && end <= e {
+            *cache = (s, e, serial);
+            Some(serial)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
     pub(super) fn serial_for_range(&self, start: u64, end: u64) -> Option<u64> {
         if self.by_phys.is_empty() || start >= end {
             return None;
@@ -111,7 +137,7 @@ impl ImageChunkMap {
     }
 
     #[inline]
-    fn or_seg(&mut self, seg: u64, bits: u64) {
+    pub(super) fn or_seg(&mut self, seg: u64, bits: u64) {
         if bits == 0 {
             return;
         }

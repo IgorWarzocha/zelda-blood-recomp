@@ -219,15 +219,58 @@ const TIC_MASK: u32 = (1 << 20) - 1;
 type BankWord = (u8, u32);
 static NEXT_PLAN_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-const EVAL_CACHE_SETS: usize = 256;
-const EVAL_CACHE_WAYS: usize = 4;
+const EVAL_CACHE_SETS: usize = 512;
+const EVAL_CACHE_WAYS: usize = 8;
 const EVAL_CACHE_MAX_WORDS: usize = 8;
+
+const SINGLE_DEP_CACHE_SETS: usize = 2048;
+const SINGLE_DEP_CACHE_WAYS: usize = 2;
+const SINGLE_DEP_CACHE_LEN: usize = SINGLE_DEP_CACHE_SETS * SINGLE_DEP_CACHE_WAYS;
 
 #[derive(Clone, Copy)]
 enum CachedWord {
     Unread,
     Some(u32),
     None,
+}
+
+#[derive(Clone, Copy)]
+struct SingleDepEntry {
+    plan_id: u64,
+    expr_id: u32,
+    input: u32,
+    result: u32,
+    valid: bool,
+}
+
+impl SingleDepEntry {
+    const EMPTY: Self = Self {
+        plan_id: 0,
+        expr_id: 0,
+        input: 0,
+        result: 0,
+        valid: false,
+    };
+}
+
+struct SingleDepCache {
+    entries: Vec<SingleDepEntry>,
+}
+
+impl SingleDepCache {
+    const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn ensure_init(&mut self) {
+        if self.entries.is_empty() {
+            self.entries
+                .resize(SINGLE_DEP_CACHE_LEN, SingleDepEntry::EMPTY);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -266,9 +309,36 @@ impl EvalCacheSet {
     };
 }
 
+struct MultiDepCache {
+    sets: Vec<EvalCacheSet>,
+}
+
+impl MultiDepCache {
+    const fn new() -> Self {
+        Self { sets: Vec::new() }
+    }
+
+    #[inline]
+    fn ensure_init(&mut self) {
+        if self.sets.is_empty() {
+            self.sets.resize(EVAL_CACHE_SETS, EvalCacheSet::EMPTY);
+        }
+    }
+}
+
 thread_local! {
-    static SCALAR_EVAL_CACHE: std::cell::RefCell<Box<[EvalCacheSet; EVAL_CACHE_SETS]>> =
-        std::cell::RefCell::new(Box::new([EvalCacheSet::EMPTY; EVAL_CACHE_SETS]));
+    static SINGLE_DEP_EVAL_CACHE: std::cell::RefCell<SingleDepCache> =
+        const { std::cell::RefCell::new(SingleDepCache::new()) };
+    static SCALAR_EVAL_CACHE: std::cell::RefCell<MultiDepCache> =
+        const { std::cell::RefCell::new(MultiDepCache::new()) };
+}
+
+#[inline]
+fn single_dep_set_base(plan_id: u64, expr_id: u32, input: u32) -> usize {
+    let mut h = plan_id.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    h ^= u64::from(expr_id).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= u64::from(input).wrapping_mul(0x94d0_49bb_1331_11eb);
+    (((h ^ (h >> 32)) as usize) & (SINGLE_DEP_CACHE_SETS - 1)) * SINGLE_DEP_CACHE_WAYS
 }
 
 #[inline]
@@ -284,6 +354,74 @@ fn scalar_expr_id(pick_idx: usize, load_idx: usize, term_idx: usize) -> Option<u
         Some(((pick_idx as u32) << 16) | ((load_idx as u32) << 8) | (term_idx as u32))
     } else {
         None
+    }
+}
+
+enum CompiledTerm {
+    Const(u32),
+    DirectWord(u16),
+    SingleDep {
+        word_idx: u16,
+        expr_id: u32,
+        expr: n::ScalarExpr,
+    },
+    MultiDep {
+        expr_id: Option<u32>,
+        expr: n::ScalarExpr,
+    },
+}
+
+struct CompiledLoad {
+    low_idx: Option<u16>,
+    high_idx: Option<u16>,
+    terms: Box<[CompiledTerm]>,
+}
+
+enum CompiledPick {
+    Scalar(CompiledTerm),
+    Loaded(Box<[CompiledLoad]>),
+    Strided {
+        lo_idx: Option<u16>,
+        hi_idx: Option<u16>,
+        sz_idx: Option<u16>,
+        written_bounds: Box<[(Option<u16>, Option<u16>, Option<u16>, u32)]>,
+    },
+}
+
+fn dep_word_index(deps: &[BankWord], key: BankWord) -> Option<u16> {
+    deps.binary_search(&key)
+        .ok()
+        .and_then(|idx| u16::try_from(idx).ok())
+}
+
+fn compile_term(deps: &[BankWord], expr: &n::ScalarExpr, expr_id: Option<u32>) -> CompiledTerm {
+    if let Some(v) = expr.as_constant() {
+        return CompiledTerm::Const(v);
+    }
+    let mut words: smallvec::SmallVec<[BankWord; 4]> = smallvec::SmallVec::new();
+    let complete = expr.queued_words(&mut |bank, byte| {
+        if !words.contains(&(bank, byte)) {
+            words.push((bank, byte));
+        }
+    });
+    if complete
+        && words.len() == 1
+        && let Some(word_idx) = dep_word_index(deps, words[0])
+    {
+        if n::ScalarExpr::cbuf(words[0].0, words[0].1).as_ref() == Some(expr) {
+            return CompiledTerm::DirectWord(word_idx);
+        }
+        if let Some(eid) = expr_id {
+            return CompiledTerm::SingleDep {
+                word_idx,
+                expr_id: eid,
+                expr: expr.clone(),
+            };
+        }
+    }
+    CompiledTerm::MultiDep {
+        expr_id,
+        expr: expr.clone(),
     }
 }
 
@@ -356,11 +494,93 @@ impl Plan {
         if first == fixed.len() {
             return None;
         }
+        let dep_words: Vec<BankWord> = self.dependencies.iter().copied().collect();
+        let compiled_picks: Box<[CompiledPick]> = self
+            .picks
+            .iter()
+            .enumerate()
+            .map(|(pick_idx, pick)| match &pick.source {
+                PickSource::Handle(n::ImageHandleValue::Scalar(expr)) => CompiledPick::Scalar(
+                    compile_term(&dep_words, expr, scalar_expr_id(pick_idx, 0, 0)),
+                ),
+                PickSource::Handle(n::ImageHandleValue::Loaded(loads)) => CompiledPick::Loaded(
+                    loads
+                        .iter()
+                        .enumerate()
+                        .map(|(load_idx, load)| {
+                            let root = &load.root;
+                            let low_idx = dep_word_index(&dep_words, (root.bank, root.byte));
+                            let high_idx = root
+                                .byte
+                                .checked_add(4)
+                                .and_then(|b| dep_word_index(&dep_words, (root.bank, b)));
+                            let terms: Box<[CompiledTerm]> = root
+                                .extent
+                                .displacement
+                                .as_ref()
+                                .map(|disp| {
+                                    disp.terms
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(term_idx, term)| {
+                                            compile_term(
+                                                &dep_words,
+                                                term,
+                                                scalar_expr_id(pick_idx, load_idx, term_idx),
+                                            )
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            CompiledLoad {
+                                low_idx,
+                                high_idx,
+                                terms,
+                            }
+                        })
+                        .collect(),
+                ),
+                PickSource::Strided {
+                    load,
+                    written_bounds,
+                } => {
+                    let lo_idx = dep_word_index(&dep_words, (0, load.ssbo_byte));
+                    let hi_idx = load
+                        .ssbo_byte
+                        .checked_add(4)
+                        .and_then(|b| dep_word_index(&dep_words, (0, b)));
+                    let sz_idx = load
+                        .ssbo_byte
+                        .checked_add(8)
+                        .and_then(|b| dep_word_index(&dep_words, (0, b)));
+                    let wb = written_bounds
+                        .iter()
+                        .map(|&(w_byte, min_size)| {
+                            let wl = dep_word_index(&dep_words, (0, w_byte));
+                            let wh = w_byte
+                                .checked_add(4)
+                                .and_then(|b| dep_word_index(&dep_words, (0, b)));
+                            let ws = w_byte
+                                .checked_add(8)
+                                .and_then(|b| dep_word_index(&dep_words, (0, b)));
+                            (wl, wh, ws, min_size)
+                        })
+                        .collect();
+                    CompiledPick::Strided {
+                        lo_idx,
+                        hi_idx,
+                        sz_idx,
+                        written_bounds: wb,
+                    }
+                }
+            })
+            .collect();
         Some(Arc::new(Selector {
             plan: self.clone(),
             material: material.identity(),
             groups,
             fixed,
+            compiled_picks,
         }))
     }
 }
@@ -421,6 +641,7 @@ pub(super) struct Selector {
     material: usize,
     groups: Vec<GroupSlots>,
     fixed: Vec<usize>,
+    compiled_picks: Box<[CompiledPick]>,
 }
 
 struct GroupSlots {
@@ -681,6 +902,88 @@ impl BoundSelector {
         self.read_word_index(idx, reader, local)
     }
 
+    #[inline]
+    fn read_cbuf_indexed(
+        &self,
+        pre_idx: Option<u16>,
+        bank: u8,
+        byte: u32,
+        reader: &mut dyn nvn::TextureWordReader,
+        local: &mut [CachedWord],
+    ) -> Option<u32> {
+        let idx = match pre_idx {
+            Some(i) => usize::from(i),
+            None => self.lookup_word_index((bank, byte))?,
+        };
+        self.read_word_index(idx, reader, local)
+    }
+
+    #[inline]
+    fn eval_compiled(
+        &self,
+        term: &CompiledTerm,
+        reader: &mut dyn nvn::TextureWordReader,
+        local: &mut [CachedWord],
+    ) -> Option<u32> {
+        match term {
+            CompiledTerm::Const(v) => Some(*v),
+            CompiledTerm::DirectWord(idx) => self.read_word_index(usize::from(*idx), reader, local),
+            CompiledTerm::SingleDep {
+                word_idx,
+                expr_id,
+                expr,
+            } => {
+                let idx = usize::from(*word_idx);
+                let input = self.read_word_index(idx, reader, local)?;
+                let plan_id = self.selector.plan.id;
+                let base = single_dep_set_base(plan_id, *expr_id, input);
+                let hit = SINGLE_DEP_EVAL_CACHE.with(|cell| {
+                    let cache = cell.borrow();
+                    if cache.entries.is_empty() {
+                        return None;
+                    }
+                    for way in 0..SINGLE_DEP_CACHE_WAYS {
+                        let e = &cache.entries[base + way];
+                        if e.valid
+                            && e.plan_id == plan_id
+                            && e.expr_id == *expr_id
+                            && e.input == input
+                        {
+                            return Some(e.result);
+                        }
+                    }
+                    None
+                });
+                if let Some(result) = hit {
+                    return Some(result);
+                }
+                let result = self
+                    .selector
+                    .plan
+                    .scalar
+                    .eval_queued_uniform(expr, &mut |_, _| Some(input))?;
+                SINGLE_DEP_EVAL_CACHE.with(|cell| {
+                    let mut cache = cell.borrow_mut();
+                    cache.ensure_init();
+                    let fresh = SingleDepEntry {
+                        plan_id,
+                        expr_id: *expr_id,
+                        input,
+                        result,
+                        valid: true,
+                    };
+                    let prev = cache.entries[base];
+                    cache.entries[base] = fresh;
+                    cache.entries[base + 1] = prev;
+                });
+                Some(result)
+            }
+            CompiledTerm::MultiDep { expr_id, expr } => {
+                self.eval_scalar_cached(*expr_id, expr, reader, local)
+            }
+        }
+    }
+
     /// Exact value-keyed memoization of `ScalarProgram::eval_queued_uniform`.
     /// Entries store the exact `(word_index, word_value)` inputs in first-read
     /// order so conditional branches never speculatively read untaken words.
@@ -702,32 +1005,34 @@ impl BoundSelector {
         };
         let plan_id = self.selector.plan.id;
         let set_idx = eval_cache_set_index(plan_id, expr_id);
-        let mut candidates = [EvalCacheEntry::EMPTY; EVAL_CACHE_WAYS];
-        let mut cand_count = 0usize;
-        SCALAR_EVAL_CACHE.with(|cell| {
-            let table = cell.borrow();
-            let set = &table[set_idx];
+        let hit = SCALAR_EVAL_CACHE.with(|cell| {
+            let cache = cell.borrow();
+            if cache.sets.is_empty() {
+                return None;
+            }
+            let set = &cache.sets[set_idx];
             for entry in &set.entries {
-                if entry.valid && entry.plan_id == plan_id && entry.expr_id == expr_id {
-                    candidates[cand_count] = *entry;
-                    cand_count += 1;
+                if !entry.valid || entry.plan_id != plan_id || entry.expr_id != expr_id {
+                    continue;
+                }
+                let mut matched = true;
+                for i in 0..usize::from(entry.word_count) {
+                    let idx = usize::from(entry.word_indices[i]);
+                    if idx >= self.words.len()
+                        || self.read_word_index(idx, reader, local) != Some(entry.word_values[i])
+                    {
+                        matched = false;
+                        break;
+                    }
+                }
+                if matched {
+                    return Some(entry.result);
                 }
             }
+            None
         });
-        for cand in &candidates[..cand_count] {
-            let mut matched = true;
-            for i in 0..usize::from(cand.word_count) {
-                let idx = usize::from(cand.word_indices[i]);
-                if idx >= self.words.len()
-                    || self.read_word_index(idx, reader, local) != Some(cand.word_values[i])
-                {
-                    matched = false;
-                    break;
-                }
-            }
-            if matched {
-                return Some(cand.result);
-            }
+        if let Some(result) = hit {
+            return Some(result);
         }
         let mut rec_indices = [0u16; EVAL_CACHE_MAX_WORDS];
         let mut rec_values = [0u32; EVAL_CACHE_MAX_WORDS];
@@ -768,8 +1073,9 @@ impl BoundSelector {
                 word_values: rec_values,
             };
             SCALAR_EVAL_CACHE.with(|cell| {
-                let mut table = cell.borrow_mut();
-                let set = &mut table[set_idx];
+                let mut cache = cell.borrow_mut();
+                cache.ensure_init();
+                let set = &mut cache.sets[set_idx];
                 let slot = set
                     .entries
                     .iter()
@@ -794,27 +1100,35 @@ impl BoundSelector {
         key_range: Option<(u32, u32, u32)>,
         mut accept: Option<&mut (dyn FnMut(u32) + 'a)>,
     ) -> Option<()> {
-        match source {
-            PickSource::Handle(n::ImageHandleValue::Scalar(expr)) => {
-                let word =
-                    self.eval_scalar_cached(scalar_expr_id(pick_idx, 0, 0), expr, reader, local)?;
+        let compiled = &self.selector.compiled_picks[pick_idx];
+        match (source, compiled) {
+            (PickSource::Handle(n::ImageHandleValue::Scalar(_)), CompiledPick::Scalar(term)) => {
+                let word = self.eval_compiled(term, reader, local)?;
                 if let Some(f) = accept.as_deref_mut() {
                     f(word);
                 }
             }
-            PickSource::Handle(n::ImageHandleValue::Loaded(loads)) => {
-                for (load_idx, load) in loads.iter().enumerate() {
+            (
+                PickSource::Handle(n::ImageHandleValue::Loaded(loads)),
+                CompiledPick::Loaded(cloads),
+            ) => {
+                for (load, cload) in loads.iter().zip(cloads.iter()) {
                     let root = &load.root;
-                    let low = self.read_cbuf(root.bank, root.byte, reader, local)?;
-                    let high =
-                        self.read_cbuf(root.bank, root.byte.checked_add(4)?, reader, local)?;
+                    let low =
+                        self.read_cbuf_indexed(cload.low_idx, root.bank, root.byte, reader, local)?;
+                    let high = self.read_cbuf_indexed(
+                        cload.high_idx,
+                        root.bank,
+                        root.byte.checked_add(4)?,
+                        reader,
+                        local,
+                    )?;
                     let pointer = u64::from(low) | (u64::from(high) << 32);
                     let offset = root.extent.displacement.as_ref()?;
                     let mut term_idx = 0usize;
-                    let displacement = offset.evaluate_with(|term| {
-                        let eid = scalar_expr_id(pick_idx, load_idx, term_idx);
+                    let displacement = offset.evaluate_with(|_| {
+                        let value = self.eval_compiled(&cload.terms[term_idx], reader, local)?;
                         term_idx += 1;
-                        let value = self.eval_scalar_cached(eid, term, reader, local)?;
                         Some((value, value))
                     })?;
                     // Validate the entire load against the device page table,
@@ -843,19 +1157,39 @@ impl BoundSelector {
                     }
                 }
             }
-            PickSource::Strided {
-                load,
-                written_bounds,
-            } => {
+            (
+                PickSource::Strided {
+                    load,
+                    written_bounds,
+                },
+                CompiledPick::Strided {
+                    lo_idx,
+                    hi_idx,
+                    sz_idx,
+                    written_bounds: wb_idx,
+                },
+            ) => {
                 // Scoped to the NVN-declared SSBO `(pointer, size)` window in
                 // `c[0][ssbo_byte..+12]` — the same declared storage-buffer
                 // window contract used by `roots::AccessProgram::capture_windows`
                 // for all SSBO coherency, aliasing, and buffer hazard tracking.
                 // Null or undersized bindings fall back conservatively to `None`.
                 const MAX_STRIDED_SCAN: u64 = 4096;
-                let low = self.read_cbuf(0, load.ssbo_byte, reader, local)?;
-                let high = self.read_cbuf(0, load.ssbo_byte.checked_add(4)?, reader, local)?;
-                let size = self.read_cbuf(0, load.ssbo_byte.checked_add(8)?, reader, local)?;
+                let low = self.read_cbuf_indexed(*lo_idx, 0, load.ssbo_byte, reader, local)?;
+                let high = self.read_cbuf_indexed(
+                    *hi_idx,
+                    0,
+                    load.ssbo_byte.checked_add(4)?,
+                    reader,
+                    local,
+                )?;
+                let size = self.read_cbuf_indexed(
+                    *sz_idx,
+                    0,
+                    load.ssbo_byte.checked_add(8)?,
+                    reader,
+                    local,
+                )?;
                 let pointer = u64::from(low) | (u64::from(high) << 32);
                 let size_u64 = u64::from(size);
                 if pointer == 0 || size == 0 || size_u64 < u64::from(load.width) {
@@ -868,10 +1202,14 @@ impl BoundSelector {
                 }
                 // Verify every proven global-store SSBO fits inside its declared
                 // window and does not alias this readonly handle SSBO range.
-                for &(w_byte, min_size) in written_bounds {
-                    let w_lo = self.read_cbuf(0, w_byte, reader, local)?;
-                    let w_hi = self.read_cbuf(0, w_byte.checked_add(4)?, reader, local)?;
-                    let w_sz = self.read_cbuf(0, w_byte.checked_add(8)?, reader, local)?;
+                for (&(w_byte, _), &(wl, wh, ws, min_size)) in
+                    written_bounds.iter().zip(wb_idx.iter())
+                {
+                    let w_lo = self.read_cbuf_indexed(wl, 0, w_byte, reader, local)?;
+                    let w_hi =
+                        self.read_cbuf_indexed(wh, 0, w_byte.checked_add(4)?, reader, local)?;
+                    let w_sz =
+                        self.read_cbuf_indexed(ws, 0, w_byte.checked_add(8)?, reader, local)?;
                     let w_ptr = u64::from(w_lo) | (u64::from(w_hi) << 32);
                     let w_end = w_ptr.checked_add(u64::from(w_sz))?;
                     if w_ptr == 0 || w_sz < min_size || (w_ptr < end_va && pointer < w_end) {
@@ -938,6 +1276,7 @@ impl BoundSelector {
                     }
                 }
             }
+            _ => unreachable!("compiled pick matches plan pick"),
         }
         Some(())
     }

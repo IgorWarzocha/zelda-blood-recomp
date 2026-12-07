@@ -66,12 +66,13 @@ impl Source {
     }
 
     pub fn detach(
-        recording: Recording,
+        mut recording: Recording,
         window_extent: Option<[u32; 2]>,
         pipelines_ready: bool,
         admission_error: Option<crate::Error>,
     ) -> (Arc<Self>, Footprint, Arc<Context>, u64) {
-        let mut mappings: Vec<Arc<Mapping>> = recording.used.into_values().collect();
+        let mut mappings: Vec<Arc<Mapping>> = recording.used.drain().map(|(_, m)| m).collect();
+        crate::preparation::recycle_used_map(recording.used);
         mappings.sort_unstable_by_key(|m| m.start);
         let source = Self {
             // A retired native tape may remember the identity, never Source's

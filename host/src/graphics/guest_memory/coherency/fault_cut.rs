@@ -1,13 +1,17 @@
 //! An original native fault waiting for a queue pump can take that pump's
 //! accepted release before the SDK owner becomes available.
 use super::*;
-use std::sync::{Condvar, Mutex};
+use std::sync::{
+    Condvar, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 #[derive(Clone, Default)]
 pub(super) struct FaultCuts(Arc<Slot>);
 
 #[derive(Default)]
 struct Slot {
+    waiting: AtomicBool,
     state: Mutex<Window>,
     changed: Condvar,
 }
@@ -43,6 +47,9 @@ impl Resources {
 
     pub(super) fn publish_fault_cut(&self, device: &nvn::Device, batch: u64) {
         let slot = &self.coherence.fault_cuts.0;
+        if !slot.waiting.load(Ordering::Acquire) {
+            return;
+        }
         let fault = match &slot.lock().request {
             Request::Waiting(fault) => *fault,
             _ => return,
@@ -61,6 +68,7 @@ impl Resources {
             Ok(Some(raw)) => Ok(raw),
             Err(error) => Err(error),
         };
+        slot.waiting.store(false, Ordering::Release);
         slot.lock().request = Request::Ready(result);
         slot.changed.notify_one();
     }
@@ -85,6 +93,7 @@ impl FaultCuts {
             "native fault admission credit reused"
         );
         window.request = Request::Waiting(fault);
+        self.0.waiting.store(true, Ordering::Release);
         let mut window = self
             .0
             .changed
@@ -92,6 +101,7 @@ impl FaultCuts {
                 matches!(window.request, Request::Waiting(_))
             })
             .expect("native fault cut slot poisoned");
+        self.0.waiting.store(false, Ordering::Release);
         match std::mem::take(&mut window.request) {
             Request::Ready(result) => result.map(Some),
             Request::Closed => Ok(None),
@@ -111,6 +121,7 @@ impl Drop for FaultCutWindow {
         let mut window = self.0.lock();
         window.pumping = false;
         if matches!(window.request, Request::Waiting(_)) {
+            self.0.waiting.store(false, Ordering::Release);
             window.request = Request::Closed;
             self.0.changed.notify_one();
         }

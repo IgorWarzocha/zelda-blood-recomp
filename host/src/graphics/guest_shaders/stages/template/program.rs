@@ -19,6 +19,7 @@ pub(super) struct Program {
     pub descriptors: [bool; 2],
     pub scene_origin_reader: bool,
     pub user_cbuf_extents: smallvec::SmallVec<[(u8, u32); 6]>,
+    pub user_cbuf_mask: u32,
     handle_banks: u32,
     handle_words: Option<Box<[(u8, u32)]>>,
 }
@@ -85,9 +86,11 @@ impl Program {
             _ => 17,
         };
         let mut user_cbuf_extents = smallvec::SmallVec::new();
+        let mut user_cbuf_mask = 0u32;
         for used in &analysis.native_constants {
             if used.bank >= 3 && used.bank < user_cbuf_end && used.minimum_bytes != 0 {
                 user_cbuf_extents.push((used.bank, used.minimum_bytes));
+                user_cbuf_mask |= 1u32 << used.bank;
             }
         }
         Ok(Self {
@@ -101,6 +104,7 @@ impl Program {
             descriptors,
             scene_origin_reader,
             user_cbuf_extents,
+            user_cbuf_mask,
             handle_banks,
             handle_words,
         })

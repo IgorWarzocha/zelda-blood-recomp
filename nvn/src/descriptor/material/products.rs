@@ -7,6 +7,7 @@ use crate::{
     descriptor::{HeapPlan, layout::Qualified},
 };
 use native_vk::graphics::GraphicsHeapBindingProduct;
+use smallvec::SmallVec;
 use std::{
     mem::{size_of, size_of_val},
     sync::Weak,
@@ -14,17 +15,20 @@ use std::{
 
 const PRODUCT_LRU: usize = 16;
 
-struct Entry {
+struct Current {
     context: Weak<Context>,
-    bindings: Box<[BindingLayout]>,
+    live: Weak<Qualified>,
+    bindings: SmallVec<[BindingLayout; 4]>,
     native: GraphicsHeapBindingProduct,
 }
-struct Current {
-    entry: Arc<Entry>,
-    live: Weak<Qualified>,
-}
+
 #[derive(Default)]
-pub(super) struct Products(Mutex<[Option<Current>; PRODUCT_LRU]>);
+pub(super) struct Products(Mutex<SmallVec<[Current; 1]>>);
+
+#[inline]
+fn weak_matches<T>(weak: &Weak<T>, live: &Arc<T>) -> bool {
+    weak.strong_count() != 0 && std::ptr::eq(weak.as_ptr(), Arc::as_ptr(live))
+}
 
 impl DescriptorMaterial {
     pub(in crate::descriptor) fn binding_ids(&self) -> &[u32] {
@@ -44,29 +48,19 @@ impl DescriptorMaterial {
             .0
             .lock()
             .map_err(|_| Error::Invalid("material binding publication poisoned"))?;
-        for i in 0..PRODUCT_LRU {
-            if let Some(prior) = slots[i].as_mut()
-                && prior
-                    .entry
-                    .context
-                    .upgrade()
-                    .is_some_and(|owner| Arc::ptr_eq(&owner, ctx))
-            {
-                let same = prior
-                    .live
-                    .upgrade()
-                    .is_some_and(|old| Arc::ptr_eq(&old, live));
+        for i in 0..slots.len() {
+            if weak_matches(&slots[i].context, ctx) {
+                let same = weak_matches(&slots[i].live, live);
                 if same
-                    || prior
-                        .entry
+                    || slots[i]
                         .bindings
                         .iter()
                         .all(|binding| live.bindings.get(&binding.binding) == Some(binding))
                 {
                     if !same {
-                        prior.live = Arc::downgrade(live);
+                        slots[i].live = Arc::downgrade(live);
                     }
-                    let native = prior.entry.native.clone();
+                    let native = slots[i].native.clone();
                     if i != 0 {
                         slots[..=i].rotate_right(1);
                     }
@@ -76,48 +70,45 @@ impl DescriptorMaterial {
         }
         // Membership belongs to construction, including currently empty sparse
         // bindings. No descriptor row is rediscovered merely to build this key.
-        let bindings = self
-            .0
-            .binding_ids
-            .iter()
-            .map(|binding| {
-                live.bindings
-                    .get(binding)
-                    .copied()
-                    .ok_or(Error::Invalid("heap material has absent live binding"))
-            })
-            .collect::<Result<Box<[_]>, _>>()?;
+        // Build inline on the stack to avoid heap allocation before `plan.product`
+        // succeeds and for the common <= 4 binding material case.
+        let mut bindings: SmallVec<[BindingLayout; 4]> =
+            SmallVec::with_capacity(self.0.binding_ids.len());
+        for binding in &self.0.binding_ids {
+            let layout = live
+                .bindings
+                .get(binding)
+                .copied()
+                .ok_or(Error::Invalid("heap material has absent live binding"))?;
+            bindings.push(layout);
+        }
         let Some(native) = plan.product(ctx, schema, self, live, &bindings)? else {
             return Ok(None);
         };
-        let bytes = size_of::<Entry>() + 2 * size_of::<usize>() + size_of_val(bindings.as_ref());
+        let spill_bytes = if bindings.spilled() {
+            size_of_val(bindings.as_slice())
+        } else {
+            0
+        };
+        let bytes = size_of::<Current>() + spill_bytes;
         // Drop dead context entries first so their retained budget is returned.
-        for slot in slots.iter_mut() {
-            if slot
-                .as_ref()
-                .is_some_and(|c| c.entry.context.strong_count() == 0)
-            {
-                slot.take();
-            }
-        }
-        // Retain up to 4 recent layout products in LRU order so multi-layout
-        // materials do not thrash. Existing composed snapshots own their
-        // successful product independently.
-        let victim = slots
-            .iter()
-            .position(Option::is_none)
-            .unwrap_or(PRODUCT_LRU - 1);
-        slots[victim].take();
+        slots.retain(|c| c.context.strong_count() != 0);
+        // Retain up to PRODUCT_LRU recent layout products in LRU order so
+        // multi-layout materials do not thrash. Existing composed snapshots own
+        // their successful product independently.
         if native.retain(bytes) {
-            slots[..=victim].rotate_right(1);
-            slots[0] = Some(Current {
-                live: Arc::downgrade(live),
-                entry: Arc::new(Entry {
+            if slots.len() >= PRODUCT_LRU {
+                slots.pop();
+            }
+            slots.insert(
+                0,
+                Current {
                     context: Arc::downgrade(ctx),
+                    live: Arc::downgrade(live),
                     bindings,
                     native: native.clone(),
-                }),
-            });
+                },
+            );
         }
         Ok(Some(native))
     }

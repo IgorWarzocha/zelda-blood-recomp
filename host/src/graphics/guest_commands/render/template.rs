@@ -382,32 +382,8 @@ impl DrawTemplate {
             .topology
             .unwrap_or(vk::PrimitiveTopology::TRIANGLE_LIST);
 
-        // Fast path: consecutive draws in the same chunk sharing an identical
-        // `LocalOwners` (with immutable chunk `incoming`) reuse attachments,
-        // area, vertex layout, alpha state, and fragment interface directly.
-        let cached_local = local.and_then(|local_arc| {
-            THREAD_CHUNK_CAPTURE.with(|cell| {
-                let state = cell.borrow();
-                if !state.active {
-                    return None;
-                }
-                let prev = state.last_local.as_ref()?;
-                if prev.mesh == mesh && Arc::ptr_eq(&prev.local, local_arc) {
-                    Some((
-                        prev.attachments.clone(),
-                        prev.area,
-                        prev.extent,
-                        prev.inputs.clone(),
-                        prev.alpha_flags,
-                        prev.alpha_reference,
-                        prev.frag_interface.clone(),
-                    ))
-                } else {
-                    None
-                }
-            })
-        });
-
+        // Single TLS borrow for `last_local`, `last_targets`, and `last_vertex_layout`
+        // lookups across consecutive draws in the same chunk.
         let (
             attachments,
             area,
@@ -418,28 +394,26 @@ impl DrawTemplate {
             pre_inputs,
             key_if_missing,
             record_local,
-        ) = if let Some((
-            attachments,
-            area,
-            extent,
-            inputs,
-            alpha_flags,
-            alpha_reference,
-            frag_interface,
-        )) = cached_local
-        {
-            (
-                attachments,
-                area,
-                extent,
-                alpha_flags,
-                alpha_reference,
-                frag_interface,
-                Some(inputs),
-                None,
-                false,
-            )
-        } else {
+        ) = THREAD_CHUNK_CAPTURE.with(|cell| -> Result<_, BootFault> {
+            let mut state = cell.borrow_mut();
+            if state.active
+                && let Some(local_arc) = local
+                && let Some(prev) = state.last_local.as_ref()
+                && prev.mesh == mesh
+                && Arc::ptr_eq(&prev.local, local_arc)
+            {
+                return Ok((
+                    prev.attachments.clone(),
+                    prev.area,
+                    prev.extent,
+                    prev.alpha_flags,
+                    prev.alpha_reference,
+                    prev.frag_interface.clone(),
+                    Some(prev.inputs.clone()),
+                    None,
+                    false,
+                ));
+            }
             let graphics = operands.graphics();
             if !mesh && (2..5).any(|slot| operands.source(slot).is_some()) {
                 return Err(fault(
@@ -449,28 +423,18 @@ impl DrawTemplate {
             let targets = graphics
                 .targets()
                 .ok_or_else(|| fault("NVN draw has no attachments in its resolved queue state"))?;
-            let attachments = THREAD_CHUNK_CAPTURE
-                .with(|cell| {
-                    let state = cell.borrow();
-                    state.active.then(|| {
-                        state.last_targets.as_ref().and_then(|(prev_t, prev_a)| {
-                            Arc::ptr_eq(prev_t, targets).then(|| prev_a.clone())
-                        })
-                    })?
-                })
-                .map_or_else(
-                    || {
-                        let a = Attachments::get(device, targets)?;
-                        THREAD_CHUNK_CAPTURE.with(|cell| {
-                            let mut state = cell.borrow_mut();
-                            if state.active {
-                                state.last_targets = Some((targets.clone(), a.clone()));
-                            }
-                        });
-                        Ok::<_, BootFault>(a)
-                    },
-                    Ok,
-                )?;
+            let attachments = if state.active
+                && let Some((prev_t, prev_a)) = state.last_targets.as_ref()
+                && Arc::ptr_eq(prev_t, targets)
+            {
+                prev_a.clone()
+            } else {
+                let a = Attachments::get(device, targets)?;
+                if state.active {
+                    state.last_targets = Some((targets.clone(), a.clone()));
+                }
+                a
+            };
             let area = attachments.area(graphics, device.caps())?;
             let extent = [area.extent.width, area.extent.height];
             let alpha_flags = (graphics.color().unwrap_or(COLOR) >> 12) & 15;
@@ -478,17 +442,16 @@ impl DrawTemplate {
             let alpha_reference = graphics.alpha_ref().unwrap_or_default().to_bits();
             let frag_interface = render.fragment_interface(&attachments, alpha_test).clone();
             let key = Cache::vertex_key(mesh, graphics);
-            let pre_inputs = THREAD_CHUNK_CAPTURE.with(|cell| {
-                let state = cell.borrow();
-                state.active.then(|| {
-                    state
-                        .last_vertex_layout
-                        .as_ref()
-                        .filter(|l| l.key == key)
-                        .cloned()
-                })?
-            });
-            (
+            let pre_inputs = if state.active {
+                state
+                    .last_vertex_layout
+                    .as_ref()
+                    .filter(|l| l.key == key)
+                    .cloned()
+            } else {
+                None
+            };
+            Ok((
                 attachments,
                 area,
                 extent,
@@ -498,8 +461,8 @@ impl DrawTemplate {
                 pre_inputs,
                 Some(key),
                 local.is_some(),
-            )
-        };
+            ))
+        })?;
 
         let mut mesh_words = None;
         let (args, index) = arguments::physical_args(device, next.command, &mut mesh_words)?;

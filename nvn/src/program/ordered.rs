@@ -304,6 +304,7 @@ fn link_variant_with_shared(
         }
         let mut timestamp_count = 0u32;
         let mut used = platform::fast_hash::FastHashMap::default();
+        let mut recent_mappings = crate::commands::RecentMappings::default();
         let mut ops = Vec::new();
         let mut pending = Vec::new();
         let mut footprint = crate::footprint::Footprint::default();
@@ -319,6 +320,7 @@ fn link_variant_with_shared(
             ctx: &prep.ctx,
             maps: None,
             used: &mut used,
+            recent_mappings: &mut recent_mappings,
             ops: &mut ops,
             pending: &mut pending,
             footprint: &mut footprint,

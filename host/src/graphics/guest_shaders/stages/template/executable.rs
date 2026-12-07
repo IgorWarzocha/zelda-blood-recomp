@@ -73,7 +73,7 @@ pub(super) struct Executables {
 impl StageTemplate {
     pub(super) fn executable(
         &self,
-        material: &resident::Material,
+        material: &Arc<resident::Material>,
         compilation: &Mutex<Compilation>,
         touch_epoch: &AtomicU64,
         constant_policy: (u32, u32),
@@ -84,6 +84,7 @@ impl StageTemplate {
         if let Some((artifact, link, touch)) = material.cached_executable(
             &self.source,
             self.graphics.as_ref(),
+            self.program.analysis.program.stage,
             readonly,
             qualified,
             caps,
@@ -207,7 +208,9 @@ impl Executables {
             if entry.caps != caps {
                 return None;
             }
-            template.counts.executable_type_checks.fetch_add(1, Relaxed);
+            if platform::frame_trace::configured() {
+                template.counts.executable_type_checks.fetch_add(1, Relaxed);
+            }
             entry
                 .signature
                 .matches(&material.descriptors, constant_policy)

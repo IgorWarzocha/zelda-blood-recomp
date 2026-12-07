@@ -55,6 +55,7 @@ pub(crate) struct Installed {
     pub dynamic_vertex_input: bool,
     pub raster_values: Option<crate::draw::RasterDeclaration>,
     pub(crate) compute_fingerprint: Option<[u8; 32]>,
+    pub(crate) graphics_fingerprint: Option<[u8; 8]>,
     shader_identities: OnceLock<Box<diagnostic::Identities>>,
 }
 impl Drop for Installed {
@@ -222,6 +223,7 @@ impl PipelineCompiler {
             dynamic_vertex_input,
             raster_values,
             compute_fingerprint: None,
+            graphics_fingerprint: None,
             shader_identities: OnceLock::new(),
             output,
             cache: Default::default(),
@@ -443,7 +445,19 @@ impl PipelineCompiler {
             .iter()
             .map(|s| s.stage)
             .fold(vk::ShaderStageFlags::empty(), |mask, s| mask | s);
-        let pipeline = self.graphics_layout(recipe, bindings, flags, samples, guest)?;
+        let mut pipeline = self.graphics_layout(recipe, bindings, flags, samples, guest)?;
+        if !stage_fingerprints.is_empty()
+            && let Some(fp) = select_graphics_fingerprint(
+                stages
+                    .iter()
+                    .zip(stage_fingerprints.iter())
+                    .map(|(s, fp)| (s.stage, fp)),
+            )
+        {
+            Arc::get_mut(&mut pipeline.0)
+                .expect("fresh graphics pipeline")
+                .graphics_fingerprint = Some(fp);
+        }
         if let Some(identity) = identity {
             pipeline.retain_graphics_identity(identity);
         }
@@ -564,4 +578,22 @@ fn graphics_options(
         cache_only: false,
         dynamic_stencil_mask,
     }
+}
+
+fn select_graphics_fingerprint<'a>(
+    stages: impl Iterator<Item = (vk::ShaderStageFlags, &'a [u8; 32])>,
+) -> Option<[u8; 8]> {
+    let mut best: Option<(u8, [u8; 8])> = None;
+    for (stage, fp) in stages {
+        let rank = match stage {
+            vk::ShaderStageFlags::FRAGMENT => 0,
+            vk::ShaderStageFlags::MESH_EXT => 1,
+            vk::ShaderStageFlags::VERTEX => 2,
+            _ => 3,
+        };
+        if best.is_none_or(|(best_rank, _)| rank < best_rank) {
+            best = Some((rank, fp[..8].try_into().unwrap()));
+        }
+    }
+    best.map(|(_, fp)| fp)
 }

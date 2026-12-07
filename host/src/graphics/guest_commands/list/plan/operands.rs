@@ -62,18 +62,30 @@ impl<'a> LaunchOperands<'a> {
         strides
     }
 
+    #[inline]
     pub(in crate::graphics::guest_commands) fn textures(&self) -> Option<&'a DescriptorPool> {
-        self.local
-            .layers()
-            .find_map(|layer| layer.registers.patch.texture_pool.as_ref())
-            .or(self.incoming.registers.patch.texture_pool.as_ref())
+        if self.local.pool_writes & 1 != 0
+            && let Some(pool) = self
+                .local
+                .layers()
+                .find_map(|layer| layer.registers.patch.texture_pool.as_ref())
+        {
+            return Some(pool);
+        }
+        self.incoming.registers.patch.texture_pool.as_ref()
     }
 
+    #[inline]
     pub(in crate::graphics::guest_commands) fn samplers(&self) -> Option<&'a DescriptorPool> {
-        self.local
-            .layers()
-            .find_map(|layer| layer.registers.patch.sampler_pool.as_ref())
-            .or(self.incoming.registers.patch.sampler_pool.as_ref())
+        if self.local.pool_writes & 2 != 0
+            && let Some(pool) = self
+                .local
+                .layers()
+                .find_map(|layer| layer.registers.patch.sampler_pool.as_ref())
+        {
+            return Some(pool);
+        }
+        self.incoming.registers.patch.sampler_pool.as_ref()
     }
 }
 
@@ -83,6 +95,7 @@ pub(in crate::graphics::guest_commands) struct LocalOwners {
     parent: Option<Arc<LocalOwners>>,
     strides: texture_copy::Strides,
     stage_writes: u8,
+    pool_writes: u8,
 }
 
 pub(in crate::graphics::guest_commands) struct LayersIter<'a> {
@@ -106,11 +119,15 @@ impl LocalOwners {
         strides.merge(prefix.strides);
         let stage_writes =
             base.map_or(0, |base| base.stage_writes) | prefix.registers.patch.stage_writes_mask();
+        let pool_writes = base.map_or(0, |base| base.pool_writes)
+            | u8::from(prefix.registers.patch.texture_pool.is_some())
+            | (u8::from(prefix.registers.patch.sampler_pool.is_some()) << 1);
         Self {
             layer: prefix.clone(),
             parent: base.cloned(),
             strides,
             stage_writes,
+            pool_writes,
         }
     }
 

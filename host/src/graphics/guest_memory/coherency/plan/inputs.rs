@@ -390,7 +390,7 @@ impl Resources {
                 AdmittedInputs {
                     images,
                     image_sources,
-                    direct_writes,
+                    mut direct_writes,
                     mut direct_image_shadows,
                     admitted_plans: _,
                     admitted_image_groups: _,
@@ -491,6 +491,11 @@ impl Resources {
             protection.accept(&mut armed);
         }
         if !direct_writes.is_empty() {
+            // Coalesce duplicate direct-coherent buffer writes across admitted
+            // plans once before physical translation and authority logging.
+            if direct_writes.len() > 1 {
+                coalesce(&mut direct_writes);
+            }
             let mut phys_ranges: Vec<Range<u64>> = direct_writes
                 .iter()
                 .filter_map(|write| write.pool.cpu_physical_range(&write.range))

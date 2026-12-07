@@ -54,6 +54,9 @@ impl Raw<'_> {
 
 impl Cut<'_> {
     pub(super) fn apply_cpu_seeds(&mut self, seeds: &[SeedRange]) {
+        if !seeds.is_empty() {
+            self.state.clear_raw_write_mru();
+        }
         for seed in seeds {
             self.write_raw_plane_inner(seed.range.clone(), OwnerPlane::CpuSeed, false);
             self.state.pending.words.seed(seed);
@@ -73,17 +76,34 @@ impl Cut<'_> {
         if range.is_empty() {
             return;
         }
-        let pool_serial = self
-            .accepted
-            .pool_index
-            .serial_for_range(range.start, range.end);
+        let is_raw = matches!(plane, OwnerPlane::Raw);
+        let admit_gen = self.state.replicas.admit_gen();
+        if is_raw && invalidate_words {
+            let mru = &mut self.state.last_raw_writes;
+            if let Some(pos) = mru
+                .iter()
+                .position(|&(lo, hi, g)| g == admit_gen && lo <= range.start && range.end <= hi)
+            {
+                if pos > 0 {
+                    mru[..=pos].rotate_right(1);
+                }
+                return;
+            }
+        } else if !is_raw {
+            self.state.clear_raw_write_mru();
+        }
+        let pool_serial = self.accepted.pool_index.serial_for_range_cached(
+            &mut self.state.last_pool,
+            range.start,
+            range.end,
+        );
         // This is positive authority for every byte, not absence of a writer.
         // The accepted ledger stays borrowed for the entire cut. Any pending
         // overlap keeps the ordered overlay path, including Image producers,
         // unless `pending.current` already covers the exact range with `plane`.
         let pending_overlap = self.state.pending.current.any_overlap_fast(&range);
         let already_in_pending = pending_overlap
-            && if matches!(plane, OwnerPlane::Raw) {
+            && if is_raw {
                 pool_serial.is_some_and(|s| self.state.pending.current.pool_covers_raw(s, &range))
                     || matches!(
                         self.state.pending.current.at_covering(&range),
@@ -93,7 +113,7 @@ impl Cut<'_> {
                 self.state.pending.current.covers(&range, &plane)
             };
         let retained = if !pending_overlap {
-            if matches!(plane, OwnerPlane::Raw) {
+            if is_raw {
                 if pool_serial.is_some_and(|s| self.accepted.current.pool_covers_raw(s, &range)) {
                     true
                 } else {
@@ -136,12 +156,12 @@ impl Cut<'_> {
         {
             self.state.replicas.invalidate(&range, None);
         }
+        let rec_start = range.start;
+        let rec_end = range.end;
         if already_in_pending {
             // `pending.current` already covers every byte with `plane`, so both
             // `host_visible` revocation and `accepted.current` commit already cover it.
-            return;
-        }
-        if retained {
+        } else if retained {
             // Equal ownership does not establish equal content. Keep the write
             // to revoke exact CPU visibility at submission.
             self.state.pending.raw_writes.record(range);
@@ -152,6 +172,11 @@ impl Cut<'_> {
                 Some(pool_serial),
                 &self.accepted.pool_index,
             );
+        }
+        if is_raw && invalidate_words {
+            let mru = &mut self.state.last_raw_writes;
+            mru.rotate_right(1);
+            mru[0] = (rec_start, rec_end, admit_gen);
         }
     }
 
@@ -371,7 +396,7 @@ impl Cut<'_> {
         let mut exclusive_skipped: smallvec::SmallVec<[rows::Group<'a>; 4]> =
             smallvec::SmallVec::new();
         let mut cpu_inputs = smallvec::SmallVec::<[&rows::CpuInput; 2]>::new();
-        let allow_exclusive_skip = raw_writes.is_empty();
+        let allow_exclusive_skip = raw_writes.is_empty() || writers.is_some();
         match images {
             Images::Point(point, selected) => {
                 point.visit_groups(selected, |group| {
@@ -583,6 +608,7 @@ impl Cut<'_> {
                 continue;
             }
             let mirror = OwnerPlane::Mirrored(image.surface.downgrade());
+            self.state.clear_raw_write_mru();
             self.state
                 .pending
                 .current
@@ -689,6 +715,7 @@ impl Cut<'_> {
                 if *program_raw_clean && program_summary.is_none_or(|s| s.overlaps_any(ranges)) {
                     *program_raw_clean = false;
                 }
+                self.state.clear_raw_write_mru();
                 self.state.pending.current.set_disjoint(
                     ranges,
                     OwnerPlane::Image(Arc::new(access.image.clone())),
